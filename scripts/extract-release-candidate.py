@@ -2,9 +2,27 @@
 """Extract a workflow candidate without links, traversal, or special files."""
 import pathlib
 import shutil
+import struct
 import sys
 import tarfile
 import zipfile
+
+
+def is_appledouble(path):
+    size = path.stat().st_size
+    with path.open('rb') as reader:
+        header = reader.read(26)
+        if len(header) != 26 or header[:8] != b'\x00\x05\x16\x07\x00\x02\x00\x00':
+            return False
+        count = struct.unpack('>H', header[24:26])[0]
+        table_end = 26 + count * 12
+        if table_end > size:
+            return False
+        table = reader.read(count * 12)
+        if len(table) != count * 12:
+            return False
+        entries = struct.iter_unpack('>III', table)
+        return all(offset >= table_end and offset + length <= size for _, offset, length in entries)
 
 
 def destination(root, name):
@@ -49,6 +67,13 @@ def extract(archive, root):
                     raise ValueError('Archive member cannot be read')
                 with reader, destination(root, item.name).open('xb') as writer:
                     shutil.copyfileobj(reader, writer)
+
+    # macOS tar can add AppleDouble sidecars after provenance was recorded.
+    # Discard only recognized metadata, after all archive safety checks. Keep
+    # other ._* files so the provenance verifier still rejects unknown payloads.
+    for sidecar in root.rglob('._*'):
+        if sidecar.is_file() and is_appledouble(sidecar):
+            sidecar.unlink()
 
 
 if __name__ == '__main__':
