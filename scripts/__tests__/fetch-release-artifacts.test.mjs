@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, mkdirSync, writeFileSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -148,4 +148,44 @@ with tarfile.open(root/'link.tar.gz','w:gz') as t:
       assert.match(bad.stderr, /unsafe|duplicate|link|special/);
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('extraction discards recognized AppleDouble metadata while retaining unexpected payloads', t => {
+  const temp = mkdtempSync(join(tmpdir(), 'smirk-extract-metadata-'));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const create = spawnSync('python3', ['-c', `import zipfile, tarfile, io, struct, sys
+from pathlib import Path
+root=Path(sys.argv[1])
+metadata=struct.pack('>II16sH',0x00051607,0x00020000,b'Mac OS X',0)
+entries={'Smirk.dmg':b'candidate bytes','._Smirk.dmg':metadata,
+         '._unexpected.dmg':b'unrecorded artifact','payload.bin':metadata,
+         '._truncated.dmg':metadata[:8],
+         '._invalid-table.dmg':struct.pack('>II16sHIII',0x00051607,0x00020000,b'Mac OS X',1,9,200,32)}
+with zipfile.ZipFile(root/'metadata.zip','w') as z:
+ for name,body in entries.items(): z.writestr(name,body)
+with tarfile.open(root/'metadata.tar.gz','w:gz') as archive:
+ for name,body in entries.items():
+  entry=tarfile.TarInfo('./'+name);entry.size=len(body);archive.addfile(entry,io.BytesIO(body))
+with zipfile.ZipFile(root/'unsafe-metadata.zip','w') as z: z.writestr('../._escape.dmg',metadata)
+with zipfile.ZipFile(root/'duplicate-metadata.zip','w') as z:
+ z.writestr('._duplicate.dmg',metadata);z.writestr('._duplicate.dmg',metadata)
+`, temp], { encoding: 'utf8' });
+  assert.equal(create.status, 0, create.stderr);
+  const extractor = resolve('scripts/extract-release-candidate.py');
+  for (const archive of ['metadata.zip', 'metadata.tar.gz']) {
+    const output = join(temp, `${archive}-out`);
+    const extracted = spawnSync('python3', [extractor, join(temp, archive), output], { encoding: 'utf8' });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    assert.equal(readFileSync(join(output, 'Smirk.dmg'), 'utf8'), 'candidate bytes');
+    assert.equal(existsSync(join(output, '._Smirk.dmg')), false);
+    assert.equal(readFileSync(join(output, '._unexpected.dmg'), 'utf8'), 'unrecorded artifact');
+    assert.ok(existsSync(join(output, '._truncated.dmg')));
+    assert.ok(existsSync(join(output, '._invalid-table.dmg')));
+    assert.ok(readFileSync(join(output, 'payload.bin')).length > 0);
+  }
+  for (const archive of ['unsafe-metadata.zip', 'duplicate-metadata.zip']) {
+    const extracted = spawnSync('python3', [extractor, join(temp, archive), join(temp, `${archive}-out`)], { encoding: 'utf8' });
+    assert.notEqual(extracted.status, 0);
+    assert.match(extracted.stderr, /unsafe|duplicate/);
+  }
 });
