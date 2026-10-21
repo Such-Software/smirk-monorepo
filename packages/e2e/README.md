@@ -81,6 +81,49 @@ wallet account adoption after removing only the new game session token.
 Signed events, bearer tokens and identity values stay in the page or private DB;
 only equality/count booleans leave them. No payment or payout is enabled. These
 game stages require their own source/privacy review before wallet execution.
+The independent child `--invoice-browser-check ZIP BACKEND_SOURCE PG_BIN GAME_SOURCE`
+uses the same exact release and backend, with its own fixed game source for standalone-invoice
+restoration. `GAME_SOURCE` and `assertGameSource` retain the original free/auth pin `6fca516`;
+`INVOICE_GAME_SOURCE` and `assertInvoiceGameSource` admit only reviewed invoice source `65a5f962`.
+Both wrappers share one private clean-source, lockfile, dotenv and npm-configuration guard. The
+operator supplies a directory, never an expected source commit. All child source checks and its
+runtime source evidence use the child wrapper; the original auth environment and zero-financial
+SQL remain unchanged. The explicit source-only cross-lane regression runs against local source
+fixtures, cloning them privately so it never dirties either reviewed worktree:
+
+```sh
+FUNDLESS_AUTH_GAME_SOURCE=/absolute/path/to/clean-auth-game \
+FUNDLESS_INVOICE_GAME_SOURCE=/absolute/path/to/clean-invoice-game \
+node --test packages/e2e/fixtures/fundless-game-source.test.mjs
+```
+
+The child explicitly selects a local credits-only
+checkout with a visible “Local invoice-denial fixture, not an official service” hosted-by label.
+It does not set an operated-product profile or use a public production origin. Its extra sandbox
+port belongs only to a refusing loopback RPC double. The double permits one fixed public recipient
+allocation and empty balance/receipt reads, rejects and counts unknown or send/relay methods, and
+has no wallet, node or transaction implementation. Its recipient comes from the existing public
+`dapp-payment.spec.ts` fixture at the release's declared source. Neither the double's validation
+response nor this scenario proves checksum validity, recipient ownership or real subaddress creation.
+The browser-check child uses normal game checkout and paid-play acknowledgement controls to create
+one actual pending database invoice, then stops before wallet generation.
+
+After separate source review, `--invoice-denial` with those arguments generates a new unfunded
+wallet, selects the local backend through supported onboarding and links it through the existing
+typed game-auth flow. It creates the invoice through the real credits checkout, requires the released
+“Send WOW?” heading, fixture origin, exact eleven-decimal amount, complete recipient and memo, then
+clicks only **Deny**. It checks the durable cancellation and same-invoice reload/reconnect without
+new wallet prompts. No origin grant is seeded; explicit WOW access from real login is required.
+“No grant” here means no purchased entitlement, not absence of the necessary origin permission.
+Only this child permits one pending invoice. It still requires zero credits, purchased grants,
+paid games, payouts and outbox rows, one RPC allocation and zero observed send/relay/refused calls.
+The original auth stages and their zero-financial SQL remain unchanged. This independent local
+fixture does not qualify official paused production, payment approval, broadcast, real receipt
+monitoring, confirmation, credit fulfillment or a live receiving wallet. Production stays closed.
+Proxy counters describe only proxy-observed traffic; native connection containment and disabled
+backend financial features are separate controls. All normal capture, process ownership and cleanup
+guards remain required. Neither child is admitted for wallet execution merely by adding its source.
+
 Official operated-profile production preflight is a separate source check. This
 loopback fixture uses its own local origin and does not sign as a public deployment.
 Every consent or signing popup must show its expected request heading and the

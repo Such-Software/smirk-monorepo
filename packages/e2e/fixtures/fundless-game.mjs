@@ -7,19 +7,30 @@ import { FundlessRefusal } from './fundless-error.mjs';
 
 // Independent account entry source reviewed before this lane admits a wallet.
 export const GAME_SOURCE = '6fca51695b941f3ef495912cc77b73790b490888';
+// Independent invoice child only. Original free/auth admission remains fixed above.
+export const INVOICE_GAME_SOURCE = '65a5f962ebf36c58698d631ab1a8e2465a8d8920';
 
 export function assertGameSource(source) {
+  return assertPinnedGameSource(source, GAME_SOURCE);
+}
+
+export function assertInvoiceGameSource(source) {
+  return assertPinnedGameSource(source, INVOICE_GAME_SOURCE);
+}
+
+// Expected identity is supplied only by the two source-owned wrappers, never operator input.
+function assertPinnedGameSource(source, expectedSource) {
   try {
     const git = args => execFileSync('/usr/bin/git', ['-C', source, ...args], {
       env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
-    if (git(['rev-parse', 'HEAD']) !== GAME_SOURCE || git(['status', '--porcelain', '--untracked-files=all'])) throw new Error();
+    if (git(['rev-parse', 'HEAD']) !== expectedSource || git(['status', '--porcelain', '--untracked-files=all'])) throw new Error();
     for (let at = source; ; at = dirname(at)) {
       if (existsSync(join(at, '.env')) || existsSync(join(at, 'src', '.env'))) throw new Error();
       if (dirname(at) === at) break;
     }
     if ([join(source, '.npmrc'), join(source, 'src', '.npmrc')].some(existsSync)) throw new Error();
-    return { source: GAME_SOURCE, lockSha256: createHash('sha256').update(readFileSync(join(source, 'src', 'package-lock.json'))).digest('hex') };
+    return { source: expectedSource, lockSha256: createHash('sha256').update(readFileSync(join(source, 'src', 'package-lock.json'))).digest('hex') };
   } catch { throw new FundlessRefusal('Wowngeon requires clean pinned isolated source, a readable lockfile, and no project npm configuration or dotenv input.'); }
 }
 

@@ -6,5 +6,5 @@
     "checkJs": false,
     "types": ["node", "chrome"]
   },
-  "include": ["fundless-release.config.ts", "fundless-setup.ts", "fundless/**/*.ts"]
+  "include": ["fundless-release.config.ts", "fundless-invoice.config.ts", "fundless-setup.ts", "fundless/**/*.ts"]
 }
