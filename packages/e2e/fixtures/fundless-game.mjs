@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { FundlessRefusal } from './fundless-error.mjs';
 
 // Independent account entry source reviewed before this lane admits a wallet.
-export const GAME_SOURCE = '2aec43822633765fe35ee83fc904494caa636ed3';
+export const GAME_SOURCE = '6fca51695b941f3ef495912cc77b73790b490888';
 
 export function assertGameSource(source) {
   try {
