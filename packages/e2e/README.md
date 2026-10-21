@@ -81,6 +81,8 @@ wallet account adoption after removing only the new game session token.
 Signed events, bearer tokens and identity values stay in the page or private DB;
 only equality/count booleans leave them. No payment or payout is enabled. These
 game stages require their own source/privacy review before wallet execution.
+Official operated-profile production preflight is a separate source check. This
+loopback fixture uses its own local origin and does not sign as a public deployment.
 Every consent or signing popup must show its expected request heading and the
 exact public fixture origin before Approve or Deny; WOW consent also shows WOW.
 The existing refusing proxy leaves Socket.IO's real polling fallback available;
