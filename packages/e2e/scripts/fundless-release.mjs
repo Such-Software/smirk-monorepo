@@ -12,6 +12,7 @@ import { startFundlessProxy } from '../fixtures/fundless-proxy.mjs';
 import { permissionOriginHtml } from '../fixtures/fundless-origin.mjs';
 import { FundlessRefusal, privateFailureReason } from '../fixtures/fundless-error.mjs';
 import { GAME_SOURCE, assertGameSource, gameEnvironment, assertGameHealth, gameDatabaseAssertion } from '../fixtures/fundless-game.mjs';
+import { startInvoiceRpc, invoiceEnvironment, assertInvoiceHealth, invoiceDatabaseAssertion } from '../fixtures/fundless-invoice.mjs';
 import { safeErrorClass, describeErrorClass, safeLabel } from '../fixtures/failure-record.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -62,7 +63,10 @@ async function inside(root) {
   writeFileSync(join(root, 'runtime-started.json'), JSON.stringify({ phase: 'input' }), { flag: 'wx', mode: 0o600 });
   const state = JSON.parse(readFileSync(join(root, 'state.json'), 'utf8'));
   const { ports, forbiddenPort, source, pgBin, chromium, cargoHome, rustupHome, path, stage, buildHome, gameSource, npmCache } = state;
-  const withGame = stage === 'game-login' || stage === 'game-browser-check';
+  const withInvoice = stage === 'invoice-denial' || stage === 'invoice-browser-check';
+  const withGame = stage === 'game-login' || stage === 'game-browser-check' || withInvoice;
+  const invoiceLinked = stage === 'invoice-denial';
+  const health = withInvoice ? assertInvoiceHealth : assertGameHealth;
   const backendUrl = `http://127.0.0.1:${ports[0]}/api/v1`;
   const originUrl = `http://127.0.0.1:${ports[1]}`;
   const socketDir = join(root, 'socket');
@@ -102,7 +106,7 @@ async function inside(root) {
   const pgDir = join(root, 'postgres');
   const pgCtl = join(pgBin, 'pg_ctl');
   const dbEnv = { ...env, PGHOST: socketDir, PGUSER: 'fixture', PGDATABASE: 'fixture', PGPORT: '5432' };
-  let pgMayRun = false, backend, game, proxy, origin, primary;
+  let pgMayRun = false, backend, game, proxy, origin, invoiceRpc, primary;
   let gameFailed = false;
   const assertGameAlive = () => {
     if (withGame && (!game || gameFailed || game.exitCode !== null || game.signalCode !== null)) fail('The intended disposable Wowngeon process is not alive.');
@@ -140,14 +144,17 @@ async function inside(root) {
     if (withGame) {
       phase = 'game-start';
       await privateCommand(join(pgBin, 'createdb'), ['wowngeon'], { env: dbEnv });
+      if (withInvoice) invoiceRpc = await startInvoiceRpc(ports[3]);
       game = spawn(process.execPath, [join(gameSource, 'src', 'index.js')], {
-        cwd: join(gameSource, 'src'), env: gameEnvironment(env, { socketDir, port: ports[1], origin: originUrl }), stdio: 'ignore',
+        cwd: join(gameSource, 'src'), env: withInvoice
+          ? invoiceEnvironment(env, { socketDir, port: ports[1], origin: originUrl, rpcUrl: invoiceRpc.url })
+          : gameEnvironment(env, { socketDir, port: ports[1], origin: originUrl }), stdio: 'ignore',
       });
       game.once('error', () => { gameFailed = true; });
       let ready = false, lastHealthFailure = 'local readiness has not been observed';
       for (let attempt = 0; attempt < 300; attempt++) {
         assertGameAlive();
-        try { await assertGameHealth(originUrl); ready = true; } catch (error) { lastHealthFailure = privateFailureReason(error); }
+        try { await health(originUrl); ready = true; } catch (error) { lastHealthFailure = privateFailureReason(error); }
         if (ready) break;
         await sleep(100);
       }
@@ -162,8 +169,8 @@ async function inside(root) {
     phase = 'browser';
     assertGameAlive();
     if (failed || backend.exitCode !== null || backend.signalCode !== null) fail('The intended disposable backend exited before the browser stage.');
-    await privateCommand(process.execPath, [require.resolve('@playwright/test/cli'), 'test', '-c', join(E2E, 'fundless-release.config.ts')], {
-      cwd: root, timeout: 240000, env: {
+    await privateCommand(process.execPath, [require.resolve('@playwright/test/cli'), 'test', '-c', join(E2E, withInvoice ? 'fundless-invoice.config.ts' : 'fundless-release.config.ts')], {
+      cwd: root, timeout: withInvoice ? 330000 : 240000, env: {
         ...env, FUNDLESS_ROOT: root, FUNDLESS_BACKEND_URL: backendUrl, FUNDLESS_ORIGIN_URL: originUrl,
         FUNDLESS_PROXY_URL: proxy.server, FUNDLESS_CHROMIUM: chromium, FUNDLESS_DENIED_PORT: String(forbiddenPort),
         FUNDLESS_STAGE: stage,
@@ -196,24 +203,26 @@ async function inside(root) {
     if (proxy.counts.matchedFinancialPaths !== 0) fail('The fixture proxy observed a blocked financial-path request.');
     // Only public counts leave the DB. User/account values never leave it.
     phase = 'database-check';
-    const expected = stage === 'permissions' || stage === 'game-login' ? 1 : 0;
+    const expected = stage === 'permissions' || stage === 'game-login' || invoiceLinked ? 1 : 0;
     const count = execFileSync(join(pgBin, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', '-A', '-t', '-c', `SELECT count(*) = ${expected} FROM users`], {
       env: { ...dbEnv, PGOPTIONS: '-c statement_timeout=3000 -c lock_timeout=1000 -c default_transaction_read_only=on' },
       timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (count !== 't') fail('The disposable backend identity count differs from the selected fixture stage.');
     if (withGame) {
-      await assertGameHealth(originUrl);
-      const gameCount = execFileSync(join(pgBin, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', '-A', '-t', '-c', gameDatabaseAssertion(stage === 'game-login')], {
+      await health(originUrl);
+      const gameCount = execFileSync(join(pgBin, 'psql'), ['-X', '-v', 'ON_ERROR_STOP=1', '-A', '-t', '-c', withInvoice ? invoiceDatabaseAssertion(invoiceLinked) : gameDatabaseAssertion(stage === 'game-login')], {
         env: { ...dbEnv, PGDATABASE: 'wowngeon', PGOPTIONS: '-c statement_timeout=3000 -c lock_timeout=1000 -c default_transaction_read_only=on' },
         timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
       if (gameCount !== 't') fail('Wowngeon private database identity/challenge evidence or zero-money assertion failed.');
       assertGameAlive(); assertGameSource(gameSource);
     }
+    if (invoiceRpc && (invoiceRpc.counts.addresses !== 1 || invoiceRpc.counts.refused !== 0 || invoiceRpc.counts.sendOrRelay !== 0)) fail('The local invoice RPC did not observe exactly one allocation and zero refused or send/relay calls.');
     if (failed || backend.exitCode !== null || backend.signalCode !== null) fail('The intended disposable backend exited before the database assertion completed.');
     writeFileSync(join(root, 'runtime-result.json'), JSON.stringify({ identities: expected, intendedBackendAlive: true,
-      ...(withGame ? { game: { source: GAME_SOURCE, dependencies: gameDependencies, intendedProcessAlive: true, databaseAssertions: true, linkedUsers: stage === 'game-login' ? 1 : 0 } } : {}),
+      ...(withGame ? { game: { source: GAME_SOURCE, dependencies: gameDependencies, intendedProcessAlive: true, databaseAssertions: true, linkedUsers: stage === 'game-login' || invoiceLinked ? 1 : 0 } } : {}),
+      ...(withInvoice ? { independentLocalFixture: true, pendingInvoices: 1, rpcDouble: { ...invoiceRpc.counts } } : {}),
       proxyObservedMatchedFinancialPaths: proxy.counts.matchedFinancialPaths }), { flag: 'wx', mode: 0o600 });
   } catch (error) { primary = error; }
   finally {
@@ -222,6 +231,7 @@ async function inside(root) {
     if (origin) try { origin.closeAllConnections(); await new Promise((resolve, reject) => origin.close(error => error ? reject(error) : resolve())); } catch { cleanup.push('origin close failed'); }
     try { await stopChild(backend); } catch { cleanup.push('backend stop failed'); }
     try { await stopChild(game); } catch { cleanup.push('Wowngeon stop failed'); }
+    try { await invoiceRpc?.close(); } catch { cleanup.push('local invoice RPC close failed'); }
     if (pgMayRun) {
       try { await privateCommand(pgCtl, ['-D', pgDir, '-m', 'fast', '-w', 'stop'], { env }); }
       catch {
@@ -240,8 +250,9 @@ async function inside(root) {
 async function main() {
   const [mode, zipPath, source, pgBin, gameSource] = process.argv.slice(2);
   if (mode === '--inside') { await inside(zipPath); return; }
-  if (!['--check', '--browser-check', '--permissions', '--game-browser-check', '--game-login'].includes(mode) || !zipPath) fail('Use --check RELEASE_ZIP or --browser-check/--permissions RELEASE_ZIP CLEAN_PINNED_BACKEND_SOURCE PG_BIN; --game-browser-check/--game-login also require CLEAN_PINNED_GAME_SOURCE.');
-  const withGame = mode === '--game-login' || mode === '--game-browser-check';
+  if (!['--check', '--browser-check', '--permissions', '--game-browser-check', '--game-login', '--invoice-browser-check', '--invoice-denial'].includes(mode) || !zipPath) fail('Use --check RELEASE_ZIP or --browser-check/--permissions RELEASE_ZIP CLEAN_PINNED_BACKEND_SOURCE PG_BIN; --game-browser-check/--game-login also require CLEAN_PINNED_GAME_SOURCE; separate --invoice-browser-check/--invoice-denial use an independent local RPC double.');
+  const withInvoice = mode === '--invoice-denial' || mode === '--invoice-browser-check';
+  const withGame = mode === '--game-login' || mode === '--game-browser-check' || withInvoice;
   if (process.platform !== 'darwin') fail('This explicit fundless release lane is macOS-only.');
   assertFundlessEnvironment();
   const root = mkdtempSync('/private/tmp/smirk-fundless-');
@@ -251,7 +262,7 @@ async function main() {
     phase = 'artifact';
     const proof = proveRelease(zipPath, join(root, 'extension'));
     const ports = [];
-    while (ports.length < 4) { const port = await availablePort(); if (!ports.includes(port)) ports.push(port); }
+    while (ports.length < (withInvoice ? 5 : 4)) { const port = await availablePort(); if (!ports.includes(port)) ports.push(port); }
     const forbiddenPort = ports.pop();
     phase = 'network';
     const network = await proveSandbox({ ports, forbiddenPort, socketDir: join(root, 'socket') });
@@ -286,7 +297,7 @@ async function main() {
       }
     }
     // This is emitted only after all child cleanup succeeded.
-    result = { status: 'passed', scope: mode === '--check' ? 'artifact-and-native-network-only' : mode === '--browser-check' ? 'prewallet-backend-selection-only' : mode === '--game-browser-check' ? 'prewallet-game-readiness-only' : mode === '--game-login' ? 'fresh-wowngeon-login-only' : 'fresh-permissions-only', release: RELEASE, artifact: proof, network };
+    result = { status: 'passed', scope: withInvoice ? (mode === '--invoice-denial' ? 'independent-local-app-invoice-denial-only' : 'prewallet-independent-local-invoice-only') : mode === '--check' ? 'artifact-and-native-network-only' : mode === '--browser-check' ? 'prewallet-backend-selection-only' : mode === '--game-browser-check' ? 'prewallet-game-readiness-only' : mode === '--game-login' ? 'fresh-wowngeon-login-only' : 'fresh-permissions-only', release: RELEASE, artifact: proof, network };
     if (mode !== '--check') {
       result.backendBuild = JSON.parse(readFileSync(join(root, 'backend-build.json'), 'utf8'));
       result.runtime = JSON.parse(readFileSync(join(root, 'runtime-result.json'), 'utf8'));
