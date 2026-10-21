@@ -11,7 +11,7 @@ import { availablePort, assertSandboxInheritance, privateCommand, proveSandbox, 
 import { startFundlessProxy } from '../fixtures/fundless-proxy.mjs';
 import { permissionOriginHtml } from '../fixtures/fundless-origin.mjs';
 import { FundlessRefusal, privateFailureReason } from '../fixtures/fundless-error.mjs';
-import { GAME_SOURCE, assertGameSource, gameEnvironment, assertGameHealth, gameDatabaseAssertion } from '../fixtures/fundless-game.mjs';
+import { assertGameSource, assertInvoiceGameSource, gameEnvironment, assertGameHealth, gameDatabaseAssertion } from '../fixtures/fundless-game.mjs';
 import { startInvoiceRpc, invoiceEnvironment, assertInvoiceHealth, invoiceDatabaseAssertion } from '../fixtures/fundless-invoice.mjs';
 import { safeErrorClass, describeErrorClass, safeLabel } from '../fixtures/failure-record.mjs';
 
@@ -67,12 +67,13 @@ async function inside(root) {
   const withGame = stage === 'game-login' || stage === 'game-browser-check' || withInvoice;
   const invoiceLinked = stage === 'invoice-denial';
   const health = withInvoice ? assertInvoiceHealth : assertGameHealth;
+  const sourceAdmission = withInvoice ? assertInvoiceGameSource : assertGameSource;
   const backendUrl = `http://127.0.0.1:${ports[0]}/api/v1`;
   const originUrl = `http://127.0.0.1:${ports[1]}`;
   const socketDir = join(root, 'socket');
   const env = { HOME: root, TMPDIR: root, MAC_CHROMIUM_TMPDIR: root, PATH: path, LANG: 'C', LC_ALL: 'C' };
   phase = 'source'; assertBackendSource(source); noDotenv(root);
-  if (withGame) assertGameSource(gameSource);
+  if (withGame) sourceAdmission(gameSource);
   phase = 'network';
   await assertSandboxInheritance(ports[0], forbiddenPort, join(root, 'native-inherited-failure.json'));
   // Source-only artifact proof is repeated inside the inherited boundary.
@@ -82,7 +83,7 @@ async function inside(root) {
   let gameDependencies;
   if (withGame) {
     phase = 'game-dependencies';
-    const before = assertGameSource(gameSource);
+    const before = sourceAdmission(gameSource);
     const userConfig = join(root, 'npm-user.rc'), globalConfig = join(root, 'npm-global.rc');
     writeFileSync(userConfig, '', { flag: 'wx', mode: 0o600 });
     writeFileSync(globalConfig, '', { flag: 'wx', mode: 0o600 });
@@ -92,7 +93,7 @@ async function inside(root) {
         NPM_CONFIG_LOGS_MAX: '0', NPM_CONFIG_LOGS_DIR: join(root, 'npm-logs'), NPM_CONFIG_UPDATE_NOTIFIER: 'false',
       },
     });
-    const after = assertGameSource(gameSource);
+    const after = sourceAdmission(gameSource);
     if (after.lockSha256 !== before.lockSha256) fail('Wowngeon lockfile changed during offline dependency installation.');
     gameDependencies = { ...after, verification: 'npm-ci-offline-ignore-scripts' };
   }
@@ -216,12 +217,12 @@ async function inside(root) {
         timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       }).trim();
       if (gameCount !== 't') fail('Wowngeon private database identity/challenge evidence or zero-money assertion failed.');
-      assertGameAlive(); assertGameSource(gameSource);
+      assertGameAlive(); sourceAdmission(gameSource);
     }
     if (invoiceRpc && (invoiceRpc.counts.addresses !== 1 || invoiceRpc.counts.refused !== 0 || invoiceRpc.counts.sendOrRelay !== 0)) fail('The local invoice RPC did not observe exactly one allocation and zero refused or send/relay calls.');
     if (failed || backend.exitCode !== null || backend.signalCode !== null) fail('The intended disposable backend exited before the database assertion completed.');
     writeFileSync(join(root, 'runtime-result.json'), JSON.stringify({ identities: expected, intendedBackendAlive: true,
-      ...(withGame ? { game: { source: GAME_SOURCE, dependencies: gameDependencies, intendedProcessAlive: true, databaseAssertions: true, linkedUsers: stage === 'game-login' || invoiceLinked ? 1 : 0 } } : {}),
+      ...(withGame ? { game: { source: gameDependencies.source, dependencies: gameDependencies, intendedProcessAlive: true, databaseAssertions: true, linkedUsers: stage === 'game-login' || invoiceLinked ? 1 : 0 } } : {}),
       ...(withInvoice ? { independentLocalFixture: true, pendingInvoices: 1, rpcDouble: { ...invoiceRpc.counts } } : {}),
       proxyObservedMatchedFinancialPaths: proxy.counts.matchedFinancialPaths }), { flag: 'wx', mode: 0o600 });
   } catch (error) { primary = error; }
@@ -253,6 +254,7 @@ async function main() {
   if (!['--check', '--browser-check', '--permissions', '--game-browser-check', '--game-login', '--invoice-browser-check', '--invoice-denial'].includes(mode) || !zipPath) fail('Use --check RELEASE_ZIP or --browser-check/--permissions RELEASE_ZIP CLEAN_PINNED_BACKEND_SOURCE PG_BIN; --game-browser-check/--game-login also require CLEAN_PINNED_GAME_SOURCE; separate --invoice-browser-check/--invoice-denial use an independent local RPC double.');
   const withInvoice = mode === '--invoice-denial' || mode === '--invoice-browser-check';
   const withGame = mode === '--game-login' || mode === '--game-browser-check' || withInvoice;
+  const sourceAdmission = withInvoice ? assertInvoiceGameSource : assertGameSource;
   if (process.platform !== 'darwin') fail('This explicit fundless release lane is macOS-only.');
   assertFundlessEnvironment();
   const root = mkdtempSync('/private/tmp/smirk-fundless-');
@@ -269,7 +271,7 @@ async function main() {
     if (mode !== '--check') {
       if (!source || !pgBin) fail('A clean pinned backend source and PostgreSQL binary directory are required.');
       assertBackendSource(source);
-      if (withGame) assertGameSource(gameSource);
+      if (withGame) sourceAdmission(gameSource);
       for (const file of ['initdb', 'pg_ctl', 'createdb', 'psql']) if (!existsSync(join(pgBin, file))) fail('Required PostgreSQL fixture tools are missing.');
       const { chromium } = require('@playwright/test');
       const browser = chromium.executablePath();

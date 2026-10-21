@@ -82,7 +82,22 @@ Signed events, bearer tokens and identity values stay in the page or private DB;
 only equality/count booleans leave them. No payment or payout is enabled. These
 game stages require their own source/privacy review before wallet execution.
 The independent child `--invoice-browser-check ZIP BACKEND_SOURCE PG_BIN GAME_SOURCE`
-uses the same exact release and pinned local sources, but explicitly selects a local credits-only
+uses the same exact release and backend, with its own fixed game source for standalone-invoice
+restoration. `GAME_SOURCE` and `assertGameSource` retain the original free/auth pin `6fca516`;
+`INVOICE_GAME_SOURCE` and `assertInvoiceGameSource` admit only reviewed invoice source `65a5f962`.
+Both wrappers share one private clean-source, lockfile, dotenv and npm-configuration guard. The
+operator supplies a directory, never an expected source commit. All child source checks and its
+runtime source evidence use the child wrapper; the original auth environment and zero-financial
+SQL remain unchanged. The explicit source-only cross-lane regression runs against local source
+fixtures, cloning them privately so it never dirties either reviewed worktree:
+
+```sh
+FUNDLESS_AUTH_GAME_SOURCE=/absolute/path/to/clean-auth-game \
+FUNDLESS_INVOICE_GAME_SOURCE=/absolute/path/to/clean-invoice-game \
+node --test packages/e2e/fixtures/fundless-game-source.test.mjs
+```
+
+The child explicitly selects a local credits-only
 checkout with a visible “Local invoice-denial fixture, not an official service” hosted-by label.
 It does not set an operated-product profile or use a public production origin. Its extra sandbox
 port belongs only to a refusing loopback RPC double. The double permits one fixed public recipient
