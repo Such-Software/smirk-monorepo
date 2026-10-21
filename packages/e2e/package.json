@@ -5,6 +5,7 @@
   "description": "Playwright end-to-end suite: drives the real extension (and later desktop) UI against a running backend. The client-release gate.",
   "type": "module",
   "scripts": {
+    "test:fundless-guards": "npm run build -w @such-software/smirk-dapp-api && node --import tsx --test fixtures/fundless-release.test.mjs fixtures/fundless-proxy.test.mjs fixtures/fundless-sandbox.test.mjs fixtures/fundless-browser-cleanup.test.mjs fixtures/fundless-provider.test.mjs && tsc -p tsconfig.fundless.json",
     "build:ext": "bash scripts/build-extension.sh",
     "test": "playwright test",
     "test:headed": "playwright test --headed",
@@ -17,6 +18,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.48.0",
+    "@types/node": "^24.19.2",
     "esbuild": "^0.21.5",
     "tsx": "^4.7.0"
   }

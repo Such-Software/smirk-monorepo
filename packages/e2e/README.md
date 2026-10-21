@@ -37,6 +37,67 @@ to UI test IDs need a rebuild. Preflight checks that the bundle targets the same
 backend as the tests and that its capabilities endpoint answers. A network error
 or wrong build refuses; it does not become a skipped success.
 
+## Exact-release disposable permission lane, macOS
+
+`scripts/fundless-release.mjs` selects the reviewed replacement run 11979 Chrome
+zip by its fixed SHA-256. It extracts into a new private temporary directory and
+reuses `proveBuild`; it never imports or edits the generated live candidate.
+The ordinary compiled-backend preflight remains unchanged. This separate lane
+instead drives the released pre-wallet Backend picker and verifies its stored
+loopback selection before creating a wallet.
+
+The source guard command includes a generic fresh Chromium cleanup regression,
+with no extension or wallet. `--check` launches no browser, backend or wallet:
+
+```sh
+npm run test:fundless-guards -w @smirk/e2e
+node packages/e2e/scripts/fundless-release.mjs --check /absolute/path/to/smirk-wallet-chrome-v0.3.1.zip
+```
+
+After source/privacy/cleanup review, use `--browser-check ZIP BACKEND_SOURCE PG_BIN`
+to build the clean pinned backend offline, start a private PostgreSQL cluster and
+exercise the real release's worker and pre-wallet backend selection. Its database
+must still have zero identities. `--permissions` with the same arguments adds
+fresh runtime wallet generation, Nostr denial/approval, explicit WOW
+denial/approval and same-origin return. It imports no mnemonic, seeds no origin
+grant and calls no payment or signing API. These scenarios do not establish
+Wowngeon login, account recovery, payments or Firefox compatibility.
+
+The declared approved client source is provenance metadata; matching the zip
+hash does not independently verify that source claim or a release signature.
+The backend pin is declared beside the release hash in
+`fixtures/fundless-release.mjs`. Provide a separate clean worktree at that pin,
+the PostgreSQL binary directory, the locked Node dependencies and installed
+Playwright Chromium. Cargo uses its existing dependency cache with `--offline`;
+missing cached inputs refuse rather than downloading inside the fixture. The
+shared Cargo/Rust toolchain caches are build inputs; the browser profile,
+database and backend working environment are fresh and private.
+The fixed owner-only compiler target cache is
+`~/Build/smirk-fundless/backend-d40bc7039ad9/target`; source cleanliness and locked
+offline Cargo validation run each time, then the regular backend binary is hashed.
+Only compiler output enters this cache. Runtime secrets, profiles and databases
+stay in the disposable directory or child environment.
+
+The backend, database and browser run under one inherited `sandbox-exec` policy:
+only the selected loopback TCP ports and Unix sockets under the new private
+fixture directory are permitted. `MAC_CHROMIUM_TMPDIR` keeps Chromium's
+Singleton/IPC sockets within that directory. A grandchild verifies allowed loopback plus denied unlisted TCP,
+external IPv4/IPv6 TCP, UDP and the resolver Unix socket. A launch-time proxy
+forwards only the fixture origins, refuses selected financial-path patterns and
+records only proxy-observed counters. It is secondary accounting, not proof of
+universal broadcast absence. Disabled backend features and private database
+assertions are separate evidence.
+Chromium resolver flags are secondary controls. Delegated DNS through system
+services is not qualified, so the proof claims connection containment, not zero
+public-hostname DNS queries. No production connection or registration is allowed.
+
+All child output is withheld. Existing capture guards and private reporters stay
+active. Profiles and sanitized test results remain in the disposable directory;
+raw backend/browser output is discarded. Fresh secrets exist only in memory, the child environment and the new
+wallet's own temporary storage. A pass is emitted after cleanup. Unknown owned
+process or database cleanup retains the fixture and refuses. Do not invoke
+this lane with an owner profile, existing-wallet inputs or a production environment.
+
 ## Run the v0.3.1 release run (every live area, recorded)
 
 `npm run test:live-v031 -w @smirk/e2e` runs every live area against the staged
