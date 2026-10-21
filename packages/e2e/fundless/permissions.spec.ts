@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type BrowserContext } from '@playwright/test';
 import { test } from '../fixtures/private-test.js';
+import { openGame, qualifyGameLogin } from './game-login.js';
+import { assertApproval } from './approval.js';
 
 const expect = test.expect;
 
@@ -53,7 +55,11 @@ test('released prewallet backend choice and explicit fresh permission qualificat
     if (!local) throw new Error('Runtime backend selection was not applied.');
     // Default stage ends before any wallet, key generation or registration.
     if (process.env.FUNDLESS_STAGE === 'browser-check') return;
-    if (process.env.FUNDLESS_STAGE !== 'permissions') throw new Error('An explicit qualification stage is required.');
+    const withGame = ['game-login', 'game-browser-check'].includes(process.env.FUNDLESS_STAGE ?? '');
+    if (withGame) stage = 'check real Tavern to lobby account entry before wallet creation';
+    const game = withGame ? await openGame(context) : undefined;
+    if (process.env.FUNDLESS_STAGE === 'game-browser-check') return;
+    if (!['permissions', 'game-login'].includes(process.env.FUNDLESS_STAGE ?? '')) throw new Error('An explicit qualification stage is required.');
     stage = 'create and verify a newly generated unfunded wallet';
     await wallet.getByTestId('onboarding-create-btn').click();
     await expect(wallet.getByTestId('onboarding-create-seed-word-0')).toBeVisible();
@@ -72,6 +78,11 @@ test('released prewallet backend choice and explicit fresh permission qualificat
     await wallet.getByTestId('onboarding-set-password-submit').click();
     await wallet.getByTestId('onboarding-setup-finish-btn').click({ timeout: 40_000 });
     await expect(wallet.getByTestId('bottom-nav')).toBeVisible({ timeout: 40_000 });
+    if (game) {
+      stage = 'exercise real Wowngeon login and wallet account continuity';
+      await qualifyGameLogin(context, game, password);
+      return;
+    }
     stage = 'exercise explicit permission denial and approval';
     const origin = await context.newPage();
     await origin.goto(process.env.FUNDLESS_ORIGIN_URL!);
@@ -100,6 +111,7 @@ test('released prewallet backend choice and explicit fresh permission qualificat
       if (await unlock.isVisible()) {
         await unlock.fill(password); await popup.getByRole('button', { name: 'Unlock', exact: true }).click();
       }
+      await assertApproval(popup, kind);
       await popup.getByRole('button', { name: approve ? 'Approve' : 'Deny', exact: true }).click();
       await expect.poll(() => popup.isClosed()).toBe(true);
       await origin.waitForFunction(() => (window as any).fixtureResult !== null);
@@ -126,7 +138,7 @@ test('released prewallet backend choice and explicit fresh permission qualificat
     expect(await origin.evaluate(() => (window as any).fixtureResult)).toEqual({ approved: true, hasWow: true, sameIdentity: true, localBackend: true });
     expect(prompts).toBe(4);
     await quiet();
-  } catch { throw new Error(`Fundless permission qualification failed during: ${stage}`); }
+  } catch (cause) { throw new Error(`Fundless permission qualification failed during: ${stage}`, { cause }); }
   finally {
     words.fill(''); password = '';
     await context?.close();

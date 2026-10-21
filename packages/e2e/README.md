@@ -63,6 +63,31 @@ denial/approval and same-origin return. It imports no mnemonic, seeds no origin
 grant and calls no payment or signing API. These scenarios do not establish
 Wowngeon login, account recovery, payments or Firefox compatibility.
 
+The separately reviewed `--game-browser-check ZIP BACKEND_SOURCE PG_BIN GAME_SOURCE`
+starts actual Wowngeon from the fixed clean source pin in `fixtures/fundless-game.mjs`,
+after an offline locked `npm ci` in its isolated `src`, with its own database in the new private cluster.
+The existing public `~/.npm` cache is an explicit build input. User/global npm
+configuration is disabled, project `.npmrc` refuses, installation output is
+withheld and any temporary npm logs are private and discarded. Source and lockfile
+remain unchanged; the result records the game source pin, lock SHA-256 and successful
+offline installation. A preexisting `node_modules` directory alone proves nothing.
+It replaces the synthetic origin with the game at the same selected local port,
+checks financially closed readiness and follows the real Tavern account link to
+the normally visible lobby Smirk control,
+then stops before wallet generation. `--game-login` with those arguments adds a
+fresh wallet and actual game button clicks: WOW denial, Nostr login-proof denial,
+explicit retry and successful NIP-98 verification, same-account reload, then
+wallet account adoption after removing only the new game session token.
+Signed events, bearer tokens and identity values stay in the page or private DB;
+only equality/count booleans leave them. No payment or payout is enabled. These
+game stages require their own source/privacy review before wallet execution.
+Every consent or signing popup must show its expected request heading and the
+exact public fixture origin before Approve or Deny; WOW consent also shows WOW.
+The existing refusing proxy leaves Socket.IO's real polling fallback available;
+it does not admit WebSocket upgrades. Backend and game liveness are checked before
+and after the browser and final bounded read-only DB assertions. Cleanup of both
+servers, browser descendants, private PostgreSQL and the fixture remains required.
+
 The declared approved client source is provenance metadata; matching the zip
 hash does not independently verify that source claim or a release signature.
 The backend pin is declared beside the release hash in
