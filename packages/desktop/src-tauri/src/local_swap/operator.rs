@@ -10,7 +10,8 @@
 //! checks the public enrolled profile only. Explicit `--execute` opens the same
 //! native custody and controller as the GUI, takes one exact stock offer, and
 //! observes it in that process. `observe --bid-id HEX` opens recovery-only.
-//! No generic RPC, credentials, paths, price changes or maker operations exist.
+//! `make` publishes once, then waits for one separately supplied public acceptance
+//! command in the same session. No generic RPC, credentials, paths or price changes exist.
 //!
 //! Exit, interruption or watch expiry never stops the engine or cancels a swap.
 //! Reopening cannot regain authoring. An uncertain POST is never retried here.
@@ -27,11 +28,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod maker;
+
 const WATCH_MAX: u64 = 86_400;
 const POLL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
+    Make,
     Take(MessageId),
     Observe(MessageId),
 }
@@ -87,6 +91,7 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
                 watch = Some(value.parse::<u64>().ok().filter(|n| (1..=WATCH_MAX).contains(n))
                     .ok_or("operator watch duration is outside one second through one day")?);
             }
+            Some("make") if operation.is_none() => operation = Some("make"),
             Some("take") if operation.is_none() => operation = Some("take"),
             Some("observe") if operation.is_none() => operation = Some("observe"),
             _ => return Err("unknown, conflicting or repeated operator argument; only public named operations are accepted".into()),
@@ -116,6 +121,7 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
         );
     }
     let operation = match (operation, offer, bid) {
+        (Some("make"), None, None) => Operation::Make,
         (Some("take"), Some(id), None) => {
             Operation::Take(MessageId::from_hex(&id).map_err(|e| e.to_string())?)
         }
@@ -124,7 +130,7 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
         }
         _ => {
             return Err(
-                "take requires one exact offer ID; observe requires one exact bid ID".into(),
+                "make accepts no identifier arguments; take requires an offer ID and observe requires a bid ID".into(),
             )
         }
     };
@@ -140,12 +146,17 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
 fn check_profile(profile: &Profile, options: &Options, now: u64) -> Result<()> {
     profile.validate(&options.selection)?;
     profile.validate_binding(&options.binding)?;
-    if matches!(options.operation, Operation::Take(_)) {
-        if profile.mandate.side != LocalSide::Taker {
-            return Err("operator take requires the reviewed local taker role".into());
+    if !matches!(options.operation, Operation::Observe(_)) {
+        let expected = if matches!(options.operation, Operation::Make) {
+            LocalSide::Maker
+        } else {
+            LocalSide::Taker
+        };
+        if profile.mandate.side != expected {
+            return Err("operator command requires its exact reviewed maker or taker role".into());
         }
         if now >= profile.mandate.valid_until || now >= profile.admission.valid_until {
-            return Err("operator take mandate or native admission has expired".into());
+            return Err("operator command mandate or native admission has expired".into());
         }
     }
     Ok(())
@@ -155,6 +166,15 @@ trait Host {
     fn inspect(&mut self, options: &Options) -> Result<Review>;
     fn open(&mut self, options: &Options) -> Result<Review>;
     fn take(&mut self, binding: &Binding, offer: MessageId) -> Result<Review>;
+    fn publish(&mut self, _: &Binding) -> Result<Review> {
+        Err("maker publication is unavailable in this host".into())
+    }
+    fn acceptance(&mut self) -> Result<Option<maker::Decision>> {
+        Err("maker acceptance input is unavailable in this host".into())
+    }
+    fn accept(&mut self, _: &Binding, _: MessageId) -> Result<Review> {
+        Err("maker acceptance is unavailable in this host".into())
+    }
     fn refresh(&mut self, binding: &Binding, bid: MessageId) -> Result<Review>;
     fn elapsed(&self) -> Duration;
     fn sleep(&mut self, duration: Duration);
@@ -164,6 +184,7 @@ struct NativeHost {
     app_data: PathBuf,
     state: native::NativeState,
     started: Instant,
+    acceptance: Option<maker::StdinDecision>,
 }
 impl NativeHost {
     fn action(&mut self, action: Action) -> Result<Review> {
@@ -188,6 +209,11 @@ impl Host for NativeHost {
             },
             binding: options.binding.clone(),
             recovery_only: matches!(options.operation, Operation::Observe(_)),
+            authoring_side: match options.operation {
+                Operation::Make => Some(LocalSide::Maker),
+                Operation::Take(_) => Some(LocalSide::Taker),
+                Operation::Observe(_) => None,
+            },
         })
     }
     fn take(&mut self, binding: &Binding, offer: MessageId) -> Result<Review> {
@@ -195,6 +221,29 @@ impl Host for NativeHost {
             binding: binding.clone(),
             operation: "take".into(),
             id: Some(offer.to_hex()),
+        })
+    }
+    fn publish(&mut self, binding: &Binding) -> Result<Review> {
+        self.action(Action::Command {
+            binding: binding.clone(),
+            operation: "publish".into(),
+            id: None,
+        })
+    }
+    fn acceptance(&mut self) -> Result<Option<maker::Decision>> {
+        if self.acceptance.is_none() {
+            self.acceptance = Some(maker::StdinDecision::start()?);
+        }
+        self.acceptance
+            .as_ref()
+            .ok_or("maker acceptance reader is unavailable")?
+            .poll()
+    }
+    fn accept(&mut self, binding: &Binding, bid: MessageId) -> Result<Review> {
+        self.action(Action::Command {
+            binding: binding.clone(),
+            operation: "accept".into(),
+            id: Some(bid.to_hex()),
         })
     }
     fn refresh(&mut self, binding: &Binding, bid: MessageId) -> Result<Review> {
@@ -226,6 +275,7 @@ fn check_view(view: &Review, options: &Options) -> Result<()> {
         || view.wallet_fingerprint != options.selection.wallet_fingerprint
         || view.network != "mainnet"
         || (matches!(options.operation, Operation::Take(_)) && view.side != "taker")
+        || (matches!(options.operation, Operation::Make) && view.side != "maker")
     {
         return Err("native operator result differs from the expected case, review, backend, wallet or role".into());
     }
@@ -246,6 +296,10 @@ fn execute(
     let opened = host.open(options)?;
     check_view(&opened, options)?;
     let bid = match options.operation {
+        Operation::Make => match maker::publish_and_accept(options, host, &opened, &mut report)? {
+            Some(bid) => bid,
+            None => return Ok(Stop::WatchDeadline),
+        },
         Operation::Take(offer) => {
             if opened.control != "authoring" || opened.offer_id.is_some() || opened.bid_id.is_some()
             {
@@ -318,7 +372,7 @@ fn write_public(output: &mut impl Write, value: &impl Serialize) -> Result<()> {
 pub(super) fn run(args: Vec<OsString>) -> Result<()> {
     let options = match parse(args)? {
         Parsed::Help => {
-            println!("smirk-local-swap-enroll operator [--check | --execute] --case-id HEX --expect-review HEX --backend HTTPS_URL --wallet-fingerprint ASCII take --offer-id HEX [--watch-seconds 1..86400]\n  Use observe --bid-id HEX for recovery-only observation. Check is the default and reads public profile data only. Explicit execution uses native custody. Exit never stops the engine. All peer reports remain unverified.");
+            println!("smirk-local-swap-enroll operator [--check | --execute] --case-id HEX --expect-review HEX --backend HTTPS_URL --wallet-fingerprint ASCII take --offer-id HEX [--watch-seconds 1..86400]\n  Use make for one publication and a separate bounded public stdin acceptance in the same session. Use observe --bid-id HEX for recovery-only observation. Check is the default and reads public profile data only. Explicit execution uses native custody. Exit never stops the engine. All peer reports remain unverified.");
             return Ok(());
         }
         Parsed::Options(options) => options,
@@ -328,6 +382,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         app_data: super::enrollment::fixed_app_data()?,
         state: native::NativeState::default(),
         started: Instant::now(),
+        acceptance: None,
     };
     let stdout = std::io::stdout();
     let mut output = stdout.lock();

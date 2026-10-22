@@ -528,6 +528,20 @@ Existing cases retain their original executable and identity; the new domain
 requires its own exact artifact and reviewed admission before use. Linux native
 custody remains closed.
 
+The default-off native operator also supports `make`. It publishes once, then
+waits for one bounded public JSON command on standard input, in the same live
+session. Acceptance requires `operation: "accept"` and exact `case_id`,
+`review_id`, `offer_id` and `bid_id` fields. The published offer must first be
+acknowledged, and the exact incoming bid requires a separate review before the
+operator supplies that command. The controller rechecks its peer, terms and
+received state before acceptance. No bid is selected or accepted automatically.
+
+Malformed input, closed input, publication uncertainty, expired authority or a
+failed acceptance stops the operator without retrying. The watch bound also
+applies while waiting for input. Process exit leaves the engine and durable
+records intact; reopening remains recovery-only. These source controls do not
+qualify a funded Maker case or packaged-wallet execution.
+
 Native host verification uses its separate Tauri manifest on macOS in both
 feature modes. The root Linux source job tests the portable controller; it does
 not qualify macOS kernel behavior or packaged wallet lifecycle. Admission retains

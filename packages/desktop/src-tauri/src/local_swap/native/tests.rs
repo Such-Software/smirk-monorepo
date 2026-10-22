@@ -459,8 +459,15 @@ fn reviewed_open_refuses_wrong_binding_and_missing_recovery_without_creating_a_c
     wrong.review_id = hex::encode([8u8; 32]);
     // Both refusals precede process/Keychain access. No real process is named
     // by this public fixture and no entry is enrolled.
-    assert!(open(&app, selection(), Some(&wrong), false).is_err());
-    assert!(open(&app, selection(), Some(&expected), true).is_err());
+    assert!(open(
+        &app,
+        selection(),
+        Some(&wrong),
+        false,
+        Some(LocalSide::Taker)
+    )
+    .is_err());
+    assert!(open(&app, selection(), Some(&expected), true, None).is_err());
     assert!(!root.join(format!("case-{}", expected.case_id)).exists());
     assert_eq!(fs::read(profile_path).unwrap(), before);
 }
@@ -536,4 +543,77 @@ fn compiled_peer_namespace_rejects_other_profile_and_seal_without_custody_access
             .is_err());
         }
     }
+}
+
+#[cfg(feature = "local-swap-operator")]
+#[test]
+fn actual_native_reviewed_gate_binds_both_roles_before_custody() {
+    let mut current = profile();
+    let binding = current.binding();
+    for side in [LocalSide::Maker, LocalSide::Taker] {
+        current.mandate.side = side;
+        assert!(
+            reviewed_open_guard(&current, Some(&binding), false, Some(side), || Ok(100)).is_ok()
+        );
+        let other = if side == LocalSide::Maker {
+            LocalSide::Taker
+        } else {
+            LocalSide::Maker
+        };
+        assert!(
+            reviewed_open_guard(&current, Some(&binding), false, Some(other), || panic!(
+                "wrong role reached clock"
+            ))
+            .is_err()
+        );
+        assert!(
+            reviewed_open_guard(&current, Some(&binding), true, Some(side), || panic!(
+                "mixed mode reached clock"
+            ))
+            .is_err()
+        );
+        assert!(
+            reviewed_open_guard(&current, Some(&binding), false, None, || panic!(
+                "missing role reached clock"
+            ))
+            .is_err()
+        );
+    }
+    current.mandate.valid_until = 1;
+    current.admission.valid_until = 1;
+    assert!(
+        reviewed_open_guard(&current, Some(&binding), true, None, || panic!(
+            "recovery checked expiry"
+        ))
+        .is_ok()
+    );
+    assert!(reviewed_open_guard(
+        &current,
+        Some(&binding),
+        false,
+        Some(current.mandate.side),
+        || Ok(100)
+    )
+    .is_err());
+    assert!(reviewed_open_guard(&current, None, false, None, || panic!(
+        "GUI checked operator expiry"
+    ))
+    .is_ok());
+    assert!(
+        reviewed_open_guard(&current, None, false, Some(LocalSide::Maker), || panic!(
+            "unbound role reached clock"
+        ))
+        .is_err()
+    );
+    let (_temp, app, root) = fixture_dir();
+    write_profile(&root, &public_profile());
+    assert!(open(
+        &app,
+        selection(),
+        Some(&binding),
+        false,
+        Some(LocalSide::Taker)
+    )
+    .is_err());
+    assert!(!root.join(format!("case-{}", binding.case_id)).exists());
 }

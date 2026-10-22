@@ -374,3 +374,299 @@ fn public_output_retains_io_cause_without_raw_error_body() {
     assert!(error.contains(&format!("{:?}", std::io::ErrorKind::BrokenPipe)));
     assert!(!error.contains("PUBLIC INVALID RAW ERROR BODY"));
 }
+
+fn maker_options(executing: bool) -> Options {
+    let mut args = arguments();
+    args.truncate(8);
+    args.push("make".into());
+    if executing {
+        args.push("--execute".into());
+    }
+    match parse(args).unwrap() {
+        Parsed::Options(value) => value,
+        _ => panic!("not options"),
+    }
+}
+
+fn maker_decision() -> maker::Decision {
+    serde_json::from_value(json!({"operation":"accept","case_id":hex::encode([1u8;32]),"review_id":hex::encode([9u8;32]),"offer_id":offer().to_hex(),"bid_id":bid().to_hex()})).unwrap()
+}
+
+struct MakerHost {
+    inner: FakeHost,
+    publication: usize,
+    inputs: usize,
+    accepts: usize,
+    input: Option<Result<maker::Decision>>,
+    fail_publish: bool,
+    fail_accept: bool,
+    bad_publication: bool,
+    bad_acceptance: bool,
+    expire_after_input: bool,
+    deadline_after_input: bool,
+    input_reader: Option<maker::StdinDecision>,
+}
+impl MakerHost {
+    fn new() -> Self {
+        let mut inner = FakeHost::new();
+        inner.profile.mandate.side = LocalSide::Maker;
+        Self {
+            inner,
+            publication: 0,
+            inputs: 0,
+            accepts: 0,
+            input: Some(Ok(maker_decision())),
+            fail_publish: false,
+            fail_accept: false,
+            bad_publication: false,
+            bad_acceptance: false,
+            expire_after_input: false,
+            deadline_after_input: false,
+            input_reader: None,
+        }
+    }
+}
+impl Host for MakerHost {
+    fn inspect(&mut self, options: &Options) -> Result<Review> {
+        self.inner.inspect(options)
+    }
+    fn open(&mut self, options: &Options) -> Result<Review> {
+        self.inner.open(options)
+    }
+    fn take(&mut self, _: &Binding, _: MessageId) -> Result<Review> {
+        panic!("Maker cannot take")
+    }
+    fn publish(&mut self, _: &Binding) -> Result<Review> {
+        assert!(self.inner.opened);
+        self.publication += 1;
+        if self.fail_publish {
+            self.inner.uncertain = true;
+            return Err("synthetic uncertain publication".into());
+        }
+        let mut view = self.inner.view("authoring", false, "unknown");
+        if !self.bad_publication {
+            view.offer_id = Some(offer().to_hex());
+        }
+        Ok(view)
+    }
+    fn acceptance(&mut self) -> Result<Option<maker::Decision>> {
+        self.inputs += 1;
+        if let Some(input) = &self.input_reader {
+            return input.poll();
+        }
+        if self.expire_after_input {
+            self.inner.profile.mandate.valid_until = 100;
+        }
+        if self.deadline_after_input {
+            self.inner.elapsed = Duration::from_secs(WATCH_MAX);
+        }
+        self.input.take().transpose()
+    }
+    fn accept(&mut self, _: &Binding, id: MessageId) -> Result<Review> {
+        assert_eq!(id, bid());
+        self.accepts += 1;
+        if self.fail_accept {
+            self.inner.uncertain = true;
+            return Err("synthetic uncertain acceptance".into());
+        }
+        let mut view = self.inner.view("authoring", true, "pending");
+        if self.bad_acceptance {
+            view.offer_id = Some(
+                MessageId::from_hex(&hex::encode([7u8; 28]))
+                    .unwrap()
+                    .to_hex(),
+            );
+        }
+        Ok(view)
+    }
+    fn refresh(&mut self, binding: &Binding, id: MessageId) -> Result<Review> {
+        self.inner.refresh(binding, id)
+    }
+    fn elapsed(&self) -> Duration {
+        self.inner.elapsed()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.inner.sleep(duration);
+    }
+}
+
+#[test]
+fn maker_default_check_has_no_publication_input_or_native_effects() {
+    let mut host = MakerHost::new();
+    assert!(execute(&maker_options(false), &mut host, |_| Ok(())).unwrap() == Stop::CheckOnly);
+    assert!(!host.inner.opened && host.publication == 0 && host.inputs == 0 && host.accepts == 0);
+}
+
+#[test]
+fn maker_requires_fresh_role_and_cannot_adopt_retained_authoring() {
+    for alter in 0..4 {
+        let mut host = MakerHost::new();
+        match alter {
+            0 => host.inner.profile.mandate.side = LocalSide::Taker,
+            1 => host.inner.persisted = true,
+            2 => host.inner.uncertain = true,
+            _ => host.inner.profile.admission.valid_until = 100,
+        }
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 0 && host.inputs == 0 && host.accepts == 0);
+    }
+}
+
+#[test]
+fn maker_publishes_then_accepts_one_exact_separate_decision_and_watches_same_session() {
+    let mut host = MakerHost::new();
+    let mut observed = vec![];
+    assert!(
+        execute(&maker_options(true), &mut host, |r| {
+            observed.push((r.offer_id.clone(), r.bid_id.clone()));
+            Ok(())
+        })
+        .unwrap()
+            == Stop::UnverifiedPeerReport
+    );
+    assert!(
+        host.publication == 1 && host.inputs == 1 && host.accepts == 1 && host.inner.refreshes > 0
+    );
+    assert!(observed
+        .iter()
+        .any(|(offer, bid)| offer.is_some() && bid.is_none()));
+    assert!(observed
+        .iter()
+        .any(|(offer, bid)| offer.is_some() && bid.is_some()));
+}
+
+#[test]
+fn maker_missing_or_uncertain_publication_never_reads_acceptance_or_retries() {
+    for missing in [false, true] {
+        let mut host = MakerHost::new();
+        host.fail_publish = !missing;
+        host.bad_publication = missing;
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 1 && host.inputs == 0 && host.accepts == 0);
+        host.fail_publish = false;
+        host.bad_publication = false;
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 1 && host.accepts == 0);
+    }
+}
+
+#[test]
+fn maker_separate_decision_must_match_case_review_offer_and_canonical_bid() {
+    for field in ["case_id", "review_id", "offer_id", "bid_id"] {
+        let mut value=serde_json::to_value(json!({"operation":"accept","case_id":hex::encode([1u8;32]),"review_id":hex::encode([9u8;32]),"offer_id":offer().to_hex(),"bid_id":bid().to_hex()})).unwrap();
+        value[field] = json!(if field == "bid_id" {
+            "0".repeat(56)
+        } else if field == "offer_id" {
+            "7".repeat(56)
+        } else {
+            "7".repeat(64)
+        });
+        let mut host = MakerHost::new();
+        host.input = Some(Ok(serde_json::from_value(value).unwrap()));
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 1 && host.accepts == 0 && host.inner.refreshes == 0);
+    }
+}
+
+#[test]
+fn maker_wait_is_bounded_and_input_cannot_cross_watch_or_mandate_expiry() {
+    let mut host = MakerHost::new();
+    host.input = None;
+    let mut options = maker_options(true);
+    options.watch = Duration::from_millis(250);
+    assert!(execute(&options, &mut host, |_| Ok(())).unwrap() == Stop::WatchDeadline);
+    assert!(host.publication == 1 && host.accepts == 0 && host.inner.elapsed == options.watch);
+    let mut host = MakerHost::new();
+    host.deadline_after_input = true;
+    assert!(execute(&options, &mut host, |_| Ok(())).unwrap() == Stop::WatchDeadline);
+    assert!(host.accepts == 0);
+    let mut host = MakerHost::new();
+    host.expire_after_input = true;
+    assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+    assert!(host.accepts == 0);
+}
+
+#[test]
+fn maker_input_or_output_failure_stops_before_acceptance() {
+    let mut host = MakerHost::new();
+    host.input = Some(Err("synthetic closed or malformed public input".into()));
+    assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+    assert!(host.publication == 1 && host.accepts == 0);
+    let mut host = MakerHost::new();
+    assert!(execute(&maker_options(true), &mut host, |r| {
+        if r.offer_id.is_some() {
+            Err("synthetic output failure".into())
+        } else {
+            Ok(())
+        }
+    })
+    .is_err());
+    assert!(host.publication == 1 && host.inputs == 0 && host.accepts == 0);
+}
+
+#[test]
+fn maker_uncertain_or_mismatched_acceptance_never_replays_or_observes_success() {
+    for bad in [false, true] {
+        let mut host = MakerHost::new();
+        host.bad_acceptance = bad;
+        host.fail_accept = !bad;
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 1 && host.accepts == 1 && host.inner.refreshes == 0);
+        host.bad_acceptance = false;
+        host.fail_accept = false;
+        assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+        assert!(host.publication == 1 && host.accepts == 1);
+    }
+}
+
+#[test]
+fn maker_identifiers_are_only_accepted_in_the_separate_decision() {
+    for extra in [
+        vec!["--offer-id", "public"],
+        vec!["--bid-id", "public"],
+        vec!["make"],
+        vec!["take"],
+        vec!["--profile", "/public"],
+    ] {
+        let mut args = arguments();
+        args.truncate(8);
+        args.push("make".into());
+        args.extend(extra.into_iter().map(OsString::from));
+        assert!(parse(args).is_err());
+    }
+}
+
+#[test]
+fn blocked_real_decision_worker_cannot_delay_the_main_watch() {
+    let (release, wait) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut host = MakerHost::new();
+    host.input_reader = Some(
+        maker::StdinDecision::spawn(move || {
+            let _ = wait.recv();
+            Ok(maker_decision())
+        })
+        .unwrap(),
+    );
+    let mut options = maker_options(true);
+    options.watch = Duration::from_millis(250);
+    assert!(execute(&options, &mut host, |_| Ok(())).unwrap() == Stop::WatchDeadline);
+    assert!(host.accepts == 0 && host.inner.elapsed == options.watch);
+    drop(host);
+    let _ = release.send(());
+}
+
+#[test]
+fn output_failure_after_acceptance_never_refreshes_or_reopens_authoring() {
+    let mut host = MakerHost::new();
+    assert!(execute(&maker_options(true), &mut host, |view| {
+        if view.bid_id.is_some() {
+            Err("synthetic accepted output failure".into())
+        } else {
+            Ok(())
+        }
+    })
+    .is_err());
+    assert!(host.publication == 1 && host.accepts == 1 && host.inner.refreshes == 0);
+    assert!(execute(&maker_options(true), &mut host, |_| Ok(())).is_err());
+    assert!(host.publication == 1 && host.accepts == 1);
+}

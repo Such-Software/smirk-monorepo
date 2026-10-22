@@ -264,29 +264,53 @@ pub(super) fn public_review(
     }
 }
 
+fn reviewed_open_guard(
+    profile: &Profile,
+    expected: Option<&Binding>,
+    recovery_only: bool,
+    authoring_side: Option<LocalSide>,
+    clock: impl FnOnce() -> Result<u64>,
+) -> Result<()> {
+    let Some(binding) = expected else {
+        return if authoring_side.is_none() && !recovery_only {
+            Ok(())
+        } else {
+            Err("operator role or recovery requires an exact reviewed binding".into())
+        };
+    };
+    // This boundary precedes process access and Keychain custody in open().
+    profile.validate_binding(binding)?;
+    match (authoring_side, recovery_only) {
+        (None, true) => Ok(()),
+        (Some(side), false) => {
+            if profile.mandate.side != side {
+                return Err(
+                    "reviewed operator authoring role differs from the enrolled profile".into(),
+                );
+            }
+            let current = clock()?;
+            if current >= profile.mandate.valid_until || current >= profile.admission.valid_until {
+                return Err("reviewed operator authoring mandate or admission has expired".into());
+            }
+            Ok(())
+        }
+        _ => Err("reviewed operator authoring and recovery modes conflict".into()),
+    }
+}
+
 fn open(
     app_data: &Path,
     selection: Selection,
     expected: Option<&Binding>,
     recovery_only: bool,
+    authoring_side: Option<LocalSide>,
 ) -> Result<Session> {
     if selection.backend.len() > 512 || selection.wallet_fingerprint.len() > 128 {
         return Err("selected backend or wallet fingerprint exceeds its public bound".into());
     }
     let (profile, profile_hash, root_id) = read_profile(app_data)?;
     profile.validate(&selection)?;
-    if let Some(binding) = expected {
-        // Must precede Keychain access, including a profile replacement between
-        // an operator's check and its subsequent execution.
-        profile.validate_binding(binding)?;
-        if !recovery_only
-            && (profile.mandate.side != LocalSide::Taker
-                || now()? >= profile.mandate.valid_until
-                || now()? >= profile.admission.valid_until)
-        {
-            return Err("reviewed operator take role or admission is unavailable".into());
-        }
-    }
+    reviewed_open_guard(&profile, expected, recovery_only, authoring_side, now)?;
     let root = app_data.join("local-swap-engine");
     let case_directory = root.join(format!("case-{}", hex::encode(profile.mandate.case_id)));
     if recovery_only {
@@ -372,12 +396,17 @@ fn attach(
     selection: Selection,
     expected: Option<Binding>,
     recovery_only: bool,
+    authoring_side: Option<LocalSide>,
 ) -> Result<Option<Review>> {
     if let Some(session) = &mut state.session {
         session.profile.validate(&selection)?;
-        if let Some(binding) = &expected {
-            session.profile.validate_binding(binding)?;
-        }
+        reviewed_open_guard(
+            &session.profile,
+            expected.as_ref(),
+            recovery_only,
+            authoring_side,
+            now,
+        )?;
         if recovery_only
             && !session
                 .controller
@@ -393,7 +422,13 @@ fn attach(
         }
         return session.view().map(Some);
     }
-    let session = open(app_data, selection, expected.as_ref(), recovery_only)?;
+    let session = open(
+        app_data,
+        selection,
+        expected.as_ref(),
+        recovery_only,
+        authoring_side,
+    )?;
     let view = session.view()?;
     state.session = Some(session);
     Ok(Some(view))
@@ -405,14 +440,22 @@ pub(super) fn operate(
     action: Action,
 ) -> Result<Option<Review>> {
     match action {
-        Action::Open(selection) => return attach(state, app_data, selection, None, false),
+        Action::Open(selection) => return attach(state, app_data, selection, None, false, None),
         #[cfg(feature = "local-swap-operator")]
         Action::OpenReviewed {
             selection,
             binding,
             recovery_only,
+            authoring_side,
         } => {
-            return attach(state, app_data, selection, Some(binding), recovery_only);
+            return attach(
+                state,
+                app_data,
+                selection,
+                Some(binding),
+                recovery_only,
+                authoring_side,
+            );
         }
         _ => {}
     }

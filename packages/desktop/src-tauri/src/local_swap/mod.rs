@@ -129,6 +129,7 @@ enum Action {
         selection: Selection,
         binding: Binding,
         recovery_only: bool,
+        authoring_side: Option<basicswap_desktop_engine::LocalSide>,
     },
     Command {
         binding: Binding,
