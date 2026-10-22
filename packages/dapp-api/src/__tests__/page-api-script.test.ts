@@ -122,6 +122,8 @@ interface SmirkApi {
   isInstalled: () => boolean;
   protocolVersion: () => number;
   isUnlocked: () => Promise<unknown>;
+  getNostrPublicKey: () => Promise<unknown>;
+  signNostrEvent: (event: unknown) => Promise<unknown>;
   connect: (assets: unknown) => Promise<unknown>;
   getAddresses: (assets: unknown) => Promise<unknown>;
   getPublicKeys: (assets: unknown) => Promise<unknown>;
@@ -219,6 +221,48 @@ function evalInSandbox(transport: InjectionTransport): SandboxResult {
 }
 
 describe('getPageApiInjectionScript — behaviour', () => {
+
+  for (const transport of [
+    { kind: 'tauri', event: 'smirk:dapp:rpc' },
+    { kind: 'postMessage', channel: 'smirk:rpc' },
+    { kind: 'capacitor', bridgeName: 'SmirkBrowserBridge' },
+  ] as const) {
+    it(`${transport.kind}: Nostr identity and sign-in proof use wallet approval responses`, async () => {
+      const sandbox = evalInSandbox(transport);
+      const requests = (): Array<Record<string, unknown>> => {
+        if (transport.kind === 'tauri') return sandbox.tauriEmits.map((row) => row.payload as Record<string, unknown>);
+        if (transport.kind === 'capacitor') return sandbox.capacitorSends.map((row) => JSON.parse(row) as Record<string, unknown>);
+        return sandbox.posted.map((row) => (row.message as { payload: Record<string, unknown> }).payload);
+      };
+      // Exposing methods neither reads an identity nor grants signing consent.
+      assert.deepEqual(requests(), []);
+      const identity = sandbox.window.smirk!.getNostrPublicKey();
+      const identityRequest = requests().at(-1)!;
+      assert.equal(identityRequest.method, 'getNostrPublicKey');
+      assertJsonEqual(identityRequest.params, {});
+      let identityReturned = false;
+      void identity.then(() => { identityReturned = true; });
+      await Promise.resolve();
+      assert.equal(identityReturned, false);
+      const pubkey = 'ab'.repeat(32);
+      sandbox.deliverResponse({ type: 'SMIRK_RESPONSE', v: 1, id: identityRequest.id, result: pubkey });
+      assert.equal(await identity, pubkey);
+      const event = { kind: 27235, content: '', tags: [['u', 'https://example.test/verify'], ['method', 'POST'], ['payload', 'cd'.repeat(32)]] };
+      const proof = sandbox.window.smirk!.signNostrEvent(event);
+      const proofRequest = requests().at(-1)!;
+      assert.equal(proofRequest.method, 'signNostrEvent');
+      assertJsonEqual(proofRequest.params, { event });
+      assert.notEqual(proofRequest.id, identityRequest.id);
+      const signed = { ...event, pubkey, id: 'ef'.repeat(32), sig: '01'.repeat(64) };
+      sandbox.deliverResponse({ type: 'SMIRK_RESPONSE', v: 1, id: proofRequest.id, result: signed });
+      assertJsonEqual(await proof, signed);
+      const denied = sandbox.window.smirk!.signNostrEvent(event);
+      const deniedRequest = requests().at(-1)!;
+      sandbox.deliverResponse({ type: 'SMIRK_RESPONSE', v: 1, id: deniedRequest.id, error: { code: 'USER_REJECTED', message: 'Signing declined' } });
+      await assert.rejects(denied, (error: unknown) => (error as { code?: string }).code === 'USER_REJECTED');
+    });
+  }
+
   // --------------------------------------------------------------
   // window.smirk surface
   // --------------------------------------------------------------

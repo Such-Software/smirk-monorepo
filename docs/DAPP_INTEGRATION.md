@@ -49,7 +49,7 @@ This table describes checked-in source, not store availability.
 | Core connect, keys, addresses, message signing, payment, tip claim | Installed | Injected | Dapp installs iframe adapter |
 | `disconnect`, `isConnected` | Installed | Absent | Installed by iframe adapter |
 | `getBackend` | Installed | Absent | Absent |
-| Nostr identity and event signing | Installed | Absent | Absent |
+| Nostr identity and event signing | Installed | Injected | Absent |
 | App encryption methods | Installed | Absent | Absent |
 | NIP-07 `window.nostr` provider | Installed if unclaimed | Absent | Absent |
 
@@ -57,6 +57,11 @@ The core methods are `connect`, `getPublicKeys`, `getAddresses`, `signMessage`,
 `signIn`, `requestPayment`, and `claimPublicTip`. Payments support BTC, LTC, XMR, and WOW;
 the dapp payment method does not support Grin. The wallet-side dispatcher knows
 more methods than the embedded page adapters currently expose.
+
+The native desktop Nostr methods forward to the same wallet-side identity grant
+and event-signing approvals as the extension. Their presence does not grant
+identity access or signing consent. Released v0.3.1 desktop artifacts predate these
+native methods; a source fix alone does not update an installed app.
 
 Do not use a package version or wallet release number as a substitute for feature
 detection. The full page API's `version` and the embedded API's

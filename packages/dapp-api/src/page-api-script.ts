@@ -155,6 +155,8 @@ export function getPageApiInjectionScript(
     '  isInstalled: function(){ return true; },',
     '  protocolVersion: function(){ return 1; },',
     '  isUnlocked: function(){ return makeRequest("isUnlocked"); },',
+    '  getNostrPublicKey: function(){ return makeRequest("getNostrPublicKey", {}); },',
+    '  signNostrEvent: function(event){ return makeRequest("signNostrEvent", { event: event }); },',
     '  connect: function(assets){ return makeRequest("connect", { assets: assets }); },',
     '  getAddresses: function(assets){ return makeRequest("getAddresses", { assets: assets }); },',
     '  getPublicKeys: function(assets){ return makeRequest("getPublicKeys", { assets: assets }); },',
