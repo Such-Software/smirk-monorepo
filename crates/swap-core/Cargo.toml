@@ -27,6 +27,9 @@ basicswap-proof-verification = ["basicswap-negotiation", "dep:cc"]
 # Offline volatile follower signature policy only; secret proof/adaptor production is closed.
 basicswap-secret-capsule = ["basicswap-proof-verification", "basicswap-ltc-graph"]
 
+# Inert dedicated-key storage contract and B2 public binding, no signing or funding.
+basicswap-protocol-vault = ["basicswap-proof-verification", "basicswap-ltc-graph"]
+
 basicswap-settlement-state = ["basicswap-interop"]
 
 browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]

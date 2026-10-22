@@ -760,3 +760,7 @@ fn refused_incomplete_and_expired_checks_retain_the_clock_watermark() {
 #[cfg(feature = "basicswap-proof-verification")]
 #[path = "verified_proof_tests.rs"]
 mod verified_proofs;
+
+#[cfg(feature = "basicswap-protocol-vault")]
+#[path = "protocol_vault_tests.rs"]
+mod protocol_vault_tests;

@@ -205,6 +205,15 @@ jobs:
           cargo clippy --locked -p swap-core --features basicswap-secret-capsule --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --features basicswap-secret-capsule --target wasm32-unknown-unknown --no-deps -- -D warnings
 
+      - name: Closed protocol vault and B2 statements (fundless)
+        run: |
+          ulimit -c 0
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-protocol-vault --lib
+          cargo test --locked -p swap-core --features basicswap-protocol-vault --doc
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault --target wasm32-unknown-unknown --no-deps -- -D warnings
+
       - name: BasicSwap reference compatibility (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'

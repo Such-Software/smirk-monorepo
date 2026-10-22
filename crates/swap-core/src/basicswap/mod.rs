@@ -12,12 +12,16 @@ mod envelope;
 mod messages;
 #[cfg(feature = "basicswap-negotiation")]
 pub mod negotiation;
+#[cfg(feature = "basicswap-protocol-vault")]
+pub mod otves_statement;
 mod outbound;
 pub mod outbox;
+#[cfg(feature = "basicswap-protocol-vault")]
+pub mod protocol_vault;
 mod publication;
+mod routes;
 #[cfg(feature = "basicswap-secret-capsule")]
 pub mod secret_capsule;
-mod routes;
 #[cfg(unix)]
 mod store;
 #[cfg(feature = "basicswap-proof-verification")]

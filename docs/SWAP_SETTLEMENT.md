@@ -10,6 +10,10 @@ do not establish readiness.
 
 ## Target and reference
 
+v0.3.2 requires native Rust/WASM settlement in both the desktop application and
+the browser extension. The local BasicSwap engine is an interoperability and
+qualification harness, not a substitute release implementation.
+
 The first complete target is WOW/LTC against an unmodified BasicSwap peer, including
 both offer directions and both Smirk participant roles. Initial settlement qualification
 targets adaptor protocol version 7; observing a version 6 offer does not admit
@@ -229,7 +233,7 @@ availability until it is tested.
 
 ## Local desktop execution
 
-The first controlled desktop integration may reuse the pinned full BasicSwap
+The controlled desktop qualification harness may reuse the pinned full BasicSwap
 engine in a dedicated local process. Its database, coin interfaces, action queue,
 chain watchers and recovery procedures remain intact. Smirk controls only named,
 bounded operations through a native adapter. The engine uses dedicated local swap
@@ -868,3 +872,47 @@ publication closes that command path. The older active-offer producer does
 not support the new epoch or accumulated history, so it is not a fallback;
 separate reviewed support or retirement is required. This workflow never
 extends an offer, command deadline, inventory receipt or budget allowance.
+
+## Closed protocol vault and B2 statement
+
+The default-off `basicswap-protocol-vault` feature defines a dedicated session
+ECDSA key vault and immutable public B2 statement encoding. It does not implement
+OtVES nonce production, DLEAG production, signing dispatch or funding. Both roles
+and directions derive the statement from the authenticated initial negotiation,
+follower parent, Accept, the counterparty's verified DLEAG and a canonical graph.
+The statement fixes the mainnet/protocol/role/purpose, session and message IDs,
+messaging identities, both sender-specific route keys, shortest retained deadline, committed signing key,
+counterparty encryption key, original sighash and graph digest. The graph digest
+covers length-prefixed consensus lock, refund, refund-spend, swipe and claim
+transactions followed by both scripts. This freezes encoding B2 only, not a nonce
+profile implementation or a claim of generic stock DLEQ soundness. B2 explicitly
+replaces the proposed single-route B1 encoding: its statement domain is `statement/v2`,
+encoding version is 2, and it binds leader then follower route keys. Each authenticated
+parent is checked against its sender's route. The graph domain stays `graph/v1`.
+Future nonce tags and vectors require separate review against B2.
+
+The vault generates its own dedicated role key from cryptographic entropy and
+commits an authenticated versioned checkpoint with exact readback before returning
+a public descriptor. Its separate store contract requires atomic revision CAS and
+an adapter-issued writer fencing token checked atomically at commit. The lease
+must cover that store, detect replacement and report release uncertainty. This
+slice supplies **no platform store/lease adapter**. Disposable memory tests prove
+ordering and refusal properties, not physical durability or crash-safe ownership.
+A wrapping protector is memory-only; dedicated role keys have no import/export,
+clone, debug or serialization API. Private checkpoint DTO buffers are zeroized;
+this is not a blanket compiler/register or operating-system erasure guarantee.
+
+A reservation durably binds one role-fixed slot, exact statement, key reference
+and encoding profile before returning an inert handle. There is no production
+materializer. Tests alone exercise unknown-before-computation and exact public
+bytes committed before exposure. Cancellation, stale revisions, lost leases and
+ambiguous commit/readback poison the active handle. The key remains internal for
+future separately reviewed claim/swipe support, not tied to a transient MSG3
+handle. Reopen always returns observation/recovery requirements, never authoring.
+The existing EffectJournal RecoveryOnly rule and ephemeral capsule are unchanged.
+
+AEAD, fencing and same-store CAS do not detect a valid older backup or a second
+cloned store. Every public descriptor and observation reports funding readiness
+false. Platform freshness, rollback/restore reconciliation, durable leases,
+operation-specific resume and recovery producers still require independent review
+before either desktop or extension funding can be admitted.
