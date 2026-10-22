@@ -667,3 +667,42 @@ Fundless coverage is in `scripts/tests/test_basicswap_completed_case.py` and its
 Node guard. The explicit `--reference <checkout>` lane requires the exact pinned
 BasicSwap commit and schema hashes and uses only an in-memory database. Missing
 or mismatching reference inputs refuse rather than silently skip.
+
+### Completed history beside a separately enrolled controlled case
+
+`scripts/verify-basicswap-completed-history.py` is a read-only admission primitive,
+not a financial controller. Its default CLI checks four exact retained references
+(source, canonical archive review, intent and completion) and a distinct public
+native enrollment. It loads the original archive source and its exact retirement
+and stock-maker pair at their retained locations. The original archive command
+and recognition rule are unchanged: recognition still refuses a new active root.
+The new validator checks the archived opaque inode/hash snapshot without requiring
+that distinct current root to be absent. It never reads the new journal or changes
+old records, Keychain entries, reservations or financial deadlines.
+
+The first supported successor is native Maker peer A, LTC for WOW, against stock
+Taker peer B on the same reviewed processes, profiles and identities. New case and
+review IDs, root inode, public profile and enrollment intent/receipt chain are
+explicit. `load_completed(refs, successor, home)` returns the validated profile and
+old baseline; it does not replace fresh native admission, wallet inventory,
+conservative campaign allocation, custody review or the operator's own checks.
+
+`snapshot(baseline, peer)` reuses the unchanged public SQL projection. Its caller
+must separately admit the read and prove the current process/profile owner.
+`check_delta` requires every old row to remain byte-equivalent under canonical
+public JSON, then admits only a named stage: `baseline_only`, `new_offer_only`,
+`new_sent_bid` on B, or `new_received_bid` on A. Exact new IDs, per-peer offer times,
+full amounts, addresses, CSV locks and observed fee rates are bound to the new
+profile. LTC must equal its selected rate; WOW remains capped because the pinned
+stock parser ignores its advertised fee selection. Unknown rows, transactions,
+actions including inactive/future actions, prefunding and altered old rows refuse.
+A B sent acknowledgment never establishes receipt by A. Initial inactive role and
+progress NULLs are accepted only in those two narrow bid stages; all public swap
+transaction fields must still be NULL.
+
+Portable tests exercise archived-file preservation, new enrollment separation and
+strict stage deltas. The explicit `--reference` lane requires the clean pinned
+BasicSwap source and executes its actual constructor-field extraction,
+`saveBidInSession`, SQLite schema/query and public projection with synthetic
+in-memory data. Missing or changed reference input refuses rather than skipping.
+No test starts a stock instance, signs, contacts a peer or grants financial authority.

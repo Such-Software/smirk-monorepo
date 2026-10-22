@@ -222,6 +222,8 @@ jobs:
             --reference "$RUNNER_TEMP/basicswap-reference"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_completed_case.py \
             --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_completed_history.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
 
       - name: Actual BasicSwap LTCInterface public graph differential (fundless)
         env:
