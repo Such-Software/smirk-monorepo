@@ -618,8 +618,8 @@ funded recovery or settlement execution is qualified by these checks.
    around the offline offer/revocation constructors before enabling maker
    publication. Keep messaging, per-route signing and spending keys separate.
 2. Specify the complete WOW/LTC transaction graph against the pinned BasicSwap
-   adaptor protocol, including both commercial directions, key-release proofs,
-   refund/compensation paths and split-proof message binding. Verify current
+   adaptor protocol. Cover both commercial directions, proofs for secret release,
+   refunds, compensation and split-proof message binding. Verify current
    mainnet consensus acceptance before wallet activation.
 3. For interactive multiparty signatures, persist nonce consumption before
    releasing a signing response and prevent reuse across retries, tabs and
