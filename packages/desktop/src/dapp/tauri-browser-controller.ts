@@ -98,6 +98,10 @@ export const TAURI_DAPP_RPC_EVENT = 'smirk:dapp:rpc';
  */
 export class TauriBrowserController implements DappBrowserController {
   private opened = false;
+  private lifecycleRequest: 'open' | 'close' = 'close';
+  private lifecycleResult: Promise<void> = Promise.resolve();
+  private lifecycleSerial = 0;
+  private lifecycleBlocked = false;
   private subscribers = new Set<(s: BrowserSnapshot) => void>();
   private pageRequestHandler: PageRequestHandler | null = null;
   private snapshotUnlisten: (() => void) | null = null;
@@ -105,24 +109,53 @@ export class TauriBrowserController implements DappBrowserController {
   private latestSnapshot: BrowserSnapshot | null = null;
   private setRectTimer: number | null = null;
   private pendingRect: BrowserFrameRect | null = null;
+  private frameUpdates: Promise<unknown> = Promise.resolve();
 
   // --------------------------------------------------------------------
   // Lifecycle
   // --------------------------------------------------------------------
 
   async open(): Promise<void> {
-    if (this.opened) return;
-    await invoke(CMD_OPEN);
-    this.opened = true;
-    await this.attachListeners();
+    if (this.lifecycleRequest === 'open') return this.lifecycleResult;
+    this.lifecycleRequest = 'open';
+    const serial = ++this.lifecycleSerial;
+    this.opened = false;
+    const result = this.queueFrameTask(async () => {
+      try {
+        if (this.lifecycleBlocked) throw new NotSupportedError('open', 'native lifecycle is uncertain; close() must succeed first');
+        await invoke(CMD_OPEN);
+        await this.attachListeners();
+        if (serial === this.lifecycleSerial) this.opened = true;
+      } catch (error) {
+        this.lifecycleBlocked = true;
+        this.detachListeners();
+        throw error;
+      }
+    });
+    this.lifecycleResult = result;
+    return result;
   }
 
   async close(): Promise<void> {
-    if (!this.opened) return;
-    this.detachListeners();
-    await invoke(CMD_CLOSE);
+    if (this.lifecycleRequest === 'close' && !this.lifecycleBlocked) return this.lifecycleResult;
+    this.lifecycleRequest = 'close';
+    ++this.lifecycleSerial;
     this.opened = false;
-    this.latestSnapshot = null;
+    this.cancelFrameRect();
+    const result = this.queueFrameTask(async () => {
+      this.detachListeners();
+      try {
+        await invoke(CMD_CLOSE);
+        this.lifecycleBlocked = false;
+      } catch (error) {
+        this.lifecycleBlocked = true;
+        throw error;
+      } finally {
+        this.latestSnapshot = null;
+      }
+    });
+    this.lifecycleResult = result;
+    return result;
   }
 
   // --------------------------------------------------------------------
@@ -195,37 +228,43 @@ export class TauriBrowserController implements DappBrowserController {
   // --------------------------------------------------------------------
 
   async setFrameRect(rect: BrowserFrameRect): Promise<void> {
-    this.pendingRect = rect;
+    this.assertOpen('setFrameRect');
+    this.pendingRect = { ...rect };
     if (this.setRectTimer !== null) return;
-    // 120 ms trailing-edge debounce. At 16 ms (one animation frame)
-    // a continuous wallet-window drag-resize fires ~60 `invoke`s per
-    // second, and the matching `set_size` calls on the embedded
-    // `WebviewWindow` race WebKitGTK's GL compositor surface
-    // creation. Symptom is the embedded webview rendering as a
-    // solid-black framebuffer until the tab is destroyed. 120 ms
-    // caps it at ~8/s during drag, well below the threshold the
-    // upstream issues (tauri#10011, tauri#13157) document, and the
-    // trailing-edge call still fires within one perceptible delay
-    // tick of the user releasing the mouse. The visible position
-    // lag during the drag is acceptable for a wallet UI; the alter-
-    // native (surface crash) is not.
-    this.setRectTimer = window.setTimeout(async () => {
+    // Coalesce resize measurements. Hide cancels the pending measurement;
+    // all native frame commands share one queue, including an in-flight rect.
+    this.setRectTimer = window.setTimeout(() => {
       this.setRectTimer = null;
       const next = this.pendingRect;
       this.pendingRect = null;
-      if (!next) return;
-      try {
-        await invoke(CMD_SET_FRAME_RECT, { rect: next });
-      } catch (e) {
-        // Repositioning failures are non-fatal: log + keep going.
+      if (!next || !this.opened) return;
+      void this.queueFrameCommand(CMD_SET_FRAME_RECT, { rect: next }).catch((e) => {
         console.warn('[TauriBrowserController] setFrameRect failed:', e);
-      }
+      });
     }, 120);
   }
 
   async hideFrame(): Promise<void> {
     this.assertOpen('hideFrame');
-    await invoke(CMD_HIDE_FRAME);
+    this.cancelFrameRect();
+    await this.queueFrameCommand(CMD_HIDE_FRAME);
+  }
+
+  private cancelFrameRect(): void {
+    if (this.setRectTimer !== null) window.clearTimeout(this.setRectTimer);
+    this.setRectTimer = null;
+    this.pendingRect = null;
+  }
+
+  private queueFrameCommand(command: string, args?: Record<string, unknown>): Promise<unknown> {
+    return this.queueFrameTask(() => invoke(command, args));
+  }
+
+  private queueFrameTask<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.frameUpdates.then(task);
+    // A failed operation must not strand a later explicit hide or close.
+    this.frameUpdates = result.catch(() => undefined);
+    return result;
   }
 
   // --------------------------------------------------------------------

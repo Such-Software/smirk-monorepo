@@ -90,6 +90,9 @@ import { BrowserTabStrip } from './BrowserTabStrip';
 import { BrowserUrlBar } from './BrowserUrlBar';
 
 export interface BrowserShellProps {
+  /** Suspend the native page while wallet-owned approval UI is visible. */
+  readonly frameVisible?: boolean;
+
   /**
    * The controller backing this shell. The shell calls `subscribe()`
    * on mount and unsubscribes on unmount; lifecycle (`open` / `close`)
@@ -144,7 +147,7 @@ export function BrowserShell(props: BrowserShellProps): JSX.Element {
   // re-measure on window resize and whenever the tab strip's
   // visibility changes (which moves the frame's `y` by ~28px).
   const frameRef = useRef<HTMLDivElement | null>(null);
-  useFrameRect(frameRef, props.controller, snapshot?.tabs.length ?? 0);
+  useFrameRect(frameRef, props.controller, snapshot?.tabs.length ?? 0, props.frameVisible !== false);
 
   return (
     <div
@@ -251,12 +254,21 @@ function useFrameRect(
   frameRef: RefObject<HTMLDivElement>,
   controller: DappBrowserController,
   tabCount: number,
+  visible: boolean,
 ): void {
   useEffect(() => {
     const el = frameRef.current;
     if (!el) return;
 
+    if (!visible || tabCount === 0) {
+      void controller.setFrameRect({ x: 0, y: 0, width: 0, height: 0 }).catch(() => undefined);
+      void controller.hideFrame().catch(() => undefined);
+      return;
+    }
+
+    let cancelled = false;
     const push = () => {
+      if (cancelled) return;
       const rect = el.getBoundingClientRect();
       void controller.setFrameRect({
         x: rect.left,
@@ -274,13 +286,14 @@ function useFrameRect(
     window.addEventListener('resize', push);
 
     return () => {
+      cancelled = true;
       observer?.disconnect();
       window.removeEventListener('resize', push);
     };
     // `tabCount` is in the deps because hiding/showing the tab strip
     // changes our `y` offset; ResizeObserver fires for size changes
     // but not necessarily position-only changes, so be explicit.
-  }, [frameRef, controller, tabCount]);
+  }, [frameRef, controller, tabCount, visible]);
 
   // Release the frame when the shell goes away. Deliberately its own
   // effect: the measuring effect above re-runs on every `tabCount`

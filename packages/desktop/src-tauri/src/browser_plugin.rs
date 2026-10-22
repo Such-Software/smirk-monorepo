@@ -57,9 +57,13 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
     webview::{WebviewWindow, WebviewWindowBuilder},
-    AppHandle, Emitter, Listener, LogicalPosition, LogicalSize, Manager, Runtime, WebviewUrl, Wry,
+    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl,
+    Wry,
 };
 use url::Url;
+
+#[path = "browser_layout.rs"]
+mod layout;
 
 /// Width of a "0×0" tab: Tauri/wry on some platforms rejects truly
 /// zero-sized windows, so we floor at 1px. Visually still invisible.
@@ -159,6 +163,11 @@ pub struct BrowserPluginState {
 #[derive(Default)]
 struct BrowserPluginInner {
     opened: bool,
+    closing: bool,
+    generation: u64,
+    // Resource ownership survives logical tab removal and failed native close.
+    native_tabs: std::collections::HashSet<String>,
+    pending_tabs: HashMap<String, u64>,
     init_scripts: Vec<String>,
     tabs: HashMap<String, BrowserTab>,
     active_tab: Option<String>,
@@ -173,13 +182,6 @@ struct BrowserPluginInner {
     /// route back into.
     pending_page_requests: HashMap<u64, String>,
     next_request_id: u64,
-    /// Webview labels that have been `show()`n at least once. Recorded
-    /// for first-mount discovery only: `apply_rect` re-runs hide/show
-    /// on every application, because the hide is what reliably forces
-    /// WebKitGTK to re-issue `size_allocate` and recover its compositor
-    /// surface after a parent-window resize (tauri-apps/wry#1727
-    /// family).
-    shown_tabs: std::collections::HashSet<String>,
 }
 
 // ----------------------------------------------------------------------
@@ -189,14 +191,96 @@ struct BrowserPluginInner {
 // ----------------------------------------------------------------------
 
 impl BrowserPluginInner {
-    fn open(&mut self) {
+    fn open(&mut self) -> Result<(), String> {
+        if self.opened {
+            return Ok(());
+        }
+        if self.closing || !self.pending_tabs.is_empty() || !self.native_tabs.is_empty() {
+            return Err("browser close reconciliation required".to_string());
+        }
+        self.generation += 1;
         self.opened = true;
+        self.frame_rect = None;
+        Ok(())
     }
 
-    fn close(&mut self) {
+    fn require_open(&self) -> Result<(), String> {
+        if self.opened && !self.closing {
+            Ok(())
+        } else {
+            Err("browser is closed".to_string())
+        }
+    }
+
+    fn begin_close(&mut self) -> Vec<String> {
+        // Invalidate admissions before releasing the state lock for native work.
         self.opened = false;
-        self.tabs.clear();
+        self.closing = true;
+        self.generation += 1;
         self.active_tab = None;
+        self.frame_rect = None;
+        self.pending_page_requests.clear();
+        self.native_tabs.extend(self.tabs.keys().cloned());
+        self.native_tabs.iter().cloned().collect()
+    }
+
+    fn record_retired(&mut self, id: &str, result: &Result<(), String>) {
+        if result.is_ok() && !self.pending_tabs.contains_key(id) {
+            self.native_tabs.remove(id);
+            self.close_tab(id);
+        } else if result.is_err() {
+            self.native_tabs.insert(id.to_string());
+            self.opened = false;
+            self.closing = true;
+            self.active_tab = None;
+            self.frame_rect = None;
+        }
+    }
+
+    fn finish_close(&mut self) -> Result<(), String> {
+        if self.opened || !self.closing {
+            return Err("browser close completion superseded".to_string());
+        }
+        if !self.pending_tabs.is_empty() {
+            return Err("browser tab construction pending close reconciliation".to_string());
+        }
+        if !self.native_tabs.is_empty() {
+            return Err("browser native window close reconciliation required".to_string());
+        }
+        self.tabs.clear();
+        self.closing = false;
+        Ok(())
+    }
+
+    fn begin_tab(&mut self, url: Option<String>) -> Result<(String, u64), String> {
+        self.require_open()?;
+        let id = self.new_tab(url);
+        self.native_tabs.insert(id.clone());
+        self.pending_tabs.insert(id.clone(), self.generation);
+        Ok((id, self.generation))
+    }
+
+    fn finish_tab_build(
+        &mut self,
+        id: &str,
+        generation: u64,
+        surface: &impl layout::Surface,
+    ) -> Result<(), String> {
+        let ticket = self.pending_tabs.remove(id);
+        if self.opened
+            && !self.closing
+            && self.generation == generation
+            && ticket == Some(generation)
+            && self.tabs.contains_key(id)
+        {
+            return Ok(());
+        }
+        // The window was built hidden. Retire it before releasing the lock so
+        // an old construction cannot survive close or a later open generation.
+        let result = layout::retire(surface);
+        self.record_retired(id, &result);
+        result?;
+        Err("browser tab construction invalidated".to_string())
     }
 
     fn set_init_scripts(&mut self, scripts: Vec<String>) {
@@ -303,104 +387,86 @@ fn push_snapshot<R: Runtime>(app: &AppHandle<R>, state: &BrowserPluginInner) {
     }
 }
 
-/// Apply a frame rect (in wallet-content-area logical CSS px) to the
-/// given browser-tab `WebviewWindow`. Resolves the wallet's
-/// `inner_position()` (screen coords of the content area top-left),
-/// adds the rect offsets, and `set_position` the embedded window.
-///
-/// Hides the window if the rect collapses to zero (which is what
-/// the wallet UI signals when the user switches off the Browse tab).
-fn apply_rect<R: Runtime>(
-    app: &AppHandle<R>,
-    label: &str,
-    rect: &BrowserFrameRect,
-) -> Result<(), String> {
+/// Every placement reads the current active tab and measured slot. Hidden
+/// routes and approvals keep a zero slot, including during page-load callbacks.
+fn apply_rect<R: Runtime>(app: &AppHandle<R>, label: &str, raise: bool) -> Result<(), String> {
     let embedded = app
         .get_webview_window(label)
         .ok_or_else(|| format!("webview window not found: {}", label))?;
-
-    if rect.width <= 0.0 || rect.height <= 0.0 {
-        let _ = embedded.hide();
-        return Ok(());
-    }
-
     let main = app
         .get_webview_window(MAIN_WINDOW_LABEL)
-        .ok_or_else(|| format!("main window '{}' not found", MAIN_WINDOW_LABEL))?;
-    let main_inner = main
-        .inner_position()
-        .map_err(|e| format!("inner_position: {}", e))?;
-    let scale = main
-        .scale_factor()
-        .map_err(|e| format!("scale_factor: {}", e))?;
-
-    // `inner_position()` is in PHYSICAL pixels (already scaled by the
-    // OS); `rect` is in LOGICAL CSS px. Convert physical → logical
-    // for the math, then hand the LogicalPosition to Tauri which
-    // scales back when calling the OS.
-    let main_inner_logical_x = main_inner.x as f64 / scale;
-    let main_inner_logical_y = main_inner.y as f64 / scale;
-
-    let target_x = main_inner_logical_x + rect.x;
-    let target_y = main_inner_logical_y + rect.y;
-
-    // Linux/WebKitGTK positioning sequence is order-sensitive. wry
-    // packs each top-level WebviewWindow's webview into a GtkBox
-    // (NOT a GtkFixed), so `set_size` only resizes the outer
-    // gtk::Window; the inner WebView widget's drawing area never
-    // gets a corresponding `size_allocate` call. The accelerated
-    // compositor then has a stale surface size and renders pure
-    // black on the next repaint. Forcing GTK to re-map (`show_all`
-    // → `size_allocate` on the whole tree) is the documented
-    // recovery; the trick is to do it WITHOUT teleporting the
-    // window to its GTK default position (0,0 screen coords).
-    //
-    // The order below (set_size while hidden, then show, then
-    // set_position) does exactly that: the size update is applied
-    // to the GtkWindow before the X11 remap, so when show() runs
-    // GTK allocates the inner widget at the right dimensions, and
-    // the subsequent set_position pins the now-correctly-sized
-    // window to the wallet's frame slot.
-    //
-    // The `shown_tabs` set is for first-mount discovery only; once
-    // shown we still re-show on every apply_rect because hide is
-    // what reliably triggers the size_allocate WebKitGTK needs to
-    // recover its compositor surface after a parent-window resize.
-    // Combined with the JS-side 120 ms debounce, this fires ~8x/s
-    // max during a drag (versus 60+ before), well below the
-    // upstream-tracked race threshold.
-    let size = LogicalSize::new(rect.width.max(MIN_SIZE), rect.height.max(MIN_SIZE));
-    let pos = LogicalPosition::new(target_x, target_y);
-
-    // The hide/show sandwich above is a WebKitGTK workaround, and Linux never
-    // reaches this code: main.ts routes Linux to the iframe controller and only
-    // macOS and Windows use these native tab windows. So the sandwich has only
-    // ever run where it is not needed, and it is not free there. On macOS it is
-    // orderOut:/orderFront: plus a WKWebView re-composite, applied once per
-    // `Moved` event at drag rate, which is exactly the reported stutter and the
-    // stale trailing frames: the overlay is always one event behind the parent.
-    //
-    // Do it only where it helps. Elsewhere just move the window, and show it
-    // when it is not already visible, which covers both a tab's first placement
-    // and a return from `hide_frame` (leaving and re-entering the Browse tab).
-    let needs_remap = cfg!(target_os = "linux") || !embedded.is_visible().unwrap_or(false);
-
-    if needs_remap {
-        let _ = embedded.hide();
-    }
-    embedded.set_size(size).map_err(|e| e.to_string())?;
-    if needs_remap {
-        let _ = embedded.show();
-    }
-    embedded
-        .set_position(pos)
-        .map_err(|e| e.to_string())?;
+        .ok_or_else(|| "main window not found".to_string())?;
+    let origin = main.inner_position().map_err(|e| e.to_string())?;
+    let size = main.inner_size().map_err(|e| e.to_string())?;
+    let scale = main.scale_factor().map_err(|e| e.to_string())?;
     let state: tauri::State<BrowserPluginState> = app.state();
-    {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.shown_tabs.insert(label.to_string());
+    // Serialize visibility with hide_frame and set_frame_rect. Never restore a
+    // previously captured slot after an approval or route change has hidden it.
+    let inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let active = inner.opened
+        && inner
+            .active_tab
+            .as_ref()
+            .is_some_and(|id| webview_label_for(id) == label);
+    let slot = inner.frame_rect.map(|r| [r.x, r.y, r.width, r.height]);
+    let bounds = layout::bounds(
+        active,
+        slot,
+        [origin.x, origin.y],
+        [size.width, size.height],
+        scale,
+    );
+    layout::place(&NativeSurface(embedded), bounds, raise)
+}
+
+fn reconcile_tabs<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let main = app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .ok_or_else(|| "main window not found".to_string())?;
+    let origin = main.inner_position().map_err(|e| e.to_string())?;
+    let size = main.inner_size().map_err(|e| e.to_string())?;
+    let scale = main.scale_factor().map_err(|e| e.to_string())?;
+    let state: tauri::State<BrowserPluginState> = app.state();
+    let inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let windows: Vec<_> = inner
+        .tabs
+        .keys()
+        .filter_map(|id| {
+            app.get_webview_window(&webview_label_for(id))
+                .map(|window| (id.clone(), NativeSurface(window)))
+        })
+        .collect();
+    let bounds = layout::bounds(
+        inner.opened,
+        inner.frame_rect.map(|r| [r.x, r.y, r.width, r.height]),
+        [origin.x, origin.y],
+        [size.width, size.height],
+        scale,
+    );
+    layout::reconcile(&windows, inner.active_tab.as_deref(), bounds)
+}
+
+struct NativeSurface<R: Runtime>(WebviewWindow<R>);
+impl<R: Runtime> layout::Surface for NativeSurface<R> {
+    fn close(&self) -> Result<(), String> {
+        self.0.close().map_err(|e| e.to_string())
     }
-    Ok(())
+    fn hide(&self) -> Result<(), String> {
+        self.0.hide().map_err(|e| e.to_string())
+    }
+    fn size(&self, width: u32, height: u32) -> Result<(), String> {
+        self.0
+            .set_size(PhysicalSize::new(width, height))
+            .map_err(|e| e.to_string())
+    }
+    fn position(&self, x: i32, y: i32) -> Result<(), String> {
+        self.0
+            .set_position(PhysicalPosition::new(x, y))
+            .map_err(|e| e.to_string())
+    }
+    fn show(&self) -> Result<(), String> {
+        self.0.show().map_err(|e| e.to_string())
+    }
 }
 
 /// Parse a `String` into a `Url`. Treats scheme-less inputs as
@@ -416,17 +482,6 @@ fn parse_url(input: &str) -> Result<Url, String> {
     Url::parse(&format!("https://{}", input)).map_err(|e| e.to_string())
 }
 
-/// Default placeholder rect when a tab is created before the wallet
-/// UI has measured the frame slot. Anchored slightly inside the
-/// window so any rendering issues are visible rather than hidden
-/// at (0,0,0,0).
-const DEFAULT_RECT: BrowserFrameRect = BrowserFrameRect {
-    x: 0.0,
-    y: 0.0,
-    width: 0.0,
-    height: 0.0,
-};
-
 // ======================================================================
 // Commands
 // ======================================================================
@@ -437,7 +492,7 @@ pub async fn smirk_browser_open<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
 ) -> Result<(), String> {
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-    inner.open();
+    inner.open()?;
     push_snapshot(&app, &inner);
     Ok(())
 }
@@ -447,18 +502,28 @@ pub async fn smirk_browser_close<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, BrowserPluginState>,
 ) -> Result<(), String> {
-    let labels: Vec<String> = {
-        let inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.tabs.keys().map(|t| webview_label_for(t)).collect()
+    let ids = {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.begin_close()
     };
-    for label in labels {
-        if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.close();
+    let mut failure = None;
+    for id in ids {
+        let result = match app.get_webview_window(&webview_label_for(&id)) {
+            Some(window) => layout::retire(&NativeSurface(window)),
+            None => Ok(()), // A pending build keeps its resource ID below.
+        };
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.record_retired(&id, &result);
+        if failure.is_none() {
+            failure = result.err();
         }
     }
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-    inner.close();
-    Ok(())
+    let completion = inner.finish_close();
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    completion
 }
 
 #[tauri::command]
@@ -478,34 +543,28 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     url: Option<String>,
 ) -> Result<String, String> {
     let isolated_store = smirk_desktop::application::dynamic_store(app.config())?;
-    let (tab_id, target_url, init_scripts) = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let tab_id = inner.new_tab(url.clone());
-        let target_url = url.unwrap_or_else(|| "about:blank".to_string());
-        let scripts = inner.init_scripts.clone();
-        (tab_id, target_url, scripts)
-    };
-
-    let label = webview_label_for(&tab_id);
+    let target_url = url.clone().unwrap_or_else(|| "about:blank".to_string());
     let parsed = parse_url(&target_url)?;
-    let mut builder = WebviewWindowBuilder::<R, _>::new(
-        &app,
-        &label,
-        WebviewUrl::External(parsed),
-    )
-    // Borderless + non-resizable + not on taskbar: the embedded
-    // browser tab is a child window we composite over the wallet,
-    // not an independently movable OS window.
-    .decorations(false)
-    .resizable(false)
-    .skip_taskbar(true)
-    // Don't render visible until apply_rect positions us correctly.
-    .visible(false)
-    // Don't steal focus from the wallet on creation.
-    .focused(false)
-    // Initial size: apply_rect will override on the wallet's
-    // first setFrameRect call.
-    .inner_size(MIN_SIZE, MIN_SIZE);
+    let (tab_id, generation, init_scripts) = {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        let (tab_id, generation) = inner.begin_tab(url)?;
+        (tab_id, generation, inner.init_scripts.clone())
+    };
+    let label = webview_label_for(&tab_id);
+    let mut builder = WebviewWindowBuilder::<R, _>::new(&app, &label, WebviewUrl::External(parsed))
+        // Borderless + non-resizable + not on taskbar: the embedded
+        // browser tab is a child window we composite over the wallet,
+        // not an independently movable OS window.
+        .decorations(false)
+        .resizable(false)
+        .skip_taskbar(true)
+        // Don't render visible until apply_rect positions us correctly.
+        .visible(false)
+        // Don't steal focus from the wallet on creation.
+        .focused(false)
+        // Initial size: apply_rect will override on the wallet's
+        // first setFrameRect call.
+        .inner_size(MIN_SIZE, MIN_SIZE);
 
     #[cfg(target_os = "macos")]
     if let Some(store) = isolated_store {
@@ -538,20 +597,37 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
             tab.state.is_loading = !is_finished;
         }
         push_snapshot(&app_for_load, &inner);
+        drop(inner);
+        if is_finished {
+            // URL entry focuses the wallet window, which can cover a still-visible
+            // native tab. Restore the active slot without stealing keyboard focus.
+            let _ = apply_rect(&app_for_load, &webview_label_for(&tab_id_for_load), true);
+        }
     });
 
-    let webview = builder.build().map_err(|e| format!("build: {}", e))?;
-
-    // Apply the cached frame rect if the wallet has already
-    // measured. If not, the wallet's first `setFrameRect` call
-    // will reposition + show.
-    let cached_rect = {
-        let inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.frame_rect
+    let webview = match builder.build() {
+        Ok(webview) => webview,
+        Err(error) => {
+            let result = match app.get_webview_window(&label) {
+                Some(window) => layout::retire(&NativeSurface(window)),
+                None => Ok(()),
+            };
+            let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+            inner.pending_tabs.remove(&tab_id);
+            inner.close_tab(&tab_id);
+            inner.record_retired(&tab_id, &result);
+            result?;
+            return Err(format!("build: {}", error));
+        }
     };
-    if let Some(rect) = cached_rect {
-        let _ = apply_rect(&app, &label, &rect);
+    {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.finish_tab_build(&tab_id, generation, &NativeSurface(webview.clone()))?;
     }
+
+    // Building a window can overlap a later selection or another new tab.
+    // Only the current selection may become visible after construction.
+    reconcile_tabs(&app)?;
 
     // Per-webview RPC listener: page-side `window.smirk.X()` calls
     // emit `smirk:dapp:rpc` from inside this webview; we forward
@@ -573,13 +649,20 @@ pub async fn smirk_browser_close_tab<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     id: String,
 ) -> Result<(), String> {
-    let label = webview_label_for(&id);
-    if let Some(w) = app.get_webview_window(&label) {
-        let _ = w.close();
+    {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.close_tab(&id);
     }
+    let result = match app.get_webview_window(&webview_label_for(&id)) {
+        Some(window) => layout::retire(&NativeSurface(window)),
+        None => Ok(()),
+    };
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-    inner.close_tab(&id);
+    inner.record_retired(&id, &result);
     push_snapshot(&app, &inner);
+    drop(inner);
+    result?;
+    reposition_active_tab(&app, true);
     Ok(())
 }
 
@@ -589,29 +672,15 @@ pub async fn smirk_browser_switch_tab<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     id: String,
 ) -> Result<(), String> {
-    let (prev_active, rect) = {
+    {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        let prev = inner.active_tab.clone();
+        inner.require_open()?;
         inner.switch_tab(&id)?;
-        let rect = inner.frame_rect.unwrap_or(DEFAULT_RECT);
-        (prev, rect)
-    };
-
-    if let Some(prev_id) = prev_active {
-        if prev_id != id {
-            if let Some(w) = app.get_webview_window(&webview_label_for(&prev_id)) {
-                let _ = w.hide();
-            }
-        }
     }
-    if let Some(w) = app.get_webview_window(&webview_label_for(&id)) {
-        let _ = w.show();
-        let _ = w.set_position(LogicalPosition::new(rect.x, rect.y));
-        let _ = w.set_size(LogicalSize::new(
-            rect.width.max(MIN_SIZE),
-            rect.height.max(MIN_SIZE),
-        ));
-    }
+    // Another switch may have selected a different tab while this command was
+    // waiting. Reconcile every window against the current selection under one
+    // state lock, never hide a previously captured "old" tab outside that lock.
+    reconcile_tabs(&app)?;
 
     let inner = state.inner.lock().map_err(|e| e.to_string())?;
     push_snapshot(&app, &inner);
@@ -628,6 +697,7 @@ pub async fn smirk_browser_navigate<R: Runtime>(
     let resolved = parse_url(&url)?;
     let target_tab = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.require_open()?;
         inner.navigate(url.clone(), tab.clone())?;
         tab.clone().or_else(|| inner.active_tab.clone())
     }
@@ -675,15 +745,8 @@ pub async fn smirk_browser_reload<R: Runtime>(
     tab: Option<String>,
 ) -> Result<(), String> {
     let webview = resolve_webview(&app, &state, tab)?;
-    // `webkit_web_view_reload` is a no-op against a stale-bounds
-    // surface on Linux/WebKitGTK (tauri#13885 family). Running
-    // `location.reload()` from page context dispatches through the
-    // live navigation pipeline and bypasses the compositor-level
-    // dead path. Same outcome on macOS/Windows. Surface recovery
-    // (hide → show → reposition) lives in `apply_rect`, not here:
-    // calling it from reload teleports the embedded window to GTK
-    // default position (0,0) because the cached frame rect doesn't
-    // get re-applied in this codepath.
+    // Page-load completion restores the current measured native slot. Linux
+    // uses the iframe controller and never reaches this native reload path.
     webview
         .eval("window.location.reload()")
         .map_err(|e| e.to_string())?;
@@ -698,11 +761,12 @@ pub async fn smirk_browser_set_frame_rect<R: Runtime>(
 ) -> Result<(), String> {
     let label = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.require_open()?;
         inner.set_frame_rect(rect);
         inner.active_tab.as_ref().map(|t| webview_label_for(t))
     };
     if let Some(label) = label {
-        apply_rect(&app, &label, &rect)?;
+        apply_rect(&app, &label, true)?;
     }
     Ok(())
 }
@@ -712,15 +776,17 @@ pub async fn smirk_browser_hide_frame<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, BrowserPluginState>,
 ) -> Result<(), String> {
-    let label = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.hide_frame();
-        inner.active_tab.as_ref().map(|t| webview_label_for(t))
-    };
-    if let Some(label) = label {
-        if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.hide();
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    inner.hide_frame();
+    if let Some(id) = &inner.active_tab {
+        if let Some(w) = app.get_webview_window(&webview_label_for(id)) {
+            w.hide().map_err(|e| e.to_string())?;
         }
+    }
+    drop(inner);
+    // The approval lives in the wallet, never in the untrusted page window.
+    if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        main.set_focus().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -759,6 +825,7 @@ fn resolve_webview<R: Runtime>(
 ) -> Result<WebviewWindow<R>, String> {
     let label = {
         let inner = state.inner.lock().map_err(|e| e.to_string())?;
+        inner.require_open()?;
         let target = tab
             .or_else(|| inner.active_tab.clone())
             .ok_or_else(|| "no active tab".to_string())?;
@@ -832,6 +899,9 @@ fn attach_per_webview_rpc<R: Runtime>(
                     return;
                 }
             };
+            if inner.require_open().is_err() || !inner.tabs.contains_key(&tab_id) {
+                return;
+            }
             inner.allocate_request_id(label.clone())
         };
 
@@ -926,7 +996,7 @@ pub fn install_window_follow<R: Runtime>(app: &AppHandle<R>) {
             // Window MOVE only: `apply_rect` will set_position to
             // follow but set_size with the unchanged cached
             // dimensions, which is cheap and safe.
-            reposition_active_tab(&app);
+            reposition_active_tab(&app, false);
         }
         tauri::WindowEvent::Resized(_) => {
             // INTENTIONALLY NOT handling Resize here. WebKitGTK on
@@ -935,7 +1005,7 @@ pub fn install_window_follow<R: Runtime>(app: &AppHandle<R>) {
             // motion = ~100/s), leaving the webview rendering a
             // permanently black framebuffer. The JS-side path
             // (BrowserShell's ResizeObserver → `setFrameRect`)
-            // already debounces by 16ms in `TauriBrowserController`,
+            // already coalesces by 120ms in `TauriBrowserController`,
             // so the wallet's React layout reflow naturally produces
             // a single trailing-edge `apply_rect` call per resize
             // gesture. Routing through that single channel keeps the
@@ -951,7 +1021,7 @@ pub fn install_window_follow<R: Runtime>(app: &AppHandle<R>) {
             // it under another OS window. Position-only (apply_rect
             // re-runs with cached dimensions) so no size churn.
             if *focused {
-                reposition_active_tab(&app);
+                reposition_active_tab(&app, true);
             }
         }
         tauri::WindowEvent::CloseRequested { .. } => {
@@ -978,33 +1048,48 @@ pub fn install_window_follow<R: Runtime>(app: &AppHandle<R>) {
 /// guard.
 fn close_all_browser_tabs<R: Runtime>(app: &AppHandle<R>) {
     let state: tauri::State<BrowserPluginState> = app.state();
-    let labels: Vec<String> = match state.inner.lock() {
-        Ok(g) => g.tabs.keys().map(|t| webview_label_for(t)).collect(),
-        Err(_) => return,
+    let ids = match state.inner.lock() {
+        Ok(mut inner) => inner.begin_close(),
+        Err(error) => {
+            eprintln!("[browser_plugin] close state lock: {}", error);
+            return;
+        }
     };
-    for label in labels {
-        if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.destroy();
+    for id in ids {
+        let result = match app.get_webview_window(&webview_label_for(&id)) {
+            Some(window) => window.destroy().map_err(|error| error.to_string()),
+            None => Ok(()),
+        };
+        if let Err(error) = &result {
+            eprintln!("[browser_plugin] destroy tab: {}", error);
+        }
+        match state.inner.lock() {
+            Ok(mut inner) => inner.record_retired(&id, &result),
+            Err(error) => {
+                eprintln!("[browser_plugin] close state lock: {}", error);
+                return;
+            }
         }
     }
+    if let Ok(mut inner) = state.inner.lock() {
+        if let Err(error) = inner.finish_close() {
+            eprintln!("[browser_plugin] close pending: {}", error);
+        }
+    };
 }
 
-fn reposition_active_tab<R: Runtime>(app: &AppHandle<R>) {
-    let (active_label, rect) = {
+fn reposition_active_tab<R: Runtime>(app: &AppHandle<R>, raise: bool) {
+    let label = {
         let state: tauri::State<BrowserPluginState> = app.state();
-        let inner = match state.inner.lock() {
-            Ok(g) => g,
-            Err(_) => return,
+        let Ok(inner) = state.inner.lock() else {
+            return;
         };
         let Some(active) = inner.active_tab.as_ref() else {
             return;
         };
-        let Some(rect) = inner.frame_rect else {
-            return;
-        };
-        (webview_label_for(active), rect)
+        webview_label_for(active)
     };
-    let _ = apply_rect(app, &active_label, &rect);
+    let _ = apply_rect(app, &label, raise);
 }
 
 #[allow(dead_code)]
@@ -1073,13 +1158,17 @@ mod tests {
     #[test]
     fn open_then_close_clears_state() {
         let mut inner = fresh();
-        inner.open();
+        inner.open().unwrap();
         inner.new_tab(Some("https://a.example.com".into()));
         inner.new_tab(Some("https://b.example.com".into()));
         assert!(inner.opened);
         assert_eq!(inner.tabs.len(), 2);
 
-        inner.close();
+        let ids = inner.begin_close();
+        for id in ids {
+            inner.record_retired(&id, &Ok(()));
+        }
+        inner.finish_close().unwrap();
         assert!(!inner.opened);
         assert!(inner.tabs.is_empty());
         assert!(inner.active_tab.is_none());
@@ -1088,16 +1177,24 @@ mod tests {
     #[test]
     fn open_is_idempotent() {
         let mut inner = fresh();
-        inner.open();
-        inner.open();
+        inner.open().unwrap();
+        inner.open().unwrap();
         assert!(inner.opened);
-        assert_eq!(inner.tabs.len(), 0, "open should not allocate tabs by itself");
+        assert_eq!(
+            inner.tabs.len(),
+            0,
+            "open should not allocate tabs by itself"
+        );
     }
 
     #[test]
     fn close_before_open_is_a_no_op() {
         let mut inner = fresh();
-        inner.close();
+        let ids = inner.begin_close();
+        for id in ids {
+            inner.record_retired(&id, &Ok(()));
+        }
+        inner.finish_close().unwrap();
         assert!(!inner.opened);
         assert!(inner.tabs.is_empty());
     }
@@ -1187,7 +1284,11 @@ mod tests {
     fn switch_tab_rejects_unknown_ids() {
         let mut inner = fresh();
         let err = inner.switch_tab("does-not-exist").unwrap_err();
-        assert!(err.contains("does-not-exist"), "error should name the id: {}", err);
+        assert!(
+            err.contains("does-not-exist"),
+            "error should name the id: {}",
+            err
+        );
     }
 
     // -------- navigate --------
@@ -1281,5 +1382,135 @@ mod tests {
         let mut inner = fresh();
         inner.set_init_scripts(vec![]);
         assert!(inner.init_scripts.is_empty());
+    }
+    #[derive(Default)]
+    struct ClosingSurface {
+        visible: std::cell::Cell<bool>,
+        fail_hide: std::cell::Cell<bool>,
+        fail_close: std::cell::Cell<bool>,
+        events: std::cell::RefCell<Vec<&'static str>>,
+    }
+    impl layout::Surface for ClosingSurface {
+        fn hide(&self) -> Result<(), String> {
+            self.events.borrow_mut().push("hide");
+            if self.fail_hide.get() {
+                return Err("inert hide refused".to_string());
+            }
+            self.visible.set(false);
+            Ok(())
+        }
+        fn close(&self) -> Result<(), String> {
+            self.events.borrow_mut().push("close");
+            if self.fail_close.get() {
+                return Err("inert close refused".to_string());
+            }
+            self.visible.set(false);
+            Ok(())
+        }
+        fn size(&self, _: u32, _: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn position(&self, _: i32, _: i32) -> Result<(), String> {
+            Ok(())
+        }
+        fn show(&self) -> Result<(), String> {
+            self.events.borrow_mut().push("show");
+            self.visible.set(true);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn native_close_failure_preserves_ownership_and_blocks_reopen_until_reconciled() {
+        let mut inner = fresh();
+        inner.open().unwrap();
+        let (id, generation) = inner.begin_tab(None).unwrap();
+        let page = ClosingSurface::default();
+        inner.finish_tab_build(&id, generation, &page).unwrap();
+        assert!(inner.begin_close().contains(&id));
+        page.fail_close.set(true);
+        let result = layout::retire(&page);
+        assert_eq!(result, Err("inert close refused".to_string()));
+        inner.record_retired(&id, &result);
+        assert!(inner.native_tabs.contains(&id));
+        assert!(!inner.opened);
+        assert!(inner.finish_close().is_err());
+        assert!(inner.open().is_err());
+        assert!(inner.begin_tab(None).is_err());
+        page.fail_close.set(false);
+        let result = layout::retire(&page);
+        inner.record_retired(&id, &result);
+        result.unwrap();
+        inner.finish_close().unwrap();
+        inner.open().unwrap();
+        assert!(inner.native_tabs.is_empty());
+    }
+
+    #[test]
+    fn close_invalidates_pending_build_before_native_work_and_retires_late_window() {
+        let mut inner = fresh();
+        inner.open().unwrap();
+        let (id, generation) = inner.begin_tab(None).unwrap();
+        assert!(inner.begin_close().contains(&id));
+        assert!(!inner.opened);
+        assert!(inner.active_tab.is_none() && inner.frame_rect.is_none());
+        assert_ne!(inner.generation, generation);
+        // CLOSE sees no registered native window while its builder is paused.
+        inner.record_retired(&id, &Ok(()));
+        assert!(inner.native_tabs.contains(&id));
+        assert!(inner.finish_close().is_err());
+        assert!(inner.open().is_err());
+        let page = ClosingSurface::default();
+        assert!(inner.finish_tab_build(&id, generation, &page).is_err());
+        assert_eq!(*page.events.borrow(), ["hide", "close"]);
+        assert!(!page.visible.get());
+        assert!(inner.pending_tabs.is_empty() && inner.native_tabs.is_empty());
+        inner.finish_close().unwrap();
+        inner.open().unwrap();
+        assert!(inner.generation > generation);
+    }
+
+    #[test]
+    fn late_build_failed_retirement_remains_tracked_after_logical_tab_removal() {
+        let mut inner = fresh();
+        inner.open().unwrap();
+        let (id, generation) = inner.begin_tab(None).unwrap();
+        inner.close_tab(&id); // The user closes a tab whose window is still building.
+        inner.begin_close();
+        let page = ClosingSurface::default();
+        page.fail_close.set(true);
+        let result = inner.finish_tab_build(&id, generation, &page);
+        assert_eq!(result, Err("inert close refused".to_string()));
+        assert!(inner.native_tabs.contains(&id));
+        assert!(inner.finish_close().is_err() && inner.open().is_err());
+        assert_eq!(*page.events.borrow(), ["hide", "close"]);
+    }
+
+    #[test]
+    fn failed_hide_still_attempts_native_close_and_never_reports_success() {
+        let page = ClosingSurface::default();
+        page.fail_hide.set(true);
+        assert_eq!(layout::retire(&page), Err("inert hide refused".to_string()));
+        assert_eq!(*page.events.borrow(), ["hide", "close"]);
+        page.fail_close.set(true);
+        assert_eq!(
+            layout::retire(&page),
+            Err("inert close refused".to_string())
+        );
+    }
+    #[test]
+    fn stale_close_completion_cannot_clear_a_reopened_generation() {
+        let mut inner = fresh();
+        inner.open().unwrap();
+        inner.begin_close();
+        inner.finish_close().unwrap();
+        inner.open().unwrap();
+        let (id, generation) = inner.begin_tab(None).unwrap();
+        assert!(inner.finish_close().is_err());
+        assert!(inner.opened);
+        assert!(inner.tabs.contains_key(&id));
+        let page = ClosingSurface::default();
+        inner.finish_tab_build(&id, generation, &page).unwrap();
+        assert!(inner.require_open().is_ok());
     }
 }
