@@ -304,4 +304,3 @@ if REFERENCE is not None:
                 finally: connection.close()
 
 if __name__ == '__main__': unittest.main()
-
