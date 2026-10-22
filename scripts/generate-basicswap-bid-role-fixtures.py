@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'crates/basicswap-desktop-engine/tests/fixtures/stock-bid-roles.json'
 SOURCES = ('basicswap/db.py', 'basicswap/basicswap.py', 'basicswap/ui/util.py',
            'basicswap/basicswap_util.py', 'basicswap/chainparams.py', 'basicswap/util/__init__.py',
-           'basicswap/js_server.py')
+           'basicswap/js_server.py', 'basicswap/interface/base.py',
+           'basicswap/interface/ltc/ltc.py', 'basicswap/interface/ltc/chainparams.py',
+           'basicswap/interface/wow/wow.py', 'basicswap/interface/wow/chainparams.py')
 ROLE_FIELDS = ('was_sent', 'was_received', 'in_progress')
 WIRE_FIELDS = ('offer_id', 'coin_from', 'coin_to', 'amt_from', 'amt_to', 'addr_from',
                'bid_state_ind', 'created_at', 'expired_at', 'was_sent', 'was_received',
@@ -149,6 +151,62 @@ def received_offer_fixture(reference, owner, text, db, Coins, SwapTypes, Coin):
         connection.close()
 
 
+def stock_amount_fixture(reference, owner, text, Coins):
+    """Execute unchanged stock validators/accessors without coin initializers."""
+    from basicswap.chainparams import chainparams
+    from basicswap.util import ensure
+
+    def methods(path, class_name, names, namespace):
+        tree = ast.parse((reference / path).read_bytes())
+        classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == class_name]
+        need(len(classes) == 1, 'unique_stock_parameter_class_required')
+        selected = [node for node in classes[0].body if isinstance(node, ast.FunctionDef) and node.name in names]
+        need({node.name for node in selected} == set(names), 'stock_parameter_methods_required')
+        exec(compile(ast.Module(body=selected, type_ignores=[]), str(reference / path), 'exec'), namespace)
+        return {name: namespace[name] for name in names}
+
+    accessors = methods('basicswap/interface/base.py', 'CoinInterface', ('min_amount', 'max_amount'),
+                        {'chainparams': chainparams})
+    Base = type('StockAmountParameters', (), accessors)
+    interfaces = {}
+    for coin, name in ((Coins.LTC, 'ltc'), (Coins.WOW, 'wow')):
+        identity = methods(f'basicswap/interface/{name}/{name}.py', name.upper() + 'Interface',
+                           ('coin_type',), {'Coins': Coins})
+        Interface = type('Stock' + name.upper() + 'Parameters', (Base,), identity)
+        interface = Interface()
+        interface._network = 'mainnet'
+        interfaces[coin] = {'interface': interface}
+    names = ('ci', 'validateOfferAmounts')
+    selected = [node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    need({node.name for node in selected} == set(names), 'stock_amount_validators_required')
+    namespace = {'Coins': Coins, 'ensure': ensure}
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(reference / 'basicswap/basicswap.py'), 'exec'), namespace)
+    Validator = type('StockAmountValidator', (), {name: namespace[name] for name in names})
+    validator = Validator()
+    validator.coin_clients = interfaces
+    bounds = {coin.name: {'min_exclusive': value['interface'].min_amount(),
+                         'max_exclusive': value['interface'].max_amount()}
+              for coin, value in interfaces.items()}
+    cases = []
+    for direction, coin_from, coin_to in (('LtcForWow', Coins.LTC, Coins.WOW),
+                                        ('WowForLtc', Coins.WOW, Coins.LTC)):
+        for asset in (Coins.LTC, Coins.WOW):
+            low, high = bounds[asset.name]['min_exclusive'], bounds[asset.name]['max_exclusive']
+            for atoms in (0, low - 1, low, low + 1, high - 1, high, high + 1):
+                amounts = {coin: values['interface'].min_amount() + 1 for coin, values in interfaces.items()}
+                amounts[asset] = atoms
+                try:
+                    validator.validateOfferAmounts(coin_from, coin_to, amounts[coin_from], amounts[coin_to], amounts[coin_from])
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                cases.append({'direction': direction, 'ltc_atoms': amounts[Coins.LTC],
+                              'wow_atoms': amounts[Coins.WOW], 'accepted': accepted})
+    return {'bounds': bounds, 'cases': cases,
+            'validator_sha256': sha(ast.get_source_segment(text, next(node for node in selected
+                                        if node.name == 'validateOfferAmounts')).encode())}
+
+
 def generate(reference):
     sources = pinned_sources(reference)
     text = (reference / 'basicswap/basicswap.py').read_text()
@@ -248,11 +306,12 @@ def generate(reference):
         finally:
             connection.close()
     received_offer = received_offer_fixture(reference, owner, text, db, Coins, SwapTypes, Coin)
+    stock_amounts = stock_amount_fixture(reference, owner, text, Coins)
     need(sources == pinned_sources(reference), 'reference_changed_during_generation')
     return {'schema': 1, 'reference_commit': PIN, 'source_sha256': sources,
             'generator_sha256': sha(Path(__file__).read_bytes()),
             'persistence_method_sha256': sha(ast.get_source_segment(text, methods[0]).encode()),
-            'roles': roles, 'received_offer': received_offer, 'execution': {'database': ':memory:', 'network_calls': 0,
+            'roles': roles, 'received_offer': received_offer, 'stock_amounts': stock_amounts, 'execution': {'database': ':memory:', 'network_calls': 0,
                                         'stock_instances': 0, 'operational_state_access': False}}
 
 

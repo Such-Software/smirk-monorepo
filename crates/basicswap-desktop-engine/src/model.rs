@@ -96,6 +96,24 @@ pub struct Mandate {
     pub selected_fee_rates: Option<SelectedFeeRates>,
 }
 impl Mandate {
+    /// Pinned stock mainnet offer limits, exclusive on both assets regardless
+    /// of direction or role. Fresh enrollment and every new command require
+    /// these bounds; legacy journal decoding and recovery remain unchanged.
+    /// This checks stock amount policy, not wallet funding or fee coverage.
+    pub fn validate_stock_amounts(&self) -> Result<()> {
+        if self.ltc_atoms <= 100_000 || self.ltc_atoms >= 1_000_000_000_000_000 {
+            return Err(refuse(
+                "LTC amount must be strictly within stock mainnet bounds",
+            ));
+        }
+        if self.wow_atoms <= 100_000_000 || self.wow_atoms >= 1_000_000_000_000_000_000 {
+            return Err(refuse(
+                "WOW amount must be strictly within stock mainnet bounds",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         if self.case_id == [0; 32]
             || self.backend_identity_digest == [0; 32]

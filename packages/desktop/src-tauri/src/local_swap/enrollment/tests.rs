@@ -19,7 +19,7 @@ fn manifest_value() -> Value {
     json!({"schema":1,"profile":{
         "schema":1,"applicationIdentifier":crate::application::compiled_config().identifier,"reviewId":"","walletFingerprint":"public-wallet-fingerprint",
         "mandate":{"case_id":([1;32]),"backend_base_url":"https://example.invalid","backend_identity_digest":([2;32]),
-            "direction":"LtcForWow","side":"Maker","ltc_atoms":100000,"wow_atoms":2000000000000u64,
+            "direction":"LtcForWow","side":"Maker","ltc_atoms":100001,"wow_atoms":2000000000000u64,
             "peer_messaging_address":"PUBLICPEERADDRESSINVALID000000001","valid_until":TIME+3600,
             "offer_ttl_secs":600,"lock_secs":7200,"max_ltc_fee_rate":1000,"max_wow_fee_rate":2000},
         "admission":{"instance_id":([3;32]),"evidence_digest":([0;32]),"case_id":([1;32]),"endpoint":"127.0.0.1:1",
@@ -525,7 +525,7 @@ fn giving_wallet_must_cover_source_amount_and_fee_in_both_directions() {
         assert!(prepare(serde_json::from_value(value).unwrap(), TIME, true).is_err());
     }
     let mut value = manifest_value();
-    value["evidence"]["ltcWallet"]["observedAtoms"] = json!("101000");
+    value["evidence"]["ltcWallet"]["observedAtoms"] = json!("101001");
     assert!(prepare(serde_json::from_value(value).unwrap(), TIME, true).is_ok());
     for balance in ["0", "2000000000000", "2000000001999", "2000000002000"] {
         let mut value = manifest_value();
@@ -783,4 +783,103 @@ fn public_review_discloses_only_sealed_selected_rates_and_preserves_legacy_absen
     assert_eq!(view["selectedFeeRates"], json!({"ltc":"500","wow":"1000"}));
     assert_eq!(view["feeRateLimits"], json!({"ltc":"1000","wow":"2000"}));
     assert_eq!(view["reviewId"], selected.profile.review_id);
+}
+
+#[test]
+fn fresh_stock_bounds_refuse_before_platform_custody_or_storage() {
+    for (asset, invalid) in [
+        ("ltc_atoms", 100_000_u64),
+        ("ltc_atoms", 1_000_000_000_000_000),
+        ("wow_atoms", 100_000_000),
+        ("wow_atoms", 1_000_000_000_000_000_000),
+    ] {
+        for direction in ["LtcForWow", "WowForLtc"] {
+            for side in ["Maker", "Taker"] {
+                for apply in [false, true] {
+                    let mut value = manifest_value();
+                    value["profile"]["mandate"][asset] = json!(invalid);
+                    value["profile"]["mandate"]["direction"] = json!(direction);
+                    value["profile"]["mandate"]["side"] = json!(side);
+                    let mut platform = FakePlatform::default();
+                    let mut keychain = FakeKeychain::default();
+                    let result = execute(
+                        Options {
+                            apply,
+                            fd: apply.then_some(3),
+                            ..Options::default()
+                        },
+                        serde_json::from_value(value).unwrap(),
+                        &mut platform,
+                        &mut keychain,
+                        || Ok(TIME),
+                        || panic!("invalid amounts resolved custody paths"),
+                    );
+                    assert!(result.is_err());
+                    assert_eq!(platform.public_checks, 0);
+                    assert_eq!(platform.credentials, 0);
+                    assert_eq!(platform.keys, 0);
+                    assert_eq!(keychain.reads, 0);
+                    assert_eq!(keychain.adds, 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn retained_legacy_below_stock_minimum_can_resume_without_new_secrets_or_rebinding() {
+    let mut value = manifest_value();
+    value["profile"]["mandate"]["ltc_atoms"] = json!(100_000);
+    let input: Manifest = serde_json::from_value(value.clone()).unwrap();
+    let p = prepare(input, TIME, false).unwrap();
+    assert!(prepare(serde_json::from_value(value.clone()).unwrap(), TIME, true).is_err());
+    assert!(p.profile.mandate.validate_stock_amounts().is_err());
+    let (_temp, app) = temporary();
+    let mut k = FakeKeychain::default();
+    let mut platform = FakePlatform::default();
+    // Model an old retained enrollment through the unchanged store/seal API.
+    enroll(
+        &p,
+        &mut reopen(&app),
+        &mut k,
+        &mut platform,
+        false,
+        Some(3),
+        TIME,
+    )
+    .unwrap();
+    let paths = [
+        "active-case.json",
+        "enrollment-intent.json",
+        "enrollment-receipt.json",
+    ];
+    let before: Vec<_> = paths
+        .iter()
+        .map(|name| fs::read(root(&app).join(name)).unwrap())
+        .collect();
+    let adds = k.adds;
+    let credentials = platform.credentials;
+    let keys = platform.keys;
+    let resumed = execute(
+        Options {
+            apply: true,
+            resume: true,
+            expected: Some(p.profile.review_id.clone()),
+            ..Options::default()
+        },
+        serde_json::from_value(value).unwrap(),
+        &mut platform,
+        &mut k,
+        || Ok(TIME + DAY * 2),
+        || Ok(app.clone()),
+    )
+    .unwrap();
+    assert_eq!(resumed.hash, p.hash);
+    assert_eq!(resumed.bytes, p.bytes);
+    assert_eq!(k.adds, adds);
+    assert_eq!(platform.credentials, credentials);
+    assert_eq!(platform.keys, keys);
+    for (name, bytes) in paths.iter().zip(before) {
+        assert_eq!(fs::read(root(&app).join(name)).unwrap(), bytes);
+    }
 }

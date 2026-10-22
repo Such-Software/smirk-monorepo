@@ -141,6 +141,7 @@ impl<S: CheckpointStore, T: EngineTransport> Controller<S, T> {
     ) -> Result<Self> {
         let observed_at = std::time::Instant::now();
         validate_public_context(&mandate, &admission, transport.endpoint())?;
+        mandate.validate_stock_amounts()?;
         if now >= mandate.valid_until
             || now >= admission.valid_until
             || mandate.valid_until - now > 86_400
@@ -275,6 +276,7 @@ impl<S: CheckpointStore, T: EngineTransport> Controller<S, T> {
         if !cfg!(feature = "engine-control") {
             return Err(refuse("local engine control is disabled"));
         }
+        self.mandate.validate_stock_amounts()?;
         self.observe_time(now)?;
         let status = self.status()?;
         if status.recovery_only {

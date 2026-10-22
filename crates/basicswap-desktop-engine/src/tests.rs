@@ -1276,3 +1276,159 @@ fn legacy_taker_requires_no_maker_selection_and_retains_incoming_ceiling_checks(
         assert_eq!(mock.posts(), 1);
     }
 }
+
+fn stock_amount_cases() -> Vec<(Mandate, bool)> {
+    let fixture: Value =
+        serde_json::from_slice(include_bytes!("../tests/fixtures/stock-bid-roles.json")).unwrap();
+    assert_eq!(fixture["reference_commit"], json!(REFERENCE_COMMIT));
+    assert_eq!(
+        fixture["generator_sha256"],
+        json!(hex::encode(Sha256::digest(include_bytes!(
+            "../../../scripts/generate-basicswap-bid-role-fixtures.py"
+        ))))
+    );
+    fixture["stock_amounts"]["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| {
+            let mut m = mandate(LocalSide::Maker);
+            m.direction = serde_json::from_value(case["direction"].clone()).unwrap();
+            m.ltc_atoms = case["ltc_atoms"].as_u64().unwrap();
+            m.wow_atoms = case["wow_atoms"].as_u64().unwrap();
+            (m, case["accepted"].as_bool().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn fresh_amount_policy_matches_unchanged_stock_validator_in_both_directions() {
+    for (m, accepted) in stock_amount_cases() {
+        for side in [LocalSide::Maker, LocalSide::Taker] {
+            let mut m = m.clone();
+            m.side = side;
+            assert_eq!(m.validate_stock_amounts().is_ok(), accepted, "{m:?}");
+            let a = admission(&m);
+            let mock = Mock::new(&m, &a);
+            let store = Store::default();
+            let result = block_on(Controller::create(
+                store.clone(),
+                key(),
+                [7; 32],
+                m,
+                a,
+                mock.clone(),
+                1000,
+            ));
+            assert_eq!(result.is_ok(), accepted);
+            assert_eq!(mock.0.lock().unwrap().exchanges, 0);
+            if !accepted {
+                let state = store.0.lock().unwrap();
+                assert_eq!(state.writes, 0);
+                assert!(state.bytes.is_none());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn legacy_invalid_amounts_remain_observable_but_cannot_author() {
+    for side in [LocalSide::Maker, LocalSide::Taker] {
+        let mut m = mandate(side);
+        m.ltc_atoms = 100_000;
+        let a = admission(&m);
+        assert!(validate_public_context(&m, &a, a.endpoint).is_ok());
+        assert!(m.validate_stock_amounts().is_err());
+        let mock = Mock::new(&m, &a);
+        mock.0.lock().unwrap().bid["amt_from"] = json!("0.00100000");
+        let store = Store::default();
+        let key = key();
+        // The unchanged journal API models a checkpoint written before fresh
+        // stock policy admission existed. No current authoring API creates it.
+        let mut journal = block_on(EffectJournal::create(
+            store.clone(),
+            key.clone(),
+            [7; 32],
+            m.case_id,
+            &transcript(&m, &a).unwrap(),
+            &mut OsRng,
+        ))
+        .unwrap();
+        let operation = if side == LocalSide::Maker {
+            Operation::CreateOffer
+        } else {
+            Operation::CreateBid
+        };
+        let command = RecordedCommand {
+            operation,
+            path: if side == LocalSide::Maker {
+                "/json/offers/new"
+            } else {
+                "/json/bids/new"
+            }
+            .into(),
+            body: encode(&json!({"public_legacy_command":true})).unwrap(),
+            at: 1000,
+        };
+        let effect_id = block_on(journal.record_intent(
+            slot(operation),
+            EffectKind::PeerMessage,
+            &encode(&command).unwrap(),
+            &mut OsRng,
+        ))
+        .unwrap();
+        let receipt = CommandReceipt {
+            operation,
+            offer_id: id(5),
+            bid_id: if side == LocalSide::Taker {
+                Some(id(6))
+            } else {
+                None
+            },
+            effect_id,
+        };
+        block_on(journal.acknowledge(
+            slot(operation),
+            effect_id,
+            &encode(&receipt).unwrap(),
+            &mut OsRng,
+        ))
+        .unwrap();
+        let before = store.0.lock().unwrap().bytes.clone();
+        let writes = store.0.lock().unwrap().writes;
+        // Also model an existing authoring handle: the new guard must run before
+        // probe or cached acknowledgement, not merely at fresh construction.
+        let mut old = Controller {
+            journal,
+            mandate: m.clone(),
+            admission: a.clone(),
+            transport: mock.clone(),
+            last_now: 1000,
+            observed_at: std::time::Instant::now(),
+            quarantined: false,
+        };
+        assert!(block_on(old.create_offer(1001)).is_err());
+        assert!(block_on(old.create_bid(id(5), 1001)).is_err());
+        assert!(block_on(old.accept_bid(id(6), 1001)).is_err());
+        assert_eq!(mock.0.lock().unwrap().exchanges, 0);
+        drop(old);
+        let mut recovered = block_on(Controller::open_recovery(
+            store.clone(),
+            key,
+            [7; 32],
+            m,
+            a,
+            mock.clone(),
+        ))
+        .unwrap();
+        let progress = recovered.progress(id(6), 1001).unwrap();
+        assert_eq!(progress.offer_id, id(5));
+        assert_eq!(progress.bid_id, id(6));
+        assert!(recovered.status().unwrap().recovery_only);
+        assert!(block_on(recovered.accept_bid(id(6), 1001)).is_err());
+        assert_eq!(mock.posts(), 0);
+        assert_eq!(store.0.lock().unwrap().writes, writes);
+        assert_eq!(store.0.lock().unwrap().bytes, before);
+    }
+}

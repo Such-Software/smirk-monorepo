@@ -375,6 +375,13 @@ fn prepare(mut manifest: Manifest, now: u64, fresh: bool) -> Result<Prepared> {
             "review input must leave derived reviewId empty and evidence_digest zero".into(),
         );
     }
+    if fresh {
+        manifest
+            .profile
+            .mandate
+            .validate_stock_amounts()
+            .map_err(|error| error.to_string())?;
+    }
     let review = review_digest(&manifest)?;
     manifest.profile.review_id = hex::encode(review);
     manifest.profile.admission.evidence_digest = review;
