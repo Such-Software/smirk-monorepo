@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Public synthetic sources, sockets and disposable databases; no live wallets."""
+import ast
 import copy
 from datetime import datetime, timezone
 import errno
@@ -133,7 +134,7 @@ class InventoryFixture:
         c.execute('INSERT INTO offers(offer_id,expire_at) VALUES(?,?)', (bytes.fromhex(OFFER), self.now - 600))
         sent, received = (1, None) if name == 'peer-a' else (None, 1)
         c.execute('INSERT INTO bids(bid_id,offer_id,state,in_progress,amount,amount_to,was_sent,was_received,recovered_secret) VALUES(?,?,?,?,?,?,?,?,?)', (bytes.fromhex(BID), bytes.fromhex(OFFER), 8, 0, int(case['ltc_atoms']), int(case['wow_atoms']), sent, received, CANARY.encode()))
-        c.executemany('INSERT INTO kv_string(key,value) VALUES(?,?)', [('main_wallet_addr_wownero', self.mains[name]), ('receive_addr_wownero', self.deposits[name]), ('receive_addr_litecoin', self.addresses[name][0]), ('irrelevant_secret', CANARY)])
+        c.executemany('INSERT INTO kv_string(key,value) VALUES(?,?)', [('main_wallet_addr_wownero', self.mains[name]), ('receive_addr_wownero', self.deposits[name]), ('irrelevant_secret', CANARY)])
         for index, addr in enumerate(self.addresses[name]):
             script = b'\x00\x14' + bytes([(0 if name == 'peer-a' else 2) + index + 1]) * 20
             c.execute('INSERT INTO wallet_addresses(record_id,coin_type,derivation_index,is_internal,address,scripthash,pubkey,is_funded,cached_balance) VALUES(?,?,?,?,?,?,?,?,?)', (index + 1, 3, 0, index, addr, hashlib.sha256(script).digest()[::-1].hex(), CANARY.encode(), 0, 0))
@@ -205,6 +206,33 @@ class InventoryTests(unittest.TestCase):
     def mutate_db(self, sql, params=()):
         c = sqlite3.connect(self.fx.f.stock / 'peer-a/db.sqlite')
         c.execute(sql, params); c.commit(); c.close()
+
+    def test_ltc_deposit_uses_derived_external_zero_without_optional_cache(self):
+        before = self.snapshot()
+        deposit = before['ltc_deposit']
+        self.assertEqual(deposit['source_kind'], 'derived_wallet_address_external_index_zero')
+        self.assertEqual((deposit['coin_type'], deposit['derivation_index'], deposit['is_internal']), (3, 0, False))
+        self.assertEqual(deposit['address_sha256'], self.ctx['peers']['peer-a']['ltc_address_sha256'])
+        self.assertNotIn('receive_addr_litecoin', before['hashes'])
+        self.mutate_db('INSERT INTO kv_string(key,value) VALUES(?,?)', ('receive_addr_litecoin', self.fx.addresses['peer-b'][0]))
+        self.assertEqual(self.snapshot()['snapshot_sha256'], before['snapshot_sha256'])
+        self.mutate_db("UPDATE kv_string SET value=? WHERE key='receive_addr_litecoin'", (CANARY.encode(),))
+        after = self.snapshot()
+        self.assertEqual(after['snapshot_sha256'], before['snapshot_sha256'])
+        self.assertNotIn(CANARY, repr(after))
+
+    def test_ltc_deposit_index_internal_and_original_peer_cannot_change(self):
+        path = self.fx.f.stock / 'peer-a/db.sqlite'
+        original = path.read_bytes()
+        for sql in ('UPDATE wallet_addresses SET is_internal=1-is_internal',
+                    'UPDATE wallet_addresses SET derivation_index=1 WHERE is_internal=0',
+                    'DELETE FROM wallet_addresses WHERE is_internal=0'):
+            self.mutate_db(sql)
+            with self.assertRaises(i.Refusal): self.snapshot()
+            path.write_bytes(original)
+        wrong_peer = copy.deepcopy(self.ctx)
+        wrong_peer['peers']['peer-a']['ltc_address_sha256'] = self.ctx['peers']['peer-b']['ltc_address_sha256']
+        with self.assertRaises(i.Refusal): i.database_snapshot(wrong_peer, self.review, 'peer-a', i.Budget())
 
     def test_pending_future_actions_and_wrong_bid_or_main_refuse(self):
         for sql in ('INSERT INTO actions(active_ind) VALUES(0)', 'UPDATE bids SET state=15', "UPDATE kv_string SET value='WRONGPUBLICADDRESSVALUE' WHERE key='main_wallet_addr_wownero'", 'UPDATE bids SET was_received=1'):
@@ -336,6 +364,7 @@ class InventoryTests(unittest.TestCase):
         snap = self.snapshot(); request, calls, rows = self.electrum_request(snap)
         point = next(iter(rows.values())); snap['reserved'] = [(point['tx_hash'], 0)]
         value = i.ltc_projection(request, snap)
+        self.assertEqual(value['deposit'], snap['ltc_deposit'])
         self.assertEqual(value['confirmed_atoms'], '800')
         self.assertEqual(value['locally_reserved_atoms'], '400')
         self.assertEqual(value['known_locally_unreserved_confirmed_atoms'], '400')
@@ -482,13 +511,54 @@ if '--reference' in sys.argv:
     for args, expected in ((['rev-parse', 'HEAD'], i.m.PIN), (['status', '--porcelain'], '')):
         actual = subprocess.check_output(['git', '-C', str(reference), *args], stderr=subprocess.DEVNULL, timeout=5).decode().strip()
         if actual != expected: raise SystemExit('clean pinned reference required')
-    for name, digest in {'basicswap/db.py': 'fba72f320f7670f8dfe35a64e490352198576dd6d1c860c0090236d5f2d80fa0', 'basicswap/db_wallet.py': 'ec7eb5480cf6ab9b4df4b197542791218f0b2891ccc00c2ba11e65096b24d967'}.items():
+    for name, digest in {'basicswap/db.py': 'fba72f320f7670f8dfe35a64e490352198576dd6d1c860c0090236d5f2d80fa0', 'basicswap/db_wallet.py': 'ec7eb5480cf6ab9b4df4b197542791218f0b2891ccc00c2ba11e65096b24d967', 'basicswap/basicswap.py': '9e3f1c04900ff7c98afdc92eac0e319fa531ce78e5956e0ad1033c7e8d5c502d', 'basicswap/wallet_manager.py': '9514c47e709fbbde098b67523c3a57fa7b7e3265be0c898632a6b3d50e6fd997'}.items():
         if i.sha((reference / name).read_bytes()) != digest: raise SystemExit('pinned reference schema changed')
     sys.path.insert(0, str(reference))
     from basicswap.db import create_db_
     from basicswap.contrib import segwit_addr
 
     class ActualReferenceTests(unittest.TestCase):
+        def test_actual_backend_deposit_bypasses_kv_and_selects_external_zero(self):
+            # Execute only these unchanged public lookup methods. No stock or
+            # wallet instance is constructed and no key derivation is invoked.
+            def method(filename, owner_name, name):
+                path = reference / filename
+                owner = next(node for node in ast.parse(path.read_bytes()).body if isinstance(node, ast.ClassDef) and node.name == owner_name)
+                node = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == name)
+                module = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), copy.deepcopy(node)], type_ignores=[])
+                namespace = {'sqlite3': sqlite3}
+                exec(compile(ast.fix_missing_locations(module), str(path), 'exec'), namespace)
+                return namespace[name]
+            cached = method('basicswap/basicswap.py', 'BasicSwap', 'getCachedAddressForCoin')
+            deposit = method('basicswap/wallet_manager.py', 'WalletManager', 'getDepositAddress')
+            address_lookup = method('basicswap/wallet_manager.py', 'WalletManager', 'getAddress')
+            with tempfile.TemporaryDirectory(prefix='smirk-inventory-deposit-public-') as folder:
+                fx = InventoryFixture(Path(folder).resolve())
+                db = fx.f.stock / 'peer-a/db.sqlite'
+                manager = SimpleNamespace(_swap_client=SimpleNamespace(sqlite_file=str(db)))
+                calls = []
+                def lookup(coin, index, internal):
+                    calls.append((coin, index, internal))
+                    return address_lookup(manager, coin, index, internal)
+                manager.getAddress = lookup
+                manager.getDepositAddress = lambda coin: deposit(manager, coin)
+                def no_fallback(*args):
+                    raise AssertionError('backend deposit must bypass KV and wallet generation')
+                client = SimpleNamespace(ci=lambda _: SimpleNamespace(useBackend=lambda: True), _wallet_manager=manager,
+                    openDB=no_fallback, getStringKV=no_fallback, getReceiveAddressForCoin=no_fallback,
+                    setStringKV=no_fallback, closeDB=no_fallback)
+                for stale in (None, fx.addresses['peer-b'][0]):
+                    if stale is not None:
+                        with sqlite3.connect(db) as connection:
+                            connection.execute('INSERT INTO kv_string(key,value) VALUES(?,?)', ('receive_addr_litecoin', stale))
+                    calls.clear()
+                    actual = cached(client, 3)
+                    self.assertEqual(actual, fx.addresses['peer-a'][0])
+                    self.assertEqual(calls, [(3, 0, False)])
+                    with sqlite3.connect(db) as connection:
+                        projected = i.project_database(connection, fx.context, fx.review, 'peer-a', fx.now)
+                    self.assertEqual(projected['ltc_deposit']['address_sha256'], i.sha(actual.encode()))
+
         def test_actual_schema_and_address_encoding_only_public_columns(self):
             with tempfile.TemporaryDirectory(prefix='smirk-inventory-schema-public-') as folder:
                 fx = InventoryFixture(Path(folder).resolve())

@@ -431,15 +431,20 @@ def project_database(connection, context, review, name, now):
     identity = [dict(zip(('addr', 'pubkey', 'use_type', 'active_ind'), row)) for row in connection.execute('SELECT addr,pubkey,use_type,active_ind FROM smsgaddresses ORDER BY addr LIMIT 4')]
     local, remote = (case['peer_messaging_address'], case['local_messaging_address']) if name == 'peer-a' else (case['local_messaging_address'], case['peer_messaging_address'])
     r.identities(identity, context['peers'][name], local, remote)
-    kv = connection.execute("SELECT key,value FROM kv_string WHERE key IN ('main_wallet_addr_wownero','receive_addr_wownero','receive_addr_litecoin') LIMIT 4").fetchall()
-    need(len(kv) == 3 and len(dict(kv)) == 3, 'cached_wallet_identities_required')
+    kv = connection.execute("SELECT key,value FROM kv_string WHERE key IN ('main_wallet_addr_wownero','receive_addr_wownero') LIMIT 3").fetchall()
+    need(len(kv) == 2 and len(dict(kv)) == 2, 'cached_wallet_identities_required')
     cache = dict(kv)
     need(all(isinstance(value, str) and 20 <= len(value) <= 128 and value.isascii() and value.isalnum() for value in cache.values()), 'cached_public_address_invalid')
     hashes = {key: sha(value.encode()) for key, value in cache.items()}
     peer, expected = context['peers'][name], review['identities'][name]
-    need(hashes['receive_addr_litecoin'] == peer['ltc_address_sha256'] and hashes['receive_addr_wownero'] == peer['wow_address_sha256'] and hashes['main_wallet_addr_wownero'] == expected['wow_main_address_sha256'], 'cached_wallet_identity_changed')
+    need(hashes['receive_addr_wownero'] == peer['wow_address_sha256'] and hashes['main_wallet_addr_wownero'] == expected['wow_main_address_sha256'], 'cached_wallet_identity_changed')
     rows = connection.execute('SELECT ' + ','.join(DERIVED) + ' FROM wallet_addresses WHERE coin_type=3 ORDER BY record_id LIMIT 129').fetchall()
     derived = derived_rows(rows, expected['ltc_required_address_sha256s'])
+    # Stock's backend deposit path returns external index zero before its KV
+    # fallback. That unused cache may be absent or stale for Electrum wallets.
+    deposits = [row for row in derived if row['index'] == 0 and not row['internal']]
+    need(len(deposits) == 1 and deposits[0]['address_sha256'] == peer['ltc_address_sha256'], 'derived_ltc_deposit_identity_changed')
+    ltc_deposit = {'source_kind': 'derived_wallet_address_external_index_zero', 'coin_type': 3, 'derivation_index': 0, 'is_internal': False, 'record_id': deposits[0]['record_id'], 'address_sha256': deposits[0]['address_sha256'], 'scripthash': deposits[0]['scripthash']}
     reserved = connection.execute('SELECT txid,vout FROM wallet_locked_utxos WHERE coin_type=3 ORDER BY txid,vout LIMIT 65').fetchall()
     pending = connection.execute('SELECT txid,confirmed_at FROM wallet_pending_txs WHERE coin_type=3 AND (confirmed_at IS NULL OR confirmed_at=0) ORDER BY txid LIMIT 65').fetchall()
     need(len(reserved) <= MAX_OUTPOINTS and len(pending) <= MAX_OUTPOINTS, 'local_reservation_bound_exceeded')
@@ -450,8 +455,8 @@ def project_database(connection, context, review, name, now):
         r.digest(txid)
         need(at is None or type(at) is int and at == 0, 'local_pending_state_unknown')
     need(len({txid for txid, _ in pending}) == len(pending), 'duplicate_pending_transaction')
-    public = {'derived': [{key: value for key, value in row.items() if key != 'script'} for row in derived], 'reserved': reserved, 'pending': pending, 'address_hashes': hashes, 'offer_ids': sorted(wanted), 'bid_id': review['bid_id'], 'identity_sha256': sha(canonical(identity))}
-    return {'derived': derived, 'reserved': reserved, 'pending': pending, 'hashes': hashes, 'snapshot_sha256': sha(canonical(public)), 'address_inventory_sha256': sha(canonical(public['derived']))}
+    public = {'derived': [{key: value for key, value in row.items() if key != 'script'} for row in derived], 'ltc_deposit': ltc_deposit, 'reserved': reserved, 'pending': pending, 'address_hashes': hashes, 'offer_ids': sorted(wanted), 'bid_id': review['bid_id'], 'identity_sha256': sha(canonical(identity))}
+    return {'derived': derived, 'ltc_deposit': ltc_deposit, 'reserved': reserved, 'pending': pending, 'hashes': hashes, 'snapshot_sha256': sha(canonical(public)), 'address_inventory_sha256': sha(canonical(public['derived']))}
 
 
 @contextmanager
@@ -607,7 +612,7 @@ def ltc_projection(request, snapshot):
     reserved = sum(int(row['value_atoms']) for row in outputs if (row['txid'], row['vout']) in reservations and row['height'] > 0)
     pending = bool(snapshot['pending']) or unconfirmed != 0 or any(row['height'] == 0 for row in outputs)
     known = None if unresolved or pending else str(confirmed - reserved)
-    return {'source_kind': 'derived_public_sql_and_pinned_electrum', 'address_inventory_sha256': snapshot['address_inventory_sha256'], 'derived_address_count': len(snapshot['derived']), 'confirmed_atoms': str(confirmed), 'unconfirmed_delta_atoms': str(unconfirmed), 'locally_reserved_atoms': None if unresolved else str(reserved), 'unresolved_local_reservation_count': len(unresolved), 'pending_local_transaction_count': len(snapshot['pending']), 'known_locally_unreserved_confirmed_atoms': known, 'utxos': outputs, 'initial_electrum_tip': initial, 'final_electrum_tip': final, 'unspentness_evidence': 'reviewed_tls_electrum_assertion', 'watch_only_coverage': 'excluded', 'in_memory_reservations_checked': False, 'complete_wallet_inventory': False, 'canonical_chain_independently_verified': False, 'private_key_control_verified': False, 'affordability_verified': False, 'financial_authority': False}
+    return {'source_kind': 'derived_public_sql_and_pinned_electrum', 'deposit': snapshot['ltc_deposit'], 'address_inventory_sha256': snapshot['address_inventory_sha256'], 'derived_address_count': len(snapshot['derived']), 'confirmed_atoms': str(confirmed), 'unconfirmed_delta_atoms': str(unconfirmed), 'locally_reserved_atoms': None if unresolved else str(reserved), 'unresolved_local_reservation_count': len(unresolved), 'pending_local_transaction_count': len(snapshot['pending']), 'known_locally_unreserved_confirmed_atoms': known, 'utxos': outputs, 'initial_electrum_tip': initial, 'final_electrum_tip': final, 'unspentness_evidence': 'reviewed_tls_electrum_assertion', 'watch_only_coverage': 'excluded', 'in_memory_reservations_checked': False, 'complete_wallet_inventory': False, 'canonical_chain_independently_verified': False, 'private_key_control_verified': False, 'affordability_verified': False, 'financial_authority': False}
 
 
 class Slot:
