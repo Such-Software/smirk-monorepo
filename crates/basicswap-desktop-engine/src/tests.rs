@@ -136,6 +136,8 @@ struct MockState {
     bid: Value,
     posts: Vec<(String, Value)>,
     lose_post: bool,
+    accept_response_state: u32,
+    accept_response: Option<Value>,
     network: Value,
     version: Value,
     send_deadlines: Vec<std::time::Instant>,
@@ -147,6 +149,8 @@ impl Mock {
             bid: bid(m, a, 3),
             posts: Vec::new(),
             lose_post: false,
+            accept_response_state: 5,
+            accept_response: None,
             network: json!({"network":"mainnet"}),
             version: json!({"current_version":REFERENCE_VERSION}),
             send_deadlines: Vec::new(),
@@ -178,7 +182,12 @@ impl EngineTransport for Mock {
                 "/json/offers/new" => json!({"offer_id":id(5).to_hex()}),
                 "/json/bids/new" => json!({"bid_id":id(6).to_hex()}),
                 path if path == format!("/json/bids/{}", id(6).to_hex()) => {
-                    state.bid["bid_state_ind"] = json!(5);
+                    if let Some(response) = state.accept_response.clone() {
+                        state.bid = response;
+                    } else {
+                        let response_state = state.accept_response_state;
+                        state.bid["bid_state_ind"] = json!(response_state);
+                    }
                     state.bid.clone()
                 }
                 _ => return Err(refuse("unexpected test POST path")),
@@ -269,6 +278,105 @@ fn exact_maker_flow_retains_commands_and_reports_only_public_state() {
     assert!(block_on(reopened.accept_bid(id(6), 9000)).is_err());
     assert_eq!(reopened.progress(id(6), 9000).unwrap().state, 8);
     assert_eq!(mock.posts(), 2);
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn actual_stock_accepted_serializer_acknowledges_one_accept() {
+    let fixture: Value =
+        serde_json::from_slice(include_bytes!("../tests/fixtures/stock-bid-roles.json")).unwrap();
+    let (mut c, store, mock, key, m, a) = controller(LocalSide::Maker);
+    {
+        let mut state = mock.0.lock().unwrap();
+        state.bid = fixture["roles"]["Maker"]["wire"].clone();
+        state.accept_response = Some(fixture["roles"]["Maker"]["accepted_wire"].clone());
+    }
+    block_on(c.create_offer(1000)).unwrap();
+    let receipt = block_on(c.accept_bid(id(6), 1001)).unwrap();
+    assert_eq!(receipt.bid_id, Some(id(6)));
+    let status = c.status().unwrap();
+    assert!(!status.quarantined);
+    assert!(!status.pending.contains(&Operation::AcceptBid));
+    assert!(status.receipts.contains(&receipt));
+    assert_eq!(c.progress(id(6), 1002).unwrap().state, 5);
+    assert_eq!(block_on(c.accept_bid(id(6), 1002)).unwrap(), receipt);
+    assert_eq!(mock.posts(), 2);
+    drop(c);
+    let mut reopened = block_on(Controller::open_recovery(
+        store,
+        key,
+        [7; 32],
+        m,
+        a,
+        mock.clone(),
+    ))
+    .unwrap();
+    assert!(reopened.status().unwrap().recovery_only);
+    assert_eq!(reopened.progress(id(6), 9000).unwrap().state, 5);
+    assert!(block_on(reopened.accept_bid(id(6), 9000)).is_err());
+    assert_eq!(mock.posts(), 2);
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn unexpected_accept_reports_preserve_intent_and_only_allow_observation_after_restart() {
+    let fixture: Value =
+        serde_json::from_slice(include_bytes!("../tests/fixtures/stock-bid-roles.json")).unwrap();
+    // Real pinned stock persistence/serializer shape, including the null
+    // inactive role, with only the reported state varied by the fake engine.
+    let received = fixture["roles"]["Maker"]["wire"].clone();
+    for reported_state in [3, 23, 6, 8, 17, 18, 22, 25, 31] {
+        let (mut c, store, mock, key, m, a) = controller(LocalSide::Maker);
+        block_on(c.create_offer(1000)).unwrap();
+        {
+            let mut state = mock.0.lock().unwrap();
+            state.bid = received.clone();
+            state.accept_response_state = reported_state;
+        }
+        assert!(block_on(c.accept_bid(id(6), 1001)).is_err());
+        let retained = store.0.lock().unwrap().bytes.clone();
+        let status = c.status().unwrap();
+        assert!(status.quarantined);
+        assert!(status.pending.contains(&Operation::AcceptBid));
+        assert!(status
+            .receipts
+            .iter()
+            .all(|receipt| receipt.operation != Operation::AcceptBid));
+        assert_eq!(mock.posts(), 2, "one publish and one accept submission");
+        assert_eq!(c.progress(id(6), 1002).unwrap().state, reported_state);
+        assert!(c.progress(id(8), 1002).is_err());
+        assert!(block_on(c.accept_bid(id(6), 1002)).is_err());
+        assert_eq!(store.0.lock().unwrap().bytes, retained);
+        assert_eq!(mock.posts(), 2);
+        drop(c);
+
+        let mut reopened = block_on(Controller::open_recovery(
+            store.clone(),
+            key,
+            [7; 32],
+            m,
+            a,
+            mock.clone(),
+        ))
+        .unwrap();
+        let status = reopened.status().unwrap();
+        assert!(status.recovery_only && status.quarantined);
+        assert!(status.pending.contains(&Operation::AcceptBid));
+        assert_eq!(
+            reopened.progress(id(6), 9000).unwrap().state,
+            reported_state
+        );
+        assert!(reopened.progress(id(8), 9000).is_err());
+        assert!(block_on(reopened.accept_bid(id(6), 9000)).is_err());
+        // A later peer report of acceptance does not manufacture the missing
+        // receipt, change the retained intent or reopen command authority.
+        mock.0.lock().unwrap().bid["bid_state_ind"] = json!(5);
+        assert_eq!(reopened.progress(id(6), 9001).unwrap().state, 5);
+        assert!(block_on(reopened.accept_bid(id(6), 9001)).is_err());
+        assert!(reopened.status().unwrap().quarantined);
+        assert_eq!(store.0.lock().unwrap().bytes, retained);
+        assert_eq!(mock.posts(), 2);
+    }
 }
 
 #[cfg(feature = "engine-control")]

@@ -230,6 +230,16 @@ def generate(reference):
                 'bid_id': restored.bid_id.hex(),
                 'wire': {name: wire[name] for name in WIRE_FIELDS},
             }
+            if role == 'Maker':
+                # The pinned acceptXmrBid transition enters BID_ACCEPTED. Persist
+                # and serialize that public state through the same stock seam.
+                restored.setState(BidStates.BID_ACCEPTED, 1001)
+                store.saveBidInSession(restored.bid_id, restored, cursor, notify=False)
+                accepted = store.queryOne(db.Bid, cursor, {'bid_id': restored.bid_id})
+                need(accepted is not None, 'pinned_accepted_bid_roundtrip_failed')
+                accepted_wire = describeBid(client, accepted, None, offer, None, [], False, False, for_api=True)
+                need(all(name in accepted_wire for name in WIRE_FIELDS), 'required_accepted_bid_field_missing')
+                roles[role]['accepted_wire'] = {name: accepted_wire[name] for name in WIRE_FIELDS}
         finally:
             connection.close()
     received_offer = received_offer_fixture(reference, owner, text, db, Coins, SwapTypes, Coin)

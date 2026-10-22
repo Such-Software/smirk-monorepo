@@ -483,7 +483,16 @@ impl<S: CheckpointStore, T: EngineTransport> Controller<S, T> {
                 )?;
                 let offer_id = offer.ok_or_else(|| refuse("internal offer binding missing"))?;
                 let wire: wire::Bid = decode(&bytes)?;
-                wire.check(id, offer_id, &self.mandate, &self.admission, now, false)?;
+                let progress =
+                    wire.check(id, offer_id, &self.mandate, &self.admission, now, false)?;
+                // The pinned accept route synchronously enters BID_ACCEPTED.
+                // Other reports remain observable, but cannot acknowledge this
+                // submission or release its retained uncertainty.
+                if progress.state != 5 {
+                    return Err(refuse(
+                        "engine acceptance did not acknowledge the expected accepted state",
+                    ));
+                }
                 (offer_id, Some(id))
             }
         };

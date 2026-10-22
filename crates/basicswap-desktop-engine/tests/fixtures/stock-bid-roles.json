@@ -5,7 +5,7 @@
     "operational_state_access": false,
     "stock_instances": 0
   },
-  "generator_sha256": "fb6b14316b247ae4e3e830ffe067b3d27a48ba23217920e84e512dfedb5247f9",
+  "generator_sha256": "054ee2a7ef4390de9c04a6ec097c6aacf714f3acb553f3ffcf8ecb8418aa5d66",
   "persistence_method_sha256": "ba333f8848f9360c43549929a30f1a1981c718e116abc1ccb5128f617eacca5f",
   "received_offer": {
     "constructed_auto_accept_type": null,
@@ -45,6 +45,21 @@
   "reference_commit": "277b46b0278f1cc76199f7e847988647a1b36e38",
   "roles": {
     "Maker": {
+      "accepted_wire": {
+        "addr_from": "PublicPeerMessagingAddressMarker1",
+        "amt_from": "0.10000000",
+        "amt_to": "2.00000000000",
+        "bid_state_ind": 5,
+        "coin_from": "Litecoin",
+        "coin_to": "Wownero",
+        "created_at": 1000,
+        "expired_at": 4600,
+        "message_nets": "nostr",
+        "offer_id": "05050505050505050505050505050505050505050505050505050505",
+        "reverse_bid": false,
+        "was_received": true,
+        "was_sent": null
+      },
       "bid_id": "06060606060606060606060606060606060606060606060606060606",
       "constructed": {
         "in_progress": null,
