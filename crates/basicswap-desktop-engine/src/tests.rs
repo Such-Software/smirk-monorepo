@@ -82,6 +82,10 @@ fn mandate(side: LocalSide) -> Mandate {
         lock_secs: 7200,
         max_ltc_fee_rate: 1000,
         max_wow_fee_rate: 2000,
+        selected_fee_rates: Some(SelectedFeeRates {
+            ltc: 500,
+            wow: 1000,
+        }),
     }
 }
 fn admission(m: &Mandate) -> EngineAdmission {
@@ -114,7 +118,7 @@ fn offer(m: &Mandate, a: &EngineAdmission) -> Value {
         "created_at": 1000, "expire_at": 4600, "is_expired": false, "is_revoked": false,
         "is_own_offer": own, "rate_negotiable": false, "amount_negotiable": true,
         "message_nets": "nostr", "auto_accept_type": 0, "lock_time_1": m.sequence(), "lock_time_2": m.sequence(),
-        "feerate_from": m.fee_from(), "feerate_to": m.fee_to(), "local_automation_strat_id": 0,
+        "feerate_from": if own && m.selected_fee_rates.is_some() { m.publication_rates().unwrap().0 } else { m.max_fee_from() }, "feerate_to": m.max_fee_to(), "local_automation_strat_id": 0,
         "tracking_mode": 1, "tracking_max_fills": 1, "tracking_total_budget": amount_from })
 }
 fn bid(m: &Mandate, a: &EngineAdmission, state: u32) -> Value {
@@ -140,6 +144,7 @@ struct MockState {
     accept_response: Option<Value>,
     empty_offer_listing: bool,
     offer_reads: usize,
+    exchanges: usize,
     network: Value,
     version: Value,
     send_deadlines: Vec<std::time::Instant>,
@@ -155,6 +160,7 @@ impl Mock {
             accept_response: None,
             empty_offer_listing: false,
             offer_reads: 0,
+            exchanges: 0,
             network: json!({"network":"mainnet"}),
             version: json!({"current_version":REFERENCE_VERSION}),
             send_deadlines: Vec::new(),
@@ -170,6 +176,7 @@ impl EngineTransport for Mock {
     }
     fn exchange(&mut self, request: &Request) -> Result<Zeroizing<Vec<u8>>> {
         let mut state = self.0.lock().unwrap();
+        state.exchanges += 1;
         let value = if let Some(body) = request.body() {
             state.send_deadlines.push(
                 request
@@ -983,4 +990,289 @@ fn received_stock_offer_can_bid_but_null_own_automation_cannot_accept() {
         1,
         "only original offer creation, no accept POST"
     );
+}
+
+#[test]
+fn selected_publication_rates_are_explicit_bounded_and_directional() {
+    for direction in [Direction::LtcForWow, Direction::WowForLtc] {
+        let mut m = mandate(LocalSide::Maker);
+        m.direction = direction;
+        let a = admission(&m);
+        let command: Value =
+            serde_json::from_slice(&wire::offer_command(&m, &a, 1000).unwrap()).unwrap();
+        let (from, to) = if direction == Direction::LtcForWow {
+            ("0.00000500", "0.00000001000")
+        } else {
+            ("0.00000001000", "0.00000500")
+        };
+        assert_eq!(command["fee_rate_from"], from);
+        assert_eq!(command["fee_rate_to"], to);
+        m.selected_fee_rates = None;
+        assert!(m.validate().is_ok()); // legacy record remains readable
+        assert!(wire::offer_command(&m, &a, 1000).is_err());
+        for rates in [
+            SelectedFeeRates { ltc: 0, wow: 1 },
+            SelectedFeeRates { ltc: 1, wow: 0 },
+            SelectedFeeRates { ltc: 1001, wow: 1 },
+            SelectedFeeRates { ltc: 1, wow: 2001 },
+        ] {
+            m.selected_fee_rates = Some(rates);
+            assert!(m.validate().is_err());
+            assert!(wire::offer_command(&m, &a, 1000).is_err());
+        }
+    }
+    for invalid in [
+        json!({"ltc":1}),
+        json!({"wow":1}),
+        json!({"ltc":1,"wow":1,"extra":1}),
+        json!({"ltc":"1","wow":1}),
+        json!({"ltc":-1,"wow":1}),
+    ] {
+        let mut value = serde_json::to_value(mandate(LocalSide::Maker)).unwrap();
+        value["selected_fee_rates"] = invalid;
+        assert!(serde_json::from_value::<Mandate>(value).is_err());
+    }
+}
+
+#[test]
+fn incoming_fees_use_ceilings_own_from_uses_selection_and_to_remains_bounded() {
+    for direction in [Direction::LtcForWow, Direction::WowForLtc] {
+        for side in [LocalSide::Maker, LocalSide::Taker] {
+            let mut m = mandate(side);
+            m.direction = direction;
+            let a = admission(&m);
+            let own = side == LocalSide::Maker;
+            let check = |value: Value| {
+                serde_json::from_value::<wire::Offer>(value).unwrap().check(
+                    id(5),
+                    &m,
+                    &a,
+                    own,
+                    1000,
+                    true,
+                )
+            };
+            let mut value = offer(&m, &a);
+            assert!(check(value.clone()).is_ok());
+            // The fixture's to rate is the ceiling, not the lower requested rate.
+            value["feerate_from"] = json!(m.max_fee_from());
+            assert_eq!(check(value.clone()).is_ok(), !own);
+            value = offer(&m, &a);
+            value["feerate_to"] = json!(m.max_fee_to() + 1);
+            assert!(check(value).is_err());
+            if !own {
+                let mut value = offer(&m, &a);
+                value["feerate_from"] = json!(m.max_fee_from() + 1);
+                assert!(check(value).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_selections_refuse_before_any_probe_or_journal_intent() {
+    let mut m = mandate(LocalSide::Maker);
+    m.selected_fee_rates = None;
+    let a = admission(&m);
+    let mock = Mock::new(&m, &a);
+    let store = Store::default();
+    let mut c = block_on(Controller::create(
+        store.clone(),
+        key(),
+        [7; 32],
+        m,
+        a,
+        mock.clone(),
+        1000,
+    ))
+    .unwrap();
+    let before = store.0.lock().unwrap().bytes.clone();
+    let writes = store.0.lock().unwrap().writes;
+    assert!(block_on(c.create_offer(1000)).is_err());
+    assert_eq!(mock.0.lock().unwrap().exchanges, 0);
+    assert_eq!(store.0.lock().unwrap().writes, writes);
+    assert_eq!(store.0.lock().unwrap().bytes, before);
+    assert!(c.status().unwrap().receipts.is_empty());
+}
+
+// Historical ordered public schema from a6f979ad, independently encoded without
+// the new field. Synthetic legacy checkpoints below are produced from this
+// schema and the existing journal API, not by stripping a new checkpoint.
+#[derive(Serialize)]
+struct LegacyMandate<'a> {
+    case_id: [u8; 32],
+    backend_base_url: &'a str,
+    backend_identity_digest: [u8; 32],
+    direction: Direction,
+    side: LocalSide,
+    ltc_atoms: u64,
+    wow_atoms: u64,
+    peer_messaging_address: &'a str,
+    valid_until: u64,
+    offer_ttl_secs: u32,
+    lock_secs: u32,
+    max_ltc_fee_rate: u64,
+    max_wow_fee_rate: u64,
+}
+fn legacy_mandate(m: &Mandate) -> LegacyMandate<'_> {
+    LegacyMandate {
+        case_id: m.case_id,
+        backend_base_url: &m.backend_base_url,
+        backend_identity_digest: m.backend_identity_digest,
+        direction: m.direction,
+        side: m.side,
+        ltc_atoms: m.ltc_atoms,
+        wow_atoms: m.wow_atoms,
+        peer_messaging_address: &m.peer_messaging_address,
+        valid_until: m.valid_until,
+        offer_ttl_secs: m.offer_ttl_secs,
+        lock_secs: m.lock_secs,
+        max_ltc_fee_rate: m.max_ltc_fee_rate,
+        max_wow_fee_rate: m.max_wow_fee_rate,
+    }
+}
+
+#[test]
+fn legacy_serialization_and_encrypted_acknowledged_or_uncertain_journals_reopen_unchanged() {
+    for acknowledged in [false, true] {
+        let mut m = mandate(LocalSide::Maker);
+        m.selected_fee_rates = None;
+        let a = admission(&m);
+        let mock = Mock::new(&m, &a);
+        let store = Store::default();
+        let key = key();
+        let legacy_bytes = encode(&legacy_mandate(&m)).unwrap();
+        let decoded: Mandate = serde_json::from_slice(&legacy_bytes).unwrap();
+        assert_eq!(decoded, m);
+        assert_eq!(encode(&decoded).unwrap(), legacy_bytes);
+        let legacy_transcript =
+            encode(&("smirk-local-basicswap-mandate-v1", legacy_mandate(&m), &a)).unwrap();
+        assert_eq!(transcript(&m, &a).unwrap(), legacy_transcript);
+        let mut journal = block_on(EffectJournal::create(
+            store.clone(),
+            key.clone(),
+            [7; 32],
+            m.case_id,
+            &legacy_transcript,
+            &mut OsRng,
+        ))
+        .unwrap();
+        // Old publication selected its ceilings. This opaque command must be
+        // retained, never regenerated using the new selected-rate requirement.
+        let command = RecordedCommand {
+            operation: Operation::CreateOffer,
+            path: "/json/offers/new".into(),
+            body: encode(&json!({
+                "coin_from":3,"coin_to":9,"swap_type":"adaptor_sig",
+                "amt_from":"0.10000000","amt_to":"2.00000000000","amt_bid_min":"0.10000000",
+                "addr_from":a.local_messaging_address,"addr_to":m.peer_messaging_address,
+                "automation_strat_id":-1,"offer_mode":"one_time","lockseconds":7200,"valid_for_seconds":3600,
+                "fee_rate_from":"0.00001000","fee_rate_to":"0.00000002000"
+            })).unwrap(),
+            at: 1000,
+        };
+        let effect_id = block_on(journal.record_intent(
+            slot(Operation::CreateOffer),
+            EffectKind::PeerMessage,
+            &encode(&command).unwrap(),
+            &mut OsRng,
+        ))
+        .unwrap();
+        let receipt = CommandReceipt {
+            operation: Operation::CreateOffer,
+            offer_id: id(5),
+            bid_id: None,
+            effect_id,
+        };
+        if acknowledged {
+            block_on(journal.acknowledge(
+                slot(Operation::CreateOffer),
+                effect_id,
+                &encode(&receipt).unwrap(),
+                &mut OsRng,
+            ))
+            .unwrap();
+        }
+        drop(journal);
+        let bytes_before = store.0.lock().unwrap().bytes.clone();
+        let mut reopened = block_on(Controller::open_recovery(
+            store.clone(),
+            key.clone(),
+            [7; 32],
+            m.clone(),
+            a.clone(),
+            mock.clone(),
+        ))
+        .unwrap();
+        let state = reopened.status().unwrap();
+        assert_eq!(state.quarantined, !acknowledged);
+        assert_eq!(
+            state.receipts,
+            if acknowledged { vec![receipt] } else { vec![] }
+        );
+        assert!(block_on(reopened.create_offer(1001)).is_err());
+        assert_eq!(mock.0.lock().unwrap().exchanges, 0);
+        assert_eq!(store.0.lock().unwrap().bytes, bytes_before);
+        m.selected_fee_rates = Some(SelectedFeeRates {
+            ltc: 500,
+            wow: 1000,
+        });
+        assert!(block_on(Controller::open_recovery(store, key, [7; 32], m, a, mock)).is_err());
+    }
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn selected_rate_mismatch_after_post_keeps_uncertainty_and_cannot_retry() {
+    let (mut c, store, mock, key, m, a) = controller(LocalSide::Maker);
+    mock.0.lock().unwrap().offer["feerate_from"] = json!(m.max_fee_from());
+    assert!(block_on(c.create_offer(1000)).is_err());
+    assert!(c.status().unwrap().quarantined);
+    assert!(block_on(c.create_offer(1001)).is_err());
+    assert_eq!(mock.posts(), 1);
+    let mut changed = m.clone();
+    changed.selected_fee_rates.as_mut().unwrap().ltc += 1;
+    assert!(block_on(Controller::open_recovery(
+        store.clone(),
+        key.clone(),
+        [7; 32],
+        changed,
+        a.clone(),
+        mock.clone()
+    ))
+    .is_err());
+    assert!(
+        block_on(Controller::open_recovery(store, key, [7; 32], m, a, mock))
+            .unwrap()
+            .status()
+            .unwrap()
+            .quarantined
+    );
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn legacy_taker_requires_no_maker_selection_and_retains_incoming_ceiling_checks() {
+    for direction in [Direction::LtcForWow, Direction::WowForLtc] {
+        let mut m = mandate(LocalSide::Taker);
+        m.direction = direction;
+        m.selected_fee_rates = None;
+        let a = admission(&m);
+        let mock = Mock::new(&m, &a);
+        let mut c = block_on(Controller::create(
+            Store::default(),
+            key(),
+            [7; 32],
+            m,
+            a,
+            mock.clone(),
+            1000,
+        ))
+        .unwrap();
+        assert_eq!(
+            block_on(c.create_bid(id(5), 1000)).unwrap().bid_id,
+            Some(id(6))
+        );
+        assert_eq!(mock.posts(), 1);
+    }
 }

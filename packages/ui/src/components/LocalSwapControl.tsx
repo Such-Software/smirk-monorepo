@@ -15,6 +15,7 @@ export interface LocalSwapView {
   receive: { assetId: 'ltc' | 'wow'; atoms: string };
   exposure: { ltc: string; wow: string };
   feeRateLimits: { ltc: string; wow: string };
+  selectedFeeRates?: { ltc: string; wow: string };
   validUntil: number;
   admissionValidUntil: number;
   control: 'authoring' | 'recovery_only' | 'quarantined' | 'disabled';
@@ -31,7 +32,7 @@ export interface LocalSwapHandlers {
 }
 export interface LocalSwapBinding { caseId: string; reviewId: string }
 const identifier = (value: string): boolean => /^[0-9a-f]{56}$/.test(value);
-const nativeAmount = (value: string): boolean => /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 0xffff_ffff_ffff_ffffn;
+const nativeAmount = (value: string): boolean => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 0xffff_ffff_ffff_ffffn;
 const positive = (value: string): boolean => nativeAmount(value) && value !== '0';
 const exactAmount = (value: { assetId: 'ltc' | 'wow'; atoms: string }): string =>
   nativeAmount(value.atoms) ? formatAmountWithTicker(BigInt(value.atoms), value.assetId) : 'Unknown';
@@ -57,7 +58,13 @@ export function localSwapCanSubmit(view: LocalSwapView, operation: LocalSwapOper
       || !nativeAmount(view.exposure.ltc) || !nativeAmount(view.exposure.wow)
       || !positive(view.feeRateLimits.ltc) || !positive(view.feeRateLimits.wow)) return false;
   if (BigInt(view.exposure[view.give.assetId]) < BigInt(view.give.atoms)) return false;
-  if (operation === 'publish') return view.side === 'maker' && !view.offerId && !view.bidId;
+  if (operation === 'publish') {
+    const rates = view.selectedFeeRates;
+    return view.side === 'maker' && !view.offerId && !view.bidId && !!rates
+      && positive(rates.ltc) && positive(rates.wow)
+      && BigInt(rates.ltc) <= BigInt(view.feeRateLimits.ltc)
+      && BigInt(rates.wow) <= BigInt(view.feeRateLimits.wow);
+  }
   if (operation === 'take') return view.side === 'taker' && !view.bidId && identifier(id);
   return view.side === 'maker' && !!view.offerId && !view.bidId && identifier(id);
 }
@@ -154,8 +161,15 @@ export function LocalSwapControl({ handlers, onClose }: { handlers: LocalSwapHan
         <dt>You receive</dt><dd>{exactAmount(view.receive)}</dd>
         <dt>Dedicated-wallet exposure</dt><dd>{exactAmount({ assetId: 'ltc', atoms: view.exposure.ltc })}; {exactAmount({ assetId: 'wow', atoms: view.exposure.wow })}</dd>
         <dt>Advertised fee-rate limits</dt><dd>{view.feeRateLimits.ltc} LTC atomic units/kB; {view.feeRateLimits.wow} WOW atomic units/kB</dd>
+        {view.side === 'maker' && <>
+          <dt>Requested publication fee rates</dt>
+          <dd data-testid="local-swap-selected-fees">{view.selectedFeeRates
+            ? `${view.selectedFeeRates.ltc} LTC atomic units/kB; ${view.selectedFeeRates.wow} WOW atomic units/kB`
+            : 'Not selected. New publication is unavailable.'}</dd>
+        </>}
       </dl>
       <p>Approval expiry closes new commands; it does not cancel an offer or refund a funded swap.</p>
+      {view.side === 'maker' && view.selectedFeeRates && <p>The engine may choose a different rate for the receiving asset, within the reviewed limit.</p>}
       <p>Rate limits are not a total fee quote. The enrolled case must bound dedicated-wallet funding and recovery fees.</p>
       {view.offerId && <p data-testid="local-swap-offer">Offer: <code>{view.offerId}</code></p>}
       {view.bidId && <p data-testid="local-swap-bid">Bid: <code>{view.bidId}</code></p>}

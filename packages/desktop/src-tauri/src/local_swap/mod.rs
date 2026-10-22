@@ -91,6 +91,8 @@ pub struct Review {
     receive: Amount,
     exposure: CoinAmounts,
     fee_rate_limits: CoinAmounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_fee_rates: Option<CoinAmounts>,
     valid_until: u64,
     admission_valid_until: u64,
     control: &'static str,

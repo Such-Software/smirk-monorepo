@@ -5,7 +5,7 @@ import { swapProviderCards } from '../SwapTab';
 
 const view = (): LocalSwapView => ({ caseId: '12'.repeat(32), reviewId: 'ab'.repeat(32), walletFingerprint: 'public-wallet-scope', peerAddress: 'public-peer-address', network: 'mainnet', backend: 'https://api.smirk.cash/api/v1',
   side: 'maker', give: { assetId: 'ltc', atoms: '100000' }, receive: { assetId: 'wow', atoms: '1000000000000' },
-  exposure: { ltc: '200000', wow: '0' }, feeRateLimits: { ltc: '1000', wow: '100000' },
+  exposure: { ltc: '200000', wow: '0' }, feeRateLimits: { ltc: '1000', wow: '100000' }, selectedFeeRates: { ltc: '500', wow: '50000' },
   validUntil: 2000, admissionValidUntil: 2000, control: 'authoring', peerReport: 'pending' });
 const bid = '34'.repeat(28);
 
@@ -96,7 +96,8 @@ beforeEach(() => {
 afterEach(async () => {
   render(null, root as unknown as Element);
   await settle();
-  rafOptions.requestAnimationFrame = previousRaf;
+  if (previousRaf === undefined) delete rafOptions.requestAnimationFrame;
+  else rafOptions.requestAnimationFrame = previousRaf;
   restoreDom();
 });
 
@@ -157,4 +158,46 @@ test('invalid or unrepresentable expiries remain unknown and closed', () => {
     assert.equal(localSwapCanSubmit({ ...view(), admissionValidUntil: invalid }, 'publish', '', 1000), false);
   }
   assert.ok(localSwapExpiryText(2000).startsWith('1970-'));
+});
+
+
+test('only new publication requires an explicit positive selected pair within both ceilings', () => {
+  for (const selectedFeeRates of [undefined, { ltc: '0', wow: '1' }, { ltc: '1', wow: '0' },
+    { ltc: '1001', wow: '1' }, { ltc: '1', wow: '100001' }, { ltc: '01', wow: '1' },
+    { ltc: '1e2', wow: '1' }, { ltc: '1', wow: undefined } as unknown as LocalSwapView['selectedFeeRates'],
+    { ltc: 0, wow: '1' } as unknown as LocalSwapView['selectedFeeRates']]) {
+    // Deliberately malformed native-boundary data is not a typed view.
+    assert.equal(localSwapCanSubmit({ ...view(), selectedFeeRates } as LocalSwapView, 'publish', '', 1000), false);
+  }
+  const legacy = view();
+  delete legacy.selectedFeeRates;
+  assert.ok(localSwapCanSubmit({ ...legacy, offerId: '56'.repeat(28) }, 'accept', bid, 1000));
+  assert.ok(localSwapCanSubmit({ ...legacy, side: 'taker' }, 'take', bid, 1000));
+});
+
+test('maker review displays requested rates separately from ceilings and clears approval on a changed pair', async () => {
+  const initial = { ...currentView(), offerId: '56'.repeat(28) };
+  const next = { ...initial, selectedFeeRates: { ltc: '600', wow: '60000' } };
+  show({ open: async () => initial, command: unused, refresh: async () => next });
+  await settle();
+  const shown = element('local-swap-selected-fees').textContent;
+  assert.ok(shown.includes('500 LTC atomic units/kB'));
+  assert.ok(shown.includes('50000 WOW atomic units/kB'));
+  assert.ok(element('local-swap-review').textContent.includes('1000 LTC atomic units/kB'));
+  change('local-swap-identifier', 'value', bid, 'input'); await settle();
+  change('local-swap-consent', 'checked', true, 'change'); await settle();
+  assert.equal(isDisabled(element('local-swap-authorize')), false);
+  click(element('local-swap-refresh')); await settle();
+  assert.ok(element('local-swap-selected-fees').textContent.includes('600 LTC atomic units/kB'));
+  assert.ok(isDisabled(element('local-swap-authorize')));
+});
+
+test('legacy maker terms remain visible but cannot publish without selected rates', async () => {
+  const legacy = currentView();
+  delete legacy.selectedFeeRates;
+  show({ open: async () => legacy, command: unused, refresh: unused });
+  await settle();
+  assert.match(element('local-swap-selected-fees').textContent, /Not selected/);
+  change('local-swap-consent', 'checked', true, 'change'); await settle();
+  assert.ok(isDisabled(element('local-swap-authorize')));
 });

@@ -221,6 +221,10 @@ pub(super) fn public_review(
             ltc: m.max_ltc_fee_rate.to_string(),
             wow: m.max_wow_fee_rate.to_string(),
         },
+        selected_fee_rates: m.selected_fee_rates.map(|rates| CoinAmounts {
+            ltc: rates.ltc.to_string(),
+            wow: rates.wow.to_string(),
+        }),
         valid_until: m.valid_until,
         admission_valid_until: profile.admission.valid_until,
         control,

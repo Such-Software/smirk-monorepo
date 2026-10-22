@@ -335,6 +335,11 @@ impl<S: CheckpointStore, T: EngineTransport> Controller<S, T> {
     /// An exact, directed, one-time offer. Automation is disabled and minimum
     /// bid equals the entire offer. No renewal, price change or partial fill API.
     pub async fn create_offer(&mut self, now: u64) -> Result<CommandReceipt> {
+        // Missing legacy selections close new publication before probes or an
+        // intent. Existing receipts and recovery records keep their old terms.
+        if self.receipt(Operation::CreateOffer)?.is_none() {
+            self.mandate.publication_rates()?;
+        }
         self.admit_command(now)?;
         if self.mandate.side != LocalSide::Maker {
             return Err(refuse("case does not authorize making an offer"));

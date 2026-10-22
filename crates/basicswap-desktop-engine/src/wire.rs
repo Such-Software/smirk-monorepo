@@ -139,13 +139,22 @@ impl Offer {
             || self.lock_time_2 != m.sequence()
             || self.feerate_from == 0
             || self.feerate_to == 0
-            || self.feerate_from > m.fee_from()
-            || self.feerate_to > m.fee_to()
+            || self.feerate_from > m.max_fee_from()
+            || self.feerate_to > m.max_fee_to()
             || self.expire_at <= self.created_at
             || self.expire_at - self.created_at > u64::from(m.offer_ttl_secs)
         {
             return Err(refuse(
                 "engine offer differs from exact case peer, pair, amounts, fees or recovery terms",
+            ));
+        }
+        // Pinned page_offers honors the from override but ignores fee_rate_to
+        // because it compares an interface object with coin IDs. Preserve both
+        // ceilings; require the honored selection for newly reviewed own offers.
+        // Legacy own offers remain observable without adding terms to their case.
+        if own && m.selected_fee_rates.is_some() && self.feerate_from != m.publication_rates()?.0 {
+            return Err(refuse(
+                "own offer differs from the selected from-asset fee rate",
             ));
         }
         // Pinned UI API sets amount_negotiable=true when debug_ui is off.
@@ -318,6 +327,7 @@ fn ttl(m: &Mandate, now: u64) -> Result<u64> {
     Ok(ttl)
 }
 pub(crate) fn offer_command(m: &Mandate, a: &EngineAdmission, now: u64) -> Result<Vec<u8>> {
+    let (fee_from, fee_to) = m.publication_rates()?;
     let (from, to) = match m.direction {
         Direction::LtcForWow => (3, 9),
         Direction::WowForLtc => (9, 3),
@@ -330,8 +340,8 @@ pub(crate) fn offer_command(m: &Mandate, a: &EngineAdmission, now: u64) -> Resul
         "addr_from": a.local_messaging_address, "addr_to": m.peer_messaging_address,
         "automation_strat_id": -1, "offer_mode": "one_time",
         "lockseconds": m.lock_secs, "valid_for_seconds": ttl(m, now)?,
-        "fee_rate_from": decimal(m.fee_from(), m.offered_decimals()),
-        "fee_rate_to": decimal(m.fee_to(), m.to_decimals())
+        "fee_rate_from": decimal(fee_from, m.offered_decimals()),
+        "fee_rate_to": decimal(fee_to, m.to_decimals())
     }))
 }
 pub(crate) fn bid_command(

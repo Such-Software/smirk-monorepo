@@ -57,6 +57,15 @@ pub enum LocalSide {
     Taker,
 }
 
+/// Requested publication rates in atomic units per kB, separately bounded by
+/// the mandate ceilings. Pinned BasicSwap may ignore the to-asset override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedFeeRates {
+    pub ltc: u64,
+    pub wow: u64,
+}
+
 /// Exact public user mandate, retained verbatim in the encrypted case journal.
 /// Backend binding identifies the intended Smirk funding/return route; this
 /// bridge does not use that provider and cannot qualify it by storing its name.
@@ -81,6 +90,10 @@ pub struct Mandate {
     /// rate ceilings, not total network fees or a bound on future wallet fees.
     pub max_ltc_fee_rate: u64,
     pub max_wow_fee_rate: u64,
+    /// Absent in legacy cases. Omission preserves their serialized review and
+    /// journal bindings; a new publication requires an explicit reviewed pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_fee_rates: Option<SelectedFeeRates>,
 }
 impl Mandate {
     pub(crate) fn validate(&self) -> Result<()> {
@@ -100,6 +113,9 @@ impl Mandate {
             return Err(refuse(
                 "case mandate has unknown or out-of-range amounts, fees, identity or duration",
             ));
+        }
+        if let Some(rates) = self.selected_fee_rates {
+            self.check_selected_rates(rates)?;
         }
         public_address(&self.peer_messaging_address)?;
         let url = url::Url::parse(&self.backend_base_url)
@@ -142,17 +158,39 @@ impl Mandate {
             Direction::WowForLtc => 8,
         }
     }
-    pub(crate) fn fee_from(&self) -> u64 {
+    pub(crate) fn max_fee_from(&self) -> u64 {
         match self.direction {
             Direction::LtcForWow => self.max_ltc_fee_rate,
             Direction::WowForLtc => self.max_wow_fee_rate,
         }
     }
-    pub(crate) fn fee_to(&self) -> u64 {
+    pub(crate) fn max_fee_to(&self) -> u64 {
         match self.direction {
             Direction::LtcForWow => self.max_wow_fee_rate,
             Direction::WowForLtc => self.max_ltc_fee_rate,
         }
+    }
+    fn check_selected_rates(&self, rates: SelectedFeeRates) -> Result<()> {
+        if rates.ltc == 0
+            || rates.wow == 0
+            || rates.ltc > self.max_ltc_fee_rate
+            || rates.wow > self.max_wow_fee_rate
+        {
+            return Err(refuse(
+                "selected publication rates must be positive and within case ceilings",
+            ));
+        }
+        Ok(())
+    }
+    pub(crate) fn publication_rates(&self) -> Result<(u64, u64)> {
+        let rates = self
+            .selected_fee_rates
+            .ok_or_else(|| refuse("new offer publication requires reviewed selected fee rates"))?;
+        self.check_selected_rates(rates)?;
+        Ok(match self.direction {
+            Direction::LtcForWow => (rates.ltc, rates.wow),
+            Direction::WowForLtc => (rates.wow, rates.ltc),
+        })
     }
     pub(crate) fn coins(&self) -> (&'static str, &'static str) {
         match self.direction {

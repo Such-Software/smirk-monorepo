@@ -681,3 +681,106 @@ fn changed_stage_and_broadened_modes_refuse_without_overwrite() {
     assert!(resume(&p, &app, &mut k, &mut platform).is_err());
     assert!(k.reads == reads);
 }
+
+#[test]
+fn legacy_omission_preserves_review_preimage_and_selected_rates_bind_fresh_profiles() {
+    // This literal fixture predates selected rates. Compare its canonical
+    // review preimage directly, independently of the new Mandate serializer.
+    let mut legacy_value = manifest_value();
+    legacy_value["profile"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewId");
+    legacy_value["profile"]["admission"]
+        .as_object_mut()
+        .unwrap()
+        .remove("evidence_digest");
+    let mut legacy_bytes = Vec::new();
+    canonical(&legacy_value, &mut legacy_bytes).unwrap();
+    let mut expected = Sha256::new();
+    expected.update(REVIEW_DOMAIN);
+    expected.update(&legacy_bytes);
+    assert_eq!(
+        review_digest(&manifest()).unwrap(),
+        <[u8; 32]>::from(expected.finalize())
+    );
+    let old = prepared();
+    assert!(!serde_json::to_value(&old.profile).unwrap()["mandate"]
+        .as_object()
+        .unwrap()
+        .contains_key("selected_fee_rates"));
+    let roundtrip: Profile = serde_json::from_slice(&old.bytes).unwrap();
+    assert_eq!(serde_json::to_vec(&roundtrip).unwrap(), old.bytes);
+    assert_eq!(<[u8; 32]>::from(Sha256::digest(&old.bytes)), old.hash);
+
+    let mut selected = manifest_value();
+    selected["profile"]["mandate"]["selected_fee_rates"] = json!({"ltc":500,"wow":1000});
+    let first = prepare(
+        serde_json::from_value(selected.clone()).unwrap(),
+        TIME,
+        true,
+    )
+    .unwrap();
+    assert_ne!(first.profile.review_id, old.profile.review_id);
+    assert_ne!(first.hash, old.hash);
+    assert_ne!(
+        first.profile.keychain_account(),
+        old.profile.keychain_account()
+    );
+    for asset in ["ltc", "wow"] {
+        let mut changed = selected.clone();
+        let rate = changed["profile"]["mandate"]["selected_fee_rates"][asset]
+            .as_u64()
+            .unwrap();
+        changed["profile"]["mandate"]["selected_fee_rates"][asset] = json!(rate + 1);
+        let next = prepare(serde_json::from_value(changed).unwrap(), TIME, true).unwrap();
+        assert_ne!(next.profile.review_id, first.profile.review_id);
+        assert_ne!(next.hash, first.hash);
+    }
+    for invalid in [
+        json!({"ltc":0,"wow":1}),
+        json!({"ltc":1,"wow":0}),
+        json!({"ltc":1001,"wow":1}),
+        json!({"ltc":1,"wow":2001}),
+    ] {
+        selected["profile"]["mandate"]["selected_fee_rates"] = invalid;
+        assert!(prepare(
+            serde_json::from_value(selected.clone()).unwrap(),
+            TIME,
+            true
+        )
+        .is_err());
+    }
+}
+
+#[cfg(feature = "local-swap-engine")]
+#[test]
+fn public_review_discloses_only_sealed_selected_rates_and_preserves_legacy_absence() {
+    let legacy = prepared();
+    let view = super::super::native::public_review(
+        &legacy.profile,
+        "recovery_only",
+        None,
+        None,
+        "unknown",
+    );
+    assert!(!serde_json::to_value(view)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("selectedFeeRates"));
+    let mut input = manifest_value();
+    input["profile"]["mandate"]["selected_fee_rates"] = json!({"ltc":500,"wow":1000});
+    let selected = prepare(serde_json::from_value(input).unwrap(), TIME, true).unwrap();
+    let view = serde_json::to_value(super::super::native::public_review(
+        &selected.profile,
+        "authoring",
+        None,
+        None,
+        "pending",
+    ))
+    .unwrap();
+    assert_eq!(view["selectedFeeRates"], json!({"ltc":"500","wow":"1000"}));
+    assert_eq!(view["feeRateLimits"], json!({"ltc":"1000","wow":"2000"}));
+    assert_eq!(view["reviewId"], selected.profile.review_id);
+}

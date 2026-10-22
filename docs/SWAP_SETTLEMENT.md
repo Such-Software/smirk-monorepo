@@ -241,6 +241,21 @@ responses cannot replace a newer case. Expiry closes new commands and does not
 cancel offers, refund funds or stop recovery. Peer terminal reports remain claims
 until independent chain and balance reconciliation.
 
+New native Maker publications require a reviewed `selected_fee_rates` pair in
+atomic units per kB, positive and no greater than the separate LTC/WOW ceilings.
+The public review displays the requested rates before publication. Incoming
+Taker offers remain constrained by the ceilings, not these selections. Pinned
+BasicSwap honors the from-asset override but ignores `fee_rate_to`; returned own
+offers must match the selected from rate and remain within both ceilings. The
+requested to rate is not a guarantee of the returned rate or total fees.
+
+The optional pair is omitted when absent, preserving legacy mandate bytes,
+review/profile hashes and journal bindings. Legacy cases remain readable for
+observation and recovery; missing selections close new publication before probes
+or intent. Do not add selections to an enrolled case, rewrite its journal or
+replace its running binary. Newly reviewed selected rates bind a fresh review,
+profile and journal context. Older binaries do not accept the added field.
+
 The desktop bridge installs only when the named native capability reports exact
 availability. Constructing a handler does not open a case or access a peer. The
 browser extension has no default local-engine adapter. Native custody must retain

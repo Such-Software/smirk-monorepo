@@ -540,7 +540,7 @@ def qualify_reference(reference):
         def ci(self, coin): return interfaces[coin]
         def checkSystemStatus(self): events.append('status_checked')
         def validateSwapType(self, *args): pass
-        def is_reverse_ads_bid(self, *args): return False
+        def is_reverse_ads_bid(self, coin_from, coin_to): return coin_from in xmr_based_coins
         def postOffer(self, *args, **kwargs):
             events.append('inert_post_offer')
             captured.update(args=args, kwargs=kwargs)
@@ -581,6 +581,23 @@ def qualify_reference(reference):
         # Actual pinned parser compares a coin interface with a Coins list.
         # The request's WOW override is ignored; actual returned fee is checked.
         assert 'to_fee_override' not in options
+        # Native maker uses the same public command fields in either direction.
+        # Exercise the pinned parser on both pairs, with explicit lower requested
+        # rates, so a future upstream fix must revisit the advertised-rate policy.
+        offer_route = js_server.js_url_to_function(['', 'json', 'offers', 'new'])
+        for coin_from, coin_to, amount_from, amount_to, fee_from, fee_to in (
+            (Coins.LTC, Coins.WOW, '0.10000000', '2.00000000000', '0.00000500', '0.00000001000'),
+            (Coins.WOW, Coins.LTC, '2.00000000000', '0.10000000', '0.00000001000', '0.00000500'),
+        ):
+            body = m.offer_body(case, now)
+            body.update(coin_from=int(coin_from), coin_to=int(coin_to), amt_from=amount_from,
+                        amt_to=amount_to, amt_bid_min=amount_from,
+                        fee_rate_from=fee_from, fee_rate_to=fee_to)
+            m.decode(offer_route(handler, ['', 'json', 'offers', 'new'], m.canonical(body), True))
+            requested = captured['kwargs']['extra_options']
+            assert captured['args'][0:2] == (coin_from, coin_to)
+            assert requested['from_fee_override'] == fee_from
+            assert 'to_fee_override' not in requested
         handler.path = '/json/offers/' + OFFER + '?with_extra_info=true'
         response = m.decode(js_server.js_offers(handler, ['', 'json', 'offers', OFFER], '', True))
         m.offer_check(response, OFFER, case, now)
