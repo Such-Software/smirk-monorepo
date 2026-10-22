@@ -404,16 +404,24 @@ class MakerTests(unittest.TestCase):
         case['wow_address_sha256'] = m.sha(wow_address.encode())
         replies = {'/json': {'network': 'mainnet', **{name: 0 for name in ('num_swapping', 'num_sent_bids', 'num_sent_active_bids', 'num_watched_outputs', 'num_sent_offers', 'num_sent_active_offers', 'num_recv_bids', 'num_recv_active_bids', 'num_available_bids')}}, '/json/updatestatus': {'current_version': '0.19.0'}, '/json/networks': [{'type': 'nostr'}], '/json/wallets/LTC': {'expected_seed': True, 'deposit_address': ltc_address, 'blocks': 42, 'connection_type': 'electrum', 'locked': False, 'unconfirmed': '0.00000000', 'balance': '0.00300000'}, '/json/wallets/WOW': {'expected_seed': True, 'deposit_address': wow_address, 'blocks': 42, 'wallet_blocks': 42, 'locked': False, 'balance': '0.00000000000'}}
         projected = {'enabled': True, 'active': True, 'key_pending_restart': False, 'restart_required': False, 'relays_receiving': 1, 'relays': [{'connected': True, 'receiving': True}]}
-        def check(values):
+        def check(values, retained=False):
             def request(method, path):
                 self.assertEqual(method, 'GET')
                 return values[path]
-            return m.check_readiness(case, 'publish', request, lambda raw, relays: projected, ['ws://127.0.0.1:49000'])
+            return m.check_readiness(case, 'publish', request, lambda raw, relays: projected, ['ws://127.0.0.1:49000'], retained)
         # Captured public projection has LTC.wallet_blocks:null; the pinned
         # getWalletInfo Electrum serializer omits that key. This fixture keeps
         # it absent and never substitutes chain height as a scan height.
         check(replies)
         self.assertNotIn('wallet_blocks', replies['/json/wallets/LTC'])
+        retained = copy.deepcopy(replies)
+        retained['/json']['num_sent_offers'] = 1
+        check(retained, True)
+        for key in ('num_sent_offers', 'num_sent_active_offers', 'num_recv_bids', 'num_swapping'):
+            changed = copy.deepcopy(retained)
+            changed['/json'][key] += 1
+            with self.subTest(retained_field=key), self.assertRaises(m.Refusal):
+                check(changed, True)
         for path, change in (('/json', {'num_swapping': 1}), ('/json', {'num_sent_offers': 1}), ('/json/updatestatus', {'current_version': 'unknown'}), ('/json/wallets/LTC', {'connection_type': None}), ('/json/wallets/LTC', {'connection_type': 'rpc'}), ('/json/wallets/LTC', {'blocks': None}), ('/json/wallets/LTC', {'unconfirmed': '0.00000001'}), ('/json/wallets/LTC', {'unconfirmed': None}), ('/json/wallets/LTC', {'locked': True}), ('/json/wallets/LTC', {'expected_seed': False}), ('/json/wallets/LTC', {'deposit_address': 'FOREIGN'}), ('/json/wallets/LTC', {'balance': '0.00200000'}), ('/json/wallets/WOW', {'wallet_blocks': None}), ('/json/wallets/WOW', {'wallet_blocks': 41})):
             changed = copy.deepcopy(replies)
             changed[path].update(change)

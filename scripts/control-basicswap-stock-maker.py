@@ -256,14 +256,21 @@ def validate(value, now=None, home=None):
     now = int(time.time()) if now is None else now
     home = Path(pwd.getpwuid(os.getuid()).pw_dir) if home is None else Path(home)
     exact(value, ('schema', 'sources', 'case', 'action'))
-    need(type(value['schema']) is int and value['schema'] == 2, 'unsupported_review_schema')
+    need(type(value['schema']) is int and value['schema'] in (2, 3), 'unsupported_review_schema')
     sources, case, action = value['sources'], value['case'], value['action']
     exact(sources, ('self_sha256', 'observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256'))
     for name in ('self_sha256', 'observer_sha256', 'helper_sha256', 'stock_plan_sha256'):
         need(isinstance(sources[name], str) and HEX.fullmatch(sources[name]), 'source_sha256_required')
     for name in ('observer_path', 'helper_path', 'stock_plan_path'):
         absolute(sources[name])
-    exact(case, ('case_id', 'review_id', 'source_commit', 'peer', 'engine_pid', 'valid_until', 'directory', 'local_messaging_address', 'peer_messaging_address', 'ltc_atoms', 'wow_atoms', 'ltc_fee_reserve_atoms', 'max_ltc_fee_rate', 'max_wow_fee_rate', 'ltc_fee_rate', 'wow_fee_rate', 'offer_ttl_secs', 'lock_secs', 'ltc_address_sha256', 'wow_address_sha256'))
+    exact(case, ('case_id', 'review_id', 'source_commit', 'peer', 'engine_pid', 'valid_until', 'directory', 'local_messaging_address', 'peer_messaging_address', 'ltc_atoms', 'wow_atoms', 'ltc_fee_reserve_atoms', 'max_ltc_fee_rate', 'max_wow_fee_rate', 'ltc_fee_rate', 'wow_fee_rate', 'offer_ttl_secs', 'lock_secs', 'ltc_address_sha256', 'wow_address_sha256') + (('retired_offer',) if value['schema'] == 3 else ()))
+    if value['schema'] == 3:
+        exact(case['retired_offer'], ('source', 'review', 'intent', 'completion'))
+        for ref in case['retired_offer'].values():
+            exact(ref, ('path', 'sha256'))
+            absolute(ref['path'])
+            need(isinstance(ref['sha256'], str) and HEX.fullmatch(ref['sha256']), 'retired_offer_reference_required')
+        need(case['retired_offer']['source']['path'] == str(Path(__file__).resolve().with_name('retire-basicswap-unstarted-case.py')), 'fixed_retirement_source_required')
     for name in ('case_id', 'review_id', 'ltc_address_sha256', 'wow_address_sha256'):
         need(isinstance(case[name], str) and HEX.fullmatch(case[name]), 'case_public_digest_required')
     need(case['source_commit'] == PIN and case['peer'] == 'peer-b', 'stock_counterpart_scope_required')
@@ -292,6 +299,22 @@ def check_sources(review):
     need(sha(read_bytes(Path(__file__))) == sources['self_sha256'], 'reviewed_counterpart_source_changed')
     for field in ('observer', 'helper', 'stock_plan'):
         need(sha(read_bytes(Path(sources[field + '_path']), private=field == 'stock_plan')) == sources[field + '_sha256'], 'reviewed_dependency_changed_' + field)
+
+
+def retained_offer_support(case):
+    """Source-pinned historical proof only, before auth or journal creation."""
+    refs = case.get('retired_offer')
+    if refs is None:
+        return None
+    path = absolute(refs['source']['path'])
+    raw = read_bytes(path)
+    need(sha(raw) == refs['source']['sha256'], 'retirement_support_source_changed')
+    module = load_module('reviewed_retired_offer_support', path)
+    try:
+        review, retained = module.retained_offer_baseline(refs, case, Path(pwd.getpwuid(os.getuid()).pw_dir), int(time.time()))
+    except module.Refusal as error:
+        raise Refusal(str(error)) from None
+    return module, review, retained
 
 
 def load_module(name, path):
@@ -600,7 +623,7 @@ def execute_action(review, review_sha256, journal, request, ready, deadline):
     return {'operation': operation, 'offer_id': offer_id, 'bid_id': bid_id, 'settlement_verified': False}
 
 
-def check_readiness(case, operation, request, project_networks, relays):
+def check_readiness(case, operation, request, project_networks, relays, retained_checked=False):
     summary = request('GET', '/json')
     need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
     version = request('GET', '/json/updatestatus')
@@ -609,7 +632,7 @@ def check_readiness(case, operation, request, project_networks, relays):
         need(type(summary.get(name)) is int and summary[name] == 0, 'other_stock_work_present')
     expected = 0 if operation == 'publish' else 1
     for name in ('num_sent_offers', 'num_sent_active_offers', 'num_recv_bids', 'num_recv_active_bids', 'num_available_bids'):
-        need(type(summary.get(name)) is int and summary[name] == expected, 'exclusive_maker_case_unknown')
+        need(type(summary.get(name)) is int and summary[name] == expected + (1 if retained_checked and name == 'num_sent_offers' else 0), 'exclusive_maker_case_unknown')
     networks = request('GET', '/json/networks')
     projected = project_networks(networks, relays)
     need(projected['enabled'] and projected['active'] and not projected['key_pending_restart'] and not projected['restart_required'] and projected['relays_receiving'] > 0 and all(r['connected'] and r['receiving'] for r in projected['relays']), 'isolated_nostr_readiness_unknown')
@@ -662,7 +685,19 @@ def prepare_runtime(review, journal):
         check_sources(review)
         return exchange(owner, authorization, deadline, method, path, body)
 
-    ready = lambda operation: check_readiness(case, operation, request, observer.project_networks, plan['relays'])
+    def ready(operation):
+        support = retained_offer_support(case)
+        if support is not None:
+            module, retired_review, retained = support
+            peer = retired_review['peers']['peer-b']
+            need(owner.engine == peer['engine'] and owner.supervisor == peer['supervisor'], 'retained_peer_lifetime_changed')
+            current = None if operation == 'publish' else {key: review['action'][key] for key in ('offer_id', 'bid_id')}
+            try:
+                module.database_snapshot(profile, peer['profile_node'], retained, 'peer-b', current)
+            except module.Refusal as error:
+                raise Refusal(str(error)) from None
+            owner.check()
+        check_readiness(case, operation, request, observer.project_networks, plan['relays'], support is not None)
     return owner, request, ready, deadline
 
 
@@ -683,6 +718,7 @@ def run(argv=None):
     if args.execute:
         need(args.expect_review == sha(data), 'exact_review_required')
     check_sources(review)
+    retained_offer_support(review['case'])
     if not args.execute:
         return {'ok': True, 'mode': 'check', 'review_sha256': sha(data), 'private_auth_read': False, 'http_requested': False, 'durable_state_changed': False, 'financial_authority': False}
     need(sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'macos_with_disabled_core_dumps_required')

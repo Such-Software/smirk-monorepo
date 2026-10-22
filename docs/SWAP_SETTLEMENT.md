@@ -269,7 +269,7 @@ unchanged final executable. Source qualification does not establish actual
 Keychain authorization, wallet readiness, GUI behavior or settlement.
 
 `scripts/retire-basicswap-unstarted-case.py` is a separate, default-closed
-retirement lane for the first unstarted native case. It does not replace an
+retirement lane for a reviewed case without a financial bid. It does not replace an
 executable underneath its enrollment. Default `--check --review <file>` validates
 bounded public evidence offline, with no API authentication, live database reads,
 Keychain access or journal writes. It does not attest live readiness. Explicit
@@ -283,8 +283,8 @@ and another 600 seconds must have elapsed. Historical financial expiry remains
 unchanged; retirement has its own bounded admission and conveys no command or
 financial authority.
 
-The native root must contain exactly its four acknowledged enrollment files and
-no command directory. The operator must quiesce native launches. The helper holds
+Schema 1 requires exactly the four acknowledged enrollment files and no command
+directory, with the empty histories described above. The operator must quiesce native launches. The helper holds
 the existing enrollment lock read-only and checks same-user kernel executable
 paths before and after the move. One optional exclusion can identify the exact
 released v0.3.1 production app at `/Applications/Smirk Wallet.app`. It requires
@@ -310,6 +310,42 @@ Duplicates cannot rename again. Explicit `--recognize --expect-review <sha256>`
 can only inspect an exact retained move, including one without a completion
 receipt; it cannot restore the root or grant authoring. An incomplete pre-rename
 intent has no automated retry path.
+
+Schema 2 is an explicit pre-bid refusal lane. It binds the acknowledged stock
+publication, exact offer ID and terms, and a separately reviewed execution-order
+receipt establishing refusal before native command intent or bid submission.
+The receipt pins the operator, engine and wire source plus retained launch,
+exit, stdout and stderr evidence. The later of the two exact reviewed peer expiries plus 600 seconds must
+have strictly elapsed. Each peer view binds its own creation and expiry times
+and the persisted amount-negotiable integer, with at most 600 seconds between
+creation timestamps. Relay and local timestamps are never normalized. A true
+amount-negotiable flag does not relax the exact full-amount minimum bid check. Both complete databases must contain exactly that one
+offer, matching public identities, amounts, protocol, lock terms and fee bounds;
+all bids, actions, transactions, prefunded transactions and XMR swaps must be
+absent. Current summary activity remains zero except the maker's one historical
+sent offer. No database record is removed or marked inactive.
+
+This lane permits exactly one case journal directory with reviewed `checkpoint`
+and `lock` hashes and inodes. It holds both enrollment and journal locks, and
+archives those bytes with the enrollment unchanged. It neither decrypts the
+checkpoint nor infers an authenticated empty history from its size or contents.
+The execution-order review and fresh complete peer history are separate evidence;
+the archived journal remains opaque and uncertain, with no resume authority.
+Default check still refuses before any auth or network operation when these
+public bindings, inventory or expiry conditions are absent.
+
+A separately reviewed stock-maker schema 3 may bind one completed schema-2
+retirement through `case.retired_offer` source, review, intent and completion
+references. It requires new case and review IDs, unchanged economic terms,
+identities, process lifetimes and deposit bindings, and rechecks the archive.
+This history admission changes only the historical sent-offer baseline by one.
+Before publication it requires exactly the expired offer and no bid or swap
+history. Before acceptance it additionally permits only the new explicitly
+reviewed offer and bid, with its one XMR swap row, and no transaction, prefunding
+or action records. The existing live offer/bid checks still apply. Schema 2
+maker reviews retain their original empty-history behavior. Another retained
+expired offer requires a new reviewed source extension; this is not a generic
+history allowlist or an automatic case-retry mechanism.
 
 These checks depend on cooperative launch quiescence and the reviewed dedicated
 peers. They do not atomically fence the running stock databases, arbitrary

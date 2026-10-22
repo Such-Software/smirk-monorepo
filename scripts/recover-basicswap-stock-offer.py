@@ -27,7 +27,7 @@ import time
 from urllib.parse import quote
 
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '84a79705536376dce98e937da805598357911dd69c7db176b8cf3fa072e933a2'
+MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 sys.dont_write_bytecode = True
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() != MAKER_SHA:

@@ -146,6 +146,247 @@ class RetirementTests(unittest.TestCase):
         with patch.object(r, 'require_operational_platform'), patch.object(r, 'prepare_peers', return_value=(self.f.owners, self.f.requests())):
             return r.execute(self.f.review, self.f.digest, self.home)
 
+    def prebid(self):
+        f = self.f
+        f.review['schema'] = 2
+        old = f.review['original']
+        del old['lease_sha256'], old['refusal']
+        stock = Path(f.case['directory'])
+        (stock / 'author.lease').unlink()
+        offer = {'offer_id': 'ab' * 28, 'created_at': f.now - 7200, 'expire_at': f.now - 5400}
+        old['offer'] = offer
+        old['peer_offer_views'] = {name: {key: offer[key] for key in ('created_at', 'expire_at')} | {'amount_negotiable': 0} for name in ('peer-a', 'peer-b')}
+        binding = r.m.decode((stock / 'binding.json').read_bytes())
+        old['receipt_sha256'] = write(stock / 'publish.receipt.json', binding | {'operation': 'publish', 'offer_id': offer['offer_id'], 'state': 'unverified_stock_acknowledgement'})['sha256']
+        evidence = {key: write(f.home / (key + '.public'), b'PUBLIC SYNTHETIC EVIDENCE') for key in ('operator_source', 'engine_source', 'wire_source', 'launch_intent', 'exit', 'stdout', 'stderr')}
+        old['prebid_refusal'] = write(f.home / 'prebid-refusal.json', {'schema': 1, 'case_id': f.case['case_id'], 'review_id': f.case['review_id'], 'offer_id': offer['offer_id'], 'operator_pid': 424299, 'before_command_intent_reviewed': True, 'evidence': evidence})
+        journal = f.root / ('case-' + f.case['case_id'])
+        mkdir(journal)
+        # Arbitrary opaque bytes, deliberately not an authenticated checkpoint.
+        write(journal / 'checkpoint', b'opaque ciphertext, meaning deliberately unknown')
+        write(journal / 'lock', b'')
+        f.review['native']['opaque_journal'] = {'directory_node': r.node(journal.stat()), 'files': {name: r.sha((journal / name).read_bytes()) for name in ('checkpoint', 'lock')}}
+        for name in ('peer-a', 'peer-b'):
+            connection = sqlite3.connect(f.stock / name / 'db.sqlite')
+            connection.execute('DROP TABLE offers')
+            fields = ('offer_id BLOB,active_ind INTEGER,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,min_bid_amount INTEGER,time_valid INTEGER,lock_type INTEGER,lock_value INTEGER,swap_type INTEGER,addr_from TEXT,addr_to TEXT,created_at INTEGER,expire_at INTEGER,amount_negotiable INTEGER,rate_negotiable INTEGER,was_sent INTEGER,bid_reversed INTEGER,auto_accept_type INTEGER,message_nets TEXT')
+            connection.execute('CREATE TABLE offers(' + fields + ')')
+            values = (bytes.fromhex(offer['offer_id']), 1, 7, 3, 9, 110000, 100000000000, 110000, 1800, 2, 7200, 5, f.case['local_messaging_address'], f.case['peer_messaging_address'], offer['created_at'], offer['expire_at'], 0, 0, int(name == 'peer-b'), 0, 0 if name == 'peer-b' else None, 'nostr')
+            connection.execute('INSERT INTO offers VALUES (' + ','.join('?' for _ in values) + ')', values)
+            for table in ('transactions', 'prefunded_transactions', 'xmr_swaps'):
+                connection.execute('CREATE TABLE ' + table + '(id INTEGER)')
+            connection.execute('CREATE TABLE xmr_offers(offer_id BLOB,a_fee_rate INTEGER,b_fee_rate INTEGER,lock_time_1 INTEGER,lock_time_2 INTEGER)')
+            seq = ((7200 + 511) // 512) | (1 << 22)
+            connection.execute('INSERT INTO xmr_offers VALUES(?,?,?,?,?)', (values[0], 1000, 500000, seq, seq))
+            connection.execute('CREATE TABLE sentoffers(offer_id BLOB)')
+            if name == 'peer-b':
+                connection.execute('INSERT INTO sentoffers VALUES(?)', (values[0],))
+                f.responses[name]['/json']['num_sent_offers'] = 1
+            connection.commit()
+            connection.close()
+        f.save()
+        return journal
+
+    def test_prebid_lane_archives_opaque_bytes_without_claiming_empty(self):
+        journal = self.prebid()
+        before = {name: (journal / name).read_bytes() for name in ('checkpoint', 'lock')}
+        r.validate(self.f.review, now=self.f.now)
+        self.check()
+        result = self.execute()
+        self.assertFalse(result['financial_authority'])
+        _, _, archive = r.slots(self.home, self.f.case)
+        for name, data in before.items():
+            self.assertEqual((archive / journal.name / name).read_bytes(), data)
+        self.assertTrue(r.recognize(self.f.review, self.f.digest, self.home, self.f.now)['retired'])
+
+    def test_prebid_offline_check_never_reads_database_or_auth(self):
+        self.prebid()
+        with patch.object(r, 'database_snapshot', side_effect=AssertionError('database')), patch.object(r, 'prepare_peers', side_effect=AssertionError('auth')):
+            self.assertFalse(r.run(['--review', str(self.f.review_path)])['http_requested'])
+
+    def test_prebid_expiry_margin_strict_and_receipt_bound(self):
+        self.prebid()
+        expiry = self.f.review['original']['offer']['expire_at']
+        with self.assertRaises(r.Refusal):
+            r.predecessor_check(self.f.review, self.home, expiry + 600)
+        r.predecessor_check(self.f.review, self.home, expiry + 601)
+        self.f.review['original']['offer']['offer_id'] = 'cd' * 28
+        with self.assertRaises(r.Refusal):
+            self.check()
+
+    def test_prebid_unknown_or_modified_journal_refuses(self):
+        journal = self.prebid()
+        checkpoint = (journal / 'checkpoint').read_bytes()
+        write(journal / 'checkpoint', checkpoint + b'changed')
+        with self.assertRaises(r.Refusal):
+            self.check()
+        write(journal / 'checkpoint', checkpoint)
+        write(journal / 'pending', b'unknown command')
+        with self.assertRaises(r.Refusal):
+            self.check()
+
+    def test_prebid_history_checks_every_peer_and_inactive_work(self):
+        self.prebid()
+        for name in ('peer-a', 'peer-b'):
+            profile = self.f.stock / name
+            retained = {'case': self.f.case, 'offer': self.f.review['original']['offer'], 'peer_offer_views': self.f.review['original']['peer_offer_views']}
+            for table in ('bids', 'actions', 'transactions', 'prefunded_transactions', 'xmr_swaps'):
+                connection = sqlite3.connect(profile / 'db.sqlite')
+                connection.execute('INSERT INTO ' + table + ' VALUES(0)')
+                connection.commit()
+                with self.subTest(peer=name, table=table), self.assertRaises(r.Refusal):
+                    r.database_snapshot(profile, self.f.review['peers'][name]['profile_node'], retained, name)
+                connection.execute('DELETE FROM ' + table)
+                connection.commit()
+                connection.close()
+
+    def test_prebid_unknown_terms_identity_fee_or_offer_refuses(self):
+        self.prebid()
+        profile = self.f.stock / 'peer-a'
+        retained = {'case': self.f.case, 'offer': self.f.review['original']['offer'], 'peer_offer_views': self.f.review['original']['peer_offer_views']}
+        for field, value in (('coin_from', 2), ('addr_from', 'C' * 34), ('amount_to', 1), ('auto_accept_type', 1), ('was_sent', 1), ('expire_at', self.f.now + 1), ('offer_id', bytes.fromhex('cd' * 28))):
+            connection = sqlite3.connect(profile / 'db.sqlite')
+            before = connection.execute('SELECT ' + field + ' FROM offers').fetchone()[0]
+            connection.execute('UPDATE offers SET ' + field + '=?', (value,))
+            connection.commit()
+            with self.subTest(field=field), self.assertRaises(r.Refusal):
+                r.database_snapshot(profile, self.f.review['peers']['peer-a']['profile_node'], retained, 'peer-a')
+            connection.execute('UPDATE offers SET ' + field + '=?', (before,))
+            connection.commit()
+            connection.close()
+
+    def test_prebid_active_network_offer_is_never_baseline(self):
+        self.prebid()
+        self.f.responses['peer-a']['/json']['num_network_offers'] = 1
+        with self.assertRaises(r.Refusal):
+            r.reconcile(self.f.review, self.f.original, self.f.owners, self.f.requests())
+
+    def test_peer_specific_retained_times_and_full_minimum_negotiable_flag(self):
+        self.prebid()
+        views = self.f.review['original']['peer_offer_views']
+        for name in ('peer-a', 'peer-b'):
+            views[name]['amount_negotiable'] = 1
+            if name == 'peer-b':
+                views[name]['created_at'] -= 1
+                views[name]['expire_at'] -= 1
+            connection = sqlite3.connect(self.f.stock / name / 'db.sqlite')
+            connection.execute('UPDATE offers SET created_at=?,expire_at=?,amount_negotiable=?', tuple(views[name][key] for key in ('created_at', 'expire_at', 'amount_negotiable')))
+            connection.commit()
+            connection.close()
+        self.f.save()
+        r.validate(self.f.review, now=self.f.now)
+        self.check()
+        r.reconcile(self.f.review, self.f.original, self.f.owners, self.f.requests())
+        retained = {'case': self.f.case, 'offer': self.f.review['original']['offer'], 'peer_offer_views': views}
+        profile = self.f.stock / 'peer-b'
+        connection = sqlite3.connect(profile / 'db.sqlite')
+        connection.execute('UPDATE offers SET amount_negotiable=0')
+        connection.commit()
+        with self.assertRaises(r.Refusal):
+            r.database_snapshot(profile, self.f.review['peers']['peer-b']['profile_node'], retained, 'peer-b')
+        connection.execute('UPDATE offers SET amount_negotiable=1,min_bid_amount=1')
+        connection.commit()
+        with self.assertRaises(r.Refusal):
+            r.database_snapshot(profile, self.f.review['peers']['peer-b']['profile_node'], retained, 'peer-b')
+        connection.close()
+
+    def test_peer_views_are_explicit_typed_and_both_expiry_margins_apply(self):
+        self.prebid()
+        original = self.f.review['original']
+        for value in (None, True, 2):
+            changed = copy.deepcopy(self.f.review)
+            changed['original']['peer_offer_views']['peer-a']['amount_negotiable'] = value
+            with self.assertRaises(r.Refusal):
+                r.validate(changed, now=self.f.now)
+        later = original['peer_offer_views']['peer-b']
+        later['created_at'] += 1
+        later['expire_at'] += 1
+        r.validate(self.f.review, now=self.f.now)
+        with self.assertRaises(r.Refusal):
+            r.predecessor_check(self.f.review, self.home, original['offer']['expire_at'] + 601)
+        r.predecessor_check(self.f.review, self.home, later['expire_at'] + 601)
+        later['created_at'] += 601
+        with self.assertRaises(r.Refusal):
+            r.validate(self.f.review, now=self.f.now)
+
+    def baseline(self):
+        self.prebid()
+        self.execute()
+        _, slot, _ = r.slots(self.home, self.f.case)
+        refs = {'source': {'path': str(SOURCE), 'sha256': r.sha(SOURCE.read_bytes())}, 'review': {'path': str(self.f.review_path), 'sha256': self.f.digest}, 'intent': {'path': str(slot / 'intent.json'), 'sha256': r.sha((slot / 'intent.json').read_bytes())}, 'completion': {'path': str(slot / 'completion.json'), 'sha256': r.sha((slot / 'completion.json').read_bytes())}}
+        case = copy.deepcopy(self.f.case)
+        case.update(case_id='4' * 64, review_id='5' * 64, valid_until=self.f.now + 3600, directory=str(self.f.app / ('Smirk-stock-maker-' + '4' * 64)), retired_offer=refs)
+        return refs, case
+
+    def test_retained_baseline_requires_exact_completion_and_preserves_new_root(self):
+        refs, case = self.baseline()
+        mkdir(self.f.root)
+        write(self.f.root / 'new-case.public', b'NEW ROOT IS NOT RETIREMENT INPUT')
+        r.retained_offer_baseline(refs, case, self.home, self.f.now)
+        self.assertEqual((self.f.root / 'new-case.public').read_bytes(), b'NEW ROOT IS NOT RETIREMENT INPUT')
+        completion = Path(refs['completion']['path'])
+        completion.unlink()
+        with self.assertRaises((r.Refusal, OSError)):
+            r.retained_offer_baseline(refs, case, self.home, self.f.now)
+
+    def test_retained_baseline_cannot_reuse_identity_or_change_scope(self):
+        refs, case = self.baseline()
+        for key, value in (('case_id', self.f.case['case_id']), ('review_id', self.f.case['review_id']), ('engine_pid', 99), ('ltc_atoms', '1'), ('wow_fee_rate', '1'), ('peer_messaging_address', 'C' * 34)):
+            changed = case | {key: value}
+            with self.subTest(key=key), self.assertRaises(r.Refusal):
+                r.retained_offer_baseline(refs, changed, self.home, self.f.now)
+
+    def test_schema3_maker_baseline_requires_completed_archive_before_auth(self):
+        refs, case = self.baseline()
+        value = copy.deepcopy(self.f.original)
+        value.update(schema=3, case=case)
+        r.m.validate(value, now=self.f.now, home=self.home)
+        # Use the loaded same source module so test dependency overrides remain
+        # confined to this disposable fixture, never operational dependencies.
+        with patch.object(r.m, 'load_module', return_value=r):
+            self.assertIsNotNone(r.m.retained_offer_support(case))
+            refs['completion']['sha256'] = '0' * 64
+            with self.assertRaises(r.m.Refusal):
+                r.m.retained_offer_support(case)
+        value['schema'] = 2
+        with self.assertRaises(r.m.Refusal):
+            r.m.validate(value, now=self.f.now, home=self.home)
+
+    def test_retained_accept_allows_only_named_new_bid_and_no_other_history(self):
+        self.prebid()
+        profile = self.f.stock / 'peer-b'
+        retained = {'case': self.f.case, 'offer': self.f.review['original']['offer'], 'peer_offer_views': self.f.review['original']['peer_offer_views']}
+        current = {'offer_id': 'cd' * 28, 'bid_id': 'ef' * 28}
+        connection = sqlite3.connect(profile / 'db.sqlite')
+        row = list(connection.execute('SELECT * FROM offers').fetchone())
+        row[0] = bytes.fromhex(current['offer_id'])
+        connection.execute('INSERT INTO offers VALUES (' + ','.join('?' for _ in row) + ')', row)
+        connection.execute('INSERT INTO xmr_offers SELECT ?,a_fee_rate,b_fee_rate,lock_time_1,lock_time_2 FROM xmr_offers', (row[0],))
+        connection.execute('INSERT INTO sentoffers VALUES (?)', (row[0],))
+        connection.execute('DROP TABLE bids')
+        connection.execute('CREATE TABLE bids(bid_id BLOB,offer_id BLOB)')
+        connection.execute('INSERT INTO bids VALUES (?,?)', (bytes.fromhex(current['bid_id']), row[0]))
+        connection.execute('DROP TABLE xmr_swaps')
+        connection.execute('CREATE TABLE xmr_swaps(bid_id BLOB)')
+        connection.execute('INSERT INTO xmr_swaps VALUES (?)', (bytes.fromhex(current['bid_id']),))
+        connection.commit()
+        peer = self.f.review['peers']['peer-b']
+        r.database_snapshot(profile, peer['profile_node'], retained, 'peer-b', current)
+        with self.assertRaises(r.Refusal):
+            r.database_snapshot(profile, peer['profile_node'], retained, 'peer-b')
+        connection.execute('UPDATE bids SET bid_id=?', (bytes.fromhex('ab' * 28),))
+        connection.commit()
+        with self.assertRaises(r.Refusal):
+            r.database_snapshot(profile, peer['profile_node'], retained, 'peer-b', current)
+        connection.close()
+
+    def test_prebid_journal_lock_must_be_unowned(self):
+        journal = self.prebid()
+        with (journal / 'lock').open('rb') as handle:
+            r.fcntl.flock(handle, r.fcntl.LOCK_EX | r.fcntl.LOCK_NB)
+            with self.assertRaises(r.Refusal):
+                self.open()
+
     def test_default_check_is_offline_and_does_not_create_any_slot(self):
         before = set(self.f.root.parent.iterdir())
         with patch.object(r, 'prepare_peers', side_effect=AssertionError('runtime')), patch.object(r, 'Retirement', side_effect=AssertionError('journal')), patch.object(r, 'database_snapshot', side_effect=AssertionError('live database')), patch.object(r.m.http.client, 'HTTPConnection', side_effect=AssertionError('network')):
@@ -715,5 +956,55 @@ class RetirementTests(unittest.TestCase):
         self.assertIn('eacces', r.m.cause(OSError(errno.EACCES, marker)))
 
 
+def qualify_reference(path):
+    """Exercise the exact queries against the pinned upstream full DB schema."""
+    import subprocess
+    head = subprocess.check_output(['git', '-C', path, 'rev-parse', 'HEAD'], text=True).strip()
+    if head != r.m.PIN:
+        raise AssertionError('unexpected reference source')
+    sys.path.insert(0, path)
+    from basicswap.db import create_db
+    test = RetirementTests()
+    test.setUp()
+    try:
+        test.prebid()
+        for name in ('peer-a', 'peer-b'):
+            view = test.f.review['original']['peer_offer_views'][name]
+            view['amount_negotiable'] = 1
+            if name == 'peer-b':
+                view['created_at'] -= 1
+                view['expire_at'] -= 1
+            connection = sqlite3.connect(test.f.stock / name / 'db.sqlite')
+            connection.execute('UPDATE offers SET created_at=?,expire_at=?,amount_negotiable=?', tuple(view[key] for key in ('created_at', 'expire_at', 'amount_negotiable')))
+            connection.commit()
+            connection.close()
+        for name in ('peer-a', 'peer-b'):
+            profile = test.f.stock / name
+            db = profile / 'db.sqlite'
+            connection = sqlite3.connect(db)
+            tables = ('kv_int', 'offers', 'bids', 'actions', 'transactions', 'prefunded_transactions', 'xmr_swaps', 'xmr_offers', 'sentoffers', 'smsgaddresses')
+            data = {}
+            for table in tables:
+                query = connection.execute('SELECT * FROM ' + table)
+                data[table] = ([column[0] for column in query.description], query.fetchall())
+            connection.close()
+            db.unlink()
+            create_db(str(db), None)
+            db.chmod(0o600)
+            connection = sqlite3.connect(db)
+            for table, (columns, rows) in data.items():
+                if rows:
+                    connection.executemany('INSERT INTO ' + table + '(' + ','.join(columns) + ') VALUES (' + ','.join('?' for _ in columns) + ')', rows)
+            connection.commit()
+            connection.close()
+        r.reconcile(test.f.review, test.f.original, test.f.owners, test.f.requests())
+        print(r.canonical({'ok': True, 'reference_commit': head, 'actual_upstream_database_schema': True, 'both_peers_exact_expired_offer': True, 'peer_specific_timestamp_and_negotiable_views': True, 'stock_instances': 0, 'network_requests': 0}).decode())
+    finally:
+        test.tearDown()
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--reference':
+        qualify_reference(sys.argv[2])
+    else:
+        unittest.main()
