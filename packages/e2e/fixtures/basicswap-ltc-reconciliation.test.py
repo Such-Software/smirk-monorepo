@@ -177,6 +177,65 @@ class PublicVectorTests(unittest.TestCase):
         for value in ('{"id":1,"id":2}','{"value":NaN}'):
             with self.assertRaises(m.Refusal):m.decode_json(value)
 
+class MerklePaddingTests(unittest.TestCase):
+    @staticmethod
+    def tree(width, position):
+        leaves = [hashlib.sha256(i.to_bytes(4, 'big')).digest() for i in range(width)]
+        target = leaves[position][::-1].hex()
+        branch, duplicated, level, index = [], [], 0, position
+        while len(leaves) > 1:
+            if len(leaves) % 2:
+                if index == len(leaves) - 1:
+                    duplicated.append(level)
+                leaves.append(leaves[-1])
+            branch.append(leaves[index ^ 1][::-1].hex())
+            leaves = [m.dh(leaves[i] + leaves[i + 1]) for i in range(0, len(leaves), 2)]
+            index //= 2
+            level += 1
+        header = b'\x00' * 36 + leaves[0] + b'\x00' * 4 + (504365055).to_bytes(4, 'little') + b'\x00' * 4
+        return target, {'block_height': 10, 'merkle': branch, 'pos': position}, header, duplicated
+
+    def test_canonical_odd_width_padding_at_every_tree_level(self):
+        for width in (1, 2, 3, 5, 6, 7, 9, 13, 17, 33):
+            for position in range(width):
+                with self.subTest(width=width, position=position):
+                    identifier, proof, header, padding = self.tree(width, position)
+                    with patch.object(m, 'verify_header_pow', return_value={}):
+                        result = m.merkle_inclusion(identifier, proof, header.hex(), 10, 12)
+                    self.assertEqual(result['duplicated_right_levels'], padding)
+                    self.assertFalse(result['merkle_tree_shape_independently_verified'])
+                    self.assertFalse(result['canonical_chain_independently_verified'])
+
+    def test_equal_left_sibling_is_not_odd_width_padding(self):
+        identifier = '44' * 32
+        root = m.dh(bytes.fromhex(identifier)[::-1] * 2)
+        header = b'\x00' * 36 + root + b'\x00' * 4 + (504365055).to_bytes(4, 'little') + b'\x00' * 4
+        proof = {'block_height': 10, 'merkle': [identifier], 'pos': 1}
+        with patch.object(m, 'verify_header_pow', side_effect=AssertionError('must refuse before PoW')):
+            with self.assertRaises(m.Refusal):
+                m.merkle_inclusion(identifier, proof, header.hex(), 10, 12)
+
+    def test_padding_does_not_bypass_root_or_pow_checks(self):
+        identifier, proof, header, _ = self.tree(3, 2)
+        damaged = bytearray(header)
+        damaged[36] ^= 1
+        with patch.object(m, 'verify_header_pow', side_effect=AssertionError('must refuse before PoW')):
+            with self.assertRaises(m.Refusal):
+                m.merkle_inclusion(identifier, proof, damaged.hex(), 10, 12)
+        with patch.object(m, 'verify_header_pow', side_effect=m.Refusal('ltc_header_pow_invalid')) as check:
+            with self.assertRaises(m.Refusal):
+                m.merkle_inclusion(identifier, proof, header.hex(), 10, 12)
+            check.assert_called_once_with(header)
+
+    def test_branch_does_not_claim_to_distinguish_padding_from_duplicate_pair(self):
+        identifier, proof, header, _ = self.tree(3, 2)
+        # Lists [A,B,C] and [A,B,C,C] share this root. Inclusion alone proves
+        # neither transaction count nor full-block mutation validity.
+        with patch.object(m, 'verify_header_pow', return_value={}):
+            result = m.merkle_inclusion(identifier, proof, header.hex(), 10, 12)
+        self.assertFalse(result['merkle_tree_shape_independently_verified'])
+        self.assertEqual(result['duplicated_right_levels'], [0])
+
 class ReferenceAdmissionTests(unittest.TestCase):
     def setUp(self):
         spec=importlib.util.spec_from_file_location('reference_admission', P.with_name('basicswap-ltc-reconciliation-reference.py'))
