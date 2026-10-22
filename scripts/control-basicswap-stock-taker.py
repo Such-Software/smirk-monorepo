@@ -29,6 +29,8 @@ MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
+EVENT_PATH = Path(__file__).resolve().with_name('observe-basicswap-offer-inventory.py')
+EVENT_SHA = '06b6cd345d73f11fa9b128dc508db2b95c1b11d102fe00f8fe9b7a9683e69ccd'
 INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() != MAKER_SHA:
@@ -112,6 +114,8 @@ def validate(review, now=None):
     reference(review['publication'])
     inventory_keys = ('source', 'review', 'intent', 'completion', 'max_age_seconds')
     m.exact(review['inventory'], inventory_keys + (('pending_reconciliation',) if 'pending_reconciliation' in review['inventory'] else ()))
+    if review['inventory']['source'].get('sha256') == EVENT_SHA:
+        need('pending_reconciliation' not in review['inventory'], 'event_owns_pending_projection')
     if 'pending_reconciliation' in review['inventory']:
         m.exact(review['inventory']['pending_reconciliation'], ('source', 'observation'))
         for ref in review['inventory']['pending_reconciliation'].values():
@@ -191,9 +195,27 @@ def inventory_time(value):
 
 
 def qualified_inventory_source(ref):
-    need(Path(ref['path']).name == 'observe-basicswap-wallet-inventory.py'
-         and ref['sha256'] == INVENTORY_SHA, 'qualified_inventory_source_required')
+    event = ref['sha256'] == EVENT_SHA
+    need(Path(ref['path']).name == ('observe-basicswap-offer-inventory.py' if event else 'observe-basicswap-wallet-inventory.py')
+         and ref['sha256'] in (INVENTORY_SHA, EVENT_SHA), 'qualified_inventory_source_required')
     referenced(ref, private=False)
+    if event:
+        need(Path(ref['path']) == EVENT_PATH, 'fixed_event_source_required')
+
+
+def event_module(ref):
+    qualified_inventory_source(ref)
+    need(ref['sha256'] == EVENT_SHA, 'qualified_offer_event_required')
+    return m.load_module('stock_taker_offer_inventory', str(EVENT_PATH))
+
+
+def event_support(module, function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except Exception as error:
+        code = module.public_cause(error)
+        need(isinstance(code, str) and m.re.fullmatch(r'[a-z][a-z0-9_]{1,127}', code), 'event_safe_cause_required')
+        need(False, code)
 
 
 def reconciled_pending_available(refs, baseline, row, now):
@@ -226,7 +248,10 @@ def reconciled_pending_available(refs, baseline, row, now):
     pending = next(p for p in peers if p['peer'] == row['peer'])
     m.exact(pending, ('peer', 'pending', 'database_snapshot_sha256'))
     need(pending['database_snapshot_sha256'] == row['database_snapshot_sha256'], 'pending_inventory_snapshot_changed')
-    entries = pending['pending']
+    return completed_pending_available(pending['pending'], baseline, row)
+
+
+def completed_pending_available(entries, baseline, row):
     need(type(row.get('pending_local_transaction_count')) is int and row['pending_local_transaction_count'] == 1
          and row.get('known_locally_unreserved_confirmed_atoms') is None
          and isinstance(entries, list) and len(entries) == 1, 'sole_unknown_pending_transaction_required')
@@ -272,10 +297,8 @@ def reconciled_pending_available(refs, baseline, row, now):
     return total - reserved
 
 
-def inventory_check(review, baseline, home, now=None):
+def legacy_inventory_records(review, baseline, home, now):
     """Retained scoped observations only, no wallet GET or new collection."""
-    fixed_time = now is not None
-    now = time.time() if now is None else now
     refs = review['inventory']
     m.integer(refs['max_age_seconds'], 1, 3600)
     qualified_inventory_source(refs['source'])
@@ -316,6 +339,24 @@ def inventory_check(review, baseline, home, now=None):
     m.exact(iv['operator'], ('native_launches_stopped', 'exclusive_maintenance', 'known_inventory_scope_only'))
     need(all(value is True for value in iv['operator'].values()), 'inventory_operator_scope_changed')
     m.exact(iv['identities'], PEERS)
+    scope = {'case_id': old['case_id'], 'review_id': old['review_id'], 'offer_id': iv['offer_id'], 'bid_id': iv['bid_id']}
+    return iv, result, slot, scope
+
+
+def inventory_check(review, baseline, home, now=None):
+    """Retained observations only. New events never adopt old completion data."""
+    fixed_time = now is not None
+    now = time.time() if now is None else now
+    refs = review['inventory']
+    m.integer(refs['max_age_seconds'], 1, 3600)
+    event = refs['source']['sha256'] == EVENT_SHA
+    if event:
+        need('pending_reconciliation' not in refs, 'event_owns_pending_projection')
+        ev = event_module(refs['source'])
+        iv, result, slot, scope = event_support(ev, ev.retained, refs, review, baseline, home, now)
+    else:
+        iv, result, slot, scope = legacy_inventory_records(review, baseline, home, now)
+    span = m.integer(iv['policy']['max_observation_span_seconds'], 1, 90)
     observations = result['observations']
     need(isinstance(observations, list) and len(observations) == 4, 'four_fresh_inventory_pairs_required')
     seen, times, totals, giving = set(), [], {'ltc': 0, 'wow': 0}, {}
@@ -326,8 +367,7 @@ def inventory_check(review, baseline, home, now=None):
         pair = peer, asset
         need(peer in PEERS and asset in ('LTC', 'WOW') and pair not in seen, 'unique_inventory_pairs_required')
         seen.add(pair)
-        need(row.get('case_id') == old['case_id'] and row.get('review_id') == old['review_id']
-             and row.get('offer_id') == iv['offer_id'] and row.get('bid_id') == iv['bid_id']
+        need(all(row.get(key) == scope[key] for key in scope)
              and row.get('profile_node') == baseline.review['peers'][peer]['profile_node']
              and row.get('financial_authority') is False and row.get('complete_wallet_inventory') is False, 'inventory_row_scope_changed')
         need(isinstance(row.get('database_snapshot_sha256'), str) and m.HEX.fullmatch(row['database_snapshot_sha256']), 'inventory_database_projection_required')
@@ -350,9 +390,11 @@ def inventory_check(review, baseline, home, now=None):
             count = row.get('pending_local_transaction_count')
             need(type(count) is int and count >= 0, 'inventory_pending_count_required')
             if count:
-                available = reconciled_pending_available(refs, baseline, row, now)
+                available = completed_pending_available(row.get('pending_transactions'), baseline, row) if event else reconciled_pending_available(refs, baseline, row, now)
                 reconciled[peer] = str(available)
             else:
+                if event:
+                    need(row.get('pending_transactions') == [], 'event_pending_projection_changed')
                 available = nonnegative_atoms(row.get('known_locally_unreserved_confirmed_atoms'))
             need(available + nonnegative_atoms(row.get('locally_reserved_atoms')) == total, 'inventory_ltc_reservation_sum_changed')
             utxos = row.get('utxos')
@@ -626,6 +668,10 @@ def prepare_runtime(review, baseline, h, journal):
         referenced(review['budget']['allocation'])
         inventory = inventory_check(review, baseline, home)
         bound_inventory_deadline(deadline, inventory['expires_at'])
+        if review['inventory']['source']['sha256'] == EVENT_SHA:
+            ev = event_module(review['inventory']['source'])
+            event_support(ev, ev.native_guard, m.decode(referenced(review['inventory']['review'])), owners['peer-a'].metadata)
+            deadline.check()
         for key in ('profile', 'enrollment_intent', 'enrollment_receipt'):
             referenced(review['successor'][key])
     def authorization(peer):

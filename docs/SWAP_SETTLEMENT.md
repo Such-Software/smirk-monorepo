@@ -761,3 +761,43 @@ The public receipt establishes only the stock sender's initial acknowledgement.
 It proves neither delivery to the maker, acceptance nor settlement. Source tests
 and the pinned parser/serializer lane are fundless; no live counterpart operation
 or packaged financial flow is qualified by them.
+
+### Separate inventory event for an unbid Maker offer
+
+`scripts/observe-basicswap-offer-inventory.py` adds a default-closed, separately
+reviewed observation event. It leaves the original known-wallet inventory
+source and one-shot slot unchanged. Its namespace contains the current case
+and exact review digest; an interrupted or uncertain event cannot be replayed.
+Only a new independently reviewed event can authorize another observation.
+
+The event binds a completed historical archive, distinct current enrollment,
+exact public native publication, both peer offer views, and one live native
+Maker's exact image and process lifetime. The operator must withhold acceptance
+and all other case authoring during observation. This is cooperative exclusion,
+not an atomic cross-process lock. Current public SQL must preserve all archived
+rows plus exactly the reviewed unbid offer. Exact summary counts also exclude
+in-memory swaps and watched outputs. These guards precede credential borrowing
+and stock request writes; original accepted-owner transport remains unchanged.
+
+Explicit observation consumes one durable event intent, then one durable peer
+intent before each `/json/wallets/WOW` maintenance call. WOW maintenance can
+open, refresh, store, close/reopen or repair caches; uncertain results stay
+incomplete. LTC uses the existing bounded derived-address, pinned Electrum and
+raw-parent projections. Four fresh observations retain their original limits.
+The completion includes public pending LTC IDs from the same read-only SQL
+snapshots, never private columns or raw transaction payloads.
+
+The stock Taker accepts only the separately pinned event producer and exact
+receipt chain. It preserves the original inventory branch. Current-event
+pending identities are checked against the already reviewed completed-role
+inclusion proof and fresh UTXOs; an old pending-observer receipt cannot be
+adopted. Raw unknown availability and database pending records remain unchanged.
+Gross capital caps, giving principal plus fee coverage, and freshness still
+apply. Freshness limits only the local command deadline, never remote bid TTL.
+No event authorizes a bid, acceptance, new funding, budget release or recovery.
+A new concrete Taker review and source check are required for execution.
+
+Fresh native enrollment and new financial commands also enforce the pinned
+stock's strict amount intervals: `100000 < LTC atoms < 10^15` and
+`10^8 < WOW atoms < 10^18`. Existing serialized recovery and resume inputs remain
+readable; these bounds do not rewrite a prior case or renew its authority.
