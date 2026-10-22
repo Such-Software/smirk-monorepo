@@ -30,7 +30,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "smirk-local-swap-enroll"
-path = "src/bin/local-swap-enroll.rs"
+path = "operator-bin/local-swap-enroll.rs"
 required-features = ["local-swap-enrollment"]
 
 [build-dependencies]

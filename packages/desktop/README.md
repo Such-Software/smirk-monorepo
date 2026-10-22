@@ -118,3 +118,20 @@ as a general network restriction for the wallet.
 - [ ] Artifact provenance, checksums, and detached signatures verify.
 - [ ] Update and support copy states the behavior this release actually provides.
 - [ ] Publication and store submission use their separately reviewed release lane.
+
+
+### Qualification CLI packaging
+
+The enrollment/operator CLI is an explicitly declared Cargo binary gated by
+`local-swap-enrollment`; ordinary bundles keep that feature off. Its entry point
+lives in `src-tauri/operator-bin`, outside Tauri CLI's automatic `src/bin` scan.
+This prevents the pinned bundler from adding the disabled tool back into desktop
+packages. Explicit `cargo build --bin smirk-local-swap-enroll --features
+local-swap-enrollment` and the separately enabled `local-swap-operator` feature
+remain available with the reviewed qualification overlay. No tool is activated
+or enrolled by packaging the ordinary desktop application.
+
+`node --test scripts/__tests__/desktop-default-bundle.test.mjs` uses the actual
+locked Tauri CLI and Cargo target metadata with inert, unsigned fixture binaries.
+It verifies default packaging with absent and stale tool outputs on Linux or
+macOS; it does not launch a wallet or qualify a production artifact.
