@@ -147,6 +147,65 @@ class QuietTests(unittest.TestCase):
                     lambda context,review,peer,budget:snapshots[peer],Client)
         return run,slot,calls
 
+    def real_transport_collection(self, bad_id=False):
+        snapshots={}
+        for peer in q.PEERS:
+            c=self.connection(peer);snapshots[peer]=q.project_database(c,self.context,self.review,peer,self.now);c.close()
+        slot=q.Slot(self.home,self.proposal['case_id'],self.ref['sha256']);self.addCleanup(slot.close)
+        streams,calls=[],[]
+        certificate=b'public-inert-transport-certificate'
+        self.context['plan']['electrum'].update(host='test.invalid',port=50002,certificate_sha256=q.sha(certificate))
+        header={'height':110,'hex':'00'*80}
+        class Stream:
+            def __init__(self):self.incoming=bytearray();self.outgoing=bytearray();self.methods=[];self.closed=False
+            def send(self,data):
+                self.outgoing.extend(data)
+                while b'\n' in self.outgoing:
+                    line,_,tail=self.outgoing.partition(b'\n');self.outgoing=bytearray(tail);request=json.loads(line)
+                    method=request['method'];self.methods.append(method)
+                    result=header if method=='blockchain.headers.subscribe' else {'confirmed':0,'unconfirmed':0} if method=='blockchain.scripthash.get_balance' else []
+                    notice={'jsonrpc':'2.0','method':'blockchain.headers.subscribe','params':[header]}
+                    response={'jsonrpc':'2.0','id':request['id']+(1 if bad_id else 0),'result':result}
+                    self.incoming.extend(q.canonical(notice)+b'\n'+q.canonical(response)+b'\n')
+                return len(data)
+            def recv(self,n):data=bytes(self.incoming[:n]);del self.incoming[:n];return data
+            def settimeout(self,_):pass
+            def getpeercert(self,binary_form):return certificate
+            def close(self):self.closed=True
+        def connect(*args,**kwargs):
+            stream=Stream();streams.append(stream);return stream
+        def request(peer,path):
+            calls.append((peer,path))
+            if path=='/json':return self.summary(peer)
+            self.assertTrue((slot.path/(peer+'.intent.json')).exists())
+            return {'main_address':self.fx.mains[peer],'deposit_address':self.fx.deposits[peer],
+                'balance':'0.9955228','unconfirmed':'0','expected_seed':True,'locked':False,'connection_type':'rpc',
+                'wallet_blocks':500,'blocks':500,'known_block_count':500}
+        def run():
+            tls=SimpleNamespace(wrap_socket=lambda stream,server_hostname:stream)
+            with patch.object(q.electrum.socket,'create_connection',side_effect=connect),patch.object(q.electrum.ssl,'create_default_context',return_value=tls):
+                return q.collect(self.context,self.review,{p:SimpleNamespace(check=lambda:None) for p in q.PEERS},
+                    {p:lambda path,peer=p:request(peer,path) for p in q.PEERS},slot,q.i.Budget(),lambda:None,
+                    lambda context,review,peer,budget:snapshots[peer])
+        return run,slot,calls,streams
+
+    def test_real_default_transport_demultiplexes_before_maintenance(self):
+        run,slot,calls,streams=self.real_transport_collection();result=run()
+        self.assertTrue((slot.path/'completion.json').exists())
+        self.assertEqual([peer for peer,path in calls if path=='/json/wallets/WOW'],list(q.PEERS))
+        self.assertTrue(all(stream.closed and 'blockchain.scripthash.get_balance' in stream.methods for stream in streams))
+        self.assertEqual({(row['peer'],row['asset']) for row in result['observations']},{(p,a) for p in q.PEERS for a in q.ASSETS})
+        self.assertFalse(result['financial_authority'])
+
+    def test_real_default_transport_failure_keeps_premaintenance_intent(self):
+        run,slot,calls,streams=self.real_transport_collection(bad_id=True)
+        with self.assertRaises(q.electrum.Refusal) as caught:run()
+        self.assertNotEqual(q.public_cause(caught.exception),'offer_inventory_guard_refused')
+        self.assertEqual({p.name for p in slot.path.iterdir()},{'intent.json'})
+        self.assertFalse(any(path=='/json/wallets/WOW' for _,path in calls))
+        self.assertTrue(all(stream.closed for stream in streams))
+        with self.assertRaises(q.m.Refusal):run()
+
     def test_once_slot_and_actual_null_native_ids(self):
         run,slot,calls=self.collect();result=run()
         self.assertFalse(result['financial_authority']);self.assertFalse(result['successor_authorized'])

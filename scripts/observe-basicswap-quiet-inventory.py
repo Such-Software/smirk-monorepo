@@ -23,6 +23,8 @@ import time
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 EVENT_SHA = '06b6cd345d73f11fa9b128dc508db2b95c1b11d102fe00f8fe9b7a9683e69ccd'
+TRANSPORT_PATH = ROOT/'lib/basicswap-electrum-inventory.py'
+TRANSPORT_SHA = '29836d63b1c23254f32a0068f235e3d115922ef56e09fcdd5630eab71c8ae3ce'
 # Accumulated history and epoch remain separately reviewed immutable evidence.
 HISTORY_SHA = '0caaac0c8661d2d25cd4a91a0fb4a5e18da4f868b26a9bbd23a0c4414259a5f0'
 
@@ -46,6 +48,7 @@ def source(path, wanted, name):
     return module
 
 
+electrum = source(TRANSPORT_PATH, TRANSPORT_SHA, 'quiet_inventory_electrum')
 e = source(ROOT/'observe-basicswap-offer-inventory.py', EVENT_SHA, 'quiet_inventory_event_support')
 i, m, r = e.i, e.m, e.r
 canonical, sha, need = e.canonical, e.sha, e.need
@@ -64,6 +67,7 @@ def history():
 
 
 def public_cause(error):
+    if type(error) is electrum.Refusal:return electrum.public_cause(error)
     return h.public_cause(error) if h is not None and type(error) is h.Refusal else e.public_cause(error)
 
 
@@ -104,6 +108,7 @@ def validate(review, home, now, fresh=True, baseline=None):
     need(type(review['schema']) is int and review['schema']==1
          and review['operation']=='observe_quiet_history_inventory', 'quiet_inventory_schema_required')
     need(sha(m.read_bytes(Path(__file__)))==review['self_sha256'], 'quiet_inventory_source_changed')
+    need(sha(m.read_bytes(TRANSPORT_PATH))==TRANSPORT_SHA, 'quiet_inventory_electrum_source_changed')
     m.integer(review['reviewed_at'],1,2**53-1)
     m.integer(review['valid_until'],review['reviewed_at']+1,review['reviewed_at']+86400)
     if fresh:
@@ -223,7 +228,7 @@ def bind_projection(value,context,review,peer,asset,snap,start):
     return row
 
 
-def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snapshot,electrum_factory=i.Electrum):
+def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snapshot,electrum_factory=electrum.Electrum):
     before,receipts={},[]
     for peer in PEERS:
         guard();owners[peer].check();before[peer]=take_snapshot(context,review,peer,budget)
