@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { BasicSwapPeerEvidenceError, projectBasicSwapBidEvidence, readBasicSwapBidEvidence } from './basicswap-settlement-peer.mjs';
 
 // Deliberately public fixture markers, not wallet material or enrolled credentials.
@@ -66,6 +68,8 @@ test('every direction and commercial role derives the expected protocol role', (
       amt_from: reverse ? '25.00000000001' : '0.10000001', amt_to: reverse ? '0.10000001' : '25.00000000001',
       reverse_bid: reverse, was_sent: sent, was_received: !sent });
     assert.equal(projectBasicSwapBidEvidence(raw, context).peerRole, role);
+    assert.deepEqual(projectBasicSwapBidEvidence({ ...raw, [sent ? 'was_received' : 'was_sent']: null }, context),
+      projectBasicSwapBidEvidence(raw, context));
     assert.throws(() => projectBasicSwapBidEvidence(raw, { ...context, role: role === 'leader' ? 'follower' : 'leader' }), BasicSwapPeerEvidenceError);
   }
 });
@@ -180,4 +184,40 @@ test('unavailable peer remains a sanitized failure', async () => {
   const endpoint = `http://127.0.0.1:${service.address().port}`;
   await new Promise((resolve) => service.close(resolve));
   await refuses(() => readBasicSwapBidEvidence({ endpoint, expected, authorization }), 'peer_unavailable');
+});
+
+test('actual pinned SQLite and stock serializer preserve inactive null roles in public observations', () => {
+  const fixture = JSON.parse(readFileSync(new URL('../../../crates/basicswap-desktop-engine/tests/fixtures/stock-bid-roles.json', import.meta.url), 'utf8'));
+  assert.equal(fixture.reference_commit, '277b46b0278f1cc76199f7e847988647a1b36e38');
+  const generator = readFileSync(new URL('../../../scripts/generate-basicswap-bid-role-fixtures.py', import.meta.url));
+  assert.equal(createHash('sha256').update(generator).digest('hex'), fixture.generator_sha256);
+  for (const [name, role] of [['Maker', 'leader'], ['Taker', 'follower']]) {
+    const stock = fixture.roles[name];
+    const raw = stock.observer_wire;
+    const active = name === 'Maker' ? 'was_received' : 'was_sent';
+    const inactive = name === 'Maker' ? 'was_sent' : 'was_received';
+    assert.equal(stock.db_roundtrip[inactive], null);
+    assert.equal(raw[inactive], null);
+    assert.equal(raw[active], true);
+    const context = { ...expected, bidId: stock.bid_id, offerId: raw.offer_id, role };
+    const observed = projectBasicSwapBidEvidence(raw, context);
+    assert.equal(observed.peerRole, role);
+    assert.equal(observed.commercialRole, name === 'Maker' ? 'offerer' : 'bidder');
+    assert.equal(observed.amountFromNative, '10000000');
+    assert.equal(observed.amountToNative, '200000000000');
+    assert.equal(observed.settlementConfirmation, 'unknown');
+    const wrongRole = role === 'leader' ? 'follower' : 'leader';
+    assert.throws(() => projectBasicSwapBidEvidence(raw, { ...context, role: wrongRole }), BasicSwapPeerEvidenceError);
+    for (const key of [active, inactive]) {
+      const missing = { ...raw }; delete missing[key];
+      assert.throws(() => projectBasicSwapBidEvidence(missing, context), BasicSwapPeerEvidenceError);
+      for (const invalid of [undefined, 0, 1, 'false', 'true', {}]) {
+        assert.throws(() => projectBasicSwapBidEvidence({ ...raw, [key]: invalid }, context), BasicSwapPeerEvidenceError);
+      }
+    }
+    assert.throws(() => projectBasicSwapBidEvidence({ ...raw, [active]: null }, context), BasicSwapPeerEvidenceError);
+    assert.throws(() => projectBasicSwapBidEvidence({ ...raw, [active]: false }, context), BasicSwapPeerEvidenceError);
+    assert.throws(() => projectBasicSwapBidEvidence({ ...raw, [inactive]: true }, context), BasicSwapPeerEvidenceError);
+    assert.deepEqual(projectBasicSwapBidEvidence({ ...raw, [inactive]: false }, context), observed);
+  }
 });

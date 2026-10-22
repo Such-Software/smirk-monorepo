@@ -28,6 +28,9 @@ ROLE_FIELDS = ('was_sent', 'was_received', 'in_progress')
 WIRE_FIELDS = ('offer_id', 'coin_from', 'coin_to', 'amt_from', 'amt_to', 'addr_from',
                'bid_state_ind', 'created_at', 'expired_at', 'was_sent', 'was_received',
                'reverse_bid', 'message_nets')
+OBSERVER_FIELDS = WIRE_FIELDS + ('ticker_from', 'ticker_to', 'bid_state',
+    'created_at_timestamp', 'state_time_timestamp', 'initiate_tx', 'initiate_conf',
+    'participate_tx', 'participate_conf')
 
 
 class Refusal(Exception):
@@ -221,6 +224,7 @@ def generate(reference):
             need(restored is not None, 'pinned_bid_roundtrip_failed')
             wire = describeBid(client, restored, None, offer, None, [], False, False, for_api=True)
             need(all(name in wire for name in WIRE_FIELDS), 'required_public_bid_field_missing')
+            need(all(name in wire for name in OBSERVER_FIELDS), 'required_public_observer_field_missing')
             roles[role] = {
                 'constructor_method': method,
                 'constructor_sha256': sha(ast.get_source_segment(text, call).encode()),
@@ -229,6 +233,7 @@ def generate(reference):
                 'db_roundtrip': {name: getattr(restored, name) for name in ROLE_FIELDS},
                 'bid_id': restored.bid_id.hex(),
                 'wire': {name: wire[name] for name in WIRE_FIELDS},
+                'observer_wire': {name: wire[name] for name in OBSERVER_FIELDS},
             }
             if role == 'Maker':
                 # The pinned acceptXmrBid transition enters BID_ACCEPTED. Persist

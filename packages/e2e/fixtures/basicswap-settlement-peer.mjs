@@ -82,9 +82,13 @@ function project(raw, expected) {
   const toTicker = PREFIX[expected.network] + expected.coinTo;
   if (raw.ticker_from !== fromTicker || raw.ticker_to !== toTicker) refuse('peer_network_mismatch');
   const reverse = expected.coinFrom === 'WOW';
-  if (typeof raw.was_sent !== 'boolean' || typeof raw.was_received !== 'boolean'
-      || raw.was_sent === raw.was_received || raw.reverse_bid !== reverse) refuse('peer_role_mismatch');
-  const role = raw.was_sent === reverse ? 'leader' : 'follower';
+  // Stock constructors persist explicit NULL for the inactive normal role.
+  // Missing flags and a null active role still refuse: exactly one must be true.
+  const sent = raw.was_sent === null ? false : raw.was_sent;
+  const received = raw.was_received === null ? false : raw.was_received;
+  if (typeof sent !== 'boolean' || typeof received !== 'boolean'
+      || sent === received || raw.reverse_bid !== reverse) refuse('peer_role_mismatch');
+  const role = sent === reverse ? 'leader' : 'follower';
   if (role !== expected.role) refuse('peer_role_mismatch');
   for (const key of ['created_at_timestamp', 'state_time_timestamp', 'expired_at']) {
     if (!integer(raw[key])) refuse('peer_response_invalid');
@@ -101,7 +105,7 @@ function project(raw, expected) {
     amountToNative: amount(raw.amt_to, expected.coinTo),
     reportedNetwork: expected.network, networkEvidence: 'peer_ticker_assertion',
     verifiedChainNetwork: 'unknown', peerRole: role,
-    commercialRole: raw.was_sent ? 'bidder' : 'offerer',
+    commercialRole: sent ? 'bidder' : 'offerer',
     createdAt: raw.created_at_timestamp, stateAt: raw.state_time_timestamp, expiresAt: raw.expired_at,
     peerState: known ? state : 'unknown',
     peerTerminalClaim: known ? (TERMINAL.get(raw.bid_state_ind) ?? null) : null,
