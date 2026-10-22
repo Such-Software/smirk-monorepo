@@ -1,0 +1,808 @@
+#!/usr/bin/env python3
+"""Public inert fixtures only; no peer, credentials, wallet or network."""
+import copy
+import ast
+from datetime import datetime, timezone
+import subprocess
+import errno
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+SOURCE = Path(__file__).resolve().parents[1] / 'control-basicswap-stock-taker.py'
+spec = importlib.util.spec_from_file_location('stock_taker', SOURCE)
+t = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(t)
+OFFER, BID = 'a' * 56, 'b' * 56
+CASE, REVIEW = 'c' * 64, 'd' * 64
+CANARY = 'PRIVATE_CANARY_DO_NOT_REFLECT'
+REFERENCE = None
+INVENTORY_REFERENCE = SOURCE.with_name('observe-basicswap-wallet-inventory.py')
+if '--inventory-source' in sys.argv:
+    index = sys.argv.index('--inventory-source')
+    INVENTORY_REFERENCE = Path(sys.argv[index + 1]).resolve()
+    del sys.argv[index:index + 2]
+if '--reference' in sys.argv:
+    index = sys.argv.index('--reference')
+    REFERENCE = Path(sys.argv[index + 1]).resolve()
+    del sys.argv[index:index + 2]
+
+
+def fixture():
+    now = int(time.time())
+    ref = {'path': '/public/fixture.json', 'sha256': 'e' * 64}
+    review = {'schema': 1, 'operation': 'take_ltc_for_wow_once', 'self_sha256': t.m.sha(SOURCE.read_bytes()),
+              'history_sha256': 'e' * 64, 'reviewed_at': now, 'valid_until': now + 3600,
+              'completed': {key: dict(ref) for key in ('source', 'review', 'intent', 'completion')},
+              'successor': {'case_id': CASE, 'review_id': REVIEW, 'native_peer': 'peer-a', 'root_node': {'device': '1', 'inode': '2'},
+                            **{key: dict(ref) for key in ('profile', 'enrollment_intent', 'enrollment_receipt')}},
+              'context': {'case_id': CASE, 'review_id': REVIEW, 'offer_id': OFFER, 'bid_id': None,
+                          'peer_offer_views': {peer: {'created_at': now - 10, 'expire_at': now + 1800, 'amount_negotiable': 1} for peer in t.PEERS},
+                          'fee_rates': {'ltc': 1000, 'wow': 2500}}, 'publication': dict(ref),
+              'budget': {'allocation': dict(ref), 'ltc_fee_reserve_atoms': '1000', 'wow_fee_reserve_atoms': '2000'},
+              'inventory': {key: dict(ref) for key in ('source', 'review', 'intent', 'completion')} | {'max_age_seconds': 600}}
+    profile = {'mandate': {'side': 'Maker', 'direction': 'LtcForWow', 'valid_until': now + 3600,
+                          'backend_base_url': 'https://public.invalid', 'ltc_atoms': 10000000, 'wow_atoms': 200000000000,
+                          'max_ltc_fee_rate': 2000, 'max_wow_fee_rate': 5000,
+                          'selected_fee_rates': {'ltc': 1000, 'wow': 2000},
+                          'lock_secs': 7200, 'offer_ttl_secs': 3600, 'peer_messaging_address': 'B' * 34},
+               'admission': {'valid_until': now + 3600, 'local_messaging_address': 'A' * 34},
+               'walletFingerprint': 'PUBLIC-WALLET-FINGERPRINT', 'exposure': {'ltc': '12000000', 'wow': '240000000000'},
+               'reviewed': {key: True for key in ('fundedReadinessReviewed', 'boundedDedicatedWalletFunding', 'recoveryBackupsVerified', 'continuousEngineSupervision', 'exactProcessSourceAndListener', 'peerNetworkAndProtocol')}}
+    peers = {peer: {'engine': {'pid': index + 2}, 'supervisor': {'pid': index + 10},
+                   'ltc_address_sha256': t.m.sha((peer + '-ltc').encode()), 'wow_address_sha256': t.m.sha((peer + '-wow').encode()), 'profile_node': {'device': '1', 'inode': str(index + 20)}}
+             for index, peer in enumerate(t.PEERS)}
+    baseline = SimpleNamespace(profile=profile, review={'peers': peers, 'original': {'publication_review': dict(ref)}, 'offer_id': '1' * 56, 'bid_id': '2' * 56}, original={'sources': {}, 'case': {'case_id': '1' * 64, 'review_id': '2' * 64}}, stock_directory=Path('/public/stock'))
+    baseline.archive = SimpleNamespace(r=SimpleNamespace(directory=lambda path: t.m.no_links(path)))
+    return review, baseline
+
+
+def offer(review, baseline, peer):
+    mandate = baseline.profile['mandate']
+    sequence = ((mandate['lock_secs'] + 511) // 512) | (1 << 22)
+    return [{'offer_id': OFFER, 'coin_from': 'Litecoin', 'coin_to': 'Wownero', 'swap_type': 5,
+             'addr_from': 'A' * 34, 'addr_to': 'B' * 34, 'message_nets': 'nostr',
+             'amount_from': t.m.decimal(str(mandate['ltc_atoms']), 8), 'min_bid_amount': t.m.decimal(str(mandate['ltc_atoms']), 8),
+             'amount_to': t.m.decimal(str(mandate['wow_atoms']), 11), 'is_own_offer': peer == 'peer-a',
+             'is_expired': False, 'is_revoked': False, 'rate_negotiable': False, 'is_public': False,
+             'amount_negotiable': True, 'auto_accept_type': 0 if peer == 'peer-a' else None,
+             'lock_time_1': sequence, 'lock_time_2': sequence, 'feerate_from': 1000, 'feerate_to': 2500,
+             'local_automation_strat_id': 0, 'tracking_mode': 1, 'tracking_max_fills': 1,
+             'tracking_total_budget': t.m.decimal(str(mandate['ltc_atoms']), 8), **review['context']['peer_offer_views'][peer]}]
+
+
+def bid(baseline, ttl, **changes):
+    now = int(time.time())
+    return {'offer_id': OFFER, 'coin_from': 'Litecoin', 'coin_to': 'Wownero', 'addr_from': 'B' * 34,
+            'message_nets': 'nostr', 'amt_from': t.m.decimal(str(baseline.profile['mandate']['ltc_atoms']), 8),
+            'amt_to': t.m.decimal(str(baseline.profile['mandate']['wow_atoms']), 11),
+            'was_sent': True, 'was_received': None, 'reverse_bid': False, 'bid_state_ind': 1,
+            'created_at': now, 'expired_at': now + ttl, **changes}
+
+
+def write_public(path, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_bytes(t.m.canonical(value)); path.chmod(0o600)
+    return {'path': str(path), 'sha256': t.m.sha(path.read_bytes())}
+
+
+def inventory_fixture(home, review, baseline, source=None, assemble=None):
+    now = time.time()
+    old = baseline.original['case']
+    if source is None:
+        source = home / 'observe-basicswap-wallet-inventory.py'
+        source.write_bytes(b'# inert public source fixture, never executed\n'); source.chmod(0o600)
+    source_ref = {'path': str(source), 'sha256': t.m.sha(source.read_bytes())}
+    review['inventory']['source'] = source_ref
+    iv = {'schema': 1, 'operation': 'observe_known_wallet_inventory', 'self_sha256': source_ref['sha256'], 'reviewed_at': int(now) - 20, 'valid_until': int(now) + 3600,
+          'original_publication': baseline.review['original']['publication_review'], 'native': {},
+          'campaign_snapshot': write_public(home / 'inventory-campaign.json', {'public_scope_only': True}),
+          'offer_id': baseline.review['offer_id'], 'bid_id': baseline.review['bid_id'], 'identities': {},
+          'policy': {'max_wow_scan_lag': 2, 'max_observation_span_seconds': 90},
+          'operator': {'native_launches_stopped': True, 'exclusive_maintenance': True, 'known_inventory_scope_only': True}}
+    rows = []
+    for peer in t.PEERS:
+        hashes = baseline.review['peers'][peer]
+        iv['identities'][peer] = {'wow_main_address_sha256': t.m.sha((peer + '-main').encode()), 'ltc_required_address_sha256s': [hashes['ltc_address_sha256']]}
+        for asset in ('LTC', 'WOW'):
+            count = baseline.profile['mandate'][asset.lower() + '_atoms'] + int(review['budget'][asset.lower() + '_fee_reserve_atoms'])
+            amount = count if (peer, asset) in (('peer-a', 'LTC'), ('peer-b', 'WOW')) else 0
+            row = {'peer': peer, 'asset': asset, 'case_id': old['case_id'], 'review_id': old['review_id'], 'offer_id': iv['offer_id'], 'bid_id': iv['bid_id'],
+                   'profile_node': hashes['profile_node'], 'database_snapshot_sha256': 'a' * 64, 'started_at': datetime.fromtimestamp(now - 10, timezone.utc).isoformat(),
+                   'observed_at': datetime.fromtimestamp(now - 1, timezone.utc).isoformat(), 'financial_authority': False, 'complete_wallet_inventory': False}
+            if asset == 'LTC':
+                row.update(source_kind='derived_public_sql_and_pinned_electrum',
+                    deposit={'source_kind': 'derived_wallet_address_external_index_zero', 'coin_type': 3, 'derivation_index': 0, 'is_internal': False, 'record_id': 1, 'address_sha256': hashes['ltc_address_sha256'], 'scripthash': 'a' * 64},
+                    confirmed_atoms=str(amount), unconfirmed_delta_atoms='0', locally_reserved_atoms='0', unresolved_local_reservation_count=0,
+                    pending_local_transaction_count=0, known_locally_unreserved_confirmed_atoms=str(amount), utxos=[])
+            else:
+                row.update(source_kind='stock_owned_main_wallet_update_assertion', main_address_sha256=iv['identities'][peer]['wow_main_address_sha256'], deposit_address_sha256=hashes['wow_address_sha256'], account_index=0,
+                    unlocked_atoms=str(amount), locked_or_unavailable_atoms='0', reported_total_atoms=str(amount), daemon_bootstrap_reported=False,
+                    expected_seed_reported=True, wallet_update_requested=True, current_primary_independently_checked=False)
+            rows.append(row)
+    campaign = {'live_ledger_checked': False, 'reservation_release': False}
+    if assemble:
+        result = assemble(rows, {'case': old, 'peers': baseline.review['peers'], 'campaign': campaign}, iv)
+    else:
+        result = {'schema': 1, 'case_id': old['case_id'], 'review_id': old['review_id'], 'offer_id': iv['offer_id'], 'bid_id': iv['bid_id'], 'source_sha256': source_ref['sha256'], 'observations': rows,
+                  'campaign_snapshot': campaign, 'campaign_snapshot_sha256': iv['campaign_snapshot']['sha256'], 'stock_wow_maintenance_requested': True,
+                  **dict.fromkeys(('financial_authority', 'settlement_verified', 'affordability_verified', 'successor_authorized', 'return_authorized', 'complete_wallet_inventory'), False)}
+    review['inventory']['review'] = write_public(home / 'inventory-review.json', iv)
+    slot = home / 'Library/Application Support' / ('Smirk-stock-wallet-inventory-' + old['case_id'])
+    slot.mkdir(mode=0o700, parents=True, exist_ok=True)
+    intent = {'schema': 1, 'case_id': old['case_id'], 'review_sha256': review['inventory']['review']['sha256'], 'operation': 'observe_known_wallet_inventory',
+              'maintenance': {peer: 'one_GET_json_wallets_WOW' for peer in t.PEERS}, 'campaign_snapshot': iv['campaign_snapshot'], 'state': 'maintenance_may_occur_no_retry', 'financial_authority': False}
+    review['inventory']['intent'] = write_public(slot / 'intent.json', intent)
+    review['inventory']['completion'] = write_public(slot / 'completion.json', result)
+    for peer in t.PEERS:
+        write_public(slot / (peer + '.intent.json'), {'schema': 1, 'review_sha256': review['inventory']['review']['sha256'], 'peer': peer, 'path': '/json/wallets/WOW', 'state': 'maintenance_may_occur_no_retry'})
+        write_public(slot / (peer + '.receipt.json'), next(row for row in rows if row['peer'] == peer and row['asset'] == 'WOW'))
+    return iv, result, slot
+
+
+class StockTakerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='smirk-stock-taker-public-')
+        self.home = Path(self.temp.name).resolve()
+        (self.home / 'Library/Application Support').mkdir(mode=0o700, parents=True)
+        self.review, self.baseline = fixture()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def journal(self):
+        return t.TakeJournal(CASE, 'e' * 64, self.home)
+
+    def take(self, journal, post_error=None, response=None, bid_changes=None, ready=None, deadline=None):
+        calls, bodies = [], []
+        def get(peer, method, path):
+            calls.append((peer, method, path))
+            return offer(self.review, self.baseline, peer) if '/offers/' in path else bid(self.baseline, bodies[0]['valid_for_seconds'], **(bid_changes or {}))
+        def post(body):
+            calls.append(('peer-b', 'POST', '/json/bids/new'))
+            bodies.append(body)
+            if post_error:
+                raise post_error
+            return {'bid_id': BID} if response is None else response
+        result = t.execute_action(self.review, self.baseline, journal,
+                                  {peer: lambda method, path, peer=peer: get(peer, method, path) for peer in t.PEERS},
+                                  post, ready or (lambda *_: None), deadline or t.m.Deadline(self.review['valid_until']))
+        return result, calls, bodies
+
+    def test_default_check_has_no_auth_database_journal_or_network(self):
+        path = self.home / 'review.json'
+        path.write_bytes(t.m.canonical(self.review)); path.chmod(0o600)
+        with patch.object(t, 'load_inputs', return_value=(object(), self.baseline)), patch.object(t, 'TakeJournal', side_effect=AssertionError('journal')), patch.object(t, 'prepare_runtime', side_effect=AssertionError('runtime')):
+            result = t.run(['--review', str(path)])
+        self.assertEqual(result['mode'], 'check')
+        for key in ('private_auth_read', 'http_requested', 'database_read', 'durable_state_changed', 'financial_authority'):
+            self.assertFalse(result[key])
+
+    def test_invalid_review_and_execute_digest_refuse_before_support(self):
+        path = self.home / 'review.json'
+        for change in ({'operation': 'accept'}, {'schema': True}, {'valid_until': 1}, {'context': self.review['context'] | {'bid_id': BID}}):
+            path.write_bytes(t.m.canonical(self.review | change)); path.chmod(0o600)
+            with patch.object(t, 'load_inputs', side_effect=AssertionError('support')), self.assertRaises(t.Refusal):
+                t.run(['--review', str(path)])
+        path.write_bytes(t.m.canonical(self.review))
+        with patch.object(t, 'load_inputs', side_effect=AssertionError('support')), self.assertRaises(t.Refusal):
+            t.run(['--review', str(path), '--execute', '--expect-review', '0' * 64])
+
+    def test_one_post_after_durable_exact_intent_is_acknowledgement_only(self):
+        journal = self.journal()
+        try:
+            def ready(stage, context):
+                self.assertIn(stage, ('new_offer_only', 'new_sent_bid'))
+                if stage == 'new_sent_bid':
+                    self.assertEqual(context['bid_id'], BID)
+                    self.assertTrue((journal.path / 'take.intent.json').exists())
+                    self.assertFalse((journal.path / 'take.receipt.json').exists())
+            result, calls, bodies = self.take(journal, ready=ready)
+            self.assertEqual(sum(method == 'POST' for _, method, _ in calls), 1)
+            self.assertEqual(set(bodies[0]), {'offer_id', 'addr_from', 'amount_from', 'amount_to', 'valid_for_seconds'})
+            intent = journal.read('take.intent.json')
+            self.assertEqual(intent['body'], bodies[0])
+            self.assertEqual(intent['state'], 'submission_may_occur')
+            self.assertEqual(intent['body_sha256'], t.m.sha(t.m.canonical(bodies[0])))
+            self.assertFalse(result['settlement_verified'])
+            self.assertFalse(result['maker_receipt_verified'])
+            self.assertEqual(journal.read('take.receipt.json')['bid_id'], BID)
+            with self.assertRaises(t.Refusal):
+                t.execute_action(self.review, self.baseline, journal, {}, lambda *_: self.fail('POST'), lambda *_: self.fail('HTTP'), t.m.Deadline(self.review['valid_until']))
+        finally:
+            journal.close()
+        with self.assertRaises(t.Refusal):
+            self.journal()
+
+    def test_unknown_post_and_unexpected_ack_freeze_without_receipt_or_replay(self):
+        for index, kwargs in enumerate(({'post_error': TimeoutError(CANARY)}, {'response': {}}, {'response': {'bid_id': BID, 'extra': CANARY}},
+                                         *({'bid_changes': {'bid_state_ind': state}} for state in (3, 5, 8, 23, 34)))):
+            self.home = Path(self.temp.name).resolve() / str(index)
+            (self.home / 'Library/Application Support').mkdir(mode=0o700, parents=True)
+            journal = self.journal()
+            try:
+                with self.assertRaises(Exception):
+                    self.take(journal, **kwargs)
+                self.assertTrue(journal.exists('take.intent.json'))
+                self.assertFalse(journal.exists('take.receipt.json'))
+            finally:
+                journal.close()
+            self.assertTrue((journal.path / 'author.lease').exists())
+            with self.assertRaises(t.Refusal):
+                self.journal()
+
+    def test_fsync_failure_prevents_post(self):
+        journal = self.journal()
+        original = journal.write
+        try:
+            def fail(name, value):
+                if name == 'take.intent.json':
+                    raise OSError(errno.EIO, CANARY)
+                return original(name, value)
+            with patch.object(journal, 'write', fail), self.assertRaises(OSError):
+                self.take(journal)
+            self.assertFalse(journal.exists('take.receipt.json'))
+        finally:
+            journal.close()
+        self.assertTrue((journal.path / 'author.lease').exists())
+
+    def test_offer_policy_peer_rates_own_and_nullable_remote_automation(self):
+        now = int(time.time())
+        for peer in t.PEERS:
+            raw = offer(self.review, self.baseline, peer)
+            t.offer_check(raw, peer, self.baseline, self.review['context'], now)
+            for change in ({'addr_from': 'X' * 34}, {'addr_to': 'X' * 34}, {'amount_from': '0.20000000'},
+                           {'auto_accept_type': 1}, {'feerate_from': 999}, {'feerate_to': 6000},
+                           {'created_at': now}, {'is_own_offer': peer != 'peer-a'}, {'rate_negotiable': True}, {'message_nets': 'smsg'}):
+                with self.assertRaises(t.Refusal):
+                    t.offer_check([raw[0] | change], peer, self.baseline, self.review['context'], now)
+            if peer == 'peer-a':
+                with self.assertRaises(t.Refusal):
+                    t.offer_check([raw[0] | {'auto_accept_type': None}], peer, self.baseline, self.review['context'], now)
+            else:
+                missing = dict(raw[0]); del missing['auto_accept_type']
+                with self.assertRaises(t.Refusal):
+                    t.offer_check([missing], peer, self.baseline, self.review['context'], now)
+
+    def test_bid_exact_economics_identity_role_ttl_and_state(self):
+        body = {'valid_for_seconds': 600}
+        raw = bid(self.baseline, 600)
+        t.bid_check(raw, BID, self.baseline, self.review['context'], body, int(time.time()))
+        for key in ('was_sent', 'was_received'):
+            missing = dict(raw); del missing[key]
+            with self.assertRaises(t.Refusal):
+                t.bid_check(missing, BID, self.baseline, self.review['context'], body, int(time.time()))
+        for change in ({'was_sent': None}, {'was_received': True}, {'reverse_bid': True}, {'addr_from': 'X' * 34},
+                       {'offer_id': 'f' * 56}, {'amt_to': '3.00000000000'}, {'expired_at': int(time.time()) + 601}):
+            with self.assertRaises(t.Refusal):
+                t.bid_check(raw | change, BID, self.baseline, self.review['context'], body, int(time.time()))
+
+    def test_deadline_after_durable_intent_prevents_post_without_replay(self):
+        journal = self.journal()
+        deadline = t.m.Deadline(self.review['valid_until'])
+        original = journal.begin_take
+        def expire(body):
+            original(body)
+            deadline.end = time.monotonic() - 1
+        try:
+            requests = {peer: lambda *_args, peer=peer: offer(self.review, self.baseline, peer) for peer in t.PEERS}
+            with patch.object(journal, 'begin_take', expire), self.assertRaises(t.Refusal):
+                t.execute_action(self.review, self.baseline, journal, requests, lambda _: self.fail('POST after expiry'), lambda *_: None, deadline)
+            self.assertTrue(journal.exists('take.intent.json'))
+            self.assertFalse(journal.exists('take.receipt.json'))
+        finally:
+            journal.close()
+        self.assertTrue((journal.path / 'author.lease').exists())
+
+    def test_inventory_execution_deadline_does_not_shorten_bid_ttl(self):
+        journal = self.journal()
+        deadline = t.m.Deadline(self.review['valid_until'])
+        financial_until = deadline.valid_until
+        t.bound_inventory_deadline(deadline, time.time() + 30)
+        self.assertEqual(deadline.valid_until, financial_until)
+        self.assertLessEqual(deadline.end, time.monotonic() + 30)
+        try:
+            _, _, bodies = self.take(journal, deadline=deadline)
+            # The bid retains the full reviewed remaining offer lifetime, not
+            # the short local inventory/command execution time bound.
+            self.assertGreaterEqual(bodies[0]['valid_for_seconds'], 600)
+            self.assertGreater(bodies[0]['valid_for_seconds'], 30)
+        finally:
+            journal.close()
+
+    def test_actual_generated_sent_bid_preserves_nullable_inactive_role(self):
+        generated = t.m.decode((SOURCE.parents[1] / 'crates/basicswap-desktop-engine/tests/fixtures/stock-bid-roles.json').read_bytes())
+        raw = generated['roles']['Taker']['wire']
+        self.assertIsNone(raw['was_received'])
+        context = self.review['context'] | {'offer_id': raw['offer_id']}
+        self.baseline.profile['mandate']['peer_messaging_address'] = raw['addr_from']
+        t.bid_check(raw, generated['roles']['Taker']['bid_id'], self.baseline, context, {'valid_for_seconds': 3600}, 1001)
+        with self.assertRaises(t.Refusal):
+            t.bid_check(raw | {'was_sent': None}, BID, self.baseline, context, {'valid_for_seconds': 3600}, 1001)
+
+    def test_readiness_has_no_wallet_endpoints_and_preserves_history_process_network_checks(self):
+        histories = {'num_sent_offers': 2, 'num_sent_bids': 1, 'num_recv_bids': 1}
+        owners = {peer: SimpleNamespace(**self.baseline.review['peers'][peer], check=lambda: None) for peer in t.PEERS}
+        replies = {peer: {'/json': dict(histories, network='mainnet', num_network_offers=1, num_sent_active_offers=int(peer == 'peer-a'), num_swapping=0, num_watched_outputs=0, num_sent_active_bids=0, num_recv_active_bids=0, num_available_bids=0),
+                         '/json/updatestatus': {'current_version': '0.19.0'}, '/json/networks': [{'type': 'nostr'}]} for peer in t.PEERS}
+        for peer in t.PEERS: replies[peer]['/json']['num_sent_offers'] += int(peer == 'peer-a')
+        checked = []
+        h = SimpleNamespace(snapshot=lambda _base, peer: checked.append(('snapshot', peer)) or {'public': True},
+                            check_delta=lambda _base, peer, stage, rows, context: checked.append((stage, peer)) or {'historical_counts': histories.copy()})
+        projection = {'enabled': True, 'active': True, 'key_pending_restart': False, 'restart_required': False, 'relays_receiving': 1, 'relays': [{'connected': True, 'receiving': True}]}
+        observer = SimpleNamespace(project_networks=lambda *_: projection)
+        def check():
+            requests = {peer: lambda method, path, peer=peer: replies[peer][path] for peer in t.PEERS}
+            t.readiness(self.review, self.baseline, h, owners, requests, observer, {'relays': ['ws://127.0.0.1:1234']}, 'new_offer_only', self.review['context'])
+        check()
+        for peer in t.PEERS: self.assertIn(('new_offer_only', peer), checked)
+        for peer, path, change in (
+            ('peer-a', '/json', {'num_swapping': 1}), ('peer-a', '/json', {'num_watched_outputs': 1}),
+            ('peer-b', '/json', {'num_sent_bids': 2}), ('peer-b', '/json', {'num_network_offers': 2}),
+            ('peer-b', '/json/updatestatus', {'current_version': 'unknown'})):
+            old = replies[peer][path]; replies[peer][path] = old | change
+            try:
+                with self.assertRaises(t.Refusal): check()
+            finally: replies[peer][path] = old
+        with patch.dict(projection, {'active': False}), self.assertRaises(t.Refusal): check()
+        with patch.object(h, 'check_delta', side_effect=t.Refusal('history_changed')), self.assertRaises(t.Refusal): check()
+        owners['peer-b'].engine = {'pid': 100}
+        with self.assertRaises(t.Refusal): check()
+
+    def test_public_causes_never_reflect_untrusted_messages(self):
+        for error in (RuntimeError(CANARY), OSError(errno.EACCES, CANARY), t.Refusal(CANARY), t.Refusal('untrusted_lowercase_marker')):
+            self.assertNotIn(CANARY, t.public_cause(error))
+            self.assertNotIn('untrusted_lowercase_marker', t.public_cause(error))
+        self.assertIn('eacces', t.public_cause(OSError(errno.EACCES, CANARY)))
+
+    def test_replaced_lease_refuses_and_cleanup_keeps_replacement(self):
+        journal = self.journal()
+        lease = journal.path / 'author.lease'
+        lease.rename(journal.path / 'retained-original.lease')
+        lease.write_bytes(t.m.canonical({'pid': os.getpid()})); lease.chmod(0o600)
+        inode = lease.stat().st_ino
+        with self.assertRaises(t.Refusal):
+            self.take(journal)
+        with self.assertRaises(t.Refusal):
+            journal.close()
+        self.assertEqual(lease.stat().st_ino, inode)
+
+
+class PostTransportTests(unittest.TestCase):
+    def test_owned_socket_precedes_auth_and_each_write_rechecks_current_binding(self):
+        events = []
+        class Connection:
+            def __init__(self, host, port, timeout):
+                self.sock = None
+                self.auto_open = 1
+                self.host = host
+                self.port = port
+            def connect(self):
+                events.append('connect'); self.sock = object()
+            def send(self, data):
+                events.append('bytes')
+            def request(self, method, path, body, headers):
+                self_outer.assertEqual((method, path), ('POST', '/json/bids/new'))
+                self_outer.assertEqual(self.auto_open, 0)
+                self_outer.assertEqual(self.host, '127.0.0.1')
+                self.send(b'public-header-fixture'); self.send(body)
+            def getresponse(self):
+                return SimpleNamespace(status=200, getheader=lambda *_: 'application/json', read=lambda *_: t.m.canonical({'bid_id': BID}))
+            def close(self):
+                events.append('close')
+        self_outer = self
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        owner = SimpleNamespace(port=12345, connected=lambda _: events.append('owned'), check=lambda: events.append('owner-check'))
+        auth = lambda: events.append('auth') or 'PUBLIC INVALID AUTH MARKER'
+        prior = signal.getsignal(signal.SIGALRM)
+        with patch.object(t.http.client, 'HTTPConnection', Connection):
+            result = t.post_bid(owner, auth, t.m.Deadline(int(time.time()) + 3600), body, lambda: events.append('current'))
+        self.assertEqual(result['bid_id'], BID)
+        self.assertLess(events.index('owned'), events.index('auth'))
+        self.assertLess(events.index('auth'), events.index('bytes'))
+        for index, event in enumerate(events):
+            if event == 'bytes':
+                self.assertEqual(events[index - 2:index], ['current', 'owner-check'])
+        self.assertEqual(signal.getsignal(signal.SIGALRM), prior)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
+        events.clear()
+        def deny(_):
+            events.append('denied')
+            raise t.Refusal('connected_engine_ownership_unknown')
+        owner.connected = deny
+        with patch.object(t.http.client, 'HTTPConnection', Connection), self.assertRaises(t.Refusal):
+            t.post_bid(owner, auth, t.m.Deadline(int(time.time()) + 3600), body, lambda: None)
+        self.assertNotIn('auth', events)
+        self.assertNotIn('bytes', events)
+        owner.connected = lambda _: events.append('owned')
+        for invalidation in ('profile', 'source', 'lease', 'expiry'):
+            events.clear()
+            def current():
+                events.append('current')
+                if 'auth' in events:
+                    raise t.Refusal('synthetic_' + invalidation + '_changed')
+            with patch.object(t.http.client, 'HTTPConnection', Connection), self.assertRaises(t.Refusal):
+                t.post_bid(owner, auth, t.m.Deadline(int(time.time()) + 3600), body, current)
+            self.assertIn('auth', events)
+            self.assertNotIn('bytes', events)
+
+    def test_expiry_during_owner_check_stops_before_application_bytes(self):
+        events = []
+        deadline = t.m.Deadline(int(time.time()) + 3600)
+        class Connection:
+            def __init__(self, *_args, **_kwargs): self.sock = None
+            def connect(self): self.sock = object()
+            def request(self, *_args, **_kwargs): self.send(b'PUBLIC')
+            def send(self, _): events.append('bytes')
+            def close(self): pass
+        def check_owner():
+            if 'auth' in events: deadline.end = time.monotonic() - 1
+        owner = SimpleNamespace(port=12345, connected=lambda _: None, check=check_owner)
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        with patch.object(t.http.client, 'HTTPConnection', Connection), self.assertRaises(t.Refusal):
+            t.post_bid(owner, lambda: events.append('auth') or 'PUBLIC', deadline, body, lambda: None)
+        self.assertNotIn('bytes', events)
+
+    def test_http_refusals_are_bounded_do_not_follow_or_reflect_payload(self):
+        events = []
+        status, content_type, payload = 200, 'application/json', b'{}'
+        class Connection:
+            def __init__(self, *_args, **_kwargs): self.sock = None
+            def connect(self): events.append('connect'); self.sock = object()
+            def request(self, *_args, **_kwargs): self.send(b'PUBLIC')
+            def send(self, _): events.append('bytes')
+            def getresponse(self):
+                return SimpleNamespace(status=status, getheader=lambda *_: content_type, read=lambda size: payload[:size])
+            def close(self): events.append('close')
+        owner = SimpleNamespace(port=12345, connected=lambda _: None, check=lambda: None)
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        for status, content_type, payload in (
+            (302, 'text/html', CANARY.encode()), (503, 'application/json', CANARY.encode()),
+            (200, 'text/html', CANARY.encode()), (200, 'application/json', b'x' * (t.m.LIMIT + 1)),
+            (200, 'application/json', b'{"bid_id":"a","bid_id":"b"}'),
+            (200, 'application/json', t.m.canonical({'error': CANARY})),
+            (200, 'application/json', t.m.canonical({'error': 'Fee rate too high, 10000 > 4000, electrum_default'}))):
+            events.clear()
+            with patch.object(t.http.client, 'HTTPConnection', Connection):
+                try:
+                    t.post_bid(owner, lambda: 'PUBLIC', t.m.Deadline(int(time.time()) + 3600), body, lambda: None)
+                except Exception as error:
+                    cause = t.public_cause(error)
+                else: self.fail('invalid response admitted')
+            self.assertNotIn(CANARY, cause)
+            if status != 200: self.assertIn(str(status), cause)
+            if b'Fee rate too high' in payload: self.assertIn('stock_fee_rate_too_high', cause)
+            self.assertEqual(events.count('connect'), 1)
+            self.assertEqual(events[-1], 'close')
+
+    def test_extra_or_wrong_body_fields_refuse_before_connection(self):
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        for change in ({'bypass_fee_checks': True}, {'offer_id': 'x'}, {'amount_from': '1e-8'}, {'amount_from': '0.00000000'}, {'offer_id': '0' * 56}, {'addr_from': '-1'}, {'valid_for_seconds': 1}):
+            with patch.object(t.http.client, 'HTTPConnection', side_effect=AssertionError('connection')), self.assertRaises(t.Refusal):
+                t.post_bid(None, None, t.m.Deadline(int(time.time()) + 3600), body | change, lambda: None)
+
+
+class InventoryConsumerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='smirk-taker-inventory-public-')
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name).resolve()
+        self.review, self.baseline = fixture()
+        self.iv, self.result, self.slot = inventory_fixture(self.home, self.review, self.baseline)
+        self.enterContext(patch.object(t, 'INVENTORY_SHA', self.review['inventory']['source']['sha256']))
+
+    def check(self, result=None):
+        if result is not None:
+            self.review['inventory']['completion'] = write_public(self.slot / 'completion.json', result)
+            for peer in t.PEERS:
+                row = next((row for row in result['observations'] if row.get('peer') == peer and row.get('asset') == 'WOW'), None)
+                if row: write_public(self.slot / (peer + '.receipt.json'), row)
+        return t.inventory_check(self.review, self.baseline, self.home)
+
+    def test_exact_four_scoped_rows_are_not_financial_or_complete_inventory_authority(self):
+        value = self.check()
+        self.assertFalse(value['financial_authority'])
+        self.assertFalse(value['complete_wallet_inventory'])
+        self.assertEqual(value['observed_totals']['ltc'], self.baseline.profile['mandate']['ltc_atoms'] + 1000)
+        self.assertEqual(value['observed_totals']['wow'], self.baseline.profile['mandate']['wow_atoms'] + 2000)
+        self.assertNotEqual(self.review['successor']['case_id'], self.result['case_id'])
+
+    def test_every_pair_age_scope_and_identity_are_required(self):
+        now = time.time()
+        for pair in ((peer, asset) for peer in t.PEERS for asset in ('LTC', 'WOW')):
+            for change in ({'case_id': CASE}, {'profile_node': {'device': '1', 'inode': '999'}},
+                           {'started_at': datetime.fromtimestamp(now - 601, timezone.utc).isoformat()},
+                           {'observed_at': datetime.fromtimestamp(now + 100, timezone.utc).isoformat()},
+                           {'financial_authority': True}, {'complete_wallet_inventory': True}):
+                result = copy.deepcopy(self.result)
+                next(row for row in result['observations'] if (row['peer'], row['asset']) == pair).update(change)
+                with self.subTest(pair=pair, fields=list(change)), self.assertRaises(t.Refusal): self.check(result)
+        for peer, asset, change in (
+            ('peer-a', 'LTC', {'deposit': {'source_kind': 'cached_kv'}}),
+            ('peer-b', 'LTC', {'known_locally_unreserved_confirmed_atoms': None}),
+            ('peer-b', 'WOW', {'main_address_sha256': 'f' * 64}), ('peer-a', 'WOW', {'deposit_address_sha256': 'f' * 64})):
+            result = copy.deepcopy(self.result)
+            next(row for row in result['observations'] if (row['peer'], row['asset']) == (peer, asset)).update(change)
+            with self.assertRaises(t.Refusal): self.check(result)
+        result = copy.deepcopy(self.result); result['observations'][1] = result['observations'][0]
+        with self.assertRaises(t.Refusal): self.check(result)
+        self.review['inventory']['max_age_seconds'] = 3601
+        with self.assertRaises(t.Refusal): self.check(self.result)
+
+    def test_pending_unknown_reservations_and_locked_gross_excess_refuse(self):
+        for change in ({'unconfirmed_delta_atoms': '1'}, {'pending_local_transaction_count': 1}, {'unresolved_local_reservation_count': 1},
+                       {'known_locally_unreserved_confirmed_atoms': None}, {'known_locally_unreserved_confirmed_atoms': '0', 'locally_reserved_atoms': '10001000'},
+                       {'utxos': [{'height': 0}]}, {'locally_reserved_atoms': '1'}):
+            result = copy.deepcopy(self.result)
+            next(row for row in result['observations'] if row['peer'] == 'peer-a' and row['asset'] == 'LTC').update(change)
+            with self.assertRaises(t.Refusal): self.check(result)
+        result = copy.deepcopy(self.result)
+        row = next(row for row in result['observations'] if row['peer'] == 'peer-b' and row['asset'] == 'WOW')
+        # Unlocked giving funds still suffice; gross including locked exceeds cap.
+        gross = int(self.baseline.profile['exposure']['wow']) + 1
+        row['reported_total_atoms'] = str(gross)
+        row['locked_or_unavailable_atoms'] = str(gross - int(row['unlocked_atoms']))
+        with self.assertRaises(t.Refusal): self.check(result)
+        result = copy.deepcopy(self.result)
+        row = next(row for row in result['observations'] if row['peer'] == 'peer-b' and row['asset'] == 'LTC')
+        row.update(confirmed_atoms='2000000', known_locally_unreserved_confirmed_atoms='2000000')
+        # Residual opposite-peer capital remains in the new-case gross cap.
+        with self.assertRaises(t.Refusal): self.check(result)
+
+    def test_source_intent_completion_and_peer_receipts_are_exactly_linked(self):
+        bad = copy.deepcopy(self.review)
+        bad['inventory']['source']['sha256'] = 'f' * 64
+        with self.assertRaises(t.Refusal): t.inventory_check(bad, self.baseline, self.home)
+        original_intent = (self.slot / 'intent.json').read_bytes()
+        for change in ({'review_sha256': 'f' * 64}, {'case_id': CASE}, {'financial_authority': True}):
+            intent = t.m.decode(original_intent) | change
+            self.review['inventory']['intent'] = write_public(self.slot / 'intent.json', intent)
+            with self.assertRaises(t.Refusal): self.check()
+        (self.slot / 'intent.json').write_bytes(original_intent)
+        self.review['inventory']['intent']['sha256'] = t.m.sha(original_intent)
+        for change in ({'case_id': CASE}, {'source_sha256': 'f' * 64}, {'successor_authorized': True}):
+            with self.assertRaises(t.Refusal): self.check(self.result | change)
+        self.check(self.result)
+        write_public(self.slot / 'peer-a.receipt.json', {'foreign': True})
+        with self.assertRaises(t.Refusal): self.check()
+        self.check(self.result)
+        write_public(self.slot / 'extra.json', {'foreign': True})
+        with self.assertRaises(t.Refusal): self.check()
+
+    def test_producer_authority_window_policy_and_operator_flags_remain_exact(self):
+        for change in ({'valid_until': self.iv['reviewed_at'] + 1},
+                       {'operator': self.iv['operator'] | {'exclusive_maintenance': False}},
+                       {'operator': self.iv['operator'] | {'native_launches_stopped': 1}},
+                       {'policy': self.iv['policy'] | {'max_wow_scan_lag': 3}},
+                       {'policy': self.iv['policy'] | {'max_observation_span_seconds': 91}}):
+            iv = self.iv | change
+            self.review['inventory']['review'] = write_public(self.home / 'inventory-review.json', iv)
+            digest = self.review['inventory']['review']['sha256']
+            intent = t.m.decode((self.slot / 'intent.json').read_bytes()) | {'review_sha256': digest}
+            self.review['inventory']['intent'] = write_public(self.slot / 'intent.json', intent)
+            for peer in t.PEERS:
+                value = t.m.decode((self.slot / (peer + '.intent.json')).read_bytes()) | {'review_sha256': digest}
+                write_public(self.slot / (peer + '.intent.json'), value)
+            with self.assertRaises(t.Refusal): self.check()
+        # A successfully completed observation can outlive its producer review,
+        # while remaining inside the separately reviewed consumer age bound.
+        start = min(t.inventory_time(row['started_at']) for row in self.result['observations'])
+        end = max(t.inventory_time(row['observed_at']) for row in self.result['observations'])
+        iv = self.iv | {'valid_until': int(end) + 1}
+        self.review['inventory']['review'] = write_public(self.home / 'inventory-review.json', iv)
+        digest = self.review['inventory']['review']['sha256']
+        intent = t.m.decode((self.slot / 'intent.json').read_bytes()) | {'review_sha256': digest}
+        self.review['inventory']['intent'] = write_public(self.slot / 'intent.json', intent)
+        for peer in t.PEERS:
+            value = t.m.decode((self.slot / (peer + '.intent.json')).read_bytes()) | {'review_sha256': digest}
+            write_public(self.slot / (peer + '.intent.json'), value)
+        t.inventory_check(self.review, self.baseline, self.home, max(time.time(), iv['valid_until'] + 1))
+        self.assertLess(start, end)
+
+    def test_elapsed_file_reads_and_clock_rollback_are_rechecked_at_end(self):
+        original = t.referenced
+        for elapsed in (700, -1):
+            clock = [time.time()]
+            def read(ref, private=True):
+                value = original(ref, private=private)
+                if ref == self.review['inventory']['completion']: clock[0] += elapsed
+                return value
+            with patch.object(t.time, 'time', side_effect=lambda: clock[0]), patch.object(t, 'referenced', side_effect=read), self.assertRaises(t.Refusal):
+                t.inventory_check(self.review, self.baseline, self.home)
+
+    def test_owner_delay_after_inventory_check_hits_monotonic_send_deadline(self):
+        events, clock = [], [100.0]
+        class Connection:
+            def __init__(self, *_args, **_kwargs): self.sock = None
+            def connect(self): self.sock = object()
+            def request(self, *_args, **_kwargs): self.send(b'PUBLIC')
+            def send(self, _): events.append('bytes')
+            def close(self): pass
+        def owner_check():
+            events.append('owner')
+            if events.count('owner') == 2: clock[0] += 31
+        owner = SimpleNamespace(port=12345, connected=lambda _: None, check=owner_check)
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        self.review['inventory']['max_age_seconds'] = 40
+        with patch.object(t.time, 'monotonic', side_effect=lambda: clock[0]):
+            deadline = t.m.Deadline(int(time.time()) + 3600)
+            financial_until = deadline.valid_until
+            def current():
+                proof = t.inventory_check(self.review, self.baseline, self.home)
+                t.bound_inventory_deadline(deadline, proof['expires_at'])
+            with patch.object(t.http.client, 'HTTPConnection', Connection), self.assertRaises(t.Refusal):
+                t.post_bid(owner, lambda: events.append('auth') or 'PUBLIC', deadline, body, current)
+            self.assertEqual(deadline.valid_until, financial_until)
+        self.assertIn('auth', events)
+        self.assertEqual(events.count('owner'), 2)
+        self.assertNotIn('bytes', events)
+
+    def test_inventory_age_is_rechecked_after_auth_before_request_bytes(self):
+        self.review['inventory']['max_age_seconds'] = 15
+        events, clock = [], [time.time()]
+        class Connection:
+            def __init__(self, *_args, **_kwargs): self.sock = None
+            def connect(self): self.sock = object()
+            def request(self, *_args, **_kwargs): self.send(b'PUBLIC')
+            def send(self, _): events.append('bytes')
+            def close(self): pass
+        def auth():
+            events.append('auth'); clock[0] += 30
+            return 'PUBLIC'
+        owner = SimpleNamespace(port=12345, connected=lambda _: None, check=lambda: None)
+        body = {'offer_id': OFFER, 'addr_from': 'B' * 34, 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        with patch.object(t.http.client, 'HTTPConnection', Connection), self.assertRaises(t.Refusal):
+            t.post_bid(owner, auth, t.m.Deadline(int(time.time()) + 3600), body, lambda: t.inventory_check(self.review, self.baseline, self.home, clock[0]))
+        self.assertIn('auth', events)
+        self.assertNotIn('bytes', events)
+
+
+class HistoryIntegrationTests(unittest.TestCase):
+    def test_real_completed_history_and_distinct_enrollment_bind_offline_check(self):
+        fixture_path = SOURCE.parent / 'tests/test_basicswap_completed_history.py'
+        spec = importlib.util.spec_from_file_location('stock_taker_history_fixture', fixture_path)
+        f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
+        fx = f.HistoryTests('test_new_root_does_not_rebind_or_resume_archived_case')
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        review, _ = fixture()
+        review['successor'] = fx.successor
+        review['completed'] = fx.refs
+        review['context'] = fx.context
+        review['history_sha256'] = t.HISTORY_SHA
+        review['reviewed_at'], review['valid_until'] = fx.now, fx.now + 1800
+        fx.profile['walletFingerprint'] = 'PUBLIC-SYNTHETIC-ENROLLED-WALLET'
+        fx.profile['exposure'] = {'ltc': '100000', 'wow': '60000000000'}
+        fx.profile['reviewed'] = fixture()[1].profile['reviewed']
+        fx.save_successor()
+        publication = {'caseId': f.CASE, 'reviewId': f.REVIEW, 'offerId': f.OFFER, 'side': 'maker', 'control': 'authoring', 'network': 'mainnet',
+                       'backend': fx.profile['mandate']['backend_base_url'], 'walletFingerprint': fx.profile['walletFingerprint'],
+                       'peerAddress': fx.profile['mandate']['peer_messaging_address'], 'give': {'assetId': 'ltc', 'atoms': '60000'},
+                       'receive': {'assetId': 'wow', 'atoms': '50000000000'}, 'exposure': fx.profile['exposure'],
+                       'feeRateLimits': {coin: str(fx.profile['mandate']['max_' + coin + '_fee_rate']) for coin in ('ltc', 'wow')},
+                       'selectedFeeRates': {coin: str(fx.profile['mandate']['selected_fee_rates'][coin]) for coin in ('ltc', 'wow')},
+                       'validUntil': fx.profile['mandate']['valid_until'], 'admissionValidUntil': fx.profile['admission']['valid_until']}
+        review['publication'] = f.f.f.write(fx.home / 'maker-publication.json', publication)
+        review['budget']['allocation'] = f.f.f.write(fx.home / 'new-case-allocation.json', {'reviewed_public_test_evidence': True, 'financial_authority': False})
+        iv, _, _ = inventory_fixture(fx.home, review, f.h.load_completed(fx.refs, fx.successor, fx.home))
+        self.enterContext(patch.object(t, 'INVENTORY_SHA', review['inventory']['source']['sha256']))
+        path = fx.home / 'taker-review.json'
+        f.f.f.write(path, review)
+        with patch.object(t.m, 'load_module', return_value=f.h), patch.object(t.pwd, 'getpwuid', return_value=SimpleNamespace(pw_dir=str(fx.home))), patch.object(t, 'TakeJournal', side_effect=AssertionError('journal opened')), patch.object(t, 'prepare_runtime', side_effect=AssertionError('runtime opened')):
+            result = t.run(['--review', str(path)])
+            self.assertEqual(result['mode'], 'check')
+            self.assertFalse(result['database_read'])
+            self.assertFalse(result['private_auth_read'])
+            for change in ({'offerId': 'f' * 56}, {'walletFingerprint': 'foreign'}, {'side': 'taker'}, {'bidId': BID}, {'selectedFeeRates': {'ltc': '1', 'wow': '1'}}, {'validUntil': review['valid_until'] + 1}, {'backend': 'https://foreign.invalid'}, {'exposure': {'ltc': '100001', 'wow': '60000000000'}}):
+                review['publication'] = f.f.f.write(fx.home / 'maker-publication.json', publication | change)
+                f.f.f.write(path, review)
+                with self.assertRaises(t.Refusal): t.run(['--review', str(path)])
+        # Actual current-binding closure uses only disposable files here. In a
+        # live invocation its accepted-owner transport would follow these checks.
+        review['publication'] = f.f.f.write(fx.home / 'maker-publication.json', publication)
+        baseline = f.h.load_completed(fx.refs, fx.successor, fx.home)
+        sources = baseline.original['sources']
+        helper = SimpleNamespace(Refusal=type('LifecycleRefusal', (Exception,), {}), check=lambda _: None,
+                                 validate_retained_config=lambda *_: self.fail('auth preflight'), read_private=lambda *_: self.fail('auth read'))
+        observer = SimpleNamespace(Refusal=type('OwnerRefusal', (Exception,), {}), HELPER_SHA=sources['helper_sha256'], PLAN_SHA=sources['stock_plan_sha256'],
+                                   ConnectedOwner=lambda _helper, _plan, peer, _pid: fx.fx.fixture.owners[peer])
+        journal = t.TakeJournal(f.CASE, t.m.sha(t.m.canonical(review)), fx.home)
+        try:
+            with patch.object(t.m, 'load_module', side_effect=lambda name, _path: helper if name == 'stock_taker_lifecycle' else observer), patch.object(t.pwd, 'getpwuid', return_value=SimpleNamespace(pw_dir=str(fx.home))):
+                requests, _, _, _ = t.prepare_runtime(review, baseline, f.h, journal)
+                with patch.object(t.m, 'exchange', return_value={'public': True}) as http:
+                    self.assertEqual(requests['peer-a']('GET', '/json'), {'public': True})
+                    self.assertEqual(http.call_count, 1)
+                    for peer in t.PEERS:
+                        with self.assertRaises(t.Refusal): requests[peer]('GET', '/json/wallets/WOW')
+                    self.assertEqual(http.call_count, 1)
+                old_id = baseline.original['case']['case_id']
+                checkpoint = fx.archive / ('case-' + old_id) / 'checkpoint'
+                paths = [fx.root / 'active-case.json', checkpoint, journal.path / 'binding.json', Path(review['inventory']['completion']['path'])]
+                for changed in paths:
+                    raw = changed.read_bytes()
+                    try:
+                        changed.write_bytes(t.m.canonical(journal.binding | {'review_sha256': 'f' * 64}) if changed.name == 'binding.json' else raw + b' ')
+                        with patch.object(t.m, 'exchange', side_effect=AssertionError('HTTP after binding changed')), self.assertRaises((t.Refusal, f.h.Refusal)):
+                            requests['peer-a']('GET', '/json')
+                    finally:
+                        changed.write_bytes(raw)
+        finally:
+            journal.close()
+        self.assertFalse((journal.path / 'take.intent.json').exists())
+
+
+class ReferenceTests(unittest.TestCase):
+    def test_actual_router_form_parser_and_stock_persistence(self):
+        generator_path = SOURCE.with_name('generate-basicswap-bid-role-fixtures.py')
+        spec = importlib.util.spec_from_file_location('stock_taker_reference_generator', generator_path)
+        generator = importlib.util.module_from_spec(spec); spec.loader.exec_module(generator)
+        sys.path.insert(0, str(REFERENCE))
+        from basicswap import js_server
+        # generate() checks exact clean commit/source bytes and uses only :memory:.
+        with patch('socket.socket', side_effect=AssertionError('network prohibited')):
+            actual = generator.generate(REFERENCE)
+        retained = t.m.decode(generator.OUTPUT.read_bytes())
+        self.assertEqual(actual, retained)
+        raw = INVENTORY_REFERENCE.read_bytes()
+        self.assertEqual(t.m.sha(raw), t.INVENTORY_SHA)
+        nodes = [node for node in ast.parse(raw).body if isinstance(node, ast.FunctionDef) and node.name in ('assemble', 'timestamp')]
+        namespace = {'need': t.need, 'datetime': datetime, 'time': time, 'PEERS': t.PEERS, 'ASSETS': ('LTC', 'WOW'), 'Refusal': t.Refusal}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(INVENTORY_REFERENCE), 'exec'), namespace)
+        with tempfile.TemporaryDirectory(prefix='smirk-real-inventory-consumer-public-') as folder:
+            home = Path(folder).resolve(); iv_review, iv_baseline = fixture()
+            inventory_fixture(home, iv_review, iv_baseline, INVENTORY_REFERENCE, namespace['assemble'])
+            t.inventory_check(iv_review, iv_baseline, home)
+        sys.path.insert(0, str(REFERENCE))
+        from basicswap import js_server
+        from basicswap.basicswap_util import SwapTypes
+        from basicswap.chainparams import Coins
+        from basicswap.util import make_int, format_amount
+        review, baseline = fixture()
+        captured = []
+        class Coin:
+            def __init__(self, places): self.places = places
+            def exp(self): return self.places
+            def make_int(self, value, r=0): return make_int(value, self.places, r=r)
+            def format_amount(self, value): return format_amount(value, self.places)
+        class Client:
+            debug = False
+            def checkSystemStatus(self): captured.append('status')
+            def getOffer(self, selected):
+                self_outer.assertEqual(selected.hex(), OFFER)
+                return SimpleNamespace(coin_from=Coins.LTC, coin_to=Coins.WOW, swap_type=SwapTypes.XMR_SWAP)
+            def ci(self, coin): return Coin(8 if coin == Coins.LTC else 11)
+            def is_reverse_ads_bid(self, *_): return False
+            def postXmrBid(self, selected, amount, **kwargs):
+                captured.append((selected, amount, kwargs))
+                return bytes.fromhex(BID)
+            def postBid(self, *_args, **_kwargs): raise AssertionError('wrong protocol')
+        self_outer = self
+        handler = SimpleNamespace(server=SimpleNamespace(swap_client=Client()), path='/json/bids/new')
+        body = {'offer_id': OFFER, 'addr_from': baseline.profile['mandate']['peer_messaging_address'], 'amount_from': '0.10000000', 'amount_to': '2.00000000000', 'valid_for_seconds': 600}
+        with patch('socket.socket', side_effect=AssertionError('network prohibited')):
+            route = js_server.js_url_to_function(['', 'json', 'bids', 'new'])
+            self.assertIs(route, js_server.js_bids)
+            result = t.m.decode(route(handler, ['', 'json', 'bids', 'new'], t.m.canonical(body), True))
+        self.assertEqual(result, {'bid_id': BID})
+        self.assertEqual(captured[0], 'status')
+        self.assertEqual(captured[1], (bytes.fromhex(OFFER), 10000000, {'addr_send_from': body['addr_from'], 'extra_options': {'valid_for_seconds': 600, 'amount_to': 200000000000}}))
+        raw = actual['roles']['Taker']['wire']
+        baseline.profile['mandate']['peer_messaging_address'] = raw['addr_from']
+        t.bid_check(raw, actual['roles']['Taker']['bid_id'], baseline, review['context'] | {'offer_id': raw['offer_id']}, {'valid_for_seconds': 3600}, 1001)
+
+
+if not REFERENCE:
+    del ReferenceTests
+
+if __name__ == '__main__':
+    unittest.main()

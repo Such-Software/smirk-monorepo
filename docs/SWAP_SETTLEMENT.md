@@ -706,3 +706,45 @@ BasicSwap source and executes its actual constructor-field extraction,
 `saveBidInSession`, SQLite schema/query and public projection with synthetic
 in-memory data. Missing or changed reference input refuses rather than skipping.
 No test starts a stock instance, signs, contacts a peer or grants financial authority.
+
+### Fixed stock taker, disabled without an exact review
+
+`scripts/control-basicswap-stock-taker.py` is limited to one LTC-for-WOW bid
+from stock peer B to a separately enrolled native Maker peer A. Default `--check`
+reads bounded public evidence only. Execution requires an exact canonical review
+digest, a matching native publication acknowledgement, unchanged enrolled scope
+and process lifetimes, and the completed-history validator. Prior rows remain
+exact; only the reviewed one-time offer and exact initial sent bid may be added.
+The native Maker must separately review the received bid and explicitly accept it.
+
+The adapter issues no wallet GETs. It consumes the exact qualified inventory
+source, review, one-shot intent and completion, including both WOW peer receipts.
+All four original-case/profile identity pairs and their observation times must
+match. The reviewed maximum age is bounded to one hour and is checked at admission
+and before POST writes; each observation must lie within the producer review
+window and the observation span remains at most 90 seconds. Expired evidence
+refuses, without restarting collection or granting new authority.
+
+Giving funds use known locally unreserved confirmed LTC and reported unlocked
+WOW. Pending or unresolved LTC inventory refuses. Gross scoped totals across both
+peers, including reserved LTC and locked WOW, remain within the new native case
+exposure, so historical residuals are not excluded or released. The allocation
+reference is reviewed evidence, not an independent ledger proof. LTC covers only
+the enumerated derived addresses and retains Electrum endpoint/unspentness limits;
+watch-only and in-memory reservations are unproved. WOW relies on the earlier
+explicit stock wallet refresh and its main-wallet reports. These records prove
+neither complete inventory, canonical chain, private control nor affordability.
+A positive cached wallet balance or height is not substituted for this evidence.
+
+A new fixed per-case directory holds an exclusive lease and a durable intent before
+one `/json/bids/new` POST. Its accepted socket is bound to the reviewed process
+before authentication is read. Expiry, source, native enrollment, archived evidence,
+inventory freshness and lease guards run before request writes. Any existing
+operation directory, uncertain response, changed history or unexpected bid state
+refuses further authoring. Original maker/archive sources and slots stay unchanged.
+There is no retry, resume, arbitrary RPC, fee bypass or allowance release.
+
+The public receipt establishes only the stock sender's initial acknowledgement.
+It proves neither delivery to the maker, acceptance nor settlement. Source tests
+and the pinned parser/serializer lane are fundless; no live counterpart operation
+or packaged financial flow is qualified by them.
