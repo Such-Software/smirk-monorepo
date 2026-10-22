@@ -18,6 +18,14 @@ test('public LTC reconciliation runs portable decoder and proof regressions with
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test('public WOW reconciliation runs pure recipient and accounting regressions without live inputs', () => {
+  const result = spawnSync('python3', [join(root, 'packages/e2e/fixtures/basicswap-wow-reconciliation.test.py')], {
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test('public settlement snapshot observer runs synthetic SQL regressions without peer data', () => {
   const result = spawnSync('python3', [join(root, 'packages/e2e/fixtures/basicswap-settlement-transactions.test.py')], {
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8', timeout: 10_000,

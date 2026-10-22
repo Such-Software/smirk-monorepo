@@ -1,6 +1,6 @@
 # Native swap settlement
 
-> Status: draft · Updated 2026-10-21 · Applies to: Smirk native P2P settlement and qualification
+> Status: draft · Updated 2026-10-22 · Applies to: Smirk native P2P settlement and qualification
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
@@ -64,6 +64,32 @@ wrong pinned reference, source hash mismatch or missing dependency; it has no
 skip/fallback path. It compares actual upstream constructors/parsers and the
 public Litecoin block 29255 PoW fixture. These are fundless evidence checks, not
 mainnet, recovery, packaged UI or overall settlement qualification.
+
+## Public WOW reconciliation fixtures
+
+`packages/e2e/fixtures/basicswap-wow-reconciliation.py` provides pure bounded
+projections of daemon transaction assertions and a cached incoming wallet receipt.
+`assert_wow_receipt` requires caller-bound lock and sweep IDs, the reviewed primary
+wallet address hash, the trade amount, a confirmation floor and separate fee
+ceilings. It checks both supplied primary-address observations, the exact incoming
+sweep row, unlocked status, matching inclusion height, reported sweep fee, and net
+received amount plus sweep fee. A deposit subaddress is a separate identity and
+must not substitute for the intended primary recipient.
+
+Absent transactions or recipient records remain unknown. Explicit null, malformed
+scalars, ambiguous matches, outgoing rows, pool-only inclusion, double-spend reports
+and exceeded bounds refuse. The strict receipt assertion also rejects a daemon
+response marked untrusted; its raw projection still preserves that flag. Returned projections contain no raw transaction JSON,
+addresses, notes, payment IDs or private fields. Portable tests run through the
+existing `test:basicswap-suite-guards` lane without wallets, databases or network.
+
+The library does not perform RPC calls or prove their order, authenticated owner,
+freshness or exclusivity. Callers must bind those properties and bracket a cached
+`get_transfers` read with `pool=false`; the helper cannot establish that an external
+collector did so. Daemon inclusion, fee and transaction-hash assertions are not
+independent canonical-chain proof. Private lock value, key-image spend linkage,
+wallet custody, spendability and whole-swap settlement remain unverified. No
+result grants financial authority or changes an admitted operational reader.
 
 ## Transaction graph
 
