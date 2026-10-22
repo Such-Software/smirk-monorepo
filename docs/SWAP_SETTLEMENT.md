@@ -612,3 +612,44 @@ exposure and are not one atomic route.
 - [ ] Complete full-peer success/refund/compensation in all four role/direction cells.
 - [ ] Qualify monitoring, wallet lifecycle and packaged UI per platform.
 - [ ] Admit each enabled tuple explicitly and retain funded recovery access when disabled.
+
+
+### Completed controlled-case archive, disabled without an exact review
+
+`scripts/archive-basicswap-completed-case.py` is a separate nonfinancial lane for
+one ordinary completed native Taker/stock Maker WOW/LTC case and its retained
+prebid predecessor. It does not relax unstarted/prebid retirement. Default
+`--check` validates bounded public evidence and source bindings without API,
+credential, live database, process-census or durable-write access. Only an explicit
+`--execute --expect-review <exact digest>` can attempt an independently reviewed
+archive; no actual archive is qualified by source tests alone.
+
+Admission requires asset-specific qualified projection receipts, exact successful
+lock/redemption or lock/sweep IDs and intended recipient/fee equations, both peer
+histories at state8/in_progress0, no queued actions or active work, unchanged
+process/profile identities and conservative campaign reservations. The native
+natural exit is retained as author-lifecycle evidence, not settlement proof.
+LTC Merkle/header-PoW evidence does not establish canonical chainwork. WOW daemon
+and cached recipient evidence retains its endpoint, wallet and private-link limits.
+A peer terminal label or a caller-supplied success boolean cannot replace these
+receipts. Presigned refund IDs are not promoted to broadcast evidence.
+
+The source holds existing native locks, records an exclusive external intent and
+performs one non-overwriting whole-root rename. Ciphertext, enrollment files,
+Keychain entries, all stock histories and budget reservations remain intact.
+Interrupted results have read-only recognition; no replay, deletion, rollback,
+journal promotion or new-authority recovery is provided. Fresh peer guards use
+only `/json` and fixed public SQL columns, never wallet maintenance endpoints.
+The process fence retains the existing cooperative same-owner limitation.
+
+Residual inventory remains explicitly **unknown**. Archival grants no credits,
+release, affordability, return, funding, reuse, enrollment or successor authority.
+Fresh source-derived four-wallet inventories and a separately reviewed financial
+case are required before future financial admission. The current maker schema3
+still accepts only prebid history; completed-history consumption needs its own
+reviewed source change. No existing mandate or recovery timestamp is rewritten.
+
+Fundless coverage is in `scripts/tests/test_basicswap_completed_case.py` and its
+Node guard. The explicit `--reference <checkout>` lane requires the exact pinned
+BasicSwap commit and schema hashes and uses only an in-memory database. Missing
+or mismatching reference inputs refuse rather than silently skip.
