@@ -37,6 +37,8 @@ import {
   NOSTR_IDENTITY_CONFLICT,
   POW_CHECK_INCOMPLETE,
   requireRestoreState,
+  importAuthMode,
+  onboardingWalletBirthday,
   registeredRestoreState,
 } from '@smirk/core';
 
@@ -142,6 +144,7 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
     // awaits the network (see ./sign-in-client.ts). So the backend named in
     // the result is the one every request went to, including the one that
     // minted the token.
+    const creationBirthday = onboardingWalletBirthday(input.onboardingIntent, input.creationBirthday, false);
     const client = signInClients.for(input.backend);
 
     // Read restore evidence before deriving a new birthday or starting PoW.
@@ -149,13 +152,16 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
       fingerprint: input.fingerprint,
       keys: input.keys as Parameters<typeof client.checkRestore>[0]['keys'],
     });
+    if (input.requireExistingWallet && (!restore.exists || restore.keysValid !== true)) throw new Error('This wallet is not registered on the selected server. Review its restore choices before importing.');
+    const onboardingIntent = await importAuthMode(client, { fingerprint: input.fingerprint, keys: [...input.keys] }, input.onboardingIntent, restore);
+    const importing = input.onboardingIntent?.kind === 'import';
     const isKnownWallet = restore.exists;
     const xmrStartHeight = isKnownWallet ? restore.xmrStartHeight ?? undefined : undefined;
     const wowStartHeight = isKnownWallet ? restore.wowStartHeight ?? undefined : undefined;
 
-    const walletBirthday = isKnownWallet
+    const walletBirthday = isKnownWallet || importing
       ? undefined
-      : Math.floor(Date.now() / 1000);
+      : creationBirthday;
 
     // ---- 2. PoW solve ----
     // A wallet whose seed fingerprint `checkRestore` does not know always
@@ -186,6 +192,7 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
           typeof client.extensionRegister
         >[0]['keys'],
         seedFingerprint: input.fingerprint,
+        ...(onboardingIntent ? { onboardingIntent } : {}),
         signedTimestamp: input.signedTimestamp,
         signature: input.signature,
         // A known wallet may still be registered under its pre-v0.3 BTC key;
@@ -197,8 +204,8 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
             }
           : {}),
         ...(walletBirthday !== undefined ? { walletBirthday } : {}),
-        ...(xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
-        ...(wowStartHeight !== undefined ? { wowStartHeight } : {}),
+        ...(!importing && xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
+        ...(!importing && wowStartHeight !== undefined ? { wowStartHeight } : {}),
         ...(solution !== null ? { altchaSolution: solution } : {}),
         ...(input.inviteCode ? { inviteCode: input.inviteCode } : {}),
         ...(input.paymentInvoiceId
@@ -268,6 +275,8 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
         // backend may nest it under user. Read both so onboarding branches right.
         isNew: result.data.isNew ?? result.data.user.isNew ?? false,
         restoreState: isKnownWallet ? 'existing' : 'new',
+        ...(importing ? { restorePending: true } : {}),
+        ...(input.onboardingIntent?.kind === 'create' ? { creationRequested: true as const } : {}),
         ...(scanState.xmrStartHeight != null ? { xmrStartHeight: scanState.xmrStartHeight } : {}),
         ...(scanState.wowStartHeight != null ? { wowStartHeight: scanState.wowStartHeight } : {}),
       },

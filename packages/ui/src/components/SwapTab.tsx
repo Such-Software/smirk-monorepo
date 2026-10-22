@@ -34,6 +34,7 @@ import { getAsset, mustGetAsset } from '@smirk/assets';
 import type { WizardState } from '@smirk/core';
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
+import { LocalSwapControl, type LocalSwapHandlers } from './LocalSwapControl';
 import { formatAmountWithTicker, formatAmount } from '../format';
 import { WhereToTrade, type TradePairPrice } from './WhereToTrade';
 
@@ -164,6 +165,8 @@ export type SwapKindBadge = 'CEX' | 'DEX';
 export type SwapProviderStatus = 'active' | 'unavailable' | 'coming_soon' | 'paused';
 
 export interface SwapTabProps {
+  /** Only a native caller with an enrolled case supplies this adapter. */
+  localSwaps?: LocalSwapHandlers;
   /** Assets the user can swap *from*. Filtered by the consumer to
    *  those Trocador supports + the wallet has a balance in. */
   fromAssets: ReadonlyArray<string>;
@@ -343,7 +346,7 @@ const PROVIDERS: ReadonlyArray<ProviderCard> = [
     id: 'native_atomic',
     kind: 'DEX',
     name: 'Native atomic swaps',
-    blurb: 'Adaptor-signature P2P swaps. Grin↔BTC/LTC first, WOW↔XMR after.',
+    blurb: 'Peer-to-peer settlement under development. Not available in this release.',
     status: 'coming_soon',
     statusNote: 'In development.',
   },
@@ -351,7 +354,7 @@ const PROVIDERS: ReadonlyArray<ProviderCard> = [
     id: 'p2p_nostr',
     kind: 'DEX',
     name: 'P2P (Nostr orderbook)',
-    blurb: 'Sybil-resistant orderbook on public Nostr relays. NIP-13 PoW + WoT filtering.',
+    blurb: 'Peer offer discovery under development. Not available in this release.',
     status: 'coming_soon',
     statusNote: 'In development, together with native atomic swaps.',
   },
@@ -414,6 +417,7 @@ const TIER: Record<SwapProviderStatus, number> = { active: 0, unavailable: 0, co
 export function swapProviderCards(
   thor: ThorchainHandlers | undefined,
   nl: ProviderHandlers | undefined,
+  localSwaps = false,
 ): ShownProviderCard[] {
   const shaped = (p: ProviderCard, h: ProviderHandlers | undefined, live: (h: ProviderHandlers) => string, offeredNote: string): ShownProviderCard | null => {
     if (!h || h.offered === false) return null;
@@ -426,6 +430,12 @@ export function swapProviderCards(
     return { ...p, status: 'unavailable', statusNote: h.unavailableReason ?? offeredNote, badge: 'Unavailable now' };
   };
   const shapeCard = (p: ProviderCard): ShownProviderCard | null => {
+    if (localSwaps && p.id === 'native_atomic') return null;
+    if (localSwaps && p.id === 'p2p_nostr') return {
+      ...p, name: 'Peer-to-peer', status: 'active',
+      blurb: 'Controlled desktop swaps through your dedicated local engine.',
+      statusNote: 'Review the enrolled wallet case before any command.',
+    };
     if (p.id === 'thorchain') {
       return shaped(p, thor, (h) => `Cross-chain pools. Live now: ${tickerList(h)}.`, 'No live pair right now.');
     }
@@ -524,7 +534,8 @@ export function SwapTab(props: SwapTabProps) {
   });
   const thor = props.thorchain;
   const nl = props.nonlogs;
-  const cards = swapProviderCards(thor, nl);
+  const [localOpen, setLocalOpen] = useState(false);
+  const cards = swapProviderCards(thor, nl, !!props.localSwaps);
 
   // A THORChain wizard restored from an earlier session is the user's own
   // choice of provider, so it may ask THORChain, once per mount (a failed
@@ -536,6 +547,10 @@ export function SwapTab(props: SwapTabProps) {
     thorAutoChecked.current = true;
     thor!.onCheck!();
   }, [thorNeedsCheck]);
+
+  if (localOpen && props.localSwaps) {
+    return <LocalSwapControl handlers={props.localSwaps} onClose={() => setLocalOpen(false)} />;
+  }
 
   // Provider list when no active wizard; otherwise the active
   // provider's wizard takes the whole tab.
@@ -563,6 +578,8 @@ export function SwapTab(props: SwapTabProps) {
                 ? thor.onCheck
                 : p.status !== 'active'
                 ? null
+                : p.id === 'p2p_nostr' && props.localSwaps
+                  ? () => setLocalOpen(true)
                 : p.id === 'trocador'
                   ? () => void trocador.start()
                   : p.id === 'thorchain'

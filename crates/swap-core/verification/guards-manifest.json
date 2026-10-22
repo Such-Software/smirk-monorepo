@@ -1,0 +1,18 @@
+{
+  "upstream_commit": "98679b41ab5f03bcc87a0849405de7dc34be04c4",
+  "scope": "Public verification error handling and equivalent Jacobian subtraction only. No signing or proving admission.",
+  "generator": "scripts/generate-basicswap-verifier-guards.py",
+  "patch_sha256": "2dec0ab618359eca9b0b20b5d65285d13112a6394669b95681943d2338dc507d",
+  "files": [
+    {
+      "path": "src/secp256k1.c",
+      "original_sha256": "454327c6eb35d8247c181871b009801076bec5b118ee9dab636c43be5df430e5",
+      "guarded_sha256": "3e9bb16bb79829b9a35ca0458e8d44132136b45b61ad965b0beb6418cd897fc2"
+    },
+    {
+      "path": "src/modules/dleag/main_impl.h",
+      "original_sha256": "3664fd5d1c22fd5ff525868b45f86cdfc851af9d5c5ea18cb9a4d417ba0acfef",
+      "guarded_sha256": "ac8c61e16da2278dda274341a16ec9facb171fa7d7b2620ebc5888194dfdfe89"
+    }
+  ]
+}

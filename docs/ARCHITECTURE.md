@@ -1,6 +1,6 @@
 # Smirk Monorepo Architecture
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-19 · Applies to: Smirk client source
 
 This document captures the long-form design decisions behind the
 monorepo's package layout, what's shared vs. platform-specific, and
@@ -234,8 +234,48 @@ self-hosted `smirk-backend-core`, or another operator's.
   survive the switch and keep publishing to the previous operator's
   relays.
 
+Creation and import display the selected server before either flow starts.
+The bundled community directory is opt-in and initially contains moon.vote.
+Opening the directory or choosing an entry only fills the URL field. **Check
+server** explicitly requests public capabilities; **Use this server** persists
+and applies the checked selection. Custom URLs, including permitted local
+self-hosted servers, remain supported. The directory does not imply replicated
+accounts, operator endorsement, or automatic failover.
+
+Onboarding verifies the saved selection against the applied API URL and dialect
+without network requests. A failed local read or mismatch blocks continuation
+and offers an explicit local retry. Old capability responses cannot supply
+registration policy after a server change. Wallet creation and registration
+payments lock the selection; invoices and asynchronous payment responses remain
+bound to their issuing backend. A late invoice is retained under that backend
+before a stale response is rejected.
+
+The picker displays the advertised restore policy. A `create-only` server cannot
+perform a new historical light-wallet scan; an account already registered there
+may reconnect. Registration, handles and scan history are server-local. Moving
+servers may require registration and scanning again. Recovery phrases and
+spending keys stay on the device, while operators receive requests and the
+viewing information required for light-wallet scans.
+
+Cold startup, directory browsing and URL edits do not request capabilities,
+prices, chain state, relay connections or update metadata. Explicit **Check
+server** permits only that candidate’s public capabilities request. Create or
+Import then authorizes contact with the displayed selection. An unreadable or
+unapplied saved selection blocks an existing wallet’s session as well.
+
+Historical imports use the operator’s per-asset policy and durable, scoped
+choices described in [restore and scan admission](monero-wownero.md#restore-and-scan-admission).
+The startup privacy lane starts a deny-only proxy before Chromium and verifies
+its recorder with deliberate extension HTTP and WebSocket attempts. It covers
+the install worker, install tab, popup, candidate check and locked restart. This
+is controlled-browser HTTP/CONNECT/WebSocket evidence, not native desktop packet
+capture, DNS/UDP qualification or a general privacy score.
+
 `packages/ui/src/components/BackendPicker.tsx` is the selection UI;
-the teardown lives in the shell's `onBackendSwitched` handler.
+the teardown lives in the shell's `onBackendSwitched` handler. Fundless browser
+regressions cover onboarding selection, explicit contact, stale checks, failed
+persistence and import warnings. Host tests cover durable selection, registration
+policy scope and pending-payment isolation.
 
 ---
 

@@ -174,3 +174,27 @@ test('an acknowledged federation gap reaches the tests after a skipped federated
   assert.equal(await scenario.federationGapSkip('foreign'), null, 'unacknowledged, nothing is excused');
   assert.equal(await scenario.federationGapSkip('second-backend'), null, 'unacknowledged, nothing is excused');
 });
+
+test('tip UI phases require explicit verified claimability and preserve the zero-threshold case', () => {
+  const state = { status: 'pending_confirmation', fundingConfirmations: 11, confirmationsRequired: 10, isClaimable: false };
+  assert.equal(actions.pendingPhase(state), 'verifying');
+  assert.equal(actions.pastGate(state), false);
+  assert.ok(actions.sentTipBadge(state).test('Verifying tip'));
+  const ready = { ...state, status: 'pending', isClaimable: true };
+  assert.equal(actions.pendingPhase(ready), 'claimable');
+  assert.equal(actions.pastGate(ready), true);
+  assert.ok(actions.sentTipBadge(ready).test('Pending claim'));
+  for (const isClaimable of [false, undefined]) {
+    assert.equal(actions.pendingPhase({ ...ready, isClaimable }), 'verifying');
+    assert.equal(actions.pastGate({ ...ready, isClaimable }), false);
+  }
+  assert.equal(actions.pendingPhase({ ...ready, fundingConfirmations: 0, confirmationsRequired: 0 }), 'claimable');
+  assert.equal(actions.pendingPhase({ ...ready, fundingConfirmations: 7 }), 'confirming');
+  assert.ok(actions.sentTipBadge({ ...ready, fundingConfirmations: 7 }).test('Confirming'));
+  for (const invalid of [NaN, Infinity, -1, 1.5, undefined]) {
+    assert.equal(actions.pendingPhase({ ...ready, confirmationsRequired: invalid }), 'unknown');
+    assert.equal(actions.pastGate({ ...ready, confirmationsRequired: invalid }), false);
+  }
+  assert.equal(actions.pendingPhase({ ...ready, status: 'unrecognized' }), 'unknown');
+  assert.throws(() => actions.sentTipBadge('pending'));
+});

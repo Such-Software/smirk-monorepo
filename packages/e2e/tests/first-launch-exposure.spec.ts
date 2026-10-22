@@ -1,11 +1,10 @@
 /**
  * First-launch network exposure.
  *
- * Methodology mirrors the public "Wallet Privacy Scorecard", which ranks wallets
- * by how many distinct IPs / domains / packets they contact on a cold first
- * launch. Cake and Stack score 100/100 with 0 IPs, 0 domains, 0 packets; the
- * bottom of that chart contacts 41 IPs across 26 domains before the user has
- * done anything.
+ * This legacy post-launch request check does not observe installation or early
+ * service-worker startup. The offline startup-privacy lane starts a deny-only
+ * proxy before Chromium and qualifies it with real startup canaries. Neither
+ * lane is an IP/DNS/UDP packet capture or a privacy score.
  *
  * The principle being tested: a wallet must not talk to ANY network endpoint
  * before the user has asked it to do something. Opening the popup is not
@@ -68,7 +67,7 @@ test('cold first launch contacts zero network endpoints', async ({ context, exte
     }),
   );
 
-  // Report in the scorecard's own units so the number is directly comparable.
+  // Report only this post-launch HTTP request observation window.
   console.log(
     `[first-launch-exposure] ${domains.size} domains, ${offenders.length} requests\n` +
       [...domains].map((d) => `  - ${d}`).join('\n'),
@@ -93,8 +92,8 @@ test('handing Create to a tab contacts nothing before the user acts in the tab',
     if (!isLocal(url)) contacted.push(`${req.method()} ${url}`);
   });
 
-  // A fresh install opens setup in a tab by itself; that load is covered by the
-  // listener above too. Let it land so the page awaited below is the hand-off.
+  // A fresh install may already have opened setup before this listener was
+  // attached. Only the subsequent explicit handoff is covered here.
   await settleInstallTab(context);
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);

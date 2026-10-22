@@ -23,6 +23,8 @@ import { createWalletUtxoMethods, WalletUtxoMethods } from './wallet-utxo';
 import { createWalletLwsMethods, WalletLwsMethods } from './wallet-lws';
 import { createGrinMethods, GrinMethods } from './grin';
 import { createSwapMethods, SwapMethods } from './swap';
+import { createRestoreMethods, type RestoreMethods } from './restore';
+export * from './restore';
 import type { BackendCapabilities, PremiumInvoice, PremiumStatus } from './capabilities';
 
 export type { ApiResponse, WalletApiStyle } from './client';
@@ -69,8 +71,11 @@ export class SmirkApi
     WalletUtxoMethods,
     WalletLwsMethods,
     GrinMethods,
-    SwapMethods
+    SwapMethods,
+    RestoreMethods
 {
+  getRestoreLimits: RestoreMethods['getRestoreLimits'];
+  planWalletRestore: RestoreMethods['planWalletRestore'];
   // Auth
   telegramLogin: AuthMethods['telegramLogin'];
   refreshToken: AuthMethods['refreshToken'];
@@ -154,6 +159,9 @@ export class SmirkApi
   constructor(baseUrl?: string) {
     super(baseUrl);
 
+    const restore = createRestoreMethods(this);
+    this.getRestoreLimits = restore.getRestoreLimits;
+    this.planWalletRestore = restore.planWalletRestore;
     const auth = createAuthMethods(this);
     const keys = createKeysMethods(this);
     const tips = createTipsMethods(this);

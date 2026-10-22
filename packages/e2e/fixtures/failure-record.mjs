@@ -319,9 +319,9 @@ const BACKEND_WORDS = [
   '.well-known', 'activate', 'address', 'assets', 'attach-funding', 'auth', 'balance', 'balance_multi', 'broadcast',
   'by-username', 'cancel', 'capabilities', 'challenge', 'check-restore', 'claim', 'claimable', 'clawback', 'confirm-sweep',
   'confirmations', 'create', 'extension', 'fee', 'finalize', 'get', 'grin', 'health', 'height', 'heights', 'history',
-  'history_multi', 'invoice', 'keys', 'legacy-merge', 'link', 'link-challenge', 'logout', 'lws', 'me', 'nonlogs', 'nostr',
-  'nostr.json', 'orderbook', 'payment-invoice', 'pending', 'pow-challenge', 'premium', 'prices', 'provision_subaddrs',
-  'public', 'quote', 'random_outs', 'received', 'refresh', 'register', 'register-challenge', 'relay', 'respond', 'scan',
+  'history_multi', 'invoice', 'keys', 'legacy-merge', 'limits', 'link', 'link-challenge', 'logout', 'lws', 'me', 'nonlogs', 'nostr',
+  'nostr.json', 'orderbook', 'payment-invoice', 'pending', 'plan', 'pow-challenge', 'premium', 'prices', 'provision_subaddrs',
+  'public', 'quote', 'random_outs', 'received', 'refresh', 'register', 'register-challenge', 'relay', 'respond', 'restore', 'scan',
   'sent', 'social', 'status', 'submit_tx', 'swaps', 'tip', 'tips', 'unspent_outs', 'user', 'username', 'users', 'utxo',
   'utxos', 'utxos_multi', 'verify', 'wallet', 'website',
 ];

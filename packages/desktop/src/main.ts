@@ -26,6 +26,7 @@ import {
 } from '@smirk/dapp-browser';
 
 import { installChromeShim } from './chrome-shim';
+import { installDesktopLocalSwaps } from './local-swaps';
 import { installDesktopHttp } from './native-http';
 import { showStartupError, type StartupStage } from './startup-error';
 import {
@@ -93,6 +94,7 @@ async function boot(): Promise<void> {
     installDesktopHttp();
     stage = 'browser services';
     await installBrowserController();
+    await installDesktopLocalSwaps();
     stage = 'wallet interface';
     await import('@smirk/extension/popup');
   } catch {

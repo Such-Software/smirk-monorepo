@@ -1,0 +1,501 @@
+# Native swap settlement
+
+> Status: draft · Updated 2026-10-21 · Applies to: Smirk native P2P settlement and qualification
+
+This document owns the settlement implementation sequence and admission criteria. [P2P
+interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
+owns implemented protocol scope. Native settlement remains disabled until the relevant
+pair, protocol revision and platform pass their complete qualification. Release numbers
+do not establish readiness.
+
+## Target and reference
+
+The first complete target is WOW/LTC against an unmodified BasicSwap peer, including
+both offer directions and both Smirk participant roles. Initial settlement qualification
+targets adaptor protocol version 7; observing a version 6 offer does not admit
+settlement with it. Use ordinary Litecoin SegWit outputs and current Wownero consensus.
+No Wownero `unlock_time`, FCMP++, Grin NRD, sidechain or new consensus predicate is
+required by this target. This does not establish a direct WOW/Grin or WOW/XMR protocol.
+
+Pin BasicSwap v0.19.0 source `277b46b0278f1cc76199f7e847988647a1b36e38`. Its
+[ordinary](https://github.com/basicswap/basicswap/blob/277b46b0278f1cc76199f7e847988647a1b36e38/doc/protocols/adaptor_sig.md)
+and
+[reversed](https://github.com/basicswap/basicswap/blob/277b46b0278f1cc76199f7e847988647a1b36e38/doc/protocols/adaptor_sig_reversed.md)
+protocols determine the message and transaction order. Match its ECDSA OtVES and
+cross-group key proofs; Grin adaptor operations are a different scheme. Record the
+native dependency revisions and build inputs separately from the application pin. Any
+reference upgrade requires differential requalification.
+
+The script-chain participant is the **leader** and funds LTC first. The WOW participant
+is the **follower** and funds the shared WOW address only after the required LTC
+confirmation and recovery checks. Offer maker/taker does not determine funding order.
+
+| Maker offers | Smirk is maker | Smirk is taker |
+| --- | --- | --- |
+| LTC for WOW | Leader, gives LTC | Follower, gives WOW |
+| WOW for LTC | Follower, gives WOW | Leader, gives LTC |
+
+All four cells require qualification. A successful trade in one cell does not admit
+another. Start the integrated development case with Smirk as leader making an
+LTC-for-WOW offer, then complete the other three before wallet activation.
+
+## Transaction graph
+
+Let `Kal` and `Kaf` be the leader and follower LTC keys, in that order. The negotiated
+relative sequences are `lock1` and `lock2`. Names below describe protocol roles, not
+wallet accounts.
+
+| Transaction | Spends | Output or condition |
+| --- | --- | --- |
+| LTC lock | Validated wallet funding inputs | P2WSH `2 Kal Kaf 2 CHECKMULTISIG` |
+| LTC refund | Lock output, sequence `lock1` | P2WSH conditional refund script |
+| LTC success | Lock output, sequence 0 | Agreed follower destination |
+| Leader refund-spend | Refund output, sequence 1 | Agreed leader destination, cooperative branch |
+| Follower swipe | Refund output, sequence `lock2` | Agreed follower destination, delayed branch |
+| WOW lock | Follower wallet inputs | Exact negotiated shared-address deposit |
+| WOW sweep | Verified shared-address outputs | Agreed recovery or settlement destination after key recovery |
+
+The refund script is `IF 1 CSV DROP 2 Kal Kaf 2 CHECKMULTISIG ELSE lock2 CSV DROP Kaf
+CHECKSIG ENDIF`. Child LTC transactions are version 2, locktime zero, one input and one
+output. The success fee is the refund fee plus the pinned reference buffer, 12 atomic
+units. Preserve reference rounding, weight estimates, key order, witnesses and BIP143
+SIGHASH_ALL digests. Validate negotiated terms independently of bytes received from the
+peer. A transaction hash alone is insufficient.
+
+On success, the follower decrypts the leader's OtVES using its WOW key share. The
+published completed LTC signature lets the leader recover that share and sweep WOW. On
+refund-spend, the leader decrypts the follower's OtVES using the leader's WOW share;
+publication lets the follower recover that share and sweep WOW. The delayed follower
+swipe supplies LTC compensation but does not itself release the other WOW share.
+Optional peer cooperation is a separate recovery path and cannot be assumed.
+
+`lock1` ages from LTC funding confirmation; `lock2` ages from refund confirmation. The
+successful claim does not expire at `lock1`: it competes until the lock outpoint is
+spent. Before releasing a refund-spend signature, require a confirmed refund,
+satisfaction of its one-block CSV and a conservative reorganization policy. Negotiate
+conservative funding/release margins and test their actual chain-time semantics. The
+pinned reference uses a one-hour release margin; accelerated block-lock tests alone do
+not qualify median-time-past boundaries.
+
+The graph does not guarantee that WOW always returns to its original owner. Some failure
+paths require timely LTC recovery or compensation. Record the asset, amount, fees,
+eligibility evidence and deadline for every terminal or recoverable outcome. Do not
+present compensation as an original-asset refund.
+
+## Implementation milestones
+
+| Milestone | Deliverable | Required evidence |
+| --- | --- | --- |
+| 1. Public LTC graph | Exact scripts, unsigned child transactions, sighashes and strict validators | Native/WASM checks; byte-identical comparisons with real pinned upstream constructors; adversarial graph mutations |
+| 2. Signing and key linkage | Reference-compatible OtVES, DLEAG, canonical key/scalar validation and extraction | Positive/negative differential vectors; malformed proofs; canonical encoding; independent protocol review; reproducible dependency build |
+| 3. Durable funded state | Typed protocol transitions, encrypted recovery records, inventory reservations and idempotent effects | Failure at every persistence/signing/broadcast boundary; concurrent writers; rollback/restore and uncertain-broadcast reconciliation |
+| 4. Full peer and chains | Unmodified BasicSwap plus LTC/WOW mainnet observation and Smirk adapters | Both roles and offer directions; real transaction acceptance, confirmations, key release, WOW sweep and balance/fee reconciliation |
+| 5. Wallet lifecycle and UI | Take/publish flows, durable progress/recovery views and qualified monitoring | Exact packaged clients; popup/worker/browser/desktop lifecycle; locked-wallet behavior; accessibility and informed funding review |
+| 6. Pair admission | Explicit reviewed activation for one qualified protocol/pair/platform tuple | Complete release result and recovery evidence; unsupported tuples remain closed |
+
+The pinned crypto implementation is a compatibility reference. Native/WASM
+compilation and matching proof bytes do not admit secret-bearing wallet use.
+Initial review found secret-dependent control flow and variable-time scalar
+operations in the pinned C signer/prover. This is a source-level concern, not a
+measured exploit. Secret-bearing integration remains blocked pending independent
+side-channel review and a reviewed compatible implementation. Require that evidence
+before exposing a signer or prover; keep verification and process-local test
+construction separate from wallet authority.
+
+Milestones 2 and 3 may develop in parallel after their shared transcript contract is
+reviewed. No signing response or funding effect may bypass durable-state requirements. A
+pure graph validator accepts a supplied public prevout; it does not establish wallet
+input ownership, chain inclusion, maturity, available inventory, signature validity or
+safe funding.
+
+## Durable authority and recovery
+
+The funding gate binds an immutable graph hash and terms revision, exact owned LTC
+inputs/change with established nonmalleability, and a fee reserve. It requires validated
+terms, the complete pair-specific recovery graph, required counterparty
+signatures/proofs, current chain observations, reserved inventory and committed
+encrypted recovery material. Fresh wallet authorization must bind amounts, assets, fee
+bounds, destinations and policy. Publishing an offer or acknowledging a route grants no
+spending authority.
+
+Each funded record binds wallet/network scope, reference/protocol version, role,
+offer/bid identifiers, peer keys, full transcript digest, transaction bytes and
+identifiers, expected outputs, fee policy, chain observations, recovery transactions,
+key material and durable effect receipts. Secret-bearing types must redact Debug and
+logging output and erase owned buffers when released. Retain these records independently
+of offer expiry and discovery settings.
+
+Persist the transcript, signing context and single-use reservation before computing a
+signing response. A crash after reservation consumes that round. Commit the result,
+nonce-consumed marker and exact outbound bytes before release. Persist an immutable
+effect intent before an irreversible broadcast. A retry returns the exact prepared
+bytes. A timeout or lost reply is an uncertain result: query the chain and retained
+intent before replacement. Do not release a funding reservation merely because
+broadcasting timed out. Any uncertain durable write invalidates the active engine handle
+until reopen and reconciliation.
+
+Checkpoint comparison protects concurrent local writers; encryption alone does not
+detect an authentic old backup or coordinate cloned devices. Restore enters
+recovery-only mode: use recorded exact messages and authorized recovery transactions,
+rescan chains and quarantine ambiguous signing rounds. No unfinished interactive
+signature or new funding is authorized by restoration. Full resumption requires a
+separately reviewed non-rollback authority or a proved transfer that fences the old
+signer, with explicit availability assumptions. Do not claim rollback protection from a
+local sequence counter. A fresh random epoch isolates new work; it does not certify
+missing history for an existing signing key. Never reuse a multiparty nonce after
+uncertain publication. A restored transcript must not authorize a new signature
+challenge with old nonce material. The ordinary wallet seed is not a substitute for
+active-swap recovery records. Require a durable encrypted backup and a successful
+restore check before funding.
+
+## Observation and availability
+
+LTC observation needs the raw transactions, script history, inclusion proof and
+validated header/tip policy, funding prevouts, fee information and exact witness
+signature used for extraction. State whether header-chain validity is checked locally or
+supplied by an explicitly trusted node. Proof syntax alone does not authenticate its
+chain view. Define reorganization depth, confirmation margins, endpoint disagreement and
+replacement behavior. A relay ACK is not chain evidence.
+
+WOW observation must identify the particular shared-address deposit, recompute its
+ownership and amount/commitment, check its actual unlock restrictions and required
+maturity, and follow its confirmation/reorganization state. Ordinary LWS balance or
+aggregate scan height cannot establish all these predicates. The current unspent-output
+DTO lacks explicit transaction identity and unlock metadata; specify the additional
+evidence and verify it client-side before using that interface for settlement.
+Disclosing the shared private view key to LWS is an explicit privacy trust choice.
+Endpoint omission and chain-tip trust remain observation assumptions even though
+spending authority stays client-side. Register scanning before funding and retain an
+explicit restore boundary without rewinding ordinary wallet accounts.
+
+The foreground messaging worker is not an available deadline monitor during browser
+suspension or application exit. Initial funded platform admission must name a tested
+monitoring arrangement, its availability assumptions and recovery windows. A desktop
+process that must remain open must say so. Any delegated watcher receives only narrowly
+preauthorized effects, never general spending authority. Do not claim browser background
+availability until it is tested.
+
+## Local desktop execution
+
+The first controlled desktop integration may reuse the pinned full BasicSwap
+engine in a dedicated local process. Its database, coin interfaces, action queue,
+chain watchers and recovery procedures remain intact. Smirk controls only named,
+bounded operations through a native adapter. The engine uses dedicated local swap
+wallets, never the Smirk master seed or a server-held signer. The adapter and its
+activation remain disabled until their source and funded lane are qualified.
+
+This route establishes upstream-engine interoperability. It does not clear the
+native DLEAG/OtVES implementation gate or qualify native browser settlement.
+The native Rust/WASM implementation continues independently. A local engine must
+remain available after the UI closes; stopping or upgrading it with unresolved
+funds requires retained recovery state and a tested resume procedure.
+
+Bind each case to the selected Smirk backend identity and URL. A backend label
+alone proves no use of that backend's data providers. Initial funding, destination
+ownership, final receipt and balance reconciliation must exercise the actual
+selected Smirk wallet before that backend combination is qualified. Engine RPC
+observations and Smirk LWS observations retain their separate trust assumptions.
+Relays are configured explicitly, independently of backend selection.
+
+The native adapter persists exact command intent before each mutating request.
+Unknown submission or a failed receipt write quarantines that operation. It must
+not repeat a create or accept request based on an HTTP timeout. Offer publication
+cannot imply automatic acceptance, renewal or a funding mandate. An explicit
+per-case mandate bounds the assets, amounts, role, counterparties, destinations,
+expiry and fee policy. API fields cannot independently attest source revisions,
+dedicated custody, total fees or chain network. Required evidence remains unknown
+until the owning native/operator admission establishes it.
+
+The desktop UI exposes one reviewed case at a time. The review identifies the
+network, counterparty messaging address, wallet/backend scope, exact amounts,
+dedicated-wallet exposure, advertised fee rates and command/admission expiries.
+Approval binds that complete view, operation and target identifier. Replacing
+handlers, changing terms or refreshing status requires renewed approval; delayed
+responses cannot replace a newer case. Expiry closes new commands and does not
+cancel offers, refund funds or stop recovery. Peer terminal reports remain claims
+until independent chain and balance reconciliation.
+
+The desktop bridge installs only when the named native capability reports exact
+availability. Constructing a handler does not open a case or access a peer. The
+browser extension has no default local-engine adapter. Native custody must retain
+pending command results, quarantines and recovery independently of panel lifetime.
+
+The default-off `local-swap-engine` desktop feature currently supports macOS.
+The bundled main wallet window may invoke availability, open, command and refresh
+only. It supplies public wallet/backend selection and case/review bindings, never
+paths, credentials or admission assertions. The native worker retains controller
+and journal ownership for the application lifetime. No close or enrollment IPC
+is exposed.
+
+A fixed private profile and non-synchronizing Keychain seal bind the reviewed
+case. Before sending HTTP bytes, the native transport verifies the reviewed
+process lifetime and executable, then matches its accepted TCP socket to the
+actual connection's endpoint tuple. The full command deadline includes peer,
+mandate and admission expiry and is checked after connection and native guards,
+immediately before writes. Unknown socket ownership refuses without sending
+credentials. These checks do not establish imported Python source, exclusive
+wallet custody, bounded balances, recovery backups or supervision; those require
+the separate reviewed local enrollment procedure. A profile's presence is not
+funded readiness. Whole-backup rollback and cloned cases are not fenced by the
+local lease alone.
+
+The independent `local-swap-enrollment` feature builds the native
+`smirk-local-swap-enroll` operator tool. Default check mode reads the bounded
+public manifest and measurable process/binary metadata without opening custody
+storage or Keychain. Fresh apply requires the exact reviewed digest and an
+inherited credential descriptor. It fsyncs public intent before insert-only
+Keychain storage, verifies the seal and publishes the profile atomically without
+replacement. Explicit resume retains the original admission and profile bytes;
+it accepts no credential, creates no replacement key and refuses an absent seal.
+
+Enrollment binds operator assertions about custody, funding, connection modes,
+backups, budget allocation and supervision. It does not establish those facts.
+The giving-wallet observation must cover the amount plus allocated source fee
+within dedicated exposure. Only local daemon modes require local daemon binaries;
+Particl and WOW wallet RPC remain required. No financial operation follows from
+enrollment itself. One active case is supported per application-data directory.
+Engine restart invalidates its sealed process lifetime; enrollment resume cannot
+rebind that process. Native UI recovery after engine restart and routine case
+replacement require separate implementation and qualification.
+
+The separate default-off `local-swap-operator` feature composes enrollment and
+engine control in that same executable. Its named `operator take` action binds
+one exact reviewed stock offer and retains the controller while observing the
+resulting bid. Default check reads public profile data only. Native open rechecks
+the expected case and review before Keychain access. `operator observe` requires
+an existing recovery-only case. Exit, watch expiry or lost output does not cancel
+the engine; an uncertain command is not retried. Enroll and operate with one
+unchanged final executable. Source qualification does not establish actual
+Keychain authorization, wallet readiness, GUI behavior or settlement.
+
+`scripts/retire-basicswap-unstarted-case.py` is a separate, default-closed
+retirement lane for the first unstarted native case. It does not replace an
+executable underneath its enrollment. Default `--check --review <file>` validates
+bounded public evidence offline, with no API authentication, live database reads,
+Keychain access or journal writes. It does not attest live readiness. Explicit
+`--execute --expect-review <sha256>` additionally requires unchanged peer engine
+and supervisor lifetimes, dedicated profile inodes, identity inventories and
+capital, zero complete offer/bid/action history on both live databases, and zero
+reported swap/offer/bid/watched-output summary counters. Unavailable facts refuse.
+It reads only the reviewed GET endpoints through the existing accepted-socket
+owner guard. The original refused offer's completion time plus its original TTL
+and another 600 seconds must have elapsed. Historical financial expiry remains
+unchanged; retirement has its own bounded admission and conveys no command or
+financial authority.
+
+The native root must contain exactly its four acknowledged enrollment files and
+no command directory. The operator must quiesce native launches. The helper holds
+the existing enrollment lock read-only and checks same-user kernel executable
+paths before and after the move. One optional exclusion can identify the exact
+released v0.3.1 production app at `/Applications/Smirk Wallet.app`. It requires
+matching executable and plist hashes, the production application identifier,
+and a public reviewed admission binding release provenance, archive-member
+identity and retained source evidence showing no qualification author code.
+These bindings are rechecked at every census. The review also binds the
+`/Applications` directory inode. Only the two fixed production-artifact reads
+allow its standard root-owned, admin-group 0775 installation boundary. Retained
+directory FDs, strict nonwritable children and leaves, before/after metadata and
+exact hashes protect these reads; shared file guards remain unchanged.
+A plist or filename alone never
+admits an exclusion; qualification author paths and hashes cannot overlap it.
+Artifact-to-source correspondence relies on the reviewed release provenance,
+not an independent reproducible build. No application is stopped or contacted.
+The helper fsyncs a new deterministic sibling retirement
+intent before one kernel nonreplacement rename of the entire native root into a
+deterministic sibling archive. It then verifies the original directory and file
+inodes and hashes. It never rewrites original enrollment files, reads or deletes
+the old Keychain entry, changes stock state, or releases budget reservations.
+Any uncertain phase leaves the slot, intent or archive for reconciliation.
+Duplicates cannot rename again. Explicit `--recognize --expect-review <sha256>`
+can only inspect an exact retained move, including one without a completion
+receipt; it cannot restore the root or grant authoring. An incomplete pre-rename
+intent has no automated retry path.
+
+These checks depend on cooperative launch quiescence and the reviewed dedicated
+peers. They do not atomically fence the running stock databases, arbitrary
+same-owner launch, renamed executable copies, filesystem rollback or root
+privileges. Unreported watcher types are not attested. Original files and the
+retirement archive remain private local data. New enrollment requires a separate
+new case, review, Keychain account and conservative reservation; it is outside
+this helper. Synthetic tests use disposable public fixtures only:
+`node --test scripts/__tests__/basicswap-unstarted-retirement.test.mjs`.
+
+Controlled funding has an optional pre-broadcast boundary in the existing send
+handler. A fresh durable admission must precede signing; a fresh prepared record
+must retain exact signed bytes, local transaction identity, inputs and public
+spend context before one submission. Wallet, provider, asset, backend and deadline
+bindings are checked again before submission. Unknown outcomes retain the intent
+and prevent success history. Ordinary sends retain their existing behavior when
+the controlled option is absent.
+
+`scripts/fund-basicswap-from-smirk.ts` provides a separate default-closed operator
+lane. Its reviewed manifest binds exact deposits, cumulative budget, wallet and
+backend identity, expiry, source files and executed dependency bytes. The default
+check reads public review inputs only. Explicit execution uses existing-account
+authentication and the production keystore, WASM signer and send handler. One live
+encrypted outbox retains reservations and exact signed wire before each permitted
+submission; reopening permits recovery only. Unknown outcomes retain intent and
+cannot retry or rebuild automatically.
+
+The manifest also binds a reviewed input assessment. Its source addresses,
+backend receipt, amounts, maturity evidence and full input-row commitments must
+match. The provider boundary refuses new, missing, duplicate or changed rows
+before exposing inputs to the signer. WOW listings retain the complete observed
+inventory commitment but expose only reviewed spendable candidates. Fee and
+reported fork metadata remain exact; a reported fork value of zero is unknown
+metadata and does not select a signing protocol. This check does not lock inputs
+or establish chain inclusion, finality or financial admission.
+
+This lane does not persist normal wallet send history or private payment-proof
+keys. Reconcile each known transaction against independently observed dedicated
+recipient outputs. Synthetic integration tests establish local signing and durable
+submission ordering, not chain acceptance, funded recovery or packaged UI behavior.
+Actual funding, engine-to-wallet returns and campaign admission remain separate.
+
+`scripts/control-basicswap-stock-maker.py` provides separate explicit publish and
+accept operations for the stock counterpart. It binds one directed full-amount
+LTC-for-WOW offer, authenticated messaging identities, advertised fee ceilings and
+the actual accepted socket owner. Durable intent precedes each POST; uncertain
+responses retain the author lease. Taking the offer still requires the Smirk
+native controller. Stock acknowledgements do not establish settlement.
+
+Stock-maker review schema 2 requires explicit `ltc_fee_rate` and `wow_fee_rate`
+values, in atomic units per kilobyte, separately from their `max_*` ceilings.
+The selected rates must not exceed either ceiling. A ceiling is a budget limit,
+not an estimate: stock BasicSwap can reject it when it exceeds its estimated fee
+range. Some relay-minimum paths defer high-fee rejection until bid validation.
+Returned LTC rates must match the selected value. The pinned upstream
+parser ignores the requested WOW override; the returned WOW rate must still fit
+the reviewed ceiling. This does not bound the future total WOW sweep fee.
+
+Recognized fee refusals report the actual rate, limit and public estimate source.
+Other peer errors expose only a response digest. Every refused or uncertain POST
+retains its intent and lease. This patch provides no replay, journal clearing,
+case replacement or recovery authority for an earlier attempt.
+
+Pinned stock bid constructors leave the opposite participant role unset. Their
+serializer emits explicit `null`, which the controller treats as an inactive
+role only for `was_sent` and `was_received`. Both fields remain required; the
+expected active role must be true. Missing, malformed or conflicting roles
+refuse, and unrelated protocol flags continue to reject null.
+
+`scripts/prepare-basicswap-messaging.py` creates a distinct stock receive-offer
+identity. A separately reviewed operation imports the counterpart's public
+send-offer identity, bound to both retained creation receipts. Each mutation has
+its own durable intent and one-shot slot; uncertain responses freeze the slot.
+The accepted socket owner is checked before authentication. These acknowledgements
+do not establish peer connectivity. Refresh profile backups after identity changes
+and before funding.
+
+`scripts/return-basicswap-mainnet-funds.py` defaults to public review checks. Its
+unfunded probe exercises stock startup with disabled messaging/listeners and zero
+wallet balances. Operational admission first makes one bounded, unauthenticated
+height request to the reviewed numeric daemon endpoint, before leases,
+reservations or services. An answer establishes momentary RPC availability only;
+it does not prove daemon identity, network, synchronization or wallet readiness.
+A separately reviewed return can cover one or two distinct asset
+pools under one supervisor. Actual campaign reservations precede preparation;
+reviewed LTC prevout values determine the fee basis. The WOW pilot requires one
+complete transaction and forbids private transaction-key or metadata exports.
+Exact signed wire precedes one logical publication; stock may retry identical
+bytes internally. Submitted and uncertain outcomes retain the profile freeze and
+reservations pending independent recipient, chain and wallet reconciliation.
+A return before any bid requires explicit abort-review evidence, an empty bid
+history and no active offers, actions or runtime watchers. Empty probe evidence
+cannot authorize that return. Terminal-evidence hashes bind operator review; the
+helper does not validate them independently. Public wire and amount/input
+associations remain privacy-sensitive
+in owner-only profile files, without an encryption-at-rest claim.
+
+Native-feature builds require the checked-in
+`tauri.swap-qualification.conf.json` overlay. GUI and enrollment use the same
+compiled application identity, separate application-data directory and explicit
+WebKit store. The overlay disables updates and requires macOS 14 or later;
+startup refuses unknown or older systems before opening windows or custody.
+This source isolation does not establish exercised GUI storage or Keychain
+interoperability. Ordinary feature-off release configuration remains separate.
+
+Native host verification uses its separate Tauri manifest on macOS in both
+feature modes. The root Linux source job tests the portable controller; it does
+not qualify macOS kernel behavior or packaged wallet lifecycle. Admission retains
+those results separately at exact source hashes.
+
+## Full-peer qualification
+
+Qualify Smirk directly against an unmodified, pinned BasicSwap peer on LTC/WOW
+mainnet. BasicSwap supplies the existing protocol implementation; a separate
+stock-to-stock campaign is not a prerequisite. Use a stock-to-stock reproduction
+only when a concrete interoperability failure requires distinguishing upstream
+behavior from Smirk behavior. No testnet or regtest deployment is required.
+
+Use dedicated swap wallets and bounded trade amounts and fee exposure. Retain the
+actual database, coin interfaces and required Particl dependency of the stock peer.
+Pin source, binary digests, protocol version and network parameters. Preserve exact
+recovery state on interruption and reconcile both assets and fees after every run.
+First complete one Smirk-to-stock success, then qualify both roles, both offer
+directions, refunds and compensation using controlled counterparties.
+
+The default-check `scripts/run-basicswap-mainnet-peer.py` helper binds an exact
+reviewed source and private operator-plan digest before preparing, initializing
+or running dedicated local peers. It retains initialization intent, refuses
+initialization replay and supervises owned engine, wallet RPC and sleep-inhibitor
+processes. Private configuration and wallet state remain in application data;
+secret output is discarded. It exposes no funding operation. Successful source
+checks do not establish peer startup, recovery, backups or funding readiness.
+
+`scripts/observe-demo-balances.ts` defaults to source/artifact checks. Explicit
+observation requires a private custody-file path and uses existing-account NIP98
+login plus fixed default-backend balance routes. It cannot register, link, rescan
+or send. Authentication creates session/login and restore-audit records. WOW
+availability requires complete scan coverage and verified key-image accounting;
+LTC observations cover the primary address and do not assess maturity or fees.
+Neither observation grants funding authority or qualifies a packaged wallet.
+
+Routine source checks remain fundless: protocol vectors, graph mutations, storage
+faults and recorded or synthetic chain observations. Exercise reorganization and
+malformed-state handling there. Mainnet runs establish actual funding, confirmation,
+key release, sweep and operational recovery behavior. Keep credential values and
+secret material out of fixtures, logs and evidence.
+
+Pinned upstream WOW tests use PART/WOW, not this target pair. Some reverse-refund
+tests return before reconciliation, and existing swipe tests stop before WOW funding.
+These coverage gaps inform Smirk's assertions; they do not make requalifying the
+entire upstream implementation a separate milestone. Reconcile both assets in every
+role/direction cell, including compensation after WOW funding, peer outages and
+runs without optional recovery cooperation.
+
+The existing transport fixture substitutes service components and does not start the
+complete peer. Pure message or graph differential tests do not replace full-service
+settlement qualification. The production discovery observer is patched and cannot serve
+as the unmodified settlement reference.
+
+Required source and controlled-peer fault cases include duplicate/reordered/lost negotiation and split-proof
+messages, changed keys or terms, proof assembly limits, competing bids/sends, storage
+failure, process exit at every irreversible boundary, authentic stale backups, uncertain
+broadcasts, fee pressure, chain reorganizations, peer loss before and after each funding
+step, and both refund/compensation races. Reconcile actual outputs, recovered assets and
+fees. A skipped or unavailable case is incomplete qualification. Integrate these cases
+with the [E2E release suite](../packages/e2e/README.md). The native-swap release
+contract is proposed in [PR
+#63](https://git.such.software/such-gitea/smirk-monorepo/pulls/63); its existing
+fundless source suite does not satisfy packaged-wallet admission.
+
+## Subsequent pairs
+
+BTC/XMR and LTC/XMR or BTC/WOW require their own parameters, observation and recovery
+results. Continue BTC/LTC versus Grin as a separate protocol using current
+absolute-height rules and a complete nonce/recovery analysis. BasicSwap v0.19.0 has no
+Grin or ETH peer support. ETH follows L1 wallet support and contract review. Direct
+WOW/Grin and WOW/XMR remain research. Sequential swaps introduce intermediate-asset
+exposure and are not one atomic route.
+
+## Review checklist
+
+- [ ] Validate every graph edge and canonical sighash against pinned reference behavior.
+- [ ] Review crypto dependencies, key linkage, extraction and nonce custody independently.
+- [ ] Prove durable preauthorization, inventory exclusion and recovery after uncertain writes.
+- [ ] Specify authentic-backup rollback and cloned-device behavior without unsupported guarantees.
+- [ ] Qualify exact WOW deposit evidence, LTC inclusion and reorganization handling.
+- [ ] Complete full-peer success/refund/compensation in all four role/direction cells.
+- [ ] Qualify monitoring, wallet lifecycle and packaged UI per platform.
+- [ ] Admit each enabled tuple explicitly and retain funded recovery access when disabled.

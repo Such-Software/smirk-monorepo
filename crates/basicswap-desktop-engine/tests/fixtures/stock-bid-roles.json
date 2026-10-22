@@ -1,0 +1,124 @@
+{
+  "execution": {
+    "database": ":memory:",
+    "network_calls": 0,
+    "operational_state_access": false,
+    "stock_instances": 0
+  },
+  "generator_sha256": "fb6b14316b247ae4e3e830ffe067b3d27a48ba23217920e84e512dfedb5247f9",
+  "persistence_method_sha256": "ba333f8848f9360c43549929a30f1a1981c718e116abc1ccb5128f617eacca5f",
+  "received_offer": {
+    "constructed_auto_accept_type": null,
+    "constructor_method": "processOffer",
+    "constructor_sha256": "d88d4b6e799167a06d432f29cbe6074ae4108deed067d33c7df1d2ad895b6158",
+    "db_auto_accept_type": null,
+    "extension_present": false,
+    "serializer_sha256": "e847606a35946a3fb6112a9c16c7663688e6f0573e311b3c1f63631ec41b5bf2",
+    "wire": {
+      "addr_from": "PublicPeerMessagingAddressMarker1",
+      "addr_to": "PublicLocalMessagingAddressMarker1",
+      "amount_from": "0.10000000",
+      "amount_negotiable": true,
+      "amount_to": "2.00000000000",
+      "auto_accept_type": null,
+      "automation_strat_id": null,
+      "coin_from": "Litecoin",
+      "coin_to": "Wownero",
+      "created_at": 1000,
+      "expire_at": 4600,
+      "feerate_from": 1000,
+      "feerate_to": 2000,
+      "is_expired": false,
+      "is_own_offer": false,
+      "is_public": false,
+      "is_revoked": false,
+      "lock_time_1": 4194319,
+      "lock_time_2": 4194319,
+      "message_nets": "nostr",
+      "min_bid_amount": "0.10000000",
+      "offer_id": "05050505050505050505050505050505050505050505050505050505",
+      "rate": "20.00000000000",
+      "rate_negotiable": false,
+      "swap_type": 5
+    }
+  },
+  "reference_commit": "277b46b0278f1cc76199f7e847988647a1b36e38",
+  "roles": {
+    "Maker": {
+      "bid_id": "06060606060606060606060606060606060606060606060606060606",
+      "constructed": {
+        "in_progress": null,
+        "was_received": true,
+        "was_sent": null
+      },
+      "constructor_literal_flags": {
+        "was_received": true
+      },
+      "constructor_method": "processXmrBid",
+      "constructor_sha256": "288f762e547c45570d0b27d530077f3fea67ef536ef0c6b1bedbfd3c43f849d2",
+      "db_roundtrip": {
+        "in_progress": null,
+        "was_received": true,
+        "was_sent": null
+      },
+      "wire": {
+        "addr_from": "PublicPeerMessagingAddressMarker1",
+        "amt_from": "0.10000000",
+        "amt_to": "2.00000000000",
+        "bid_state_ind": 3,
+        "coin_from": "Litecoin",
+        "coin_to": "Wownero",
+        "created_at": 1000,
+        "expired_at": 4600,
+        "message_nets": "nostr",
+        "offer_id": "05050505050505050505050505050505050505050505050505050505",
+        "reverse_bid": false,
+        "was_received": true,
+        "was_sent": null
+      }
+    },
+    "Taker": {
+      "bid_id": "06060606060606060606060606060606060606060606060606060606",
+      "constructed": {
+        "in_progress": null,
+        "was_received": null,
+        "was_sent": true
+      },
+      "constructor_literal_flags": {
+        "was_sent": true
+      },
+      "constructor_method": "postXmrBid",
+      "constructor_sha256": "2cbac5b21212bc8585fde13bf94ef642ea69fbc6369617d7d61d71c129482bab",
+      "db_roundtrip": {
+        "in_progress": null,
+        "was_received": null,
+        "was_sent": true
+      },
+      "wire": {
+        "addr_from": "PublicLocalMessagingAddressMarker1",
+        "amt_from": "0.10000000",
+        "amt_to": "2.00000000000",
+        "bid_state_ind": 1,
+        "coin_from": "Litecoin",
+        "coin_to": "Wownero",
+        "created_at": 1000,
+        "expired_at": 4600,
+        "message_nets": "nostr",
+        "offer_id": "05050505050505050505050505050505050505050505050505050505",
+        "reverse_bid": false,
+        "was_received": null,
+        "was_sent": true
+      }
+    }
+  },
+  "schema": 1,
+  "source_sha256": {
+    "basicswap/basicswap.py": "9e3f1c04900ff7c98afdc92eac0e319fa531ce78e5956e0ad1033c7e8d5c502d",
+    "basicswap/basicswap_util.py": "2b00f0a331cc734ddd4c5ca36fe48341bda9639403d845de09a94fc2b4adf60e",
+    "basicswap/chainparams.py": "78499f0e8137bd36a1108f5a14b7d0669b24f5d923ef0aba51c20bbbbe3e7582",
+    "basicswap/db.py": "fba72f320f7670f8dfe35a64e490352198576dd6d1c860c0090236d5f2d80fa0",
+    "basicswap/js_server.py": "8743c88ceb8b306dbb4f09a7152820e9e4e49b3a48b45f3235fa914ebba6ea6e",
+    "basicswap/ui/util.py": "d4229470d8d2c6dc91b8676ecda4e99cfc0a2f3d58679afc2e19432bc4ba32f7",
+    "basicswap/util/__init__.py": "4675b0635dc45e55e11724749046968787e03b263b6c9154abb8f18d86885793"
+  }
+}

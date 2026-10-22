@@ -1,0 +1,29 @@
+--- a/src/secp256k1.c
++++ b/src/secp256k1.c
+@@ -832,0 +833,3 @@
++    if (secp256k1_gej_is_infinity(P)) {
++        return 0;
++    }
+--- a/src/modules/dleag/main_impl.h
++++ b/src/modules/dleag/main_impl.h
+@@ -174,0 +175,3 @@
++    if (secp256k1_gej_is_infinity(&pr)) {
++        return 0;
++    }
+@@ -907 +910,3 @@
+-    secp256k1_gej_serialize(ctx, tmp_bytes, &sumG);
++    if (!secp256k1_gej_serialize(ctx, tmp_bytes, &sumG)) {
++        return 0;
++    }
+@@ -954,3 +959,2 @@
+-                secp256k1_ge_set_gej(&s_pt, &spj2);
+-                secp256k1_ge_neg_inplace(&s_pt);
+-                secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);
++                secp256k1_gej_neg(&spj2, &spj2);
++                secp256k1_gej_add_var(&spj2, &spj1, &spj2, NULL);
+@@ -983,3 +987,2 @@
+-                secp256k1_ge_set_gej(&s_pt, &spj2);
+-                secp256k1_ge_neg_inplace(&s_pt);
+-                secp256k1_gej_add_ge(&spj2, &spj1, &s_pt);
++                secp256k1_gej_neg(&spj2, &spj2);
++                secp256k1_gej_add_var(&spj2, &spj1, &spj2, NULL);

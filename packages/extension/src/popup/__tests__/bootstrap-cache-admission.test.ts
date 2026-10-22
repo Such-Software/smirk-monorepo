@@ -15,7 +15,7 @@ test('cached authentication preserves identity and heights but cannot replay new
     fingerprint: 'cache-fixture',
     backendUrl: A,
     accessToken,
-    bootstrap: { userId: 'test-user', isNew: true, restoreState: 'new', xmrStartHeight: 123 },
+    bootstrap: { userId: 'test-user', isNew: true, restoreState: 'new', creationRequested: true, xmrStartHeight: 123 },
     sessionExpiresAtMs: Date.now() + 60_000,
   });
   const cached = await readBootstrapCache('cache-fixture', A);
@@ -23,17 +23,19 @@ test('cached authentication preserves identity and heights but cannot replay new
   assert.equal(cached?.bootstrap.userId, 'test-user');
   assert.equal(cached?.bootstrap.xmrStartHeight, 123);
   assert.equal(cached?.bootstrap.restoreState, undefined);
+  assert.equal(cached?.bootstrap.creationRequested, undefined);
 });
 
 test('a previously written new-wallet cache entry also loses creation authority on read', async () => {
   await sessionStorage.set('smirk_bootstrap_cache_v1', {
     fingerprint: 'cache-fixture', backendUrl: A, accessToken: crypto.randomUUID(), cachedAt: Date.now(),
     expiresAtMs: Date.now() + 60_000,
-    bootstrap: { userId: 'test-user', isNew: true, restoreState: 'new' },
+    bootstrap: { userId: 'test-user', isNew: true, restoreState: 'new', creationRequested: true },
   });
   const cached = await readBootstrapCache('cache-fixture', A);
   assert.ok(cached);
   assert.equal(cached.bootstrap.restoreState, undefined);
+  assert.equal(cached.bootstrap.creationRequested, undefined);
 });
 
 test('existing-wallet evidence and explicit zero height survive cache projection', async () => {

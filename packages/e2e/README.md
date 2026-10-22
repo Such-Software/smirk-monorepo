@@ -5,9 +5,16 @@
 Playwright drives the real MV3 extension against an explicitly selected backend.
 The suite supplies release evidence for the scenarios that execute. It does not
 prove live chain behavior, desktop integration or store readiness by itself.
-The active Gitea workflow gates fundless lane guards and excludes the ordinary
-backend-dependent browser suite. Historical GitHub E2E workflows are not evidence
-that the current release passed browser integration.
+Gitea CI runs fundless lane guards and the BasicSwap browser suite described
+below. It excludes the ordinary backend-dependent browser suite, packaged-wallet
+release suite and live financial lanes. Historical GitHub E2E workflows are not
+evidence that the current release passed integration.
+
+## Native startup privacy
+
+The [manual macOS lane](NATIVE_STARTUP_PRIVACY.md) uses an isolated, unfunded
+candidate and process-scoped PKTAP capture. Native, DNS and WebKit positive
+controls are mandatory. Its UI-only mode cannot qualify network silence.
 
 ## Run the fundless release check
 
@@ -175,6 +182,176 @@ raw backend/browser output is discarded. Fresh secrets exist only in memory, the
 wallet's own temporary storage. A pass is emitted after cleanup. Unknown owned
 process or database cleanup retains the fixture and refuses. Do not invoke
 this lane with an owner profile, existing-wallet inputs or a production environment.
+
+## BasicSwap native swaps: v0.3.2 qualification
+
+BasicSwap has two separate gates: implemented fundless source integration, and
+planned packaged-wallet settlement qualification. The v0.3.1 provider-swap lane
+does not cover native P2P swaps. Its run selection and existing evidence remain
+version-specific. The v0.3.2 target does not activate an unqualified pair.
+
+### Fundless browser suite
+
+Install the locked JavaScript dependencies and Chromium/Firefox. Build the assets
+package and the separate experimental WASM artifact, then prepare the clean
+reference checkout and Python environment specified in
+[swap-core](../../docs/swap-core.md#verification). Use absolute paths:
+
+```sh
+npm ci
+npm run build -w @smirk/assets
+npx playwright install chromium firefox
+CARGO_TARGET_DIR="$HOME/Build/smirk/swap-browser" make basicswap-worker
+npm run test:basicswap -w @smirk/e2e -- \
+  --pkg "$HOME/Build/smirk/swap-browser/basicswap-browser" \
+  --python /path/to/reference-venv/bin/python \
+  --reference /path/to/basicswap-reference
+```
+
+`scripts/basicswap-suite.mjs` is the suite entry point used by required source CI.
+`--list` lists checks without running them. Each browser layer runs in a separate
+process, with Chromium and Firefox required. The suite checks artifact access,
+Python execution and reference admission before starting browsers. It stops at
+the first failed check and imposes a five-minute deadline per process. On timeout
+or interruption it sends SIGTERM, allows five seconds for Playwright cleanup,
+then kills remaining members of the owned process group and fails the run. Forced
+termination cannot prove cleanup of independently detached browsers; those
+processes and disposable profiles may require local cleanup. Debug logging and
+capture are refused by the wallet E2E capture policy before peers or browsers start.
+The suite runner requires a POSIX host; CI uses Linux. Its offline guards run through
+`npm run test:basicswap-suite-guards -w @smirk/e2e`.
+
+| Implemented layer | Evidence supplied |
+| --- | --- |
+| Storage | IndexedDB persistence, concurrent writers, revocation and restart |
+| WASM bridge | Real encrypted Rust checkpoints, custody cancellation and reference message compatibility |
+| Worker and relay | Dedicated worker execution, bounded delivery, pre-send lock checks and exact retries |
+| Live upstream transport | Pinned BasicSwap WebSocket client and route handlers, both connection roles, corrupted/duplicate messages and delayed ACK recovery |
+
+The individual `test:basicswap-*` commands remain available for diagnosis.
+A partial run does not satisfy this suite. These tests use temporary browser
+profiles, random unfunded keys, in-memory peer state and loopback relays. They
+load source fixtures, not release extensions or desktop packages. Full BasicSwap
+service startup, automatic wallet offer discovery and settlement are outside the
+implemented suite. The precise adapter boundaries are owned by
+[swap-core](../../docs/swap-core.md#live-upstream-transport-qualification).
+
+### Required before native swaps are enabled
+
+The following release scenarios are planned and are not implemented by the
+fundless command. Start with WOW/LTC in both commercial directions and both
+participant roles. Qualify BTC and XMR separately; this BasicSwap lane does not
+establish Grin or ETH peer support. Every enabled pair, protocol revision and
+platform needs its own complete result.
+
+| Required scenario | Acceptance evidence |
+| --- | --- |
+| Packaged wallet | Run the exact Chrome/Firefox extension or desktop candidate, bind its digest to source, and exercise the P2P UI without test-only preparation calls |
+| Full peer and discovery | Start the pinned unmodified BasicSwap service and required coin interfaces; discover real offers over an isolated relay and verify terms before negotiation |
+| Take and publish | Take an offer and publish, replace, expire and withdraw an offer; reserve inventory across competing requests and ordinary sends; publication grants no funding authority |
+| Settlement | Validate the complete transaction graph, fund each role, observe chain acceptance and confirmation, and reconcile both final assets and fees |
+| Refund and compensation | Exercise every reachable cancellation, refund and compensation branch; verify the actual recovered asset and amount, including peer loss, fee pressure and reorganizations |
+| Persistence and lifecycle | Reopen after popup closure, lock, worker suspension, browser/desktop exit and interrupted writes; recover uncertain broadcasts without duplicate signing or funding |
+| Concurrency and hostile messages | Refuse conflicting tabs, stale backups, changed terms, malformed/split proofs, repeated accepts and unavailable chain evidence |
+| User recovery | Show persistent progress and the correct recovery action; retain funded records and recovery access when discovery or new swaps are disabled |
+
+The release run must bind the client artifact, test source, peer revision, coin
+binaries, network parameters and selected cases. Record actual case outcomes,
+public transaction identifiers, chain observations and reconciliation. An absent
+peer, unsupported role, missing recovery path or skipped required case is
+incomplete qualification. Message ACKs, a rendered balance and elapsed time alone
+do not establish settlement or refund eligibility.
+
+Use fundless fixtures for protocol and fault regressions. Funded native-swap
+qualification uses mainnet directly, with a separate reviewed financial lane,
+explicit custody enrollment and bounded spending admission. Its durable in-flight ledger and recovery records must survive failed
+runs; cleanup must not delete profiles with unresolved funds. The current
+fundless suite's disposable-profile cleanup is unsuitable for that lane. Keep
+capture and secret logging closed, and retain private run evidence in the journal.
+The public peer adapter reads only the stock bid endpoint's default projection.
+It never requests private extra fields, follows redirects or promotes a peer's
+terminal label to settlement confirmation. Its loopback HTTP regressions run with
+`test:basicswap-suite-guards`; they do not start a complete peer or move funds.
+No funded-wallet enrollment or activation is established by those checks.
+
+
+`fixtures/basicswap-mainnet-budget.mjs` retains a campaign's immutable mainnet
+scope, review digest and operator-supplied LTC/WOW caps. Each intent reserves its
+full amount plus maximum source fee before acknowledgement. Reservations remain
+cumulative across restart; duplicate intents require reconciliation, and reported
+transaction IDs or refunds never release capacity. The exclusive local writer
+lease has no automatic stale takeover. Missing, unsafe or uncertain storage
+refuses further writes. This is public accounting evidence, with no sender or
+funding authority. Whole-directory rollback, cloned campaigns and hostile writers
+under the same owner require independent custody and intent reconciliation;
+the helper does not establish those protections or qualify the financial lane.
+
+The separate `fixtures/basicswap-settlement-transactions.py` observer accepts only
+an externally quiesced, standalone, owner-only SQLite snapshot. It neither reads
+a live peer database nor creates or copies a snapshot. It verifies the pinned
+source and public schema profile, then selects only bid-linked public transaction
+IDs and public state/height metadata through a read-only connection and column
+allowlist. It does not select credential data, key shares, signatures or raw
+transactions. Snapshot producer authenticity remains external evidence. A recorded
+ID may precede broadcast, and database state or height proves neither chain
+inclusion nor confirmation. Missing IDs and ambiguous WOW spender purpose remain
+unknown. The allowlist includes normal adaptor types 7 through 14, plus LTC
+mercy (16) and swipe-sweep (18) public IDs; other transaction types refuse.
+Mercy transaction data may contain a private key share and is never selected.
+Those IDs establish no recovery proof. Synthetic SQL regressions run in
+`test:basicswap-suite-guards`; they do
+not establish a funded trade or full peer operation.
+
+The UI and recovery semantics remain owned by
+[P2P swaps](../../docs/P2P_SWAPS.md). A candidate without the required evidence
+keeps native swaps disabled.
+
+### Stock peer dependencies only
+
+`scripts/setup-basicswap-full-peer.py` prepares dependencies for the clean pinned
+BasicSwap reference on a POSIX host, using an explicit Python 3.12 or 3.13 interpreter and a fresh
+private absolute directory. The default `--check` is a local preflight with no
+writes or network. Explicit `--prepare` creates a new venv, preserves all upstream
+non-coincurve requirement hashes, installs public-index binary dependencies with
+`--require-hashes`, and reuses the reviewed forced-C source-build helper for the
+pinned coincurve fork. Occupied targets refuse; failed attempts retain their
+owned logs and require a different fresh directory for another attempt.
+
+The final diagnostic imports BasicSwap, LTCInterface, WOWInterface and prepare
+without instantiation. It caches the public stdlib architecture probe before
+blocking later Python-mediated process, network and filesystem-write attempts;
+context blinding during coincurve import is permitted. Private-key constructors
+and secret-side signer/prover entrypoints remain refused in that diagnostic.
+The public receipt records source/requirement/helper/archive/native artifact and
+log hashes. PEP517 build dependencies resolve separately, so this is not a
+reproducible artifact-build attestation or cryptographic audit. Preparation does
+not create wallet, config or runtime data, access Keychain, start a peer/daemon,
+enroll custody, authorize funding or establish any swap result. Service capability
+stays closed. Offline policy tests run through `scripts/__tests__/*.test.mjs`;
+required CI does not perform the dependency build by default.
+
+### Mainnet native-swap matrix
+
+Qualify WOW/LTC under both offer directions and both participant roles against
+an unmodified, pinned BasicSwap peer. Also qualify two independent Smirk wallets
+on each ordered backend combination: default/default, default/moon.vote,
+moon.vote/default and moon.vote/moon.vote. Backend selection is retained per
+participant and cannot silently change for an in-flight swap. A local-engine
+result is labelled as such; it does not establish native Rust/WASM execution.
+
+Every required case reconciles both assets, transaction relationships, confirmed
+chain receipts and actual fees. Cover success, each reachable refund and
+compensation branch, and interruption before and after funding. Missing custody,
+a peer, chain evidence or a required case is incomplete qualification. Preserve
+unresolved profiles and the durable in-flight ledger across failure or restart.
+
+Recording is optional. With footage off, the same settlement assertions still
+run. With `FOOTAGE=guarded`, use the existing guarded recorder and encoder, with
+normal Playwright capture, traces and HAR disabled. Import, unlock, custody and
+raw peer-response screens are never recorded. Public progress and reconciliation
+frames require explicit surface admission and secret-canary checks. Recording
+failure cannot discard an unresolved swap or turn its result into a pass. Retain
+original qualification evidence independently of any edited promotional clip.
 
 ## Run the v0.3.1 release run (every live area, recorded)
 
@@ -425,4 +602,5 @@ node --import tsx --test fixtures/C-tips-guard.test.mjs fixtures/C-tips-encode.t
 - [ ] Keep secrets out of command arguments, logs, failure output and artifacts.
 - [ ] Confirm the expected tests executed and disclose skips or missing services.
 - [ ] Separate fundless browser evidence from live-chain, desktop and store checks.
+- [ ] For native swaps, qualify every enabled pair, role, recovery path and packaged platform.
 - [ ] Record private operational evidence under `~/journal`.

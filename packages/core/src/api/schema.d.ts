@@ -1360,6 +1360,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/restore/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public chain limits only. Call after explicit import consent, not on startup.
+         *     This response never authorizes a scan or asserts existing-account eligibility.
+         */
+        get: operations["limits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/restore/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/utxo/balance": {
         parameters: {
             query?: never;
@@ -1810,7 +1846,6 @@ export interface components {
             status: string;
             tip_id: string;
         };
-        /** @description Register a new extension wallet or re-authenticate an existing one. */
         ExtensionRegisterRequest: {
             /**
              * @description Optional proof-of-work solution. Required when the PoW gate applies to
@@ -1828,6 +1863,7 @@ export interface components {
              *     identity).
              */
             keys: components["schemas"]["AssetPublicKey"][];
+            onboarding_intent?: null | components["schemas"]["OnboardingIntent"];
             /**
              * @description Settled payment-invoice id from `/auth/payment-invoice`. Required when the
              *     instance enables the pay-to-register gate (see `/capabilities` →
@@ -2059,6 +2095,7 @@ export interface components {
          *     deliberately omits `Debug` (never logged).
          */
         GrinScanRequest: {
+            restore_mode?: null | components["schemas"]["RestoreMode"];
             /**
              * Format: int64
              * @description Restore proof-of-work nonce. Required when the instance prices the
@@ -2150,9 +2187,16 @@ export interface components {
             total_received?: number | null;
             /**
              * Format: int64
-             * @description Satoshis this transaction spent FROM the queried address, when the
-             *     server resolved every input's prevout. Absent on a server that resolves
-             *     none (public ElectrumX), because a partial answer would look exact.
+             * @description Satoshis this transaction spent FROM the queried address(es), when
+             *     every input could be attributed exactly.
+             *
+             *     The Electrum server need not embed input values (production Fulcrum
+             *     does not), so each input is attributed from its parent: a parent outside
+             *     the queried history cannot have paid a queried address and contributes
+             *     0, and a parent inside it is fetched and its spent output read. Absent
+             *     when any needed parent could not be fetched or matched, or the row falls
+             *     past the per-request resolution budget, because a partial answer would
+             *     look exact.
              */
             total_sent?: number | null;
             txid: string;
@@ -2275,6 +2319,19 @@ export interface components {
         };
         LwsHistoryResponse: {
             asset: string;
+            /**
+             * Format: int64
+             * @description The newest block the LWS has stored (monero-lws `get_last_block().id`),
+             *     from the same read. The wallet counts a mined row's confirmations against
+             *     it; without it the detail sheet can only show the row's block.
+             */
+            blockchain_height: number;
+            /**
+             * Format: int64
+             * @description The account's scan height at the LWS, from the same `get_address_txs`
+             *     read as `transactions`.
+             */
+            scanned_height: number;
             transactions: components["schemas"]["TxDto"][];
         };
         /**
@@ -2427,6 +2484,7 @@ export interface components {
              *     binding the server nonce + the `nostr_register` purpose.
              */
             nostr_token: string;
+            onboarding_intent?: null | components["schemas"]["OnboardingIntent"];
             payment_invoice_id?: string | null;
             seed_fingerprint?: string | null;
             username?: string | null;
@@ -2443,6 +2501,11 @@ export interface components {
         OkResponse: {
             ok: boolean;
         };
+        /**
+         * @description Register a new extension wallet or re-authenticate an existing one.
+         * @enum {string}
+         */
+        OnboardingIntent: "import";
         /** @description Request a registration-payment invoice for a wallet about to register. */
         PaymentInvoiceRequest: {
             /**
@@ -2613,6 +2676,7 @@ export interface components {
         RegisterRequest: {
             address: string;
             asset: string;
+            restore_mode?: null | components["schemas"]["RestoreMode"];
             /**
              * Format: int64
              * @description Restore proof-of-work nonce. Required when the instance prices the
@@ -2635,6 +2699,12 @@ export interface components {
             subaddr_count?: number | null;
             /** @description Private view key (64 hex). Forwarded to the LWS; never stored or logged. */
             view_key: string;
+        };
+        /** @description A feature-enabled registration acknowledges the admitted scan origin. */
+        RegisterResponse: {
+            ok: boolean;
+            /** Format: int64 */
+            start_height?: number | null;
         };
         /**
          * @description Registration gates this instance enforces for a NEW wallet (returning wallets
@@ -2688,6 +2758,11 @@ export interface components {
             response_slatepack: string;
             slate_id: string;
         };
+        RestoreAssetCapability: {
+            /** Format: int32 */
+            max_depth_days?: number | null;
+            policy: string;
+        };
         /**
          * @description This instance's wallet-restore (import) policy. The wallet uses it to adapt
          *     its import UX — hide/grey the restore-height field under `create-only`, warn
@@ -2695,8 +2770,12 @@ export interface components {
          *     the `bounded` policy.
          */
         RestoreCapability: {
+            assets?: {
+                [key: string]: components["schemas"]["RestoreAssetCapability"];
+            } | null;
             /** Format: int32 */
             max_depth_days?: number | null;
+            planning?: null | components["schemas"]["RestorePlanningCapability"];
             /** @description `create-only` | `bounded` | `unlimited`. */
             policy: string;
             /** Format: int32 */
@@ -2711,6 +2790,69 @@ export interface components {
             pow_free_days: number;
             /** Format: int32 */
             pow_max_bits: number;
+        };
+        RestoreLimitsQuery: {
+            asset: string;
+        };
+        RestoreLimitsResponse: {
+            asset: string;
+            date_selection: boolean;
+            height_unit: string;
+            /** Format: int64 */
+            maximum_start_height: number;
+            /** Format: int64 */
+            minimum_start_height: number;
+            /** @description Configured mainnet scope. No claim of independent node identity verification. */
+            network: string;
+            policy: string;
+            /** Format: int64 */
+            tip_height: number;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @enum {string} */
+        RestoreMode: "resume" | "height";
+        RestorePlanAsset: {
+            asset: string;
+            blocked_reason?: string | null;
+            /** Format: int64 */
+            effective_start_height?: number | null;
+            /** Format: int64 */
+            maximum_start_height: number;
+            /** Format: int64 */
+            minimum_start_height: number;
+            mode: components["schemas"]["RestoreMode"];
+            network: string;
+            policy: string;
+            result: string;
+            /** Format: int64 */
+            saved_start_height?: number | null;
+            /** Format: int64 */
+            tip_height: number;
+        };
+        RestorePlanRequest: {
+            selections: components["schemas"]["RestoreSelection"][];
+        };
+        RestorePlanResponse: {
+            assets: components["schemas"]["RestorePlanAsset"][];
+            /** @description Configured canonical API URL, not proof of a client's chosen alias. */
+            backend_url: string;
+            height_unit: string;
+            /** Format: int32 */
+            version: number;
+        };
+        RestorePlanningCapability: {
+            date_selection: boolean;
+            deferred_import: boolean;
+            /** Format: int32 */
+            version: number;
+        };
+        RestoreSelection: {
+            asset: string;
+            mode: components["schemas"]["RestoreMode"];
+            scan_key: string;
+            /** Format: int64 */
+            start_height?: number | null;
         };
         SentTip: {
             /** Format: int64 */
@@ -5276,7 +5418,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OkResponse"];
+                    "application/json": components["schemas"]["RegisterResponse"];
                 };
             };
             /** @description Invalid/disabled asset, address, or view key */
@@ -5385,6 +5527,81 @@ export interface operations {
             };
             /** @description Upstream node unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    limits: {
+        parameters: {
+            query: {
+                /** @description xmr, wow or grin */
+                asset: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Public configured policy and current chain-index bounds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreLimitsResponse"];
+                };
+            };
+            /** @description Disabled or invalid asset */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestorePlanRequest"];
+            };
+        };
+        responses: {
+            /** @description Read-only restore plan, not scan acknowledgment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestorePlanResponse"];
+                };
+            };
+            /** @description Planning disabled or invalid selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

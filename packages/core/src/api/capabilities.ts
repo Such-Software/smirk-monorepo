@@ -7,9 +7,13 @@
  * the types track the OpenAPI contract directly.
  */
 
-export type RestorePolicyName = 'create-only' | 'bounded' | 'unlimited';
+export type RestorePolicyName = 'existing-only' | 'create-only' | 'bounded' | 'unlimited';
 
 export interface RestoreCapability {
+  planning?: { version: 1; deferred_import: true; date_selection: false };
+  assets?: Partial<Record<'xmr' | 'wow' | 'grin', {
+    policy: RestorePolicyName; max_depth_days: number | null;
+  }>>;
   policy: RestorePolicyName;
   /** Days behind the tip a restore may start; present only for `bounded`. */
   max_depth_days: number | null;
@@ -388,6 +392,7 @@ export function earliestRestoreDate(restore: RestoreCapability, now: Date): Date
   switch (restore.policy) {
     case 'unlimited':
       return null;
+    case 'existing-only':
     case 'create-only':
       return now;
     case 'bounded': {

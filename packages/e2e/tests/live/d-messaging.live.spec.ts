@@ -59,6 +59,7 @@ import {
   dRelaySkipReason,
   recordFinding,
   D_BACKEND_URL,
+  D_MESSAGING_V032,
   type DWallet,
   type DWallets,
 } from '../../fixtures/D-messaging-federation-live.js';
@@ -122,6 +123,7 @@ test.afterAll(() => closeNostrReader());
 
 /** Skip (with the rule's own reason) unless gift wraps may be published here. */
 function requireGiftWrapRelay(dWallets: DWallets): void {
+  if (D_MESSAGING_V032) expect(!!caps.features?.nostr_relay && !!relay, 'v0.3.2 messaging requires the selected default backend relay').toBe(true);
   test.skip(!caps.features?.nostr_relay || !relay, 'the backend advertises no relay, so there is nowhere to deliver a DM');
   const refused = liveRelaySkipReason(relay, 1059, { pinned: dWallets.relayPins });
   test.skip(refused !== null, refused ?? '');
@@ -139,6 +141,7 @@ async function deliver(
   address: string,
   text: string,
   expectInbox: boolean | null = null,
+  replyToText?: string,
 ): Promise<DmRecord> {
   const registered = await ensureLinkState(to);
   const outcome = await deliverDm({
@@ -151,6 +154,7 @@ async function deliver(
     powBits,
     expectInbox,
     recipientRegistered: registered,
+    ...(replyToText !== undefined ? { replyToText } : {}),
   });
   return { direction: `${from.name} to ${to.name}`, outcome };
 }
@@ -220,9 +224,10 @@ test('alice, bob and carol message each other by npub and reply', async ({ dWall
   const records: DmRecord[] = [];
   for (const [from, to, purpose, dmChapter, replyChapter] of pairs) {
     dWallets.chapter(dmChapter);
-    records.push(await deliver(from, to, from.npub, to.npub, runText(purpose, RUN)));
+    const originalText = runText(purpose, RUN);
+    records.push(await deliver(from, to, from.npub, to.npub, originalText));
     dWallets.chapter(replyChapter);
-    records.push(await deliver(to, from, to.npub, from.npub, runText(`reply to ${purpose}`, RUN)));
+    records.push(await deliver(to, from, to.npub, from.npub, runText(`reply to ${purpose}`, RUN), null, originalText));
   }
   // All six directions, each shown on both sides of the wire.
   requireDelivered(records);
@@ -252,6 +257,7 @@ test('a DM by name@domain resolves the handle to the seed identity', async ({ dW
     recordFinding('setup', 'no demo wallet had a Smirk handle; the run claimed the owner-approved handle for carol (E2E_LIVE_CAROL_HANDLE)');
     route = { from: bob, to: carol, handle: claimed!, linked: await ensureLinkState(carol) };
   }
+  if (!route && D_MESSAGING_V032) throw new Error('v0.3.2 messaging requires an already claimed or explicitly approved same-backend handle');
   if (!route) {
     recordFinding(
       'not-exercised',
@@ -268,9 +274,25 @@ test('a DM by name@domain resolves the handle to the seed identity', async ({ dW
   expect(resolved!.pubkeyHex, 'the handle resolves to a key that is not the recipient\'s seed identity').toBe(to.pubkeyHex);
   const inbox = resolved!.relays.length > 0 || (await hasDmInbox(relay, to.pubkeyHex));
 
+  await ensureLinkState(from);
   await openMessages(to);
   await openMessages(from);
-  requireDelivered([await deliver(from, to, from.npub, handle, runText('by handle', RUN), inbox)]);
+  const originalText = runText('by handle', RUN);
+  requireDelivered([await deliver(from, to, from.npub, handle, originalText, inbox)]);
+  // The named recipient replies through the message control. The original
+  // sender must see the independently resolved handle, not only the npub.
+  const outcome = await deliverDm({
+    from: to,
+    fromNpub: to.npub,
+    to: { wallet: from, pubkeyHex: from.pubkeyHex },
+    address: from.npub,
+    text: runText('named reply on the same backend', RUN),
+    replyToText: originalText,
+    relayUrl: relay,
+    powBits,
+    senderAuthority: { handle, homeDomain: caps.nip05_domain ?? new URL(D_BACKEND_URL).hostname.replace(/^api\./, '') },
+  });
+  requireDelivered([{ direction: 'named same-backend reply', outcome }]);
 });
 
 test('background delivery collects a DM while Messages is closed and the Inbox shows it', async ({ dWallets }) => {

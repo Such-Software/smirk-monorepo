@@ -1,7 +1,8 @@
+import { desktopLocalSwapHandlers } from '../local-swaps';
 import { nativeFetch } from '../native-fetch';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { TrocadorSwap, type NonlogsQuoteData } from '@smirk/swap';
-import { api, type UnlockedWallet } from '@smirk/core';
+import { api, assertRestoreAssetReady, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   SwapTab,
   TROCADOR_WIZARD_ID,
@@ -38,10 +39,19 @@ import { fetchTrocadorSwapStatus, SWAP_TRACKED_AT } from '../swap-status';
 export function SwapRouter({
   wallet,
   session,
+  restoreContext = null,
 }: {
   wallet: UnlockedWallet;
   session: WalletSession | null;
+  restoreContext?: RestoreContext | null;
 }) {
+  const available = (asset: string) => !restoreContext || !['xmr', 'wow', 'grin'].includes(asset)
+    || (!restoreContext.skippedAssets.includes(asset as 'xmr' | 'wow' | 'grin') && !!restoreContext.assets[asset as 'xmr' | 'wow' | 'grin']);
+  const requirePair = (pair: { fromAsset: string; toAsset: string }) => {
+    if (!restoreContext) return;
+    assertRestoreAssetReady(restoreContext, api, pair.fromAsset);
+    assertRestoreAssetReady(restoreContext, api, pair.toAsset);
+  };
   const apiKey = import.meta.env.VITE_TROCADOR_API_KEY ?? '';
   // Webhook URL pointing at *our* backend's receiver. Trocador POSTs
   // status changes here; receiver authenticates via the per-swap
@@ -55,6 +65,8 @@ export function SwapRouter({
   // while the webhook path below is absolute from the server root. Strip the
   // suffix before appending, or we emit `/api/v1/api/v1/webhook/trocador`.
   const backendBase = api.getBaseUrl();
+  const localSwaps = useMemo(() => desktopLocalSwapHandlers({ backend: backendBase, walletFingerprint: wallet.fingerprint }),
+    [backendBase, wallet.fingerprint]);
   const webhookBase = backendBase.replace(/\/api\/v1\/?$/, '');
   const webhookUrl = `${webhookBase}/api/v1/webhook/trocador`;
 
@@ -128,7 +140,7 @@ export function SwapRouter({
       .availablePairs()
       .then((pairs) => {
         if (!alive) return;
-        const held = (a: string) => !!(wallet.addresses as unknown as Record<string, string | undefined>)[a];
+        const held = (a: string) => available(a) && !!(wallet.addresses as unknown as Record<string, string | undefined>)[a];
         const usable = pairs.filter((p) => held(p.from) && held(p.to));
         setThorPairs(
           usable.length > 0
@@ -156,8 +168,8 @@ export function SwapRouter({
   const thorLive = thorPairs.from.length > 0 && thorPairs.to.length > 0;
   const thorHandlers: ThorchainHandlers | undefined = thor.swap
     ? {
-        fromAssets: thorPairs.from,
-        toAssets: thorPairs.to,
+        fromAssets: thorPairs.from.filter(available),
+        toAssets: thorPairs.to.filter(available),
         ...(thorPairs.reason ? { unavailableReason: thorPairs.reason } : {}),
         ...(thorOffered === false
           ? { offered: false, unavailableReason: 'Turned off by this wallet server.' }
@@ -165,18 +177,21 @@ export function SwapRouter({
             ? { onCheck: () => setThorCheck((n) => n + 1) }
             : {}),
         onQuote: async (req) => {
+      requirePair(req);
           // Indicative: no destination yet, so no memo. Confirm quotes again
           // with the real destination, and that is the quote that is sent.
           const q = await thor.swap!.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
           return thorchainQuoteSummary(q);
         },
-        onConfirm: ({ quote, toAddress }) =>
-          confirmThorchainSwap({
+        onConfirm: ({ quote, toAddress }) => {
+          requirePair(quote);
+          return confirmThorchainSwap({
             swap: thor.swap!,
             quote,
             toAddress,
             ownAddress: (asset) => (wallet.addresses as unknown as Record<string, string | undefined>)[asset],
-          }),
+          });
+        },
         onFetchStatus: async (id) => {
           const st = await store.load();
           const cur = (st.wizards[THORCHAIN_WIZARD_ID]?.fields as { inFlight?: SwapInFlight } | undefined)?.inFlight;
@@ -238,7 +253,7 @@ export function SwapRouter({
           return;
         }
         const listed = await nonlogs.availableAssets();
-        const held = listed.filter((a) => !!(wallet.addresses as unknown as Record<string, string | undefined>)[a]);
+        const held = listed.filter((a) => available(a) && !!(wallet.addresses as unknown as Record<string, string | undefined>)[a]);
         if (alive) {
           setNlAssets(
             held.length >= 2 ? { assets: held } : { assets: [], reason: 'NonLogs lists no pair for this wallet right now.' },
@@ -253,14 +268,18 @@ export function SwapRouter({
     };
   }, [nonlogs, wallet]);
 
-  const ownAddress = (asset: string) => (wallet.addresses as unknown as Record<string, string | undefined>)[asset];
+  const ownAddress = (asset: string) => {
+    if (restoreContext) assertRestoreAssetReady(restoreContext, api, asset);
+    return (wallet.addresses as unknown as Record<string, string | undefined>)[asset];
+  };
 
   const nonlogsHandlers: ProviderHandlers = {
-    fromAssets: nlAssets.assets,
-    toAssets: nlAssets.assets,
+    fromAssets: nlAssets.assets.filter(available),
+    toAssets: nlAssets.assets.filter(available),
     ...(nlAssets.reason ? { unavailableReason: nlAssets.reason } : {}),
     ...(nlAssets.offered === false ? { offered: false } : {}),
     onQuote: async (req) => {
+      requirePair(req);
       const q = await nonlogs.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
       const data = q.implementationData as NonlogsQuoteData;
       return {
@@ -284,6 +303,7 @@ export function SwapRouter({
       };
     },
     onConfirm: async ({ quote, toAddress, refundAddress }) => {
+      requirePair(quote);
       const refusal = ownAddressesOnly({
         toAddress,
         refundAddress,
@@ -388,7 +408,7 @@ export function SwapRouter({
     [],
   );
 
-  if (!trocador && !thorHandlers && nlAssets.assets.length === 0) {
+  if (!trocador && !thorHandlers && nlAssets.assets.length === 0 && !localSwaps) {
     return (
       <div>
         <h2 style={{ fontSize: 16, marginTop: 0 }}>Swap</h2>
@@ -401,11 +421,12 @@ export function SwapRouter({
 
   return (
     <SwapTab
+      {...(localSwaps ? { localSwaps } : {})}
       fromAssets={trocador
-        ? listAssets().filter((a) => a.sendable && trocador.isKnownAsset(a.id)).map((a) => a.id)
+        ? listAssets().filter((a) => a.sendable && available(a.id) && trocador.isKnownAsset(a.id)).map((a) => a.id)
         : []}
       toAssets={trocador
-        ? listAssets().filter((a) => a.receivable && trocador.isKnownAsset(a.id)).map((a) => a.id)
+        ? listAssets().filter((a) => a.receivable && available(a.id) && trocador.isKnownAsset(a.id)).map((a) => a.id)
         : []}
       {...(thorHandlers ? { thorchain: thorHandlers } : {})}
       nonlogs={nonlogsHandlers}
@@ -419,11 +440,7 @@ export function SwapRouter({
       }}
       parseAmount={(assetId, text) => parseAmount(assetId, text)}
       resolveIcon={resolveIcon}
-      resolveAddress={(assetId) =>
-        (wallet.addresses as unknown as Record<string, string | undefined>)[
-          assetId
-        ] ?? null
-      }
+      resolveAddress={(assetId) => ownAddress(assetId) ?? null}
       // Reuse the SendWizard's validator. The swap surface ignored
       // address format pre-2026-06-13: any address the user pasted
       // was forwarded to /new_trade unchanged, opening the wrong-
@@ -482,6 +499,7 @@ export function SwapRouter({
         });
       }}
       onTrocadorQuote={async (req) => {
+        requirePair(req);
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
         const q = await trocador.quote({
           fromAsset: req.fromAsset,
@@ -505,6 +523,7 @@ export function SwapRouter({
         return sum;
       }}
       onTrocadorConfirm={async ({ quote, toAddress, refundAddress }) => {
+        requirePair(quote);
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
         if (!quote.tradeId || !quote.provider) {
           throw new Error('Quote is missing trade context — please re-quote.');

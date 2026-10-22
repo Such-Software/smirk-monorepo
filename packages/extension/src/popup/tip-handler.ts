@@ -66,6 +66,7 @@ import {
   type AssetType,
 } from '@smirk/core';
 import { send } from './send-handler';
+import type { RestoreContext } from '@smirk/core';
 import { resolveGrinSpendable } from './grin-flows';
 import { recordGrinTx } from './grin-tx-journal';
 import { annotateTipKeyBackup, storeTipKeyBackup } from './tip-key-backup';
@@ -159,6 +160,7 @@ export async function dispatchSocialTip(args: {
   grinPending?: GrinPendingOverlay;
   /** Grin view-only rewind hash: required for a Grin tip's scan. */
   grinRewindHash?: string;
+  restoreContext?: RestoreContext | undefined;
   /** Deliver a person tip's claim key in a gift wrap. Required when
    *  `fields.recipient` is set; the shell owns the active Nostr identity. */
   deliverPersonTip?: DeliverPersonTip;
@@ -180,6 +182,7 @@ async function fundSocialTip(args: {
   onBroadcast?: (e: TipBroadcastEvent) => void | Promise<void>;
   grinPending?: GrinPendingOverlay;
   grinRewindHash?: string;
+  restoreContext?: RestoreContext | undefined;
 }): Promise<TipSubmitOutcome> {
   const { wallet, fields, onBroadcast } = args;
 
@@ -223,6 +226,7 @@ async function fundSocialTip(args: {
       return await createGrinTip(wallet, args.senderUserId, fields, {
         overlay: args.grinPending,
         rewindHash: args.grinRewindHash,
+        restoreContext: args.restoreContext,
       });
     }
     return {
@@ -720,7 +724,7 @@ async function createGrinTip(
   wallet: UnlockedWallet,
   senderUserId: string,
   fields: TipSubmitFields,
-  deps: { overlay: GrinPendingOverlay; rewindHash: string },
+  deps: { overlay: GrinPendingOverlay; rewindHash: string; restoreContext?: RestoreContext | undefined },
 ): Promise<TipSubmitOutcome> {
   if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
     return { ok: false, error: 'Wallet not unlocked' };
@@ -745,6 +749,7 @@ async function createGrinTip(
       mnemonic: grinKeySource(wallet),
       rewindHash: deps.rewindHash,
       overlay: deps.overlay,
+      restoreContext: deps.restoreContext,
     });
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : 'Failed to scan Grin outputs' };

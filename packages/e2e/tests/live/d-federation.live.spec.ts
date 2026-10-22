@@ -13,15 +13,11 @@
  *     and hands its light wallet servers her view keys: the owner must approve
  *     that run (`FED_BACKEND_APPROVED=1`).
  *
- * TRUE CROSS-SERVER DELIVERY (alice on the default backend writes to carol on B
- * by name@domain, and it lands on B's relay) needs a B that serves BOTH a relay
- * and HTTPS NIP-05: the wallet resolves name@domain only over https://, and it
- * learns where carol reads only from those NIP-05 relay hints (v0.3.1 never
- * publishes a kind-10050 inbox list). No B available on 2026-10-10 has both:
- * api.moon.vote advertises no relay, and a loopback B cannot answer HTTPS
- * NIP-05. That test therefore skips (which fails the run under the skip guard)
- * and records a release question; proving it needs a relay on moon.vote or an
- * HTTPS staging B, or the owner's explicit decision to ship without it.
+ * Cross-server conversations need B to serve a relay and HTTPS NIP-05.
+ * With E2E_MESSAGING_V032=1 these capabilities, verified sender names and
+ * Reply-button continuation in both directions are required acceptance evidence.
+ * Missing capabilities fail that lane; the older optional lane retains its
+ * explicit gap reporting. Neither lane bypasses credential or relay admission.
  *
  * Carol's link state is settled by the shared `ensureLinkState` (linked here
  * with `E2E_LIVE_LINK=1 ALLOW_PROD_WRITES=1`), so this file does not depend on
@@ -48,6 +44,7 @@ import {
   BACKEND_CONFIG_KEY,
   D_BACKEND_URL,
   D_FED_URL,
+  D_MESSAGING_V032,
   type DWallet,
 } from '../../fixtures/D-messaging-federation-live.js';
 import {
@@ -83,7 +80,7 @@ import {
 import { liveWrapSubscription } from '../../fixtures/D-messaging-federation-subscriptions.js';
 import { liveRelaySkipReason } from '../../fixtures/relay-guard.js';
 
-const skip = dLiveSkipReason() ?? dRelaySkipReason() ?? dFedSkipReason();
+const skip = dLiveSkipReason() ?? dRelaySkipReason() ?? (D_MESSAGING_V032 ? null : dFedSkipReason());
 test.skip(skip !== null, skip ?? '');
 
 test.setTimeout(2 * 60 * 60_000);
@@ -93,6 +90,9 @@ let capsA: DCapabilities;
 let capsB: DCapabilities;
 
 test.beforeAll(async () => {
+  // The explicit release lane cannot waive missing federation setup through
+  // the older acknowledged-gap mechanism. Admission still precedes any write.
+  if (D_MESSAGING_V032) expect(dFedSkipReason(), 'v0.3.2 requires an admitted independent backend B').toBeNull();
   capsA = await readCapabilities(D_BACKEND_URL);
   capsB = await readCapabilities(dFedApiBase());
 });
@@ -248,13 +248,14 @@ test('carol federates to backend B and back: honest Messages, reach notice, bala
   requireDelivered(records);
 });
 
-test('true cross-server delivery by name@domain', async ({ dWallets }) => {
+test('cross-server named conversation replies in both directions', async ({ dWallets }) => {
   const relayB = capsB.messaging?.relay_url ?? '';
   const missing = !capsB.features?.nostr_relay || !relayB
     ? 'backend B advertises no relay (Messages shows messages-relay-off there)'
     : !dFedApiBase().startsWith('https://')
       ? 'backend B is not served over HTTPS, so it cannot answer NIP-05 for name@domain'
       : null;
+  if (D_MESSAGING_V032) expect(missing, 'v0.3.2 requires actual cross-backend messaging capability').toBeNull();
   if (missing) {
     recordFinding(
       'release-question',
@@ -267,6 +268,17 @@ test('true cross-server delivery by name@domain', async ({ dWallets }) => {
   test.skip(refused !== null, refused ?? '');
 
   const { alice, carol } = dWallets;
+  const relayA = capsA.messaging?.relay_url ?? '';
+  expect(!!capsA.features?.nostr_relay && !!relayA, 'the default backend must receive the cross-server reply').toBe(true);
+  const refusedA = liveRelaySkipReason(relayA, 1059, { pinned: dWallets.relayPins });
+  expect(refusedA, 'the default relay must be admitted for this conversation').toBeNull();
+  await openIdentityHub(alice);
+  const handleA = await hubHandle(alice);
+  expect(handleA, 'the cross-backend conversation requires an existing default-backend sender handle').not.toBeNull();
+  await ensureLinkState(alice, { hubOpen: true });
+  const resolvedA = await nip05Expectation(handleA!);
+  expect(resolvedA?.pubkeyHex, 'the default handle must resolve to the actual sender').toBe(alice.pubkeyHex);
+  expect(resolvedA!.relays.map((r) => new URL(r).host), 'the default handle must advertise its receiving relay').toContain(new URL(relayA).host);
   dWallets.chapter('Cross-server: carol on backend B');
   await switchToB(carol);
 
@@ -275,6 +287,7 @@ test('true cross-server delivery by name@domain', async ({ dWallets }) => {
   let handle = await hubHandle(carol);
   const wanted = (process.env.FED_CAROL_HANDLE ?? '').trim().toLowerCase();
   if (!handle && wanted) handle = await claimHandle(carol, wanted);
+  if (!handle && D_MESSAGING_V032) throw new Error('v0.3.2 requires a handle on the selected foreign backend');
   if (!handle) {
     recordFinding('release-question', 'federated message sending across servers was NOT proven: carol has no handle on backend B (FED_CAROL_HANDLE claims one for the run)');
     test.skip(true, 'carol has no handle on backend B (set FED_CAROL_HANDLE to claim one for this run)');
@@ -285,6 +298,7 @@ test('true cross-server delivery by name@domain', async ({ dWallets }) => {
   // npubs. Link carol's account on B with the same owner approval; the cached
   // link state stays the default backend's.
   if (!(await readLinked(carol))) {
+    if (!dLinkApproved() && D_MESSAGING_V032) throw new Error('v0.3.2 requires an existing foreign identity link or explicit link approval');
     if (!dLinkApproved()) {
       recordFinding('release-question', 'federated message sending across servers was NOT proven: carol is not linked on backend B, and linking needs E2E_LIVE_LINK=1 with ALLOW_PROD_WRITES=1');
       test.skip(true, 'carol is not linked on backend B and linking was not approved for this run');
@@ -306,15 +320,43 @@ test('true cross-server delivery by name@domain', async ({ dWallets }) => {
   dWallets.chapter('Cross-server: alice writes to carol by handle');
   // The relay hint is the inbox: no reach notice, and B's relay holds the
   // wrap alice's wallet published there (found by its id).
+  const firstText = runText('across servers by handle', RUN);
+  const homeA = capsA.nip05_domain ?? new URL(D_BACKEND_URL).hostname.replace(/^api\./, '');
+  const homeB = capsB.nip05_domain ?? new URL(dFedApiBase()).hostname.replace(/^api\./, '');
   const outcome = await deliverDm({
     from: alice,
     fromNpub: alice.npub,
     to: { wallet: carol, pubkeyHex: carol.pubkeyHex },
     address: handle,
-    text: runText('across servers by handle', RUN),
+    text: firstText,
+    senderAuthority: { handle: handleA!, homeDomain: homeB, foreign: true },
     relayUrl: relayB,
     powBits: capsB.messaging?.inbound_pow_bits ?? 0,
     expectInbox: true,
   });
   requireDelivered([{ direction: 'alice to carol across servers', outcome }]);
+
+  dWallets.chapter('Cross-server: carol replies to alice');
+  const replyText = runText('foreign backend reply', RUN);
+  const reply = await deliverDm({
+    from: carol, fromNpub: carol.npub,
+    to: { wallet: alice, pubkeyHex: alice.pubkeyHex },
+    address: handleA!, text: replyText, replyToText: firstText,
+    relayUrl: relayA, powBits: capsA.messaging?.inbound_pow_bits ?? 0,
+    expectInbox: true,
+    senderAuthority: { handle, homeDomain: homeA, foreign: true },
+  });
+  requireDelivered([{ direction: 'carol to alice across servers', outcome: reply }]);
+
+  dWallets.chapter('Cross-server: alice continues the conversation');
+  const continuation = await deliverDm({
+    from: alice, fromNpub: alice.npub,
+    to: { wallet: carol, pubkeyHex: carol.pubkeyHex },
+    address: handle, text: runText('cross-server conversation continues', RUN), replyToText: replyText,
+    relayUrl: relayB, powBits: capsB.messaging?.inbound_pow_bits ?? 0,
+    expectInbox: true,
+    // Carol already verified this same sender in the first message.
+    senderAuthority: { handle: handleA!, homeDomain: homeB },
+  });
+  requireDelivered([{ direction: 'alice continues the cross-server conversation', outcome: continuation }]);
 });

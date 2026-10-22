@@ -477,6 +477,7 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     url: Option<String>,
 ) -> Result<String, String> {
+    let isolated_store = smirk_desktop::application::dynamic_store(app.config())?;
     let (tab_id, target_url, init_scripts) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         let tab_id = inner.new_tab(url.clone());
@@ -505,6 +506,13 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     // Initial size: apply_rect will override on the wallet's
     // first setFrameRect call.
     .inner_size(MIN_SIZE, MIN_SIZE);
+
+    #[cfg(target_os = "macos")]
+    if let Some(store) = isolated_store {
+        builder = builder.data_store_identifier(store);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = isolated_store;
 
     for script in &init_scripts {
         builder = builder.initialization_script(script.clone());

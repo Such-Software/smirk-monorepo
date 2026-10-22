@@ -47,6 +47,7 @@ import { assertLiveRelayAdmits } from './relay-guard.js';
 
 /** The capability fields the D specs branch on. */
 export interface DCapabilities {
+  nip05_domain?: string;
   features?: { nostr_relay?: boolean; feed?: boolean; premium_relay?: boolean; nostr_identity?: boolean };
   messaging?: { relay_url?: string; write_policy?: string; inbound_pow_bits?: number } | null;
   feed?: FeedCapabilityLike | null;

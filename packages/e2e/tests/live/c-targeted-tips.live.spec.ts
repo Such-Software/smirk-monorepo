@@ -233,7 +233,7 @@ for (const plan of [...PERSON_TIPS, ...FEDERATED_TIPS]) {
     // The sender's row: recipient, status and reclaim date, and the details.
     const state = (await publicTip(tip.tipId))!;
     await openSentTips(tipLane, w);
-    await expectSentRow(tipLane, w, tip, state.status);
+    await expectSentRow(tipLane, w, tip, state);
     await expectSentDetail(tipLane, w, tip, pendingPhase(state));
 
     if (fed && wrapsBefore) {

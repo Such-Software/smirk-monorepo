@@ -91,6 +91,7 @@ export interface GrinMethods {
     rewindHash: string;
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
+    restoreMode?: 'resume' | 'height' | undefined;
   }): Promise<ApiResponse<GrinScanResponse>>;
 
   // ----- Address → user discovery (send routing) -----
@@ -169,6 +170,7 @@ export function createGrinMethods(client: ApiClient): GrinMethods {
         body: JSON.stringify({
           rewind_hash: params.rewindHash,
           ...(params.startHeight !== undefined ? { start_height: params.startHeight } : {}),
+          ...(params.restoreMode !== undefined ? { restore_mode: params.restoreMode } : {}),
           ...(params.restorePowNonce !== undefined
             ? { restore_pow_nonce: params.restorePowNonce }
             : {}),

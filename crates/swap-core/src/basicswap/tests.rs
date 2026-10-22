@@ -139,3 +139,23 @@ fn unknown_pairs_and_protocols_remain_closed() {
             .is_err());
     }
 }
+
+#[test]
+fn request_work_cannot_outlive_the_offer() {
+    use k256::{elliptic_curve::rand_core::OsRng, PublicKey, SecretKey};
+    let offer = offer();
+    let recipient = PublicKey::from_sec1_bytes(offer.sender()).unwrap();
+    let sender = SecretKey::random(&mut OsRng);
+    let signer = SecretKey::random(&mut OsRng);
+    let context = MessageContext {
+        sender: &sender,
+        recipient: &recipient,
+        event_signer: &signer,
+        address_prefix: 118,
+        sent: 1000,
+        ttl_seconds: 3600,
+    };
+    let mut draft = prepare_request(&offer, &context, &mut OsRng).unwrap();
+    while draft.advance_work(4096).unwrap() != WorkProgress::Ready {}
+    assert!(draft.finish(&signer, offer.expires(), &mut OsRng).is_err());
+}

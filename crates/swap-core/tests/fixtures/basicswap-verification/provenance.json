@@ -1,0 +1,38 @@
+{
+  "bytes": 49187,
+  "coincurve_commit": "ff375ce4ac551afc99f359da784ffceeda03203f",
+  "layout": [
+    {
+      "bytes": 48893,
+      "name": "opaque_public_dleag_proof",
+      "offset": 0
+    },
+    {
+      "bytes": 196,
+      "name": "opaque_public_otves_ciphertext",
+      "offset": 48893
+    },
+    {
+      "bytes": 33,
+      "name": "otves_signing_public_key",
+      "offset": 49089
+    },
+    {
+      "bytes": 33,
+      "name": "otves_encryption_public_key",
+      "offset": 49122
+    },
+    {
+      "bytes": 32,
+      "name": "otves_message_hash",
+      "offset": 49155
+    }
+  ],
+  "limitations": "One genuine DLEAG proof and independent genuine OtVES ciphertext. No claim of linked role/session, key ownership, transaction binding or settlement. Prior feasibility generation reported no private values printed or written; this source slice reuses only the public artifact.",
+  "origin": "Retained 2026-10-17 public-input verification feasibility artifact. No new proving or key generation for source admission.",
+  "reference_basicswap_commit": "277b46b0278f1cc76199f7e847988647a1b36e38",
+  "retention_boundary": "Opaque public proof and ciphertext with verification public keys and message hash only. No private witness, private key, seed, nonce or final decrypted signature is retained. In particular, do not add a decrypted signature alongside the ciphertext, since that combination enables intentional secret extraction.",
+  "schema": 1,
+  "secp256k1_commit": "98679b41ab5f03bcc87a0849405de7dc34be04c4",
+  "sha256": "86b8ef10b6ee823b3b21787ff142dcb425f79c0bad860ca29bf1fc3a2a552e30"
+}

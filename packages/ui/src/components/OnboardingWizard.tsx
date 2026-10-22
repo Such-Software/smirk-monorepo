@@ -1,33 +1,15 @@
 /**
- * OnboardingWizard, first-run flow: create or import a wallet.
- *
- * Steps:
- *   0. Welcome:    Create new | Import existing
- *   1a (create).   Show generated mnemonic: user writes it down, or copies
- *                  the words-only phrase (see formatMnemonicForClipboard)
- *   1b (import).   Warning screen: Smirk only restores Smirk-created seeds
- *   1b'.           12 numbered word boxes: paste-fills all at once
- *   2 (create).    Verify by re-entering N random words
- *   3.             Set password (twice)
- *   4.             onComplete(mnemonic, password) seals the keystore
- *   5 (optional).  Set up Smirk: handle reservation + privacy toggle
- *   6.             onFullyDone: caller refreshes wallet state, shows Home
- *
- * The setup step (5) only renders if the caller wires `reserveSmirkName`
- * AND/OR `setInjectEnabled`. Existing callers that don't pass these
- * skip straight from 4 to 6 with no behavior change.
- *
- * In-progress mnemonic state lives in `useState` only. NOT persisted via
- * `useWizard`: that would write the unencrypted mnemonic to
- * `chrome.storage.session`, the legacy pattern flagged in the
- * 2026-05-10 audit. Closing the popup mid-flow drops the half-generated
- * seed; the user re-does onboarding. UX cost we accept.
+ * Shared create/import flow. Server policy arrives through explicit host actions.
+ * Import chooses retained scan history or permitted heights before password setup.
+ * Recovery phrases remain in component memory and are never written by the UI.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
+import type { OnboardingIntent } from '@smirk/core';
+import { ImportRestore, ImportRestoreSummary, type ImportRestorePolicy } from './ImportRestore';
 import { Button } from './Button';
-import { BackendPicker, type BackendProbeInfo } from './BackendPicker';
+import { BackendPicker, RestorePolicyNotice, type BackendProbeInfo, type BackendCurrent, type CommunityServer } from './BackendPicker';
 import { copyText } from '../clipboard';
 
 /**
@@ -87,6 +69,7 @@ export interface OnboardingWizardProps {
     mnemonic: string,
     password: string,
     gate?: { inviteCode?: string },
+    intent?: OnboardingIntent,
   ) => Promise<void>;
   /**
    * Called once the user finishes (or skips) the post-create setup
@@ -146,18 +129,21 @@ export interface OnboardingWizardProps {
    */
   dogeMiningImageUrl?: string;
   /**
-   * Optional "run your own backend" opt-in. When provided, the welcome screen
-   * shows a subtle link to a backend picker BEFORE create/import, so a
-   * self-hoster's very first bootstrap hits their own backend (never the public
-   * default). `probe`/`onUse` wrap core `connectBackend` + `writeBackendConfig`;
-   * omit the whole prop to hide the affordance (the default one-tap path).
+   * Server selection before wallet creation or import. The host resolves its
+   * durable selection without network activity and supplies the explicit
+   * compatibility check and selection callbacks.
    */
   backendPicker?: {
     probe: (
       url: string,
     ) => Promise<{ ok: boolean; info?: BackendProbeInfo; error?: string }>;
     onUse: (info: BackendProbeInfo) => Promise<void>;
-    current?: { url: string; instanceName?: string; isDefault: boolean };
+    current?: BackendCurrent;
+    communityServers?: readonly CommunityServer[];
+    selectionResolved?: boolean;
+    selectionError?: string;
+    onRetrySelection?: () => void;
+    selectionLocked?: boolean;
     defaultUrl?: string;
   };
   /**
@@ -169,6 +155,8 @@ export interface OnboardingWizardProps {
    * collects every required gate in turn (`all` with 2+ gates). Absent ⇒ `free`.
    */
   registration?: OnboardingRegistration;
+  /** Advertised policy from the explicitly selected server. No network work in the UI. */
+  restorePolicy?: ImportRestorePolicy;
   /**
    * Whether the backend's registration policy has actually been RESOLVED (a
    * successful capabilities read). When explicitly `false`, the wizard refuses to
@@ -202,6 +190,7 @@ export interface OnboardingWizardProps {
       mnemonic: string,
       password: string,
       inviteCode?: string,
+      intent?: OnboardingIntent,
     ) => Promise<
       { payTo: string; amount: string; currency: string } | { alreadyRegistered: true }
     >;
@@ -233,6 +222,7 @@ type Step =
   | { kind: 'verify'; mnemonic: string; indices: number[] }
   | { kind: 'import-warning' }
   | { kind: 'import' }
+  | { kind: 'restore'; mnemonic: string }
   | { kind: 'password'; mnemonic: string; isImport: boolean }
   | { kind: 'choose-method'; mnemonic: string; password: string; isImport: boolean }
   | {
@@ -258,6 +248,7 @@ type Step =
 export function OnboardingWizard(props: OnboardingWizardProps) {
   const [step, setStep] = useState<Step>({ kind: 'welcome' });
   const [error, setError] = useState<string | null>(null);
+  const [importIntent, setImportIntent] = useState<OnboardingIntent>({ kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'resume' } } });
 
   // `onBegin` fires the moment the user leaves the welcome screen, which is the
   // first point at which they have actually asked for anything. The shell uses
@@ -265,6 +256,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
   // /capabilities read. Opening the popup is not consent, so nothing that
   // touches the network may run before this.
   const startCreate = () => {
+    if (props.backendPicker?.selectionResolved === false) return;
     // Divert before generating: a phrase that is never minted here cannot be
     // lost here. See `onRequestDurableSurface`.
     if (props.onRequestDurableSurface) {
@@ -275,6 +267,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
     setStep({ kind: 'show', mnemonic: props.generateMnemonic() });
   };
   const startImport = () => {
+    if (props.backendPicker?.selectionResolved === false) return;
     props.onBegin?.();
     setStep({ kind: 'import-warning' });
   };
@@ -324,7 +317,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
     setStep({ kind: 'submitting' });
     setError(null);
     try {
-      await props.onComplete(mnemonic, password, gate);
+      await props.onComplete(mnemonic, password, gate, isImport ? importIntent : { kind: 'create' });
       await finishAfterRegister();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to create wallet');
@@ -392,14 +385,21 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         gap: 16,
         padding: '8px 4px 16px',
         minHeight: 0,
+        overflowY: 'auto',
       }}
     >
+      {props.backendPicker && step.kind !== 'welcome' && step.kind !== 'backend-picker' && (
+        <WalletServerSummary
+          selection={props.backendPicker}
+          importing={step.kind === 'import-warning' || step.kind === 'import' || step.kind === 'restore' || (step.kind === 'password' && step.isImport)}
+        />
+      )}
       {step.kind === 'welcome' && (
         <Welcome
           onCreate={startCreate}
           onImport={startImport}
           {...(props.backendPicker
-            ? { onChooseBackend: () => setStep({ kind: 'backend-picker' }) }
+            ? { backendPicker: props.backendPicker, onChooseBackend: () => setStep({ kind: 'backend-picker' }) }
             : {})}
         />
       )}
@@ -411,6 +411,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
           {...(props.backendPicker.defaultUrl
             ? { defaultUrl: props.backendPicker.defaultUrl }
             : {})}
+          {...(props.backendPicker.communityServers ? { communityServers: props.backendPicker.communityServers } : {})}
           probe={props.backendPicker.probe}
           onUse={async (info) => {
             await props.backendPicker!.onUse(info);
@@ -439,6 +440,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
       {step.kind === 'import-warning' && (
         <ImportWarning
+          policy={props.restorePolicy}
           onContinue={() => setStep({ kind: 'import' })}
           onBack={() => setStep({ kind: 'welcome' })}
         />
@@ -447,8 +449,19 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       {step.kind === 'import' && (
         <ImportMnemonic
           isValidMnemonic={props.isValidMnemonic}
-          onContinue={(mnemonic) => proceedToPassword(mnemonic, true)}
+          onContinue={(mnemonic) => setStep({ kind: 'restore', mnemonic })}
           onBack={() => setStep({ kind: 'import-warning' })}
+        />
+      )}
+
+      {step.kind === 'restore' && (
+        <ImportRestore
+          policy={props.restorePolicy}
+          initial={importIntent}
+          locked={!!props.backendPicker?.selectionLocked}
+          onRetryPolicy={props.onRetryRegistration}
+          onContinue={(intent) => { setImportIntent(intent); proceedToPassword(step.mnemonic, true); }}
+          onBack={() => setStep({ kind: 'import' })}
         />
       )}
 
@@ -457,7 +470,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
           {...(error ? { error } : {})}
           isImport={step.isImport}
           onSubmit={(pw) => void handleSubmit(step.mnemonic, pw, step.isImport)}
-          onBack={() => setStep({ kind: 'welcome' })}
+          onBack={() => setStep(step.isImport ? { kind: 'restore', mnemonic: step.mnemonic } : { kind: 'welcome' })}
         />
       )}
 
@@ -513,7 +526,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         <PaymentStep
           {...(props.registration?.price ? { price: props.registration.price } : {})}
           begin={() =>
-            props.payment!.begin(step.mnemonic, step.password, step.inviteCode)
+            props.payment!.begin(step.mnemonic, step.password, step.inviteCode, step.isImport ? importIntent : { kind: 'create' })
           }
           poll={(attempt) => props.payment!.poll(attempt, step.inviteCode)}
           onDone={() => void finishAfterRegister()}
@@ -551,10 +564,12 @@ function Welcome({
   onCreate,
   onImport,
   onChooseBackend,
+  backendPicker,
 }: {
   onCreate: () => void;
   onImport: () => void;
   onChooseBackend?: () => void;
+  backendPicker?: OnboardingWizardProps['backendPicker'];
 }) {
   return (
     <div
@@ -564,8 +579,8 @@ function Welcome({
         alignItems: 'center',
         justifyContent: 'center',
         textAlign: 'center',
-        padding: '40px 12px 16px',
-        gap: 24,
+        padding: '24px 12px 16px',
+        gap: 20,
       }}
     >
       <div>
@@ -578,30 +593,60 @@ function Welcome({
           Non-custodial — you hold the keys.
         </p>
       </div>
+      {backendPicker && (
+        <div data-testid="onboarding-server-choice" style={{ width: '100%', textAlign: 'left', border: '1px solid var(--smirk-border)', borderRadius: 8, padding: 12, boxSizing: 'border-box' }}>
+          <WalletServerSummary selection={backendPicker} />
+          <p style={{ fontSize: 12, lineHeight: 1.45, margin: '8px 0' }}>
+            Use the default, a community server, or your own Smirk server.
+            Choose before creating or importing your wallet.
+          </p>
+          {backendPicker.selectionLocked && (
+            <p data-testid="onboarding-server-locked" style={{ fontSize: 12, margin: '8px 0', color: 'var(--smirk-fg-muted)' }}>
+              Keep this server while wallet setup or a registration payment is pending.
+            </p>
+          )}
+          {onChooseBackend && (
+            <Button variant="secondary" onClick={onChooseBackend} testid="onboarding-choose-backend" disabled={backendPicker.selectionResolved === false || !!backendPicker.selectionLocked}>
+              Choose server
+            </Button>
+          )}
+        </div>
+      )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
-        <Button onClick={onCreate} testid="onboarding-create-btn">Create new wallet</Button>
-        <Button variant="secondary" onClick={onImport} testid="onboarding-import-btn">
+        <Button onClick={onCreate} testid="onboarding-create-btn" disabled={backendPicker?.selectionResolved === false}>Create new wallet</Button>
+        <Button variant="secondary" onClick={onImport} testid="onboarding-import-btn" disabled={backendPicker?.selectionResolved === false}>
           Import existing
         </Button>
       </div>
-      {onChooseBackend && (
-        <button
-          onClick={onChooseBackend}
-          data-testid="onboarding-choose-backend"
-          style={{
-            background: 'transparent',
-            border: 'none',
-            color: 'inherit',
-            cursor: 'pointer',
-            fontSize: 12,
-            opacity: 0.6,
-            padding: 0,
-            textDecoration: 'underline',
-          }}
-        >
-          Connect to a custom backend →
-        </button>
+
+    </div>
+  );
+}
+
+function WalletServerSummary({ selection, importing = false }: {
+  selection: NonNullable<OnboardingWizardProps['backendPicker']>;
+  importing?: boolean;
+}) {
+  const current = selection.current;
+  const url = current?.url ?? selection.defaultUrl;
+  const loading = selection.selectionResolved === false;
+  return (
+    <div data-testid="onboarding-selected-server" style={{ fontSize: 12, lineHeight: 1.45, textAlign: 'left', minWidth: 0 }}>
+      <strong>Wallet server{!loading && (current?.isDefault ?? !!selection.defaultUrl) ? ' (default)' : ''}</strong>
+      <div style={{ overflowWrap: 'anywhere', color: 'var(--smirk-fg-muted)', marginTop: 3 }}>
+        {loading ? (selection.selectionError ? 'Server selection unavailable.' : 'Loading server selection…') : url ?? 'Choose a server before continuing.'}
+      </div>
+      {selection.selectionError && (
+        <div role="alert" data-testid="onboarding-server-error" style={{ marginTop: 8 }}>
+          <p style={{ margin: '0 0 8px' }}>{selection.selectionError}</p>
+          {selection.onRetrySelection && (
+            <Button variant="secondary" testid="onboarding-server-retry" onClick={selection.onRetrySelection}>
+              Retry saved server selection
+            </Button>
+          )}
+        </div>
       )}
+      {importing && <RestorePolicyNotice policy={current?.restorePolicy} />}
     </div>
   );
 }
@@ -688,12 +733,12 @@ function ShowMnemonic({
       <ScreenHeader title="Your recovery phrase" onBack={onBack} />
       <p style={bodyTextStyle}>
         Write these {words.length} words down in order. Anyone with this phrase
-        can spend your funds. Smirk does not store it.
+        can spend your funds. The server does not store it.
       </p>
       <p style={{ ...bodyTextStyle, margin: '0 0 16px', opacity: 0.55 }}>
-        This is a standard BIP39 seed. It also restores in Cake Wallet (XMR /
-        WOW), grin-wallet (Grin), and any BIP84 wallet like Sparrow or
-        Electrum (BTC / LTC) — you're not locked in to Smirk.
+        This phrase uses BIP39. Other wallets must also support the same key
+        derivation and scan history. Verify receive addresses before relying
+        on a recovered balance.
       </p>
       <ol
         style={{
@@ -1090,9 +1135,11 @@ function SetPassword({
 }
 
 function ImportWarning({
+  policy,
   onContinue,
   onBack,
 }: {
+  policy: ImportRestorePolicy | undefined;
   onContinue: () => void;
   onBack: () => void;
 }) {
@@ -1100,9 +1147,8 @@ function ImportWarning({
     <div>
       <ScreenHeader title="Before you import" onBack={onBack} />
       <p style={{ ...bodyTextStyle, margin: '4px 0 14px' }}>
-        Paste your 12-word recovery phrase. Smirk uses standard BIP39
-        derivation, so a phrase from most wallets — including Cake — imports
-        cleanly and restores the same addresses and balances here.
+        Import a compatible 12-word BIP39 recovery phrase. Recovering existing
+        funds also requires matching derivation paths and a scan that covers their history.
       </p>
       <div
         style={{
@@ -1129,13 +1175,12 @@ function ImportWarning({
           }}
         >
           <li>
-            Standard 12-word phrases restore your addresses and
-            balances for the chains Smirk supports.
+            A valid phrase alone does not establish compatibility with every wallet.
+            Native Monero and Wownero seed formats are not BIP39 phrases.
           </li>
           <li>
-            A wallet that uses a non-standard derivation path may show
-            an empty balance for some assets — your funds are always
-            safe and remain visible in that wallet.
+            A different derivation path can produce different addresses. Verify
+            your original receive address before relying on a restored balance.
           </li>
           <li>
             You can also send funds to a Smirk receive address anytime
@@ -1143,6 +1188,7 @@ function ImportWarning({
           </li>
         </ul>
       </div>
+      <ImportRestoreSummary policy={policy} />
       <Button onClick={onContinue} testid="onboarding-import-warning-continue">Continue</Button>
     </div>
   );

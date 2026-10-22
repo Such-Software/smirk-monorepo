@@ -1,55 +1,18 @@
 /**
- * Local `chrome.storage.local` backup of per-tip private keys.
+ * Encrypted per-tip recovery material in client-local storage.
  *
- * **Why this exists.** The v0.3 two-phase tip-creation flow already
- * persists each tip's encrypted key on the backend BEFORE the sender
- * broadcasts on-chain (see `tip-handler.ts`). That closes the
- * atomicity hole that bit us in the May 2026 dogfooding session.
- * The backend itself is also backed up off-host (daily full +
- * every-6-hours db-only, with checksums + retention).
+ * Tip keys are generated independently of the wallet seed. The wallet's BTC
+ * key decrypts an existing backup; restoring the seed cannot recreate a missing
+ * record. Extension and desktop profiles keep separate local stores, with no
+ * automatic cross-device backup synchronization.
  *
- * This module is a third layer of defense on top of those: encrypt
- * the raw tip private key (or Grin voucher JSON) with a wallet-
- * derived key, store in `chrome.storage.local` keyed by `tipId`.
- * Useful in scenarios the server-side backups don't cover:
- *   - Backend cooperative but data-corrupted between snapshots
- *     (e.g., a buggy migration writes wrong rows that the daily
- *     restore wouldn't notice for ~24h)
- *   - User offline / backend unreachable when they need to recover
- *   - Cross-device migration (export the seed → re-import → these
- *     entries decrypt against the same BTC-derived key)
- * If both this layer AND the backend are lost, the tip is
- * unrecoverable. That requires losing both wallet + the prod DB
- * + every backup snapshot.
+ * The backend holds a separately encrypted claim copy. A complete public-tip
+ * link, including its fragment, can open that copy while it remains available.
+ * A directed tip's recipient-encrypted copy does not provide sender recovery.
  *
- * **Encryption key.** `sha256(wallet.keys.btc.privateKey)`: same
- * scheme v0.2.4's `storeTipKeyLocally` used (smirk-extension/src/
- * background/social/create.ts). Doesn't require an extra password
- * prompt because the user is already unlocked when tipping.
- *
- * **Everything secret is encrypted, including the URL fragment.**
- * Until 2026-08 the public-tip URL fragment sat NEXT TO the
- * ciphertext in cleartext. That fragment decrypts the copy of the
- * key the backend serves UNAUTHENTICATED to anyone holding the tip
- * UUID, so a reader of the Chrome profile (stolen laptop,
- * unencrypted backup, forensic image) could sweep every unclaimed
- * public tip WITHOUT the wallet password: exactly the at-rest attack
- * this module exists to blunt. It is now sealed under the same
- * wallet-derived key. Records written before that still decrypt
- * (the plaintext form is read as-is) and are re-written encrypted
- * the next time they are read.
- *
- * **Storage backend.** `chrome.storage.local` rather than IndexedDB
- * because it's the same backend the extension's keystore already
- * uses, survives browser close, and has a simpler API. Note the
- * 10 MiB total quota: each backup is ~200 bytes, so we'd hit
- * ~50k tips before that matters.
- *
- * **Cleanup.** Successful clawback or claim removes the local
- * backup (`removeTipKeyBackup`). Drafts that the sender cancels
- * are removed in the cancel handler too. Abandoned drafts (popup
- * closed mid-flow) leak; the sweep-from-local-backup recovery
- * surface lists them so the user can clean them up.
+ * Key material and public-link fragments stay encrypted at rest. Legacy clear
+ * fragments migrate only after authenticating the owning wallet. Funding must
+ * await backup persistence. Successful claims and reclaims remove local records.
  */
 
 import { sha256 } from '@noble/hashes/sha256';
@@ -203,10 +166,9 @@ async function hydrateFragment(
   }
 }
 
-/** Store a tip-key backup locally. Idempotent: re-storing the same
- *  tipId overwrites the previous entry. Fails silently to console.warn
- *  rather than throw so a broken local-storage backend doesn't break
- *  the on-chain tip flow. */
+/** Save and verify the encrypted recovery record before the caller funds a tip.
+ *  A rejected or mismatched acknowledgement stops funding. Any written record
+ *  stays in place for recovery; this function never removes it on failure. */
 export async function storeTipKeyBackup(params: {
   tipId: string;
   asset: TipKeyBackup['asset'];
@@ -222,10 +184,11 @@ export async function storeTipKeyBackup(params: {
    *  recipient's pubkey for encryption: no URL needed). */
   urlFragmentEncoded?: string;
 }): Promise<void> {
+  let record: TipKeyBackup;
   try {
     const storageKey = deriveStorageKey(params.btcPrivateKey);
     const ciphertext = encrypt(params.keyMaterial, storageKey);
-    const record: TipKeyBackup = {
+    record = {
       tipId: params.tipId,
       asset: params.asset,
       tipAddress: params.tipAddress,
@@ -233,8 +196,6 @@ export async function storeTipKeyBackup(params: {
       createdAt: Date.now(),
       isPublic: params.isPublic,
       keyCiphertextHex: bytesToHex(ciphertext),
-      // Encrypted, never cleartext: this fragment opens the copy of the
-      // key the backend hands out unauthenticated (see the file header).
       ...(params.urlFragmentEncoded
         ? {
             urlFragmentCiphertextHex: encryptFragment(
@@ -244,14 +205,31 @@ export async function storeTipKeyBackup(params: {
           }
         : {}),
     };
-    await chrome.storage.local.set({
-      [`${STORAGE_PREFIX}${params.tipId}`]: record,
-    });
-  } catch (err) {
-    console.warn('[tip-key-backup] failed to store local backup:', err);
-    // Intentional: don't throw. The backend already has the key
-    // (this is a third-layer-of-defense backup). Failing to write
-    // locally degrades to "backend-only" which is the v0.3 default.
+  } catch {
+    throw new Error('Could not encrypt the tip recovery backup. Funding stopped.');
+  }
+
+  const key = `${STORAGE_PREFIX}${params.tipId}`;
+  // Snapshot the primitive values before giving the record to the adapter.
+  const expected = Object.entries(record);
+  try {
+    await chrome.storage.local.set({ [key]: record });
+  } catch {
+    throw new Error('Could not save the encrypted tip recovery backup. Funding stopped.');
+  }
+
+  let saved: unknown;
+  try {
+    const result = await chrome.storage.local.get(key);
+    saved = result[key];
+  } catch {
+    throw new Error('Could not read back the encrypted tip recovery backup. Funding stopped.');
+  }
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)
+      || Object.keys(saved).length !== expected.length
+      || !expected.every(([field, value]) => Object.prototype.hasOwnProperty.call(saved, field)
+        && (saved as Record<string, unknown>)[field] === value)) {
+    throw new Error('The saved tip recovery backup did not match. Funding stopped.');
   }
 }
 
@@ -349,9 +327,26 @@ export function decryptTipKeyBackupFragment(
   }
 }
 
-/** Look up a single backup by tipId. Returns `null` if absent;
- *  the on-chain clawback flow uses this to decide whether to fall
- *  back to a "no local backup, can't sweep" error. */
+/** Public asset discriminator only. Restore gates call this before any fragment
+ * hydration or private-key access. Storage failures propagate as refusals. */
+export async function getTipKeyBackupAsset(tipId: string): Promise<TipKeyBackup['asset'] | null> {
+  const result = await chrome.storage.local.get(`${STORAGE_PREFIX}${tipId}`);
+  const value = result[`${STORAGE_PREFIX}${tipId}`] as { asset?: unknown } | undefined;
+  if (!value) return null;
+  if (typeof value.asset !== 'string' || !['btc', 'ltc', 'xmr', 'wow', 'grin'].includes(value.asset)) throw new Error('The stored tip asset is invalid.');
+  return value.asset as TipKeyBackup['asset'];
+}
+
+/** The local recovery store could not be read. */
+export class TipKeyBackupReadError extends Error {
+  constructor() {
+    super('Could not read tip recovery storage on this device. Try again without resetting your wallet.');
+    this.name = 'TipKeyBackupReadError';
+  }
+}
+
+/** Return an existing local backup, null for absence, or a distinct read error.
+ *  Restoring a wallet seed does not populate this device's backup store. */
 export async function getTipKeyBackup(
   tipId: string,
   btcPrivateKey?: Uint8Array,
@@ -364,8 +359,7 @@ export async function getTipKeyBackup(
       ? deriveStorageKey(btcPrivateKey)
       : await activeStorageKey();
     return hydrateFragment(value, storageKey);
-  } catch (err) {
-    console.warn('[tip-key-backup] failed to get:', err);
-    return null;
+  } catch {
+    throw new TipKeyBackupReadError();
   }
 }

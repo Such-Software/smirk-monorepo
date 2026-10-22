@@ -166,6 +166,7 @@ export interface GrinChainProvider extends BaseChainProvider {
     rewindHash: string;
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
+    restoreMode?: 'resume' | 'height' | undefined;
   }): Promise<ApiResponse<GrinScanResult>>;
   /** Relay a finalized tx to the node. Backend reads only `{ tx }`. */
   broadcast(params: { tx: object }): Promise<ApiResponse<GrinBroadcastResult>>;

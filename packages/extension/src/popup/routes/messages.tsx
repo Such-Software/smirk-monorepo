@@ -1,10 +1,19 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   api,
   initSmirkMessaging,
   decryptWrap,
   subscribeDms,
   sendDm,
+  DmSendAttempt,
+  dmChatStatus,
+  assertOutgoingChatText,
+  dmSenderNameHint,
+  verifyDmSenderName,
+  formatNostrAuthority,
+  encodeNpub,
+  dmPeerKey,
+  dmReplyParent,
   type UnlockedWallet,
   type NostrIdentity,
   type DirectMessage,
@@ -20,6 +29,8 @@ import {
   listNostrIdentitiesForPicker,
 } from '../nostr-vault';
 import { backendScope } from '../backend-generation';
+import { DmComposer } from '../dm-composer';
+import { nip05HomeDomain } from '../nip05';
 
 /**
  * Settings → Messages (Identity/messaging plane). Basic NIP-17 encrypted DMs over
@@ -33,16 +44,69 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   const [ready, setReady] = useState<'loading' | 'off' | 'on'>('loading');
   const [identity, setIdentity] = useState<NostrIdentity | null>(null);
   const [messages, setMessages] = useState<DirectMessage[]>([]);
+  const [reply, setReply] = useState<DirectMessage | null>(null);
+  const [senderNames, setSenderNames] = useState<Record<string, { hint?: string; verified?: string; error?: string }>>({});
+  const nameTasks = useRef(new Map<string, { hint?: string; at: number }>());
+  const selection = useRef({ pubkey: '', generation: 0 });
   const [recipient, setRecipient] = useState('');
   const [text, setText] = useState('');
+  const draftAttempt = useRef<{ binding: string; attempt: DmSendAttempt } | null>(null);
+  const [cooldownMs, setCooldownMs] = useState(0);
   const [status, setStatus] = useState<'idle' | 'sending'>('idle');
   const [error, setError] = useState<string | undefined>(undefined);
-  // Set when a send reached only our own relay: fine for someone on this
-  // server, invisible to someone on another. Not an error, so not red.
+  // Relay acceptance and history-copy status are distinct from a read receipt.
   const [reachNotice, setReachNotice] = useState<string | undefined>(undefined);
+  const [deliveryStatus, setDeliveryStatus] = useState<string | undefined>(undefined);
   // Per-conversation identity: which of the wallet's identities you send/receive as.
   const [identities, setIdentities] = useState<PickerIdentity[]>([]);
   const [selectedPubkey, setSelectedPubkey] = useState<string>('');
+  useEffect(() => {
+    setCooldownMs(selectedPubkey ? dmChatStatus(selectedPubkey).retryAfterMs : 0);
+  }, [selectedPubkey]);
+  useEffect(() => {
+    if (!selectedPubkey || cooldownMs <= 0) return;
+    const timer = setTimeout(() => setCooldownMs(dmChatStatus(selectedPubkey).retryAfterMs), 250);
+    return () => clearTimeout(timer);
+  }, [selectedPubkey, cooldownMs]);
+
+  if (selection.current.pubkey !== selectedPubkey) {
+    selection.current = { pubkey: selectedPubkey, generation: selection.current.generation + 1 };
+  }
+
+  const verifySender = async (key: string, hint: string, allowForeign: boolean) => {
+    const currentSelection = selection.current;
+    const scope = backendScope(api);
+    const verified = await verifyDmSenderName(key, hint, { homeDomain: nip05HomeDomain(), allowForeign });
+    if (selection.current !== currentSelection || !scope.current()) return;
+    setSenderNames((prev) => prev[key]?.hint !== hint ? prev : ({ ...prev, [key]: {
+      hint, ...(verified ? { verified } : { error: 'Name could not be verified for this key.' }),
+    } }));
+  };
+
+  useEffect(() => {
+    if (identity?.pubkeyHex !== selectedPubkey) return;
+    const currentSelection = selection.current;
+    const scope = backendScope(api);
+    void (async () => {
+      // Prefer an encrypted hint when old messages from the same author lack one.
+      const senders = new Map<string, DirectMessage>();
+      for (const dm of messages) {
+        if (!senders.has(dm.fromPubkeyHex) || (!senders.get(dm.fromPubkeyHex)?.senderNip05 && dm.senderNip05)) senders.set(dm.fromPubkeyHex, dm);
+      }
+      for (const dm of senders.values()) {
+        if (selection.current !== currentSelection || !scope.current()) return;
+        const previous = nameTasks.current.get(dm.fromPubkeyHex);
+        if (previous && previous.hint === dm.senderNip05 && Date.now() - previous.at < 60000) continue;
+        const task = { ...(dm.senderNip05 ? { hint: dm.senderNip05 } : {}), at: Date.now() };
+        nameTasks.current.set(dm.fromPubkeyHex, task);
+        const hint = await dmSenderNameHint(dm).catch(() => undefined);
+        if (selection.current !== currentSelection || !scope.current()) return;
+        if (!hint || nameTasks.current.get(dm.fromPubkeyHex) !== task) continue;
+        setSenderNames((prev) => prev[dm.fromPubkeyHex]?.hint === hint ? prev : ({ ...prev, [dm.fromPubkeyHex]: { hint } }));
+        if (hint.split('@')[1] === nip05HomeDomain()) await verifySender(dm.fromPubkeyHex, hint, false);
+      }
+    })();
+  }, [messages, selectedPubkey, identity]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,8 +127,20 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   useEffect(() => {
     if (!selectedPubkey) return;
     let sub: DmSubscription | undefined;
+    const startedSelection = selection.current;
     let cancelled = false;
     setMessages([]);
+    setReply(null);
+    setRecipient('');
+    setText('');
+    setIdentity(null);
+    setReady('loading');
+    setStatus('idle');
+    setError(undefined);
+    setReachNotice(undefined);
+    setDeliveryStatus(undefined);
+    setSenderNames({});
+    nameTasks.current.clear();
     void (async () => {
       // The relay belongs to the backend this read goes to. If the window moves
       // to another backend while it is in flight (another window's reset, which
@@ -106,7 +182,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       void chrome.runtime
         .sendMessage({ type: 'DM_WRAPS_GET' })
         .then((res: { wraps?: GiftWrapEvent[] } | undefined) => {
-          if (cancelled || !res?.wraps?.length) return;
+          if (cancelled || !scope.current() || !res?.wraps?.length) return;
           const decrypted = res.wraps
             .map((w) => decryptWrap(id, w))
             .filter((m): m is DirectMessage => !!m);
@@ -120,7 +196,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
         .catch(() => {});
 
       sub = subscribeDms(id, (dm) => {
-        if (cancelled) return;
+        if (cancelled || !scope.current()) return;
         setMessages((prev) =>
           prev.some((m) => m.id === dm.id)
             ? prev
@@ -136,35 +212,71 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     });
     return () => {
       cancelled = true;
+      if (selection.current === startedSelection) selection.current = { ...startedSelection, generation: startedSelection.generation + 1 };
       sub?.close();
     };
   }, [wallet.mnemonic, wallet.fingerprint, selectedPubkey]);
 
   const send = async () => {
-    if (!identity || !recipient.trim() || !text.trim()) return;
+    if (!identity || !recipient.trim() || !text.trim() || status === 'sending') return;
+    const scope = backendScope(api);
+    const currentSelection = selection.current;
+    const assertCurrent = () => {
+      assertOperationSession(wallet);
+      if (!scope.current() || selection.current !== currentSelection) throw new Error('Messaging identity or backend changed');
+    };
     setStatus('sending');
     setError(undefined);
     setReachNotice(undefined);
+    setDeliveryStatus(undefined);
     try {
+      assertOutgoingChatText(text.trim());
+      const binding = JSON.stringify([wallet.fingerprint, selectedPubkey, scope.url, recipient.trim(), text.trim(), reply?.rumorId]);
+      if (draftAttempt.current?.binding !== binding) draftAttempt.current = { binding, attempt: DmSendAttempt.create() };
+      const attempt = draftAttempt.current.attempt;
       await authorizeOperation('sign', wallet, 'Encrypt, sign, and send this message');
-      // Mine the relay's advertised difficulty. Without it, a message from an
-      // identity this relay has not registered is refused outright, which is
-      // every burner and every freshly created identity.
-      const powBits = (await api.getCapabilities()).data?.messaging?.inbound_pow_bits ?? 0;
-      assertOperationSession(wallet);
-      const sent = await sendDm(identity, recipient.trim(), text.trim(), powBits, () => assertOperationSession(wallet));
+      assertCurrent();
+      const [caps, me] = await Promise.all([api.getCapabilities(), api.getMe()]);
+      assertCurrent();
+      const ownName = me.data?.nostrPubkey === identity.pubkeyHex && me.data.username
+        ? `${me.data.username}@${nip05HomeDomain()}` : undefined;
+      // A name used for a reply is re-resolved and must still name the same key.
+      const peerKey = reply ? dmPeerKey(reply, identity.pubkeyHex) : undefined;
+      const target = peerKey ? senderNames[peerKey]?.verified ?? recipient.trim() : recipient.trim();
+      const sent = await sendDm(identity, target, text.trim(), caps.data?.messaging?.inbound_pow_bits ?? 0,
+        assertCurrent, { attempt, ...(reply?.rumorId ? { replyToId: reply.rumorId } : {}),
+          ...(peerKey ? { expectedRecipientPubkeyHex: peerKey } : {}),
+          ...(ownName ? { senderNip05: ownName } : {}) });
+      assertCurrent();
+      draftAttempt.current = null;
       setText('');
+      setReply(null);
       if (!sent.inboxFound) {
-        setReachNotice(
-          "Sent to this server's relay. We couldn't find where this person receives " +
-            'messages, so if they use a different Smirk server they will not see it. ' +
-            'Message them by their name@domain address instead.',
-        );
+        setReachNotice('Accepted by this server’s relay. The recipient’s inbox could not be found. For another server, use their name@domain address.');
+      } else if (sent.senderCopyStored === false) {
+        setDeliveryStatus('Accepted by the recipient’s relay. The sent-history copy could not be stored. Do not resend.');
+      } else {
+        setDeliveryStatus('Accepted by the recipient’s relay. This is not a read receipt.');
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Send failed');
+      if (scope.current() && selection.current === currentSelection) {
+        setError(e instanceof Error ? e.message : 'Send failed');
+        setCooldownMs(dmChatStatus(identity.pubkeyHex).retryAfterMs);
+      }
+    } finally {
+      if (scope.current() && selection.current === currentSelection) setStatus('idle');
     }
-    setStatus('idle');
+  };
+
+  const startReply = (message: DirectMessage) => {
+    const key = identity ? dmPeerKey(message, identity.pubkeyHex) : undefined;
+    if (!key || !message.rumorId) return;
+    setReply(message);
+    setRecipient(encodeNpub(Uint8Array.from(key.match(/../g)!, (x) => parseInt(x, 16))));
+    setError(undefined);
+    setReachNotice(undefined);
+    setDeliveryStatus(undefined);
+    document.querySelector<HTMLTextAreaElement>('[data-testid="dm-text-input"]')?.focus();
   };
 
   return (
@@ -239,36 +351,19 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
               data-testid="dm-recipient-input"
               placeholder="npub1… or name@domain"
               value={recipient}
+              readOnly={!!reply}
               onInput={(e) => setRecipient((e.target as HTMLInputElement).value)}
               style={settingsInputStyle}
             />
-            <textarea
-              data-testid="dm-text-input"
-              placeholder="Message"
-              value={text}
-              onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-              rows={2}
-              style={{ ...settingsInputStyle, resize: 'vertical' }}
-            />
-            <button
-              data-testid="dm-send-btn"
-              onClick={() => void send()}
-              disabled={status === 'sending' || ready !== 'on' || !recipient.trim() || !text.trim()}
-              style={{
-                padding: '8px 14px',
-                background: 'var(--smirk-accent, #6366f1)',
-                border: 'none',
-                borderRadius: 6,
-                color: 'var(--smirk-accent-fg, #fff)',
-                fontFamily: 'inherit',
-                fontSize: 13,
-                cursor: status === 'sending' ? 'default' : 'pointer',
-                opacity: status === 'sending' ? 0.7 : 1,
-                alignSelf: 'flex-start',
-              }}
-            >
-              {status === 'sending' ? 'Sending…' : 'Send'}
-            </button>
+            {reply && (
+              <div data-testid="dm-reply-preview" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 12 }}>
+                <div>Replying to {senderNames[reply.fromPubkeyHex]?.verified ?? reply.fromNpub}</div>
+                <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 72, overflow: 'auto' }}>{reply.text}</div>
+                <button type="button" data-testid="dm-reply-cancel" onClick={() => setReply(null)}>Cancel reply</button>
+              </div>
+            )}
+            <DmComposer text={text} onText={setText} onSend={() => void send()}
+              disabled={ready !== 'on' || !recipient.trim()} sending={status === 'sending'} cooldownMs={cooldownMs} />
           </div>
 
           {error && (
@@ -276,6 +371,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
               {error}
             </div>
           )}
+          {deliveryStatus && !error && <div data-testid="messages-delivery-status" role="status" style={{ fontSize: 12, marginTop: 8 }}>{deliveryStatus}</div>}
           {reachNotice && !error && (
             <div
               data-testid="messages-reach-notice"
@@ -289,10 +385,18 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
             {messages.length === 0 ? (
               <p style={{ fontSize: 12, opacity: 0.5 }}>No messages yet.</p>
             ) : (
-              messages.map((m) => (
-                <div
+              messages.map((m) => {
+                const name = senderNames[m.fromPubkeyHex];
+                const display = formatNostrAuthority({ npub: m.fromNpub, nip05: name?.verified,
+                  verified: !!name?.verified, homeDomain: nip05HomeDomain() });
+                const parent = identity ? dmReplyParent(m, messages, identity.pubkeyHex) : undefined;
+                const peer = identity ? dmPeerKey(m, identity.pubkeyHex) : undefined;
+                return <div
                   key={m.id}
                   data-testid="message-item"
+                  id={`dm-${m.rumorId ?? m.id}`}
+                  data-message-id={m.rumorId ?? ''}
+                  data-reply-to={m.replyToId ?? ''}
                   style={{
                     padding: '8px 10px',
                     background: 'rgba(255,255,255,0.04)',
@@ -309,13 +413,32 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
                       wordBreak: 'break-all',
                     }}
                   >
-                    {m.fromNpub}
+                    <span title={display.title}>{m.fromPubkeyHex === identity?.pubkeyHex ? 'You' : display.label}</span>
                   </div>
-                  <div data-testid="message-text" style={{ fontSize: 13, marginTop: 2 }}>
+                  {display.verified && <span aria-label="Verified name">✓</span>}
+                  {m.fromPubkeyHex === identity?.pubkeyHex && peer && <div data-testid="message-recipient" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>
+                    To {senderNames[peer]?.verified ?? encodeNpub(Uint8Array.from(peer.match(/../g)!, (x) => parseInt(x, 16)))}
+                  </div>}
+                  <span>
+                    <CopyableNpub value={m.fromNpub} display="copy npub" testid="message-copy-npub" style={{ fontSize: 10 }} />
+                  </span>
+                  {name?.hint && !name.verified && name.hint.split('@')[1] !== nip05HomeDomain() && (
+                    <button type="button" data-testid="message-verify-handle" onClick={() => void verifySender(m.fromPubkeyHex, name.hint!, true)}>
+                      Verify name with {name.hint.split('@')[1]}
+                    </button>
+                  )}
+                  {name?.error && <div role="status" style={{ fontSize: 11 }}>{name.error}</div>}
+                  {m.replyToId && (
+                    <div data-testid="message-parent" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 11 }}>
+                      {parent ? <a href={`#dm-${parent.rumorId}`}>{parent.text.slice(0, 240)}</a> : 'Reply to a message not loaded in this inbox'}
+                    </div>
+                  )}
+                  <div data-testid="message-text" style={{ fontSize: 13, marginTop: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {m.text}
                   </div>
-                </div>
-              ))
+                  <button type="button" data-testid="message-reply-btn" disabled={!m.rumorId || status === 'sending'} onClick={() => startReply(m)}>Reply</button>
+                </div>;
+              })
             )}
           </div>
         </>

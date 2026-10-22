@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-13 · Applies to: Smirk client source
 
 Three layers, each catching a different class of bugs. Each layer requires
 the previous one to be green before it's worth running.
@@ -51,7 +51,7 @@ test module per file:
 | `crates/btc-ext/` | BIP84/BIP86 derivation, PSBT build + sign + extract, fee estimation |
 | `crates/secp256k1zkp/` | covered via `cargo test`; mostly the C lib's own self-tests |
 | `crates/smirk-wasm/` | exposed Monero/Wownero/Grin functions, subaddress derivation and key-image guards, atomic-amount string deserialization, outgoing view-key freshness |
-| `crates/swap-core/` | placeholder |
+| `crates/swap-core/` | Disabled BasicSwap codec, connection messages, encrypted outbox and browser bindings; explicit feature checks in CI |
 
 **Conventions per module:**
 - Round-trip tests for every (encode, decode) pair
@@ -95,7 +95,7 @@ Runs via `make wasm-smoke` (which builds the Node-target bundle first).
 
 ## Layer 2: cross-implementation interop (per release candidate)
 
-**Status: active for Grin; planned for other chains.** The
+**Status: implemented Grin primitives and a fundless BasicSwap message subset.** The
 grin-ext crate runs `grin_wallet_libwallet` (a pinned rev of the
 jwinterm/grin-wallet fork, resolving to 5.4.0-alpha.1) and
 `grin_keychain` (declared 5.3.3, resolving to 5.4.0) as
@@ -149,6 +149,15 @@ circular, so the proofs come from grin's reference code.
 Dev-deps don't ship in the production WASM bundle: `grin_wallet_libwallet`
 is a `[dev-dependencies]` entry, used by `cargo test` only.
 
+### BasicSwap browser interoperability
+
+Required source CI runs the separate `npm run test:basicswap -w @smirk/e2e`
+suite in Chromium and Firefox. It covers storage, compiled Rust/WASM, the worker
+runtime and a pinned upstream Nostr transport process. It supplies L0-L2 message
+and recovery evidence, not wallet settlement qualification. The
+[E2E owner](../packages/e2e/README.md#basicswap-native-swaps-v032-qualification)
+defines invocation, implemented coverage and the additional v0.3.2 release cases.
+
 ### Upstream fixtures (committed, expand as bugs are found)
 
 We also commit real-world output from `grin-wallet` / Grim:
@@ -201,8 +210,9 @@ Automated: `npm run e2e -w @smirk/e2e` builds the extension
 (`packages/e2e/scripts/build-extension.sh`) and runs the Playwright
 specs in `packages/e2e/tests/` against `BACKEND_URL`. Run the suite
 through the package scripts. The obsolete GitHub E2E workflows have been
-removed. The Gitea workflows do not currently run this suite, so a release needs an
-explicit recorded E2E run; unit CI does not supply that evidence. Keep the
+removed. Gitea runs the fundless BasicSwap source suite separately, but not this
+packaged-wallet suite. A release needs an explicit recorded E2E run; source CI
+does not supply package or settlement evidence. Keep the
 configured private reporter and skip guard. Reporter overrides, screenshots,
 traces and video capture are refused because wallet tests handle recovery
 phrases and passwords. The reporter records test status without page snapshots,
@@ -293,4 +303,12 @@ rather than the shell, so it needs the Node version CI pins (22).
 The unit gate runs the eight packages listed explicitly in
 `.gitea/workflows/ci.yml`; add new packages to that list. They are
 listed rather than filtered because npm has no workspace exclusion and
-`@smirk/e2e` needs a browser and a backend, so it belongs to Layer 3.
+the packaged-wallet `@smirk/e2e` tests need a browser and backend. The separately
+selected BasicSwap source suite uses loopback fixtures and runs in required CI.
+
+## Verification checklist
+
+- [ ] Run the checks appropriate to the changed layer and feature flags.
+- [ ] Separate source fixtures from package, service and chain evidence.
+- [ ] Record actual case execution, refusals and unavailable prerequisites.
+- [ ] Keep native swaps closed until the E2E owner's pair and recovery criteria pass.

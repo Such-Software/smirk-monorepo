@@ -1,10 +1,12 @@
 # Peer-to-peer swap interaction design
 
-> Status: draft · Updated 2026-10-10 · Applies to: Smirk extension and desktop clients
+> Status: draft · Updated 2026-10-17 · Applies to: Smirk extension and desktop clients
 
-This document owns the proposed P2P interaction and recovery contract. The
-[protocol implementation](swap-core.md) currently provides an offline message
-prototype. No P2P wallet flow, relay adapter or settlement capability is enabled.
+This document owns the proposed P2P interaction and recovery contract.
+[Native settlement](SWAP_SETTLEMENT.md) owns the implementation sequence and
+pair-specific qualification. The [protocol implementation](swap-core.md) provides disabled messaging, public
+verification, transaction graph and persistence primitives. No P2P wallet
+settlement capability is enabled.
 The initial design supports both taking and publishing offers. Browse offers
 and My offers share the same settlement, progress and recovery contract.
 
@@ -216,6 +218,9 @@ provides no durability, relay delivery, peer consent or funding authority.
 be promoted to an executable quote or funded session by a UI cast.
 
 ## Qualification checklist
+
+The [BasicSwap E2E qualification contract](../packages/e2e/README.md#basicswap-native-swaps-v032-qualification)
+owns the source suite and required packaged-wallet release scenarios.
 
 - [ ] Review the offer, funding and recovery screens at extension and desktop widths.
 - [ ] Verify keyboard navigation, screen-reader status updates, balance masking and themes.

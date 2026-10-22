@@ -24,7 +24,14 @@ export interface MessagingProvider {
      * nothing. Read it from the backend's advertised `inbound_pow_bits`.
      */
     powBits?: number;
-  }): Promise<void>;
+    replyToId?: string;
+    senderNip05?: string;
+    /** Separate sender-addressed copy, never the recipient envelope. */
+    senderRelays?: string[];
+    senderPowBits?: number;
+    /** Recheck custody before signing a separate history copy after delivery. */
+    assertSession?: () => void;
+  }): Promise<{ senderCopyStored: boolean } | void>;
 
   /**
    * Publish an ALREADY-BUILT gift-wrap (kind 1059) to `relays`. Unlike
@@ -74,6 +81,9 @@ export interface MessagingProvider {
     relays: string[];
     inboxRelays: string[];
   }): Promise<void>;
+
+  /** Signed kind-0 name hint for this exact author, on already configured relays. */
+  querySenderNip05?(params: { pubkeyHex: string; relays: string[] }): Promise<string | undefined>;
 
   /** Release relay connections. */
   close(): void;

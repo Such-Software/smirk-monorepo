@@ -11,7 +11,7 @@
  */
 
 import './_chrome-stub'; // MUST be first: installs chrome.storage before singletons.ts loads.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
@@ -20,6 +20,7 @@ import {
   getTipKeyBackup,
   decryptTipKeyBackup,
   decryptTipKeyBackupFragment,
+  TipKeyBackupReadError,
   type TipKeyBackup,
 } from '../tip-key-backup';
 
@@ -113,4 +114,25 @@ test('a directed (non-public) tip stores no fragment at all', async () => {
   assert.equal(raw.urlFragmentCiphertextHex, undefined);
   assert.equal(raw.urlFragmentEncoded, undefined);
   assert.equal(decryptTipKeyBackupFragment(raw, BTC_PRIV), null);
+});
+
+
+test('an unlocked wallet key does not recreate an absent tip backup', async () => {
+  const tipId = 'tip-absent-on-this-device';
+  assert.equal(await getTipKeyBackup(tipId, BTC_PRIV), null);
+  assert.equal((await chrome.storage.local.get(storageKeyFor(tipId)))[storageKeyFor(tipId)], undefined);
+});
+
+test('a failed backup read remains distinct from an absent record', async () => {
+  const detail = 'PUBLIC_STORAGE_FAILURE_DETAIL_MARKER';
+  const read = mock.method(chrome.storage.local, 'get', async () => { throw new Error(detail); });
+  try {
+    await assert.rejects(getTipKeyBackup('tip-unreadable', BTC_PRIV), (failure: unknown) => {
+      assert.ok(failure instanceof TipKeyBackupReadError);
+      assert.equal(failure.message.includes(detail), false);
+      return true;
+    });
+  } finally {
+    read.mock.restore();
+  }
 });

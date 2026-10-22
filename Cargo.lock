@@ -285,6 +285,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "basicswap-desktop-engine"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "httparse",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "swap-core",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "bech32"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4184,16 +4201,27 @@ version = "0.0.1"
 dependencies = [
  "aes",
  "base64 0.22.1",
+ "bitcoin",
  "bs58 0.5.1",
  "cbc",
+ "cc",
+ "chacha20poly1305 0.10.1",
+ "futures",
+ "getrandom 0.2.17",
+ "grin_secp256k1zkp 0.7.15",
  "hex",
  "hmac 0.12.1",
+ "js-sys",
  "k256",
  "rand_chacha 0.3.1",
+ "rand_core 0.6.4",
  "ripemd",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "zeroize",
 ]
 
@@ -4655,6 +4683,16 @@ dependencies = [
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-futures"
+version = "0.4.71"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96492d0d3ffba25305a7dc88720d250b1401d7edca02cc3bcd50633b424673b8"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -5362,6 +5400,7 @@ version = "1.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

@@ -489,8 +489,24 @@ export function derivedKeysUsable(keys: DerivedKeys | undefined): boolean {
 export class WalletKeystore {
   private cached: UnlockedWallet | null = null;
   private lockGeneration = 0;
+  private sessionResources = new AbortController();
 
   constructor(private storage: PlatformStorage) {}
+
+  /** Resource leases belong to this exact live session and end on revocation. */
+  captureSessionSignal(expectedWallet: UnlockedWallet): AbortSignal {
+    this.assertUnlockedWallet(expectedWallet);
+    return this.sessionResources.signal;
+  }
+
+  private revokeSessionResources(): void {
+    const previous = this.sessionResources;
+    // Listeners cannot acquire another lease for the session being revoked.
+    if (this.cached) clearUnlockedWallet(this.cached);
+    this.cached = null;
+    this.sessionResources = new AbortController();
+    previous.abort();
+  }
 
   /** Capture before asynchronous session reads so a later lock invalidates them. */
   captureSessionGeneration(): number {
@@ -505,6 +521,11 @@ export class WalletKeystore {
       || (wallet.sessionExpiresAtMs !== undefined
         && (!Number.isFinite(wallet.sessionExpiresAtMs) || Date.now() >= wallet.sessionExpiresAtMs))) {
       if (wallet !== this.cached) clearUnlockedWallet(wallet);
+      return null;
+    }
+    this.revokeSessionResources();
+    if (generation !== this.lockGeneration) {
+      clearUnlockedWallet(wallet);
       return null;
     }
     this.cached = wallet;
@@ -556,6 +577,11 @@ export class WalletKeystore {
       clearUnlockedWallet(wallet);
       throw new WalletLockedError();
     }
+    this.revokeSessionResources();
+    if (generation !== this.lockGeneration) {
+      clearUnlockedWallet(wallet);
+      throw new WalletLockedError();
+    }
     this.cached = wallet;
     return wallet;
   }
@@ -568,6 +594,11 @@ export class WalletKeystore {
       throw new Error('No wallet to unlock — create one first.');
     }
     const wallet = await unlockKeystore(keystore, password);
+    if (generation !== this.lockGeneration) {
+      clearUnlockedWallet(wallet);
+      throw new WalletLockedError();
+    }
+    this.revokeSessionResources();
     if (generation !== this.lockGeneration) {
       clearUnlockedWallet(wallet);
       throw new WalletLockedError();
@@ -621,6 +652,7 @@ export class WalletKeystore {
     this.lockGeneration += 1;
     if (this.cached) clearUnlockedWallet(this.cached);
     this.cached = null;
+    this.revokeSessionResources();
   }
 
   /** Wipe the keystore entirely. Use for "forget wallet" / re-import. */
@@ -713,6 +745,7 @@ export class WalletKeystore {
       || (this.cached.sessionExpiresAtMs !== undefined && Date.now() >= this.cached.sessionExpiresAtMs)) {
       if (this.cached) clearUnlockedWallet(this.cached);
       this.cached = null;
+      this.revokeSessionResources();
       throw new WalletLockedError();
     }
     return this.cached;

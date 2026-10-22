@@ -12,14 +12,30 @@ authors = ["Smirk Wallet contributors"]
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+default-run = "smirk-desktop"
+
+[features]
+default = []
+# Independent opt-ins. Building the offline enrollment tool does not enable IPC.
+local-swap-native = ["dep:basicswap-desktop-engine", "dep:hex", "dep:sha2", "dep:zeroize", "dep:security-framework"]
+local-swap-engine = ["local-swap-native", "dep:futures", "dep:cc"]
+local-swap-enrollment = ["local-swap-native", "dep:rand_core", "dep:core-foundation", "dep:security-framework-sys"]
+# Explicit operator mode in the same enrollment executable. No default activation.
+local-swap-operator = ["local-swap-engine", "local-swap-enrollment"]
 
 # Binary name surfaced in the bundle and in /usr/bin on Linux installs.
 [[bin]]
 name = "smirk-desktop"
 path = "src/main.rs"
 
+[[bin]]
+name = "smirk-local-swap-enroll"
+path = "src/bin/local-swap-enroll.rs"
+required-features = ["local-swap-enrollment"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = { version = "1", optional = true }
 
 [dependencies]
 # Tauri 2.x — stable feature set. We tried the `unstable` multi-
@@ -39,6 +55,22 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+basicswap-desktop-engine = { path = "../../../crates/basicswap-desktop-engine", optional = true, features = ["engine-control"] }
+futures = { version = "0.3", optional = true }
+hex = { version = "0.4", optional = true }
+sha2 = { version = "0.10", optional = true }
+zeroize = { version = "1.8", optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+security-framework = { version = "=3.7.0", optional = true }
+core-foundation = { version = "=0.10.1", optional = true }
+security-framework-sys = { version = "=2.17.0", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27"
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 # Profile tuning. Tauri's docs recommend lto=true and codegen-units=1
 # for the smallest binary at the cost of build time. We trade a few

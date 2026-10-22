@@ -33,6 +33,7 @@
  */
 
 import { requireRestoreState, registeredRestoreState } from './restore-state';
+import { buildKeysList, importAuthMode, onboardingWalletBirthday, assertRestoreContext, grinRestoreSelection, type OnboardingIntent, type RestoreContext } from './restore-plan';
 import { isNostrIdentityConflict, NOSTR_IDENTITY_CONFLICT } from './nostr-identity-conflict';
 import { legacyBtcRotationProof, legacyMergeAllowed } from './legacy-rotation';
 import { signBitcoinMessage, bytesToHex } from './crypto';
@@ -62,6 +63,9 @@ export interface BootstrapAuthResult {
   isNew: boolean;
   /** Fresh check-restore evidence. Missing cached evidence never admits creation. */
   restoreState?: 'new' | 'existing';
+  /** Import auth is not scan admission; balance/spend callers need the live context. */
+  restorePending?: boolean;
+  creationRequested?: true;
   /** LWS scan-start heights echoed by the backend, if known. */
   xmrStartHeight?: number;
   wowStartHeight?: number;
@@ -80,15 +84,6 @@ export interface BootstrapAuthResult {
  * `checkRestore` returns `keysValid: false` and we silently lose the
  * stored start heights, which is exactly the symptom we just hit.
  */
-function buildKeysList(wallet: UnlockedWallet) {
-  return [
-    { asset: 'btc', publicKey: bytesToHex(wallet.keys.btc.publicKey) },
-    { asset: 'ltc', publicKey: bytesToHex(wallet.keys.ltc.publicKey) },
-    { asset: 'xmr', publicKey: bytesToHex(wallet.keys.xmr.publicSpendKey) },
-    { asset: 'wow', publicKey: bytesToHex(wallet.keys.wow.publicSpendKey) },
-    { asset: 'grin', publicKey: bytesToHex(wallet.keys.grin.publicKey) },
-  ];
-}
 
 /**
  * Sign in (or register if first time) the unlocked wallet against the
@@ -103,11 +98,10 @@ function buildKeysList(wallet: UnlockedWallet) {
  * "now" for an existing wallet, which would silently miss historical
  * balance.
  *
- * If `checkRestore` says the wallet is unknown, it's treated as a fresh
- * registration: we stamp `walletBirthday = now` so the backend has the
- * height to resume from on the next import. (A user importing a
- * non-Smirk seed would land here with the wrong birthday and a missed
- * scan; import callers must apply their selected historical restore height.)
+ * Explicit imports suppress birthday and scan-height writes during auth. Their
+ * selected origins are planned and admitted separately. Ordinary cold unlocks
+ * require an existing matching account; only the Create onboarding flow may
+ * establish a new birthday.
  *
  * Throws if the backend rejects the signature or the network fails.
  * Caller should surface the error to the user: auth is required for
@@ -129,6 +123,11 @@ function buildKeysList(wallet: UnlockedWallet) {
  * accepts during the v0.2 → v0.3 window.
  */
 export interface BootstrapAuthOptions {
+  onboardingIntent?: OnboardingIntent;
+  /** Unix seconds retained before an explicit Create first writes the keystore. */
+  creationBirthday?: number;
+  /** Ordinary unlock must never create this existing keystore on another backend. */
+  requireExistingWallet?: boolean;
   /**
    * Host-provided PoW solver. Receives the bound api client and
    * resolves with the `AltchaPayload` envelope (or `null` on soft
@@ -150,11 +149,16 @@ export async function bootstrapAuth(
   // This sign-in, and the token it mints, belong to the backend `api` points at
   // now. Checked after every await below and again before the token goes in:
   // the client can be re-pointed while a request is in flight.
+  const creationBirthday = onboardingWalletBirthday(options.onboardingIntent, options.creationBirthday, false);
   const pinned = pinBackend(api);
   const keys = buildKeysList(wallet);
 
   const restore = await requireRestoreState(api, { fingerprint: wallet.fingerprint, keys });
   pinned.assertCurrent();
+  if (options.requireExistingWallet && (!restore.exists || restore.keysValid !== true)) throw new Error('This wallet is not registered on the selected server. Review its restore choices before importing.');
+  const onboardingIntent = await importAuthMode(api, { fingerprint: wallet.fingerprint, keys }, options.onboardingIntent, restore);
+  pinned.assertCurrent();
+  const importing = options.onboardingIntent?.kind === 'import';
   const isKnownWallet = restore.exists;
   const xmrStartHeight = isKnownWallet ? restore.xmrStartHeight ?? undefined : undefined;
   const wowStartHeight = isKnownWallet ? restore.wowStartHeight ?? undefined : undefined;
@@ -162,7 +166,7 @@ export async function bootstrapAuth(
   // For an unknown-fingerprint wallet, stamp the birthday now so the
   // backend can hand it back next time. For a known wallet the backend
   // already has it; ignore on resubmission.
-  const walletBirthday = isKnownWallet ? undefined : Math.floor(Date.now() / 1000);
+  const walletBirthday = isKnownWallet || importing ? undefined : creationBirthday;
 
   // ALTCHA proof-of-work.
   //
@@ -210,12 +214,13 @@ export async function bootstrapAuth(
     return api.extensionRegister({
       keys,
       seedFingerprint: wallet.fingerprint,
+      ...(onboardingIntent ? { onboardingIntent } : {}),
       signedTimestamp: timestamp,
       signature,
       ...(rotation ?? {}),
       ...(walletBirthday !== undefined ? { walletBirthday } : {}),
-      ...(xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
-      ...(wowStartHeight !== undefined ? { wowStartHeight } : {}),
+      ...(!importing && xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
+      ...(!importing && wowStartHeight !== undefined ? { wowStartHeight } : {}),
       ...(altchaSolution !== null ? { altchaSolution } : {}),
     });
   };
@@ -263,6 +268,8 @@ export async function bootstrapAuth(
     // backend may nest it under user. Read both so onboarding branches correctly.
     isNew: result.data.isNew ?? result.data.user.isNew ?? false,
     restoreState: isKnownWallet ? 'existing' : 'new',
+    ...(importing ? { restorePending: true } : {}),
+    ...(options.onboardingIntent?.kind === 'create' ? { creationRequested: true as const } : {}),
     ...(scanState.xmrStartHeight != null ? { xmrStartHeight: scanState.xmrStartHeight } : {}),
     ...(scanState.wowStartHeight != null ? { wowStartHeight: scanState.wowStartHeight } : {}),
   };
@@ -417,6 +424,7 @@ export function mergeBalancesKeepLastKnown(
  * asset fails; failures are recorded per-asset on `AssetBalance.error`.
  */
 export interface FetchBalancesOptions {
+  restoreContext?: RestoreContext | undefined;
   /**
    * The operator's restore pricing, straight from `GET /capabilities.restore`.
    *
@@ -569,6 +577,10 @@ export async function fetchAllBalances(
   bootstrap: BootstrapAuthResult,
   options: FetchBalancesOptions = {},
 ): Promise<Balances> {
+  if (bootstrap.restorePending || options.restoreContext) {
+    if (!options.restoreContext || !options.api) throw new Error('Import scan admission is pending. Retry the retained restore choices.');
+    assertRestoreContext(options.restoreContext, options.api, wallet, options.grinRewindHash);
+  }
   // Resolve the restore policy ONCE, preferring what the caller passed but
   // falling back to the cached capabilities. Callers that hold caps in
   // component state race their own first balance fetch; see `api` on
@@ -576,6 +588,9 @@ export async function fetchAllBalances(
   const restorePolicy: RestorePowPolicy | undefined =
     options.restorePolicy ??
     (options.api ? ((await loadCapabilities(options.api))?.restore ?? undefined) : undefined);
+
+  if (options.restoreContext) assertRestoreContext(options.restoreContext, options.api!, wallet, options.grinRewindHash);
+  const notRestored = (asset: string): AssetBalance => ({ confirmed: 0n, pending: 0n, error: `${asset.toUpperCase()} was skipped during import. Restore it explicitly before use.` });
 
   const xmrViewKeyHex = bytesToHex(wallet.keys.xmr.privateViewKey);
   const wowViewKeyHex = bytesToHex(wallet.keys.wow.privateViewKey);
@@ -646,7 +661,9 @@ export async function fetchAllBalances(
     ),
     tap(
       'xmr',
-      visible('xmr')
+      options.restoreContext?.skippedAssets.includes('xmr')
+        ? Promise.resolve(notRestored('xmr'))
+        : visible('xmr')
         ? fetchLwsBalance(
             providers,
             bootstrap.userId,
@@ -655,16 +672,19 @@ export async function fetchAllBalances(
             wallet.addresses.xmr,
             xmrViewKeyHex,
             xmrSpendKeyHex,
-            bootstrap.xmrStartHeight,
+            options.restoreContext ? undefined : bootstrap.xmrStartHeight,
             options.verifyKeyImage,
             options.strictSpentSubaddrIndex === true,
             restorePolicy,
+            options.restoreContext?.assets.xmr?.startHeight ?? undefined,
           )
         : Promise.resolve(zero),
     ),
     tap(
       'wow',
-      visible('wow')
+      options.restoreContext?.skippedAssets.includes('wow')
+        ? Promise.resolve(notRestored('wow'))
+        : visible('wow')
         ? fetchLwsBalance(
             providers,
             bootstrap.userId,
@@ -673,21 +693,27 @@ export async function fetchAllBalances(
             wallet.addresses.wow,
             wowViewKeyHex,
             wowSpendKeyHex,
-            bootstrap.wowStartHeight,
+            options.restoreContext ? undefined : bootstrap.wowStartHeight,
             options.verifyKeyImage,
             options.strictSpentSubaddrIndex === true,
             restorePolicy,
+            options.restoreContext?.assets.wow?.startHeight ?? undefined,
           )
         : Promise.resolve(zero),
     ),
     tap(
       'grin',
-      visible('grin') && options.grinRewindHash
-        ? fetchGrinBalance(
+      options.restoreContext?.skippedAssets.includes('grin')
+        ? Promise.resolve(notRestored('grin'))
+        : visible('grin') && options.grinRewindHash
+        ? options.restoreContext && !options.restoreContext.assets.grin
+          ? Promise.resolve({ confirmed: 0n, pending: 0n, error: 'Grin scan history is unknown on this server. Choose a restore-capable server and an explicit height.' })
+          : fetchGrinBalance(
             providers,
             options.grinRewindHash,
             options.grinPending,
             restorePolicy,
+            options.restoreContext ? grinRestoreSelection(options.restoreContext, options.api!, options.grinRewindHash) : undefined,
           )
         : Promise.resolve(zero),
     ),
@@ -788,6 +814,7 @@ async function fetchLwsBalance(
   verifyKeyImage: KeyImageVerifier | undefined,
   strictSpentIndex: boolean,
   restorePolicy?: RestorePowPolicy | undefined,
+  admittedStartHeight?: number | undefined,
 ): Promise<AssetBalance> {
   // A missing historical height is unknown, not permission to create at tip.
   // Read an existing account without mutation unless an explicit durable
@@ -837,6 +864,10 @@ async function fetchLwsBalance(
   }
   if (result.error || !('data' in result) || !result.data) {
     return { confirmed: 0n, pending: 0n, error: result.error ?? 'Network error' };
+  }
+
+  if (admittedStartHeight !== undefined && (!Number.isSafeInteger(result.data.start_height) || result.data.start_height > admittedStartHeight)) {
+    return { confirmed: 0n, pending: 0n, error: `${asset.toUpperCase()} scanner no longer covers the admitted restore origin. Recheck restore admission.` };
   }
 
   // Balance computation:
@@ -976,6 +1007,7 @@ async function fetchGrinBalance(
   rewindHash: string,
   overlay: GrinPendingOverlay | undefined,
   restorePolicy?: RestorePowPolicy | undefined,
+  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
 ): Promise<AssetBalance> {
   // Tip first, then the priced scan, through the one helper every grin scan
   // shares (see `grin-restore-scan.ts`).
@@ -992,6 +1024,7 @@ async function fetchGrinBalance(
     providers.grin(),
     rewindHash,
     restorePolicy,
+    selection,
   );
   if (scanRes.error || !scanRes.data) {
     return { confirmed: 0n, pending: 0n, error: scanRes.error ?? 'Network error' };

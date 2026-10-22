@@ -132,6 +132,8 @@ export interface LwsUnspentOutput {
   index: number;
   global_index: number;
   height: number;
+  /** Unverified backend-reported transaction identity, not funding evidence. */
+  tx_hash?: string;
   rct: string;
   spend_key_images: string[];
   /**
@@ -168,6 +170,8 @@ export interface LwsHistoryEntry {
   height: number;
   timestamp: string;
   is_pending: boolean;
+  /** Unverified backend-reported value; absent is unknown and zero is not source proof. */
+  unlock_time?: number;
   total_received: string;
   spent_outputs: LwsSpentOutput[];
   payment_id?: string;

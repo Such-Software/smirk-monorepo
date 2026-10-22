@@ -18,10 +18,13 @@
  * `@smirk/wasm` provides the crypto; this glue is platform-side.
  */
 
+import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeControlledResult, preparedSend, submitControlled, utxoTransactionId, type AdmittedSend, type ControlledSend } from './send-broadcast-checkpoint';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import {
   chainProviders,
+  api,
+  smirkBackendBinding,
   applyRelayFloor,
   btcLtcFreshAddrsEnabled,
   UtxoAddressBook,
@@ -285,6 +288,7 @@ async function sendBtcLtc(
    * a swap deposit is an exact amount the quote was priced on.
    */
   memo?: string,
+  controlled?: AdmittedSend,
 ): Promise<SendSubmitResult> {
   if (memo !== undefined && sweep) {
     return { ok: false, error: 'A swap deposit cannot be a sweep. Enter the quoted amount.' };
@@ -345,7 +349,7 @@ async function sendBtcLtc(
       const active = fetchedUtxos.map((u) => u.address).filter((a): a is string => !!a);
       if (active.length > 0) await recordUtxoActivity(book, refs, active);
     } catch (e) {
-      console.warn('[smirk] utxo activity record failed', e);
+      if (!controlled) console.warn('[smirk] utxo activity record failed', e);
     }
   } else {
     const utxosResp = await chainProviders.utxo(asset).listOutputs(fromAddress);
@@ -414,6 +418,9 @@ async function sendBtcLtc(
     }
   }
 
+  if (controlled) {
+    try { controlled.assertCurrent(); } catch (error) { return controlledFailure(error); }
+  }
   assertOperationSession(wallet);
   let txHex: string;
   if (wallet.sessionSecrets?.[asset]) {
@@ -501,6 +508,23 @@ async function sendBtcLtc(
 
   }
 
+  let txid: string;
+  if (controlled) {
+    try {
+      if (![selection.recipientSat, selection.feeSat, ...selection.inputs.map((i) => i.value)].every(Number.isSafeInteger)) throw new Error('unsafe atomic amount');
+      txid = utxoTransactionId(txHex);
+      const statement = preparedSend(controlled, {
+        asset, walletFingerprint: wallet.fingerprint, sourceAddress: fromAddress,
+        destination: toAddress, amountAtomic: String(selection.recipientSat), feeAtomic: String(selection.feeSat),
+        inputIds: selection.inputs.map((i) => `${i.txid}:${i.vout}`), signedWire: txHex, txid,
+      });
+      const result = await submitControlled(controlled, statement, async () => {
+        const response = await chainProviders.utxo(asset).broadcast(txHex);
+        return !response.error && response.data?.txid === txid;
+      });
+      if (!result.ok) return result;
+    } catch (error) { return controlledFailure(error); }
+  } else {
   // 7. Broadcast. On failure, dump tx hex + the inputs/recipient/change/fee
   //    to the browser console so we can decode the raw tx offline
   //    (`bitcoin-cli decoderawtransaction <hex>` or
@@ -524,11 +548,14 @@ async function sendBtcLtc(
     return { ok: false, error: broadcast.error ?? 'Broadcast failed' };
   }
 
+  txid = broadcast.data.txid;
+  }
+
   // Record the destination. It is recoverable from the chain for a UTXO send,
   // but only by someone who already knows which output was the recipient's and
   // which was change, so the wallet keeps its own answer.
   recordSendFor(wallet, {
-    txid: broadcast.data.txid,
+    txid,
     asset,
     destination: toAddress,
     amountAtomic: String(selection.recipientSat),
@@ -538,7 +565,7 @@ async function sendBtcLtc(
 
   return {
     ok: true,
-    txid: broadcast.data.txid,
+    txid,
     amountAtomic: BigInt(selection.recipientSat),
     feeAtomic: BigInt(selection.feeSat),
     inputs: selection.inputs.map((i) => `${i.txid}:${i.vout}`),
@@ -610,6 +637,7 @@ async function sendXmrWow(
    * an exact amount the quote was priced on.
    */
   memo?: string,
+  controlled?: AdmittedSend,
 ): Promise<SendSubmitResult> {
   const fromAddress = wallet.addresses[asset];
   if (!fromAddress) {
@@ -676,7 +704,7 @@ async function sendXmrWow(
       // Failure to compute key image is unusual; fall back to treating
       // this output as spent to be safe (would rather skip than risk
       // double-spend rejection at submit).
-      console.warn('[smirk send xmr/wow] key-image compute failed; skipping output', {
+      if (!controlled) console.warn('[smirk send xmr/wow] key-image compute failed; skipping output', {
         global_index: out.global_index,
         error: e instanceof Error ? e.message : String(e),
       });
@@ -875,6 +903,7 @@ async function sendXmrWow(
     tx_key?: string;
   };
   try {
+    controlled?.assertCurrent();
     assertOperationSession(wallet);
     const signedJson = wasmMonero.signTransaction(JSON.stringify(params));
     signed = parseWasmResult<{
@@ -888,6 +917,21 @@ async function sendXmrWow(
     return { ok: false, error: `Sign tx failed: ${e instanceof Error ? e.message : String(e)}` };
   }
 
+  if (controlled) {
+    try {
+      if (!Number.isSafeInteger(signed.fee) || signed.fee < 0) throw new Error('unsafe atomic fee');
+      const statement = preparedSend(controlled, {
+        asset, walletFingerprint: wallet.fingerprint, sourceAddress: fromAddress,
+        destination: toAddress, amountAtomic: effectiveAmount.toString(), feeAtomic: String(signed.fee),
+        inputIds: selected.map((s) => s.keyImage), signedWire: signed.tx_hex, txid: signed.tx_hash,
+      });
+      const result = await submitControlled(controlled, statement, async () => {
+        const response = await chainProviders.lws(asset).broadcast(signed.tx_hex);
+        return !response.error && response.data?.success === true;
+      });
+      if (!result.ok) return result;
+    } catch (error) { return controlledFailure(error); }
+  } else {
   // 6. Submit. Only the signed tx is sent: the recipient address + amount are NOT
   //    transmitted (the backend broadcasts from the raw tx and no longer uses that
   //    metadata; sending it would leak a sender<->recipient<->amount link to the
@@ -906,6 +950,8 @@ async function sendXmrWow(
       backendError: submit.error,
     });
     return { ok: false, error: submit.error ?? 'Submit failed' };
+  }
+
   }
 
   // Record what only the sender can know. The chain records neither who was
@@ -970,12 +1016,41 @@ export async function send(
     memo?: string;
   },
   excludeInputs: Set<string> = new Set(),
+  control?: ControlledSend,
 ): Promise<SendSubmitResult> {
   const asset = mustGetAsset(fields.fromAssetId);
+  let controlled: AdmittedSend | undefined;
+  if (control) {
+    try {
+      const requested = { assetId: fields.fromAssetId, amount: fields.amountAtomic, destination: fields.toAddress, feeRate: fields.feeRateSatPerVb, sweep: fields.sweep, memo: fields.memo };
+      const backend = api.getBaseUrl();
+      const fingerprint = wallet.fingerprint;
+      const sourceAddress = wallet.addresses[asset.id as 'btc' | 'ltc' | 'xmr' | 'wow'];
+      const provider = asset.id === 'btc' || asset.id === 'ltc' ? chainProviders.utxo(asset.id)
+        : asset.id === 'xmr' || asset.id === 'wow' ? chainProviders.lws(asset.id) : null;
+      if (!provider) return { ok: false, error: 'Controlled send asset unsupported.' };
+      const binding = smirkBackendBinding(provider);
+      if (binding?.client !== api || binding.asset !== asset.id || provider.asset !== binding.asset) return { ok: false, error: 'Controlled send requires the reviewed default backend provider.' };
+      controlled = admitControlledSend(control, fingerprint, backend, () => {
+        try { assertOperationSession(wallet); } catch { throw new CheckpointRefusal('active_wallet_unavailable'); }
+        const current = asset.id === 'btc' || asset.id === 'ltc' ? chainProviders.utxo(asset.id)
+          : chainProviders.lws(asset.id as 'xmr' | 'wow');
+        if (fields.fromAssetId !== requested.assetId || fields.amountAtomic !== requested.amount || fields.toAddress !== requested.destination || fields.feeRateSatPerVb !== requested.feeRate || fields.sweep !== requested.sweep || fields.memo !== requested.memo) throw new CheckpointRefusal('controlled_request_changed');
+        if (current !== provider || current.asset !== binding.asset || smirkBackendBinding(current) !== binding || api.getBaseUrl() !== backend || wallet.fingerprint !== fingerprint
+          || wallet.addresses[asset.id as 'btc' | 'ltc' | 'xmr' | 'wow'] !== sourceAddress) throw new CheckpointRefusal('controlled_binding_changed');
+      }, { asset: asset.id as 'btc' | 'ltc' | 'xmr' | 'wow', sourceAddress, destination: fields.toAddress, requestedAmountAtomic: fields.amountAtomic.toString(), sweep: fields.sweep });
+    } catch (error) { return controlledFailure(error); }
+  }
+
   try {
     await authorizeOperation('send', wallet, `Send ${asset.ticker} to ${fields.toAddress}`);
   } catch (error) {
+    if (controlled) return controlledFailure(new CheckpointRefusal('authorization_refused'));
     return { ok: false, error: error instanceof Error ? error.message : 'Send confirmation failed.' };
+  }
+
+  if (controlled) {
+    try { await controlled.admit(); } catch (error) { return controlledFailure(error); }
   }
 
   if (asset.id === 'btc' || asset.id === 'ltc') {
@@ -983,7 +1058,7 @@ export async function send(
     // an at-floor Electrum estimate (e.g. 1.0 sat/vB) is rejected by
     // network rules. The SendWizard already floors for display; this is
     // the defensive backstop for non-wizard callers (tip funding, dapp).
-    return sendBtcLtc(
+    const submitted = sendBtcLtc(
       wallet,
       asset.id,
       fields.amountAtomic,
@@ -992,7 +1067,9 @@ export async function send(
       fields.sweep,
       excludeInputs,
       fields.memo,
+      controlled,
     );
+    return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }
 
   if (fields.memo !== undefined && asset.id !== 'btc' && asset.id !== 'ltc' && asset.id !== 'xmr') {
@@ -1007,7 +1084,7 @@ export async function send(
     // comes from LWS (per_byte_fee / fee_mask); wizard's
     // feeRateSatPerVb is deliberately ignored. `sweep` is honored:
     // selects every spendable output, recipient gets sum − fee.
-    return sendXmrWow(
+    const submitted = sendXmrWow(
       wallet,
       asset.id,
       fields.amountAtomic,
@@ -1015,7 +1092,9 @@ export async function send(
       excludeInputs,
       fields.sweep,
       fields.memo,
+      controlled,
     );
+    return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }
 
   // Stub for assets we haven't wired yet (Grin). Returning an explicit

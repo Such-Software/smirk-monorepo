@@ -1,8 +1,8 @@
 # Grin
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-15 · Applies to: Smirk client source
 
-Smirk's Grin / Mimblewimble support is implemented from primitives in `crates/grin-ext/` so we own the protocol layer end-to-end and can extend it with features (atomic-swap adaptor signatures, NRD-kernel time-locks, custom slate workflows) that don't exist in upstream `grin-wallet`.
+Smirk's Grin support is implemented in `crates/grin-ext/`. The crate covers key derivation, slate exchange, transaction construction and experimental adaptor-signature primitives. Kernel encoding support, including NRD, does not establish network activation or a complete swap protocol.
 
 The legacy [smirk-extension](https://github.com/Such-Software/smirk-extension) v0.2.x ships Grin support via vendored MWC-Wallet WebAssembly, which has been validated against the official `grin-wallet` GUI (a Smirk seed restored in `grin-wallet` recovers the same funds). `crates/grin-ext/` is the production Grin implementation: the v0.3 extension routes every slate ceremony through it, and byte-level parity is held by the cross-validation suite against `grin_wallet_libwallet` (see `crates/grin-ext/tests/README.md`). The v0.3 monorepo (`packages/extension`) is the canonical client going forward; `smirk-extension` is kept frozen as the migration source.
 
@@ -52,7 +52,7 @@ Crypto primitives are well-tested upstream; we don't reimplement them. Protocol 
 | Slatepack codec: age encryption to recipient slatepack address (mode 1) | ✅ Done: encrypt/decrypt round-trip via age::Encryptor; ed25519↔X25519 conversion matches grin-wallet (SHA-512 → first 32 bytes for the secret, Edwards→Montgomery for the pubkey). Empty encrypted_meta block; populating with sender/recipients is a follow-up. |
 | NRD kernel construction (sig message + v2 wire format for plain / coinbase / height-locked / NRD) | ✅ Done: sig msg composes with Schnorr round-trip; range-checked (NRD relative_height ∈ [1, 10080]) |
 | Multi-party Schnorr aggregation (Grin-style aggsig: partial sign + verify + aggregate, no key-coefficient tweaks) | ✅ Done: 2-party + 3-party round-trip tests pass |
-| Adaptor-signature variants of slate signing | ✅ Done: Schnorr adaptor sign/verify/complete/extract over secp256k1; full 2-party atomic-swap round-trip tested end-to-end (Bob's adaptor partial → Alice verifies → completion with `t` → aggregation → final Schnorr verifies → watcher extracts `t`) |
+| Adaptor-signature primitives | Experimental: completion and extraction account for the effective nonce QR-Y sign and validate the agreed adaptor point. Fundless tests cover both sign branches, Grin C aggsig verification, and recovery from an aggregate signature. No wallet swap execution or refund protocol is enabled. |
 | Switch-commitment-aware blind derivation (BIP32 child key → `blind_switch` with the J generator from secp256k1-zkp) | ✅ Done: Grin Hard Fork 2 consensus requirement; byte-equivalent with `grin_keychain::ExtKeychain::derive_key` across 5 cross-validation cases |
 | Slate v4 compact-binary serialization (`SlatepackBin` wire format) | ✅ Done: `crates/grin-ext/src/slate_bin.rs` ported from `grin_wallet_libwallet::v4_bin`; binary round-trip verified against the official library |
 | **6 high-level wallet orchestrators** in `crates/grin-ext/src/wallet_flows.rs` | ✅ Done: `create_send_transaction`, `sign_incoming_send_slate`, `finalize_send_slate`, `create_invoice`, `sign_invoice`, `finalize_invoice`. Each takes wallet-level params (extended priv key, inputs, amount, fee) and returns slate + context + tx_bytes. Mirror the XMR/WOW pattern where Rust does the signing but TS does the orchestration |
@@ -394,9 +394,9 @@ Available now in `crates/smirk-wasm/src/grin/` (organized into submodules: `keys
 | `grin_receiver_round_s2(s1_slate_json, output_blind, kernel_nonce, bp_rewind_nonce, bp_private_nonce)` | `JSON: { slate_json, context }`, produces an S2 slate (with receiver's output commitment + range proof + partial sig) and the private context the receiver retains |
 | `grin_sender_finalize_s3(s2_slate_json, slate_id, amount, fee, kernel_kind, lock_height?, relative_height?, sender_blind_excess, kernel_offset, kernel_nonce)` | `JSON: { slate_json, final_signature_hex }`, produces the S3 slate + the verified 64-byte aggregate kernel signature |
 | `grin_adaptor_partial_sign(sk, nonce, R_total_no_t, P_total, T, msg)` | `hex`: adaptor partial signature (incomplete; completable with the secret `t` where T = t·G) |
-| `grin_adaptor_partial_verify(s', R_i, P_i, R_total_no_t, P_total, T, msg)` | `bool`: true if the adaptor partial WILL complete to a valid normal partial when combined with `t` |
-| `grin_adaptor_complete(s', t)` | `hex`: completed partial scalar; aggregates with other partials into a normal final signature |
-| `grin_adaptor_extract_secret(s_completed, s')` | `hex`: recover the adaptor secret `t` from a completed partial; used by atomic-swap watchers once the counterparty publishes |
+| `grin_adaptor_partial_verify(s', R_i, P_i, R_total_no_t, P_total, T, msg)` | `bool`: verify the presignature share in the agreed context |
+| `grin_adaptor_complete(s_prime, t, R_total_no_t, T)` | `hex`: QR-sign-adjusted completion scalar; requires `t*G == T` and the agreed nonce |
+| `grin_adaptor_extract_secret(s_completed, s_prime, R_total_no_t, T)` | `hex`: recovered `t`, checked against `T`; for an on-chain aggregate scalar, supply the aggregate presignature scalar |
 | `grin_slate_to_transaction_bytes(s3_slate_json, sender_inputs_concat_hex, sender_change_outputs_json, aggregated_signature)` | `hex`: broadcastable Grin TX wire bytes |
 | `grin_pubkey_to_commitment(pubkey_hex)` | `hex`: convert a 33-byte secp256k1 pubkey to a Grin Pedersen commitment (prefix swap from 0x02/0x03 to 0x08/0x09) |
 | `grin_receiver_init_i1(slate_id, amount, fee, kernel_kind, ...)` | `JSON: { slate_json, context }`, invoice-flow receiver init (I1) |

@@ -279,13 +279,30 @@ export const grin = {
       adaptorPointTHex,
       messageHex,
     ),
-  adaptorComplete: (adaptorPartialSHex: string, adaptorSecretTHex: string): string =>
-    wasm.grin_adaptor_complete(adaptorPartialSHex, adaptorSecretTHex),
-  adaptorExtractSecret: (
-    completedPartialSHex: string,
+  adaptorComplete: (
     adaptorPartialSHex: string,
+    adaptorSecretTHex: string,
+    publicNonceTotalNoTHex: string,
+    adaptorPointTHex: string,
   ): string =>
-    wasm.grin_adaptor_extract_secret(completedPartialSHex, adaptorPartialSHex),
+    wasm.grin_adaptor_complete(
+      adaptorPartialSHex,
+      adaptorSecretTHex,
+      publicNonceTotalNoTHex,
+      adaptorPointTHex,
+    ),
+  adaptorExtractSecret: (
+    completedScalarHex: string,
+    presignatureScalarHex: string,
+    publicNonceTotalNoTHex: string,
+    adaptorPointTHex: string,
+  ): string =>
+    wasm.grin_adaptor_extract_secret(
+      completedScalarHex,
+      presignatureScalarHex,
+      publicNonceTotalNoTHex,
+      adaptorPointTHex,
+    ),
 
   // ---- Slate v4
   slateRoundTrip: (slateJson: string): string => wasm.grin_slate_round_trip(slateJson),

@@ -123,6 +123,7 @@ export async function writeBootstrapCache(entry: {
 /** Cached login state cannot replay the initial permission to create at tip. */
 function withoutNewWalletAdmission(bootstrap: BootstrapAuthResult): BootstrapAuthResult {
   const projected = { ...bootstrap };
+  delete projected.creationRequested;
   if (projected.restoreState === 'new') delete projected.restoreState;
   return projected;
 }

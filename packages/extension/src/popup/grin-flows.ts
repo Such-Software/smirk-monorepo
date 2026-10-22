@@ -39,6 +39,8 @@ import {
   chainProviders,
   loadGrinRestorePolicy,
   pricedGrinScan,
+  grinRestoreSelection,
+  type RestoreContext,
   GrinPendingOverlay,
   selectSendChannel,
   type CapabilitiesApi,
@@ -182,6 +184,7 @@ function augmentDearmorError(e: unknown, armored: string): Error {
 
 /** Dependencies for a scan-based spendable resolution. */
 export interface GrinScanDeps {
+  restoreContext?: RestoreContext | undefined;
   /** Mnemonic: derives ext keys for `identifyOutput`. Never logged. */
   mnemonic: GrinKeySource;
   /** View-only credential for the scan (see {@link grinRewindHashFromMnemonic}). */
@@ -234,6 +237,7 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
   // v0.3.0 while the balance read fine. Resolve the policy by awaiting the
   // cached capabilities, never a synchronous peek, and refuse rather than send
   // a scan we cannot price.
+  const selection = deps.restoreContext ? grinRestoreSelection(deps.restoreContext, deps.api ?? api, deps.rewindHash) : undefined;
   const restorePolicy = await loadGrinRestorePolicy(deps.api ?? api);
   if (!restorePolicy) {
     throw new Error(
@@ -245,6 +249,7 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
     chainProviders.grin(),
     deps.rewindHash,
     restorePolicy,
+    selection,
   );
   if (scanRes.error || !scanRes.data) {
     throw new Error(`Failed to scan Grin outputs: ${scanRes.error ?? 'network error'}`);

@@ -59,6 +59,8 @@ export interface WalletLwsMethods {
         index: number;
         global_index: number;
         height: number;
+        /** Unverified backend-reported transaction identity, not funding evidence. */
+        tx_hash?: string;
         rct: string;
         spend_key_images: string[];
         /**
@@ -106,6 +108,11 @@ export interface WalletLwsMethods {
         height: number;
         timestamp: string;
         is_pending: boolean;
+        /**
+         * Unverified backend-reported value. Missing or malformed stays absent;
+         * even reported zero does not prove the source transaction was unlocked.
+         */
+        unlock_time?: number;
         total_received: string;
         spent_outputs: Array<{
           amount: string;
@@ -154,6 +161,7 @@ export interface WalletLwsMethods {
      * unreadable on a priced backend.
      */
     restorePowNonce?: number,
+    restoreMode?: 'resume' | 'height',
   ): Promise<
     ApiResponse<{ success: boolean; message: string; start_height?: number }>
   >;
@@ -277,10 +285,22 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       // Only asset + tx_hex. The recipient address, amount, and tx_hash are NOT
       // sent: the LWS broadcasts from the raw tx alone, and transmitting them would
       // expose a sender<->recipient<->amount graph to the operator on every send.
-      return client.request(lwsPath(client, 'submit'), {
-        method: 'POST',
-        body: JSON.stringify({ asset, tx_hex: txHex }),
-      });
+      const path = lwsPath(client, 'submit');
+      const init = { method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }) };
+      if (client.getWalletApiStyle() !== 'namespaced') {
+        return client.request<{ success: boolean; status: string }>(path, init);
+      }
+      // The namespaced backend acknowledges submission with {ok: true}.
+      // Normalize it to the provider contract used by controlled sends.
+      const response = await client.request<{ ok: boolean }>(path, init);
+      if (response.error || response.data?.ok !== true) {
+        return {
+          error: response.error ?? 'Transaction submission was not acknowledged',
+          ...(response.status !== undefined ? { status: response.status } : {}),
+          ...(response.code !== undefined ? { code: response.code } : {}),
+        };
+      }
+      return { ...response, data: { success: true, status: 'OK' } };
     },
 
     async getLwsHistory(asset, address, viewKey) {
@@ -299,6 +319,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           timestamp: string;
           is_pending?: boolean;
           mempool?: boolean;
+          unlock_time?: unknown;
           total_received: string;
           spent_outputs?: Array<{
             amount: string;
@@ -332,6 +353,10 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
             height: t.height,
             timestamp: t.timestamp,
             is_pending: t.is_pending ?? t.mempool ?? false,
+            ...(typeof t.unlock_time === 'number'
+              && Number.isSafeInteger(t.unlock_time)
+              && t.unlock_time >= 0
+              ? { unlock_time: t.unlock_time } : {}),
             total_received: t.total_received,
             spent_outputs: t.spent_outputs ?? [],
             ...(t.payment_id !== undefined ? { payment_id: t.payment_id } : {}),
@@ -347,7 +372,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       };
     },
 
-    async registerLws(userId, asset, address, viewKey, startHeight, subaddrCount, restorePowNonce) {
+    async registerLws(userId, asset, address, viewKey, startHeight, subaddrCount, restorePowNonce, restoreMode) {
       const response = await client.request<{
         success?: unknown; ok?: unknown; message?: unknown; start_height?: unknown;
       }>('/wallet/lws/register', {
@@ -358,6 +383,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           address,
           view_key: viewKey,
           start_height: startHeight,
+          ...(restoreMode !== undefined ? { restore_mode: restoreMode } : {}),
           // Omitted unless solved, so an unpriced backend receives exactly the
           // body it received before and the field is absent rather than null.
           ...(restorePowNonce !== undefined ? { restore_pow_nonce: restorePowNonce } : {}),

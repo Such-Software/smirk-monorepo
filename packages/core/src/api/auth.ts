@@ -42,6 +42,7 @@ export interface AuthMethods {
       publicSpendKey?: string;
     }>;
     username?: string;
+    onboardingIntent?: 'import';
     walletBirthday?: number;
     seedFingerprint?: string;
     xmrStartHeight?: number;
@@ -177,6 +178,7 @@ export interface AuthMethods {
     identity: NostrIdentity;
     keys: Array<{ asset: string; publicKey: string; publicSpendKey?: string }>;
     username?: string;
+    onboardingIntent?: 'import';
     walletBirthday?: number;
     seedFingerprint?: string;
     xmrStartHeight?: number;
@@ -282,6 +284,7 @@ export function createAuthMethods(client: ApiClient): AuthMethods {
           })),
           username: params.username,
           wallet_birthday: params.walletBirthday,
+          onboarding_intent: params.onboardingIntent,
           seed_fingerprint: params.seedFingerprint,
           xmr_start_height: params.xmrStartHeight,
           wow_start_height: params.wowStartHeight,
@@ -472,6 +475,7 @@ export function createAuthMethods(client: ApiClient): AuthMethods {
             })),
             username: params.username,
             wallet_birthday: params.walletBirthday,
+          onboarding_intent: params.onboardingIntent,
             seed_fingerprint: params.seedFingerprint,
             xmr_start_height: params.xmrStartHeight,
             wow_start_height: params.wowStartHeight,

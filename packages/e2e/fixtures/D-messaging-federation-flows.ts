@@ -102,15 +102,33 @@ export interface DmOutcome {
   notice: boolean;
   /** The red error text, for an error (static rule text from the relay). */
   error?: string;
+  /** Original validated rumor selected through the Reply control. */
+  replyToId?: string;
 }
 
 /**
  * Compose and send a DM from the Messages screen and wait for the wallet's own
  * verdict: the text box clears on success, or the error line appears.
  */
-export async function sendMessage(w: DWallet, recipient: string, text: string): Promise<DmOutcome> {
+export async function sendMessage(w: DWallet, recipient: string, text: string, replyToText?: string): Promise<DmOutcome> {
   const page = w.page;
-  await w.footage.type(page.getByTestId('dm-recipient-input'), recipient, 'enter the recipient');
+  let replyToId: string | undefined;
+  if (replyToText !== undefined) {
+    const original = messageItem(w, replyToText);
+    await expect(original).toHaveCount(1);
+    replyToId = (await original.getAttribute('data-message-id')) ?? undefined;
+    expect(replyToId, 'Reply must reference a validated rumor identity').toMatch(/^[0-9a-f]{64}$/);
+    await w.footage.tap(original.getByTestId('message-reply-btn'), 'reply to this message');
+    await expect(page.getByTestId('dm-reply-preview')).toContainText(replyToText);
+    // Cancellation must clear the reference; choosing Reply again restores it.
+    await w.footage.tap(page.getByTestId('dm-reply-cancel'), 'cancel the reply');
+    await expect(page.getByTestId('dm-reply-preview')).toHaveCount(0);
+    await w.footage.tap(original.getByTestId('message-reply-btn'), 'reply to this message again');
+    await expect(page.getByTestId('dm-reply-preview')).toContainText(replyToText);
+    await expect(page.getByTestId('dm-recipient-input')).not.toHaveValue('');
+  } else {
+    await w.footage.type(page.getByTestId('dm-recipient-input'), recipient, 'enter the recipient');
+  }
   await w.footage.type(page.getByTestId('dm-text-input'), text, 'write the message');
   const error = page.getByTestId('messages-error');
   const body = page.getByTestId('dm-text-input');
@@ -141,19 +159,41 @@ export async function sendMessage(w: DWallet, recipient: string, text: string): 
   if (verdict === 'error') {
     return { status: 'error', notice, error: ((await error.textContent()) ?? '').trim() };
   }
-  return { status: 'sent', notice };
+  if (replyToId) await expect(page.getByTestId('dm-reply-preview')).toHaveCount(0);
+  return { status: 'sent', notice, ...(replyToId ? { replyToId } : {}) };
 }
 
-/**
- * Assert the open Messages screen shows `text` from `fromNpub`, then hold the
- * result on screen.
- */
-export async function expectMessage(w: DWallet, fromNpub: string, text: string, timeoutMs = 180_000): Promise<void> {
-  const item = w.page.getByTestId('message-item').filter({ hasText: text });
+/** Match the body exactly, so a reply quoting another message cannot shadow it. */
+function messageItem(w: DWallet, text: string): Locator {
+  return w.page.getByTestId('message-item').filter({
+    has: w.page.getByTestId('message-text').and(w.page.getByText(text, { exact: true })),
+  });
+}
+
+export interface DmAuthorityExpectation {
+  handle: string;
+  homeDomain: string;
+  /** Foreign domains are contacted only after the user asks to verify. */
+  foreign?: boolean;
+}
+
+export async function expectMessage(w: DWallet, fromNpub: string, text: string, timeoutMs = 180_000, authority?: DmAuthorityExpectation): Promise<void> {
+  const item = messageItem(w, text);
   await expect(item, 'the message never arrived decrypted in the recipient\'s Messages').toBeVisible({
     timeout: timeoutMs,
   });
-  await expect(item.getByTestId('message-from'), 'the message shows the wrong sender').toHaveText(fromNpub);
+  await expect(item.locator('[data-npub]'), 'the message must retain its authenticated sender key').toHaveAttribute('data-npub', fromNpub);
+  await expect(item.getByTestId('message-copy-npub')).toBeVisible();
+  if (authority) {
+    if (authority.foreign && await appears(item.getByTestId('message-verify-handle'), 3_000)) {
+      await w.footage.tap(item.getByTestId('message-verify-handle'), 'verify the sender handle');
+    }
+    const at = authority.handle.lastIndexOf('@');
+    const name = authority.handle.slice(0, at).toLowerCase();
+    const domain = authority.handle.slice(at + 1).toLowerCase();
+    const label = domain === authority.homeDomain.toLowerCase() ? name : `${name}·${domain}`;
+    await expect(item.getByTestId('message-from'), 'the authenticated sender must show its verified handle').toHaveText(label);
+  }
   await expect(item.getByTestId('message-text'), 'the message text was altered').toHaveText(text);
   await item.scrollIntoViewIfNeeded();
   await w.footage.result('message received');
@@ -194,11 +234,13 @@ export async function deliverDm(opts: {
    * shown as the wallet's error, with nothing stored and nothing received.
    */
   recipientRegistered?: boolean;
+  replyToText?: string;
+  senderAuthority?: DmAuthorityExpectation;
 }): Promise<'delivered' | 'refused'> {
   const { from, to, relayUrl } = opts;
   const inbox = opts.expectInbox ?? (await hasDmInbox(relayUrl, to.pubkeyHex));
   const mark = from.relayGuard.sentWraps.length;
-  const outcome = await sendMessage(from, opts.address, opts.text);
+  const outcome = await sendMessage(from, opts.address, opts.text, opts.replyToText);
   const sent = publishedWraps(from, mark, relayUrl);
   if (opts.recipientRegistered === false) {
     expect(outcome.status, 'the wallet claimed delivery to a recipient the relay does not admit').toBe('error');
@@ -232,7 +274,13 @@ export async function deliverDm(opts: {
       opts.powBits,
     );
   }
-  if (to.wallet) await expectMessage(to.wallet, opts.fromNpub, opts.text);
+  if (to.wallet) {
+    await expectMessage(to.wallet, opts.fromNpub, opts.text, 180_000, opts.senderAuthority);
+    if (outcome.replyToId) {
+      const received = messageItem(to.wallet, opts.text);
+      await expect(received, 'the reply must preserve the selected original rumor reference').toHaveAttribute('data-reply-to', outcome.replyToId);
+    }
+  }
   return 'delivered';
 }
 

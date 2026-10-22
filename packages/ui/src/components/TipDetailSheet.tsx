@@ -28,6 +28,8 @@ export interface TipDetail {
   status: string;
   fundingConfirmations: number;
   confirmationsRequired: number;
+  /** Backend receipt/amount verification, absent for unknown or local-only rows. */
+  isClaimable?: boolean;
 }
 
 export type TimelineState = 'done' | 'current' | 'todo' | 'failed';
@@ -37,10 +39,27 @@ export interface TimelineStep {
   detail?: string;
 }
 
+/** Counts describe funding depth; readiness also requires backend claimability. */
+export function tipFundingPresentation(t: Pick<TipDetail, 'status' | 'fundingConfirmations' | 'confirmationsRequired' | 'isClaimable'>) {
+  const countKnown = Number.isSafeInteger(t.fundingConfirmations) && t.fundingConfirmations >= 0;
+  const requiredKnown = Number.isSafeInteger(t.confirmationsRequired) && t.confirmationsRequired >= 0;
+  const countsKnown = countKnown && requiredKnown;
+  const thresholdReached = countsKnown && t.fundingConfirmations >= t.confirmationsRequired;
+  const confirmed = thresholdReached && t.confirmationsRequired > 0;
+  const readyToClaim = thresholdReached && t.status === 'pending' && t.isClaimable === true;
+  return {
+    countsKnown,
+    thresholdReached,
+    confirmed,
+    readyToClaim,
+    verifying: thresholdReached && !readyToClaim && (t.status === 'pending' || t.status === 'pending_confirmation'),
+    countText: `${countKnown ? t.fundingConfirmations : 'unknown'}/${requiredKnown ? t.confirmationsRequired : 'unknown'}`,
+  };
+}
+
 /** The status timeline for a tip. Pure, so it is unit-tested apart from the UI. */
-export function tipTimeline(t: Pick<TipDetail, 'status' | 'fundingConfirmations' | 'confirmationsRequired'>): TimelineStep[] {
-  const confirmed = t.fundingConfirmations >= Math.max(1, t.confirmationsRequired);
-  const confDetail = `${Math.min(t.fundingConfirmations, t.confirmationsRequired)}/${t.confirmationsRequired}`;
+export function tipTimeline(t: Pick<TipDetail, 'status' | 'fundingConfirmations' | 'confirmationsRequired' | 'isClaimable'>): TimelineStep[] {
+  const funding = tipFundingPresentation(t);
   switch (t.status) {
     case 'draft':
       return [
@@ -78,15 +97,21 @@ export function tipTimeline(t: Pick<TipDetail, 'status' | 'fundingConfirmations'
         { label: 'Confirmed', state: 'done' },
         { label: 'Claiming', state: 'current' },
       ];
-    default:
-      // pending_confirmation and pending: funded, then waiting on the chain,
-      // then waiting on the recipient.
+    case 'pending_confirmation':
+    case 'pending':
       return [
         { label: 'Funded', state: 'done' },
-        { label: 'Confirmed', state: confirmed ? 'done' : 'current', detail: confDetail },
-        confirmed
-          ? { label: 'Claimed', state: 'current', detail: 'ready to claim' }
-          : { label: 'Claimed', state: 'todo' },
+        {
+          label: funding.confirmed ? 'Confirmed' : funding.countsKnown && t.confirmationsRequired === 0 ? 'No confirmations required' : funding.countsKnown ? 'Confirming' : 'Confirmation status unknown',
+          state: funding.thresholdReached ? 'done' : 'current', detail: funding.countText,
+        },
+        ...(funding.verifying ? [{ label: 'Verifying tip status', state: 'current' as const }] : []),
+        { label: 'Ready to claim', state: funding.readyToClaim ? 'current' : 'todo' },
+      ];
+    default:
+      return [
+        { label: 'Funding confirmations', state: funding.confirmed ? 'done' : 'todo', detail: funding.countText },
+        { label: 'Tip status unavailable', state: 'current' },
       ];
   }
 }
@@ -154,7 +179,7 @@ export function TipDetailSheet({ tip, actions, onClose, resolveIcon }: TipDetail
 
       <ol data-testid="tip-detail-timeline" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
         {steps.map((s) => (
-          <li key={s.label} style={{ display: 'flex', gap: 8, fontSize: 12, color: STEP_COLOR[s.state] }}>
+          <li key={s.label} aria-current={s.state === 'current' ? 'step' : undefined} style={{ display: 'flex', gap: 8, fontSize: 12, color: STEP_COLOR[s.state] }}>
             <span aria-hidden="true">{STEP_MARK[s.state]}</span>
             <span style={{ flex: 1, color: s.state === 'todo' ? 'var(--smirk-fg-muted)' : 'inherit' }}>{s.label}</span>
             {s.detail && <span style={{ fontSize: 10, color: 'var(--smirk-fg-muted)' }}>{s.detail}</span>}

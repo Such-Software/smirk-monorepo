@@ -12,16 +12,36 @@ crate-type = ["lib", "cdylib"]
 
 [features]
 default = []
+basicswap-ltc-graph = ["basicswap-interop", "dep:bitcoin"]
 basicswap-interop = [
   "dep:aes", "dep:base64", "dep:bs58", "dep:cbc", "dep:hex", "dep:hmac",
-  "dep:k256", "dep:ripemd", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zeroize",
+  "dep:chacha20poly1305", "dep:k256", "dep:ripemd", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zeroize",
 ]
 
+# Volatile secret-bearing codec; no settlement authority.
+basicswap-negotiation = ["basicswap-interop"]
+
+# Public-input verification only, disabled by default.
+basicswap-proof-verification = ["basicswap-negotiation", "dep:cc"]
+
+basicswap-settlement-state = ["basicswap-interop"]
+
+browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]
+
 [dependencies]
+wasm-bindgen = { version = "=0.2.121", optional = true }
+wasm-bindgen-futures = { version = "=0.4.71", optional = true }
+js-sys = { version = "=0.3.98", optional = true }
+getrandom = { version = "0.2", optional = true, features = ["js"] }
+rand_core = { version = "0.6", optional = true, features = ["getrandom"] }
+futures = { version = "0.3", optional = true, default-features = false, features = ["std", "async-await"] }
+
+bitcoin = { version = "0.32", optional = true, default-features = false, features = ["std"] }
 aes = { version = "0.8", optional = true, features = ["zeroize"] }
 base64 = { version = "0.22", optional = true }
 bs58 = { version = "0.5", optional = true, features = ["check"] }
 cbc = { version = "0.1", optional = true, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10.1", optional = true, default-features = false, features = ["alloc"] }
 hex = { version = "0.4", optional = true }
 hmac = { version = "0.12", optional = true }
 k256 = { version = "0.13", optional = true, default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "schnorr", "alloc"] }
@@ -29,14 +49,37 @@ ripemd = { version = "0.1", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
-zeroize = { version = "1.8", optional = true, features = ["alloc"] }
+zeroize = { version = "1.8", optional = true, features = ["alloc", "serde"] }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+serde_json = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3.27"
+grin_secp256k1zkp = { path = "../secp256k1zkp" }
 
 [dev-dependencies]
+futures = "0.3"
+rand_core = { version = "0.6", features = ["getrandom"] }
 rand_chacha = "0.3"
 
 [[example]]
 name = "basicswap_fixture"
 required-features = ["basicswap-interop"]
 
+[[example]]
+name = "basicswap_negotiation_fixture"
+required-features = ["basicswap-negotiation"]
+
+[[example]]
+name = "basicswap_verification_fixture"
+required-features = ["basicswap-proof-verification"]
+
 [lints]
 workspace = true
+
+[[example]]
+name = "basicswap_ltc_graph"
+required-features = ["basicswap-ltc-graph"]

@@ -65,6 +65,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install clang for public-input verifier WASM
+        run: sudo apt-get update && sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
         # this job's temporary CARGO_HOME; see the script for the host-mode cost.
@@ -116,7 +123,7 @@ jobs:
       - name: cargo clippy (enforced)
         run: |
           cargo clippy --all-targets --no-deps \
-            -p smirk-wasm -p btc-ext -p swap-core \
+            -p smirk-wasm -p btc-ext -p swap-core -p basicswap-desktop-engine \
             -- -D warnings
 
       # ADVISORY: grin-ext carries 13 findings (doc formatting, two very-complex
@@ -133,12 +140,62 @@ jobs:
         continue-on-error: true
         run: cargo clippy --all-targets --no-deps -p grin-ext
 
+      - name: Test disabled local BasicSwap command controller (fundless)
+        run: |
+          cargo test --locked -p basicswap-desktop-engine --features engine-control
+          cargo clippy --locked -p basicswap-desktop-engine --features engine-control --all-targets --no-deps -- -D warnings
+
       - name: Test experimental BasicSwap codec (offline)
         run: |
           cargo test --locked -p swap-core --features basicswap-interop --all-targets
           cargo clippy --locked -p swap-core --features basicswap-interop --all-targets --no-deps -- -D warnings
           cargo check --locked -p swap-core --features basicswap-interop --target wasm32-unknown-unknown
           cargo build --locked -p swap-core --features basicswap-interop --example basicswap_fixture
+
+      - name: Test disabled negotiation codec and unverified assembly (fundless)
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-negotiation --all-targets
+          cargo test --locked -p swap-core --features basicswap-negotiation --doc
+          cargo clippy --locked -p swap-core --features basicswap-negotiation --all-targets --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features basicswap-negotiation --target wasm32-unknown-unknown
+          cargo clippy --locked -p swap-core --features basicswap-negotiation --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-negotiation --example basicswap_negotiation_fixture
+
+      - name: Test disabled public-input BasicSwap verifiers (fundless)
+        run: |
+          python3 scripts/generate-basicswap-verifier-guards.py --check
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-proof-verification --all-targets
+          cargo test --locked -p swap-core --features basicswap-proof-verification --doc
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-proof-verification --example basicswap_verification_fixture
+          cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-proof-verification/Cargo.toml
+          node scripts/basicswap-verification-wasm-smoke.mjs crates/swap-core/tests/wasm-proof-verification/target/wasm32-unknown-unknown/release/basicswap_verification_wasm_smoke.wasm
+          python3 scripts/check-basicswap-verifier-symbols.py 'target/debug/build/swap-core-*/out/libsmirk_basicswap_verifier.a' 'crates/swap-core/tests/wasm-proof-verification/target/wasm32-unknown-unknown/release/build/swap-core-*/out/libsmirk_basicswap_verifier.a'
+
+      - name: Test experimental Litecoin public graph (offline)
+        run: |
+          cargo test --locked -p swap-core --features basicswap-ltc-graph --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-ltc-graph --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-ltc-graph --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo check --locked -p swap-core --no-default-features
+          cargo build --locked -p swap-core --features basicswap-ltc-graph --example basicswap_ltc_graph
+
+      - name: Test disabled effect journal (fundless, no dispatch authority)
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-settlement-state --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-settlement-state --all-targets --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features basicswap-settlement-state --target wasm32-unknown-unknown
+          cargo clippy --locked -p swap-core --features basicswap-settlement-state --target wasm32-unknown-unknown --no-deps -- -D warnings
+
+      - name: Combined settlement prerequisites (fundless)
+        run: |
+          cargo test --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --target wasm32-unknown-unknown --no-deps -- -D warnings
 
       - name: BasicSwap reference compatibility (fundless)
         env:
@@ -150,6 +207,24 @@ jobs:
           "$RUNNER_TEMP/basicswap-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/basicswap_reference.py \
             --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_fixture
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/negotiation_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_negotiation_fixture
+          python3 scripts/setup-basicswap-verification-reference.py \
+            --python "$RUNNER_TEMP/basicswap-fixtures/bin/python" \
+            --directory "$RUNNER_TEMP/basicswap-verification-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/proof_verification_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" \
+            --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \
+            --binary target/debug/examples/basicswap_verification_fixture
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/generate-basicswap-verifier-fixtures.py --check
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_profile_backup.py --require-crypto
+
+      - name: Actual BasicSwap LTCInterface public graph differential (fundless)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/basicswap_ltc_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_ltc_graph
 
   typescript:
     # Isolated toolchain homes, one per job. These runners execute several jobs
@@ -166,8 +241,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Node 22, not 20: @smirk/extension's test script is
+      # `node --test 'src/**/*.test.ts'`, and glob expansion by node --test needs
+      # 22. On 20 it reports "Could not find ..." and fails the job, which is also
+      # what a contributor on node 20 would hit locally.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: BasicSwap E2E suite guards (fundless)
+        run: npm run test:basicswap-suite-guards -w @smirk/e2e
+
       - name: Install clang (wasm C target)
-        run: sudo apt-get update && sudo apt-get install -y clang
+        run: sudo apt-get update && sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang
 
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
@@ -199,17 +286,19 @@ jobs:
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
           cargo install -f wasm-bindgen-cli --version "${WB_VERSION}"
 
-      # Node 22, not 20: @smirk/extension's test script is
-      # `node --test 'src/**/*.test.ts'`, and glob expansion by node --test needs
-      # 22. On 20 it reports "Could not find ..." and fails the job, which is also
-      # what a contributor on node 20 would hit locally.
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
+      - name: Native startup privacy guards (fundless)
+        run: npm run test:native-startup-privacy-guards -w @smirk/e2e
       - name: Build WASM (browser target)
         run: make wasm
+
+      - name: Generate Node WASM bindings for observer integration tests
+        run: make wasm-node-bindings
+
+      - name: Build experimental BasicSwap WASM
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo clippy --locked -p swap-core --features browser-interop --target wasm32-unknown-unknown --no-deps -- -D warnings
+          make wasm-basicswap
 
       - name: Install TS deps
         run: npm install
@@ -253,8 +342,35 @@ jobs:
       - name: E2E lane guards (all live areas)
         run: |
           sudo apt-get install -y ffmpeg
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox
           npm run test:live-v031-guards -w @smirk/e2e
+
+      - name: BasicSwap browser E2E suite (fundless)
+        run: |
+          python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
+          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-browser-reference"
+          python3 -m venv "$RUNNER_TEMP/basicswap-browser-fixtures"
+          "$RUNNER_TEMP/basicswap-browser-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-runtime.ts
+          npm run test:basicswap -w @smirk/e2e -- \
+            --pkg "$PWD/target/basicswap-browser" \
+            --python "$RUNNER_TEMP/basicswap-browser-fixtures/bin/python" \
+            --reference "$RUNNER_TEMP/basicswap-browser-reference"
+
+      - name: Onboarding and restore policy (fundless Chromium)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts onboarding-server.spec.ts import-restore.spec.ts --project=chromium
+
+      - name: Startup privacy (offline Chromium)
+        run: |
+          npm run build:chrome -w @smirk/extension
+          npm run typecheck:startup-privacy -w @smirk/e2e
+          npm run test:startup-privacy -w @smirk/e2e
+
+      - name: Messaging replies and identity (fundless Chromium)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts messages.spec.ts --project=chromium
+
+      - name: Desktop sidebar layout (fundless)
+        run: npm run test:layout -w @smirk/e2e -- --project chromium --grep 'desktop sidebar'
 
   openapi-drift:
     name: API client is current

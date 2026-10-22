@@ -19,6 +19,21 @@ pub(super) struct Event {
     pub(super) sig: String,
 }
 
+// Private metadata shared by disjoint decoders, never formatted or serialized.
+pub(super) struct Authenticated<T> {
+    pub(super) metadata: EnvelopeMetadata,
+    pub(super) payload: T,
+}
+#[derive(Clone, Copy)]
+pub(super) struct EnvelopeMetadata {
+    pub(super) id: [u8; 28],
+    pub(super) sent: u64,
+    pub(super) expires: u64,
+    pub(super) sender: [u8; 33],
+    pub(super) recipient: [u8; 33],
+    pub(super) route_signer: [u8; 32],
+}
+
 /// An authenticated payload, not evidence of funds or a safe swap protocol.
 /// The Nostr author and SMSG sender are independent identities.
 #[derive(Debug)]
@@ -99,6 +114,25 @@ pub(super) fn event_digest(event: &Event) -> Result<[u8; 32]> {
 /// `recipient` is a dedicated messaging key. No wallet or social key is derived.
 /// No network, clock, persistent state or replay cache is accessed here.
 pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedMessage> {
+    let authenticated = receive_with(json, recipient, now, WireMessage::decode)?;
+    let metadata = authenticated.metadata;
+    Ok(ReceivedMessage {
+        id: metadata.id,
+        sent: metadata.sent,
+        expires: metadata.expires,
+        sender: metadata.sender,
+        recipient: metadata.recipient,
+        route_signer: metadata.route_signer,
+        message: authenticated.payload,
+    })
+}
+
+pub(super) fn receive_with<T>(
+    json: &[u8],
+    recipient: &SecretKey,
+    now: u64,
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Authenticated<T>> {
     if json.len() > MAX_EVENT_BYTES {
         return Err(Error("event exceeds size limit"));
     }
@@ -203,18 +237,20 @@ pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedM
     let mut id = [0; 28];
     id[..8].copy_from_slice(&sent.to_be_bytes());
     id[8..].copy_from_slice(&Ripemd160::digest(&data[8..]));
-    Ok(ReceivedMessage {
-        id,
-        sent,
-        expires,
-        sender,
-        route_signer,
-        recipient: recipient
-            .public_key()
-            .to_encoded_point(true)
-            .as_bytes()
-            .try_into()
-            .expect("compressed key"),
-        message: WireMessage::decode(payload)?,
+    Ok(Authenticated {
+        metadata: EnvelopeMetadata {
+            id,
+            sent,
+            expires,
+            sender,
+            route_signer,
+            recipient: recipient
+                .public_key()
+                .to_encoded_point(true)
+                .as_bytes()
+                .try_into()
+                .expect("compressed key"),
+        },
+        payload: decode(payload)?,
     })
 }

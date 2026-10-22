@@ -97,6 +97,9 @@ export const D_WALLET_FILE = resolve(
 /** Backend B for the federation spec (`FED_BACKEND_URL`), as the operator typed it. */
 export const D_FED_URL = (process.env.FED_BACKEND_URL ?? '').trim();
 
+/** The v0.3.2 acceptance lane requires actual named replies in both directions. */
+export const D_MESSAGING_V032 = process.env.E2E_MESSAGING_V032 === '1';
+
 /** The durable backend selection key (core `BACKEND_CONFIG_KEY`). */
 export const BACKEND_CONFIG_KEY = 'smirk_backend_v1';
 

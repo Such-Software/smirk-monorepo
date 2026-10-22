@@ -33,6 +33,12 @@ struct Outbound {
     kind: String,
     #[serde(default)]
     ttl: Option<u32>,
+    #[serde(default)]
+    fee_rate_from: Option<u64>,
+    #[serde(default)]
+    fee_rate_to: Option<u64>,
+    #[serde(default)]
+    finish_at: Option<u64>,
 }
 fn run(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let request: Input = serde_json::from_str(input).map_err(|_| "invalid fixture input")?;
@@ -124,6 +130,20 @@ fn run(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
             .first()
             .ok_or("outbound fixture requires an incoming message")?;
         let mut draft = match input.kind.as_str() {
+            "offer" => basicswap::prepare_offer(
+                &basicswap::OfferPublication {
+                    terms: &basicswap::Offer::decode(incoming.message())?,
+                    fee_rate_from: input.fee_rate_from.ok_or("missing from fee rate")?,
+                    fee_rate_to: input.fee_rate_to.ok_or("missing to fee rate")?,
+                },
+                &context,
+                &mut rng,
+            )?,
+            "revoke" => basicswap::prepare_revoke(
+                &Advertisement::from_received(incoming, request.now)?,
+                &context,
+                &mut rng,
+            )?,
             "request" => basicswap::prepare_request(
                 &Advertisement::from_received(incoming, request.now)?,
                 &context,
@@ -137,9 +157,10 @@ fn run(input: &str) -> Result<Value, Box<dyn std::error::Error>> {
             _ => return Err("unsupported outbound fixture kind".into()),
         };
         while draft.advance_work(4096)? != basicswap::WorkProgress::Ready {}
-        let prepared = draft.finish(&signer, request.now, &mut rng)?;
+        let prepared = draft.finish(&signer, input.finish_at.unwrap_or(request.now), &mut rng)?;
         Some(
-            json!({"id": hex::encode(prepared.id()), "event": serde_json::from_slice::<Value>(prepared.as_bytes())?}),
+            json!({"id": hex::encode(prepared.id()), "valid_until": prepared.valid_until(),
+                "expires": prepared.expires(), "event": serde_json::from_slice::<Value>(prepared.as_bytes())?}),
         )
     } else {
         None

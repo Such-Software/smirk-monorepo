@@ -2,18 +2,36 @@
 //!
 //! See `docs/swap-core.md` for the supported subset and authentication limits.
 
+#[cfg(feature = "basicswap-ltc-graph")]
+pub mod ltc_graph;
+
+mod checkpoint;
+#[cfg(feature = "basicswap-settlement-state")]
+pub mod effect_journal;
 mod envelope;
 mod messages;
+#[cfg(feature = "basicswap-negotiation")]
+pub mod negotiation;
 mod outbound;
+pub mod outbox;
+mod publication;
 mod routes;
+#[cfg(unix)]
+mod store;
+#[cfg(feature = "basicswap-proof-verification")]
+pub mod verification;
 mod wire;
 
 pub use envelope::{receive, ReceivedMessage};
 pub use messages::{Admission, Advertisement, Connect, Offer, OfferBook, Revoke};
 pub use outbound::{
-    prepare_ack, prepare_request, ConnectionDraft, MessageContext, PreparedEnvelope, WorkProgress,
+    prepare_ack, prepare_request, ConnectionDraft, MessageContext, MessageDraft, PreparedEnvelope,
+    WorkProgress,
 };
+pub use publication::{prepare_offer, prepare_revoke, OfferPublication};
 pub use routes::{PendingRoute, Route};
+#[cfg(unix)]
+pub use store::FileStore;
 pub use wire::WireMessage;
 
 /// The reference implementation used by the differential fixture runner.

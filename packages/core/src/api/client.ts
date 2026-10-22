@@ -69,6 +69,7 @@ export type WalletApiStyle = 'flat' | 'namespaced';
 
 export class ApiClient {
   protected baseUrl: string;
+  private backendGeneration = 0;
   protected walletApiStyle: WalletApiStyle = 'flat';
 
   constructor(baseUrl: string = DEFAULT_API_BASE) {
@@ -80,11 +81,14 @@ export class ApiClient {
    *  the production default and can target staging, local, or a self-hosted
    *  backend. */
   setBaseUrl(baseUrl: string): void {
+    if (baseUrl !== this.baseUrl) this.backendGeneration++;
     this.baseUrl = baseUrl;
   }
 
   /** The configured backend base URL. Callers that must build an absolute URL
    *  (e.g. the NIP-98 `u` tag) read it here. */
+  getBackendGeneration(): number { return this.backendGeneration; }
+
   getBaseUrl(): string {
     return this.baseUrl;
   }
@@ -92,6 +96,7 @@ export class ApiClient {
   /** Select the wallet UTXO route dialect (see {@link WalletApiStyle}). Set
    *  once at startup when targeting a smirk-backend-core instance. */
   setWalletApiStyle(style: WalletApiStyle): void {
+    if (style !== this.walletApiStyle) this.backendGeneration++;
     this.walletApiStyle = style;
   }
 

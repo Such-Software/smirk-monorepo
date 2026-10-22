@@ -1,4 +1,4 @@
-//! Offline connection messages. Preparation never publishes or authorizes funds.
+//! Offline encrypted messages. Preparation never publishes or authorizes funds.
 use super::{
     envelope::{encryption_keys, event_digest, hash160, sha256d, Event},
     Advertisement, Connect, Error, Result, MAX_EVENT_BYTES, MAX_OFFER_SECONDS,
@@ -12,6 +12,7 @@ use k256::{
     schnorr, PublicKey, SecretKey,
 };
 use ripemd::Ripemd160;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -28,14 +29,19 @@ pub struct MessageContext<'a> {
 
 /// An encrypted draft with no retained private key. Work is advanced in bounded
 /// increments so a worker can yield or discard an unfunded request.
-pub struct ConnectionDraft {
+pub struct MessageDraft {
     raw: Vec<u8>,
     signer: [u8; 32],
     sent: u64,
-    expires: u64,
+    pub(super) expires: u64,
+    pub(super) valid_until: u64,
     next_nonce: u32,
     ready: bool,
+    binding: Option<Binding>,
 }
+/// Connection preparation uses the same bounded envelope worker.
+pub type ConnectionDraft = MessageDraft;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WorkProgress {
     Pending,
@@ -50,6 +56,20 @@ pub struct PreparedEnvelope {
     id: [u8; 28],
     event_id: [u8; 32],
     expires: u64,
+    valid_until: u64,
+    pub(super) binding: Option<Binding>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Binding {
+    pub offer_id: [u8; 28],
+    pub sender: Vec<u8>,
+    pub recipient: Vec<u8>,
+    pub route_key: [u8; 32],
+    pub requested_key: Option<[u8; 32]>,
+    pub sent: u64,
+    pub deadline: u64,
 }
 impl PreparedEnvelope {
     pub fn as_bytes(&self) -> &[u8] {
@@ -61,11 +81,16 @@ impl PreparedEnvelope {
     pub fn event_id(&self) -> &[u8; 32] {
         &self.event_id
     }
+    /// Expiration of the encrypted transport envelope.
     pub fn expires(&self) -> u64 {
         self.expires
     }
+    /// Local delivery deadline, which can precede envelope expiration.
+    pub fn valid_until(&self) -> u64 {
+        self.valid_until
+    }
 }
-fn public(secret: &SecretKey) -> [u8; 33] {
+pub(super) fn public(secret: &SecretKey) -> [u8; 33] {
     secret
         .public_key()
         .to_encoded_point(true)
@@ -73,7 +98,7 @@ fn public(secret: &SecretKey) -> [u8; 33] {
         .try_into()
         .expect("compressed key")
 }
-fn xonly(secret: &SecretKey) -> [u8; 32] {
+pub(super) fn xonly(secret: &SecretKey) -> [u8; 32] {
     public(secret)[1..].try_into().expect("x coordinate")
 }
 fn address(context: &MessageContext<'_>) -> String {
@@ -81,7 +106,7 @@ fn address(context: &MessageContext<'_>) -> String {
     bytes.extend_from_slice(&hash160(&public(context.sender)));
     bs58::encode(bytes).with_check().into_string()
 }
-fn put_varint(mut value: u64, out: &mut Vec<u8>) {
+pub(super) fn put_varint(mut value: u64, out: &mut Vec<u8>) {
     while value >= 128 {
         out.push(u8::try_from(value & 127).expect("seven bits") | 128);
         value >>= 7;
@@ -126,7 +151,18 @@ pub fn prepare_request(
     let data = json!({"offer_id": hex::encode(offer.id), "amount_from": offer.terms.amount_from,
         "amount_to": offer.terms.amount_to, "bsx_address": address(context),
         "nostr_pubkey": hex::encode(xonly(context.event_signer))});
-    encrypt(&payload(&data, false)?, context, rng)
+    let mut draft = encrypt(&payload(&data, false)?, context, rng)?;
+    draft.valid_until = draft.expires.min(offer.expires);
+    draft.binding = Some(Binding {
+        offer_id: offer.id,
+        sender: public(context.sender).to_vec(),
+        recipient: offer.sender.to_vec(),
+        route_key: xonly(context.event_signer),
+        requested_key: None,
+        sent: context.sent,
+        deadline: draft.expires.min(offer.expires),
+    });
+    Ok(draft)
 }
 /// Acknowledge an authenticated peer route. The amount is not accepted here.
 pub fn prepare_ack(
@@ -143,7 +179,18 @@ pub fn prepare_ack(
     }
     let data = json!({"offer_id": hex::encode(request.offer_id), "bsx_address": address(context),
         "nostr_pubkey": hex::encode(xonly(context.event_signer)), "req_pubkey": hex::encode(request.route_key)});
-    encrypt(&payload(&data, true)?, context, rng)
+    let mut draft = encrypt(&payload(&data, true)?, context, rng)?;
+    draft.valid_until = draft.expires.min(request.expires);
+    draft.binding = Some(Binding {
+        offer_id: request.offer_id,
+        sender: public(context.sender).to_vec(),
+        recipient: request.sender.to_vec(),
+        route_key: xonly(context.event_signer),
+        requested_key: Some(request.route_key),
+        sent: context.sent,
+        deadline: draft.expires.min(request.expires),
+    });
+    Ok(draft)
 }
 fn random_secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
     let mut bytes = Zeroizing::new([0; 32]);
@@ -156,7 +203,7 @@ fn random_secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
     }
     Err(Error("messaging entropy did not produce a valid scalar"))
 }
-fn encrypt(
+pub(super) fn encrypt(
     payload: &[u8],
     context: &MessageContext<'_>,
     rng: &mut impl CryptoRngCore,
@@ -219,11 +266,13 @@ fn encrypt(
         signer: xonly(context.event_signer),
         sent: context.sent,
         expires,
+        valid_until: expires,
         next_nonce: 0,
         ready: false,
+        binding: None,
     })
 }
-impl ConnectionDraft {
+impl MessageDraft {
     /// Match the reference SMSG target 0x1effffff. Nostr NIP-13 work is separate
     /// and is not added. A call performs at most 4096 attempts; total work is capped.
     pub fn advance_work(&mut self, attempts: u32) -> Result<WorkProgress> {
@@ -270,7 +319,7 @@ impl ConnectionDraft {
         if !self.ready {
             return Err(Error("SMSG work is incomplete"));
         }
-        if now >= self.expires || self.sent > now.saturating_add(600) {
+        if now >= self.valid_until || self.sent > now.saturating_add(600) {
             return Err(Error("outgoing message expired or future-dated"));
         }
         if xonly(signer) != self.signer {
@@ -312,6 +361,8 @@ impl ConnectionDraft {
             id,
             event_id,
             expires: self.expires,
+            valid_until: self.valid_until,
+            binding: self.binding,
         })
     }
 }
@@ -414,8 +465,10 @@ mod tests {
             signer: draft.signer,
             sent: draft.sent,
             expires: draft.expires,
+            valid_until: draft.valid_until,
             next_nonce: draft.next_nonce,
             ready: draft.ready,
+            binding: draft.binding.clone(),
         };
         assert!(copy().finish(&signer, 4600, &mut rng).is_err());
         assert!(copy().finish(&other, 1000, &mut rng).is_err());

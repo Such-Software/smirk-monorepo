@@ -299,7 +299,7 @@ export function IdentityPicker({
   const spokenName = displayName(selected) ?? NAME_LOADING;
 
   return (
-    <div ref={rootRef} class={className} style={{ position: 'relative', display: 'inline-block' }}>
+    <div ref={rootRef} class={className} style={{ position: 'relative', display: 'inline-block', minWidth: 0, maxWidth: '100%' }}>
       <button
         ref={triggerRef}
         type="button"
@@ -328,7 +328,7 @@ export function IdentityPicker({
           cursor: interactive ? 'pointer' : 'default',
           font: 'inherit',
           fontSize: compact ? 11 : 12,
-          maxWidth: 200,
+          maxWidth: 'min(200px, 100%)',
         }}
       >
         <IdentityAvatar pubkeyHex={selected.pubkeyHex} size={compact ? 18 : 20} />

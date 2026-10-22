@@ -23,6 +23,8 @@ export interface HomeAssetRow {
   assetId: string;
   /** Confirmed balance in atomic units. */
   balanceAtomic: bigint | number;
+  /** Coverage status replaces an amount whose history was not restored. */
+  unavailableLabel?: string;
   /** Optional unconfirmed balance (mempool / pending). */
   pendingAtomic?: bigint | number;
   /**
@@ -123,6 +125,7 @@ export function HomeTab({
               key={row.assetId}
               assetId={row.assetId}
               balanceAtomic={row.balanceAtomic}
+              {...(row.unavailableLabel ? { unavailableLabel: row.unavailableLabel } : {})}
               {...(row.pendingAtomic !== undefined ? { pendingAtomic: row.pendingAtomic } : {})}
               {...(row.lockedAtomic !== undefined ? { lockedAtomic: row.lockedAtomic } : {})}
               {...(row.sendingAtomic !== undefined ? { sendingAtomic: row.sendingAtomic } : {})}

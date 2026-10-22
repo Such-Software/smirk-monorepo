@@ -236,6 +236,141 @@ def main():
     bad_ttl = outgoing("request", taker, taker_route, maker); bad_ttl["ttl"] = 1
     run([offer_item], outbound=bad_ttl, accept=False)
 
+    # Maker output is checked with reference serializers, signatures and handlers.
+    from coincurve import PublicKey
+    from basicswap.basicswap_util import TxLockTypes, SwapTypes
+    from basicswap.chainparams import Coins
+    from basicswap.interface.part.chainparams import params as part_params
+    from basicswap.util.address import decodeAddress
+    from basicswap.util.crypto import sha256, hash160
+    from basicswap.util.script import SerialiseNumCompact
+
+    core_tree = ast.parse((ref / "basicswap/basicswap.py").read_text())
+    core_class = next(node for node in core_tree.body if isinstance(node, ast.ClassDef)
+                      and node.name == "BasicSwap")
+    names = {"validateOfferLockValue", "validateOfferValidTime", "processOfferRevoke"}
+    functions = [node for node in core_class.body if isinstance(node, ast.FunctionDef)
+                 and node.name in names]
+    reference = {"ensure": ensure, "TxLockTypes": TxLockTypes, "SwapTypes": SwapTypes,
+                 "Coins": Coins, "OfferRevokeMessage": OfferRevokeMessage,
+                 "base64": base64, "json": json}
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "reference publication handlers", "exec"), reference)
+    bitcoin_tree = ast.parse((ref / "basicswap/interface/btc/btc.py").read_text())
+    bitcoin = next(node for node in bitcoin_tree.body if isinstance(node, ast.ClassDef)
+                   and node.name == "BTCInterface")
+    verify_message = next(node for node in bitcoin.body if isinstance(node, ast.FunctionDef)
+                          and node.name == "verifyMessage")
+    signature_reference = {"PublicKey": PublicKey, "base64": base64, "sha256": sha256,
+                           "hash160": hash160, "SerialiseNumCompact": SerialiseNumCompact}
+    exec(compile(ast.Module(body=[verify_message], type_ignores=[]), "reference message verifier", "exec"), signature_reference)
+    silent = SimpleNamespace(debug=lambda *args: None, info=lambda *args: None,
+                             id=lambda value: "fixture", addr=lambda value: "fixture")
+    signature_peer = SimpleNamespace(chainparams=lambda: part_params, _log=silent,
+        decodeAddress=lambda value: decodeAddress(value)[1:])
+    def verify_signature(address, message, signature):
+        return signature_reference["verifyMessage"](signature_peer, address, message, signature)
+
+    def prepared_publication(incoming, kind, sender=maker, **changes):
+        options = outgoing(kind, sender, relay_signer, broadcast)
+        if kind == "offer":
+            options.update(fee_rate_from=1000, fee_rate_to=2000)
+        options.update(changes)
+        return run([incoming], outbound=options)["outbound"]
+
+    def inspect_publication(output, kind):
+        event = output["event"]
+        assert verifyEvent(event), "reference rejected publication event signature"
+        raw = base64.b64decode(event["content"])
+        work = smsgGetPOWHash(raw)
+        assert raw[:4] == work[:4], "publication work checksum differs"
+        assert int.from_bytes(work, "little") <= (0xFFFFFF << (8*27)), "publication work target failed"
+        assert output["id"] == smsgGetID(raw).hex(), "publication identifier differs"
+        decoded = smsgDecrypt(broadcast.secret, raw, output_dict=True)
+        assert decoded["pubkey_from"] == maker.public_key.format().hex(), "publication maker differs"
+        payload = bytes.fromhex(decoded["hex"])
+        assert payload[0] == kind, "publication kind differs"
+        message = (OfferMessage if kind == 1 else OfferRevokeMessage)()
+        message.from_bytes(payload[1:])
+        assert message.to_bytes() == payload[1:], "publication serialization differs"
+        return {"recipient": broadcast.secret.hex(), "event": event}, message, payload
+
+    def reference_revoke(payload, offer_id, sender_address, *, known=True, accept=True):
+        record = SimpleNamespace(active_ind=1, expire_at=NOW+600,
+            addr_from=pubkeyToAddress(PREFIX, maker.public_key.format()))
+        state = {"updated": False, "stored": False}
+        def update(offer, cursor, keys):
+            assert offer.active_ind == 2, "reference did not withdraw offer"
+            state["updated"] = True
+        def store(identifier, signature):
+            assert identifier == offer_id, "reference stored another offer withdrawal"
+            state["stored"] = True
+            return True
+        peer = SimpleNamespace(network_addr=pubkeyToAddress(PREFIX, broadcast.public_key.format()),
+            getSmsgMsgBytes=lambda msg: payload[1:], getTime=lambda: NOW,
+            _expired_offer_revokes=[], openDB=lambda: object(), closeDB=lambda cursor: None,
+            getOffer=lambda identifier, cursor: record if known else None,
+            ci=lambda coin: SimpleNamespace(verifyMessage=verify_signature),
+            updateDB=update, storeOfferRevoke=store, log=silent, ws_server=None)
+        msg = {"to": peer.network_addr, "from": sender_address}
+        try:
+            reference["processOfferRevoke"](peer, msg)
+        except ValueError:
+            if accept:
+                raise RuntimeError("reference refused maker withdrawal") from None
+        else:
+            if accept:
+                assert state["updated"] if known else state["stored"], "reference withdrawal was not applied"
+            else:
+                assert not state["updated"] and not state["stored"], "reference accepted invalid withdrawal"
+
+    maker_address = pubkeyToAddress(PREFIX, maker.public_key.format())
+    for coin_from, coin_to in [(9,3), (3,9), (6,2), (2,6)]:
+        terms = copy.deepcopy(offer)
+        terms.coin_from, terms.coin_to = coin_from, coin_to
+        terms.amount_negotiable = False
+        terms.lock_value = 7200
+        terms.time_valid = 600
+        incoming = envelope(b"\x01" + terms.to_bytes(), maker, broadcast, relay_signer)
+        output = prepared_publication(incoming, "offer")
+        item, decoded, _ = inspect_publication(output, 1)
+        assert (decoded.coin_from, decoded.coin_to) == (coin_from, coin_to), "offer direction changed"
+        assert decoded.fee_rate_from == 1000 and decoded.fee_rate_to == 2000, "publication fees changed"
+        assert not decoded.amount_negotiable and not decoded.rate_negotiable, "publication enabled negotiation"
+        assert decoded.auto_accept_type == 0 and decoded.message_nets == "nostr", "publication authority changed"
+        assert output["valid_until"] == NOW+600 and output["expires"] == NOW+3600, "publication deadlines differ"
+        policy = SimpleNamespace(coin_clients={coin: {"use_csv": True} for coin in (coin_from, coin_to)},
+            chain="regtest", min_sequence_lock_seconds=7200, max_sequence_lock_seconds=345600,
+            is_reverse_ads_bid=lambda left, right: left in (6, 9))
+        reference["validateOfferLockValue"](policy, decoded.swap_type, coin_from, coin_to,
+                                              decoded.lock_type, decoded.lock_value)
+        reference["validateOfferValidTime"](policy, decoded.swap_type, coin_from, coin_to, decoded.time_valid)
+        revoked = prepared_publication(item, "revoke")
+        _, revoke, payload = inspect_publication(revoked, 11)
+        identifier = bytes.fromhex(output["id"])
+        assert revoke.offer_msg_id == identifier, "withdrawal references another offer"
+        assert verify_signature(maker_address, identifier.hex()+"_revoke",
+                                base64.b64encode(revoke.signature).decode()), "withdrawal maker signature failed"
+        reference_revoke(payload, identifier, maker_address)
+        reference_revoke(payload, identifier, maker_address, known=False)
+        corrupted = copy.deepcopy(revoke)
+        corrupted.signature = bytes([corrupted.signature[0]]) + bytes(64)
+        bad_payload = b"\x0b" + corrupted.to_bytes()
+        reference_revoke(bad_payload, identifier, maker_address, accept=False)
+        reference_revoke(bad_payload, identifier, maker_address, known=False, accept=False)
+        options = outgoing("revoke", taker, relay_signer, broadcast)
+        run([item], outbound=options, accept=False)
+        options = outgoing("offer", maker, relay_signer, broadcast)
+        options.update(fee_rate_from=1000, fee_rate_to=2000, finish_at=NOW+600)
+        run([incoming], outbound=options, accept=False)
+        options = outgoing("revoke", maker, relay_signer, broadcast)
+        options["finish_at"] = NOW+600
+        run([item], outbound=options, accept=False)
+        if coin_from == 9:
+            for from_fee, to_fee in [(0, 2000), (1000, 0), (None, 2000), (1000, None)]:
+                options = outgoing("offer", maker, relay_signer, broadcast)
+                options.update(fee_rate_from=from_fee, fee_rate_to=to_fee)
+                run([incoming], outbound=options, accept=False)
+
     # Commercial direction and both currently recognized swap protocol families.
     for coin_from, coin_to, protocol, swap_type in [(3,9,7,5), (2,6,6,5), (6,2,7,5), (2,3,5,1), (3,2,4,1)]:
         alt = copy.deepcopy(offer)

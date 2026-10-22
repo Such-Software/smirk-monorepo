@@ -23,7 +23,7 @@
  * inline bootstrap failure.
  */
 
-import type { PinnedBackend, SmirkApi } from '@smirk/core';
+import type { OnboardingIntent, PinnedBackend, SmirkApi } from '@smirk/core';
 import {
   pinBackend,
   bytesToHex,
@@ -35,6 +35,8 @@ import {
   POW_CHECK_INCOMPLETE,
   bootstrapAuth,
   requireRestoreState,
+  importAuthMode,
+  onboardingWalletBirthday,
   registeredRestoreState,
   mergeLegacyIdentityAfterSignIn,
   legacyBtcRotationProof,
@@ -98,11 +100,13 @@ export async function bootstrapAuthInExtension(
     paymentInvoiceId?: string;
     pollAttempt?: number;
   },
+  options: { onboardingIntent?: OnboardingIntent; requireExistingWallet?: boolean; creationBirthday?: number } = {},
 ): Promise<BootstrapJobResult['bootstrap']> {
   // Everything below, and the token it ends with, belongs to the backend `api`
   // points at now. The window can switch backend (or another window can reset
   // it) while any await below is pending; a token installed after that went to
   // the new operator as a bearer for the old one. Checked after every await.
+  onboardingWalletBirthday(options.onboardingIntent, options.creationBirthday, true);
   const pinned = pinBackend(api);
   const keys = buildKeysList(wallet);
 
@@ -146,7 +150,7 @@ export async function bootstrapAuthInExtension(
     // Missing material must never switch this wallet to another auth identity.
     requireNostrKeySource(wallet);
     try {
-      const bootstrap = await bootstrapViaNostr(api, pinned, wallet, keys, effectiveGate);
+      const bootstrap = await bootstrapViaNostr(api, pinned, wallet, keys, effectiveGate, options.onboardingIntent, options.requireExistingWallet, options.creationBirthday);
       await signedIn(wallet, pinned);
       return bootstrap;
     } catch (e) {
@@ -167,12 +171,17 @@ export async function bootstrapAuthInExtension(
       // refuses the BTC sign-in too (409); bootstrapAuth reports that as
       // NOSTR_IDENTITY_CONFLICT and solves nothing.
       pinned.assertCurrent();
-      const bootstrap = await bootstrapAuth(api, wallet);
+      const bootstrap = await bootstrapAuth(api, wallet, options);
       await signedIn(wallet, pinned);
       return bootstrap;
     }
   }
 
+  if (options.requireExistingWallet) {
+    const existing = await requireRestoreState(api, { fingerprint: wallet.fingerprint, keys: [...keys] });
+    pinned.assertCurrent();
+    if (!existing.exists || existing.keysValid !== true) throw new Error('This wallet is not registered on the selected server. Review its restore choices before importing.');
+  }
   // ── BTC path (offscreen job): legacy backends AND the npub→BTC fallback ──
   const timestamp = Math.floor(Date.now() / 1000);
   const message = `smirk-auth-${timestamp}`;
@@ -191,6 +200,9 @@ export async function bootstrapAuthInExtension(
       // may mint it (see runBootstrapInBackground).
       backend: { url: pinned.url, apiStyle: api.getWalletApiStyle() },
       fingerprint: wallet.fingerprint,
+      ...(options.onboardingIntent ? { onboardingIntent: options.onboardingIntent } : {}),
+      ...(options.creationBirthday !== undefined ? { creationBirthday: options.creationBirthday } : {}),
+      ...(options.requireExistingWallet ? { requireExistingWallet: true } : {}),
       keys,
       signedTimestamp: timestamp,
       signature,
@@ -238,6 +250,9 @@ async function bootstrapViaNostr(
   wallet: UnlockedWallet,
   keys: ReadonlyArray<{ asset: string; publicKey: string }>,
   gate?: { inviteCode?: string; paymentInvoiceId?: string },
+  intent?: OnboardingIntent,
+  requireExistingWallet?: boolean,
+  creationBirthday?: number,
 ): Promise<BootstrapJobResult['bootstrap']> {
   const identity = deriveNostrIdentity(requireNostrKeySource(wallet), 0);
 
@@ -246,11 +261,15 @@ async function bootstrapViaNostr(
     keys: keys.map((key) => ({ asset: key.asset, publicKey: key.publicKey })),
   });
   pinned.assertCurrent();
+  if (requireExistingWallet && (!restore.exists || restore.keysValid !== true)) throw new Error('This wallet is not registered on the selected server. Review its restore choices before importing.');
+  const onboardingIntent = await importAuthMode(api, { fingerprint: wallet.fingerprint, keys: [...keys] }, intent, restore);
+  pinned.assertCurrent();
+  const importing = intent?.kind === 'import';
   const isKnown = restore.exists;
   const xmrStartHeight = isKnown ? restore.xmrStartHeight ?? undefined : undefined;
   const wowStartHeight = isKnown ? restore.wowStartHeight ?? undefined : undefined;
 
-  const walletBirthday = isKnown ? undefined : Math.floor(Date.now() / 1000);
+  const walletBirthday = onboardingWalletBirthday(intent, creationBirthday, isKnown);
 
   // Solve PoW for a wallet whose fingerprint is unknown. A known fingerprint
   // skips the solve as a fast path: the backend waives PoW for an npub already
@@ -270,9 +289,10 @@ async function bootstrapViaNostr(
       identity,
       keys: keys.map((k) => ({ asset: k.asset, publicKey: k.publicKey })),
       seedFingerprint: wallet.fingerprint,
+      ...(onboardingIntent ? { onboardingIntent } : {}),
       ...(walletBirthday !== undefined ? { walletBirthday } : {}),
-      ...(xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
-      ...(wowStartHeight !== undefined ? { wowStartHeight } : {}),
+      ...(!importing && xmrStartHeight !== undefined ? { xmrStartHeight } : {}),
+      ...(!importing && wowStartHeight !== undefined ? { wowStartHeight } : {}),
       ...(altchaSolution ? { altchaSolution } : {}),
       ...(gate?.inviteCode ? { inviteCode: gate.inviteCode } : {}),
       ...(gate?.paymentInvoiceId ? { paymentInvoiceId: gate.paymentInvoiceId } : {}),
@@ -342,6 +362,8 @@ async function bootstrapViaNostr(
     // backend may nest it under user. Read both so onboarding branches correctly.
     isNew: res.data.isNew ?? res.data.user.isNew ?? false,
     restoreState: isKnown ? 'existing' : 'new',
+    ...(importing ? { restorePending: true } : {}),
+    ...(intent?.kind === 'create' ? { creationRequested: true as const } : {}),
     ...(scanState.xmrStartHeight != null ? { xmrStartHeight: scanState.xmrStartHeight } : {}),
     ...(scanState.wowStartHeight != null ? { wowStartHeight: scanState.wowStartHeight } : {}),
   };

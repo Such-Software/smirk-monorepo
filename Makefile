@@ -2,7 +2,7 @@
 #
 # Cross-language build commands. See MONOREPO.md for layout details.
 
-.PHONY: help build test check clean wasm wasm-node wasm-smoke rust-build \
+.PHONY: help build test check clean wasm wasm-node wasm-node-bindings wasm-smoke rust-build \
         rust-test rust-check ts-build ts-test ts-typecheck ts-install \
         wasm-clean rust-clean ts-clean ext-chrome ext-firefox libs
 
@@ -91,6 +91,10 @@ wasm:
 # Lives in pkg-node/ alongside pkg/ — both are gitignored.
 wasm-node:
 	cargo build -p smirk-wasm --target wasm32-unknown-unknown --release
+	$(MAKE) wasm-node-bindings
+
+# Reuse an already-built WASM module for Node qualification without rebuilding it.
+wasm-node-bindings:
 	$(WASM_BINDGEN) --target nodejs \
 	  --out-dir crates/smirk-wasm/pkg-node \
 	  target/wasm32-unknown-unknown/release/smirk_wasm.wasm
@@ -145,3 +149,16 @@ ext-chrome: wasm
 
 ext-firefox: wasm
 	node scripts/build-workspaces.mjs firefox
+
+# Explicit experimental artifact. The normal wallet bundle does not include it.
+.PHONY: wasm-basicswap
+BASICSWAP_TARGET := $(or $(CARGO_TARGET_DIR),target)
+wasm-basicswap:
+	cargo build --locked -p swap-core --features browser-interop --target wasm32-unknown-unknown --release
+	$(WASM_BINDGEN) --target web --out-dir "$(BASICSWAP_TARGET)/basicswap-browser" \
+	  "$(BASICSWAP_TARGET)/wasm32-unknown-unknown/release/swap_core.wasm"
+
+.PHONY: basicswap-worker
+basicswap-worker: wasm-basicswap
+	npx esbuild packages/core/src/swaps/basicswap/worker-entry.ts --bundle --format=esm --platform=browser \
+	  --outfile="$(BASICSWAP_TARGET)/basicswap-browser/worker.js"

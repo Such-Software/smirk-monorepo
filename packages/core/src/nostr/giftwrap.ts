@@ -40,7 +40,7 @@ const SEAL_KIND = 13;
 export function unwrapRumorSecurely(
   wrap: { pubkey: string; content: string; id?: string },
   recipientSk: Uint8Array,
-): { pubkey: string; content: string; created_at: number; id?: string } | null {
+): { pubkey: string; content: string; created_at: number; id?: string; kind: number; tags?: string[][] } | null {
   try {
     // Layer 1: gift-wrap (1059) → seal, via the wrap's ephemeral key.
     const seal = JSON.parse(nip44Decrypt(wrap.content, getConversationKey(recipientSk, wrap.pubkey)));

@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { nostrKeySource, type UnlockedWallet } from '@smirk/core';
+import { api, assertRestoreAssetReady, nostrKeySource, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   InboxTab,
   useRoute,
@@ -392,6 +392,7 @@ export function PasteTipLinkScreen({
 
 export function InboxRouter({
   wallet,
+  restoreContext,
   userId,
   inbox,
   tips,
@@ -399,6 +400,7 @@ export function InboxRouter({
   onClaimTip,
 }: {
   wallet: UnlockedWallet;
+  restoreContext?: RestoreContext | null;
   /** Backend user UUID from `bootstrap.userId`. Required for Grin API
    *  calls: the local seed fingerprint won't parse as a UUID
    *  server-side. */
@@ -409,6 +411,25 @@ export function InboxRouter({
   onClaimTip: (item: InboxTipItem) => Promise<void>;
 }) {
   const { navigate, route } = useRoute();
+  const [actionError, setActionError] = useState<string | null>(null);
+  const assertGrinReady = () => {
+    if (!restoreContext) return;
+    if (restoreContext.fingerprint !== wallet.fingerprint) throw new Error('Restore context belongs to a different wallet.');
+    assertRestoreAssetReady(restoreContext, api, 'grin');
+  };
+  let grinReady = true;
+  try { assertGrinReady(); } catch { grinReady = false; }
+  const runGrinAction = (action: () => Promise<void>) => {
+    setActionError(null);
+    void action().catch(() => {
+      try {
+        assertGrinReady();
+        setActionError('Could not complete this Grin action. Retry after checking wallet authorization and local storage.');
+      } catch {
+        setActionError('Grin history is not admitted for this session. Review restore choices before continuing.');
+      }
+    });
+  };
   // Tapping a pending_to_sign row seeds the GrinPasteIncomingWizard
   // with the relay's slatepack + relayId so the user lands at the
   // auto-sign step instead of pasting manually. The wizard's sign
@@ -418,7 +439,9 @@ export function InboxRouter({
     slatepack: string,
     relayId: string,
   ) => {
+    assertGrinReady();
     await store.update((s) => {
+      assertGrinReady();
       s.wizards['grin-paste-incoming'] = {
         step: 1, // skip the Paste step (already have S1)
         startedAt: Date.now(),
@@ -428,6 +451,7 @@ export function InboxRouter({
         },
       };
     });
+    assertGrinReady();
     void navigate('home/receive/grin-incoming');
     // wallet param reserved for v0.4 (multi-pending tracking that keys
     // wizard slots by counterparty / relay_id rather than overwriting
@@ -441,12 +465,15 @@ export function InboxRouter({
   // wizard's slate_id doesn't match the inbox row (e.g. user sent
   // twice), they can still cancel + restart manually.
   const handleOpenIncomingFinalize = async (slatepack: string) => {
+    assertGrinReady();
     await store.update((s) => {
+      assertGrinReady();
       const w = s.wizards.send;
       if (w) {
         w.fields.grinPastedS2 = slatepack;
       }
     });
+    assertGrinReady();
     // Clipboard fallback for the "wizard slot mismatch" case.
     void copyText(slatepack).catch(() => undefined);
     void navigate('home/send');
@@ -465,6 +492,7 @@ export function InboxRouter({
   // unlockGrinOutputs/updateGrinTransaction calls hit dead v3 endpoints and are
   // gone.)
   const handleCancel = async (item: InboxItem) => {
+    assertGrinReady();
     // Don't silently swallow: if we can't cancel this row (backend ownership
     // check, or a Nostr gift-wrap that won't send) the user sees nothing happen
     // and the row sticks around forever. Surface the failure so they can act on
@@ -477,9 +505,14 @@ export function InboxRouter({
       return;
     }
     const cancelRes = await cancelInboxItem({ relayId: item.relayId, userId, mnemonic,
-      beforeSign: () => authorizeOperation('sign', wallet, 'Cancel this Grin exchange'),
-      assertSession: () => assertOperationSession(wallet),
+      beforeSign: async () => {
+        assertGrinReady();
+        await authorizeOperation('sign', wallet, 'Cancel this Grin exchange');
+        assertGrinReady();
+      },
+      assertSession: () => { assertOperationSession(wallet); assertGrinReady(); },
     });
+    assertGrinReady();
     if (cancelRes.error) {
       window.alert(`Couldn't cancel: ${cancelRes.error}`);
       return;
@@ -495,32 +528,34 @@ export function InboxRouter({
   }
 
   return (
+    <>
+    {actionError && <p role="alert">{actionError}</p>}
     <InboxTab
-      items={inbox.items}
+      items={grinReady ? inbox.items : []}
       tips={tips}
       loading={inbox.loading}
       error={inbox.error}
       onRefresh={() => void onRefresh()}
       onClaimTip={(item) => onClaimTip(item)}
-      onPasteSlatepack={() => {
-        // Reset prior paste-router state so the user starts fresh.
-        void store
-          .update((s) => {
-            if (s.wizards['grin-paste-router']) {
-              delete s.wizards['grin-paste-router'];
-            }
-          })
-          .then(() => navigate('home/inbox/paste'));
-      }}
+      {...(grinReady ? { onPasteSlatepack: () => runGrinAction(async () => {
+        assertGrinReady();
+        await store.update((s) => {
+          assertGrinReady();
+          delete s.wizards['grin-paste-router'];
+        });
+        assertGrinReady();
+        await navigate('home/inbox/paste');
+      }) } : {})}
       onOpenMessages={() => navigate('inbox/messages')}
       onPasteTipLink={() => navigate('home/inbox/paste-tip')}
       onOpenIncomingSign={(item) =>
-        void handleOpenIncomingSign(item.slatepack, item.relayId)
+        runGrinAction(() => handleOpenIncomingSign(item.slatepack, item.relayId))
       }
       onOpenIncomingFinalize={(item) =>
-        void handleOpenIncomingFinalize(item.slatepack)
+        runGrinAction(() => handleOpenIncomingFinalize(item.slatepack))
       }
-      onCancel={(item) => void handleCancel(item)}
+      onCancel={(item) => runGrinAction(() => handleCancel(item))}
     />
+    </>
   );
 }
