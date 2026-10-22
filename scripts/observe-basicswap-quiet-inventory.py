@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parent
 EVENT_SHA = '06b6cd345d73f11fa9b128dc508db2b95c1b11d102fe00f8fe9b7a9683e69ccd'
 TRANSPORT_PATH = ROOT/'lib/basicswap-electrum-inventory.py'
 TRANSPORT_SHA = '29836d63b1c23254f32a0068f235e3d115922ef56e09fcdd5630eab71c8ae3ce'
+FENCE_PATH = ROOT/'lib/basicswap-validation-fence.py'
+FENCE_SHA = 'a0365befe16932d9377034fdbab89cd24a485bae7f320afdbde4767977f90ed0'
 # Accumulated history and epoch remain separately reviewed immutable evidence.
 HISTORY_SHA = '0caaac0c8661d2d25cd4a91a0fb4a5e18da4f868b26a9bbd23a0c4414259a5f0'
 
@@ -49,6 +51,7 @@ def source(path, wanted, name):
 
 
 electrum = source(TRANSPORT_PATH, TRANSPORT_SHA, 'quiet_inventory_electrum')
+fencing = source(FENCE_PATH, FENCE_SHA, 'quiet_inventory_validation_fence')
 e = source(ROOT/'observe-basicswap-offer-inventory.py', EVENT_SHA, 'quiet_inventory_event_support')
 i, m, r = e.i, e.m, e.r
 canonical, sha, need = e.canonical, e.sha, e.need
@@ -67,6 +70,7 @@ def history():
 
 
 def public_cause(error):
+    if type(error) is fencing.Refusal:return fencing.public_cause(error)
     if type(error) is electrum.Refusal:return electrum.public_cause(error)
     return h.public_cause(error) if h is not None and type(error) is h.Refusal else e.public_cause(error)
 
@@ -109,6 +113,7 @@ def validate(review, home, now, fresh=True, baseline=None):
          and review['operation']=='observe_quiet_history_inventory', 'quiet_inventory_schema_required')
     need(sha(m.read_bytes(Path(__file__)))==review['self_sha256'], 'quiet_inventory_source_changed')
     need(sha(m.read_bytes(TRANSPORT_PATH))==TRANSPORT_SHA, 'quiet_inventory_electrum_source_changed')
+    need(sha(m.read_bytes(FENCE_PATH))==FENCE_SHA, 'quiet_inventory_validation_fence_changed')
     m.integer(review['reviewed_at'],1,2**53-1)
     m.integer(review['valid_until'],review['reviewed_at']+1,review['reviewed_at']+86400)
     if fresh:
@@ -228,18 +233,19 @@ def bind_projection(value,context,review,peer,asset,snap,start):
     return row
 
 
-def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snapshot,electrum_factory=electrum.Electrum):
+def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snapshot,electrum_factory=electrum.Electrum,full_guard=None):
+    strong=full_guard or guard
     before,receipts={},[]
     for peer in PEERS:
         guard();owners[peer].check();before[peer]=take_snapshot(context,review,peer,budget)
         summary(requests[peer]('/json'),context,peer)
-    guard();slot.begin(context)
+    strong();slot.begin(context)
     for peer in PEERS:
         start=i.utc_now()
         with electrum_factory(context['plan']['electrum'],budget,guard) as client:value=i.ltc_projection(client.request,before[peer])
         receipts.append(bind_projection(value,context,review,peer,'LTC',before[peer],start))
     for peer in PEERS:
-        guard();owners[peer].check();slot.arm(peer);guard();start=i.utc_now()
+        strong();owners[peer].check();slot.arm(peer);guard();start=i.utc_now()
         value=i.wow_projection(requests[peer]('/json/wallets/WOW'),before[peer],review['policy']['max_wow_scan_lag'])
         after=take_snapshot(context,review,peer,budget)
         need(after['snapshot_sha256']==before[peer]['snapshot_sha256'],'quiet_inventory_snapshot_changed')
@@ -249,7 +255,7 @@ def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snaps
         guard();owners[peer].check();after=take_snapshot(context,review,peer,budget)
         need(after['snapshot_sha256']==before[peer]['snapshot_sha256'],'quiet_inventory_snapshot_changed')
         summary(requests[peer]('/json'),context,peer)
-    guard()
+    strong()
     need(all(i.timestamp(v['started_at'])<=i.timestamp(v['observed_at']) for v in receipts),'quiet_inventory_clock_reversed')
     times=[i.timestamp(v[k]) for v in receipts for k in ('started_at','observed_at')]
     need(review['reviewed_at']<=min(times)<=max(times)<=min(time.time(),review['valid_until'])
@@ -264,30 +270,86 @@ def collect(context,review,owners,requests,slot,budget,guard,take_snapshot=snaps
     slot.write('completion.json',result);return result
 
 
+def normalize_runtime_error(error,budget):
+    # A frozen nested mapper can lose this Budget's distinct Refusal type.
+    # Only this invocation's expired deadline can replace that unknown cause.
+    if h is not None and type(error) is h.Refusal and h.public_cause(error)=='operation_unknown':
+        try:budget.check()
+        except i.Refusal as deadline:
+            if deadline.args==('inventory_total_deadline',):return deadline
+    return error
+
+
+class RuntimeGuard:
+    def __init__(self,review,context,home,slot,budget,owners):
+        self.review,self.context,self.home=review,context,home
+        self.slot,self.budget,self.owners=slot,budget,owners
+        self.fence=None
+
+    def live(self):
+        h.require_quiet_authors(self.context['baseline'])
+        self.fence.check()
+        for owner in self.owners.values():owner.check()
+        require_unenrolled(self.home)
+        self.budget.check()
+
+    def full(self):
+        self.budget.check();self.slot.check()
+        if self.fence is not None:self.fence.check()
+        capture=fencing.ReadFence()
+        def checked():
+            # Include already imported source dependencies, then capture every
+            # transitive evidence read made by the full historical validator.
+            for path,wanted in ((ROOT/'observe-basicswap-offer-inventory.py',EVENT_SHA),
+                                (ROOT/'observe-basicswap-wallet-inventory.py',e.INVENTORY_SHA),
+                                (ROOT/'verify-basicswap-completed-history.py',e.HISTORY_SHA),
+                                (i.RETIRE_PATH,i.RETIRE_SHA),(r.MAKER_PATH,r.MAKER_SHA),(i.LTC_PATH,i.LTC_SHA)):
+                need(sha(m.read_bytes(path))==wanted,'quiet_inventory_support_source_changed')
+            return validate(self.review,self.home,int(time.time()))
+        current=capture.capture(checked)
+        if self.fence is None:self.fence=capture
+        else:self.fence.retain(capture)
+        self.context.update(current)
+        self.live()
+
+    def __call__(self):
+        self.budget.check();self.slot.check()
+        need(self.fence is not None,'quiet_inventory_full_validation_required')
+        self.fence.check()
+        validate(self.review,self.home,int(time.time()),baseline=self.context['baseline'])
+        self.live()
+
+    def contact(self):
+        self.full()
+        for peer in PEERS:snapshot(self.context,self.review,peer,self.budget)
+        # Slow reads finish before current owner proof and credential borrowing.
+        self.fence.check()
+        for owner in self.owners.values():owner.check()
+        require_unenrolled(self.home)
+        self.budget.check()
+
+
 def observe(review,context,digest,home):
     need(sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0,'macos_with_disabled_core_dumps_required')
     require_unenrolled(home)
     slot=Slot(home,review['proposal']['case_id'],digest);slot.unused();context['review']=review
+    budget=i.Budget()
     try:
-        with i.Budget() as budget:
-            owners={}
-            def guard():
-                budget.check();slot.check();validate(review,home,int(time.time()))
-                h.require_quiet_authors(context['baseline'])
-                for owner in owners.values():owner.check()
-                require_unenrolled(home)
-                budget.check()
-            def contact_guard():
-                guard()
-                for peer in PEERS:snapshot(context,review,peer,budget)
-                for owner in owners.values():owner.check()
-                require_unenrolled(home)
-                budget.check()
-            guard();owners,requests=i.prepare_runtime(context,review,budget,contact_guard);guard()
-            collect(context,review,owners,requests,slot,budget,guard)
-            return {'ok':True,'mode':'observe','case_id':review['proposal']['case_id'],'review_sha256':digest,
-                'receipt_path':str(slot.path/'completion.json'),'receipt_sha256':slot.records['completion.json'],
-                'financial_authority':False,'stock_wow_maintenance_requested':True}
+        try:
+            with budget:
+                owners={}
+                guard=RuntimeGuard(review,context,home,slot,budget,owners)
+                guard.full()
+                prepared,requests=i.prepare_runtime(context,review,budget,guard.contact)
+                owners.update(prepared);guard()
+                collect(context,review,owners,requests,slot,budget,guard,full_guard=guard.full)
+                return {'ok':True,'mode':'observe','case_id':review['proposal']['case_id'],'review_sha256':digest,
+                    'receipt_path':str(slot.path/'completion.json'),'receipt_sha256':slot.records['completion.json'],
+                    'financial_authority':False,'stock_wow_maintenance_requested':True}
+        except BaseException as error:
+            normalized=normalize_runtime_error(error,budget)
+            if normalized is not error:raise normalized from None
+            raise
     finally:slot.close()
 
 

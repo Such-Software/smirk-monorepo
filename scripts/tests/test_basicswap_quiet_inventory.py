@@ -3,6 +3,8 @@
 import copy
 import importlib.util
 import json
+import os
+import tempfile
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -222,6 +224,77 @@ class QuietTests(unittest.TestCase):
         self.assertTrue((slot.path/'intent.json').exists());self.assertTrue((slot.path/'peer-a.intent.json').exists())
         self.assertFalse((slot.path/'completion.json').exists())
 
+    def test_guard_caches_full_history_for_actual_address_workload(self):
+        self.run_guarded_address_workload(False)
+
+    def test_guard_catches_evidence_change_before_maintenance(self):
+        self.run_guarded_address_workload(True)
+
+    def run_guarded_address_workload(self,tamper):
+        evidence=self.home/'guard-public-evidence';evidence.write_bytes(b'public admitted history')
+        snapshots={}
+        for peer,count in zip(q.PEERS,(40,41)):
+            c=self.connection(peer);snap=q.project_database(c,self.context,self.review,peer,self.now);c.close()
+            snap['derived']=[{'scripthash':q.sha(('public script '+str(n)).encode()),'script':b'public-script'} for n in range(count)]
+            snapshots[peer]=snap
+        slot=q.Slot(self.home,self.proposal['case_id'],self.ref['sha256']);self.addCleanup(slot.close)
+        clock=[1000.0];full=[];cached=[];owner_checks=[];http=[];streams=[]
+        def validated(review,home,now,fresh=True,baseline=None):
+            if baseline is None:clock[0]+=.101;full.append(now);evidence.read_bytes()
+            else:cached.append(baseline);self.assertIs(baseline,self.context['baseline'])
+            return self.context.copy()
+        def owner():
+            self.assertIsNone(q.fencing._ACTIVE);owner_checks.append(True)
+        owners={peer:SimpleNamespace(check=owner) for peer in q.PEERS}
+        certificate=b'public synthetic transport certificate'
+        self.context['plan']['electrum'].update(host='test.invalid',port=50002,certificate_sha256=q.sha(certificate))
+        header={'height':110,'hex':'00'*80}
+        outer=self
+        class Stream:
+            def __init__(self):self.buffer=bytearray();self.methods=[];self.closed=False;self.last_checks=0
+            def send(self,data):
+                outer.assertIsNone(q.fencing._ACTIVE)
+                outer.assertGreater(len(owner_checks),self.last_checks);self.last_checks=len(owner_checks)
+                request=json.loads(data);method=request['method'];self.methods.append(method)
+                result=header if method=='blockchain.headers.subscribe' else {'confirmed':0,'unconfirmed':0} if method=='blockchain.scripthash.get_balance' else []
+                self.buffer.extend(q.canonical({'jsonrpc':'2.0','id':request['id'],'result':result})+b'\n')
+                if tamper and method=='blockchain.scripthash.get_balance':evidence.write_bytes(b'changed admitted history')
+                return len(data)
+            def recv(self,n):data=bytes(self.buffer[:n]);del self.buffer[:n];return data
+            def settimeout(self,_):pass
+            def getpeercert(self,binary_form):return certificate
+            def close(self):self.closed=True
+        def connect(*args,**kwargs):stream=Stream();streams.append(stream);return stream
+        with patch.object(q,'require_unenrolled'),patch.object(q,'validate',side_effect=validated), \
+             patch.object(q.i.time,'monotonic',side_effect=lambda:clock[0]), \
+             patch.object(q.electrum.socket,'create_connection',side_effect=connect), \
+             patch.object(q.electrum.ssl,'create_default_context',return_value=SimpleNamespace(wrap_socket=lambda raw,server_hostname:raw)), \
+             patch.object(q,'snapshot',side_effect=lambda context,review,peer,budget:snapshots[peer]):
+            budget=q.i.Budget();guard=q.RuntimeGuard(self.review,self.context,self.home,slot,budget,owners);guard.full()
+            def request(peer,path):
+                guard.contact();self.assertIsNone(q.fencing._ACTIVE);http.append(path)
+                if path=='/json':return self.summary(peer)
+                self.assertTrue((slot.path/(peer+'.intent.json')).exists())
+                return {'main_address':self.fx.mains[peer],'deposit_address':self.fx.deposits[peer],
+                    'balance':'0.9955228','unconfirmed':'0','expected_seed':True,'locked':False,'connection_type':'rpc',
+                    'wallet_blocks':500,'blocks':500,'known_block_count':500}
+            invoke=lambda:q.collect(self.context,self.review,owners,{p:lambda path,p=p:request(p,path) for p in q.PEERS},
+                slot,budget,guard,lambda context,review,peer,budget:snapshots[peer],full_guard=guard.full)
+            if tamper:
+                with self.assertRaises(q.fencing.Refusal):invoke()
+                self.assertEqual({p.name for p in slot.path.iterdir()},{'intent.json'})
+                self.assertNotIn('/json/wallets/WOW',http)
+            else:
+                result=invoke()
+                self.assertTrue((slot.path/'completion.json').exists());self.assertFalse(result['financial_authority'])
+                wire_calls=sum(len(stream.methods) for stream in streams)
+                self.assertGreater(wire_calls,100)
+                self.assertLess(len(full),wire_calls)
+                self.assertGreater(len(cached),wire_calls)
+                self.assertLess(clock[0],budget.end)
+                self.assertEqual({row['derived_address_count'] for row in result['observations'] if row['asset']=='LTC'},{40,41})
+            self.assertTrue(all(stream.closed for stream in streams))
+
     def test_binding_compares_all_proposed_financial_and_identity_fields(self):
         take={'successor':self.b.successor,'budget':{'ltc_fee_reserve_atoms':'5000','wow_fee_reserve_atoms':'10000000000'}}
         q.bind_proposal(self.proposal,take,self.b)
@@ -375,6 +448,115 @@ class QuietTests(unittest.TestCase):
         with patch.object(q.sys,'platform','darwin'),patch.object(q.resource,'getrlimit',return_value=(0,0)),             patch.object(q,'require_unenrolled'),patch.object(q,'validate',side_effect=validate),patch.object(q.i,'prepare_runtime',return_value=({p:SimpleNamespace(check=owner) for p in q.PEERS},{})),             patch.object(q,'collect') as collect:
             with self.assertRaises(q.m.Refusal):q.observe(self.review,self.context,self.ref['sha256'],self.home)
         collect.assert_not_called()
+
+class ValidationFenceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(prefix='quiet-fence-public-')
+        self.addCleanup(self.tmp.cleanup)
+        self.home=Path(self.tmp.name).resolve()
+
+    def write(self,name,data=b'public fixture'):
+        p=self.home/name;p.parent.mkdir(mode=0o700,parents=True,exist_ok=True);p.write_bytes(data);p.chmod(0o600);return p
+
+    def test_transitive_fd_reads_and_content_restoration_are_fenced(self):
+        second=self.write('nested/public-b.json',b'original');first=self.write('public-a.json',str(second).encode())
+        fence=q.fencing.ReadFence()
+        def read():
+            target=Path(q.m.read_bytes(first).decode());return q.m.read_bytes(target)
+        self.assertEqual(fence.capture(read),b'original')
+        self.assertIn(str(second),fence.nodes)
+        old=second.stat();second.write_bytes(b'changed!');second.write_bytes(b'original')
+        os.utime(second,ns=(old.st_atime_ns,old.st_mtime_ns))
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+
+    def test_mutable_parent_time_is_ignored_but_parent_identity_is_not(self):
+        public=self.write('ancestor/public.json');fence=q.fencing.ReadFence();fence.capture(public.read_bytes)
+        self.write('ancestor/unrelated-slot');fence.check()
+        public.parent.rename(self.home/'old-ancestor');self.write('ancestor/public.json')
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+
+    def test_enumerated_evidence_directory_members_are_fenced(self):
+        public=self.write('evidence/receipt.json');fence=q.fencing.ReadFence()
+        fence.capture(lambda:q.r.names(public.parent));fence.check()
+        self.write('evidence/extra.json')
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+
+    def test_symlink_replacement_and_capture_bounds_refuse(self):
+        public=self.write('public.json');target=self.write('other.json');fence=q.fencing.ReadFence();fence.capture(public.read_bytes)
+        public.unlink();public.symlink_to(target)
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+        with patch.object(q.fencing,'MAX_PATHS',1),self.assertRaises(q.fencing.Refusal):
+            q.fencing.ReadFence().capture(target.read_bytes)
+
+    def test_capture_disables_after_exception_and_does_not_record_later_credentials(self):
+        public=self.write('public.json');later=self.write(CANARY)
+        original=os.open;fence=q.fencing.ReadFence()
+        def fail():public.read_bytes();raise ValueError(CANARY)
+        with self.assertRaises(ValueError):fence.capture(fail)
+        self.assertIs(os.open,original);self.assertIsNone(q.fencing._ACTIVE)
+        later.read_bytes();self.assertNotIn(str(later),fence.nodes)
+
+    def test_caught_audit_denial_remains_a_sticky_refusal(self):
+        public=self.write('public.json');original=os.open;fence=q.fencing.ReadFence()
+        def caught():
+            try:public.open('wb')
+            except q.fencing.Refusal:pass
+            return 'incorrect success'
+        with self.assertRaises(q.fencing.Refusal) as error:fence.capture(caught)
+        self.assertEqual(q.fencing.public_cause(error.exception),'validation_capture_io_refused')
+        self.assertEqual(public.read_bytes(),b'public fixture')
+        self.assertIs(os.open,original);self.assertIsNone(q.fencing._ACTIVE)
+
+    def test_unknown_read_fd_and_relative_without_directory_fd_refuse(self):
+        public=self.write('public.json');fd=os.open(public,os.O_RDONLY)
+        try:
+            with self.assertRaises(q.fencing.Refusal):
+                q.fencing.ReadFence().capture(lambda:os.fdopen(fd,'rb',closefd=False))
+        finally:os.close(fd)
+        with self.assertRaises(q.fencing.Refusal):
+            q.fencing.ReadFence().capture(lambda:os.open(public.name,os.O_RDONLY))
+
+    def test_actual_frozen_production_reader_dirfd_and_osread_are_captured(self):
+        boundary=self.home/'applications';bundle=boundary/'Smirk Wallet.app'
+        executable=bundle/'Contents/MacOS/smirk-desktop';executable.parent.mkdir(mode=0o700,parents=True)
+        executable.write_bytes(b'public inert executable');executable.chmod(0o700)
+        ref={'path':str(executable),'sha256':q.sha(executable.read_bytes())};node=q.r.node(boundary.stat())
+        def check(info,wanted):self.assertEqual(q.r.node(info),wanted)
+        fence=q.fencing.ReadFence()
+        with patch.object(q.r,'PRODUCTION_BUNDLE',bundle),patch.object(q.r,'installation_boundary',side_effect=check):
+            self.assertEqual(fence.capture(lambda:q.r.production_artifact(ref,node)),executable.read_bytes())
+        self.assertIn(str(executable),fence.nodes);self.assertIn(str(boundary),fence.nodes)
+        executable.write_bytes(b'changed inert executable')
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+
+    def test_actual_history_epoch_transitive_closure_is_captured(self):
+        fixture=load('quiet_fence_actual_history_fixture',SOURCE.parent/'tests/test_basicswap_case_history.py')
+        case=fixture.EpochTests('test_epoch_changes_only_current_peers_and_preserves_immutable_baseline')
+        case.setUp();self.addCleanup(case.doCleanups)
+        refs=copy.deepcopy(case.refs);refs['epoch']=case.epoch_refs
+        fence=q.fencing.ReadFence()
+        result=fence.capture(lambda:fixture.q.load_quiet_history(refs,case.fx.home,case.fx.now+30))
+        self.assertEqual(result.current_peers,case.after)
+        checkpoint=case.archive/('case-'+case.fx.successor['case_id'])/'checkpoint'
+        recovery=Path(case.recovery['peer-b']['restore']['path'])
+        self.assertIn(str(checkpoint),fence.nodes);self.assertIn(str(recovery),fence.nodes)
+        recovery.write_bytes(b'changed transitive public receipt')
+        with self.assertRaises(q.fencing.Refusal):fence.check()
+
+    def test_only_proven_expired_own_budget_normalizes_nested_unknown(self):
+        budget=q.i.Budget();budget.end=0
+        try:history.h.support(f.f.a,budget.check)
+        except history.Refusal as error:
+            with patch.object(q,'h',history):normalized=q.normalize_runtime_error(error,budget)
+        else:self.fail('actual nested mapper should refuse')
+        self.assertIs(type(normalized),q.i.Refusal)
+        self.assertEqual(q.public_cause(normalized),'inventory_total_deadline')
+        unknown=history.Refusal('operation_unknown')
+        history.h.PUBLIC_CAUSES.add('operation_unknown')
+        with patch.object(q,'h',history):
+            self.assertIs(q.normalize_runtime_error(unknown,q.i.Budget()),unknown)
+        canary=ValueError(CANARY)
+        self.assertIs(q.normalize_runtime_error(canary,budget),canary)
 
 if REFERENCE is not None:
     for args,expected in ((['rev-parse','HEAD'],q.m.PIN),(['status','--porcelain'],'')):
