@@ -224,6 +224,9 @@ jobs:
             --reference "$RUNNER_TEMP/basicswap-reference"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_completed_history.py \
             --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_case_history.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_expired_unbid_case.py
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_wallet_inventory.py \
             --reference "$RUNNER_TEMP/basicswap-reference"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_stock_taker.py \
