@@ -98,30 +98,33 @@ export function privacyBrowserArgs(proxy: PrivacyProxy, extension?: string): str
   ];
 }
 
-/** One offline GET response, armed by a test immediately before Check. */
+/** Offline responses after explicit consent, never a forwarding allowance. */
 export function createCapabilitiesPermit() {
   let candidate: string | undefined;
-  let consumed = false;
+  let maximum = 0;
+  let consumed = 0;
   return {
-    arm(url: string) {
+    arm(url: string, scope: 'check' | 'selected-backend-onboarding' = 'check') {
       const parsed = new URL(url);
-      if (candidate || parsed.protocol !== 'https:' || parsed.username || parsed.password
+      if (candidate || !['check', 'selected-backend-onboarding'].includes(scope)
+        || parsed.protocol !== 'https:' || parsed.username || parsed.password
         || parsed.search || parsed.hash || parsed.pathname !== '/api/v1/capabilities') {
         throw new Error('Privacy lane capabilities permit refused.');
       }
       candidate = parsed.href;
+      maximum = scope === 'selected-backend-onboarding' ? 4 : 1;
     },
     matches: (url: string) => url === candidate,
     armed: () => candidate !== undefined,
+    budget: () => maximum,
     consume(url: string, method: string, headers: Record<string, string>, body: boolean) {
-      if (consumed || !candidate || url !== candidate || method !== 'GET' || body
+      if (consumed >= maximum || !candidate || url !== candidate || method !== 'GET' || body
         || Object.keys(headers).some(name => /^(authorization|cookie|x-api-key)$/i.test(name))) return false;
-      consumed = true;
+      consumed += 1;
       return true;
     },
   };
 }
-
 
 /** Disable the browser-owned network-time service in this new test profile. */
 export function preparePrivacyProfile(profile: string) {

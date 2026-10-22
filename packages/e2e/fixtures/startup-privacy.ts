@@ -94,7 +94,7 @@ export async function launchStartupPrivacyBrowser(extensionDist = dist) {
     expect(proxy.snapshot().slice(appStartIndex), 'all app-window proxied calls, including unattributed browser calls, must stay absent').toEqual([]);
     expect(websockets, 'no WebSocket call before wallet consent').toEqual([]);
     expect(requests.every(req => req.candidate && req.method === 'GET' && !req.sensitive && !req.body), 'only the explicitly checked candidate capabilities may be requested').toBe(true);
-    expect(requests.filter(req => req.candidate).length, 'Check grants one request only').toBeLessThanOrEqual(permit.armed() ? 1 : 0);
+    expect(requests.filter(req => req.candidate).length, 'explicit consent grants only its finite capabilities budget').toBeLessThanOrEqual(permit.budget());
   };
   return {
     get context() { return context; },
@@ -116,6 +116,20 @@ export async function launchStartupPrivacyBrowser(extensionDist = dist) {
     },
     /** Exact public candidate, armed only immediately before the explicit click. */
     permitCapabilities(url: string) { permit.arm(url); },
+    /** Import may retry capabilities only for the backend already selected in
+     * this disposable profile. Each response still comes from an offline route. */
+    async permitOnboardingCapabilities(url: string) {
+      const sw = await worker();
+      const selected = await sw.evaluate(async () => {
+        const stored = (await chrome.storage.local.get('smirk_backend_v1')).smirk_backend_v1;
+        return typeof stored?.url === 'string' && typeof stored?.chosenAt === 'number'
+          && Number.isFinite(stored.chosenAt) && stored.chosenAt > 0 ? stored.url : null;
+      });
+      if (!selected || url !== `${selected.replace(/\/+$/, '')}/capabilities`) {
+        throw new Error('Privacy onboarding capabilities must match the selected backend.');
+      }
+      permit.arm(url, 'selected-backend-onboarding');
+    },
     requests: () => requests.map(row => ({ ...row })),
     ambient: () => ambient.map(row => ({ ...row })),
     recording: () => ({ schema: 1, extensionDist, browserVersion, newTabControl: 'permissionless static local New Tab, installed from process startup', controlledBrowserServices: 'Browser network-time queries disabled in new profile; GCM and Gaia service URLs are non-network; identified AimEnabled and PreconnectToSearch are added to installed Playwright default disabled features; extension canaries required', capturedAt: new Date().toISOString(),

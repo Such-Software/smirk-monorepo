@@ -57,3 +57,47 @@ test('capabilities permit requires an explicit candidate and refuses credentials
     assert.throws(() => createCapabilitiesPermit().arm(bad));
   }
 });
+
+
+test('selected onboarding grants four offline requests and never rearms or consumes invalid requests', () => {
+  const url = 'https://selected.invalid/api/v1/capabilities';
+  const permit = createCapabilitiesPermit();
+  assert.equal(permit.budget(), 0);
+  assert.throws(() => permit.arm(url, 'unconsented' as 'check'));
+  assert.equal(permit.budget(), 0);
+  assert(!permit.armed());
+  permit.arm(url, 'selected-backend-onboarding');
+  assert.equal(permit.budget(), 4);
+  const invalid = [
+    [url, 'POST', {}, false], [url, 'GET', { authorization: 'public-canary' }, false],
+    [url, 'GET', { Cookie: 'public-canary' }, false], [url, 'GET', { 'X-API-Key': 'public-canary' }, false],
+    [url, 'GET', {}, true], [url + '?extra=1', 'GET', {}, false],
+    ['https://other.invalid/api/v1/capabilities', 'GET', {}, false],
+    ['https://selected.invalid/api/v1/auth/nostr', 'GET', {}, false],
+  ] as const;
+  for (let remaining = 4; remaining > 0; remaining--) {
+    for (const [target, method, headers, body] of invalid) assert(!permit.consume(target, method, headers, body));
+    assert(permit.consume(url, 'GET', {}, false), 'invalid requests must not consume an authorized response');
+    assert.throws(() => permit.arm(url, 'selected-backend-onboarding'));
+    assert.throws(() => permit.arm(url));
+  }
+  assert(!permit.consume(url, 'GET', {}, false), 'the fifth attempt is refused');
+  assert.equal(permit.budget(), 4);
+});
+
+test('onboarding scope keeps the same exact HTTPS capabilities route restrictions', () => {
+  for (const url of [
+    'http://selected.invalid/api/v1/capabilities', 'https://user:public@selected.invalid/api/v1/capabilities',
+    'https://selected.invalid/api/v1/capabilities?extra=1', 'https://selected.invalid/api/v1/capabilities#extra',
+    'https://selected.invalid/api/v1/auth/nostr', 'https://selected.invalid/other/capabilities',
+  ]) {
+    const permit = createCapabilitiesPermit();
+    assert.throws(() => permit.arm(url, 'selected-backend-onboarding'));
+    assert.equal(permit.budget(), 0);
+    assert(!permit.consume(url, 'GET', {}, false));
+    permit.arm('https://selected.invalid/api/v1/capabilities');
+    assert.equal(permit.budget(), 1, 'a failed onboarding admission must not widen the later default');
+    assert(permit.consume('https://selected.invalid/api/v1/capabilities', 'GET', {}, false));
+    assert(!permit.consume('https://selected.invalid/api/v1/capabilities', 'GET', {}, false));
+  }
+});
