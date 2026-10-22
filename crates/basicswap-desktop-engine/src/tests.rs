@@ -138,6 +138,8 @@ struct MockState {
     lose_post: bool,
     accept_response_state: u32,
     accept_response: Option<Value>,
+    empty_offer_listing: bool,
+    offer_reads: usize,
     network: Value,
     version: Value,
     send_deadlines: Vec<std::time::Instant>,
@@ -151,6 +153,8 @@ impl Mock {
             lose_post: false,
             accept_response_state: 5,
             accept_response: None,
+            empty_offer_listing: false,
+            offer_reads: 0,
             network: json!({"network":"mainnet"}),
             version: json!({"current_version":REFERENCE_VERSION}),
             send_deadlines: Vec::new(),
@@ -197,7 +201,12 @@ impl EngineTransport for Mock {
                 "/json" => state.network.clone(),
                 "/json/updatestatus" => state.version.clone(),
                 path if path == format!("/json/offers/{}?with_extra_info=true", id(5).to_hex()) => {
-                    json!([state.offer])
+                    state.offer_reads += 1;
+                    if state.empty_offer_listing {
+                        json!([])
+                    } else {
+                        json!([state.offer])
+                    }
                 }
                 path if path == format!("/json/bids/{}", id(6).to_hex()) => state.bid.clone(),
                 _ => return Err(refuse("unexpected test GET path")),
@@ -377,6 +386,126 @@ fn unexpected_accept_reports_preserve_intent_and_only_allow_observation_after_re
         assert_eq!(store.0.lock().unwrap().bytes, retained);
         assert_eq!(mock.posts(), 2);
     }
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn acknowledged_progress_survives_empty_expired_offer_listing_without_writes() {
+    for side in [LocalSide::Maker, LocalSide::Taker] {
+        let (mut c, store, mock, key, m, a) = controller(side);
+        if side == LocalSide::Maker {
+            block_on(c.create_offer(1000)).unwrap();
+            block_on(c.accept_bid(id(6), 1001)).unwrap();
+        } else {
+            block_on(c.create_bid(id(5), 1000)).unwrap();
+        }
+        let (offer_reads, posts) = {
+            let mut state = mock.0.lock().unwrap();
+            // The actual listOffers(sent=False) excludes this expired row,
+            // regardless of its exact ID. The known bid remains observable.
+            state.offer["is_expired"] = json!(true);
+            state.empty_offer_listing = true;
+            state.bid["bid_state_ind"] = json!(8);
+            (state.offer_reads, state.posts.len())
+        };
+        let retained = store.0.lock().unwrap().bytes.clone();
+        assert_eq!(c.progress(id(6), 9000).unwrap().state, 8);
+        assert!(c.progress(id(8), 9000).is_err());
+        assert_eq!(mock.0.lock().unwrap().offer_reads, offer_reads);
+        assert_eq!(mock.posts(), posts);
+        assert_eq!(store.0.lock().unwrap().bytes, retained);
+        drop(c);
+        let mut reopened = block_on(Controller::open_recovery(
+            store.clone(),
+            key,
+            [7; 32],
+            m,
+            a,
+            mock.clone(),
+        ))
+        .unwrap();
+        assert!(reopened.status().unwrap().recovery_only);
+        assert_eq!(reopened.progress(id(6), 9001).unwrap().state, 8);
+        assert!(block_on(reopened.accept_bid(id(6), 9001)).is_err());
+        assert!(block_on(reopened.create_bid(id(5), 9001)).is_err());
+        assert_eq!(mock.0.lock().unwrap().offer_reads, offer_reads);
+        assert_eq!(mock.posts(), posts);
+        assert_eq!(store.0.lock().unwrap().bytes, retained);
+    }
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn expired_offer_observation_keeps_exact_bid_and_runtime_guards() {
+    for side in [LocalSide::Maker, LocalSide::Taker] {
+        for (field, value) in [
+            ("offer_id", json!(id(8).to_hex())),
+            ("addr_from", json!("DifferentPublicMessagingAddress1")),
+            ("amt_from", json!("0.10000001")),
+            ("amt_to", json!("2.00000000001")),
+            ("was_sent", json!(side != LocalSide::Taker)),
+            ("was_received", json!(side == LocalSide::Taker)),
+            ("reverse_bid", json!(true)),
+            ("bid_state_ind", json!(99)),
+            ("network", json!("regtest")),
+            ("version", json!("unknown")),
+        ] {
+            let (mut c, store, mock, _, _, _) = controller(side);
+            if side == LocalSide::Maker {
+                block_on(c.create_offer(1000)).unwrap();
+                block_on(c.accept_bid(id(6), 1001)).unwrap();
+            } else {
+                block_on(c.create_bid(id(5), 1000)).unwrap();
+            }
+            let (offer_reads, posts) = {
+                let mut state = mock.0.lock().unwrap();
+                state.empty_offer_listing = true;
+                match field {
+                    "network" => state.network["network"] = value,
+                    "version" => state.version["current_version"] = value,
+                    _ => state.bid[field] = value,
+                }
+                (state.offer_reads, state.posts.len())
+            };
+            let retained = store.0.lock().unwrap().bytes.clone();
+            assert!(c.progress(id(6), 9000).is_err());
+            assert_eq!(mock.0.lock().unwrap().offer_reads, offer_reads);
+            assert_eq!(mock.posts(), posts);
+            assert_eq!(store.0.lock().unwrap().bytes, retained);
+        }
+    }
+}
+
+#[cfg(feature = "engine-control")]
+#[test]
+fn pending_create_bid_cannot_select_an_unacknowledged_candidate_during_observation() {
+    let (mut c, store, mock, key, m, a) = controller(LocalSide::Taker);
+    mock.0.lock().unwrap().lose_post = true;
+    assert!(block_on(c.create_bid(id(5), 1000)).is_err());
+    assert!(c.status().unwrap().pending.contains(&Operation::CreateBid));
+    let retained = store.0.lock().unwrap().bytes.clone();
+    // This candidate's public fields match the case, but no retained response
+    // associates its identifier with the uncertain create command.
+    assert!(c.progress(id(6), 1001).is_err());
+    assert!(block_on(c.create_bid(id(5), 1001)).is_err());
+    assert_eq!(mock.posts(), 1);
+    assert_eq!(store.0.lock().unwrap().bytes, retained);
+    drop(c);
+    let mut reopened = block_on(Controller::open_recovery(
+        store.clone(),
+        key,
+        [7; 32],
+        m,
+        a,
+        mock.clone(),
+    ))
+    .unwrap();
+    assert!(reopened.status().unwrap().recovery_only);
+    assert!(reopened.progress(id(6), 9000).is_err());
+    assert!(block_on(reopened.create_bid(id(5), 9000)).is_err());
+    assert!(reopened.status().unwrap().quarantined);
+    assert_eq!(mock.posts(), 1);
+    assert_eq!(store.0.lock().unwrap().bytes, retained);
 }
 
 #[cfg(feature = "engine-control")]

@@ -545,7 +545,10 @@ impl<S: CheckpointStore, T: EngineTransport> Controller<S, T> {
                 }
             }
         }
-        self.offer(offer, self.mandate.side == LocalSide::Maker, now, false)?;
+        // The authenticated retained receipt establishes this offer association.
+        // The pinned active-offer API hides expired offers even by exact ID;
+        // observation must survive that TTL while the engine continues recovery.
+        // Command admission still revalidates the live offer before submission.
         self.bid(bid_id, offer, now, false)
     }
 }
