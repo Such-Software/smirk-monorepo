@@ -10,6 +10,14 @@ import { createFixtureClock } from '../fixtures/basicswap-clock.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
+test('public LTC reconciliation runs portable decoder and proof regressions without live inputs', () => {
+  const result = spawnSync('python3', [join(root, 'packages/e2e/fixtures/basicswap-ltc-reconciliation.test.py')], {
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8', timeout: 10_000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test('public settlement snapshot observer runs synthetic SQL regressions without peer data', () => {
   const result = spawnSync('python3', [join(root, 'packages/e2e/fixtures/basicswap-settlement-transactions.test.py')], {
     env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8', timeout: 10_000,

@@ -39,6 +39,32 @@ All four cells require qualification. A successful trade in one cell does not ad
 another. Start the integrated development case with Smirk as leader making an
 LTC-for-WOW offer, then complete the other three before wallet activation.
 
+## Public LTC reconciliation fixtures
+
+`packages/e2e/fixtures/basicswap-ltc-reconciliation.py` provides pure bounded
+legacy/SegWit decoding, transaction identity, input-derived fees, intended P2WPKH
+destination matching and Merkle plus Litecoin scrypt header checks. Callers supply
+the exact reviewed transaction, destination and trade amount. Missing previous
+transactions leave fees unknown. A stored or presigned transaction identifier
+does not establish broadcast. Matching a trade amount does not validate the
+contract script; a local destination assertion does not independently prove
+wallet custody. Header PoW and a Merkle branch do not establish canonical chain
+membership or cumulative chainwork. No result marks a swap settled.
+
+The library performs no I/O and contains no case identifiers, endpoints, custody
+or live database adapter. Operational wrappers must independently bind their
+source, peer, case and public inputs. Existing admitted wrappers remain immutable;
+this reusable extraction does not replace them during a funded case. Raw decoded
+scripts and witness data stay in memory and never enter the public projection.
+
+Portable tests run through `test:basicswap-suite-guards`. The separate
+`basicswap-ltc-reconciliation-reference.py --reference <checkout>` lane is required
+in the existing reference compatibility CI job. It refuses a missing, dirty or
+wrong pinned reference, source hash mismatch or missing dependency; it has no
+skip/fallback path. It compares actual upstream constructors/parsers and the
+public Litecoin block 29255 PoW fixture. These are fundless evidence checks, not
+mainnet, recovery, packaged UI or overall settlement qualification.
+
 ## Transaction graph
 
 Let `Kal` and `Kaf` be the leader and follower LTC keys, in that order. The negotiated
