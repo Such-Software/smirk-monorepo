@@ -4,10 +4,10 @@
 //! PID lifetime, executable and accepted TCP tuple. Python imports, wallet
 //! balances and custody remain reviewed assertions in the sealed profile.
 
-use super::{custody::*, Action, Amount, Binding, CoinAmounts, Review, Selection};
+use super::{custody::*, Action, Amount, Binding, CoinAmounts, PeerObservation, Review, Selection};
 use basicswap_desktop_engine::{
     Controller, Credentials, Direction, EngineTransport, FileStore, LocalSide, LoopbackHttp,
-    MessageId, Request,
+    MessageId, PublicProgress, Request,
 };
 use futures::executor::block_on;
 use sha2::{Digest, Sha256};
@@ -136,15 +136,42 @@ impl EngineTransport for GuardedHttp {
     }
 }
 
+impl PeerObservation {
+    fn from_progress(progress: &PublicProgress, checked_at: u64) -> Option<Self> {
+        (matches!(progress.state, 1..=34 | 36..=39)
+            && progress.observed_at > 0
+            && progress.observed_at <= 8_640_000_000_000
+            && progress.observed_at <= checked_at)
+            .then_some(Self {
+                state: progress.state,
+                observed_at: progress.observed_at,
+            })
+    }
+}
+
 struct Session {
     controller: Controller<FileStore, GuardedHttp>,
     profile: Profile,
     guard: Guard,
     quarantined: bool,
     peer_report: &'static str,
+    peer_observation: Option<PeerObservation>,
 }
 
 impl Session {
+    fn command_started(&mut self) {
+        self.peer_observation = None;
+    }
+    fn progress_checked(&mut self, progress: &PublicProgress, checked_at: u64) {
+        self.peer_report = match progress.state {
+            8 => "settled",
+            17 => "refunded",
+            18 => "compensated",
+            1..=16 | 20 | 27..=30 | 32 | 34 | 37 | 39 => "pending",
+            _ => "unknown",
+        };
+        self.peer_observation = PeerObservation::from_progress(progress, checked_at);
+    }
     fn bound(&mut self, binding: &Binding) -> Result<()> {
         if *binding != self.profile.binding() {
             return Err("caller case or review binding differs from the native session".into());
@@ -168,7 +195,7 @@ impl Session {
         } else {
             "authoring"
         };
-        Ok(public_review(
+        let mut view = public_review(
             &self.profile,
             control,
             status.receipts.first().map(|r| r.offer_id.to_hex()),
@@ -177,7 +204,9 @@ impl Session {
                 .iter()
                 .find_map(|r| r.bid_id.map(MessageId::to_hex)),
             self.peer_report,
-        ))
+        );
+        view.peer_observation = self.peer_observation;
+        Ok(view)
     }
 }
 
@@ -231,6 +260,7 @@ pub(super) fn public_review(
         offer_id,
         bid_id,
         peer_report,
+        peer_observation: None,
     }
 }
 
@@ -332,6 +362,7 @@ fn open(
         guard,
         quarantined: false,
         peer_report: "unknown",
+        peer_observation: None,
     })
 }
 
@@ -399,6 +430,7 @@ pub(super) fn operate(
             if session.quarantined {
                 return Err("native case is quarantined; mutation remains refused".into());
             }
+            session.command_started();
             let result = match operation.as_str() {
                 "publish" if id.is_none() => block_on(session.controller.create_offer(now()?)),
                 "take" => block_on(
@@ -433,16 +465,9 @@ pub(super) fn operate(
         Action::Refresh { binding, bid_id } => {
             session.bound(&binding)?;
             let id = MessageId::from_hex(&bid_id).map_err(|e| e.to_string())?;
-            match session.controller.progress(id, now()?) {
-                Ok(progress) => {
-                    session.peer_report = match progress.state {
-                        8 => "settled",
-                        17 => "refunded",
-                        18 => "compensated",
-                        1..=16 | 20 | 27..=30 | 32 | 34 | 37 | 39 => "pending",
-                        _ => "unknown",
-                    }
-                }
+            let checked_at = now()?;
+            match session.controller.progress(id, checked_at) {
+                Ok(progress) => session.progress_checked(&progress, checked_at),
                 Err(error) => {
                     session.peer_report = "unknown";
                     return Err(error.to_string());

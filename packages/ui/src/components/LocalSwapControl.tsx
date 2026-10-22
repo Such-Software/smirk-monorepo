@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button } from './Button';
 import { formatAmountWithTicker } from '../format';
+import { localSwapObservationText, type LocalSwapPeerObservation } from '../local-swap-observation';
 
 export type LocalSwapOperation = 'publish' | 'take' | 'accept';
 export interface LocalSwapView {
@@ -22,6 +23,7 @@ export interface LocalSwapView {
   offerId?: string;
   bidId?: string;
   peerReport: 'pending' | 'settled' | 'refunded' | 'compensated' | 'unknown';
+  peerObservation?: LocalSwapPeerObservation;
 }
 
 /** Native custody owns admission, persistence and every command check. */
@@ -174,7 +176,8 @@ export function LocalSwapControl({ handlers, onClose }: { handlers: LocalSwapHan
       <p>Rate limits are not a total fee quote. The enrolled case must bound dedicated-wallet funding and recovery fees.</p>
       {view.offerId && <p data-testid="local-swap-offer">Offer: <code>{view.offerId}</code></p>}
       {view.bidId && <p data-testid="local-swap-bid">Bid: <code>{view.bidId}</code></p>}
-      <p role="status" aria-live="polite" data-testid="local-swap-progress">{localSwapReportText(view.peerReport)}</p>
+      <p role="status" aria-live="polite" data-testid="local-swap-progress">{failed && 'Last known report: '}{localSwapReportText(view.peerReport)}</p>
+      <p data-testid="local-swap-observation">{localSwapObservationText(view.peerObservation)}</p>
       {(view.control !== 'authoring' || uncertain) && <p data-testid="local-swap-recovery">New commands are closed. Observation and the local engine's existing recovery remain available.</p>}
       {!view.bidId && <>
         {operation !== 'publish' && <label>{operation === 'take' ? 'Offer identifier' : 'Bid identifier'}<input data-testid="local-swap-identifier" value={id} spellcheck={false} autoComplete="off" onInput={(event) => { setInput({ owner, value: event.currentTarget.value.trim() }); setConsent(null); }} /></label>}

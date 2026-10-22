@@ -245,6 +245,11 @@ These are component and bridge lifecycle checks, not evidence of native custody,
 engine persistence, packaged desktop execution or funded settlement. Existing
 cryptographic and transport browser suites remain separate.
 
+The optional peer observation shows a fixed public stage and its last local
+check time. New commands clear it, restart omits it, and failed refresh leaves
+only an explicitly last-known observation. Terminal stages do not establish
+chain finality, recovered amounts or complete settlement. No polling is added.
+
 The rest of this section is what stays hand-run.
 
 ### Per-asset send / receive

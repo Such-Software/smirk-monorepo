@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./local-swap-observation": {
+      "types": "./dist/local-swap-observation.d.ts",
+      "import": "./dist/local-swap-observation.js"
     }
   },
   "files": [

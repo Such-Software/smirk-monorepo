@@ -75,6 +75,14 @@ pub struct CoinAmounts {
     wow: String,
 }
 
+/// A checked public report only. The timestamp records the local read, not chain finality.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerObservation {
+    state: u32,
+    observed_at: u64,
+}
+
 /// Public report only. Terminal labels are upstream observations, not chain,
 /// refund, compensation or Smirk funding/return evidence.
 #[derive(Serialize)]
@@ -101,6 +109,8 @@ pub struct Review {
     #[serde(skip_serializing_if = "Option::is_none")]
     bid_id: Option<String>,
     peer_report: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer_observation: Option<PeerObservation>,
 }
 
 #[cfg(all(feature = "local-swap-engine", target_os = "macos"))]

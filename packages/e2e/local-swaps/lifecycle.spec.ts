@@ -102,6 +102,9 @@ test('maker publication and exact bid acceptance need separate live consent thro
   await page.getByTestId('local-swap-identifier').fill(bid);
   await authorize(page);
   await expect(page.getByTestId('local-swap-bid')).toContainText(bid);
+  await page.getByTestId('local-swap-refresh').click();
+  await expect(page.getByTestId('local-swap-observation')).toContainText('Last checked locally:');
+  const observation = await page.getByTestId('local-swap-observation').innerText();
   const commands = await calls(page, 'smirk_local_swap_command');
   expect(commands.map(call => call.args)).toEqual([
     { binding: { caseId: '12'.repeat(32), reviewId: '34'.repeat(32) }, operation: 'publish' },
@@ -110,6 +113,9 @@ test('maker publication and exact bid acceptance need separate live consent thro
   await page.getByTestId('local-swap-close').click();
   await open(page);
   await expect(page.getByTestId('local-swap-bid')).toContainText(bid);
+  await expect(page.getByTestId('local-swap-observation')).toHaveText(observation);
+  await page.getByTestId('local-swap-close').click(); await control(page, 'restart'); await open(page);
+  await expect(page.getByTestId('local-swap-observation')).toContainText('No checked peer observation');
   expect(await calls(page, 'smirk_local_swap_command')).toHaveLength(commands.length);
 });
 
@@ -125,6 +131,7 @@ test('taker sends only the reviewed exact offer and terminal peer reports remain
   }
   await control(page, 'report', 'settled'); await page.getByTestId('local-swap-refresh').click();
   await expect(page.getByTestId('local-swap-progress')).toContainText('Independent confirmation and balance reconciliation are pending');
+  await expect(page.getByTestId('local-swap-observation')).toContainText('Peer-reported stage: Protocol completed');
 });
 
 test('an unknown take remains quarantined after close and recovery-only reopen without guessing a bid', async ({ localPage: page }) => {
@@ -163,9 +170,12 @@ test('failed manual refresh keeps last-known report; lock unmounts and never ref
   await page.getByTestId('local-swap-identifier').fill(offer); await authorize(page);
   await control(page, 'report', 'settled'); await page.getByTestId('local-swap-refresh').click();
   await expect(page.getByTestId('local-swap-progress')).toContainText('peer reports settlement');
+  const lastChecked = await page.getByTestId('local-swap-observation').innerText();
   await control(page, 'next', 'refuse'); await page.getByTestId('local-swap-refresh').click();
   await expect(page.getByTestId('local-swap-error')).toBeVisible();
   await expect(page.getByTestId('local-swap-progress')).toContainText('peer reports settlement');
+  await expect(page.getByTestId('local-swap-progress')).toContainText('Last known report:');
+  await expect(page.getByTestId('local-swap-observation')).toHaveText(lastChecked);
   const before = await calls(page);
   await control(page, 'lock', true); await expect(page.getByTestId('fixture-locked')).toBeVisible();
   await page.waitForTimeout(1200); // Cross the component's one-second expiry-clock interval.

@@ -56,6 +56,7 @@ const call: LocalSwapInvoke = async (command, args) => {
     else if (args?.operation === 'take' && !maker && args.id === offerId) { current.offerId = offerId; current.bidId = bidId; }
     else throw new Error('fixture exact operation refused');
     current.peerReport = 'pending';
+    delete current.peerObservation;
   } else if (args?.bidId !== current.bidId) throw new Error('fixture acknowledged bid required');
   const selected = behavior;
   behavior = 'normal';
@@ -66,6 +67,11 @@ const call: LocalSwapInvoke = async (command, args) => {
       if (args?.operation === 'take') { delete current.offerId; delete current.bidId; }
     }
     throw new Error('fixture outcome unknown');
+  }
+  if (command === 'smirk_local_swap_refresh') {
+    const state = { pending: 5, settled: 8, refunded: 17, compensated: 18, unknown: 26 }[current.peerReport];
+    // A past check time makes an accidental failure-time restamp observable.
+    current.peerObservation = { state, observedAt: Math.floor(Date.now() / 1000) - 120 };
   }
   const reply = copy();
   if (selected === 'hold') await new Promise<void>(resolve => { release = resolve; });
@@ -87,7 +93,7 @@ window.__localSwapHarness = {
   calls: () => structuredClone(calls), next: value => { behavior = value; }, pendingReply: () => release !== undefined,
   release: () => { if (!release) throw new Error('fixture has no pending reply'); release(); release = undefined; },
   scope: value => changeScope(value), lock: value => setLocked(value), report: value => { current.peerReport = value; },
-  restart: () => { current.control = 'recovery_only'; renewHandlers(); },
+  restart: () => { current.control = 'recovery_only'; delete current.peerObservation; renewHandlers(); },
 };
 const storage = new InMemoryStorage();
 const store = new SessionStateStore(storage);
@@ -101,7 +107,7 @@ function Harness() {
   changeScope = kind => {
     if (kind === 'wallet') current.walletFingerprint = 'public-fixture-other-wallet';
     if (kind === 'backend') current.backend = 'https://other-local-swap-fixture.invalid/api/v1';
-    current.caseId = 'ab'.repeat(32); current.reviewId = 'cd'.repeat(32);
+    current.caseId = 'ab'.repeat(32); current.reviewId = 'cd'.repeat(32); delete current.peerObservation;
     advance(value => value + 1);
   };
   const handlers = useMemo(() => {

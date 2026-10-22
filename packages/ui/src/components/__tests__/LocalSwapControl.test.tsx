@@ -252,3 +252,31 @@ test('a maker must retain a known offer before a typed bid can request observati
     assert.deepEqual(calls, offerId === '56'.repeat(28) ? [[{ caseId: maker.caseId, reviewId: maker.reviewId }, bid]] : []);
   }
 });
+
+
+test('failed refresh labels the retained observation as last checked, without refreshing its timestamp', async () => {
+  const observedAt = Math.floor(Date.now() / 1000) - 120;
+  const prior = { ...currentView(), side: 'taker' as const, offerId: '56'.repeat(28), bidId: bid,
+    peerReport: 'settled' as const, peerObservation: { state: 8, observedAt } };
+  show({ open: async () => prior, command: unused, refresh: unused });
+  await settle();
+  const before = element('local-swap-observation').textContent;
+  assert.match(before, /Peer-reported stage: Protocol completed/);
+  assert.ok(before.includes(new Date(observedAt * 1000).toISOString()));
+  click(element('local-swap-refresh')); await settle();
+  assert.ok(byTestId(root, 'local-swap-error'));
+  assert.equal(element('local-swap-observation').textContent, before);
+  assert.match(element('local-swap-progress').textContent, /Last known report:/);
+  assert.match(element('local-swap-progress').textContent, /Independent confirmation and balance reconciliation are pending/);
+});
+
+test('absent and malformed observation metadata never display unknown native text or a future date', async () => {
+  for (const peerObservation of [undefined, { state: 35, observedAt: 1000 },
+    { state: 'UNTRUSTED_PUBLIC_MARKER', observedAt: 1000 }, { state: 8, observedAt: Number.MAX_SAFE_INTEGER },
+    { state: 8, observedAt: Math.floor(Date.now() / 1000) + 3600 }]) {
+    const raw = { ...currentView(), peerObservation } as unknown as LocalSwapView;
+    show({ open: async () => raw, command: unused, refresh: unused }); await settle();
+    assert.match(element('local-swap-observation').textContent, /No checked peer observation/);
+    assert.ok(!root.textContent.includes('UNTRUSTED_PUBLIC_MARKER'));
+  }
+});

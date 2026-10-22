@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { localSwapPeerObservation } from '@smirk/ui/local-swap-observation';
 import type { LocalSwapBinding, LocalSwapHandlers, LocalSwapView } from '@smirk/ui';
 
 type Selection = { backend: string; walletFingerprint: string };
@@ -16,8 +17,12 @@ export function createLocalSwapHandlers(call: LocalSwapInvoke, selection: Select
     if (!view || typeof view !== 'object' || view.backend !== scope.backend
         || view.walletFingerprint !== scope.walletFingerprint || view.network !== 'mainnet'
         || !/^[0-9a-f]{64}$/.test(view.caseId) || !/^[0-9a-f]{64}$/.test(view.reviewId)) throw unavailable();
-    if (request === generation) current = view;
-    return view;
+    const checkedView = { ...view };
+    delete checkedView.peerObservation;
+    const observation = localSwapPeerObservation(view.peerObservation);
+    if (observation) checkedView.peerObservation = observation;
+    if (request === generation) current = checkedView;
+    return checkedView;
   };
   const bound = (binding: LocalSwapBinding) => {
     if (!current || binding.caseId !== current.caseId || binding.reviewId !== current.reviewId) throw unavailable();

@@ -293,13 +293,37 @@ fn public_view_projects_four_roles_without_private_native_fields() {
                 now().unwrap(),
             ))
             .unwrap();
-            let session = Session {
+            let mut session = Session {
                 controller,
                 profile: p,
                 guard,
                 quarantined: false,
                 peer_report: "unknown",
+                peer_observation: None,
             };
+            assert!(serde_json::to_value(session.view().unwrap())
+                .unwrap()
+                .get("peerObservation")
+                .is_none());
+            let progress = PublicProgress {
+                bid_id: MessageId::from_hex(&"03".repeat(28)).unwrap(),
+                offer_id: MessageId::from_hex(&"04".repeat(28)).unwrap(),
+                state: 28,
+                created_at: 1,
+                expires_at: 2,
+                observed_at: 1000,
+            };
+            session.progress_checked(&progress, 1000);
+            let observation = serde_json::to_value(session.view().unwrap()).unwrap();
+            assert_eq!(
+                observation["peerObservation"],
+                serde_json::json!({"state":28,"observedAt":1000})
+            );
+            session.command_started();
+            assert!(serde_json::to_value(session.view().unwrap())
+                .unwrap()
+                .get("peerObservation")
+                .is_none());
             let view = serde_json::to_value(session.view().unwrap()).unwrap();
             let expected = match (direction, side) {
                 (Direction::LtcForWow, LocalSide::Maker)
@@ -439,4 +463,47 @@ fn reviewed_open_refuses_wrong_binding_and_missing_recovery_without_creating_a_c
     assert!(open(&app, selection(), Some(&expected), true).is_err());
     assert!(!root.join(format!("case-{}", expected.case_id)).exists());
     assert_eq!(fs::read(profile_path).unwrap(), before);
+}
+
+#[test]
+fn peer_observation_is_bounded_public_state_with_non_future_local_time() {
+    let progress = PublicProgress {
+        bid_id: MessageId::from_hex(&"03".repeat(28)).unwrap(),
+        offer_id: MessageId::from_hex(&"04".repeat(28)).unwrap(),
+        state: 8,
+        created_at: 1,
+        expires_at: 2,
+        observed_at: 1000,
+    };
+    let valid = PeerObservation::from_progress(&progress, 1000).unwrap();
+    assert_eq!(
+        serde_json::to_value(valid).unwrap(),
+        serde_json::json!({"state":8,"observedAt":1000})
+    );
+    for state in [0, 35, 40, u32::MAX] {
+        assert!(PeerObservation::from_progress(
+            &PublicProgress {
+                state,
+                ..progress.clone()
+            },
+            1000
+        )
+        .is_none());
+    }
+    for observed_at in [0, 1001, u64::MAX] {
+        assert!(PeerObservation::from_progress(
+            &PublicProgress {
+                observed_at,
+                ..progress.clone()
+            },
+            1000
+        )
+        .is_none());
+    }
+    // A view created without an in-memory observation has no timestamp to rebrand as fresh.
+    let view = public_review(&profile(), "recovery_only", None, None, "unknown");
+    assert!(serde_json::to_value(view)
+        .unwrap()
+        .get("peerObservation")
+        .is_none());
 }

@@ -91,3 +91,28 @@ test('stale open, command and refresh replies cannot replace a reopened review',
     assert.equal(calls.at(-1), 'smirk_local_swap_command');
   }
 });
+
+
+test('optional observations are bounded and unknown data cannot become progress text', async () => {
+  const at = Math.floor(Date.now() / 1000) - 120;
+  for (const peerObservation of [undefined, { state: 35, observedAt: at }, { state: 'UNTRUSTED_PUBLIC_MARKER', observedAt: at },
+    { state: 8, observedAt: at + 3600 }, { state: 8, observedAt: Infinity }, { state: 8, observedAt: '1000' }]) {
+    const handlers = createLocalSwapHandlers(async () => ({ ...view(), peerObservation }), selection);
+    const loaded = await handlers.open();
+    assert.equal(Object.hasOwn(loaded, 'peerObservation'), false);
+  }
+  const handlers = createLocalSwapHandlers(async () => ({ ...view(), peerObservation: { state: 8, observedAt: at, text: 'UNTRUSTED_PUBLIC_MARKER' } }), selection);
+  assert.deepEqual((await handlers.open()).peerObservation, { state: 8, observedAt: at });
+});
+
+test('failed refresh does not manufacture a newer observation or change the retained binding', async () => {
+  const at = Math.floor(Date.now() / 1000) - 120;
+  let refuse = false;
+  const handlers = createLocalSwapHandlers(async () => {
+    if (refuse) throw new Error('synthetic unavailable observation');
+    return { ...view(), peerObservation: { state: 28, observedAt: at } };
+  }, selection);
+  const loaded = await handlers.open(); refuse = true;
+  await assert.rejects(handlers.refresh(binding, '56'.repeat(28)));
+  assert.deepEqual(loaded.peerObservation, { state: 28, observedAt: at });
+});
