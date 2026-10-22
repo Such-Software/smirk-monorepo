@@ -55,6 +55,14 @@ agent. Capability values exist only in memory and child environments, never file
 command arguments, reports or logs. Builds and all other preflight work occur before
 public browser access; neither child inherits a general workstation environment.
 
+Before either proxy or runtime starts, the outer runner asks only the fixed public
+host through two independent fixed DNS peers, `1.1.1.1` and `8.8.8.8`. Each answer
+must pass the existing public-IPv4 guard, and their normalized address sets must
+agree within one three-second admission deadline. Both resolvers are canceled on exit,
+and settlement uses the same deadline; any resolution or cleanup failure refuses. There is no workstation-resolver fallback or caller address or
+resolver override. Agreement admits the pinned addresses only; normal TLS,
+source, health and closed-policy checks still apply.
+
 The runtime inherits the existing loopback-only native sandbox. A separately owned
 proxy may connect only to the fixed public host's admitted literal IPv4 addresses on
 port443; Chromium retains normal host and certificate verification. Direct browser
