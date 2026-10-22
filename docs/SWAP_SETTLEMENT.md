@@ -510,13 +510,23 @@ helper does not validate them independently. Public wire and amount/input
 associations remain privacy-sensitive
 in owner-only profile files, without an encryption-at-rest claim.
 
-Native-feature builds require the checked-in
-`tauri.swap-qualification.conf.json` overlay. GUI and enrollment use the same
-compiled application identity, separate application-data directory and explicit
-WebKit store. The overlay disables updates and requires macOS 14 or later;
-startup refuses unknown or older systems before opening windows or custody.
-This source isolation does not establish exercised GUI storage or Keychain
-interoperability. Ordinary feature-off release configuration remains separate.
+Native-feature builds require one of the two fixed checked-in overlays:
+`tauri.swap-qualification.conf.json` or
+`tauri.swap-qualification-peer-b.conf.json`. The original overlay and its profile
+identity remain unchanged. Peer B has a separate compiled application identifier,
+product name and explicit WebKit store. GUI and enrollment/operator must use the
+same overlay. Existing native OS-account path and Keychain-service derivation
+then keep each domain's single active case separate. No runtime profile path,
+`HOME` override or cross-domain profile adoption is accepted.
+
+Both overlays disable updates and require macOS 14 or later. Startup refuses an
+unknown or mixed native identity before opening windows or custody. Ordinary
+feature-off release configuration remains separate; native features remain off by
+default. These source guards do not establish actual dual-instance GUI/storage,
+Keychain interoperability, custody enrollment or Smirk-to-Smirk settlement.
+Existing cases retain their original executable and identity; the new domain
+requires its own exact artifact and reviewed admission before use. Linux native
+custody remains closed.
 
 Native host verification uses its separate Tauri manifest on macOS in both
 feature modes. The root Linux source job tests the portable controller; it does

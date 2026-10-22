@@ -22,20 +22,32 @@ pub(crate) fn compiled_config() -> &'static Config {
     CONFIG.get_or_init(|| context().config().clone())
 }
 
-fn qualification_contract() -> &'static Config {
-    static CONTRACT: OnceLock<Config> = OnceLock::new();
-    CONTRACT.get_or_init(|| {
-        serde_json::from_str(include_str!("../tauri.swap-qualification.conf.json"))
-            .expect("checked-in qualification configuration is invalid")
+fn qualification_contracts() -> &'static [Config; 2] {
+    static CONTRACTS: OnceLock<[Config; 2]> = OnceLock::new();
+    CONTRACTS.get_or_init(|| {
+        [
+            include_str!("../tauri.swap-qualification.conf.json"),
+            include_str!("../tauri.swap-qualification-peer-b.conf.json"),
+        ]
+        .map(|source| {
+            serde_json::from_str(source).expect("checked-in qualification configuration is invalid")
+        })
     })
 }
 
-fn is_qualification(config: &Config) -> bool {
-    config.identifier == qualification_contract().identifier
+fn qualification_contract(config: &Config) -> Result<&'static Config> {
+    qualification_contracts()
+        .iter()
+        .find(|contract| contract.identifier == config.identifier)
+        .ok_or("local swap control requires a fixed compiled qualification identity")
 }
 
-fn contract_store() -> Result<[u8; 16]> {
-    qualification_contract()
+fn is_qualification(config: &Config) -> bool {
+    qualification_contract(config).is_ok()
+}
+
+fn contract_store(contract: &Config) -> Result<[u8; 16]> {
+    contract
         .plugins
         .0
         .get("smirkQualification")
@@ -46,13 +58,18 @@ fn contract_store() -> Result<[u8; 16]> {
 }
 
 fn configure_windows(config: &mut Config) {
-    if !is_qualification(config)
+    let Ok(contract) = qualification_contract(config) else {
+        return;
+    };
+    if config.product_name != contract.product_name
         || config.plugins.0.get("smirkQualification")
-            != qualification_contract().plugins.0.get("smirkQualification")
+            != contract.plugins.0.get("smirkQualification")
     {
         return;
     }
-    let Ok(store) = contract_store() else { return };
+    let Ok(store) = contract_store(contract) else {
+        return;
+    };
     // tauri-utils 2.9.2 serializes this array as a Vec in generated Rust. Keep
     // its UUID in the compiled plugin config and set the typed field before
     // any Builder or window exists. A conflicting explicit value is refused
@@ -65,9 +82,9 @@ fn configure_windows(config: &mut Config) {
 }
 
 fn qualification_store(config: &Config) -> Result<[u8; 16]> {
-    let contract = qualification_contract();
-    let store = contract_store()?;
-    if !is_qualification(config) || config.product_name != contract.product_name {
+    let contract = qualification_contract(config)?;
+    let store = contract_store(contract)?;
+    if config.product_name != contract.product_name {
         return Err("local swap control requires the compiled qualification overlay");
     }
     if config.plugins.0.get("smirkQualification") != contract.plugins.0.get("smirkQualification") {
@@ -162,7 +179,10 @@ fn launch_policy(
     native_feature: bool,
     check_os: impl FnOnce() -> std::result::Result<(), String>,
 ) -> std::result::Result<bool, String> {
-    if !native_feature && !is_qualification(config) {
+    if !native_feature
+        && !is_qualification(config)
+        && !config.plugins.0.contains_key("smirkQualification")
+    {
         return Ok(false);
     }
     qualification_store(config)?;
@@ -215,7 +235,7 @@ mod tests {
     }
 
     fn qualified() -> Config {
-        let mut config = qualification_contract().clone();
+        let mut config = qualification_contracts()[0].clone();
         configure_windows(&mut config);
         config
     }
@@ -227,7 +247,7 @@ mod tests {
         assert!(
             launch_policy(&config, true, || panic!("wrong identity reached OS guard")).is_err()
         );
-        assert!(config.identifier != qualification_contract().identifier);
+        assert!(config.identifier != qualification_contracts()[0].identifier);
         assert!(config
             .app
             .windows
@@ -237,40 +257,43 @@ mod tests {
 
     #[test]
     fn qualification_requires_every_window_store_and_no_release_updater() {
-        let contract = qualified();
-        let store = qualification_store(&contract).unwrap();
-        assert!(store != [0; 16]);
-        assert!(launch_policy(&contract, true, || Ok(())).unwrap());
-        for alter in 0..6 {
-            let mut config = contract.clone();
-            match alter {
-                0 => config.app.windows[0].data_store_identifier = None,
-                1 => config.app.windows[0].data_store_identifier = Some([0; 16]),
-                2 => config.app.windows.push(Default::default()),
-                3 => config.app.windows[0].incognito = true,
-                4 => config.app.windows[0].data_directory = Some("other".into()),
-                _ => {
-                    config.plugins.0.insert(
+        for source in qualification_contracts() {
+            let mut contract = source.clone();
+            configure_windows(&mut contract);
+            let store = qualification_store(&contract).unwrap();
+            assert!(store != [0; 16]);
+            assert!(launch_policy(&contract, true, || Ok(())).unwrap());
+            for alter in 0..6 {
+                let mut config = contract.clone();
+                match alter {
+                    0 => config.app.windows[0].data_store_identifier = None,
+                    1 => config.app.windows[0].data_store_identifier = Some([0; 16]),
+                    2 => config.app.windows.push(Default::default()),
+                    3 => config.app.windows[0].incognito = true,
+                    4 => config.app.windows[0].data_directory = Some("other".into()),
+                    _ => {
+                        config.plugins.0.insert(
                         "updater".into(),
                         serde_json::json!({"active":true,"endpoints":["https://example.invalid"]}),
                     );
+                    }
                 }
+                assert!(launch_policy(&config, true, || panic!(
+                    "invalid isolation reached OS guard"
+                ))
+                .is_err());
             }
-            assert!(launch_policy(&config, true, || panic!(
-                "invalid isolation reached OS guard"
-            ))
-            .is_err());
+            assert!(matches!(
+                contract.bundle.create_updater_artifacts,
+                tauri::utils::config::Updater::Bool(false)
+            ));
+            assert!(contract.bundle.macos.minimum_system_version.as_deref() == Some("14.0"));
         }
-        assert!(matches!(
-            contract.bundle.create_updater_artifacts,
-            tauri::utils::config::Updater::Bool(false)
-        ));
-        assert!(contract.bundle.macos.minimum_system_version.as_deref() == Some("14.0"));
     }
 
     #[test]
     fn typed_window_projection_requires_the_exact_compiled_marker() {
-        let mut config = qualification_contract().clone();
+        let mut config = qualification_contracts()[0].clone();
         config.app.windows.push(tauri::utils::config::WindowConfig {
             label: "secondary".into(),
             ..Default::default()
@@ -286,7 +309,7 @@ mod tests {
             None,
             Some(serde_json::json!({"dataStoreIdentifier":([0u8;16])})),
         ] {
-            let mut wrong = qualification_contract().clone();
+            let mut wrong = qualification_contracts()[0].clone();
             wrong.plugins.0.remove("smirkQualification");
             if let Some(marker) = marker {
                 wrong.plugins.0.insert("smirkQualification".into(), marker);
@@ -310,6 +333,55 @@ mod tests {
             .windows
             .iter()
             .all(|window| window.data_store_identifier.is_none()));
+    }
+
+    #[test]
+    fn fixed_peer_domains_are_disjoint_and_mixed_or_unknown_contexts_refuse() {
+        let [primary, peer_b] = qualification_contracts();
+        assert_ne!(primary.identifier, peer_b.identifier);
+        assert_ne!(primary.product_name, peer_b.product_name);
+        assert_ne!(
+            contract_store(primary).unwrap(),
+            contract_store(peer_b).unwrap()
+        );
+        for (source, other) in [(primary, peer_b), (peer_b, primary)] {
+            let mut valid = source.clone();
+            configure_windows(&mut valid);
+            assert_eq!(
+                qualification_store(&valid).unwrap(),
+                contract_store(source).unwrap()
+            );
+            assert!(launch_policy(&valid, true, || Ok(())).unwrap());
+            for alter in 0..5 {
+                let mut mixed = valid.clone();
+                match alter {
+                    0 => mixed.identifier = other.identifier.clone(),
+                    1 => mixed.product_name = other.product_name.clone(),
+                    2 => {
+                        mixed.plugins.0.insert(
+                            "smirkQualification".into(),
+                            other.plugins.0["smirkQualification"].clone(),
+                        );
+                    }
+                    3 => {
+                        mixed.app.windows[0].data_store_identifier =
+                            Some(contract_store(other).unwrap())
+                    }
+                    _ => {
+                        mixed.identifier = "cash.smirk.wallet.swap-qualification.unreviewed".into()
+                    }
+                }
+                configure_windows(&mut mixed);
+                assert!(
+                    launch_policy(&mixed, true, || panic!("mixed identity reached OS guard"))
+                        .is_err()
+                );
+                assert!(launch_policy(&mixed, false, || panic!(
+                    "invalid qualification reached OS guard"
+                ))
+                .is_err());
+            }
+        }
     }
 
     #[test]
@@ -353,6 +425,11 @@ mod tests {
         if is_qualification(cli) {
             assert!(qualification_store(cli).is_ok());
             assert!(cli.identifier != base().identifier);
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                keychain_service().unwrap(),
+                format!("{}.local-swap-engine.v1", cli.identifier)
+            );
         }
     }
 }

@@ -507,3 +507,33 @@ fn peer_observation_is_bounded_public_state_with_non_future_local_time() {
         .get("peerObservation")
         .is_none());
 }
+
+#[test]
+fn compiled_peer_namespace_rejects_other_profile_and_seal_without_custody_access() {
+    let current = crate::application::compiled_config();
+    for source in [
+        include_str!("../../../tauri.swap-qualification.conf.json"),
+        include_str!("../../../tauri.swap-qualification-peer-b.conf.json"),
+    ] {
+        let contract: tauri::utils::config::Config = serde_json::from_str(source).unwrap();
+        let mut other = profile();
+        other.application_identifier = contract.identifier.clone();
+        assert_eq!(
+            other.validate(&selection()).is_ok(),
+            current.identifier == contract.identifier
+        );
+        if current.identifier != contract.identifier {
+            let original = profile();
+            let original_hash: [u8; 32] =
+                Sha256::digest(serde_json::to_vec(&original).unwrap()).into();
+            let other_hash: [u8; 32] = Sha256::digest(serde_json::to_vec(&other).unwrap()).into();
+            assert_ne!(original_hash, other_hash);
+            assert!(parse_seal(
+                public_test_seal(original_hash, &original),
+                other_hash,
+                &other
+            )
+            .is_err());
+        }
+    }
+}
