@@ -1,12 +1,13 @@
 # Wallet browser integration tests
 
-> Status: active · Updated 2026-10-10 · Applies to: Smirk client source
+> Status: active · Updated 2026-10-22 · Applies to: Smirk client source
 
 Playwright drives the real MV3 extension against an explicitly selected backend.
 The suite supplies release evidence for the scenarios that execute. It does not
 prove live chain behavior, desktop integration or store readiness by itself.
-The active Gitea unit workflow excludes this package. Historical GitHub E2E
-workflows are not evidence that the current release passed browser integration.
+The active Gitea workflow gates fundless lane guards and excludes the ordinary
+backend-dependent browser suite. Historical GitHub E2E workflows are not evidence
+that the current release passed browser integration.
 
 ## Run the fundless release check
 
@@ -36,6 +37,13 @@ proves this scenario only; the explicit execution floor is not the full-suite ga
 to UI test IDs need a rebuild. Preflight checks that the bundle targets the same
 backend as the tests and that its capabilities endpoint answers. A network error
 or wrong build refuses; it does not become a skipped success.
+
+## Fixed public-origin authentication lane
+
+[The separate public-auth procedure](public-auth/README.md) owns the exact source,
+completed Fleet deployment, explicit execution input, private process handoff and
+cleanup requirements. Its supported source check is `test:public-auth-guards`.
+A local fundless result does not admit that public lane or any financial action.
 
 ## Exact-release disposable permission lane, macOS
 
