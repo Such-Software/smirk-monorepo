@@ -465,8 +465,15 @@ class ValidationFenceTests(unittest.TestCase):
             target=Path(q.m.read_bytes(first).decode());return q.m.read_bytes(target)
         self.assertEqual(fence.capture(read),b'original')
         self.assertIn(str(second),fence.nodes)
-        old=second.stat();second.write_bytes(b'changed!');second.write_bytes(b'original')
-        os.utime(second,ns=(old.st_atime_ns,old.st_mtime_ns))
+        old=second.stat();deadline=time.monotonic()+2
+        while True:
+            second.write_bytes(b'changed!');second.write_bytes(b'original')
+            os.utime(second,ns=(old.st_atime_ns,old.st_mtime_ns))
+            if second.stat().st_ctime_ns!=old.st_ctime_ns:break
+            if time.monotonic()>=deadline:self.fail('filesystem ctime change was not observed within the fixture bound')
+            time.sleep(0.01)
+        self.assertEqual(second.read_bytes(),b'original')
+        self.assertEqual(second.stat().st_mtime_ns,old.st_mtime_ns)
         with self.assertRaises(q.fencing.Refusal):fence.check()
 
     def test_mutable_parent_time_is_ignored_but_parent_identity_is_not(self):
