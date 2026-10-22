@@ -22,7 +22,7 @@ const ROOT = process.env.OWNED_OUTER_ROOT, FIXTURE = process.env.OWNED_OUTER_FIX
 const CANARY = ${JSON.stringify(CANARY)};
 const original = { spawn: cp.spawn, execFileSync: cp.execFileSync, rm: fs.rmSync, mkdtemp: fs.mkdtempSync, load: Module._load };
 const note = { rootMinted: false, rootReplaced: false, distinctRoot: false, pgReplaced: false, distinctPG: false,
-  trackerCalls: 0, drainCalls: 0, cancelInjected: false, pgRegistered: false, runtimeAttested: false, proxyClosed: false, finalSourceRefused: false, psCommands: 0, phase: 0, revocations: 0, disconnected: 0, rmRoot: 0, rmReplacement: 0, pgCommands: 0, cargo: 0, sandbox: 0, lookups: 0, spawns: 0, childrenExited: 0 };
+  trackerCalls: 0, drainCalls: 0, cancelInjected: false, pgRegistered: false, runtimeAttested: false, proxyClosed: false, finalSourceRefused: false, psCommands: 0, phase: 0, revocations: 0, disconnected: 0, rmRoot: 0, rmReplacement: 0, pgCommands: 0, cargo: 0, sandbox: 0, lookups: 0, resolverCreated: 0, resolverConfigured: 0, resolverQueries: 0, resolverCanceled: 0, dnsBindingReached: false, dnsPinnedAgreement: false, lateReplies: 0, clockAdvanced: false, spawns: 0, childrenExited: 0 };
 const children = new Map();
 function checkpoint(phase) { note.phase = phase; }
 const identity = path => { const value = fs.lstatSync(path); return [value.dev, value.ino, value.uid, value.gid, value.mode].join(':'); };
@@ -72,7 +72,54 @@ cp.spawn = (file, args, options) => {
 };
 dns.lookup = async (host, options) => {
   if (host !== 'play.wowne.ro' || options?.all !== true || options?.family !== 4) throw failure(false);
-  note.lookups++; return [{ address: '1.1.1.1', family: 4 }];
+  note.lookups++; return [{ address: MODE.startsWith('dns-') ? '192.168.99.27' : '1.1.1.1', family: 4 }];
+};
+const resolvers = [];
+let clockAdvance = 0;
+const realNow = performance.now.bind(performance);
+performance.now = () => realNow() + clockAdvance;
+dns.Resolver = class {
+  constructor(options) {
+    if (JSON.stringify(options) !== JSON.stringify({ timeout: 3000, tries: 1 })) throw failure(false);
+    this.index = resolvers.length; this.pending = undefined; this.configured = false;
+    resolvers.push(this); note.resolverCreated++;
+  }
+  setServers(servers) {
+    if (JSON.stringify(servers) !== JSON.stringify([["1.1.1.1"], ["8.8.8.8"]][this.index])) throw failure(false);
+    this.configured = true; note.resolverConfigured++;
+    if (MODE === 'dns-setup-refusal' && this.index === 1) throw failure(false);
+  }
+  resolve4(host) {
+    if (host !== 'play.wowne.ro' || resolvers.length !== 2 || !resolvers.every(value => value.configured)) throw failure(false);
+    note.resolverQueries++;
+    if (MODE === 'dns-peer-rejected' && this.index === 0) return Promise.reject(failure(false));
+    if (MODE === 'dns-unknown' && this.index === 0) throw failure(false);
+    if (MODE === 'dns-timeout-late' || MODE === 'dns-cancel-stalled' || MODE === 'dns-cancel' || (MODE === 'dns-peer-rejected' && this.index === 1)) {
+      return new Promise((resolve, reject) => {
+        this.pending = reject;
+        if (MODE === 'dns-timeout-late') setTimeout(() => { note.lateReplies++; resolve(['1.1.1.1']); }, 3150);
+        if (MODE === 'dns-cancel') {
+          if (this.index === 1) setImmediate(() => { note.cancelInjected = true; process.kill(process.pid, 'SIGTERM'); });
+          setTimeout(() => resolve(['1.1.1.1']), 30);
+        }
+      });
+    }
+    let answers = ['1.1.1.1'];
+    if (MODE === 'dns-agreement') answers = this.index === 0 ? ['8.8.4.4', '1.1.1.1', '8.8.4.4'] : ['1.1.1.1', '8.8.4.4'];
+    if (MODE === 'dns-private' && this.index === 0) answers = ['192.168.99.27'];
+    if (MODE === 'dns-mixed' && this.index === 0) answers = ['1.1.1.1', '198.18.0.27'];
+    if (MODE === 'dns-empty' && this.index === 0) answers = [];
+    if (MODE === 'dns-malformed' && this.index === 0) answers = null;
+    if (MODE === 'dns-mismatch' && this.index === 1) answers = ['8.8.4.4'];
+    return Promise.resolve(answers).then(value => {
+      if (MODE === 'dns-expired-answer' && this.index === 1) { clockAdvance = 4000; note.clockAdvanced = true; }
+      return value;
+    });
+  }
+  cancel() {
+    note.resolverCanceled++;
+    if (MODE !== 'dns-cancel-stalled') this.pending?.(Object.assign(failure(false), { code: 'ECANCELLED' })); this.pending = undefined;
+  }
 };
 Module._load = function (name, ...args) {
   if (name === '@playwright/test') return { chromium: { executablePath: () => join(FIXTURE, 'inert-browser') } };
@@ -80,7 +127,15 @@ Module._load = function (name, ...args) {
 };
 syncBuiltinESMExports();
 const bridge = globalThis.__ownedOuterFixture = {
-  release: RELEASE, binding: publicAuthBinding,
+  release: RELEASE, binding: context => {
+    publicAuthBinding(context);
+    if (MODE.startsWith('dns-')) {
+      note.dnsBindingReached = true;
+      note.dnsPinnedAgreement = JSON.stringify(context.addresses) === JSON.stringify(['1.1.1.1', '8.8.4.4']);
+      throw failure(false); // Stop the inert agreement positive control before any public child.
+    }
+    return context;
+  },
   source: () => {
     // This is inert branch coverage, not public runtime evidence. Even the
     // synthetic cleanup-positive cases must fail final admission before PASS.
@@ -249,6 +304,7 @@ async function runOuter(t, mode) {
   catch { const lines = report.trim().split('\n'); const last = JSON.parse(lines.at(-1) || '{}'); throw new Error('Owned inert progress: ' + JSON.stringify(last)); }
   assert.equal(child.exitCode, 1, report); assert.equal(child.signalCode, null);
   assert.equal(stdout.includes('"status":"passed"'), false); assert.equal((stdout + stderr).includes(CANARY), false);
+  for (const sentinel of ['192.168.99.27', '198.18.0.27']) assert.equal((stdout + stderr).includes(sentinel), false);
   assert.equal(report.length > 0 && report.length < 4096, true, 'actual main did not reach the inert fixture receipt');
   const observed = JSON.parse(report.trim().split('\n').at(-1));
   assert.equal(Object.values(observed).every(value => typeof value === 'boolean' || (Number.isInteger(value) && value >= 0 && value <= 64)), true);
@@ -281,7 +337,7 @@ test('actual outer never removes a replacement root after pre-runtime custody lo
 for (const point of ['pg-replaced', 'pg-unregistered', 'root-replaced-after-pg', 'pg-known', 'runtime-no-attestation']) {
   test(`actual outer checks retained PostgreSQL ownership before cleanup: ${point}`, { skip: process.platform !== 'darwin', timeout: 10000 }, async t => {
     const { observed: o, cleanupUnknown } = await runOuter(t, point);
-    assert.equal(o.spawns, 2); assert.equal(o.childrenExited, 2); assert.equal(o.lookups, 1);
+    assert.equal(o.spawns, 2); assert.equal(o.childrenExited, 2); assert.equal(o.lookups, 0); assert.equal(o.resolverQueries, 2); assert.equal(o.resolverCanceled, 2);
     assert.equal(o.pgRegistered, point !== 'pg-unregistered');
     assert.equal(o.runtimeAttested, point !== 'runtime-no-attestation');
     assert.equal(o.finalSourceRefused, point !== 'runtime-no-attestation');
@@ -302,5 +358,29 @@ for (const mode of ['cancel-drain-sigterm', 'cancel-drain-sigint', 'cancel-drain
     const unknown = mode === 'cancel-drain-unknown';
     assert.equal(cleanupUnknown, unknown); assert.equal(o.rmRoot, unknown ? 0 : 1);
     assert.equal(o.pgCommands, unknown ? 0 : 1); assert.equal(o.rootExists, unknown);
+  });
+}
+
+
+test('actual outer uses only two fixed DNS peers and pins their normalized agreement before child launch', { skip: process.platform !== 'darwin', timeout: 10000 }, async t => {
+  const { observed: o, cleanupUnknown } = await runOuter(t, 'dns-agreement');
+  assert.equal(o.lookups, 0); assert.equal(o.resolverCreated, 2); assert.equal(o.resolverConfigured, 2);
+  assert.equal(o.resolverQueries, 2); assert.equal(o.resolverCanceled, 2);
+  assert.equal(o.dnsBindingReached, true); assert.equal(o.dnsPinnedAgreement, true);
+  assert.equal(o.spawns, 0); assert.equal(o.pgCommands, 0);
+  assert.equal(o.rmRoot, 1); assert.equal(o.rootExists, false); assert.equal(cleanupUnknown, false);
+});
+
+for (const mode of ['dns-private', 'dns-mixed', 'dns-empty', 'dns-malformed', 'dns-mismatch', 'dns-peer-rejected',
+  'dns-unknown', 'dns-setup-refusal', 'dns-expired-answer', 'dns-timeout-late', 'dns-cancel-stalled', 'dns-cancel']) {
+  test(`actual outer keeps DNS disagreement, failure, expiry and cancellation closed: ${mode}`, { skip: process.platform !== 'darwin', timeout: 10000 }, async t => {
+    const { observed: o, cleanupUnknown } = await runOuter(t, mode);
+    assert.equal(o.lookups, 0); assert.equal(o.resolverCreated, 2); assert.equal(o.resolverConfigured, 2);
+    assert.equal(o.resolverQueries, mode === 'dns-setup-refusal' ? 0 : 2); assert.equal(o.resolverCanceled, 2);
+    assert.equal(o.dnsBindingReached, false); assert.equal(o.spawns, 0); assert.equal(o.pgCommands, 0);
+    assert.equal(o.rmRoot, 1); assert.equal(o.rootExists, false); assert.equal(cleanupUnknown, false);
+    if (mode === 'dns-expired-answer') assert.equal(o.clockAdvanced, true);
+    if (mode === 'dns-timeout-late') assert.equal(o.lateReplies, 2);
+    if (mode === 'dns-cancel') assert.equal(o.cancelInjected, true);
   });
 }

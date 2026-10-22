@@ -1,7 +1,7 @@
 /** Explicit fixed-origin auth acceptance. Financial requests remain refused. */
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
-import { lookup } from 'node:dns/promises';
+import { Resolver } from 'node:dns/promises';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -115,6 +115,51 @@ async function bounded(promise, ms) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new FundlessRefusal('Owned public auth deadline expired; private details withheld.')), ms); })]); }
   finally { clearTimeout(timer); }
 }
+async function fixedPublicAddresses() {
+  const deadline = performance.now() + 3000, resolvers = [], queries = [];
+  let timer, agreed, primary;
+  const expired = () => new FundlessRefusal('Fixed public DNS resolution deadline expired; private answers withheld.');
+  const requireTime = () => { if (performance.now() >= deadline) throw expired(); };
+  const deadlineFailure = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(expired()), Math.max(0, deadline - performance.now()));
+  });
+  deadlineFailure.catch(() => {});
+  try {
+    // Independent fixed peers bypass workstation split DNS without adopting its answers.
+    for (const server of ['1.1.1.1', '8.8.8.8']) {
+      requireTime();
+      const resolver = new Resolver({ timeout: 3000, tries: 1 }); resolvers.push(resolver);
+      resolver.setServers([server]);
+    }
+    for (const resolver of resolvers) {
+      const query = (async () => {
+        requireTime();
+        const raw = await resolver.resolve4(PUBLIC_AUTH.host);
+        requireTime();
+        return admitPublicAddresses(Array.isArray(raw) && raw.length <= 16 ? raw.map(address => ({ family: 4, address })) : null).sort();
+      })();
+      query.catch(() => {}); queries.push(query);
+    }
+    requireTime();
+    const answers = await Promise.race([Promise.all(queries), deadlineFailure]);
+    requireTime();
+    if (JSON.stringify(answers[0]) !== JSON.stringify(answers[1])) throw new FundlessRefusal('Fixed public DNS peers disagree; private answers withheld.');
+    agreed = answers[0];
+  } catch (error) {
+    primary = error instanceof FundlessRefusal ? error : new FundlessRefusal('Fixed public DNS resolution unavailable; private answers withheld.');
+  } finally {
+    let cancellationFailed = false;
+    for (const resolver of resolvers) { try { resolver.cancel(); } catch { cancellationFailed = true; } }
+    // Observe every started query; a nonsettling cancellation cannot strand cleanup.
+    try { await Promise.race([Promise.allSettled(queries), deadlineFailure]); }
+    catch { primary ??= expired(); }
+    clearTimeout(timer);
+    if (cancellationFailed) primary = new FundlessRefusal('Fixed public DNS resolver cleanup refused; private answers withheld.');
+  }
+  if (primary) throw primary;
+  requireTime();
+  return agreed;
+}
 async function main() {
   requirePublicAuthArm(process.argv.slice(2)); assertFundlessEnvironment();
   if (process.platform !== 'darwin') fail('Public auth requires the reviewed macOS native boundary.');
@@ -164,7 +209,7 @@ async function main() {
     if (lifecycleFailed) fail('Public auth was canceled before public-host admission.');
     const backendProof = backendBinaryProof(target);
     // Resolve only this fixed host, before either native child exists.
-    const addresses = admitPublicAddresses(await lookup(PUBLIC_AUTH.host, { all: true, family: 4 }));
+    const addresses = await fixedPublicAddresses();
     if (lifecycleFailed) fail('Public auth was canceled during public-host resolution.');
     const context = { schema: 'smirk-public-auth-live-binding-v1', root, rootIdentity,
       sourceSha256: selected.sourceSha256, deployment: { fleetCommit: selected.fleetCommit, planSha256: selected.planSha256, completionSha256: selected.completionSha256 },
