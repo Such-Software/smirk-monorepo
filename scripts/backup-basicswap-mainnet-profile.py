@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Default-check, zero-funded same-directory content backup/restore only.
+"""Default-check, reviewed same-directory content backup/restore only.
 
 No wallet, seed, Keychain, initializer, service or funding API. A raw 32-byte key
 is borrowed from an inherited FIFO only after explicit source/plan review.
 
-The canonical owner-private plan binds mainnet, reviewed-never-funded public
-admission, original profile device/inode, helper/provider source, backup identity,
+The canonical owner-private plan binds mainnet, an explicit admission class,
+original profile device/inode, helper/provider source, backup identity,
 wallet fingerprint/label, fresh public salt, recovery path and size limits. The
 admission is an operator review assertion tied to public receipts, not independent
-chain proof. Default check reads only that public metadata and node identities.
+chain proof. Schema1 remains never-funded only. Schema2 requires the reviewed
+accumulated quiet history, both peers stopped and no native author. Before key
+borrow and under the profile lease it verifies exact public database rows.
+Default check reads only retained public metadata and node identities.
 
 XChaCha20-Poly1305 authenticates the complete versioned header/context as AAD.
 Canonical private tar/manifest bytes remain in bounded RAM and are authenticated
@@ -24,9 +27,11 @@ host and quiescent processes are required; this does not fence hostile owners,
 whole-profile clones or rollback. Python/library RAM erasure is not guaranteed.
 """
 import argparse
+import ast
 import contextlib
 import hashlib
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -52,6 +57,10 @@ MAX_FILE = 64 * 1024 * 1024
 MAX_TOTAL = 256 * 1024 * 1024
 HEX = re.compile(r'[0-9a-f]{64}\Z')
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z')
+# Funded recovery requires this separately reviewed accumulated-history source.
+HISTORY_SHA = '0caaac0c8661d2d25cd4a91a0fb4a5e18da4f868b26a9bbd23a0c4414259a5f0'
+INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
+FUNDED_CLASS = 'funded-quiescent-same-directory-content-only'
 
 class Refusal(Exception): pass
 
@@ -131,6 +140,120 @@ def stopped(admission):
         except ProcessLookupError: pass
         else: raise Refusal('admitted_process_group_still_present')
 
+def zero_admission(admission, profile, info):
+    exact(admission, ['schema', 'network', 'profile', 'profile_node', 'reviewed_never_funded', 'wallets', 'activity', 'stopped_pids', 'stopped_pgids', 'source_receipts', 'observed_at'])
+    need(type(admission['schema']) is int and admission['schema'] == 1 and admission['network'] == 'mainnet' and admission['profile'] == str(profile) and admission['profile_node'] == root_id(info) and admission['reviewed_never_funded'] is True, 'zero_funded_review_scope_required')
+    exact(admission['wallets'], ['LTC', 'WOW'])
+    for wallet in admission['wallets'].values():
+        exact(wallet, ['balance', 'unconfirmed', 'expected_seed']); need(wallet['expected_seed'] is True and wallet == {'balance': '0', 'unconfirmed': '0', 'expected_seed': True}, 'known_zero_wallets_required')
+    exact(admission['activity'], ['swapping', 'sent_offers', 'sent_bids'])
+    need(all(type(v) is int and v == 0 for v in admission['activity'].values()), 'never_started_case_required')
+
+def dependency_bytes(path, expected):
+    canonical(path)
+    before = path.lstat()
+    need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and not before.st_mode & 0o022
+         and before.st_nlink == 1 and before.st_size <= 65536, 'reviewed_backup_dependency_required')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno()); raw = stream.read(65537); after = os.fstat(stream.fileno())
+    identity = lambda n: (n.st_dev, n.st_ino, n.st_size, n.st_mtime_ns, n.st_ctime_ns)
+    need(identity(before) == identity(opened) == identity(after) == identity(path.lstat())
+         and len(raw) == before.st_size and digest(raw) == expected, 'backup_dependency_changed')
+    return raw
+
+
+def public_dependency(path, expected, name):
+    raw = dependency_bytes(path, expected)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+    exec(compile(raw, str(path), 'exec'), module.__dict__)
+    return module
+
+
+def history_call(h, function, *args):
+    try:
+        return function(*args)
+    except Exception as error:
+        raise Refusal(h.public_cause(error)) from None
+
+
+def funded_admission(admission, profile, info):
+    exact(admission, ['schema', 'network', 'profile', 'profile_node', 'peer', 'recovery_class',
+                      'history', 'source_sha256', 'stopped_pids', 'stopped_pgids', 'observed_at', 'operator'])
+    need(admission['schema'] == 2 and admission['network'] == 'mainnet'
+         and admission['profile'] == str(profile) and admission['profile_node'] == root_id(info)
+         and admission['peer'] == profile.name and admission['peer'] in ('peer-a', 'peer-b')
+         and admission['recovery_class'] == FUNDED_CLASS, 'funded_quiescent_scope_required')
+    need(admission['source_sha256'] == digest(Path(__file__).read_bytes()), 'funded_backup_source_changed')
+    exact(admission['operator'], ['exclusive_profiles', 'no_native_authoring', 'same_directory_test_only'])
+    need(all(value is True for value in admission['operator'].values()), 'explicit_funded_recovery_review_required')
+    exact(admission['history'], ['source', 'refs'])
+    source = admission['history']['source']; exact(source, ['path', 'sha256'])
+    expected = Path(__file__).resolve().with_name('verify-basicswap-case-history.py')
+    need(source == {'path': str(expected), 'sha256': HISTORY_SHA} and HISTORY_SHA != '0' * 64,
+         'qualified_quiet_history_source_required')
+    h = public_dependency(expected, HISTORY_SHA, 'backup_quiet_history')
+    ctx = history_call(h, h.load_quiet_history, admission['history']['refs'], Path(pwd.getpwuid(os.getuid()).pw_dir))
+    need(ctx.stock_directory / admission['peer'] == profile
+         and ctx.current_peers[admission['peer']]['profile_node'] == admission['profile_node'],
+         'funded_backup_profile_scope_changed')
+    required = {value[role]['pid'] for value in ctx.current_peers.values() for role in ('engine', 'supervisor')}
+    need(type(admission['stopped_pids']) is list and required <= set(admission['stopped_pids']),
+         'both_original_peer_owners_must_be_stopped')
+    return h, ctx
+
+
+def stopped_profile_leases(context, profile, own_lease):
+    """Normal stock restart exclusion, not a hostile-owner process fence."""
+    identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+    for peer in ('peer-a', 'peer-b'):
+        directory = context.stock_directory / peer
+        need(root_id(node(directory, True)) == context.current_peers[peer]['profile_node'], 'funded_backup_profile_scope_changed')
+        path = directory / LEASE
+        if directory == profile and own_lease is not None:
+            current = node(path)
+            need(identity(current) == identity(own_lease) and read_file(path, 32) == str(os.getpid()).encode(),
+                 'funded_backup_owned_lease_changed')
+            need(identity(node(path)) == identity(own_lease), 'funded_backup_owned_lease_changed')
+        else:
+            need(not os.path.lexists(path), 'funded_backup_peer_lease_present')
+
+
+def stopped_history(admission, profile, own_lease=None):
+    """Public SQL only, after absence checks and before any backup key borrow.
+
+    The historical validator owns the exact accumulated rows. This operation
+    never changes history, starts a process, opens a wallet or reads key columns.
+    """
+    stopped(admission)
+    if admission['schema'] == 1:
+        return
+    h, ctx = funded_admission(admission, profile, node(profile, True))
+    stopped_profile_leases(ctx, profile, own_lease)
+    path = Path(__file__).resolve().with_name('observe-basicswap-wallet-inventory.py')
+    i = public_dependency(path, INVENTORY_SHA, 'backup_public_sql_support')
+    # Root and author census comes from the reviewed history/retirement context,
+    # not an assertion that an expired command can safely be repeated.
+    history_call(h, h.require_quiet_authors, ctx)
+    try:
+        with i.Budget() as budget:
+            for peer in ('peer-a', 'peer-b'):
+                with i.readonly_database(ctx.stock_directory / peer, ctx.current_peers[peer]['profile_node'], budget) as connection:
+                    rows = history_call(h, h.support, ctx.archive, ctx.archive.public_rows, connection)
+                    history_call(h, h.check_quiet_rows, ctx, peer, rows)
+    except i.Refusal as error:
+        code = str(error)
+        paths = ((path, INVENTORY_SHA), (i.RETIRE_PATH, i.RETIRE_SHA), (i.r.MAKER_PATH, i.r.MAKER_SHA))
+        codes = {value.value for source, expected in paths for value in ast.walk(ast.parse(dependency_bytes(source, expected)))
+                 if isinstance(value, ast.Constant) and type(value.value) is str
+                 and re.fullmatch(r'[a-z][a-z0-9_]{1,127}', value.value)}
+        need(code in codes or re.fullmatch(r'sqlite_[0-9]{1,6}', code), 'backup_public_history_refused')
+        raise Refusal(code) from None
+
+    stopped_profile_leases(ctx, profile, own_lease)
+    stopped(admission)
+
+
 def preflight(plan_path, source_check=True):
     plan_bytes = read_file(canonical(plan_path), 65536); plan = decoded(plan_bytes)
     need(encoded(plan) == plan_bytes, 'canonical_plan_required')
@@ -149,18 +272,17 @@ def preflight(plan_path, source_check=True):
     need(not os.path.lexists(profile / LEASE), 'existing_profile_lease_refused')
     admission_bytes = read_file(canonical(Path(plan['admission_path'])), 65536)
     need(digest(admission_bytes) == context['admission_sha256'], 'admission_receipt_changed'); admission = decoded(admission_bytes)
-    exact(admission, ['schema', 'network', 'profile', 'profile_node', 'reviewed_never_funded', 'wallets', 'activity', 'stopped_pids', 'stopped_pgids', 'source_receipts', 'observed_at'])
-    need(type(admission['schema']) is int and admission['schema'] == 1 and admission['network'] == 'mainnet' and admission['profile'] == str(profile) and admission['profile_node'] == root_id(info) and admission['reviewed_never_funded'] is True, 'zero_funded_review_scope_required')
-    exact(admission['wallets'], ['LTC', 'WOW'])
-    for wallet in admission['wallets'].values():
-        exact(wallet, ['balance', 'unconfirmed', 'expected_seed']); need(wallet['expected_seed'] is True and wallet == {'balance': '0', 'unconfirmed': '0', 'expected_seed': True}, 'known_zero_wallets_required')
-    exact(admission['activity'], ['swapping', 'sent_offers', 'sent_bids'])
-    need(all(type(v) is int and v == 0 for v in admission['activity'].values()), 'never_started_case_required')
+    need(type(admission.get('schema')) is int, 'unsupported_admission_schema')
+    if admission['schema'] == 1:
+        zero_admission(admission, profile, info)
+    else:
+        funded_admission(admission, profile, info)
     for key in ('stopped_pids', 'stopped_pgids'):
         need(type(admission[key]) is list and 1 <= len(admission[key]) <= 32 and len(set(admission[key])) == len(admission[key]), 'bounded_stopped_owner_inventory_required')
         for pid in admission[key]: natural(pid, 2**31 - 1, True); need(pid > 1, 'invalid_stopped_owner')
-    need(type(admission['source_receipts']) is list and 1 <= len(admission['source_receipts']) <= 32 and all(type(v) is str and HEX.fullmatch(v) for v in admission['source_receipts']), 'reviewed_public_evidence_required')
-    natural(admission['observed_at'], 2**53 - 1, True); need(0 <= time.time() - admission['observed_at'] <= 86400, 'fresh_zero_funded_review_required')
+    if admission['schema'] == 1:
+        need(type(admission['source_receipts']) is list and 1 <= len(admission['source_receipts']) <= 32 and all(type(v) is str and HEX.fullmatch(v) for v in admission['source_receipts']), 'reviewed_public_evidence_required')
+    natural(admission['observed_at'], 2**53 - 1, True); need(0 <= time.time() - admission['observed_at'] <= 86400, 'fresh_backup_admission_required')
     stopped(admission)
     return plan, digest(plan_bytes), digest(encoded(context)), profile, recovery, admission
 
@@ -286,25 +408,35 @@ def backup(plan, plan_hash, scope, profile, recovery, admission, key):
     need(not os.path.lexists(recovery), 'recovery_directory_exists'); recovery.mkdir(mode=0o700); syncdir(recovery.parent)
     write_file(recovery / 'backup-intent.json', encoded({'scope_sha256': scope, 'plan_sha256': plan_hash, 'state': 'backup_may_start'}))
     with lease(profile) as owned:
-        stopped(admission); need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_required')
+        stopped_history(admission, profile, owned); need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_required')
         manifest, files = collect(profile, plan['context']['limits'], owned)
         need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_required')
         sealed = seal(payload(manifest, files), key, plan['context']); write_file(recovery / 'profile.xchacha', sealed)
         need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_required')
-        write_file(recovery / 'backup-receipt.json', encoded({'schema': 1, 'scope_sha256': scope, 'plan_sha256': plan_hash, 'archive_sha256': digest(sealed), 'manifest_sha256': digest(encoded(manifest)), 'profile_node': plan['context']['profile_node'], 'state': 'encrypted_data_complete'}))
-    return {'ok': True, 'action': 'backup', 'archive_sha256': digest(sealed), 'manifest_sha256': digest(encoded(manifest)), 'financial_authority': False, 'recovery_class': 'same-directory-content-only'}
+        receipt = {'schema': 1, 'scope_sha256': scope, 'plan_sha256': plan_hash, 'archive_sha256': digest(sealed), 'manifest_sha256': digest(encoded(manifest)), 'profile_node': plan['context']['profile_node'], 'state': 'encrypted_data_complete'}
+        if admission['schema'] == 2:
+            receipt.update(schema=2, recovery_class=FUNDED_CLASS, admission_sha256=plan['context']['admission_sha256'], completed_at=int(time.time()))
+        write_file(recovery / 'backup-receipt.json', encoded(receipt))
+    return {'ok': True, 'action': 'backup', 'archive_sha256': digest(sealed), 'manifest_sha256': digest(encoded(manifest)), 'financial_authority': False, 'recovery_class': FUNDED_CLASS if admission['schema'] == 2 else 'same-directory-content-only'}
 
 def restore(plan, plan_hash, scope, profile, recovery, admission, key):
     node(recovery, True); need(not os.path.lexists(recovery / 'restore-intent.json'), 'restore_intent_exists_reconcile')
-    receipt = decoded(read_file(recovery / 'backup-receipt.json', 65536)); exact(receipt, ['schema', 'scope_sha256', 'plan_sha256', 'archive_sha256', 'manifest_sha256', 'profile_node', 'state'])
-    need(type(receipt['schema']) is int and receipt['schema'] == 1 and receipt['scope_sha256'] == scope and receipt['plan_sha256'] == plan_hash and receipt['profile_node'] == plan['context']['profile_node'] and receipt['state'] == 'encrypted_data_complete', 'backup_receipt_scope_mismatch')
+    receipt_bytes = read_file(recovery / 'backup-receipt.json', 65536); receipt = decoded(receipt_bytes)
+    fields = ['schema', 'scope_sha256', 'plan_sha256', 'archive_sha256', 'manifest_sha256', 'profile_node', 'state']
+    if admission['schema'] == 2:
+        fields += ['recovery_class', 'admission_sha256', 'completed_at']
+        need(receipt.get('recovery_class') == FUNDED_CLASS and receipt.get('admission_sha256') == plan['context']['admission_sha256'], 'funded_backup_admission_changed')
+        natural(receipt.get('completed_at'), int(time.time()), True)
+        need(receipt['completed_at'] >= admission['observed_at'], 'backup_predates_funded_admission')
+    exact(receipt, fields)
+    need(type(receipt['schema']) is int and receipt['schema'] == admission['schema'] and receipt['scope_sha256'] == scope and receipt['plan_sha256'] == plan_hash and receipt['profile_node'] == plan['context']['profile_node'] and receipt['state'] == 'encrypted_data_complete', 'backup_receipt_scope_mismatch')
     sealed = read_file(recovery / 'profile.xchacha', payload_limit(plan['context']['limits']) + 16448)
     need(digest(sealed) == receipt['archive_sha256'], 'encrypted_archive_changed')
     # Authentication and canonical archive validation precede any profile effect.
     manifest, files = unpack(unseal(sealed, key, plan['context']), plan['context']['limits'])
     need(digest(encoded(manifest)) == receipt['manifest_sha256'], 'backup_manifest_receipt_mismatch')
     with lease(profile) as owned:
-        stopped(admission)
+        stopped_history(admission, profile, owned)
         need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_required')
         current, _ = collect(profile, plan['context']['limits'], owned); need(current == manifest, 'original_contents_changed_refuse_test')
         write_file(recovery / 'restore-intent.json', encoded({'scope_sha256': scope, 'state': 'quarantine_or_restore_may_start'}))
@@ -318,8 +450,14 @@ def restore(plan, plan_hash, scope, profile, recovery, admission, key):
             else: target.symlink_to('/dev/null'); syncdir(target.parent)
         need(root_id(node(profile, True)) == plan['context']['profile_node'], 'original_profile_inode_lost')
         after, _ = collect(profile, plan['context']['limits'], owned); need(after == manifest, 'restored_manifest_mismatch')
-        write_file(recovery / 'restore-receipt.json', encoded({'schema': 1, 'scope_sha256': scope, 'manifest_sha256': digest(encoded(manifest)), 'profile_node': plan['context']['profile_node'], 'state': 'same_directory_content_verified', 'cold_restore_qualified': False}))
-    return {'ok': True, 'action': 'restore', 'manifest_sha256': digest(encoded(manifest)), 'financial_authority': False, 'recovery_class': 'same-directory-content-only', 'quarantine_retained_stopped': True, 'cold_restore_qualified': False}
+        restored = {'schema': 1, 'scope_sha256': scope, 'manifest_sha256': digest(encoded(manifest)), 'profile_node': plan['context']['profile_node'], 'state': 'same_directory_content_verified', 'cold_restore_qualified': False}
+        if admission['schema'] == 2:
+            verified_at = int(time.time())
+            need(verified_at >= receipt['completed_at'], 'recovery_verification_clock_reversed')
+            restored.update(schema=2, recovery_class=FUNDED_CLASS, admission_sha256=plan['context']['admission_sha256'],
+                            backup_receipt_sha256=digest(receipt_bytes), archive_sha256=receipt['archive_sha256'], verified_at=verified_at)
+        write_file(recovery / 'restore-receipt.json', encoded(restored))
+    return {'ok': True, 'action': 'restore', 'manifest_sha256': digest(encoded(manifest)), 'financial_authority': False, 'recovery_class': FUNDED_CLASS if admission['schema'] == 2 else 'same-directory-content-only', 'quarantine_retained_stopped': True, 'cold_restore_qualified': False}
 
 def main():
     class Parser(argparse.ArgumentParser):
@@ -328,6 +466,7 @@ def main():
     args = parser.parse_args(); plan, plan_hash, scope, profile, recovery, admission = preflight(Path(args.plan))
     if args.action == 'check': return {'ok': True, 'action': 'check', 'profile_content_read': False, 'key_read': False, 'financial_authority': False, 'scope_sha256': scope}
     need(sys.platform == 'darwin', 'macos_operational_scope_only'); need(args.expect_plan == plan_hash and args.expect_source == digest(Path(__file__).read_bytes()), 'exact_source_and_plan_review_required')
+    stopped_history(admission, profile)
     cipher_module(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); os.umask(0o077)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     key = borrow_key(args.key_fd)

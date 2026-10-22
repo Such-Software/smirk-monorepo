@@ -801,3 +801,33 @@ Fresh native enrollment and new financial commands also enforce the pinned
 stock's strict amount intervals: `100000 < LTC atoms < 10^15` and
 `10^8 < WOW atoms < 10^18`. Existing serialized recovery and resume inputs remain
 readable; these bounds do not rewrite a prior case or renew its authority.
+
+### Funded quiescent same-directory recovery verification
+
+`backup-basicswap-mainnet-profile.py` keeps schema1 admission restricted to
+never-funded profiles. Schema2 is a separate reviewed recovery class for a
+funded, quiescent pair. It binds the exact accumulated completed and expired
+unbid history, both profile nodes, source and provider, fresh backup identity
+and salt, and explicit cooperative exclusion. It never adopts an old backup
+receipt or advances its verification timestamp.
+
+Stopping is a separate reviewed operation. Before borrowing a key and again
+under its profile lease, the backup helper requires both reviewed stock
+engines, supervisors and admitted process groups to be absent, no native author,
+and exact bounded public SQL history for both peers. Both profile leases must
+be absent, except the selected profile may hold this operation's exact lease
+inode and PID while the other remains absent. The helper does not send
+signals, access wallet RPC or grant new financial authority. The default check
+reads public admission metadata and checks stopped owners; it does not read
+wallet contents, query databases or borrow a key.
+
+The unchanged authenticated content procedure writes an encrypted archive and
+then tests same-directory restoration, preserving the root inode and retaining
+original children in quarantine. Schema2 receipts link actual backup and restore
+times, admission, archive, manifest and backup receipt. They state
+`funded-quiescent-same-directory-content-only` and
+`cold_restore_qualified: false`. Disk-loss restore, hostile-owner rollback,
+cloned profiles and Python/library memory erasure remain outside this evidence.
+Restarted stock owners need a separate additive epoch review binding these
+receipts, unchanged profile/source/public identities and exact current history;
+old enrollment and process receipts remain immutable.

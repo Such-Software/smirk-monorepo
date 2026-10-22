@@ -1,9 +1,13 @@
 """Fundless public fixtures only. No owner profile or custody reads."""
 import importlib.util
 import io
+import copy
+from types import SimpleNamespace
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
+import sqlite3
 import sys
 import tarfile
 import tempfile
@@ -163,5 +167,184 @@ class Fixture(unittest.TestCase):
         with patch.object(b,'write_file',side_effect=fail),self.assertRaises(OSError): self.restore()
         self.assertEqual((self.recovery/'quarantine'/'basicswap.json').read_bytes(),CANARY)
         self.assertTrue((self.profile/b.LEASE).exists())
+
+
+class FundedTests(unittest.TestCase):
+    setUp = Fixture.setUp
+    tearDown = Fixture.tearDown
+    backup = Fixture.backup
+    restore = Fixture.restore
+    manifest = Fixture.manifest
+
+    def funded(self):
+        self.admission = {'schema':2, 'network':'mainnet', 'source_sha256':b.digest(SOURCE.read_bytes()), 'profile':str(self.profile),
+            'profile_node':b.root_id(self.profile.stat()), 'peer':'peer-a', 'recovery_class':b.FUNDED_CLASS,
+            'history':{'source':{'path':str(SOURCE.with_name('verify-basicswap-case-history.py')), 'sha256':'e'*64},
+                       'refs':{'completed':'PUBLIC_COMPLETED', 'retired_unbid':'PUBLIC_EXPIRED', 'epoch':None}},
+            'stopped_pids':[2147483647,2147483646,2147483645,2147483644], 'stopped_pgids':[2147483647],
+            'observed_at':int(time.time())-1,
+            'operator':{'exclusive_profiles':True, 'no_native_authoring':True, 'same_directory_test_only':True}}
+        self.ap.write_bytes(b.encoded(self.admission))
+        self.context['admission_sha256']=b.digest(self.ap.read_bytes())
+        self.pp.write_bytes(b.encoded(self.plan)); self.ph=b.digest(self.pp.read_bytes()); self.scope=b.digest(b.encoded(self.context))
+        peers={peer:{'profile_node':self.admission['profile_node'], 'engine':{'pid':2147483647-2*n},
+                     'supervisor':{'pid':2147483646-2*n}} for n,peer in enumerate(('peer-a','peer-b'))}
+        return SimpleNamespace(stock_directory=self.parent, current_peers=peers)
+
+    def test_unqualified_funded_dependency_refuses_before_import_or_content(self):
+        self.funded()
+        with patch.object(b,'public_dependency',side_effect=AssertionError('must not import')), self.assertRaises(b.Refusal):
+            b.funded_admission(self.admission,self.profile,self.profile.stat())
+
+    def test_funded_default_reads_metadata_without_key_content_or_sql(self):
+        ctx=self.funded(); h=SimpleNamespace(load_quiet_history=lambda refs,home:ctx)
+        with patch.object(b,'HISTORY_SHA','e'*64), patch.object(b,'public_dependency',return_value=h), \
+             patch.object(b,'appdata',return_value=self.app), \
+             patch.object(b,'stopped_history',side_effect=AssertionError('runtime SQL called')), \
+             patch.object(b,'collect',side_effect=AssertionError('content called')), \
+             patch.object(b,'borrow_key',side_effect=AssertionError('key called')):
+            result=b.preflight(self.pp,source_check=False)
+        self.assertEqual(result[-1]['schema'],2)
+        self.assertFalse(self.recovery.exists())
+
+    def test_funded_scope_and_both_stopped_owners_are_required(self):
+        ctx=self.funded(); h=SimpleNamespace(load_quiet_history=lambda refs,home:ctx)
+        for change in (lambda a:a['operator'].update(exclusive_profiles=False),
+                       lambda a:a.update(recovery_class='never-funded'),
+                       lambda a:a.update(source_sha256='f'*64),
+                       lambda a:a.update(peer='peer-b'),
+                       lambda a:a.update(stopped_pids=[2147483647]),
+                       lambda a:a['history']['source'].update(sha256='f'*64)):
+            value=copy.deepcopy(self.admission); change(value)
+            with patch.object(b,'HISTORY_SHA','e'*64),patch.object(b,'public_dependency',return_value=h),self.assertRaises(b.Refusal):
+                b.funded_admission(value,self.profile,self.profile.stat())
+
+    def test_zero_schema_cannot_claim_nonzero_or_started_history(self):
+        for key in ('wallet','history'):
+            value=copy.deepcopy(self.admission)
+            if key=='wallet': value['wallets']['LTC']['balance']='0.001'
+            else: value['activity']['sent_bids']=1
+            with self.assertRaises(b.Refusal):b.zero_admission(value,self.profile,self.profile.stat())
+
+    def test_history_refusal_occurs_before_key_borrow(self):
+        self.funded(); self.plan['context']['helper_sha256']=b.digest(SOURCE.read_bytes())
+        args=['tool','--plan',str(self.pp),'--action','backup','--expect-plan',self.ph,
+              '--expect-source',b.digest(SOURCE.read_bytes()),'--key-fd','3']
+        with patch.object(sys,'argv',args),patch.object(sys,'platform','darwin'), \
+             patch.object(b,'preflight',return_value=(self.plan,self.ph,self.scope,self.profile,self.recovery,self.admission)), \
+             patch.object(b,'stopped_history',side_effect=b.Refusal('known_history_changed')), \
+             patch.object(b,'borrow_key') as key,patch.object(b,'cipher_module') as cipher,self.assertRaises(b.Refusal):
+            b.main()
+        key.assert_not_called();cipher.assert_not_called();self.assertFalse(self.recovery.exists())
+
+    def test_stopped_history_reads_both_public_databases_and_rejects_changed_rows(self):
+        ctx=self.funded()
+        other=self.parent/'peer-b';other.mkdir(mode=0o700)
+        ctx.current_peers['peer-b']['profile_node']=b.root_id(other.stat())
+        inventory=b.public_dependency(SOURCE.with_name('observe-basicswap-wallet-inventory.py'),b.INVENTORY_SHA,'backup_test_inventory')
+        for directory in (self.profile,other):
+            database=directory/'db.sqlite'
+            with sqlite3.connect(database) as connection:
+                connection.execute('CREATE TABLE public_case (state INTEGER, private_canary TEXT)')
+                connection.execute('INSERT INTO public_case VALUES (?,?)',(8,CANARY.decode()))
+            database.chmod(0o600)
+        reads=[]
+        def public_rows(connection):
+            def authorizer(action,table,column,*_):
+                if action==sqlite3.SQLITE_SELECT:return sqlite3.SQLITE_OK
+                return sqlite3.SQLITE_OK if action==sqlite3.SQLITE_READ and table=='public_case' and column=='state' else sqlite3.SQLITE_DENY
+            connection.set_authorizer(authorizer)
+            with self.assertRaises(sqlite3.DatabaseError):connection.execute('SELECT private_canary FROM public_case')
+            return connection.execute('SELECT state FROM public_case').fetchall()
+        def check(context,peer,rows):
+            reads.append(peer)
+            b.need(rows==[(8,)],'synthetic_history_changed')
+        archive=SimpleNamespace(public_rows=public_rows)
+        ctx.archive=archive
+        h=SimpleNamespace(require_quiet_authors=lambda context:None,support=lambda module,fn,*args:fn(*args),
+            check_quiet_rows=check,public_cause=lambda error:str(error) if type(error) is b.Refusal else 'history_guard_refused')
+        with patch.object(b,'funded_admission',return_value=(h,ctx)),patch.object(b,'public_dependency',return_value=inventory):
+            b.stopped_history(self.admission,self.profile)
+            self.assertEqual(reads,['peer-a','peer-b'])
+            with sqlite3.connect(other/'db.sqlite') as connection:connection.execute('UPDATE public_case SET state=9')
+            with self.assertRaises(b.Refusal):b.stopped_history(self.admission,self.profile)
+        self.assertFalse(self.recovery.exists());self.assertFalse((self.profile/b.LEASE).exists())
+
+    def test_peer_restart_lease_denies_before_key_and_under_owned_lease(self):
+        ctx=self.funded();other=self.parent/'peer-b';other.mkdir(mode=0o700)
+        ctx.current_peers['peer-b']['profile_node']=b.root_id(other.stat())
+        b.write_file(other/b.LEASE,b'999998')
+        with patch.object(b,'funded_admission',return_value=(SimpleNamespace(),ctx)),patch.object(b,'public_dependency') as dep:
+            with self.assertRaises(b.Refusal):b.stopped_history(self.admission,self.profile)
+            dep.assert_not_called()
+            args=['tool','--plan',str(self.pp),'--action','backup','--expect-plan',self.ph,
+                  '--expect-source',b.digest(SOURCE.read_bytes()),'--key-fd','3']
+            with patch.object(sys,'argv',args),patch.object(sys,'platform','darwin'), \
+                 patch.object(b,'preflight',return_value=(self.plan,self.ph,self.scope,self.profile,self.recovery,self.admission)), \
+                 patch.object(b,'borrow_key') as key,patch.object(b,'cipher_module') as cipher,self.assertRaises(b.Refusal):
+                b.main()
+            key.assert_not_called();cipher.assert_not_called()
+            with b.lease(self.profile) as owned:
+                with self.assertRaises(b.Refusal):b.stopped_history(self.admission,self.profile,owned)
+                dep.assert_not_called()
+        self.assertFalse(self.recovery.exists())
+        self.assertEqual((other/b.LEASE).read_bytes(),b'999998')
+
+    def test_owned_lease_identity_and_pid_must_still_match(self):
+        ctx=self.funded();other=self.parent/'peer-b';other.mkdir(mode=0o700)
+        ctx.current_peers['peer-b']['profile_node']=b.root_id(other.stat())
+        b.stopped_profile_leases(ctx,self.profile,None)
+        with self.assertRaises(b.Refusal):
+            with b.lease(self.profile) as owned:
+                b.stopped_profile_leases(ctx,self.profile,owned)
+                (self.profile/b.LEASE).rename(self.profile/'retained-old-lease')
+                b.write_file(self.profile/b.LEASE,str(os.getpid()).encode())
+                b.stopped_profile_leases(ctx,self.profile,owned)
+        self.assertTrue((self.profile/'retained-old-lease').exists())
+        self.assertTrue((self.profile/b.LEASE).exists())
+        current=b.node(self.profile/b.LEASE)
+        (self.profile/b.LEASE).write_bytes(b'999998')
+        with self.assertRaises(b.Refusal):b.stopped_profile_leases(ctx,self.profile,current)
+
+    def test_live_owner_precedes_history_import_and_sql(self):
+        self.funded();self.admission['stopped_pids']=[os.getpid()]
+        with patch.object(b,'funded_admission') as admit,patch.object(b,'public_dependency') as dep,self.assertRaises(b.Refusal):
+            b.stopped_history(self.admission,self.profile)
+        admit.assert_not_called();dep.assert_not_called()
+
+    def test_history_error_projection_never_echoes_arbitrary_value(self):
+        h=SimpleNamespace(public_cause=lambda error:'known_public_refusal' if type(error) is b.Refusal else 'history_guard_refused')
+        for error in (b.Refusal('known_public_refusal'),RuntimeError(CANARY.decode())):
+            with self.assertRaises(b.Refusal) as caught:b.history_call(h,lambda:(_ for _ in ()).throw(error))
+            self.assertNotIn(CANARY.decode(),str(caught.exception))
+            if type(error) is b.Refusal:self.assertEqual(str(caught.exception),str(error))
+
+    @unittest.skipUnless(CRYPTO,'pinned crypto tested in required reference lane')
+    def test_funded_roundtrip_binds_actual_verification_time_and_old_evidence(self):
+        self.funded(); b.write_file(self.profile/'funded-public-fixture',b'public synthetic residual 109838')
+        before=self.manifest(); inode=self.profile.stat().st_ino
+        with patch.object(b,'stopped_history') as guard:
+            self.backup(); self.restore()
+        self.assertEqual(guard.call_count,2)
+        backup=(self.recovery/'backup-receipt.json').read_bytes()
+        receipt=b.decoded((self.recovery/'restore-receipt.json').read_bytes())
+        self.assertEqual(receipt['schema'],2)
+        self.assertEqual(receipt['admission_sha256'],self.context['admission_sha256'])
+        self.assertEqual(receipt['backup_receipt_sha256'],b.digest(backup))
+        self.assertGreaterEqual(receipt['verified_at'],b.decoded(backup)['completed_at'])
+        self.assertLessEqual(receipt['verified_at'],int(time.time()))
+        self.assertFalse(receipt['cold_restore_qualified'])
+        self.assertEqual(self.profile.stat().st_ino,inode);self.assertEqual(self.manifest(),before)
+        self.assertNotIn(CANARY,(self.recovery/'profile.xchacha').read_bytes())
+        with self.assertRaises(b.Refusal):self.restore()
+
+    @unittest.skipUnless(CRYPTO,'pinned crypto tested in required reference lane')
+    def test_funded_restore_never_adopts_another_admission(self):
+        self.funded()
+        with patch.object(b,'stopped_history'):self.backup()
+        self.plan['context']['admission_sha256']='f'*64
+        with self.assertRaises(b.Refusal):self.restore()
+        self.assertFalse((self.recovery/'restore-intent.json').exists())
+        self.assertFalse((self.profile/b.LEASE).exists())
 
 if __name__=='__main__': unittest.main()
