@@ -831,3 +831,40 @@ cloned profiles and Python/library memory erasure remain outside this evidence.
 Restarted stock owners need a separate additive epoch review binding these
 receipts, unchanged profile/source/public identities and exact current history;
 old enrollment and process receipts remain immutable.
+
+### Quiet-history inventory before the next enrollment
+
+`scripts/observe-basicswap-quiet-inventory.py` adds a separate observation event
+for an accumulated completed and expired-unbid history with a reviewed process
+epoch. Prepare source, artifact, recovery, epoch, proposal, budget and consumer
+reviews first. Run the fresh inventory last, then separately review and enroll
+the concrete case, publish, observe its exact offer and admit the stock Taker.
+Neither this source nor the history validator stops or restarts stock peers.
+
+The event binds a distinct proposed case ID, both assets' principal, fee
+allowances, gross exposure, selected rates and ceilings, backend, wallet
+fingerprint, peer identities, lock and TTL. Native review, offer and bid IDs
+remain null. It grants no enrollment or financial authority. A later consumer
+compares every proposed field with the independently enrolled profile and
+current epoch; original history and recovery receipts are never rewritten.
+
+Default check reads only public evidence and requires the fixed native root
+absent. Explicit observation rechecks that absence and requires absent native
+authors, exact accumulated public SQL rows, accepted stock owners and
+zero active summary counters including swaps and watched outputs. It uses a
+case-and-review-digest slot, one retained overall intent and one intent before
+each peer's single WOW maintenance GET. Unknown outcomes retain the slot;
+there is no retry or automatic cleanup. The existing bounded LTC derivation,
+Electrum, raw-parent and WOW projections retain their source and trust limits.
+Fresh public pending IDs belong to this event's snapshots, not an old receipt.
+
+All four observation times remain unchanged. Actual event completion must
+precede the separately bound enrollment intent admission time; retained receipt
+reads remain valid after enrollment. The stock Taker enforces the
+reviewed age, at most one hour, gross caps and giving principal plus fees before
+every write. It preserves unknown raw availability and admits only the
+existing narrowly checked completed-transaction reconciliation. Expiry after
+publication closes that command path. The older active-offer producer does
+not support the new epoch or accumulated history, so it is not a fallback;
+separate reviewed support or retirement is required. This workflow never
+extends an offer, command deadline, inventory receipt or budget allowance.

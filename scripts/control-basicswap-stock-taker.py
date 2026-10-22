@@ -31,6 +31,10 @@ HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
 EVENT_PATH = Path(__file__).resolve().with_name('observe-basicswap-offer-inventory.py')
 EVENT_SHA = '06b6cd345d73f11fa9b128dc508db2b95c1b11d102fe00f8fe9b7a9683e69ccd'
+QUIET_HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-case-history.py')
+QUIET_HISTORY_SHA = '0caaac0c8661d2d25cd4a91a0fb4a5e18da4f868b26a9bbd23a0c4414259a5f0'
+QUIET_PATH = Path(__file__).resolve().with_name('observe-basicswap-quiet-inventory.py')
+QUIET_SHA = '7ce37967a12fd5c49e026c6a6b582e9e0191a813376332979b3eb25a3b2b8bd6'
 INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() != MAKER_SHA:
@@ -83,7 +87,8 @@ def referenced(value, private=True):
 def validate(review, now=None):
     now = int(time.time()) if now is None else now
     m.exact(review, ('schema', 'operation', 'self_sha256', 'history_sha256', 'reviewed_at', 'valid_until',
-                     'completed', 'successor', 'context', 'publication', 'budget', 'inventory'))
+                     'completed', 'successor', 'context', 'publication', 'budget', 'inventory')
+             + (('history',) if 'history' in review else ()))
     need(type(review['schema']) is int and review['schema'] == 1
          and review['operation'] == 'take_ltc_for_wow_once', 'fixed_stock_taker_review_required')
     for key in ('self_sha256', 'history_sha256'):
@@ -114,7 +119,12 @@ def validate(review, now=None):
     reference(review['publication'])
     inventory_keys = ('source', 'review', 'intent', 'completion', 'max_age_seconds')
     m.exact(review['inventory'], inventory_keys + (('pending_reconciliation',) if 'pending_reconciliation' in review['inventory'] else ()))
-    if review['inventory']['source'].get('sha256') == EVENT_SHA:
+    if 'history' in review:
+        need(QUIET_SHA != '0' * 64 and review['inventory']['source'].get('sha256') == QUIET_SHA
+             and review['history'].get('completed') == review['completed'], 'quiet_history_inventory_scope_required')
+    if review['inventory']['source'].get('sha256') == QUIET_SHA:
+        need('history' in review, 'explicit_quiet_history_required')
+    if review['inventory']['source'].get('sha256') in (EVENT_SHA, QUIET_SHA):
         need('pending_reconciliation' not in review['inventory'], 'event_owns_pending_projection')
     if 'pending_reconciliation' in review['inventory']:
         m.exact(review['inventory']['pending_reconciliation'], ('source', 'observation'))
@@ -133,17 +143,19 @@ def validate(review, now=None):
 def check_sources(review):
     need(m.sha(m.read_bytes(Path(__file__))) == review['self_sha256'], 'stock_taker_source_changed')
     need(m.sha(m.read_bytes(MAKER_PATH)) == MAKER_SHA, 'fixed_maker_support_changed')
-    need(HISTORY_SHA != '0' * 64 and review['history_sha256'] == HISTORY_SHA, 'qualified_history_source_required')
-    need(m.sha(m.read_bytes(HISTORY_PATH)) == HISTORY_SHA, 'completed_history_source_changed')
+    path, digest = (QUIET_HISTORY_PATH, QUIET_HISTORY_SHA) if 'history' in review else (HISTORY_PATH, HISTORY_SHA)
+    need(digest != '0' * 64 and review['history_sha256'] == digest, 'qualified_history_source_required')
+    need(m.sha(m.read_bytes(path)) == digest, 'completed_history_source_changed')
     qualified_inventory_source(review['inventory']['source'])
 
 
 def load_inputs(review, home):
     check_sources(review)
     global _HISTORY
-    h = m.load_module('stock_taker_completed_history', str(HISTORY_PATH))
+    h = m.load_module('stock_taker_completed_history', str(QUIET_HISTORY_PATH if 'history' in review else HISTORY_PATH))
     _HISTORY = h
-    baseline = h.load_completed(review['completed'], review['successor'], home)
+    baseline = (h.load_successor_history(review['history'], review['successor'], home) if 'history' in review
+                else h.load_completed(review['completed'], review['successor'], home))
     p = baseline.profile
     mandate, admission = p['mandate'], p['admission']
     need(mandate['side'] == 'Maker' and mandate['direction'] == 'LtcForWow', 'native_maker_role_required')
@@ -194,13 +206,27 @@ def inventory_time(value):
         need(False, 'inventory_utc_timestamp_invalid')
 
 
+def current_peers(baseline):
+    return baseline.current_peers if hasattr(baseline, 'current_peers') else baseline.review['peers']
+
+
 def qualified_inventory_source(ref):
+    if ref['sha256'] == QUIET_SHA and QUIET_SHA != '0' * 64:
+        need(Path(ref['path']) == QUIET_PATH, 'fixed_quiet_inventory_source_required')
+        referenced(ref, private=False)
+        return
     event = ref['sha256'] == EVENT_SHA
     need(Path(ref['path']).name == ('observe-basicswap-offer-inventory.py' if event else 'observe-basicswap-wallet-inventory.py')
          and ref['sha256'] in (INVENTORY_SHA, EVENT_SHA), 'qualified_inventory_source_required')
     referenced(ref, private=False)
     if event:
         need(Path(ref['path']) == EVENT_PATH, 'fixed_event_source_required')
+
+
+def quiet_module(ref):
+    qualified_inventory_source(ref)
+    need(ref['sha256'] == QUIET_SHA and QUIET_SHA != '0' * 64, 'qualified_quiet_inventory_required')
+    return m.load_module('stock_taker_quiet_inventory', str(QUIET_PATH))
 
 
 def event_module(ref):
@@ -349,10 +375,11 @@ def inventory_check(review, baseline, home, now=None):
     now = time.time() if now is None else now
     refs = review['inventory']
     m.integer(refs['max_age_seconds'], 1, 3600)
-    event = refs['source']['sha256'] == EVENT_SHA
+    quiet = refs['source']['sha256'] == QUIET_SHA and QUIET_SHA != '0' * 64
+    event = quiet or refs['source']['sha256'] == EVENT_SHA
     if event:
         need('pending_reconciliation' not in refs, 'event_owns_pending_projection')
-        ev = event_module(refs['source'])
+        ev = quiet_module(refs['source']) if quiet else event_module(refs['source'])
         iv, result, slot, scope = event_support(ev, ev.retained, refs, review, baseline, home, now)
     else:
         iv, result, slot, scope = legacy_inventory_records(review, baseline, home, now)
@@ -368,7 +395,7 @@ def inventory_check(review, baseline, home, now=None):
         need(peer in PEERS and asset in ('LTC', 'WOW') and pair not in seen, 'unique_inventory_pairs_required')
         seen.add(pair)
         need(all(row.get(key) == scope[key] for key in scope)
-             and row.get('profile_node') == baseline.review['peers'][peer]['profile_node']
+             and row.get('profile_node') == current_peers(baseline)[peer]['profile_node']
              and row.get('financial_authority') is False and row.get('complete_wallet_inventory') is False, 'inventory_row_scope_changed')
         need(isinstance(row.get('database_snapshot_sha256'), str) and m.HEX.fullmatch(row['database_snapshot_sha256']), 'inventory_database_projection_required')
         start, end = inventory_time(row.get('started_at')), inventory_time(row.get('observed_at'))
@@ -381,7 +408,7 @@ def inventory_check(review, baseline, home, now=None):
             need(isinstance(d, dict) and d.get('source_kind') == 'derived_wallet_address_external_index_zero'
                  and type(d.get('coin_type')) is int and d['coin_type'] == 3 and type(d.get('derivation_index')) is int
                  and d['derivation_index'] == 0 and d.get('is_internal') is False
-                 and d.get('address_sha256') == baseline.review['peers'][peer]['ltc_address_sha256']
+                 and d.get('address_sha256') == current_peers(baseline)[peer]['ltc_address_sha256']
                  and isinstance(identity['ltc_required_address_sha256s'], list)
                  and d['address_sha256'] in identity['ltc_required_address_sha256s'], 'inventory_ltc_deposit_changed')
             need(row.get('source_kind') == 'derived_public_sql_and_pinned_electrum' and row.get('unconfirmed_delta_atoms') == '0'
@@ -403,7 +430,7 @@ def inventory_check(review, baseline, home, now=None):
             need(row.get('source_kind') == 'stock_owned_main_wallet_update_assertion'
                  and row.get('main_address_sha256') == identity['wow_main_address_sha256']
                  and isinstance(identity['wow_main_address_sha256'], str) and m.HEX.fullmatch(identity['wow_main_address_sha256'])
-                 and row.get('deposit_address_sha256') == baseline.review['peers'][peer]['wow_address_sha256']
+                 and row.get('deposit_address_sha256') == current_peers(baseline)[peer]['wow_address_sha256']
                  and type(row.get('account_index')) is int and row['account_index'] == 0, 'inventory_wow_identity_changed')
             need(row.get('daemon_bootstrap_reported') is False and row.get('expected_seed_reported') is True
                  and row.get('wallet_update_requested') is True and row.get('current_primary_independently_checked') is False, 'inventory_wow_assertions_changed')
@@ -612,7 +639,7 @@ def readiness(review, baseline, h, owners, requests, observer, plan, stage, cont
     peers = PEERS if stage == 'new_offer_only' else ('peer-b',)
     for peer in peers:
         owner = owners[peer]
-        expected = baseline.review['peers'][peer]
+        expected = current_peers(baseline)[peer]
         owner.check()
         need(owner.engine == expected['engine'] and owner.supervisor == expected['supervisor'], 'reviewed_stock_lifetime_changed')
         rows = h.snapshot(baseline, peer)
@@ -645,7 +672,7 @@ def prepare_runtime(review, baseline, h, journal):
     need(observer.HELPER_SHA == sources['helper_sha256'] and observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_support_binding_changed')
     plan = m.decode(m.read_bytes(Path(sources['stock_plan_path']), private=True))
     helper.check(plan)
-    owners = {peer: observer.ConnectedOwner(helper, plan, peer, baseline.review['peers'][peer]['engine']['pid']) for peer in PEERS}
+    owners = {peer: observer.ConnectedOwner(helper, plan, peer, current_peers(baseline)[peer]['engine']['pid']) for peer in PEERS}
     deadline = m.Deadline(review['valid_until'])
     for view in review['context']['peer_offer_views'].values():
         deadline.narrow(view['expire_at'])
@@ -664,6 +691,9 @@ def prepare_runtime(review, baseline, h, journal):
         need(snapshot == m.decode(referenced(review['completed']['intent']))['files'], 'completed_archive_bytes_changed')
         for key, ref in review['completed'].items():
             referenced(ref, private=key != 'source')
+        if 'history' in review:
+            current = h.load_successor_history(review['history'], review['successor'], home)
+            need(current.current_peers == baseline.current_peers and current.profile == baseline.profile, 'quiet_current_binding_changed')
         referenced(review['publication'])
         referenced(review['budget']['allocation'])
         inventory = inventory_check(review, baseline, home)
