@@ -25,3 +25,11 @@ test('unknown states and malformed or future times use a bounded fallback withou
   }
   assert.match(localSwapObservationText({ state: 26, observedAt: 1000 }, 1001), /Status unknown/);
 });
+
+test('unused recovery does not imply automatic progress or successful compensation', () => {
+  const unused = localSwapObservationText({ state: 38, observedAt: 1000 }, 1001);
+  assert.match(unused, /Recovery not used/);
+  assert.doesNotMatch(unused, /in progress|being sent|completed|Compensation reported/);
+  assert.match(localSwapObservationText({ state: 37, observedAt: 1000 }, 1001), /Recovery in progress/);
+  assert.match(localSwapObservationText({ state: 39, observedAt: 1000 }, 1001), /Compensation being sent/);
+});

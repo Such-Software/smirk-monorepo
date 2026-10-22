@@ -13,7 +13,7 @@ const stages: Readonly<Record<number, string>> = {
   26: 'Status unknown', 27: 'Exchanging lock signatures', 28: 'Exchanging spend transaction',
   29: 'Bid requested', 30: 'Request accepted', 31: 'Bid expired', 32: 'Waiting for acceptance',
   33: 'Acceptance failed', 34: 'Connection requested', 36: 'Compensation reported',
-  37: 'Compensation in progress', 38: 'Recovery in progress', 39: 'Recovery in progress',
+  37: 'Recovery in progress', 38: 'Recovery not used', 39: 'Compensation being sent',
 };
 
 /** Reject unknown states and invalid/future local timestamps; keep only two public fields. */
