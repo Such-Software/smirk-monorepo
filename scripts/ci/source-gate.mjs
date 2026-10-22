@@ -2,7 +2,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const requiredChecks = ['rust', 'typescript', 'openapi-drift', 'secret-scan', 'supply-chain'];
+export const requiredChecks = ['rust', 'typescript', 'openapi-drift', 'secret-scan', 'supply-chain', 'public-auth-guards'];
 
 export function requireSourceChecks(needs) {
   if (!needs || typeof needs !== 'object' || Array.isArray(needs)) {

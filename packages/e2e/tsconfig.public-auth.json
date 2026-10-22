@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "noEmit": true, "allowJs": true, "checkJs": false, "types": ["node", "chrome"] },
+  "include": ["public-auth.config.ts", "public-auth/**/*.ts"]
+}

@@ -23,7 +23,7 @@ jobs:
   source-gate:
     name: Source gate
     if: ${{ always() }}
-    needs: [rust, typescript, openapi-drift, secret-scan, supply-chain]
+    needs: [rust, typescript, openapi-drift, secret-scan, supply-chain, public-auth-guards]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,21 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: node scripts/ci/source-gate.mjs
+
+  public-auth-guards:
+    name: Public auth portable guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # Native Mac and owned-process qualification remain explicit local lanes.
+      # These pure policy/transport and owner-reader regressions open no public endpoint.
+      - name: Check public auth portable source guards
+        run: npm run test:public-auth-portable-guards -w @smirk/e2e
 
   rust:
     # Isolated toolchain homes, one per job. These runners execute several jobs
