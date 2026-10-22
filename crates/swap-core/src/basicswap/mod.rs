@@ -15,6 +15,8 @@ pub mod negotiation;
 mod outbound;
 pub mod outbox;
 mod publication;
+#[cfg(feature = "basicswap-secret-capsule")]
+pub mod secret_capsule;
 mod routes;
 #[cfg(unix)]
 mod store;

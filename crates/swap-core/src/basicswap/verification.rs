@@ -189,6 +189,7 @@ pub struct VerifiedNegotiatedDleag {
     signing_public_key: [u8; 33],
     proof: VerifiedDleag,
     checked_at: u64,
+    valid_until: u64,
 }
 
 impl VerifiedNegotiatedDleag {
@@ -212,6 +213,10 @@ impl VerifiedNegotiatedDleag {
     }
     pub fn proof_sha256(&self) -> &[u8; 32] {
         self.proof.proof_sha256()
+    }
+    /// Earliest retained context, parent, bid or proof-split expiry.
+    pub fn valid_until(&self) -> u64 {
+        self.valid_until
     }
     pub fn checked_at(&self) -> u64 {
         self.checked_at
@@ -273,5 +278,6 @@ pub fn verify_negotiated_dleag(
         signing_public_key,
         proof,
         checked_at: now,
+        valid_until: completed.valid_until(),
     })
 }

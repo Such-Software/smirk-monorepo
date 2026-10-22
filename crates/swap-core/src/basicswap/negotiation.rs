@@ -603,10 +603,14 @@ pub struct ProofBinding {
 /// Readonly assembled public bytes. Neither encoding nor binding proves DLEAG
 /// validity, fresh authority, a safe graph, chain acceptance or available funds.
 pub struct UnverifiedDleag {
+    valid_until: u64,
     bytes: Zeroizing<Vec<u8>>,
     binding: ProofBinding,
 }
 impl UnverifiedDleag {
+    pub fn valid_until(&self) -> u64 {
+        self.valid_until
+    }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -720,6 +724,7 @@ impl ProofAssembly {
         }
         self.last_now = now;
         Ok(UnverifiedDleag {
+            valid_until: self.deadline,
             bytes,
             binding: self.binding,
         })

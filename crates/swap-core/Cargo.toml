@@ -24,6 +24,9 @@ basicswap-negotiation = ["basicswap-interop"]
 # Public-input verification only, disabled by default.
 basicswap-proof-verification = ["basicswap-negotiation", "dep:cc"]
 
+# Offline volatile follower signature policy only; secret proof/adaptor production is closed.
+basicswap-secret-capsule = ["basicswap-proof-verification", "basicswap-ltc-graph"]
+
 basicswap-settlement-state = ["basicswap-interop"]
 
 browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]

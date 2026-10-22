@@ -143,6 +143,12 @@ impl Terms {
             follower_destination,
         })
     }
+    pub fn leader_key(&self) -> &[u8; 33] {
+        &self.leader
+    }
+    pub fn follower_key(&self) -> &[u8; 33] {
+        &self.follower
+    }
     pub fn lock_script(&self) -> ScriptBuf {
         Builder::new()
             .push_int(2)

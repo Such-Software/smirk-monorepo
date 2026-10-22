@@ -197,6 +197,14 @@ jobs:
           cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --target wasm32-unknown-unknown --no-deps -- -D warnings
 
+      - name: Offline follower refund capsule (fundless, secret producers closed)
+        run: |
+          ulimit -c 0
+          cargo test --locked -p swap-core --features basicswap-secret-capsule --all-targets
+          cargo test --locked -p swap-core --features basicswap-secret-capsule --doc
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule --target wasm32-unknown-unknown --no-deps -- -D warnings
+
       - name: BasicSwap reference compatibility (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -216,6 +224,11 @@ jobs:
             --reference "$RUNNER_TEMP/basicswap-reference" \
             --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \
             --binary target/debug/examples/basicswap_verification_fixture
+          ulimit -c 0
+          SMIRK_CAPSULE_REFERENCE_PYTHON="$RUNNER_TEMP/basicswap-fixtures/bin/python" \
+            SMIRK_CAPSULE_REFERENCE="$RUNNER_TEMP/basicswap-reference" \
+            cargo test --locked -p swap-core --features basicswap-secret-capsule --lib \
+            actual_stock_handler_accepts_capsule_msg3_and_rejects_changed_signature -- --ignored
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/generate-basicswap-verifier-fixtures.py --check
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_profile_backup.py --require-crypto
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" packages/e2e/fixtures/basicswap-ltc-reconciliation-reference.py \

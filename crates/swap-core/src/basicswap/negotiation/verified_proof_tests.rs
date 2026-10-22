@@ -189,3 +189,7 @@ fn malformed_advertised_signing_keys_refuse_despite_genuine_dleag() {
         assert!(verify_negotiated_dleag(&mut assembly, &parent, 1001).is_err());
     }
 }
+
+#[cfg(feature = "basicswap-secret-capsule")]
+#[path = "secret_capsule_tests.rs"]
+mod secret_capsule_tests;
