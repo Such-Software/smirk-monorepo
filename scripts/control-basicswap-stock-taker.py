@@ -28,6 +28,7 @@ MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.p
 MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
+PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
 INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() != MAKER_SHA:
@@ -109,7 +110,12 @@ def validate(review, now=None):
     for value in context['fee_rates'].values():
         m.integer(value, 1, 2**63 - 1)
     reference(review['publication'])
-    m.exact(review['inventory'], ('source', 'review', 'intent', 'completion', 'max_age_seconds'))
+    inventory_keys = ('source', 'review', 'intent', 'completion', 'max_age_seconds')
+    m.exact(review['inventory'], inventory_keys + (('pending_reconciliation',) if 'pending_reconciliation' in review['inventory'] else ()))
+    if 'pending_reconciliation' in review['inventory']:
+        m.exact(review['inventory']['pending_reconciliation'], ('source', 'observation'))
+        for ref in review['inventory']['pending_reconciliation'].values():
+            reference(ref)
     for key in ('source', 'review', 'intent', 'completion'):
         reference(review['inventory'][key])
     m.integer(review['inventory']['max_age_seconds'], 1, 3600)
@@ -190,6 +196,82 @@ def qualified_inventory_source(ref):
     referenced(ref, private=False)
 
 
+def reconciled_pending_available(refs, baseline, row, now):
+    """Reconcile one historical confirmed tx, never rewrite inventory or DB state.
+
+    This exception is limited to the completed A redemption / B lock. Fresh
+    derived-wallet UTXOs must still contain exactly that confirmed transaction.
+    It preserves the producer's cache, server and in-memory reservation limits.
+    """
+    evidence = refs.get('pending_reconciliation')
+    need(isinstance(evidence, dict), 'explicit_pending_reconciliation_required')
+    m.exact(evidence, ('source', 'observation'))
+    need(evidence['source'].get('sha256') == PENDING_OBSERVER_SHA, 'qualified_pending_observer_required')
+    referenced(evidence['source'], private=False)
+    observation = m.decode(referenced(evidence['observation']))
+    m.exact(observation, ('schema', 'ok', 'at', 'mode', 'source_sha256', 'inventory_completion',
+                          'observations', 'financial_authority', 'availability_reconciled',
+                          'pending_marked_confirmed', 'automatic_retry'))
+    need(type(observation['schema']) is int and observation['schema'] == 1
+         and observation['ok'] is True and observation['mode'] == 'observe'
+         and observation['source_sha256'] == PENDING_OBSERVER_SHA
+         and observation['inventory_completion'] == refs['completion'], 'pending_observation_inventory_changed')
+    need(all(observation[key] is False for key in ('financial_authority', 'availability_reconciled',
+         'pending_marked_confirmed', 'automatic_retry')), 'pending_observation_authority_claim')
+    need(inventory_time(row['observed_at']) <= inventory_time(observation['at']) <= now,
+         'pending_observation_time_changed')
+    peers = observation['observations']
+    need(isinstance(peers, list) and len(peers) == 2 and all(isinstance(p, dict) for p in peers)
+         and {p.get('peer') for p in peers} == set(PEERS), 'pending_observation_pairs_required')
+    pending = next(p for p in peers if p['peer'] == row['peer'])
+    m.exact(pending, ('peer', 'pending', 'database_snapshot_sha256'))
+    need(pending['database_snapshot_sha256'] == row['database_snapshot_sha256'], 'pending_inventory_snapshot_changed')
+    entries = pending['pending']
+    need(type(row.get('pending_local_transaction_count')) is int and row['pending_local_transaction_count'] == 1
+         and row.get('known_locally_unreserved_confirmed_atoms') is None
+         and isinstance(entries, list) and len(entries) == 1, 'sole_unknown_pending_transaction_required')
+    m.exact(entries[0], ('txid', 'confirmed_at'))
+    need(entries[0]['confirmed_at'] is None or type(entries[0]['confirmed_at']) is int
+         and entries[0]['confirmed_at'] == 0, 'pending_cache_state_changed')
+    # load_completed already verifies this original source/receipt and settlement.
+    proof_ref = baseline.review['evidence']['ltc']['receipt']
+    proof = m.decode(referenced(proof_ref))
+    old = baseline.original['case']
+    need(proof.get('case_id') == old['case_id'] and proof.get('review_id') == old['review_id']
+         and proof.get('offer_id') == baseline.review['offer_id'] and proof.get('bid_id') == baseline.review['bid_id']
+         and proof.get('source_sha256') == baseline.review['evidence']['ltc']['source']['sha256']
+         and proof.get('accepted_owner_checked') is True and proof.get('financial_authority') is False
+         and inventory_time(proof.get('observed_at')) <= inventory_time(row['started_at']), 'archived_pending_proof_scope_changed')
+    kind, key = ('XMR_SWAP_A_LOCK_SPEND', 'a_lock_spend_tx_id') if row['peer'] == 'peer-a' else ('XMR_SWAP_A_LOCK', 'a_lock_tx_id')
+    swaps = baseline.review['history'][row['peer']]['xmr_swaps']
+    need(len(swaps) == 1 and swaps[0]['bid_id'] == baseline.review['bid_id'], 'completed_pending_swap_required')
+    txs = [tx for tx in proof.get('ltc', []) if tx.get('type') == kind]
+    need(len(txs) == 1 and entries[0]['txid'] == swaps[0][key] == txs[0].get('txid'), 'pending_transaction_not_completed_role')
+    tx, inc = txs[0], txs[0].get('inclusion', {})
+    need(inc.get('status') == 'merkle_and_scrypt_pow_verified', 'pending_confirmed_inclusion_required')
+    height = m.integer(inc.get('height'), 1, 2**53 - 1)
+    m.integer(inc.get('confirmations_from_reviewed_server_tip'), baseline.review['policy']['ltc_confirmations'], 2**53 - 1)
+    utxos = row.get('utxos')
+    need(isinstance(utxos, list) and 0 < len(utxos) <= 64, 'pending_fresh_unspent_outputs_required')
+    seen, amount = set(), 0
+    for output in utxos:
+        need(isinstance(output, dict) and output.get('txid') == tx['txid']
+             and type(output.get('height')) is int and output['height'] == height,
+             'pending_fresh_output_inclusion_changed')
+        index = m.integer(output.get('vout'), 0, 2**32 - 1)
+        need(index not in seen, 'pending_duplicate_unspent_output')
+        seen.add(index)
+        amount += nonnegative_atoms(output.get('value_atoms'))
+        indexes = tx.get('destination_match_output_indexes') if row['peer'] == 'peer-a' else tx.get('trade_amount_output_indexes')
+        need(isinstance(indexes, list) and (index in indexes if row['peer'] == 'peer-a' else index not in indexes), 'pending_output_role_changed')
+    total = nonnegative_atoms(row.get('confirmed_atoms'))
+    expected = nonnegative_atoms(tx.get('destination_received_atoms')) if row['peer'] == 'peer-a' else nonnegative_atoms(tx.get('output_total_atoms')) - nonnegative_atoms(tx.get('bound_lock_output_atoms'))
+    need(amount == total == expected, 'pending_confirmed_output_sum_changed')
+    reserved = nonnegative_atoms(row.get('locally_reserved_atoms'))
+    need(reserved <= total, 'pending_reservations_exceed_confirmed')
+    return total - reserved
+
+
 def inventory_check(review, baseline, home, now=None):
     """Retained scoped observations only, no wallet GET or new collection."""
     fixed_time = now is not None
@@ -237,6 +319,7 @@ def inventory_check(review, baseline, home, now=None):
     observations = result['observations']
     need(isinstance(observations, list) and len(observations) == 4, 'four_fresh_inventory_pairs_required')
     seen, times, totals, giving = set(), [], {'ltc': 0, 'wow': 0}, {}
+    reconciled = {}
     for row in observations:
         need(isinstance(row, dict), 'inventory_row_required')
         peer, asset = row.get('peer'), row.get('asset')
@@ -262,10 +345,15 @@ def inventory_check(review, baseline, home, now=None):
                  and isinstance(identity['ltc_required_address_sha256s'], list)
                  and d['address_sha256'] in identity['ltc_required_address_sha256s'], 'inventory_ltc_deposit_changed')
             need(row.get('source_kind') == 'derived_public_sql_and_pinned_electrum' and row.get('unconfirmed_delta_atoms') == '0'
-                 and type(row.get('pending_local_transaction_count')) is int and row['pending_local_transaction_count'] == 0
                  and type(row.get('unresolved_local_reservation_count')) is int and row['unresolved_local_reservation_count'] == 0, 'inventory_ltc_pending_or_unresolved')
             total = nonnegative_atoms(row.get('confirmed_atoms'))
-            available = nonnegative_atoms(row.get('known_locally_unreserved_confirmed_atoms'))
+            count = row.get('pending_local_transaction_count')
+            need(type(count) is int and count >= 0, 'inventory_pending_count_required')
+            if count:
+                available = reconciled_pending_available(refs, baseline, row, now)
+                reconciled[peer] = str(available)
+            else:
+                available = nonnegative_atoms(row.get('known_locally_unreserved_confirmed_atoms'))
             need(available + nonnegative_atoms(row.get('locally_reserved_atoms')) == total, 'inventory_ltc_reservation_sum_changed')
             utxos = row.get('utxos')
             need(isinstance(utxos, list) and len(utxos) <= 64 and all(isinstance(u, dict) and type(u.get('height')) is int and u['height'] > 0 for u in utxos), 'inventory_ltc_unconfirmed_outpoint')
@@ -293,7 +381,7 @@ def inventory_check(review, baseline, home, now=None):
     checked_now = now if fixed_time else time.time()
     need(checked_now >= now, 'inventory_wall_clock_rollback')
     need(checked_now <= expires, 'inventory_expired_during_check')
-    return {'observed_totals': totals, 'expires_at': expires, 'complete_wallet_inventory': False, 'financial_authority': False}
+    return {'observed_totals': totals, 'reconciled_pending_available_atoms': reconciled, 'expires_at': expires, 'complete_wallet_inventory': False, 'financial_authority': False}
 
 
 def bound_inventory_deadline(deadline, expires):

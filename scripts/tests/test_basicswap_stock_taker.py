@@ -149,6 +149,46 @@ def inventory_fixture(home, review, baseline, source=None, assemble=None):
     return iv, result, slot
 
 
+def pending_fixture(home, review, baseline):
+    iv, result, slot = inventory_fixture(home, review, baseline)
+    source = home / 'pending-observer.py'
+    source.write_bytes(b'# synthetic public observation producer, never imported\n')
+    source.chmod(0o600)
+    source_ref = {'path': str(source), 'sha256': t.m.sha(source.read_bytes())}
+    proof = {'case_id': baseline.original['case']['case_id'], 'review_id': baseline.original['case']['review_id'],
+             'offer_id': iv['offer_id'], 'bid_id': iv['bid_id'], 'source_sha256': 'e' * 64,
+             'accepted_owner_checked': True, 'financial_authority': False,
+             'observed_at': datetime.fromtimestamp(time.time() - 30, timezone.utc).isoformat(), 'ltc': []}
+    observation = {'schema': 1, 'ok': True, 'mode': 'observe', 'source_sha256': source_ref['sha256'],
+                   'at': datetime.now(timezone.utc).isoformat(), 'observations': [],
+                   **dict.fromkeys(('financial_authority', 'availability_reconciled', 'pending_marked_confirmed', 'automatic_retry'), False)}
+    baseline.review['history'] = {}
+    baseline.review['policy'] = {'ltc_confirmations': 2}
+    for i, peer in enumerate(t.PEERS):
+        txid = str(i + 3) * 64
+        row = next(row for row in result['observations'] if row['peer'] == peer and row['asset'] == 'LTC')
+        # Both peers retain a real positive output. The fixture otherwise has
+        # zero non-giving balance; this small change remains within exposure.
+        if peer == 'peer-b':
+            row['confirmed_atoms'] = '100'
+        row['pending_local_transaction_count'] = 1
+        row['known_locally_unreserved_confirmed_atoms'] = None
+        row['utxos'] = [{'txid': txid, 'vout': i, 'height': 100 + i, 'value_atoms': row['confirmed_atoms']}]
+        key = 'a_lock_spend_tx_id' if i == 0 else 'a_lock_tx_id'
+        baseline.review['history'][peer] = {'xmr_swaps': [{'bid_id': iv['bid_id'], key: txid}]}
+        proof['ltc'].append({'type': 'XMR_SWAP_A_LOCK_SPEND' if i == 0 else 'XMR_SWAP_A_LOCK', 'txid': txid,
+                            'inclusion': {'status': 'merkle_and_scrypt_pow_verified', 'height': 100 + i, 'confirmations_from_reviewed_server_tip': 3},
+                            'destination_received_atoms': row['confirmed_atoms'], 'destination_match_output_indexes': [0],
+                            'output_total_atoms': str(int(row['confirmed_atoms']) + 50), 'bound_lock_output_atoms': '50', 'trade_amount_output_indexes': [0]})
+        observation['observations'].append({'peer': peer, 'database_snapshot_sha256': row['database_snapshot_sha256'],
+                                            'pending': [{'txid': txid, 'confirmed_at': 0}]})
+    baseline.review['evidence'] = {'ltc': {'source': {'sha256': proof['source_sha256']}, 'receipt': write_public(home / 'proof.json', proof)}}
+    review['inventory']['completion'] = write_public(slot / 'completion.json', result)
+    observation['inventory_completion'] = review['inventory']['completion']
+    review['inventory']['pending_reconciliation'] = {'source': source_ref, 'observation': write_public(home / 'pending-observation.json', observation)}
+    return result, observation, proof, source_ref['sha256']
+
+
 class StockTakerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='smirk-stock-taker-public-')
@@ -158,6 +198,71 @@ class StockTakerTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def pending_check(self):
+        return t.inventory_check(self.review, self.baseline, self.home)
+
+    def test_pending_reconciliation_is_opt_in_and_does_not_change_raw_inventory(self):
+        result, observation, proof, pending_sha = pending_fixture(self.home, self.review, self.baseline)
+        source_sha = self.review['inventory']['source']['sha256']
+        before = copy.deepcopy(result)
+        with patch.object(t, 'INVENTORY_SHA', source_sha), patch.object(t, 'PENDING_OBSERVER_SHA', pending_sha):
+            admitted = self.pending_check()
+            self.assertEqual(admitted['reconciled_pending_available_atoms']['peer-a'], result['observations'][0]['confirmed_atoms'])
+            self.assertFalse(admitted['financial_authority'])
+            del self.review['inventory']['pending_reconciliation']
+            with self.assertRaises(t.Refusal): self.pending_check()
+        self.assertEqual(result, before)
+        self.assertIsNone(result['observations'][0]['known_locally_unreserved_confirmed_atoms'])
+
+    def test_pending_reconciliation_rejects_foreign_refund_duplicate_and_changed_snapshot(self):
+        result, observation, proof, pending_sha = pending_fixture(self.home, self.review, self.baseline)
+        source_sha = self.review['inventory']['source']['sha256']
+        def changed_tx(v): v['observations'][0]['pending'][0]['txid'] = 'f' * 64
+        def changed_snapshot(v): v['observations'][0]['database_snapshot_sha256'] = 'f' * 64
+        def duplicate(v): v['observations'][0]['pending'].append(dict(v['observations'][0]['pending'][0]))
+        def wrong_completion(v): v['inventory_completion'] = {'path': '/different', 'sha256': 'f' * 64}
+        def authority(v): v['pending_marked_confirmed'] = True
+        def future(v): v['at'] = datetime.fromtimestamp(time.time()+100, timezone.utc).isoformat()
+        with patch.object(t, 'INVENTORY_SHA', source_sha), patch.object(t, 'PENDING_OBSERVER_SHA', pending_sha):
+            for mutate in (changed_tx, changed_snapshot, duplicate, wrong_completion, authority, future):
+                with self.subTest(mutate=mutate.__name__):
+                    value = copy.deepcopy(observation); mutate(value)
+                    self.review['inventory']['pending_reconciliation']['observation'] = write_public(self.home/'pending-observation.json', value)
+                    with self.assertRaises(t.Refusal): self.pending_check()
+
+    def test_pending_reconciliation_requires_actual_archived_inclusion_not_peer_terminal(self):
+        result, observation, proof, pending_sha = pending_fixture(self.home, self.review, self.baseline)
+        source_sha = self.review['inventory']['source']['sha256']
+        with patch.object(t, 'INVENTORY_SHA', source_sha), patch.object(t, 'PENDING_OBSERVER_SHA', pending_sha):
+            for field, value in (('status', 'peer_terminal'), ('height', 0), ('confirmations_from_reviewed_server_tip', 1)):
+                altered = copy.deepcopy(proof); altered['ltc'][0]['inclusion'][field] = value
+                self.baseline.review['evidence']['ltc']['receipt'] = write_public(self.home/'proof.json', altered)
+                with self.assertRaises(t.Refusal): self.pending_check()
+
+    def test_pending_reconciliation_rejects_changed_fresh_utxo_and_unresolved_reservations(self):
+        result, observation, proof, pending_sha = pending_fixture(self.home, self.review, self.baseline)
+        source_sha = self.review['inventory']['source']['sha256']
+        mutations = [lambda r: r['utxos'][0].update(height=0), lambda r: r['utxos'][0].update(height=999),
+                     lambda r: r['utxos'][0].update(txid='f'*64), lambda r: r['utxos'][0].update(value_atoms='1'),
+                     lambda r: r['utxos'].append(dict(r['utxos'][0])), lambda r: r.update(unresolved_local_reservation_count=1),
+                     lambda r: r.update(unconfirmed_delta_atoms='1'), lambda r: r.update(pending_local_transaction_count=True)]
+        with patch.object(t, 'INVENTORY_SHA', source_sha), patch.object(t, 'PENDING_OBSERVER_SHA', pending_sha):
+            for mutate in mutations:
+                altered = copy.deepcopy(result); mutate(altered['observations'][0])
+                self.review['inventory']['completion'] = write_public(Path(self.review['inventory']['completion']['path']), altered)
+                observation['inventory_completion'] = self.review['inventory']['completion']
+                self.review['inventory']['pending_reconciliation']['observation'] = write_public(self.home/'pending-observation.json', observation)
+                with self.assertRaises(t.Refusal): self.pending_check()
+
+    def test_pending_reconciliation_still_obeys_original_inventory_age_and_caps(self):
+        result, observation, proof, pending_sha = pending_fixture(self.home, self.review, self.baseline)
+        source_sha = self.review['inventory']['source']['sha256']
+        with patch.object(t, 'INVENTORY_SHA', source_sha), patch.object(t, 'PENDING_OBSERVER_SHA', pending_sha):
+            with self.assertRaises(t.Refusal):
+                t.inventory_check(self.review, self.baseline, self.home, now=time.time()+601)
+            self.baseline.profile['exposure']['ltc'] = '1'
+            with self.assertRaises(t.Refusal): self.pending_check()
 
     def journal(self):
         return t.TakeJournal(CASE, 'e' * 64, self.home)
@@ -751,6 +856,19 @@ class ReferenceTests(unittest.TestCase):
         # generate() checks exact clean commit/source bytes and uses only :memory:.
         with patch('socket.socket', side_effect=AssertionError('network prohibited')):
             actual = generator.generate(REFERENCE)
+        # The pinned producer records zero at publish, but no production caller
+        # invokes its confirmation updater. This is a cache defect, not evidence
+        # of failed broadcast; only the separate inclusion/UTXO proof can admit it.
+        wallet_tree = ast.parse((REFERENCE / 'basicswap/wallet_manager.py').read_text())
+        manager = next(n for n in wallet_tree.body if isinstance(n, ast.ClassDef) and n.name == 'WalletManager')
+        add = next(n for n in manager.body if isinstance(n, ast.FunctionDef) and n.name == 'addPendingTx')
+        self.assertTrue(any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and n.value.value == 0
+                            and any(isinstance(v, ast.Attribute) and v.attr == 'confirmed_at' for v in n.targets)
+                            for n in ast.walk(add)))
+        for path in (REFERENCE / 'basicswap').rglob('*.py'):
+            tree = ast.parse(path.read_text())
+            self.assertFalse(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                                 and n.func.attr == 'markTxConfirmed' for n in ast.walk(tree)), str(path.relative_to(REFERENCE)))
         retained = t.m.decode(generator.OUTPUT.read_bytes())
         self.assertEqual(actual, retained)
         raw = INVENTORY_REFERENCE.read_bytes()

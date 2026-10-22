@@ -726,7 +726,20 @@ window and the observation span remains at most 90 seconds. Expired evidence
 refuses, without restarting collection or granting new authority.
 
 Giving funds use known locally unreserved confirmed LTC and reported unlocked
-WOW. Pending or unresolved LTC inventory refuses. Gross scoped totals across both
+WOW. Unresolved LTC reservations and unconfirmed outputs refuse. Pending cache
+rows also refuse unless the review explicitly supplies `inventory.pending_reconciliation`
+with qualified producer source and observation references. The current producer
+policy admits only the reviewed public SQL observer digest, not arbitrary JSON
+or a general pending-transaction repair service. Its exact inventory completion
+and per-peer database snapshot must match. The sole pending transaction must be
+the archived A redemption or B lock with verified Merkle/scrypt inclusion and
+matching confirmed outputs in the fresh derived-wallet UTXO observation. Other
+pending transactions, refunds, changed heights, missing proofs and duplicate
+outputs refuse. Separately named reconciled availability leaves the original
+null inventory value and database rows unchanged; it does not extend freshness,
+refresh wallets, prove in-memory reservations, or grant new authority.
+
+Gross scoped totals across both
 peers, including reserved LTC and locked WOW, remain within the new native case
 exposure, so historical residuals are not excluded or released. The allocation
 reference is reviewed evidence, not an independent ledger proof. LTC covers only
