@@ -201,3 +201,54 @@ test('legacy maker terms remain visible but cannot publish without selected rate
   change('local-swap-consent', 'checked', true, 'change'); await settle();
   assert.ok(isDisabled(element('local-swap-authorize')));
 });
+
+
+test('unknown take never treats the offer input as a bid, including a forced refresh event', async () => {
+  const taking: LocalSwapView = { ...currentView(), side: 'taker', give: { assetId: 'wow', atoms: '1000000000000' },
+    receive: { assetId: 'ltc', atoms: '100000' }, exposure: { ltc: '0', wow: '1100000000000' } };
+  const refreshes: unknown[] = [];
+  let commands = 0;
+  show({ open: async () => taking, command: async () => { commands++; throw new Error('synthetic unknown outcome'); },
+    refresh: async (...args) => { refreshes.push(args); return taking; } });
+  await settle();
+  change('local-swap-identifier', 'value', '56'.repeat(28), 'input'); await settle();
+  assert.ok(isDisabled(element('local-swap-refresh')));
+  change('local-swap-consent', 'checked', true, 'change'); await settle();
+  click(element('local-swap-authorize')); await settle();
+  assert.equal(commands, 1);
+  assert.ok(byTestId(root, 'local-swap-unknown-bid'));
+  assert.ok(isDisabled(element('local-swap-authorize')));
+  const refresh = element('local-swap-refresh');
+  assert.ok(isDisabled(refresh));
+  // Bypass browser disabled suppression so the handler guard itself must refuse.
+  refresh.removeAttribute('disabled');
+  click(refresh); await settle();
+  assert.deepEqual(refreshes, []);
+  assert.equal(commands, 1);
+});
+
+test('acknowledged taker status uses its retained bid without an offer-input fallback', async () => {
+  const acknowledged = { ...currentView(), side: 'taker' as const, offerId: '56'.repeat(28), bidId: bid };
+  const calls: unknown[] = [];
+  show({ open: async () => acknowledged, command: unused, refresh: async (...args) => { calls.push(args); return acknowledged; } });
+  await settle();
+  assert.equal(byTestId(root, 'local-swap-identifier'), null);
+  assert.equal(isDisabled(element('local-swap-refresh')), false);
+  click(element('local-swap-refresh')); await settle();
+  assert.deepEqual(calls, [[{ caseId: acknowledged.caseId, reviewId: acknowledged.reviewId }, bid]]);
+});
+
+test('a maker must retain a known offer before a typed bid can request observation', async () => {
+  for (const offerId of [undefined, 'invalid', '56'.repeat(28)]) {
+    const maker = currentView();
+    if (offerId !== undefined) maker.offerId = offerId;
+    const calls: unknown[] = [];
+    show({ open: async () => maker, command: unused, refresh: async (...args) => { calls.push(args); return maker; } });
+    await settle();
+    if (offerId !== undefined) { change('local-swap-identifier', 'value', bid, 'input'); await settle(); }
+    const refresh = element('local-swap-refresh');
+    assert.equal(isDisabled(refresh), offerId !== '56'.repeat(28));
+    refresh.removeAttribute('disabled'); click(refresh); await settle();
+    assert.deepEqual(calls, offerId === '56'.repeat(28) ? [[{ caseId: maker.caseId, reviewId: maker.reviewId }, bid]] : []);
+  }
+});

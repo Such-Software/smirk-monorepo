@@ -25,7 +25,9 @@
     "test:basicswap-live-transport": "node scripts/basicswap-live-transport.mjs",
     "test:startup-privacy": "node --import tsx --test fixtures/startup-privacy-proxy.test.ts && playwright test -c playwright.privacy.config.ts",
     "typecheck:startup-privacy": "tsc -p tsconfig.privacy.json",
-    "test:native-startup-privacy-guards": "node --test fixtures/native-startup-privacy.test.mjs"
+    "test:native-startup-privacy-guards": "node --test fixtures/native-startup-privacy.test.mjs",
+    "test:local-swaps": "playwright test -c playwright.local-swaps.config.ts",
+    "typecheck:local-swaps": "tsc -p tsconfig.local-swaps.json"
   },
   "devDependencies": {
     "@playwright/test": "^1.48.0",

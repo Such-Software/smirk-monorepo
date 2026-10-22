@@ -224,6 +224,27 @@ cross-window Lock against a disposable local backend. It generates its wallet
 at runtime and performs no funded send. Passing it does not establish live
 chain, packaged desktop or store acceptance.
 
+### Local swap control lifecycle
+
+After building the shared libraries with `make libs`, run
+`npm run typecheck:local-swaps -w @smirk/e2e` and
+`npm run test:local-swaps -w @smirk/e2e`. Required Linux source CI runs
+this lane with its already-installed Chromium. No backend, extension build,
+wallet, native profile or running BasicSwap process is needed.
+
+The lane mounts the actual `SwapTab`, `LocalSwapControl` and desktop
+`createLocalSwapHandlers` bridge. Only named native IPC responses are synthetic.
+It covers separate publication and acceptance consent, exact identifiers,
+uncertain outcomes, recovery-only reopen, wallet/backend changes, stale replies,
+and lock/unmount. An uncertain taker command without an acknowledged bid stays
+closed; its offer identifier is never used as a bid status identifier.
+Page-context HTTP and WebSocket attempts are denied before
+any page is created, with mandatory positive controls. Capture and retries stay
+disabled. Browser/OS DNS and other transports are outside this lane.
+These are component and bridge lifecycle checks, not evidence of native custody,
+engine persistence, packaged desktop execution or funded settlement. Existing
+cryptographic and transport browser suites remain separate.
+
 The rest of this section is what stays hand-run.
 
 ### Per-asset send / receive

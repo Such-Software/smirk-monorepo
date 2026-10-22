@@ -128,8 +128,9 @@ export function LocalSwapControl({ handlers, onClose }: { handlers: LocalSwapHan
       if (ownerRef.current === owner) setWorking(null);
     }
   };
+  const statusBidId = view?.bidId ?? (view?.side === 'maker' && identifier(view.offerId ?? '') ? id : '');
   const refresh = async () => {
-    const bidId = view?.bidId ?? id;
+    const bidId = statusBidId;
     if (ownerRef.current !== owner || !view || pending.current.has(handlers) || !identifier(bidId)) return;
     pending.current.add(handlers);
     setWorking(owner); setFailure(null); setConsent(null);
@@ -182,7 +183,8 @@ export function LocalSwapControl({ handlers, onClose }: { handlers: LocalSwapHan
         </label>
         <Button testid="local-swap-authorize" disabled={!reviewed || busy || uncertain || !localSwapCanSubmit(view, operation, id, now)} onClick={() => void submit()}>{busy ? 'Checking local operation…' : action}</Button>
       </>}
-      <Button testid="local-swap-refresh" variant="secondary" disabled={busy || !identifier(view.bidId ?? id)} onClick={() => void refresh()}>Check swap status</Button>
+      {view.side === 'taker' && !identifier(view.bidId ?? '') && (uncertain || view.control !== 'authoring') && <p data-testid="local-swap-unknown-bid">The bid identifier is unavailable. Keep the local engine running while this case is reconciled.</p>}
+      <Button testid="local-swap-refresh" variant="secondary" disabled={busy || !identifier(statusBidId)} onClick={() => void refresh()}>Check swap status</Button>
     </>}
     <Button testid="local-swap-close" variant="secondary" onClick={onClose}>Close view</Button>
     <p>Closing this view does not cancel a swap or stop the local engine.</p>
