@@ -207,8 +207,25 @@ It uses synthetic in-memory inputs and makes no backend or chain calls. Genuine
 independent peer production and consensus validation are covered by
 [the native reference tests](../../crates/grin-ext/tests/README.md).
 
-These tests qualify the initiator storage component. They do not qualify the UI,
-responder exports, Grim interoperability, Tor delivery or funded transfers.
+The controller lane runs the actual wallet WASM, encrypted session custody,
+Chrome storage, IndexedDB and Web Locks in isolated Chromium extension profiles.
+Two loopback API doubles model separate backend routes. It exercises standard
+sends and invoices in both directions, cached responder replies, competing valid
+responses, backend/provider revocation, browser interruption between durable
+preparation and input-hold writes, clean restart and exact-byte retry
+after an uncertain broadcast. Cached backend replies retain their original route
+across reopen; changing backends preserves manual armor and refuses automatic
+delivery through the new backend. A stalled response body must drain when the wallet
+locks without losing the durable submission intent:
+
+```sh
+E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-ceremony.config.ts
+```
+
+This lane uses synthetic outputs that have never existed on a chain. It does not
+render the wallet UI, start a full backend or LWS, or qualify a packaged wallet,
+Grim build, Tor delivery or funded transfer. The storage lane separately covers
+Chromium and Firefox; the controller lane requires Chromium extension APIs.
 Complete-transfer acceptance requires standard sends and invoices in both
 directions between the default and moon.vote backends, plus a pinned independent
 wallet peer. Manual Slatepacks can cross backend boundaries. Automatic Tor

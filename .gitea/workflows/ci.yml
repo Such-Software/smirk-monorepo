@@ -534,6 +534,11 @@ jobs:
       - name: Grin initiator persistence (fundless browsers)
         run: E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
 
+      - name: Grin extension controller ceremonies (fundless browser)
+        run: |
+          npx tsc -p packages/e2e/tsconfig.grin.json
+          E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-ceremony.config.ts
+
       - name: Wallet LTC spend ledger (synthetic activation, fundless browsers)
         run: |
           cat > "$RUNNER_TEMP/ltc-spend-ledger.config.mjs" <<EOF

@@ -1,0 +1,37 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "types": [
+      "node",
+      "chrome"
+    ],
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "baseUrl": ".",
+    "paths": {
+      "@smirk/core": [
+        "../core/src/index.ts"
+      ],
+      "@smirk/assets": [
+        "../assets/src/index.ts"
+      ],
+      "@smirk/wasm": [
+        "../wasm/src/index.ts"
+      ],
+      "@smirk/ui": [
+        "../ui/src/index.ts"
+      ],
+      "@smirk/dapp-browser": [
+        "../dapp-browser/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "playwright.grin-ceremony.config.ts",
+    "fixtures/grin-ceremony.ts",
+    "tests/grin-ceremony.spec.ts"
+  ]
+}
