@@ -38,6 +38,7 @@ pub struct MessageDraft {
     next_nonce: u32,
     ready: bool,
     binding: Option<Binding>,
+    #[cfg(feature = "basicswap-native-follower")]
     request_terms: Option<(u64, u64)>,
 }
 /// Connection preparation uses the same bounded envelope worker.
@@ -59,6 +60,7 @@ pub struct PreparedEnvelope {
     expires: u64,
     valid_until: u64,
     pub(super) binding: Option<Binding>,
+    #[cfg(feature = "basicswap-native-follower")]
     pub(super) request_terms: Option<(u64, u64)>,
 }
 
@@ -155,7 +157,10 @@ pub fn prepare_request(
         "nostr_pubkey": hex::encode(xonly(context.event_signer))});
     let mut draft = encrypt(&payload(&data, false)?, context, rng)?;
     draft.valid_until = draft.expires.min(offer.expires);
-    draft.request_terms = Some((offer.terms.amount_from, offer.terms.amount_to));
+    #[cfg(feature = "basicswap-native-follower")]
+    {
+        draft.request_terms = Some((offer.terms.amount_from, offer.terms.amount_to));
+    }
     draft.binding = Some(Binding {
         offer_id: offer.id,
         sender: public(context.sender).to_vec(),
@@ -292,6 +297,7 @@ fn encrypt_bounded(
         next_nonce: 0,
         ready: false,
         binding: None,
+        #[cfg(feature = "basicswap-native-follower")]
         request_terms: None,
     })
 }
@@ -386,6 +392,7 @@ impl MessageDraft {
             expires: self.expires,
             valid_until: self.valid_until,
             binding: self.binding,
+            #[cfg(feature = "basicswap-native-follower")]
             request_terms: self.request_terms,
         })
     }
@@ -494,6 +501,7 @@ mod tests {
             next_nonce: draft.next_nonce,
             ready: draft.ready,
             binding: draft.binding.clone(),
+            #[cfg(feature = "basicswap-native-follower")]
             request_terms: draft.request_terms,
         };
         assert!(copy().finish(&signer, 4600, &mut rng).is_err());
