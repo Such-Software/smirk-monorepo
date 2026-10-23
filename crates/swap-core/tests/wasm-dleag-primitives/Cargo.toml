@@ -1,0 +1,12 @@
+[package]
+name = "basicswap-dleag-primitives-wasm-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+swap-core = { path = "../..", default-features = false, features = ["basicswap-dleag-fixtures"] }
+[workspace]
+[profile.release]
+panic = "abort"

@@ -6,6 +6,11 @@
 pub mod ltc_graph;
 
 mod checkpoint;
+#[cfg(feature = "basicswap-dleag-primitives")]
+#[allow(dead_code)]
+mod dleag252_primitives;
+#[cfg(feature = "basicswap-dleag-fixtures")]
+pub mod dleag252_fixture;
 #[cfg(feature = "basicswap-settlement-state")]
 pub mod effect_journal;
 mod envelope;

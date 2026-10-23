@@ -953,3 +953,31 @@ tests. The known-y joint-choice counterexample remains a stock-verifier acceptan
 boundary, not a generic DLEQ soundness guarantee. Future MSG3 integration needs a
 separately reviewed two-sighash refund bundle, durable consumed intent and complete
 output commit; this arithmetic feature grants none of those capabilities.
+
+## Closed DLEAG primitives
+
+The default-off `basicswap-dleag-primitives` feature contains only phase-one
+constants, scalar ranges, serializers, transcript layout and challenge mappings.
+It does not create cross-curve shares, proof seeds, signatures, commitments or
+proofs. It has no vault, protocol admission, transport or application entrypoint.
+The optional dependency uses the already locked dalek 4.1.3 implementation with
+ordinary Edwards arithmetic, without clamping or Ristretto substitution.
+
+Both challenge mappings always perform 1000 hash rounds and retain the first
+valid candidate with conditional selection. The Edwards lane hashes the masked
+candidate after a refusal and permits zero challenges; wire responses retain
+their separate minimum of 65536. A secret secp identity is serialized through a
+fixed generator substitute with a retained invalid mask. No caller may mistake
+that placeholder for an admissible endpoint. Public generators are checked
+against the pinned C affine/Edwards constants; generator-format residue tags are
+distinct from SEC1 parity.
+
+The separate `basicswap-dleag-fixtures` feature exposes only a fixed public-input
+mapping workload. Native and Node/WASM release harnesses compare its digest and
+measure 756 pairs, covering the proposed 1,512,000 challenge-chain rounds. This
+does not measure a complete proof, secret-bit timing families, heap allocation
+counts or stack high-water, and admits no runtime budget. The WASM fixture has no
+host imports and a 16 MiB memory ceiling. Fixed source schedules do not prove
+compiled constant-time execution or comprehensive erasure. Full proof arithmetic,
+authenticated pre-bid context, durable cross-curve custody and every funding path
+remain separately closed.
