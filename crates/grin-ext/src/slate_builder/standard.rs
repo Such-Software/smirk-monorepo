@@ -7,8 +7,8 @@
 use uuid::Uuid;
 
 use crate::bulletproof::{bullet_proof_create, pedersen_commit};
-use crate::keychain::SwitchCommitmentType;
 use crate::kernel::KernelFeatures;
+use crate::keychain::SwitchCommitmentType;
 use crate::recovery::create_recoverable_output;
 use crate::schnorr::{
     aggregate_partials, final_signature, partial_sign, partial_verify, point_add, verify,
@@ -18,10 +18,7 @@ use crate::slate::{
     CommitsV4, KernelFeaturesArgsV4, ParticipantDataV4, SlateStateV4, SlateV4, VersionCompatInfoV4,
 };
 
-use super::{
-    extract_sig_bytes, partial_to_slate_part, slate_part_to_partial, ReceiverContext,
-    SenderContext,
-};
+use super::{extract_sig_bytes, partial_to_slate_part, ReceiverContext, SenderContext};
 
 // ============================================================================
 // S1: sender init
@@ -126,6 +123,7 @@ pub fn sender_init_s1_with_id(
         sender_blind_excess: params.sender_blind_excess,
         kernel_nonce: params.kernel_nonce,
         kernel_offset: params.kernel_offset,
+        original_slate: Some(slate.clone()),
     };
 
     Ok(SenderInitOutput { slate, context })
@@ -276,7 +274,7 @@ pub fn receiver_round_s2(params: &ReceiverRoundParams) -> Result<ReceiverRoundOu
     sigs.push(ParticipantDataV4 {
         xs: p_r,
         nonce: r_r,
-        part: Some(partial_to_slate_part(&r_total, &partial_s)),
+        part: Some(partial_to_slate_part(&r_r, &partial_s)),
     });
 
     let mut s2 = params.s1_slate.clone();
@@ -291,6 +289,8 @@ pub fn receiver_round_s2(params: &ReceiverRoundParams) -> Result<ReceiverRoundOu
         kernel_nonce: params.receiver_kernel_nonce,
         commitment,
         rewind_nonce: rewind_nonce_used,
+        initial_offset: Some([0; 32]),
+        original_slate: Some(params.s1_slate.clone()),
     };
 
     Ok(ReceiverRoundOutput { slate: s2, context })
@@ -322,77 +322,12 @@ pub struct SenderFinalizeOutput {
 /// Run the sender's finalize step: verify the receiver's partial, compute
 /// the sender's partial, aggregate them, build + verify the final kernel
 /// signature, and return the S3 slate.
-pub fn sender_finalize_s3(
-    params: &SenderFinalizeParams,
-) -> Result<SenderFinalizeOutput, String> {
-    if params.s2_slate.sta != SlateStateV4::Standard2 {
-        return Err(format!(
-            "sender_finalize_s3 expects an S2 slate, got {:?}",
-            params.s2_slate.sta
-        ));
-    }
-    if params.s2_slate.sigs.len() != 2 {
-        return Err(format!(
-            "S2 slate must contain exactly 2 sigs entries (sender + receiver), got {}",
-            params.s2_slate.sigs.len()
-        ));
-    }
-    if params.s2_slate.id != params.sender_context.slate_id {
-        return Err(format!(
-            "slate_id mismatch: slate has {:?}, context has {:?}",
-            params.s2_slate.id, params.sender_context.slate_id
-        ));
-    }
-
-    let sender_sig = &params.s2_slate.sigs[0];
-    let receiver_sig = &params.s2_slate.sigs[1];
-
-    let receiver_part_64 = receiver_sig
-        .part
-        .ok_or_else(|| "S2 slate missing receiver partial signature".to_string())?;
-    let receiver_partial = slate_part_to_partial(&receiver_part_64);
-
-    // Also extract the R-component from the receiver's `part` for the
-    // consistency check below (must match the computed R_total).
-    let receiver_part_r_x: [u8; 32] = receiver_part_64[..32]
-        .try_into()
-        .expect("64-byte slice has 32-byte prefix");
-
-    // Reconstruct kernel features from slate fields → signing message.
-    let kernel_features = KernelFeatures::from_slate_fields(
-        params.s2_slate.feat,
-        params.s2_slate.fee,
-        params.s2_slate.feat_args.as_ref().map(|a| a.lock_hgt),
-    )?;
-    let msg = kernel_features.sig_msg()?;
-
-    // Compute totals from the slate participants.
-    let p_total = point_add(&sender_sig.xs, &receiver_sig.xs)?;
-    let r_total = point_add(&sender_sig.nonce, &receiver_sig.nonce)?;
-
-    // Consistency: the R-component the receiver embedded in their `part`
-    // must match the R_total we just computed. Catches tampering on the
-    // R-half of the receiver's partial.
-    if receiver_part_r_x != r_total[1..33] {
-        return Err(
-            "receiver `part` R-component doesn't match computed R_total — slate tampered with"
-                .to_string(),
-        );
-    }
-
-    // Verify the receiver's partial before producing ours.
-    let ok = partial_verify(
-        &receiver_partial,
-        &receiver_sig.nonce,
-        &receiver_sig.xs,
-        &r_total,
-        &p_total,
-        &msg,
-    )?;
-    if !ok {
-        return Err("receiver partial signature does not verify".to_string());
-    }
-
+pub fn sender_finalize_s3(params: &SenderFinalizeParams) -> Result<SenderFinalizeOutput, String> {
+    let prepared = params.sender_context.prepare(&params.s2_slate)?;
+    let r_total = prepared.r_total;
+    let p_total = prepared.p_total;
+    let msg = prepared.message;
+    let receiver_partial = prepared.peer_partial;
     // Sender's partial.
     let sender_partial = partial_sign(
         &params.sender_context.sender_blind_excess,
@@ -409,14 +344,19 @@ pub fn sender_finalize_s3(
     let final_sig = final_signature(&r_total, &s_total);
     let ok = verify(&final_sig, &msg, &p_total)?;
     if !ok {
-        return Err("aggregated signature failed verification — slate construction has a bug".to_string());
+        return Err(
+            "aggregated signature failed verification — slate construction has a bug".to_string(),
+        );
     }
 
     // Update the slate: sender's partial + state advance.
-    let mut sigs = params.s2_slate.sigs.clone();
-    sigs[0].part = Some(partial_to_slate_part(&r_total, &sender_partial));
+    let mut sigs = prepared.slate.sigs.clone();
+    sigs[0].part = Some(partial_to_slate_part(
+        &prepared.slate.sigs[0].nonce,
+        &sender_partial,
+    ));
 
-    let mut s3 = params.s2_slate.clone();
+    let mut s3 = prepared.slate;
     s3.sta = SlateStateV4::Standard3;
     s3.sigs = sigs;
 

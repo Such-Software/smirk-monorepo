@@ -606,6 +606,14 @@ export const grin = {
     const json = wasm.grin_sign_incoming_send_slate(JSON.stringify(params));
     return JSON.parse(json) as GrinSignIncomingSendResult;
   },
+  /** Returns a validated canonical public reply without creating our signature. */
+  prepareFinalizeSend: (params: GrinFinalizeSendParams): string =>
+    wasm.grin_prepare_finalize_send(JSON.stringify(params)),
+  prepareFinalizeInvoice: (params: GrinFinalizeInvoiceParams): string =>
+    wasm.grin_prepare_finalize_invoice(JSON.stringify(params)),
+  /** Checked payer fee in nanogrin; selection and consent precede signing. */
+  quoteInvoiceFee: (i1SlateJson: string, inputs: GrinUnspentOutput[]): bigint =>
+    BigInt(wasm.grin_quote_invoice_fee(i1SlateJson, JSON.stringify(inputs))),
   finalizeSendSlate: (params: GrinFinalizeSendParams): GrinFinalizeSendResult => {
     const json = wasm.grin_finalize_send_slate(JSON.stringify(params));
     return JSON.parse(json) as GrinFinalizeSendResult;
@@ -784,6 +792,7 @@ export interface GrinSignInvoiceParams {
   inputs: GrinUnspentOutput[];
   change_path: [number, number, number, number];
   sender_kernel_nonce_hex: string;
+  sender_kernel_offset_hex: string;
   bp_rewind_nonce_hex: string;
   bp_private_nonce_hex: string;
 }

@@ -195,6 +195,18 @@ no backend or chain calls:
 E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
 ```
 
+After `make wasm`, the actual wallet WASM checker exercises standard and invoice
+ceremonies, validation-only finalization, omitted invoice fees, deterministic
+payer replay and required explicit offset input:
+
+```sh
+node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
+```
+
+It uses synthetic in-memory inputs and makes no backend or chain calls. Genuine
+independent peer production and consensus validation are covered by
+[the native reference tests](../../crates/grin-ext/tests/README.md).
+
 These tests qualify the initiator storage component. They do not qualify the UI,
 responder exports, Grim interoperability, Tor delivery or funded transfers.
 Complete-transfer acceptance requires standard sends and invoices in both

@@ -236,6 +236,7 @@ mod dto {
         pub inputs: Vec<UnspentOutputDto>,
         pub change_path: [u32; 4],
         pub sender_kernel_nonce_hex: String,
+        pub sender_kernel_offset_hex: String,
         pub bp_rewind_nonce_hex: String,
         pub bp_private_nonce_hex: String,
     }
@@ -381,8 +382,7 @@ pub fn grin_sign_incoming_send_slate(params_json: &str) -> Result<String, JsValu
     serde_json::to_string(&result).map_err(err_string)
 }
 
-#[wasm_bindgen]
-pub fn grin_finalize_send_slate(params_json: &str) -> Result<String, JsValue> {
+fn parse_finalize_send_params(params_json: &str) -> Result<FinalizeSendParams, JsValue> {
     let d: dto::FinalizeSendParamsDto = serde_json::from_str(params_json).map_err(err_string)?;
     let s2_slate = grin_ext::parse_slate_v4(&d.s2_slate_json).map_err(err_string)?;
     let sender_context: SenderContext =
@@ -393,12 +393,25 @@ pub fn grin_finalize_send_slate(params_json: &str) -> Result<String, JsValue> {
         .as_ref()
         .map(change_output_from_dto)
         .transpose()?;
-    let params = FinalizeSendParams {
+    Ok(FinalizeSendParams {
         s2_slate,
         sender_context,
         sender_inputs,
         change_output,
-    };
+    })
+}
+
+/// Validate a reply without producing the wallet's partial signature.
+#[wasm_bindgen]
+pub fn grin_prepare_finalize_send(params_json: &str) -> Result<String, JsValue> {
+    let params = parse_finalize_send_params(params_json)?;
+    let slate = grin_ext::wallet_flows::prepare_finalize_send(&params).map_err(err_string)?;
+    serialize_slate_v4(&slate).map_err(err_string)
+}
+
+#[wasm_bindgen]
+pub fn grin_finalize_send_slate(params_json: &str) -> Result<String, JsValue> {
+    let params = parse_finalize_send_params(params_json)?;
     let out = finalize_send_slate(&params).map_err(err_string)?;
     let slate_json = serialize_slate_v4(&out.slate).map_err(err_string)?;
     let result = dto::FinalizeSendResultDto {
@@ -463,6 +476,7 @@ pub fn grin_sign_invoice(params_json: &str) -> Result<String, JsValue> {
         inputs,
         change_path: d.change_path,
         sender_kernel_nonce: hex_to_32(&d.sender_kernel_nonce_hex, "sender_kernel_nonce_hex")?,
+        sender_kernel_offset: hex_to_32(&d.sender_kernel_offset_hex, "sender_kernel_offset_hex")?,
         bp_rewind_nonce: hex_to_32(&d.bp_rewind_nonce_hex, "bp_rewind_nonce_hex")?,
         bp_private_nonce: hex_to_32(&d.bp_private_nonce_hex, "bp_private_nonce_hex")?,
     };
@@ -479,19 +493,31 @@ pub fn grin_sign_invoice(params_json: &str) -> Result<String, JsValue> {
     serde_json::to_string(&result).map_err(err_string)
 }
 
-#[wasm_bindgen]
-pub fn grin_finalize_invoice(params_json: &str) -> Result<String, JsValue> {
+fn parse_finalize_invoice_params(params_json: &str) -> Result<FinalizeInvoiceParams, JsValue> {
     let d: dto::FinalizeInvoiceParamsDto =
         serde_json::from_str(params_json).map_err(err_string)?;
     let i2_slate = grin_ext::parse_slate_v4(&d.i2_slate_json).map_err(err_string)?;
     let receiver_context: ReceiverContext =
         serde_json::from_str(&d.receiver_context_json).map_err(err_string)?;
     let sender_inputs = unspent_outputs_from_dtos(&d.sender_inputs)?;
-    let params = FinalizeInvoiceParams {
+    Ok(FinalizeInvoiceParams {
         i2_slate,
         receiver_context,
         sender_inputs,
-    };
+    })
+}
+
+/// Validate a reply without producing the wallet's partial signature.
+#[wasm_bindgen]
+pub fn grin_prepare_finalize_invoice(params_json: &str) -> Result<String, JsValue> {
+    let params = parse_finalize_invoice_params(params_json)?;
+    let slate = grin_ext::wallet_flows::prepare_finalize_invoice(&params).map_err(err_string)?;
+    serialize_slate_v4(&slate).map_err(err_string)
+}
+
+#[wasm_bindgen]
+pub fn grin_finalize_invoice(params_json: &str) -> Result<String, JsValue> {
+    let params = parse_finalize_invoice_params(params_json)?;
     let out = finalize_invoice(&params).map_err(err_string)?;
     let slate_json = serialize_slate_v4(&out.slate).map_err(err_string)?;
     let result = dto::FinalizeInvoiceResultDto {
@@ -502,6 +528,17 @@ pub fn grin_finalize_invoice(params_json: &str) -> Result<String, JsValue> {
         tx_json: out.tx_json,
     };
     serde_json::to_string(&result).map_err(err_string)
+}
+
+/// Quote the payer fee from the selected public inputs without signing.
+#[wasm_bindgen]
+pub fn grin_quote_invoice_fee(i1_slate_json: &str, inputs_json: &str) -> Result<String, JsValue> {
+    let slate = grin_ext::parse_slate_v4(i1_slate_json).map_err(err_string)?;
+    let inputs: Vec<dto::UnspentOutputDto> = serde_json::from_str(inputs_json).map_err(err_string)?;
+    let inputs = unspent_outputs_from_dtos(&inputs)?;
+    grin_ext::wallet_flows::quote_invoice_fee(&slate, &inputs)
+        .map(|fee| fee.to_string())
+        .map_err(err_string)
 }
 
 // ============================================================================

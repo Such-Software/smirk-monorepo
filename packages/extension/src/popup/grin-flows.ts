@@ -1098,6 +1098,7 @@ export async function signGrinInvoice(args: {
     inputs,
     change_path: childIndexToPath(changeIndex),
     sender_kernel_nonce_hex: wasmGrin.randomSecretNonce(),
+    sender_kernel_offset_hex: wasmGrin.randomSecretNonce(),
     bp_rewind_nonce_hex: wasmGrin.randomSecretNonce(),
     bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
   });

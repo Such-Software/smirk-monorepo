@@ -502,6 +502,9 @@ jobs:
       #
       # Listed rather than filtered because npm has no workspace exclusion, and a
       # silent skip is worse than a missing entry: add new packages here.
+      - name: Grin wallet WASM ceremonies (fundless)
+        run: node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
+
       - name: Test workspace (unit)
         run: |
           for pkg in @smirk/assets @smirk/core @such-software/smirk-dapp-api \

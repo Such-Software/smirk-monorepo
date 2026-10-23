@@ -196,6 +196,7 @@ pub fn grin_sender_finalize_s3(
         sender_blind_excess: excess,
         kernel_nonce: nonce,
         kernel_offset: offset,
+        original_slate: None,
     };
 
     let out = grin_ext::sender_finalize_s3(&grin_ext::SenderFinalizeParams {
@@ -366,6 +367,8 @@ pub fn grin_receiver_finalize_i3(
         kernel_nonce,
         commitment: commit,
         rewind_nonce: rewind,
+        initial_offset: None,
+        original_slate: None,
     };
 
     let out = grin_ext::receiver_finalize_i3(&grin_ext::ReceiverFinalizeI3Params {

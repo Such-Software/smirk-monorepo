@@ -461,7 +461,7 @@ fn full_invoice_round_trip_validates_against_grin_wallet() {
     let sender_ext = master_ext_from_seed(&sender_seed);
 
     let amount = 500_000_000u64; // 0.5 GRIN
-    let fee = 8_000_000u64;
+    let fee = 23_000_000u64;
     let kernel_features = KernelFeatures::Plain { fee };
 
     // Receiver: declare the invoice.
@@ -504,6 +504,7 @@ fn full_invoice_round_trip_validates_against_grin_wallet() {
         inputs: sender_inputs.clone(),
         change_path: [0, 0, 1, 0],
         sender_kernel_nonce: random_secret_nonce(),
+        sender_kernel_offset: random_secret_nonce(),
         bp_rewind_nonce: [0x55u8; 32],
         bp_private_nonce: [0x66u8; 32],
     })
