@@ -73,7 +73,8 @@ jobs:
           python3 scripts/check-cargo-fixture-lock-parity.py --workspace-lock Cargo.lock \
             --fixture-lock crates/swap-core/tests/wasm-otves-arithmetic/Cargo.lock \
             --fixture-lock crates/swap-core/tests/wasm-dleag-primitives/Cargo.lock \
-            --fixture-lock crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.lock
+            --fixture-lock crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-protocol-vault-async/Cargo.lock
 
       - uses: actions/setup-node@v4
         with:
