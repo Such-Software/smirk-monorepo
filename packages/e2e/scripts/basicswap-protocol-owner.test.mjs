@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { admit, allowedRequest, artifacts } from './basicswap-protocol-owner.mjs';
+import { admit, allowedRequest, artifacts, stockPacket } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -82,4 +82,17 @@ test('messaging runner requires explicit pinned-oracle artifact inputs and prese
  const admitted=admit(args,{});assert.equal(admitted.messaging,true);assert.equal(admitted.nativeBinary,'/public/deps/swap_core-fixture');
  for(const bad of [args.slice(0,5),[...args.slice(0,10),'relative'],[...args,'--override']])assert.throws(()=>admit(bad,{}),safe);
  assert.equal('messaging' in admit(args.slice(0,4),{}),false);
+});
+
+test('oracle startup reports the actual OS cause without interpreter or artifact paths', async () => {
+  await directory(async path => {
+    const nativeBinary = join(path, 'swap_core-fixture');
+    await writeFile(nativeBinary, 'inert fixture');
+    await assert.rejects(stockPacket({ python: join(path, canary), reference: path, nativeBinary }), error => {
+      safe(error);
+      assert.match(error.message, /ENOENT/);
+      assert.ok(!error.message.includes(path));
+      return true;
+    });
+  });
 });

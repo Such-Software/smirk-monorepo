@@ -572,6 +572,16 @@ jobs:
       - name: Approval layout (fundless Chromium and Firefox)
         run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
 
+      - name: Prepare pinned BasicSwap browser reference
+        run: |
+          python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
+          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-browser-reference"
+          python3 -m venv "$RUNNER_TEMP/basicswap-browser-fixtures"
+          "$RUNNER_TEMP/basicswap-browser-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
+          python3 -m venv "$RUNNER_TEMP/basicswap-owned-messaging-fixtures"
+          "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
+          python3 scripts/setup-basicswap-verification-reference.py --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --directory "$RUNNER_TEMP/basicswap-owned-messaging-verification-reference"
+
       - name: Disabled wallet-owned messaging bridge (fundless)
         run: |
           export CC_wasm32_unknown_unknown=clang
@@ -587,14 +597,10 @@ jobs:
           wasm-bindgen --target web --out-dir target/basicswap-owned-messaging target/wasm32-unknown-unknown/release/swap_core.wasm
           node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
           npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts
-          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-messaging" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --owned-messaging --python "$RUNNER_TEMP/basicswap-fixtures/bin/python" --reference "$RUNNER_TEMP/basicswap-reference" --native-test-binary "$OWNED_MESSAGING_NATIVE"
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-messaging" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --owned-messaging --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --reference "$RUNNER_TEMP/basicswap-browser-reference" --native-test-binary "$OWNED_MESSAGING_NATIVE"
 
       - name: BasicSwap browser E2E suite (fundless)
         run: |
-          python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
-          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-browser-reference"
-          python3 -m venv "$RUNNER_TEMP/basicswap-browser-fixtures"
-          "$RUNNER_TEMP/basicswap-browser-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
           npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-runtime.ts
           npm run test:basicswap -w @smirk/e2e -- \
             --pkg "$PWD/target/basicswap-browser" \

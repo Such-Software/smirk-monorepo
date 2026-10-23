@@ -135,14 +135,14 @@ export async function stockPacket(options) {
     '--native-sha256',native,'--source-sha256',source.digest('hex'),'--browser-packet'];
   const output=await new Promise((resolve,reject)=>{
     const child=spawn(options.python,args,{stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});
-    const chunks=[],errors=[];let size=0,errorBytes=0,failed=false,cleanup;
-    const stop=()=>{if(failed)return;failed=true;child.kill('SIGTERM');cleanup=setTimeout(()=>child.kill('SIGKILL'),3000);};
+    const chunks=[],errors=[];let size=0,errorBytes=0,failed=false,cleanup,failure;
+    const stop=(cause='deadline')=>{if(failed)return;failed=true;failure=cause;child.kill('SIGTERM');cleanup=setTimeout(()=>child.kill('SIGKILL'),3000);};
     const timer=setTimeout(stop,55000);
-    child.stdout.on('data',chunk=>{if(failed)return;size+=chunk.length;if(size>512*1024)return stop();chunks.push(Buffer.from(chunk));});
-    child.stderr.on('data',chunk=>{if(failed)return;errorBytes+=chunk.length;if(errorBytes>16384)return stop();errors.push(Buffer.from(chunk));});
-    child.on('error',stop);child.on('close',code=>{
+    child.stdout.on('data',chunk=>{if(failed)return;size+=chunk.length;if(size>512*1024)return stop('stdout bound');chunks.push(Buffer.from(chunk));});
+    child.stderr.on('data',chunk=>{if(failed)return;errorBytes+=chunk.length;if(errorBytes>16384)return stop('stderr bound');errors.push(Buffer.from(chunk));});
+    child.on('error',error=>stop('start '+(['ENOENT','EACCES','ENOEXEC','ENOTDIR','EAGAIN'].includes(error.code)?error.code:'unknown')));child.on('close',code=>{
       clearTimeout(timer);if(cleanup)clearTimeout(cleanup);
-      if(failed)return reject(new Error('Fixed stock oracle deadline or pipe bound refused.'));
+      if(failed)return reject(new Error(`Fixed stock oracle refused (${failure}).`));
       if(code!==0){
         const cause=Buffer.concat(errors).toString('utf8').trim();
         const allowed=new Set(['oracle_arguments_refused','native_artifact_kind','native_artifact_changed','native_source_changed','stock_source_refused',
