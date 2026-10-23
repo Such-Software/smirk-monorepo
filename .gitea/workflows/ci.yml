@@ -221,7 +221,8 @@ jobs:
           cargo clippy --locked -p swap-core --features basicswap-otves-fixtures --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --features basicswap-otves-arithmetic --target wasm32-unknown-unknown --no-deps -- -D warnings
           cargo build --locked -p swap-core --features basicswap-otves-fixtures --example basicswap_otves_synthetic
-          export AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-ar"
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
           RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-otves-arithmetic/Cargo.toml
           node scripts/basicswap-otves-arithmetic-wasm.mjs crates/swap-core/tests/wasm-otves-arithmetic/target/wasm32-unknown-unknown/release/basicswap_otves_arithmetic_wasm_fixture.wasm target/debug/examples/basicswap_otves_synthetic
 
