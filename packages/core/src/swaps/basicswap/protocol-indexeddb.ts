@@ -1,0 +1,276 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+
+// This database is deliberately separate from the connection outbox.
+export const PROTOCOL_DB = 'smirk-protocol-ciphertext-v1';
+export const MAX_PROTOCOL_BYTES = 2 * 1024 * 1024;
+const FENCES = 'fences';
+const RECORDS = 'records';
+
+export type StoreFailure = 'Conflict' | 'LeaseLost' | 'ConfirmedNotWritten' | 'OutcomeUnknown';
+export type StoreCause = 'arguments' | 'busy' | 'revoked' | 'clock' | 'session' | 'unsupported'
+  | 'deadline' | 'database' | 'schema' | 'durability' | 'fence' | 'orphan' | 'revision'
+  | 'quota' | 'aborted' | 'message' | 'operation' | 'worker';
+
+export class ProtocolStoreError extends Error {
+  constructor(readonly kind: StoreFailure, readonly operation: bigint, readonly cause: StoreCause,
+    readonly notWritten?: 'NotSubmitted' | 'TerminalAbort') {
+    super(`${kind}: ${cause}`);
+    this.name = 'ProtocolStoreError';
+  }
+}
+
+export interface StorageOperation {
+  readonly id: bigint;
+  submitted: boolean;
+}
+type Fence = { version: 1; token: Uint8Array; state: 'held' | 'released' };
+
+export function copyBytes(value: unknown, min: number, max = min): Uint8Array {
+  if (!(value instanceof Uint8Array) || value.byteLength < min || value.byteLength > max) {
+    throw new ProtocolStoreError('ConfirmedNotWritten', 0n, 'arguments', 'NotSubmitted');
+  }
+  return new Uint8Array(value);
+}
+
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function fence(value: unknown, op: StorageOperation): Fence | null {
+  if (value === undefined) return null;
+  const row = value as Partial<Fence>;
+  if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'state,token,version'
+    || row.version !== 1 || !(row.token instanceof Uint8Array) || row.token.length !== 32
+    || !row.token.some(Boolean) || (row.state !== 'held' && row.state !== 'released')) {
+    throw new ProtocolStoreError('Conflict', op.id, 'fence');
+  }
+  return { version: 1, token: new Uint8Array(row.token), state: row.state };
+}
+
+function record(value: unknown, op: StorageOperation): Uint8Array | null {
+  if (value === undefined) return null;
+  try { return copyBytes(value, 40, MAX_PROTOCOL_BYTES); }
+  catch { throw new ProtocolStoreError('Conflict', op.id, 'schema'); }
+}
+
+/** Host-owned I/O accounting. Caller rejection never retires an open or transaction. */
+export class ProtocolDatabase {
+  private db: IDBDatabase | undefined;
+  private closed = false;
+  private revoked = false;
+  private readonly pending = new Set<() => void>();
+  private readonly waiters = new Set<() => void>();
+  private readonly key: string;
+
+  constructor(namespace: Uint8Array, private readonly current: () => void,
+    private readonly lost: () => void) {
+    this.key = bytesToHex(namespace);
+  }
+
+  private track(cancel: () => void): () => void {
+    this.pending.add(cancel);
+    return () => {
+      this.pending.delete(cancel);
+      if (this.pending.size === 0) {
+        for (const wake of this.waiters) wake();
+        this.waiters.clear();
+      }
+    };
+  }
+
+  drain(): Promise<void> {
+    if (this.pending.size === 0) return Promise.resolve();
+    return new Promise((resolve) => this.waiters.add(resolve));
+  }
+
+  revoke(): void {
+    this.revoked = true;
+    for (const cancel of this.pending) cancel();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.db?.close();
+  }
+
+  open(create: boolean, op: StorageOperation): Promise<void> {
+    this.current();
+    if (this.db && !this.closed) return Promise.resolve();
+    if (this.closed || typeof indexedDB === 'undefined') {
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    }
+    return new Promise((resolve, reject) => {
+      let upgrade: IDBTransaction | null = null;
+      let failure: ProtocolStoreError | undefined;
+      const finish = this.track(() => { try { upgrade?.abort(); } catch { /* Terminal event owns cleanup. */ } });
+      let request: IDBOpenDBRequest;
+      try { request = indexedDB.open(PROTOCOL_DB, 1); }
+      catch { finish(); reject(new ProtocolStoreError('ConfirmedNotWritten', op.id, 'database', 'NotSubmitted')); return; }
+      request.onupgradeneeded = () => {
+        upgrade = request.transaction;
+        if (!upgrade) return;
+        const transaction = upgrade;
+        const terminal = this.track(() => { try { transaction.abort(); } catch { /* Await terminal. */ } });
+        transaction.addEventListener('complete', terminal, { once: true });
+        transaction.addEventListener('abort', terminal, { once: true });
+        try {
+          this.current();
+          if (!create || request.result.objectStoreNames.length !== 0 || this.revoked) {
+            throw new ProtocolStoreError('Conflict', op.id, 'schema');
+          }
+          request.result.createObjectStore(FENCES);
+          request.result.createObjectStore(RECORDS);
+        } catch (error) {
+          failure = error instanceof ProtocolStoreError ? error : new ProtocolStoreError('LeaseLost', op.id, 'revoked');
+          try { transaction.abort(); } catch { /* The open is still tracked. */ }
+        }
+      };
+      // A blocked request is not terminal and has no general cancellation API.
+      request.onblocked = () => { /* The supervisor deadline revokes the caller, not this request. */ };
+      request.onerror = () => {
+        finish();
+        reject(failure ?? new ProtocolStoreError('ConfirmedNotWritten', op.id, 'database', 'TerminalAbort'));
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        try {
+          this.current();
+          if (this.revoked || this.closed || db.version !== 1 || db.objectStoreNames.length !== 2
+            || !db.objectStoreNames.contains(FENCES) || !db.objectStoreNames.contains(RECORDS)) {
+            throw new ProtocolStoreError('Conflict', op.id, 'schema');
+          }
+          this.db = db;
+          db.onversionchange = () => { this.lost(); this.close(); };
+          db.onclose = () => { this.closed = true; this.lost(); };
+          finish();
+          resolve();
+        } catch (error) {
+          db.close(); finish();
+          reject(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('OutcomeUnknown', op.id, 'revoked'));
+        }
+      };
+    });
+  }
+
+  private transact<T>(op: StorageOperation, mode: IDBTransactionMode,
+    body: (tx: IDBTransaction, done: (value: T) => void, fail: (error: ProtocolStoreError) => void) => void,
+    cleanup = false): Promise<T> {
+    if (!cleanup) this.current();
+    const db = this.db;
+    if (!db || this.closed) throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'database', 'NotSubmitted');
+    return new Promise((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction([FENCES, RECORDS], mode, { durability: 'strict' });
+        if (mode === 'readwrite') op.submitted = true;
+      }
+      catch { reject(new ProtocolStoreError('ConfirmedNotWritten', op.id, 'database', 'NotSubmitted')); return; }
+      const terminal = this.track(() => { try { tx.abort(); } catch { /* Completion may already be queued. */ } });
+      let result!: T;
+      let ready = false;
+      let failure: ProtocolStoreError | undefined;
+      const fail = (error: ProtocolStoreError): void => {
+        failure ??= error;
+        try { tx.abort(); } catch { /* Neither this catch nor rejection retires the transaction. */ }
+      };
+      tx.onabort = () => {
+        terminal();
+        reject(failure ?? new ProtocolStoreError('ConfirmedNotWritten', op.id, 'aborted', 'TerminalAbort'));
+      };
+      tx.onerror = () => {
+        const cause = tx.error?.name === 'QuotaExceededError' ? 'quota' : 'database';
+        failure ??= new ProtocolStoreError('ConfirmedNotWritten', op.id, cause, 'TerminalAbort');
+      };
+      tx.oncomplete = () => {
+        terminal();
+        try {
+          if (failure || !ready) throw new ProtocolStoreError('OutcomeUnknown', op.id, failure?.cause ?? 'database');
+          if (!cleanup) this.current();
+          resolve(result);
+        } catch (error) {
+          reject(new ProtocolStoreError('OutcomeUnknown', op.id,
+            error instanceof ProtocolStoreError ? error.cause : 'revoked'));
+        }
+      };
+      if (tx.durability !== 'strict') {
+        fail(new ProtocolStoreError('ConfirmedNotWritten', op.id, 'durability', 'TerminalAbort'));
+        return;
+      }
+      try { body(tx, (value) => { result = value; ready = true; }, fail); }
+      catch (error) {
+        fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('ConfirmedNotWritten', op.id,
+          error instanceof DOMException && error.name === 'QuotaExceededError' ? 'quota' : 'database', 'TerminalAbort'));
+      }
+    });
+  }
+
+  private pair<T>(op: StorageOperation, mode: IDBTransactionMode,
+    apply: (tx: IDBTransaction, savedFence: Fence | null, bytes: Uint8Array | null) => T,
+    cleanup = false): Promise<T> {
+    return this.transact(op, mode, (tx, done, fail) => {
+      const a = tx.objectStore(FENCES).get(this.key);
+      const b = tx.objectStore(RECORDS).get(this.key);
+      let count = 0;
+      const ready = (): void => {
+        if (++count !== 2) return;
+        try {
+          if (!cleanup) this.current();
+          done(apply(tx, fence(a.result, op), record(b.result, op)));
+        } catch (error) {
+          fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('ConfirmedNotWritten', op.id,
+            error instanceof DOMException && error.name === 'QuotaExceededError' ? 'quota' : 'database', 'TerminalAbort'));
+        }
+      };
+      a.onsuccess = ready;
+      b.onsuccess = ready;
+    }, cleanup);
+  }
+
+  create(op: StorageOperation, token: Uint8Array): Promise<void> {
+    return this.pair(op, 'readwrite', (tx, saved, bytes) => {
+      if (saved || bytes) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+      tx.objectStore(FENCES).put({ version: 1, token, state: 'held' } satisfies Fence, this.key);
+    });
+  }
+
+  load(op: StorageOperation, token?: Uint8Array): Promise<Uint8Array | null> {
+    return this.pair(op, 'readonly', (_tx, saved, bytes) => {
+      if (token) this.match(saved, token, op);
+      else if (!saved || !bytes) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+      return bytes;
+    });
+  }
+
+  replace(op: StorageOperation, token: Uint8Array, expected: Uint8Array | null,
+    next: Uint8Array): Promise<Uint8Array> {
+    return this.pair(op, 'readwrite', (tx, saved, bytes) => {
+      this.match(saved, token, op);
+      if ((expected === null) !== (bytes === null)
+        || (expected && bytes && !sameBytes(sha256(bytes), expected))) {
+        throw new ProtocolStoreError('Conflict', op.id, 'revision');
+      }
+      const digest = sha256(next);
+      tx.objectStore(RECORDS).put(next, this.key);
+      return digest;
+    });
+  }
+
+  private match(saved: Fence | null, token: Uint8Array, op: StorageOperation): void {
+    if (!saved || saved.state !== 'held' || !sameBytes(saved.token, token)) {
+      throw new ProtocolStoreError('LeaseLost', op.id, 'fence');
+    }
+  }
+
+  async release(op: StorageOperation, token: Uint8Array | undefined): Promise<void> {
+    if (!token) return;
+    if (!this.db || this.closed) throw new ProtocolStoreError('OutcomeUnknown', op.id, 'database');
+    await this.pair(op, 'readwrite', (tx, saved) => {
+      if (!saved) return;
+      if (!sameBytes(saved.token, token)) throw new ProtocolStoreError('LeaseLost', op.id, 'fence');
+      if (saved.state === 'held') {
+        tx.objectStore(FENCES).put({ version: 1, token, state: 'released' } satisfies Fence, this.key);
+      }
+    }, true);
+  }
+}

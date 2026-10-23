@@ -468,6 +468,12 @@ jobs:
           npm run typecheck:local-swaps -w @smirk/e2e
           npm run test:local-swaps -w @smirk/e2e
 
+      - name: Protocol ciphertext storage (fundless Chromium and Firefox)
+        run: |
+          node --test packages/e2e/scripts/basicswap-protocol-storage.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-protocol-storage.ts packages/e2e/fixtures/basicswap-protocol-storage-worker.ts
+          npm run test:basicswap-protocol-storage -w @smirk/e2e
+
       - name: BasicSwap browser E2E suite (fundless)
         run: |
           python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
