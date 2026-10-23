@@ -417,6 +417,16 @@ pub(super) fn encrypt_refund(
     encrypt(&request.encode()?, context, rng)
 }
 
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) fn encrypt_lock_spend(
+    payload: &super::protocol_vault_async::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    let plaintext = payload.encode()?;
+    encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

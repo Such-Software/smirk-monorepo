@@ -28,6 +28,18 @@ pub(in crate::basicswap) trait LeaderProtocolMessaging:
         session: [u8; 32],
         bytes: &[u8],
     ) -> super::super::Result<super::super::negotiation::AuthenticatedNegotiation>;
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    fn prepare_lock_spend(
+        &mut self,
+        payload: &super::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
+        rng: &mut dyn CryptoRngCore,
+    ) -> super::super::Result<MessageDraft>;
+    #[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+    fn prepare_stock_lock_spend_fixture(
+        &mut self,
+        payload: &super::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
+        rng: &mut dyn CryptoRngCore,
+    ) -> super::super::Result<MessageDraft>;
     fn guard(&mut self, session: [u8; 32]) -> super::super::Result<u64>;
     fn prepare(
         &mut self,

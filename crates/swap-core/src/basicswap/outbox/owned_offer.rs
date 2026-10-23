@@ -995,6 +995,91 @@ mod leader_owner {
             LeaderProtocolMessaging::guard(self, session)?;
             result
         }
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        fn prepare_lock_spend(
+            &mut self,
+            payload:&crate::basicswap::protocol_vault_async::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
+            rng: &mut dyn CryptoRngCore,
+        ) -> Result<MessageDraft> {
+            let now = LeaderProtocolMessaging::guard(self, payload.session())?;
+            if now < payload.sent()
+                || now >= payload.expires()
+                || now >= payload.deadline()
+                || payload.sent().checked_add(3600) != Some(payload.expires())
+            {
+                return Err(Error("private MSG4 time differs"));
+            }
+            let s = self.owner.owner.owned()?;
+            let o = s.offer.as_ref().ok_or(Error("owned offer missing"))?;
+            let a = s.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            let messaging = key(&o.messaging)?;
+            let route = key(&a.route)?;
+            let recipient = PublicKey::from_sec1_bytes(&a.taker)
+                .map_err(|_| Error("owned taker key invalid"))?;
+            let context = MessageContext {
+                sender: &messaging,
+                event_signer: &route,
+                recipient: &recipient,
+                address_prefix: 118,
+                sent: payload.sent(),
+                ttl_seconds: 3600,
+            };
+            let mut draft = crate::basicswap::outbound::encrypt_lock_spend(
+                payload,
+                &context,
+                &mut leader_materializer::BorrowedRng(rng),
+            )?;
+            draft.valid_until = draft
+                .valid_until
+                .min(payload.expires())
+                .min(payload.deadline())
+                .min(self.deadline);
+            let now = LeaderProtocolMessaging::guard(self, payload.session())?;
+            if now >= payload.expires() || now >= payload.deadline() {
+                return Err(Error("private MSG4 expired"));
+            }
+            Ok(draft)
+        }
+        // Fixed stock-lifetime peer fixture only. Production preparation stays 3600.
+        #[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+        fn prepare_stock_lock_spend_fixture(
+            &mut self,
+            payload: &crate::basicswap::protocol_vault_async::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
+            rng: &mut dyn CryptoRngCore,
+        ) -> Result<MessageDraft> {
+            let now = LeaderProtocolMessaging::guard(self, payload.session())?;
+            if now < payload.sent()
+                || now >= payload.deadline()
+                || payload.sent().checked_add(3600) != Some(payload.expires())
+            {
+                return Err(Error("fixed MSG4 fixture time differs"));
+            }
+            let state = self.owner.owner.owned()?;
+            let offer = state.offer.as_ref().ok_or(Error("owned offer missing"))?;
+            let ack = state.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            let messaging = key(&offer.messaging)?;
+            let route = key(&ack.route)?;
+            let recipient = PublicKey::from_sec1_bytes(&ack.taker)
+                .map_err(|_| Error("owned taker key invalid"))?;
+            let context = MessageContext {
+                sender: &messaging,
+                event_signer: &route,
+                recipient: &recipient,
+                address_prefix: 118,
+                sent: payload.sent(),
+                ttl_seconds: 172_800,
+            };
+            let mut draft = crate::basicswap::outbound::encrypt_lock_spend(
+                payload,
+                &context,
+                &mut leader_materializer::BorrowedRng(rng),
+            )?;
+            draft.valid_until = draft.valid_until.min(payload.deadline()).min(self.deadline);
+            if LeaderProtocolMessaging::guard(self, payload.session())? >= payload.deadline() {
+                return Err(Error("fixed MSG4 fixture expired"));
+            }
+            Ok(draft)
+        }
         fn guard(&mut self, session: [u8; 32]) -> Result<u64> {
             let now = self.owner.guard()?;
             if session != self.session || now >= self.deadline {

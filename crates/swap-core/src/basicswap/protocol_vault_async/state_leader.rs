@@ -547,6 +547,46 @@ impl State {
     }
 }
 
+#[cfg(feature = "basicswap-native-lock-spend")]
+impl State {
+    pub(super) fn start_lock_spend<'a>(
+        &'a self,
+        seal: state_leader_lock_spend::StartedSeal<'a>,
+    ) -> state_leader_lock_spend::StartedLockSpendBundle<'a> {
+        state_leader_lock_spend::StartedLockSpendBundle::from_custody(seal, &self.signing)
+    }
+}
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+impl State {
+    pub(super) fn validate_lock_spend_bundle(
+        &self,
+        s: &state_leader_lock_spend::State,
+        compact: &[u8],
+        adaptor: &[u8],
+    ) -> Result<()> {
+        let values = plain_refund::validate_lock_spend_nonces(
+            &self.signing,
+            &self.graph.sighash,
+            &self.signature,
+            &s.previous.binding.message,
+            &s.previous
+                .prepared
+                .as_ref()
+                .ok_or(Failure::Identity)?
+                .leader_spend,
+            compact,
+        )?;
+        super::super::otves_arithmetic::validate_stored_lock_nonces(
+            &self.signing,
+            &s.binding.b2,
+            adaptor,
+            &values,
+        )
+        .map_err(Failure::Protocol)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

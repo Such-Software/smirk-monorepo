@@ -16,6 +16,8 @@ pub mod dleag252_proof_fixture;
 #[cfg(feature = "basicswap-settlement-state")]
 pub mod effect_journal;
 mod envelope;
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) mod lock_spend_messages;
 mod messages;
 #[cfg(feature = "basicswap-negotiation")]
 pub mod negotiation;
@@ -109,3 +111,8 @@ pub use protocol_vault_async::fixture::leader_recovery::end_to_end as native_lea
 
 #[cfg(feature = "basicswap-native-leader-recovery-fixtures")]
 pub use protocol_vault_async::fixture::leader_recovery::stock_public as native_leader_recovery_stock_public;
+
+#[cfg(feature = "basicswap-native-lock-spend-fixtures")]
+pub use protocol_vault_async::fixture::leader_lock_spend::{
+    end_to_end as native_lock_spend_fixture_digest, stock_public as native_lock_spend_stock_public,
+};

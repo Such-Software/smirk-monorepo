@@ -8,6 +8,15 @@ pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
 pub(in crate::basicswap) trait ProtocolMessaging: sealed::Sealed {
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    fn receive_lock_spend(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+        now: u64,
+    ) -> WireResult<
+        super::super::envelope::Authenticated<super::super::lock_spend_messages::LockSpendMessage>,
+    >;
     #[cfg(feature = "basicswap-native-refund")]
     fn receive_refund_parent(
         &mut self,

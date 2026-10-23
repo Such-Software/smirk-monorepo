@@ -160,13 +160,20 @@ pub(super) fn decode(
 ) -> Result<State> {
     let s: State = checkpoint::decode(raw, protector, &aad(&original.session))
         .map_err(|_| Failure::Encoding)?;
+    validate_observed(&s, original)?;
+    Ok(s)
+}
+pub(super) fn validate_observed(
+    s: &State,
+    original: &leader_admission::AdmittedLeaderBid,
+) -> Result<()> {
     state_leader::validate_observed(&s.own, &original.session, &original.public)?;
     if !s.own.recovery_peer_matches(&original.peer_view)
         || s.version != 5
         || s.session != original.session.digest()
         || s.revision <= s.own.revision
-        || s.operation != operation(&s)
-        || s.intent != intent(&s)
+        || s.operation != operation(s)
+        || s.intent != intent(s)
     {
         return Err(Failure::Identity);
     }
@@ -176,7 +183,7 @@ pub(super) fn decode(
         (Stage::Reserved | Stage::Started, None) => (),
         _ => return Err(Failure::Identity),
     }
-    Ok(s)
+    Ok(())
 }
 pub(super) async fn open_observation_v5<S: AsyncFencedStore>(
     store: &S,

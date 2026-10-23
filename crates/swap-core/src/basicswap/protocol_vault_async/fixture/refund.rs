@@ -22,6 +22,8 @@ pub(super) struct RetainedExchange {
     pub(super) accept: leader_materializer::CommittedLeaderAccept,
     pub(super) msg: refund_materializer::CommittedRefund,
     pub(super) original_key: Vec<u8>,
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    lock_spend_host: Rc<Host>,
 }
 pub(super) fn retained_exchange() -> RetainedExchange {
     let (leader, follower) = setup_exchange();
@@ -80,6 +82,8 @@ pub(super) fn retained_exchange() -> RetainedExchange {
             active: true,
         }),
     });
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    let lock_spend_host = Rc::clone(&host);
     let frames = accept.envelopes.iter().map(|v| v.bytes.clone()).collect();
     run(
         &follower.backend,
@@ -119,6 +123,8 @@ pub(super) fn retained_exchange() -> RetainedExchange {
         accept,
         msg,
         original_key,
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        lock_spend_host,
     }
 }
 fn complete() -> ([u8; 32], String) {
@@ -128,7 +134,9 @@ fn complete() -> ([u8; 32], String) {
         accept,
         msg,
         original_key,
+        ..
     } = retained_exchange();
+    let _ = &accept; // Used by the separately gated exact B2 comparison.
     let mut le = leader.vault.0.engine.borrow_mut();
     let e = le.as_mut().unwrap();
     let leader_session = e.session.digest();
@@ -709,5 +717,38 @@ mod fault_tests {
                 .begin(Request::MaterializeFollowerRefund)
                 .is_err());
         }
+    }
+}
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+impl RetainedExchange {
+    #[cfg(test)]
+    pub(super) fn expire_lock_spend_recipient(&self) {
+        let deadline = {
+            let engine = self.follower.vault.0.engine.borrow();
+            let StateEngine::FollowerRefundV4(v) = &engine.as_ref().unwrap().flavor else {
+                panic!("original follower V4")
+            };
+            v.state.bound.deadline
+        };
+        let mut live = self.follower.live.value.get();
+        live.now = deadline;
+        self.follower.live.value.set(live);
+        let mut refund = self.lock_spend_host.value.get();
+        refund.now = deadline;
+        self.lock_spend_host.value.set(refund);
+    }
+
+    // Same concrete owner objects, fixed elapsed clock only; no input knob.
+    pub(super) fn advance_lock_spend_clock(&self) {
+        let mut owner = self.leader.host.owner.get();
+        owner.now = 200;
+        self.leader.host.owner.set(owner);
+        let mut live = self.follower.live.value.get();
+        live.now = 200;
+        self.follower.live.value.set(live);
+        let mut refund = self.lock_spend_host.value.get();
+        refund.now = 200;
+        self.lock_spend_host.value.set(refund);
     }
 }

@@ -474,6 +474,56 @@ pub(super) fn peer_view_scalar(bytes: &[u8; 32]) -> Result<curve25519_dalek::sca
     Ok(value)
 }
 
+#[cfg(feature = "basicswap-native-lock-spend")]
+impl LeaderPublicContext {
+    pub(super) fn lock_spend_graph(
+        &self,
+        kal: [u8; 33],
+    ) -> Result<(SuppliedLockTransaction, Terms, Graph)> {
+        let r = self.template.resolve(
+            &self.maker,
+            kal,
+            self.kaf
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            self.destination,
+        )?;
+        let lock = SuppliedLockTransaction::decode(&r.lock).map_err(Failure::Protocol)?;
+        let t = self.maker.terms();
+        let delay = CsvDelay::seconds(u32::try_from(t.lock_value).map_err(|_| Failure::Identity)?)
+            .map_err(Failure::Protocol)?;
+        let terms = Terms::new(
+            kal,
+            self.kaf
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            t.amount_from,
+            delay,
+            delay,
+            FeeRate::sat_per_kvb(self.maker.fee_from).map_err(Failure::Protocol)?,
+            Destination::p2wpkh(self.template.destination),
+            Destination::p2wpkh(self.destination),
+        )
+        .map_err(Failure::Protocol)?;
+        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
+        Ok((lock, terms, graph))
+    }
+    #[cfg(any(test, feature = "basicswap-native-lock-spend-fixtures"))]
+    pub(super) fn lock_spend_public_terms(&self) -> (u64, u64, u64, u64, [u8; 20], [u8; 20]) {
+        let t = self.maker.terms();
+        (
+            t.amount_from,
+            t.amount_to,
+            self.maker.fee_from,
+            self.maker.fee_to,
+            self.template.destination,
+            self.destination,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

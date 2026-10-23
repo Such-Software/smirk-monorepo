@@ -1119,3 +1119,40 @@ not broadcast, chain acceptance, funded recovery or platform durability. The hos
 snapshot, fencing and freshness remain platform contracts. Existing scalar-copy,
 DRBG and host-readable-memory erasure limits remain. Apps and all funding paths
 stay closed; future exact-byte recovery broadcast needs separate admission.
+
+### Private lock-spend preparation
+
+The default-off `basicswap-native-lock-spend` feature continues the original live
+leader V5 owner into a version 6 checkpoint under the same storage grant and
+ciphertext CAS. It retains the approved graph, authenticated Bid/Accept/MSG3,
+original KAL and maker messaging custody. Reserved and Started readbacks precede
+compact ownership and lock-spend adaptor production. The three effective ordinary
+signature nonces and both adaptor nonces must differ modulo sign; any collision
+consumes the attempt without resampling. The existing B2 domains remain unchanged.
+
+A fixed 3600-second transport lifetime starts at the checked MSG4 sent time.
+It may outlast the unchanged semantic execution deadline, as transport retention
+does not extend signing authority. Reservation requires sent before that deadline;
+every later live guard, including final persistence and metadata exposure, requires
+now before both deadlines. The ordinary fixture advances original host clocks
+between MSG3 and MSG4. The receiver accepts authenticated transport lifetimes from
+3600 seconds through the stock 48-hour bound while enforcing the original semantic
+deadline. A separate native test covers that stock lifetime and semantic expiry.
+The prepared encrypted kind 9 MSG4 contains the unsigned claim and compact ownership signature. It remains
+private, with no delivery token or Outbox enqueue. Only public digests are returned.
+Observation-only reopen does not restore authoring or prove historical storage
+freshness. Live construction and exact readback bind the candidate plaintext;
+standalone envelope validation does not independently decrypt that association.
+
+The separately gated fixed native/WASM fixture retains both original owners and
+validates MSG4 through the actual follower V4 receiver in memory. Its bounded
+reference uses public B2 and unsigned graph data, reconstructs known synthetic
+arithmetic internally, and emits only verification results and digests. Parent and
+route fields are supplied oracle inputs; actual encrypted exchange tests establish
+provenance. Complete prepared/candidate hashes are native/WASM parity evidence.
+No producer bytes, completed signature pair or recovery witness leave the fixture.
+
+This slice provides no LTC publication evidence, deliverable MSG4, MSG5 key
+release, WOW deposit admission, funding or broadcast capability. Storage guarantees
+remain those of the reviewed store contract; synthetic tests do not establish
+platform durability or freshness after restoring an old backup.

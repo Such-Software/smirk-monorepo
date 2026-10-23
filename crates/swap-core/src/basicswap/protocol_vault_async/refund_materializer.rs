@@ -266,3 +266,141 @@ pub(super) fn validate_stored(
     }
     Ok(())
 }
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) async fn observe_lock_spend<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+    frame: Vec<u8>,
+) -> Result<PublicResult> {
+    load_current(a, e).await?;
+    let now = a.guard(e)?;
+    let result = (|| {
+        use super::super::ltc_graph::{
+            CsvDelay, Destination, FeeRate, Graph, SuppliedLockTransaction, Terms,
+        };
+        use super::super::negotiation::NegotiationPayload;
+        let v = e.v4_mut()?;
+        if v.state.stage != state_refund_bundle::Stage::Committed
+            || frame.is_empty()
+            || frame.len() > super::super::MAX_EVENT_BYTES
+        {
+            return Err(Failure::Identity);
+        }
+        let session = &v.original.admission.session;
+        let received = v
+            .original
+            .messaging
+            .receive_lock_spend(session.digest(), &frame, now)
+            .map_err(Failure::Protocol)?;
+        let b = &v.state.bound;
+        let m = &received.metadata;
+        if m.sender != session.leader_messaging
+            || m.recipient != session.follower_messaging
+            || m.route_signer != session.leader_route
+            || received.payload.bid != b.bid
+            || m.sent < v.state.envelope.as_ref().ok_or(Failure::Identity)?.sent
+            || m.sent > now
+            || now >= m.expires
+            || m.sent >= b.deadline
+            || now >= b.deadline
+            || !incoming_lock_spend_lifetime(m.sent, m.expires)
+        {
+            return Err(Failure::Identity);
+        }
+        let accept = v
+            .original
+            .messaging
+            .receive_refund_parent(session.digest(), &b.encrypted_accept[0], now)
+            .map_err(Failure::Protocol)?;
+        if *accept.id() != b.accept {
+            return Err(Failure::Identity);
+        }
+        let NegotiationPayload::Accept(p) = accept.payload() else {
+            return Err(Failure::Identity);
+        };
+        let lock = SuppliedLockTransaction::decode(&p.lock_tx).map_err(Failure::Protocol)?;
+        let refund_spend: bitcoin::Transaction =
+            bitcoin::consensus::deserialize(&p.refund_spend_tx).map_err(|_| Failure::Identity)?;
+        if refund_spend.output.len() != 1 {
+            return Err(Failure::Identity);
+        }
+        let script = refund_spend.output[0].script_pubkey.as_bytes();
+        if script.len() != 22 || script[..2] != [0, 20] {
+            return Err(Failure::Identity);
+        }
+        let delay = CsvDelay::seconds(
+            u32::try_from(v.original.admission.terms.lock_value).map_err(|_| Failure::Identity)?,
+        )
+        .map_err(Failure::Protocol)?;
+        let terms = Terms::new(
+            b.kal.as_slice().try_into().map_err(|_| Failure::Identity)?,
+            v.state
+                .own
+                .public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            v.original.admission.terms.amount_from,
+            delay,
+            delay,
+            FeeRate::sat_per_kvb(b.fee_from).map_err(Failure::Protocol)?,
+            Destination::p2wpkh(script[2..].try_into().map_err(|_| Failure::Identity)?),
+            Destination::p2wpkh(v.original.admission.destination),
+        )
+        .map_err(Failure::Protocol)?;
+        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
+        if super::super::otves_statement::graph_digest(&lock, &terms, &graph)
+            .map_err(Failure::Protocol)?
+            != b.graph
+            || bitcoin::consensus::serialize(&graph.claim) != received.payload.claim
+        {
+            return Err(Failure::Identity);
+        }
+        plain_refund::verify_compact(&b.kal, &received.payload.compact)?;
+        Ok((m.id, m.expires))
+    })();
+    let after = a.guard(e)?;
+    let result = match result {
+        Ok((id, expires)) if after < expires => Some(id),
+        Ok(_) => return Err(Failure::Clock),
+        Err(_) => None,
+    };
+    Ok(PublicResult::LockSpendObserved(result))
+}
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+fn incoming_lock_spend_lifetime(sent: u64, expires: u64) -> bool {
+    expires
+        .checked_sub(sent)
+        .is_some_and(|ttl| (3600..=super::super::MAX_OFFER_SECONDS).contains(&ttl))
+}
+
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+mod tests {
+    use super::incoming_lock_spend_lifetime;
+
+    #[test]
+    fn incoming_lock_spend_lifetime_rejects_underflow() {
+        for (sent, expires) in [(1, 0), (172_800, 172_799), (u64::MAX, 0)] {
+            assert!(!incoming_lock_spend_lifetime(sent, expires));
+        }
+    }
+
+    #[test]
+    fn incoming_lock_spend_lifetime_preserves_policy_under_translation() {
+        for (ttl, allowed) in [
+            (0, false),
+            (3599, false),
+            (3600, true),
+            (172_800, true),
+            (172_801, false),
+        ] {
+            for sent in [0, 200, u64::MAX - ttl] {
+                let expires = sent.checked_add(ttl).unwrap();
+                assert_eq!(incoming_lock_spend_lifetime(sent, expires), allowed);
+            }
+        }
+        assert!(!incoming_lock_spend_lifetime(0, u64::MAX));
+    }
+}

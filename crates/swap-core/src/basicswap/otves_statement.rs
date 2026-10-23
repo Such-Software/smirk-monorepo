@@ -439,3 +439,32 @@ pub(super) fn validate_follower_refund_encoding(
     }
     Ok(())
 }
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) fn bind_retained_leader_lock_spend(
+    binding: &super::protocol_vault_async::leader_lock_spend::StatementBinding<'_>,
+) -> Result<BoundStatement> {
+    let (session, key, bid, accept, y, message, graph, checked_at) = binding.parts();
+    if session.role != SignerRole::Leader
+        || session.direction != Direction::LtcForWow
+        || checked_at >= session.deadline
+    {
+        return Err(Error("retained leader statement context"));
+    }
+    let descriptor = SessionDescriptor {
+        session: session.clone(),
+        signing_public_key: key,
+        created_at: checked_at,
+    };
+    Ok(encode_statement(
+        &descriptor,
+        bid,
+        accept,
+        y,
+        Purpose::LockSpendAdaptor,
+        session.deadline,
+        message,
+        graph,
+        checked_at,
+    ))
+}

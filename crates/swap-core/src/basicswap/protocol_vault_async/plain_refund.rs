@@ -250,3 +250,118 @@ mod tests {
         assert!(verify(pk.as_bytes(), &m, &sig).is_err());
     }
 }
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+type CompactBundle = (Zeroizing<Vec<u8>>, [Zeroizing<Scalar>; 3]);
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) fn verify_compact(public: &[u8], bytes: &[u8]) -> Result<()> {
+    let sig = Signature::from_slice(bytes).map_err(|_| Failure::Identity)?;
+    if sig.normalize_s().is_some() {
+        return Err(Failure::Identity);
+    }
+    VerifyingKey::from_sec1_bytes(public)
+        .map_err(|_| Failure::Identity)?
+        .verify_prehash(&hash(leader_lock_spend::COMPACT_MESSAGE), &sig)
+        .map_err(|_| Failure::Identity)
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) fn validate_lock_spend_nonces(
+    key: &[u8],
+    first_m: &[u8; 32],
+    first: &[u8],
+    second_m: &[u8; 32],
+    second: &[u8],
+    compact: &[u8],
+) -> Result<[Zeroizing<Scalar>; 3]> {
+    let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
+    let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
+    verify_compact(
+        public.verifying_key().to_encoded_point(true).as_bytes(),
+        compact,
+    )?;
+    let sig = Signature::from_slice(compact).map_err(|_| Failure::Identity)?;
+    let mut der = Zeroizing::new(sig.to_der().as_bytes().to_vec());
+    der.push(1);
+    #[allow(unused_mut)]
+    let mut values = [
+        effective_recovery_nonce(key, first_m, first)?,
+        effective_recovery_nonce(key, second_m, second)?,
+        effective_recovery_nonce(key, &hash(leader_lock_spend::COMPACT_MESSAGE), &der)?,
+    ];
+    #[cfg(test)]
+    {
+        let fault = LOCK_PLAIN_COLLISION.with(|v| v.replace(0));
+        if (1..=6).contains(&fault) {
+            let pair = [(0, 1), (0, 2), (1, 2)][usize::from((fault - 1) / 2)];
+            values[pair.1] = Zeroizing::new(if fault % 2 == 1 {
+                *values[pair.0]
+            } else {
+                -*values[pair.0]
+            });
+        }
+    }
+    for i in 0..3 {
+        for j in i + 1..3 {
+            distinct_recovery_nonces(&values[i], &values[j])?;
+        }
+    }
+    Ok(values)
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+fn sign_lock_spend_compact_inner(
+    started: &state_leader_lock_spend::StartedLockSpendBundle<'_>,
+) -> Result<CompactBundle> {
+    let (key, s) = started.plain_parts();
+    let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
+    let bytes = compute(key, &hash(leader_lock_spend::COMPACT_MESSAGE))?;
+    let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
+    let compact = Zeroizing::new(sig.to_bytes().to_vec());
+    let values = validate_lock_spend_nonces(
+        key,
+        &s.previous.own.graph.sighash,
+        &s.previous.own.signature,
+        &s.previous.binding.message,
+        &s.previous
+            .prepared
+            .as_ref()
+            .ok_or(Failure::Identity)?
+            .leader_spend,
+        &compact,
+    )?;
+    Ok((compact, values))
+}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+std::thread_local! {static LOCK_PLAIN_COLLISION:Cell<u8>=const{Cell::new(0)};}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+pub(super) fn force_lock_plain_collision(n: u8) {
+    LOCK_PLAIN_COLLISION.with(|v| v.set(n));
+}
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(in crate::basicswap) fn sign_lock_spend_compact(
+    started: &state_leader_lock_spend::StartedLockSpendBundle<'_>,
+) -> super::super::Result<CompactBundle> {
+    sign_lock_spend_compact_inner(started)
+        .map_err(|_| super::super::Error("compact plain nonce bundle refused"))
+}
+
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+#[test]
+fn native_lock_spend_all_plain_effective_nonce_pairs() {
+    let mut key = [0u8; 32];
+    key[31] = 1;
+    let m1 = [1u8; 32];
+    let m2 = [2u8; 32];
+    let first = compute(&key, &m1).unwrap();
+    let second = compute(&key, &m2).unwrap();
+    let third = compute(&key, &hash(leader_lock_spend::COMPACT_MESSAGE)).unwrap();
+    let compact = Signature::from_der(&third[..third.len() - 1])
+        .unwrap()
+        .to_bytes();
+    assert!(validate_lock_spend_nonces(&key, &m1, &first, &m2, &second, &compact).is_ok());
+    for case in 1..=6 {
+        force_lock_plain_collision(case);
+        assert!(validate_lock_spend_nonces(&key, &m1, &first, &m2, &second, &compact).is_err());
+    }
+}

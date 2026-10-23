@@ -3,6 +3,10 @@
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod admission;
+#[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
+mod browser_fixture;
+#[cfg(all(feature = "browser-protocol-store", target_arch = "wasm32"))]
+mod browser_store;
 #[cfg(any(
     test,
     feature = "basicswap-protocol-vault-async-fixtures",
@@ -12,6 +16,8 @@ pub(super) mod admission;
 pub(super) mod fixture;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod leader_admission;
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) mod leader_lock_spend;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod leader_materializer;
 #[cfg(feature = "basicswap-native-leader-recovery")]
@@ -31,16 +37,14 @@ pub(super) mod refund_admission;
 pub(super) mod refund_materializer;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod state_leader;
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) mod state_leader_lock_spend;
 #[cfg(feature = "basicswap-native-leader-recovery")]
 pub(super) mod state_leader_recovery;
 #[cfg(feature = "basicswap-native-refund")]
 pub(super) mod state_refund_bundle;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod state_v2;
-#[cfg(all(feature = "browser-protocol-store", target_arch = "wasm32"))]
-mod browser_store;
-#[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
-mod browser_fixture;
 #[cfg(feature = "basicswap-fenced-outbox")]
 mod owner_keys;
 #[cfg(feature = "basicswap-fenced-outbox")]
@@ -141,6 +145,8 @@ struct State {
 enum StateEngine {
     #[cfg(feature = "basicswap-native-leader-recovery")]
     LeaderRecoveryV5(Box<state_leader_recovery::V5Engine>),
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    LeaderLockSpendV6(Box<state_leader_lock_spend::V6Engine>),
     #[cfg(feature = "basicswap-native-refund")]
     FollowerRefundV4(Box<state_refund_bundle::V4Engine>),
     #[cfg(feature = "basicswap-native-leader")]
@@ -189,6 +195,14 @@ enum Request {
     },
     #[cfg(feature = "basicswap-native-leader-recovery")]
     MaterializeLeaderRecovery,
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    AdmitLockSpend,
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    MaterializeLockSpend,
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    ObserveLockSpend {
+        frame: Vec<u8>,
+    },
     #[cfg(feature = "basicswap-native-refund")]
     AdmitFollowerRefund {
         approval: Box<refund_admission::FollowerRefundApproval>,
@@ -225,6 +239,12 @@ enum Request {
     Synthetic,
 }
 enum PublicResult {
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    LockSpendReserved,
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    LockSpendPrepared(leader_lock_spend::Metadata),
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    LockSpendObserved(Option<[u8; 28]>),
     #[cfg(feature = "basicswap-native-leader-recovery")]
     LeaderRecoveryReserved,
     #[cfg(feature = "basicswap-native-leader-recovery")]
@@ -404,6 +424,23 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
             }
             observed.now = now;
         }
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        if let StateEngine::LeaderLockSpendV6(v) = &mut engine.flavor {
+            if engine.session != v.original.admission.session {
+                return Err(Failure::Identity);
+            }
+            v.state.binding.live(observed.now)?;
+            let now = v
+                .original
+                .messaging
+                .guard(engine.session.digest())
+                .map_err(Failure::Protocol)?;
+            if now < observed.now {
+                return Err(Failure::Clock);
+            }
+            v.state.binding.live(now)?;
+            observed.now = now;
+        }
         #[cfg(feature = "basicswap-native-refund")]
         if let StateEngine::FollowerRefundV4(v) = &engine.flavor {
             if engine.session != v.original.admission.session
@@ -470,6 +507,10 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
             {
                 return Err(Failure::Clock);
             }
+        }
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        if let StateEngine::LeaderLockSpendV6(v) = &engine.flavor {
+            v.state.binding.live(observed.now)?;
         }
         // A context or supervisor callback may revoke synchronously. Never let
         // its successful return turn a revoked handle back into an idle one.
@@ -679,6 +720,10 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<()> {
     load_current(a, e).await?;
     let (raw, revision) = match &mut e.flavor {
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        StateEngine::LeaderLockSpendV6(v) => {
+            state_leader_lock_spend::encode(v, &e.protector, &mut e.rng)?
+        }
         #[cfg(feature = "basicswap-native-leader-recovery")]
         StateEngine::LeaderRecoveryV5(v) => {
             state_leader_recovery::encode(v, &e.protector, &mut e.rng)?
@@ -783,6 +828,20 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         e.revision = Some(expected);
         return Ok(());
     }
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    if let StateEngine::LeaderLockSpendV6(v) = &mut e.flavor {
+        let verified =
+            state_leader_lock_spend::decode(&actual, &e.protector, &v.original.admission)?;
+        if verified.revision != revision
+            || verified.intent != v.state.intent
+            || verified.binding != v.state.binding
+        {
+            return Err(Failure::Identity);
+        }
+        v.state = verified;
+        e.revision = Some(expected);
+        return Ok(());
+    }
     let verified = decode(&actual, &e.protector, &e.session)?;
     if verified.revision != revision
         || verified.public != e.state.as_ref().ok_or(Failure::NotInitialized)?.public
@@ -804,6 +863,14 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         Request::AdmitLeaderRecovery { frame } => leader_recovery::admit(a, e, frame).await,
         #[cfg(feature = "basicswap-native-leader-recovery")]
         Request::MaterializeLeaderRecovery => leader_recovery::materialize(a, e).await,
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        Request::AdmitLockSpend => leader_lock_spend::admit(a, e).await,
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        Request::MaterializeLockSpend => leader_lock_spend::materialize(a, e).await,
+        #[cfg(feature = "basicswap-native-lock-spend")]
+        Request::ObserveLockSpend { frame } => {
+            refund_materializer::observe_lock_spend(a, e, frame).await
+        }
         #[cfg(feature = "basicswap-native-refund")]
         Request::AdmitFollowerRefund {
             approval,
@@ -1011,12 +1078,21 @@ async fn open_observation<S: AsyncFencedStore>(
 }
 
 impl<R> Engine<R> {
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    fn v6_mut(&mut self) -> Result<&mut state_leader_lock_spend::V6Engine> {
+        match &mut self.flavor {
+            StateEngine::LeaderLockSpendV6(v) => Ok(v),
+            _ => Err(Failure::Identity),
+        }
+    }
     #[cfg(feature = "basicswap-native-leader")]
     fn is_leader(&self) -> bool {
         match &self.flavor {
             StateEngine::LeaderV3(_) => true,
             #[cfg(feature = "basicswap-native-leader-recovery")]
             StateEngine::LeaderRecoveryV5(_) => true,
+            #[cfg(feature = "basicswap-native-lock-spend")]
+            StateEngine::LeaderLockSpendV6(_) => true,
             _ => false,
         }
     }
@@ -1048,6 +1124,8 @@ impl<R> Engine<R> {
             StateEngine::LegacyAsyncV1 => Namespace(self.session.digest()),
             #[cfg(feature = "basicswap-native-leader-recovery")]
             StateEngine::LeaderRecoveryV5(_) => state_leader::namespace(&self.session),
+            #[cfg(feature = "basicswap-native-lock-spend")]
+            StateEngine::LeaderLockSpendV6(_) => state_leader::namespace(&self.session),
             #[cfg(feature = "basicswap-native-refund")]
             StateEngine::FollowerRefundV4(_) => state_v2::namespace(&self.session),
             #[cfg(feature = "basicswap-native-follower")]

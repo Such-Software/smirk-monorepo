@@ -576,6 +576,27 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Seal
 impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
     for ProtocolOutbox<S>
 {
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    fn receive_lock_spend(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>> {
+        let result = (|| {
+            let e = self.guarded_entry(session, now)?;
+            let key = SecretKey::from_slice(e.messaging.as_ref())
+                .map_err(|_| Error("stored messaging key invalid"))?;
+            super::envelope::receive_with(
+                bytes,
+                &key,
+                now,
+                super::lock_spend_messages::LockSpendMessage::decode,
+            )
+        })();
+        self.guarded_entry(session, now)?;
+        result
+    }
     #[cfg(feature = "basicswap-native-refund")]
     fn guard_refund(&self, session: [u8; 32], now: u64) -> Result<()> {
         self.guarded_entry(session, now).map(|_| ())

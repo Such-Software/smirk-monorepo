@@ -145,6 +145,13 @@ fn produce(input: &Input) -> Result<[u8; 196]> {
     produce_checked(input, None)
 }
 fn produce_checked(input: &Input, plain_nonce: Option<&Scalar>) -> Result<[u8; 196]> {
+    produce_guarded(input, plain_nonce, &[])
+}
+fn produce_guarded(
+    input: &Input,
+    plain_nonce: Option<&Scalar>,
+    extra: &[Zeroizing<Scalar>],
+) -> Result<[u8; 196]> {
     let m = nonzero_message(&input.message)?;
     let y = point(&input.encryption)?;
     let b = input.binding();
@@ -161,6 +168,10 @@ fn produce_checked(input: &Input, plain_nonce: Option<&Scalar>) -> Result<[u8; 1
     } else {
         collision(&k, &w)?;
     }
+    #[cfg(feature = "basicswap-native-lock-spend")]
+    lock_bundle_collisions(&k, &w, extra)?;
+    #[cfg(not(feature = "basicswap-native-lock-spend"))]
+    let _ = extra;
     let k1 = encode(ProjectivePoint::GENERATOR * *w)?;
     let k2 = encode(y * *w)?;
     let c = challenge(&r1, &r2, &k1, &k2);
@@ -437,4 +448,122 @@ pub(super) fn verify_recovery_completion(
         return Err(Error("recovery completion recipient differs"));
     }
     Ok(())
+}
+
+#[cfg(feature = "basicswap-native-lock-spend")]
+fn lock_bundle_collisions(k: &Scalar, w: &Scalar, values: &[Zeroizing<Scalar>]) -> Result<()> {
+    #[allow(unused_mut)]
+    let (mut k, mut w) = (*k, *w);
+    #[cfg(test)]
+    {
+        let n = LOCK_COLLISION.with(|v| v.replace(0));
+        if values.len() == 3 {
+            if n == 1 {
+                k = w;
+            } else if n == 2 {
+                k = -w;
+            } else if (3..=14).contains(&n) {
+                let v = &values[usize::from((n - 3) / 4)];
+                let x = if (n - 3).is_multiple_of(2) { **v } else { -**v };
+                if (n - 3) % 4 < 2 {
+                    k = x
+                } else {
+                    w = x
+                }
+            }
+        }
+    }
+    collision(&k, &w)?;
+    for n in values {
+        bundle_collision(&k, &w, n)?;
+    }
+    Ok(())
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+#[allow(clippy::needless_pass_by_value)] // Consuming the private Started capability is intentional.
+pub(super) fn produce_lock_spend_bundle(
+    started: super::protocol_vault_async::state_leader_lock_spend::StartedLockSpendBundle<'_>,
+) -> Result<(Zeroizing<Vec<u8>>, [u8; 196])> {
+    let bytes = *started
+        .statement()
+        .map_err(|_| Error("lock spend B2 missing"))?;
+    if !bytes.starts_with(DOMAIN)
+        || bytes[57..61] != 7u32.to_be_bytes()
+        || bytes[61..64] != [1, 1, 2]
+    {
+        return Err(Error("lock spend B2 context"));
+    }
+    let (compact, values) =
+        super::protocol_vault_async::plain_refund::sign_lock_spend_compact(&started)
+            .map_err(|_| Error("lock spend plain nonce bundle"))?;
+    let x = canonical(started.key())?;
+    let signer: [u8; 33] = bytes[318..351].try_into().expect("fixed");
+    if encode(ProjectivePoint::GENERATOR * x)? != signer {
+        return Err(Error("lock spend original KAL differs"));
+    }
+    let input = Input {
+        x: Zeroizing::new(x),
+        statement: bytes,
+        signer,
+        encryption: bytes[351..384].try_into().expect("fixed"),
+        message: bytes[384..416].try_into().expect("fixed"),
+    };
+    let ct = produce_guarded(&input, None, &values)?;
+    Ok((compact, ct))
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(in crate::basicswap) fn validate_stored_lock_nonces(
+    key: &[u8],
+    b2: &[u8],
+    ct: &[u8],
+    values: &[Zeroizing<Scalar>; 3],
+) -> Result<()> {
+    let x = Zeroizing::new(canonical(key)?);
+    let b: [u8; 32] = Sha256::digest(b2).into();
+    let m = nonzero_message(
+        b2.get(384..416)
+            .ok_or(Error("B2 missing message"))?
+            .try_into()
+            .map_err(|_| Error("B2 message"))?,
+    )?;
+    let k = nonce(&x, &m, K_TAG, &b)?;
+    let r1 = encode(ProjectivePoint::GENERATOR * *k)?;
+    let r2 = encode(point(b2.get(351..384).ok_or(Error("B2 missing recipient"))?)? * *k)?;
+    let mut h = Sha256::new();
+    h.update(b);
+    h.update(r1);
+    h.update(r2);
+    let w = nonce(&x, &m, W_TAG, &h.finalize().into())?;
+    lock_bundle_collisions(&k, &w, values)?;
+    if ct.get(..33) != Some(r1.as_slice())
+        || ct.get(33..66) != Some(r2.as_slice())
+        || ct.get(98..131) != Some(encode(ProjectivePoint::GENERATOR * *w)?.as_slice())
+        || ct.get(131..164) != Some(encode(point(&b2[351..384])? * *w)?.as_slice())
+    {
+        return Err(Error("stored lock spend nonce points differ"));
+    }
+    Ok(())
+}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+std::thread_local! {static LOCK_COLLISION:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+pub(super) fn force_lock_collision(n: u8) {
+    LOCK_COLLISION.with(|v| v.set(n));
+}
+
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+#[test]
+fn native_lock_spend_all_adaptor_plain_nonce_pairs() {
+    let values = [
+        Zeroizing::new(Scalar::from(3u64)),
+        Zeroizing::new(Scalar::from(5u64)),
+        Zeroizing::new(Scalar::from(7u64)),
+    ];
+    let k = Scalar::from(11u64);
+    let w = Scalar::from(13u64);
+    assert!(lock_bundle_collisions(&k, &w, &values).is_ok());
+    for case in 1..=14 {
+        force_lock_collision(case);
+        assert!(lock_bundle_collisions(&k, &w, &values).is_err());
+    }
 }
