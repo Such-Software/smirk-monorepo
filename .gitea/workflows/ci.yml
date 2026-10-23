@@ -610,6 +610,9 @@ jobs:
       - name: Messaging replies and identity (fundless Chromium)
         run: npx playwright test -c packages/e2e/playwright.layout.config.ts messages.spec.ts --project=chromium
 
+      - name: Approval layout (fundless Chromium and Firefox)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
+
       - name: Desktop sidebar layout (fundless)
         run: npm run test:layout -w @smirk/e2e -- --project chromium --grep 'desktop sidebar'
 

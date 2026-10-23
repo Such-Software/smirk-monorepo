@@ -217,15 +217,14 @@ export function ApprovalScreen({
   }, [request]);
 
   return (
-    // Natural-height stack: let content size to its actual size.
-    // Earlier this used `minHeight: 100vh` with a `flex:1` spacer to
-    // pin actions to the bottom; in the chrome.windows.create popup
-    // (640px tall, much taller than the prompt body) the spacer
-    // grew to push the Deny/Approve buttons out the bottom edge.
-    // No spacer + no minHeight = actions sit immediately below the
-    // body, popup window auto-fits.
     <div
+      class="smirk-approval-screen"
       style={{
+        width: '100%',
+        maxWidth: '100%',
+        minWidth: 0,
+        alignSelf: 'flex-start',
+        overflowWrap: 'anywhere',
         padding: 16,
         display: 'flex',
         flexDirection: 'column',
@@ -271,28 +270,42 @@ export function ApprovalScreen({
 }
 
 function OriginHeader({ origin }: { origin: ApprovalOrigin }) {
+  const [failedFavicon, setFailedFavicon] = useState<string | null>(null);
+  const favicon = origin.favicon;
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-      {origin.favicon ? (
+    <div class="smirk-approval-origin" style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+      {favicon && failedFavicon !== favicon ? (
         <img
-          src={origin.favicon}
+          src={favicon}
+          onError={() => setFailedFavicon(favicon)}
           alt=""
           width={32}
           height={32}
-          style={{ borderRadius: 6, background: 'var(--smirk-bg-sunken)' }}
+          style={{ flexShrink: 0, objectFit: 'contain', borderRadius: 6, background: 'var(--smirk-bg-sunken)' }}
         />
       ) : (
         <div
+          class="smirk-approval-origin-placeholder"
+          aria-hidden="true"
           style={{
+            flexShrink: 0,
+            display: 'grid',
+            placeItems: 'center',
+            color: 'var(--smirk-fg-muted)',
             width: 32,
             height: 32,
             borderRadius: 6,
             background: 'var(--smirk-bg-sunken)',
             border: '1px solid var(--smirk-border)',
           }}
-        />
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" />
+          </svg>
+        </div>
       )}
-      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0 }}>
         {origin.siteName && (
           <div
             style={{
@@ -819,7 +832,7 @@ function ApprovalActions({
   nostrPerOrigin: boolean;
 }) {
   return (
-    <div style={{ display: 'flex', gap: 8 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: 8 }}>
       <Button variant="secondary" onClick={() => !busy && onDeny()} disabled={busy}>
         {busy ? 'Working…' : 'Deny'}
       </Button>
