@@ -65,6 +65,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check WASM fixture dependency locks
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_cargo_fixture_lock_parity.py
+          python3 scripts/check-cargo-fixture-lock-parity.py --workspace-lock Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-otves-arithmetic/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-dleag-primitives/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.lock
+
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
