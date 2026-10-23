@@ -273,6 +273,8 @@ pub(in crate::basicswap) struct LeaderPublicContext {
     pub(in crate::basicswap) destination: [u8; 20],
     pub(in crate::basicswap) checked_at: u64,
     pub(in crate::basicswap) deadline: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::basicswap) admission_valid_until: Option<u64>,
 }
 pub(in crate::basicswap) struct AdmittedLeaderBid {
     pub(in crate::basicswap) session: ImmutableSession,
@@ -290,6 +292,21 @@ impl AdmittedLeaderBid {
         proof: VerifiedNegotiatedDleag,
         now: u64,
     ) -> Result<Self> {
+        Self::new_policy(route, maker, template, parent, proof, now, None)
+    }
+    pub(super) fn new_initial_trade<S: crate::basicswap::outbox::CheckpointStore, C: crate::basicswap::outbox::owned_offer::OwnerContext>(
+        owner: &crate::basicswap::outbox::owned_offer::OwnedResponderMessaging<S, C>,
+        maker: MakerApproval, template: LeaderTemplateApproval, parent: AuthenticatedNegotiation,
+        proof: VerifiedNegotiatedDleag, now: u64,
+    ) -> Result<Self> {
+        let cutoff = owner.initial_trade_cutoff().ok_or(Failure::Identity)?;
+        if cutoff != maker.deadline { return Err(Failure::Identity); }
+        Self::new_policy(owner.route(), maker, template, parent, proof, now, Some(cutoff))
+    }
+    // Ownership of the authenticated parent and proof is consumed by this admission.
+    #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+    fn new_policy(route: &FrozenResponderRoute, maker: MakerApproval, template: LeaderTemplateApproval,
+        parent: AuthenticatedNegotiation, proof: VerifiedNegotiatedDleag, now: u64, cutoff: Option<u64>) -> Result<Self> {
         template.validate(&maker)?;
         let NegotiationPayload::Bid(b) = parent.payload() else {
             return Err(Failure::Identity);
@@ -354,6 +371,8 @@ impl AdmittedLeaderBid {
         scope.update(template.commitment());
         scope.update(parent.id());
         scope.update(proof.proof_sha256());
+        let admission_valid_until = cutoff.map(|_| deadline);
+        let deadline = cutoff.unwrap_or(deadline);
         let session = ImmutableSession::new(
             maker.wallet,
             scope.finalize().into(),
@@ -384,6 +403,7 @@ impl AdmittedLeaderBid {
             destination,
             checked_at: now,
             deadline,
+            admission_valid_until,
         };
         let admitted = Self {
             session,
@@ -421,6 +441,7 @@ pub(super) struct LeaderLiveContext<C> {
     maker: [u8; 32],
     plan: [u8; 32],
     generation: u64,
+    admission_valid_until: Option<u64>,
 }
 impl<C: LeaderHostContext> LeaderLiveContext<C> {
     pub(super) fn new(host: Rc<C>, a: &AdmittedLeaderBid, generation: u64) -> Self {
@@ -431,6 +452,7 @@ impl<C: LeaderHostContext> LeaderLiveContext<C> {
             maker: a.public.maker.commitment(),
             plan: a.public.template.commitment(),
             generation,
+            admission_valid_until: a.public.admission_valid_until,
         }
     }
 }
@@ -447,6 +469,7 @@ impl<C: LeaderHostContext> LiveContext for LeaderLiveContext<C> {
             || o.generation != self.generation
             || p.generation != self.generation
             || p.now < o.now
+            || self.admission_valid_until.is_some_and(|until| p.now >= until)
         {
             return Err(Failure::Identity);
         }

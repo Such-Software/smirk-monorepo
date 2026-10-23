@@ -114,3 +114,10 @@ test('leader runner requires its explicit fixture mode and preserves prior admis
   assert.doesNotThrow(()=>admitOwnerExports(leader,{leaderPreparation:true}));
   for(const options of [{},{messaging:true}])assert.throws(()=>admitOwnerExports(leader,options),safe);
 });
+
+test('trade lifetime runner requires its closed explicit mode and preserves old leader admission',()=>{
+ const options=admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--trade-lifetime'],{});
+ assert.ok(options.tradeLifetime&&options.leaderPreparation);
+ assert.ok(!admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-preparation'],{}).tradeLifetime);
+ assert.throws(()=>admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--trade-lifetime','--fund'],{}));
+});

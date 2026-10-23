@@ -16,16 +16,17 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();
 let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','complete']);
+const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','complete']);
 
 export function admit(args, env = process.env) {
   storageAdmission([], env);
-  const leaderPreparation=args.length===5&&args[4]==='--leader-preparation';
+  const tradeLifetime=args.length===5&&args[4]==='--trade-lifetime';
+  const leaderPreparation=tradeLifetime||(args.length===5&&args[4]==='--leader-preparation');
   const messaging=args.length===11 && args[4]==='--owned-messaging' && args[5]==='--python' && args[7]==='--reference' && args[9]==='--native-test-binary' && [args[6],args[8],args[10]].every(isAbsolute);
   if ((!messaging && !leaderPreparation && args.length !== 4) || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
-  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
+  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 export function allowedRequest(url, origin) {
   try {
@@ -90,7 +91,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=`import {${options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase};`;
+  const source=`import {${options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;

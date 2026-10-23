@@ -38,7 +38,7 @@ impl OwnerContext for Lifetime {
         let now = self.now.get();
         if !self.live.get()
             || now < self.last.get()
-            || now >= 130
+            || now >= if self.binding.is_initial_trade() { self.binding.deadline() } else { 130 }
             || (self.initialized.get() && self.store.check_authority().is_err())
         {
             self.live.set(false);
@@ -224,8 +224,13 @@ type Setup = (
     Rc<RefCell<Backend>>,
     Zeroizing<[u8; 32]>,
 );
-fn setup() -> Setup {
-    let binding = binding();
+fn setup() -> Setup { setup_policy(false) }
+fn setup_policy(trade: bool) -> Setup {
+    let binding = if trade {
+        #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
+            claim["mode"] = "create-trade".into(); OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
+        #[cfg(not(test))] { panic!("initial trade scheduler is native test only") }
+    } else { binding() };
     let backend = Rc::new(RefCell::new(Backend::new()));
     let store = OutboxStore::new(FakeStore(backend.clone()), &binding);
     let life = Rc::new(Lifetime {
@@ -246,14 +251,12 @@ fn setup() -> Setup {
     assert!(*sibling != *protector);
     let journal = run(
         &backend,
-        Outbox::create_owned(
-            store,
-            protector,
-            life.binding.namespace(),
-            maker.clone(),
-            life.as_ref(),
-            &mut rng,
-        ),
+        async {
+            if let Some(policy) = life.binding.take_initial_trade_policy() {
+                assert!(life.binding.take_initial_trade_policy().is_none());
+                Outbox::create_owned_trade(store, protector, life.binding.namespace(), maker.clone(), life.as_ref(), &mut rng, policy).await
+            } else { Outbox::create_owned(store, protector, life.binding.namespace(), maker.clone(), life.as_ref(), &mut rng).await }
+        },
     )
     .expect("fixed original create");
     life.initialized.set(true);
@@ -279,8 +282,9 @@ type ActorSetup = (
     Rc<RefCell<Backend>>,
     Rc<RefCell<Backend>>,
 );
-fn actor() -> ActorSetup {
-    let (bridge, life, outbox, sibling) = setup();
+fn actor() -> ActorSetup { actor_policy(false) }
+fn actor_policy(trade: bool) -> ActorSetup {
+    let (bridge, life, outbox, sibling) = if trade { setup_policy(true) } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
     let request = request(&offer.wire, 100).expect("authenticated CONNECT");
     let ack = run(&outbox, bridge.answer(request)).expect("original ACK");
@@ -320,6 +324,34 @@ fn actor() -> ActorSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn initial_trade_constructs_once_with_separate_authenticated_admission_cutoff() {
+        let (actor, life, backend, outbox) = actor_policy(true);
+        assert_eq!(match &actor.0.engine.borrow().as_ref().unwrap().flavor { StateEngine::LeaderV3(v) => v.admission.session.deadline, _ => panic!("leader") }, 10000);
+        assert!(matches!(run(&backend, actor.begin(Request::CreateV3).unwrap()), Ok(PublicResult::LeaderCreated { .. })));
+        let PublicResult::LeaderPreview(preview) = run(&backend, actor.begin(Request::LeaderPreview).unwrap()).unwrap() else { panic!("preview") };
+        assert_eq!(preview.valid_until, 130);
+        life.now.set(130);
+        assert!(run(&backend, actor.begin(Request::LeaderPreview).unwrap()).is_err());
+        run(&backend, actor.quiesce_and_release()).unwrap();
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
+    #[test]
+    fn initial_trade_admission_expiry_after_applied_create_suppresses_terminal_success() {
+        let (actor, life, backend, outbox) = actor_policy(true);
+        let mut work = Box::pin(actor.begin(Request::CreateV3).unwrap());
+        let mut applied = false;
+        for _ in 0..16384 {
+            assert!(poll(work.as_mut()).is_pending());
+            if backend.borrow().jobs.iter().any(|job| job.command.kind == Kind::Commit && job.phase == Phase::Applied) { applied = true; break; }
+            backend.borrow_mut().advance();
+        }
+        assert!(applied);life.now.set(130);
+        assert!(run(&backend, work).is_err());
+        assert!(actor.begin(Request::LeaderPreview).is_err());
+        run(&backend, actor.quiesce_and_release()).unwrap();
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
     #[test]
     fn owned_leader_preparation_same_owner_public_preview_matches_committed_graph() {
         let (actor, life, backend, outbox) = actor();

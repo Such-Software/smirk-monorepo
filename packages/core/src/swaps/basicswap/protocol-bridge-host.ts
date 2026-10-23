@@ -1,7 +1,10 @@
 import { sha256 } from '@noble/hashes/sha256';
-import { concatBytes } from '@noble/hashes/utils';
+import { bytesToHex, concatBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
+import { Transaction } from '@scure/btc-signer';
+import { assertLtcSpendLease, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation } from '../../payments/utxo-spend-ledger';
+import type { UnlockedWallet } from '../../keystore';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
 
 const MAX_U64 = (1n << 64n) - 1n;
@@ -16,7 +19,10 @@ interface State {
   readonly supervisor: ProtocolStorageSupervisor;
   readonly admission: ProtocolAdmission;
   stopped: boolean;
-  leader?: { parent: State; approval: Uint8Array; plan: Uint8Array };
+  leader?: { parent: State; approval: Uint8Array; plan: Uint8Array; trade?: CreatedLeaderTerms };
+  committedDigest?: Uint8Array;
+  readbackDigest?: Uint8Array;
+  createdCompleted?: boolean;
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
   readonly session: Uint8Array;
@@ -28,6 +34,35 @@ interface State {
   grant?: ProtocolGrant;
   fence: Uint8Array | null;
   retirement?: Promise<void>;
+}
+/** Only the fixed original controller supplies these immutable selection facts. */
+export interface CreatedLeaderTerms {
+  readonly wallet: UnlockedWallet;
+  readonly lease: LtcSpendLease;
+  readonly inputs: readonly LtcPlanInput[];
+  readonly amountAtoms: string;
+  readonly change: Readonly<{ script: string; valueAtoms: string }> | null;
+  readonly maxFeeAtoms: string;
+  readonly feeRate: number;
+  assertOwner(): void;
+  assertAction(): number;
+}
+export interface CreatedLeaderBinding { readonly type: 'committed-created-leader' }
+interface CreatedBindingState {
+  lease: LtcSpendLease;
+  plan: LtcSpendPlan;
+  association: ProtocolReservationAssociation;
+  assertOwner(): void;
+  assertAction(): void;
+}
+const createdBindings = new WeakMap<CreatedLeaderBinding, CreatedBindingState>();
+/** Relative core consumer only, not a package export or a mint. */
+export function consumeCreatedLeaderBinding(binding: CreatedLeaderBinding, lease: LtcSpendLease): CreatedBindingState {
+  const state = createdBindings.get(binding);
+  if (!state || state.lease !== lease) throw refused();
+  state.assertOwner(); state.assertAction(); lease.assertCurrent();
+  createdBindings.delete(binding);
+  return state;
 }
 const hosts = new WeakMap<object, State>();
 // Caller/WASM reachability is not the terminal-I/O lifetime. A timed-out drain
@@ -172,8 +207,12 @@ export function loadUnderGrant(host: ProtocolBridgeHost, operation: bigint, name
 export function readbackUnderGrant(host: ProtocolBridgeHost, operation: bigint, namespace: Uint8Array, fence: Uint8Array) {
   return invoke(host, operation, namespace, state => {
     const grant = bound(state, namespace, fence)!;
-    return async () => Object.freeze({ ...common(state, operation, 'readback'),
-      ciphertext: copyBytes(await state.supervisor.readbackUnderGrant(grant, operation), 40, MAX_PROTOCOL_BYTES) });
+    return async () => {
+      const ciphertext = copyBytes(await state.supervisor.readbackUnderGrant(grant, operation), 40, MAX_PROTOCOL_BYTES);
+      const digest = sha256(ciphertext);
+      if (state.committedDigest && sameBytes(digest, state.committedDigest)) state.readbackDigest = digest;
+      return Object.freeze({ ...common(state, operation, 'readback'), ciphertext });
+    };
   });
 }
 export function compareReplace(host: ProtocolBridgeHost, operation: bigint, namespace: Uint8Array, fence: Uint8Array,
@@ -186,6 +225,7 @@ export function compareReplace(host: ProtocolBridgeHost, operation: bigint, name
       const ack = await state.supervisor.compareReplace(grant, operation, previous, next);
       if (ack.operation !== operation || !sameBytes(ack.epoch, state.epoch) || !sameBytes(ack.namespace, state.namespace)
         || !state.fence || !sameBytes(ack.fence, state.fence)) throw new ProtocolStoreError('OutcomeUnknown', operation, 'fence');
+      state.committedDigest = copyBytes(ack.digest, 32); delete state.readbackDigest;
       return Object.freeze({ ...common(state, operation, 'committed'), digest: copyBytes(ack.digest, 32) });
     };
   });
@@ -209,7 +249,7 @@ export async function quiesceAndRelease(host: ProtocolBridgeHost, operation: big
 
 /** Fixed controller continuation. The original claimed outbox grant is mandatory. */
 export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, session: Uint8Array, approval: Uint8Array,
-  plan: Uint8Array, admission: ProtocolAdmission): ProtocolBridgeHost {
+  plan: Uint8Array, admission: ProtocolAdmission, trade?: CreatedLeaderTerms): ProtocolBridgeHost {
   const parent = owner(parentHost);
   try {
     if (!parent.grant || parent.stopped || parent.leader) throw refused();
@@ -219,7 +259,14 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
     const namespace = sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v3\0'), identity));
     const child = createProtocolBridgeHost(namespace, identity, parent.generation, admission);
     const state = owner(child, false);
-    state.leader = { parent, approval: maker, plan: template };
+    if (trade) {
+      assertLtcSpendLease(trade.lease, trade.wallet);
+      if (trade.lease.mode !== 'ledger') throw refused();
+      trade.assertOwner(); trade.assertAction();
+    }
+    state.leader = { parent, approval: maker, plan: template, ...(trade ? { trade: Object.freeze({ ...trade,
+      inputs: Object.freeze(trade.inputs.map(input => Object.freeze({ ...input }))),
+      change: trade.change ? Object.freeze({ ...trade.change }) : null }) } : {}) };
     parent.supervisor.checkLive(parent.grant);
     if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
     return child;
@@ -237,4 +284,52 @@ export function leaderSnapshot(host: ProtocolBridgeHost) {
       deadline: state.deadline, now: BigInt(state.now), ownerScope: new Uint8Array(linked.parent.namespace),
       ownerApproval: new Uint8Array(linked.approval), planCommitment: new Uint8Array(linked.plan) });
   } catch (error) { stop(state); if (linked) stop(linked.parent); throw error; }
+}
+
+/** Fixed WASM completion import. The original controller never receives a label minter. */
+export function completeLeaderCreated(host: ProtocolBridgeHost, value: unknown): CreatedLeaderBinding {
+  const state = owner(host), linked = state.leader, terms = linked?.trade;
+  if (!linked || !terms || state.createdCompleted || !state.fence || !state.grant || !state.readbackDigest
+    || !state.committedDigest || !sameBytes(state.readbackDigest, state.committedDigest)) throw refused();
+  terms.assertOwner(); const now = terms.assertAction(); assertLtcSpendLease(terms.lease, terms.wallet);
+  leaderSnapshot(host);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw refused();
+  const p = value as Record<string, unknown>;
+  const hash = (key: string): string => {
+    const v = p[key]; if (typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) throw refused(); return v;
+  };
+  if (p.schema !== 1 || p.tag !== 'leader-prepared' || p.fundingReady !== false || p.lockVout !== 0
+    || hash('session32') !== bytesToHex(state.session) || hash('storeNamespace32') !== bytesToHex(state.namespace)
+    || hash('ownerScope32') !== bytesToHex(linked.parent.namespace) || hash('makerApproval32') !== bytesToHex(linked.approval)
+    || hash('templateCommitment32') !== bytesToHex(linked.plan) || hash('checkpointDigest32') !== bytesToHex(state.readbackDigest)
+    || typeof p.checkpointRevision !== 'string' || (!/^[1-9][0-9]{0,19}$/.test(p.checkpointRevision) || BigInt(p.checkpointRevision) > (1n << 64n)-1n)
+    || typeof p.validUntil !== 'number' || !Number.isSafeInteger(p.validUntil) || now >= p.validUntil
+    || p.validUntil > Number(state.deadline)) throw refused();
+  const raw = p.unsignedLock;
+  if (!Array.isArray(raw) || raw.length < 10 || raw.length > 32768 || raw.some(v => !Number.isInteger(v) || v < 0 || v > 255)) throw refused();
+  const wire = Uint8Array.from(raw), tx = Transaction.fromRaw(wire, { allowUnknownOutputs: true });
+  if (tx.version !== 2 || tx.lockTime !== 0 || bytesToHex(tx.unsignedTx) !== bytesToHex(wire)
+    || tx.inputsLength !== terms.inputs.length || tx.outputsLength !== (terms.change ? 2 : 1)) throw refused();
+  for (let n = 0; n < terms.inputs.length; n++) {
+    const actual = tx.getInput(n), expected = terms.inputs[n]!;
+    if (!actual.txid || bytesToHex(actual.txid) !== expected.txid || actual.index !== expected.vout || actual.sequence !== expected.sequence
+      || (actual.finalScriptSig?.length ?? 0) !== 0 || (actual.finalScriptWitness?.length ?? 0) !== 0) throw refused();
+  }
+  const outputs = Array.from({ length: tx.outputsLength }, (_, n) => {
+    const output = tx.getOutput(n); if (!output.script || output.amount === undefined) throw refused();
+    return { script: bytesToHex(output.script), valueAtoms: String(output.amount) };
+  });
+  if (!/^0020[0-9a-f]{64}$/.test(outputs[0]!.script) || outputs[0]!.valueAtoms !== terms.amountAtoms
+    || (terms.change && (outputs[1]!.script !== terms.change.script || outputs[1]!.valueAtoms !== terms.change.valueAtoms))) throw refused();
+  const plan = validateLtcSpendPlan({ schema: 1, version: 2, lockTime: 0, inputs: terms.inputs, outputs,
+    amountAtoms: terms.amountAtoms, feeAtoms: terms.maxFeeAtoms, feeRate: terms.feeRate });
+  const association: ProtocolReservationAssociation = Object.freeze({ ownerScope: hash('ownerScope32'), makerApproval: hash('makerApproval32'),
+    session: hash('session32'), graph: hash('graphDigest32'), template: hash('templateCommitment32'), namespace: hash('storeNamespace32'),
+    checkpoint: hash('checkpointDigest32'), checkpointRevision: p.checkpointRevision });
+  terms.assertOwner(); terms.assertAction(); terms.lease.assertCurrent();
+  state.createdCompleted = true;
+  const binding: CreatedLeaderBinding = Object.freeze({ type: 'committed-created-leader' });
+  createdBindings.set(binding, { lease: terms.lease, plan, association, assertOwner: terms.assertOwner,
+    assertAction: () => { terms.assertAction(); } });
+  return binding;
 }

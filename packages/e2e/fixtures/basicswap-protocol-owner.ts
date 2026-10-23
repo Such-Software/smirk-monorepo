@@ -149,7 +149,10 @@ export async function run(stock?:StockPacket):Promise<string[]>{
 }
 
 /** Actual disposable custody through Created and durable unsigned reservation only. */
-export async function runLeaderPreparation():Promise<string[]> {
+export function runTradeLifetime():Promise<string[]> { return runLeaderPreparation(true); }
+export async function runLeaderPreparation(trade=false):Promise<string[]> {
+ const wall=Date.now.bind(Date),mono=performance.now.bind(performance);let offset=0,monoOffset=0;let frozen:number|undefined;
+ if(trade){Date.now=()=>(frozen??wall())+offset;Object.defineProperty(performance,'now',{configurable:true,value:()=>mono()+offset+monoOffset});}
  memoryChrome();const properties:string[]=[];
  const walletBytes=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(walletBytes.ok,'Wallet WASM unavailable.');await initialize(await walletBytes.arrayBuffer());
  const native=await import('@smirk/internal/protocol-owner-wasm') as Awaited<typeof import('@smirk/internal/protocol-owner-wasm')>&{
@@ -183,18 +186,20 @@ export async function runLeaderPreparation():Promise<string[]> {
   const config={url:'https://public-fixture.invalid/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
   await walletKeystore.installLtcSpendLedger(wallet);
   const provider=new SmirkUtxoProvider('ltc',api),inputTxid=bytesToHex(Uint8Array.from({length:32},(_,index)=>index));
-  provider.listOutputs=async address=>({data:{asset:'ltc',address,utxos:[{txid:inputTxid,vout:300,value:200000,height:1}]}});
+  provider.listOutputs=async address=>({data:{asset:'ltc',address,utxos:[{txid:inputTxid,vout:300,value:200000,height:1},...(trade?[{txid:inputTxid,vout:301,value:200000,height:1},{txid:inputTxid,vout:302,value:200000,height:1}]:[])]}});
   provider.broadcast=async()=>{posts++;throw new Error('Fundless fixture refuses broadcast.');};chainProviders.setUtxo('ltc',provider);
   await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
-  phase='leader_initialize';const initializing=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
+  phase='leader_initialize';const initializing=(trade?owner.createTradeOwnedJournal:owner.createOwnedJournal)(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
   check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
   phase='leader_offer';const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
-  phase='leader_connect';const connect=native.owned_messaging_peer_request(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ack=await handle.answerConnectOnce!(connect);
+  if(trade){await rejected(handle.answerConnectOnce!(new Uint8Array(72*1024+1)),owner,'peer');check(!document.querySelector('[data-testid="protocol-stage-confirm"]'),'Oversized peer input reached consent.');offset+=31000;}
+  phase='leader_connect';const connect=native.owned_messaging_peer_request(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
   check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
+  if(trade)offset+=31000;
   phase='leader_bid';const frames=native.owned_leader_peer_bid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
   check(frames.length===5,'Authenticated Bid split count differs.');
   phase='leader_create';const building=handle.prepareLeaderOnce!(frames[0]!,frames.slice(1));await button('protocol-leader-confirm');await approvePassword();const preview=await building;
-  check(preview.tag==='leader-prepared'&&!preview.fundingReady&&preview.validUntil<=ack.validUntil&&preview.validUntil>Math.floor(Date.now()/1000),'Original preparation lifetime differs.');
+  check(preview.tag==='leader-prepared'&&!preview.fundingReady&&preview.validUntil<=(trade?ack.semanticDeadline:ack.validUntil)&&preview.validUntil>Math.floor(Date.now()/1000),'Original preparation lifetime differs.');
   check(preview.ownerScope32===handle.descriptor.storeNamespace32&&preview.makerApproval32===handle.descriptor.approvalCommitment32,'Retained owner binding differs.');
   check(preview.reservation.walletFingerprint===wallet.fingerprint&&preview.lockVout===0&&!Object.hasOwn(handle,'submit')&&!Object.hasOwn(preview,'submit'),'Public preview exposed funding authority.');
   const codec=await walletKeystore.captureLtcLedgerCodec(wallet),ledger=await new Promise<Parameters<typeof codec.open>[0]>((resolve,reject)=>{
@@ -209,14 +214,145 @@ export async function runLeaderPreparation():Promise<string[]> {
   const committed=await records();check(committed.has(handle.descriptor.storeNamespace32)&&committed.has(preview.storeNamespace32),'Independent original and actor records absent.');
   check(signs===0&&posts===0,'Fundless preparation signed or broadcast.');
   await rejected(handle.prepareLeaderOnce!(frames[0]!,frames.slice(1)),owner,'capability');
+  if(trade)properties.push('fresh ACK and CreateV3 grants work after each prior 30-second handoff stage expired, while original wire admission remains live');
   properties.push('genuine initialized wallet retains the original OFFER/ACK responder through authenticated Bid and four public-proof splits into CreateV3');
   properties.push('actual enrolled exclusive selection lease persists exact complete unsigned plan before copied public preview; no sign or broadcast');
-  properties.push('original preparation deadline bounds public graph and independent actor grant; repeated preparation cannot mint authority');
+  properties.push(trade?'original wire admission bounds the initial graph projection; a longer immutable cutoff does not refresh prior evidence':'original preparation deadline bounds public graph and independent actor grant; repeated preparation cannot mint authority');
   properties.push('public graph digest '+preview.graphDigest32);
-  phase='leader_close';await handle.close();handle=undefined;
+  if(trade){
+   phase='trade_adoption';
+   const originalId=operation!.id,originalPlan=operation!.planDigest,originalAuthority=JSON.stringify(operation!.authority),originalGraph=preview.graphDigest32;
+   const held=await navigator.locks.query();check(!held.held?.some(value=>value.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Reservation retained the selection lease.');
+   offset+=(Math.max(offer.semanticDeadline,offer.transportExpiresAt,ack.semanticDeadline,ack.transportExpiresAt)*1000-Date.now())+2000;
+   check(Date.now()>ack.validUntil*1000&&offset>90000,'Old stage and lease did not expire.');
+   const adopting=handle.adoptReservedUnsigned!();
+   await rejected(handle.adoptReservedUnsigned!(),owner,'busy');
+   await button('protocol-stage-confirm');await approvePassword();const adopted=await adopting;
+   check(!adopted.fundingReady&&adopted.operationId===originalId&&adopted.planDigest===originalPlan&&adopted.authorityCount===2,'Exact unsigned adoption differs.');
+   const db=await new Promise<IDBDatabase>((yes,no)=>{const r=indexedDB.open(LTC_LEDGER_DB,1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(new Error('Ledger reopen refused.'));});
+   const stored=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const tx=db.transaction('wallets'),r=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>yes(r.result);tx.onabort=()=>no(new Error('Ledger read aborted.'));});db.close();
+   const adoptedState=codec.open(stored),same=adoptedState.operations.find(value=>value.id===originalId);
+   check(same?.state==='ReservedUnsigned'&&!same.attempted&&same.wire===null&&same.txid===null&&same.planDigest===originalPlan
+     &&JSON.stringify(same.plan)===JSON.stringify(operation!.plan)&&JSON.stringify(same.authority)===originalAuthority
+     &&same.protocol?.association.graph===originalGraph&&same.protocol.adoptions.length===1,'Adoption changed original plan, graph or authority.');
+   check(signs===0&&posts===0,'Adoption signed or broadcast.');
+   properties.push('fresh named consent after original OFFER/ACK/stage and 90-second lease expiry adopts identical unsigned ID, graph, inputs and original authority with appended history');
+   properties.push('concurrent unsigned adoption refuses busy; no submit, release, signing or dispatch capability escapes');
+   phase='trade_unknown';
+   const put=IDBObjectStore.prototype.put,get=IDBObjectStore.prototype.get;let adoptedWrite=false,abortedReadback=false;
+   IDBObjectStore.prototype.put=function(value:unknown,...args:Parameters<typeof put> extends [unknown,...infer R]?R:never){
+    const request=put.call(this,value,...args);
+    if(this.transaction.db.name===LTC_LEDGER_DB&&(value as {revision?:number})?.revision===adoptedState.revision+2)adoptedWrite=true;
+    return request;
+   };
+   IDBObjectStore.prototype.get=function(...args:Parameters<typeof get>){
+    const request=get.apply(this,args);
+    if(this.transaction.db.name===LTC_LEDGER_DB&&this.transaction.mode==='readonly'&&adoptedWrite&&!abortedReadback){abortedReadback=true;this.transaction.abort();}
+    return request;
+   };
+   try{const uncertain=handle.adoptReservedUnsigned!();await button('protocol-stage-confirm');await approvePassword();await rejected(uncertain,owner);}
+   finally{IDBObjectStore.prototype.put=put;IDBObjectStore.prototype.get=get;}
+   check(abortedReadback,'Adoption readback fault did not execute.');
+   await rejected(handle.adoptReservedUnsigned!(),owner);await handle.close();handle=undefined;
+   const observed=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const r=indexedDB.open(LTC_LEDGER_DB,1);r.onerror=()=>no(new Error('Ledger observation refused.'));r.onsuccess=()=>{const d=r.result,tx=d.transaction('wallets'),row=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{d.close();yes(row.result);};tx.onabort=()=>{d.close();no(new Error('Ledger observation aborted.'));};};});
+   const uncertainState=codec.open(observed),retained=uncertainState.operations.find(value=>value.id===originalId);
+   check(uncertainState.operations.length===adoptedState.operations.length&&retained?.planDigest===originalPlan&&retained.state==='ReservedUnsigned'
+    &&retained.wire===null&&!retained.attempted&&retained.protocol?.adoptions.length===2,'Unknown adoption replaced or released original holds.');
+   properties.push('actual applied adoption followed by aborted readback exposes no grant, retains the exact original record and refuses replacement or automatic retry');
+   phase='trade_backend';
+   let opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   phase='trade_backend_initialized';api.setBaseUrl(config.url+'/other');api.setBaseUrl(config.url);
+   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'backend');phase='trade_backend_revoked';await handle.close();handle=undefined;
+   properties.push('actual backend A-B-A generation change cannot revive an initialized original trade owner');
+   phase='trade_provider';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setUtxo('ltc',provider);
+   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'backend');check(!document.querySelector('[data-testid="protocol-messaging-confirm"]'),'Replaced provider reached consent.');
+   await handle.close();handle=undefined;
+   properties.push('genuine provider A-B-A replacement restoring the same object and URL cannot revive the captured registry epoch');
+   phase='trade_close_expiry';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   const closeOfferWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const closeOffer=await closeOfferWork;
+   const closeAckWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(closeOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const closeAck=await closeAckWork;
+   const closeFrames=native.owned_leader_peer_bid(closeOffer.wire,closeAck.wire,BigInt(Math.floor(Date.now()/1000)));
+   frozen=wall();offset=Math.min(closeOffer.semanticDeadline,closeOffer.transportExpiresAt,closeAck.semanticDeadline,closeAck.transportExpiresAt)*1000-frozen-1000;
+   const requestLock=navigator.locks.request.bind(navigator.locks),lockDescriptor=Object.getOwnPropertyDescriptor(navigator.locks,'request');
+   const closeArrived=deferred(),closeDelivered=deferred();let closePaused=false,exposed=false;
+   Object.defineProperty(navigator.locks,'request',{configurable:true,value:(name:string,options:LockOptions,callback:(lock:Lock|null)=>Promise<unknown>)=>requestLock(name,options,async lock=>{
+    const result=await callback(lock);
+    if(name===`smirk-ltc-ledger-owner:${codec.namespace}`&&!closePaused){closePaused=true;closeArrived.resolve();await closeDelivered.promise;}
+    return result;
+   })});
+   let closeWork:Promise<unknown>|undefined;
+   try{
+    closeWork=handle.prepareLeaderOnce!(closeFrames[0]!,closeFrames.slice(1));void closeWork.then(()=>{exposed=true;},()=>{});
+    const denied=rejected(closeWork,owner,'clock');await button('protocol-leader-confirm');await approvePassword();await wait(()=>closePaused,'Real selection lease close did not pause.');
+    check(!exposed,'Preview escaped before genuine lease close.');
+    offset+=2000;closeDelivered.resolve();await denied;
+    check(!exposed&&signs===0&&posts===0,'Expired admission escaped after lease close.');
+   }finally{closeDelivered.resolve();if(lockDescriptor)Object.defineProperty(navigator.locks,'request',lockDescriptor);else Reflect.deleteProperty(navigator.locks,'request');if(closeWork)await closeWork.catch(()=>undefined);}
+   await handle.close();handle=undefined;frozen=undefined;
+   const heldAfterClose=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const r=indexedDB.open(LTC_LEDGER_DB,1);r.onerror=()=>no(new Error('Ledger observation refused.'));r.onsuccess=()=>{const d=r.result,tx=d.transaction('wallets'),row=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{d.close();yes(row.result);};tx.onabort=()=>{d.close();no(new Error('Ledger observation aborted.'));};};});
+   const afterClose=codec.open(heldAfterClose),heldPlan=afterClose.operations.find(value=>value.plan.inputs.some(input=>input.vout===301));
+   check(heldPlan?.state==='ReservedUnsigned'&&!heldPlan.attempted&&heldPlan.wire===null&&heldPlan.protocol?.adoptions.length===0,'Post-close refusal released the committed reservation.');
+   properties.push('admission crossing during genuine Web Lock lease-close suppresses the first preview after acknowledged reservation while preserving exact unsigned holds');
+   phase='trade_admission';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   const offerWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const expiringOffer=await offerWork;
+   const ackWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(expiringOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const expiringAck=await ackWork;
+   const expiringFrames=native.owned_leader_peer_bid(expiringOffer.wire,expiringAck.wire,BigInt(Math.floor(Date.now()/1000)));
+   frozen=wall();offset=Math.min(expiringOffer.semanticDeadline,expiringOffer.transportExpiresAt,expiringAck.semanticDeadline,expiringAck.transportExpiresAt)*1000-frozen-1000;
+   const complete=Object.getOwnPropertyDescriptor(IDBTransaction.prototype,'oncomplete')!,putRecord=IDBObjectStore.prototype.put,getRecord=IDBObjectStore.prototype.get;
+   let siblingKey:IDBValidKey|undefined,paused=false;const reads=new WeakSet<IDBTransaction>(),gate=deferred(),terminalDelivery=deferred();
+   IDBObjectStore.prototype.put=function(value:unknown,...args:Parameters<typeof putRecord> extends [unknown,...infer R]?R:never){
+    if(this.transaction.db.name===PROTOCOL_DB&&this.name==='records'&&args[0]!==handle!.descriptor.storeNamespace32)siblingKey=args[0];
+    return putRecord.call(this,value,...args);
+   };
+   IDBObjectStore.prototype.get=function(...args:Parameters<typeof getRecord>){
+    if(this.transaction.db.name===PROTOCOL_DB&&this.transaction.mode==='readonly'&&this.name==='records'&&siblingKey!==undefined&&args[0]===siblingKey)reads.add(this.transaction);
+    return getRecord.apply(this,args);
+   };
+   Object.defineProperty(IDBTransaction.prototype,'oncomplete',{...complete,set(this:IDBTransaction,callback:(e:Event)=>void){
+    complete.set!.call(this,(event:Event)=>{if(reads.has(this)&&!paused){paused=true;gate.resolve();void terminalDelivery.promise.then(()=>callback.call(this,event));}else callback.call(this,event);});
+   }});
+   let expiry:Promise<unknown>|undefined;
+   try{
+    expiry=handle.prepareLeaderOnce!(expiringFrames[0]!,expiringFrames.slice(1));const refused=rejected(expiry,owner);
+    await button('protocol-leader-confirm');await approvePassword();await wait(()=>paused,'Created readback did not pause.');
+    check(offset>90000,'Admission clock did not advance.');offset+=2000;terminalDelivery.resolve();await refused;
+   }finally{terminalDelivery.resolve();IDBObjectStore.prototype.put=putRecord;IDBObjectStore.prototype.get=getRecord;Object.defineProperty(IDBTransaction.prototype,'oncomplete',complete);if(expiry)await expiry.catch(()=>undefined);}
+   await handle.close();handle=undefined;frozen=undefined;
+   properties.push('actual Created readback terminal delivery after original wire admission expiry suppresses preview while the fresh 30-second stage and immutable trade cutoff still permit time');
+   phase='trade_monotonic';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   const monotonicGate=terminal('readwrite',1);let unexpectedOffer=false;
+   try{
+    const interrupted=handle.prepareOfferOnce!(native.owned_messaging_discovery());void interrupted.then(()=>{unexpectedOffer=true;},()=>{});const denied=rejected(interrupted,owner);
+    await button('protocol-messaging-confirm');await approvePassword();await monotonicGate.occurred;
+    monoOffset+=31000;monotonicGate.release();await denied;check(!unexpectedOffer,'Expired monotonic stage exposed an offer.');
+   }finally{monotonicGate.restore();}
+   await handle.close();const expiredStageOwner=handle;handle=undefined;monoOffset-=31000;
+   await rejected(expiredStageOwner.answerConnectOnce!(new Uint8Array([1])),owner);
+   properties.push('actual applied offer I/O with only monotonic stage expiry exposes no frame and clock restoration cannot revive the consumed owner');
+   phase='trade_rollback';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   offset-=1000;monoOffset+=1000;
+   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'clock');
+   offset+=1000;monoOffset-=1000;
+   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner);await handle.close();handle=undefined;
+   properties.push('wall rollback with monotonic time preserved revokes the original actor before consent and restoration cannot revive it');
+   phase='trade_lock';
+   opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
+   const locked=handle;await walletKeystore.lock();await locked.close();handle=undefined;
+   const unlocked=await walletKeystore.unlock(password);check(unlocked!==wallet&&unlocked.fingerprint===wallet.fingerprint,'Actual wallet did not reopen.');
+   await rejected(locked.prepareOfferOnce!(native.owned_messaging_discovery()),owner);
+   properties.push('actual custody lock and fresh unlock cannot revive any old trade authoring handle');
+  }
+  phase='leader_close';if(handle)await handle.close();handle=undefined;
   check(await available(preview.ownerScope32)&&await available(preview.storeNamespace32),'Terminal close retained an original or actor grant.');
   const lockState=await navigator.locks.query();check(!lockState.held?.some(value=>value.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Terminal close retained wallet selection lease.');
   properties.push('terminal close drains original outbox, sibling actor and enrolled wallet lease; unsigned reservation remains durable');
+  if(!trade){
   phase='leader_late_initialize';
   const initializingLate=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializingLate;
   const offerLateWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offerLate=await offerLateWork;
@@ -248,6 +384,7 @@ export async function runLeaderPreparation():Promise<string[]> {
    handle=undefined;
   }finally{handoff.resolve();walletKeystore.beginLtcSpend=begin;if(preparation)await preparation;await lateLease?.close();}
 
+  }
   phase='complete';return properties;
- } finally {native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';}
+ } finally {native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';if(trade){Date.now=wall;Object.defineProperty(performance,'now',{configurable:true,value:mono});}}
 }

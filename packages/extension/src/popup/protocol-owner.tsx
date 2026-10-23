@@ -4,12 +4,12 @@ import { render } from 'preact';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { api, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { api, chainProviders, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { backendScope } from './backend-generation';
 import { authorizeOperation } from './operation-auth';
-import { createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
+import { smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy';
 export class ProtocolOwnerRefusal extends Error {
@@ -25,6 +25,7 @@ function refusal(error: unknown): ProtocolOwnerRefusal {
       'owner revoked','owner live context refused','owner live context differs','owner import already consumed','owner entropy unavailable','owner create unavailable','owner observation differs','owner canceled or changed',
       'owner storage conflict','owner storage lease lost','owner storage not submitted','owner storage terminal abort','owner storage outcome unknown',
       'owner claim bounds refused','owner claim schema refused','owner claim identity refused','owner identity encoding refused','owner integer encoding refused','owner integer overflow',
+      'initial trade owner differs','trade stage refused','trade stage already active','trade stage differs',
       'owner proposal missing','owner deadline differs','owner descriptor missing','owner observation identity differs','owner operation refused','owner descriptor bounds refused','owner descriptor schema refused','owner descriptor scope refused','owner descriptor binding refused',
       'MSG3 retained leader route or Bid differs','bound leader messaging expired or differs','fixed MSG4 fixture expired','fixed MSG4 fixture time differs','fixed original Bid differs','follower assembly missing','follower parent already retained','follower parent missing','leader owner admission differs','leader reserved timestamp differs','ordinary follower Bid required','owned ACK associations differ','owned ACK expired','owned ACK missing','owned SMSG identity differs','owned checkpoint missing','owned discovery key invalid','owned discovery length','owned event canonical identity differs','owned event content invalid','owned event decoding failed','owned event expiration differs','owned event signature invalid','owned event signature refused','owned messaging route alias','owned offer TTL overflow','owned offer approval changed or already used','owned offer authoring poisoned','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer creation context differs','owned offer entropy unavailable','owned offer exact readback differs','owned offer exceeds approval deadline','owned offer expired','owned offer key roles differ','owned offer lifetime overflow','owned offer live authority changed','owned offer missing','owned offer readback missing','owned offer record bounds differ','owned offer scalar draw exhausted','owned offer state required','owned offer stored key invalid','owned request does not match offer','owned request sender invalid','owned responder request differs','owned responder route alias','owned route key invalid','owned state scope or lifetime differs','owned taker key invalid','owned taker length','private MSG4 expired','private MSG4 time differs','responder checkpoint changed','responder checkpoint missing','responder owner poisoned','responder pin associations differ','verified follower missing','verified follower receipt differs','verified follower receipt missing','outbox encoding failed or checkpoint exceeds size limit','outbox length overflow','outbox entropy unavailable','outbox encryption failed','invalid outbox checkpoint length','outbox authentication failed','invalid outbox checkpoint',
       'owned state scope or lifetime differs','owned offer creation context differs','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer readback missing','owned offer exact readback differs','owned offer live authority changed','owned offer expired','owned offer authoring poisoned','owned checkpoint missing']);
@@ -96,25 +97,32 @@ function backendIdentity(url: string,style: string): Uint8Array {
   const length=new Uint8Array(4);new DataView(length.buffer).setUint32(0,text.length,false);
   return sha256(concatBytes(d('Smirk/native-backend-binding/v1'),length,text,new Uint8Array([style==='namespaced'?1:2])));
 }
+const tradeOwners=new Map<string,Session>();
 let ownerGeneration=0n;
 let promptOpen=false;
 const issued=new Set<string>();
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
-  deadline: number; backend: Uint8Array; check(): number; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
+  readonly trade: boolean;
+  deadline: number; backend: Uint8Array; check(): number; checkOwner():number;
+  beginStage(action:string, binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
-async function capture(deadline: number | undefined): Promise<Session> {
+async function capture(deadline: number | undefined, trade=false): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
   const raw=walletKeystore.captureSessionGeneration(), signal=walletKeystore.captureSessionSignal(wallet), scope=backendScope(api), style=api.getWalletApiStyle();
   if (!Number.isSafeInteger(raw) || raw<0 || ownerGeneration===MAX_U64) return fail('wallet');
+  const clientGeneration=trade?api.getBackendGeneration():0;
+  let tradeRoute:Readonly<{provider:ReturnType<typeof chainProviders.utxo>;binding:NonNullable<ReturnType<typeof smirkBackendBinding>>;epoch:number}>|undefined;
   const generation=++ownerGeneration, controller=new AbortController(); let last=-1, lastMono=-1, monoUntil=Infinity, until=deadline ?? Number.MAX_SAFE_INTEGER;
+  let stage:Readonly<{action:string;binding:string;until:number;monoUntil:number}>|undefined;
+  let stageConsumed=false;let stageTimer:ReturnType<typeof setTimeout>|undefined;
   let heldLedger:LtcSpendLease|undefined;
   let ledgerAcquisition:Promise<LtcSpendLease>|undefined;
   const abort=() => controller.abort();signal.addEventListener('abort',abort,{once:true});
   const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) abort(); });
   let timer:ReturnType<typeof setTimeout> | undefined;
-  const dispose=() => {controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
-  const check=():number => {
+  const dispose=() => {if(stageTimer!==undefined)clearTimeout(stageTimer);for(const [key,value] of tradeOwners)if(value.controller===controller)tradeOwners.delete(key);controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
+  const check=(stageRequired=true):number => {
     try {
       let now:number;try{now=clock();}catch{return fail('clock');}
       const monotonic=performance.now();
@@ -122,23 +130,49 @@ async function capture(deadline: number | undefined): Promise<Session> {
       if (controller.signal.aborted || signal.aborted || walletKeystore.captureSessionSignal(wallet)!==signal || walletKeystore.captureSessionGeneration()!==raw) return fail('wallet');
       walletKeystore.assertUnlockedWallet(wallet);
       if (!scope.current() || api.getWalletApiStyle()!==style) return fail('backend');
+      if(trade && (api.getBackendGeneration()!==clientGeneration || (tradeRoute &&
+        (chainProviders.utxo('ltc')!==tradeRoute.provider || utxoProviderGeneration(chainProviders,'ltc')!==tradeRoute.epoch
+          || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))return fail('backend');
       if (Math.floor(now/1000)>=until || (wallet.sessionExpiresAtMs!==undefined && (!Number.isSafeInteger(wallet.sessionExpiresAtMs) || now>=wallet.sessionExpiresAtMs))) return fail('clock');
+      if (stageRequired && stage && (Math.floor(now/1000)>=stage.until || monotonic>=stage.monoUntil)) return fail('clock');
       if (controller.signal.aborted || signal.aborted) return fail('wallet');return Math.floor(now/1000);
     } catch(error) {controller.abort();if(error instanceof ProtocolOwnerRefusal)throw error;return fail('wallet');}
   };
   try {
     const start=check();
     if(deadline===undefined) until=start+30;
-    if(wallet.sessionExpiresAtMs!==undefined) until=Math.min(until,Math.floor(wallet.sessionExpiresAtMs/1000));
+    if(trade && wallet.sessionExpiresAtMs!==undefined && until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
+    if(!trade && wallet.sessionExpiresAtMs!==undefined) until=Math.min(until,Math.floor(wallet.sessionExpiresAtMs/1000));
     monoUntil=lastMono+Math.max(0,until*1000-last);
     check();
     const config=await readBackendConfig(storage);check();
     // No fallback selection or boot side effect. This closed slice needs an
     // explicit saved selection already applied to the actual API singleton.
     if(!config || config.url!==scope.url || config.apiStyle!==style) return fail('backend');
+    if(trade){
+      const provider=chainProviders.utxo('ltc'),binding=smirkBackendBinding(provider),epoch=utxoProviderGeneration(chainProviders,'ltc');
+      if(provider.asset!=='ltc'||!binding||binding.asset!=='ltc'||binding.client!==api||epoch===undefined)return fail('backend');
+      tradeRoute=Object.freeze({provider,binding,epoch});check();
+    }
     const backend=backendIdentity(config.url,style);
     timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));
-    return {wallet,signal,controller,generation,get deadline(){return until;},backend,check,dispose,
+    const releaseLedger=async()=>{
+      const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
+      if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
+    };
+    return {wallet,signal,controller,generation,trade,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+      beginStage(action,binding){
+        if(!trade||stage)return fail('capability');const now=check(false);
+        stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
+        stageConsumed=false;stageTimer=setTimeout(abort,Math.max(0,Math.min(30000,stage.until*1000-last)));
+        return stage.until;
+      },
+      consumeStage(action,binding){
+        if(!stage||stageConsumed||stage.action!==action||(binding!==undefined&&stage.binding!==binding))return fail('capability');
+        check();stageConsumed=true;return stage.until;
+      },
+      requireStage(){if(!trade||!stage)return fail('capability');return check();},
+      endStage(){if(stageTimer!==undefined)clearTimeout(stageTimer);stage=undefined;stageConsumed=false;}, releaseLedger,
       remainingMs(){check();return Math.min(until*1000-last,monoUntil-lastMono);},
       acquireLedger(){
         check();if(ledgerAcquisition)return fail('capability');
@@ -149,7 +183,7 @@ async function capture(deadline: number | undefined): Promise<Session> {
         });
         return ledgerAcquisition;
       },
-      async drain(){await ledgerAcquisition?.catch(()=>undefined);await heldLedger?.close();},
+      drain:releaseLedger,
       narrow(deadline:number){
       const now=check();if(!Number.isSafeInteger(deadline)||deadline<=now||deadline>until)return fail('clock');
       until=deadline;monoUntil=Math.min(monoUntil,lastMono+Math.max(0,until*1000-last));if(timer!==undefined)clearTimeout(timer);
@@ -213,9 +247,10 @@ function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|u
       const a=approval(w,id,p), ns=namespace(w,id,a,s.backend);
       desc=descriptor({schema:1,kdfVersion:1,codec:'owned-offer-v2',network:'mainnet',role:'leader',direction:'ltc-for-wow',walletScope32:bytesToHex(w),approvalID32:label,approvalCommitment32:bytesToHex(a),backendIdentity32:bytesToHex(s.backend),storeNamespace32:bytesToHex(ns)},w);
     }else{desc=descriptor(old,w);}
-    const session=sha256(concatBytes(d('Smirk/native-owner-session/v1'),w,h32(desc.approvalCommitment32),s.backend,u64(s.generation),u64(BigInt(s.deadline)),new Uint8Array([p?1:2])));
+    const session=sha256(concatBytes(d('Smirk/native-owner-session/v1'),w,h32(desc.approvalCommitment32),s.backend,u64(s.generation),u64(BigInt(s.deadline)),new Uint8Array([p?(s.trade?3:1):2])));
     s.check();const host=createProtocolBridgeHost(h32(desc.storeNamespace32),session,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.check(),assertCurrent:()=>{s.check();}});
-    const claim=JSON.stringify({mode:p?'create':'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
+    if(s.trade)tradeOwners.set(bytesToHex(session),s);
+    const claim=JSON.stringify({mode:p?(s.trade?'create-trade':'create'):'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
     const handle:Capability=Object.freeze({type:'foreground-owner-capability'});pending.set(handle,{session:s,host,claim,root,claimed:false});
     return {handle,descriptor:desc,session32:bytesToHex(session),host,wipe(){root.fill(0);pending.delete(handle);}};
   }catch(error){root.fill(0);throw error;}
@@ -255,17 +290,23 @@ export interface OwnedJournalHandle extends PublicResult {
   prepareOfferOnce?(recipient:string):Promise<OwnedMessagingFrame>;
   answerConnectOnce?(wire:Uint8Array):Promise<OwnedMessagingFrame>;
   prepareLeaderOnce?(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>;
+  adoptReservedUnsigned?():Promise<ProtocolUnsignedReceipt>;
 }
-export async function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> {
-  const p=proposal(input), s=await capture(Number(uint(p.deadline)));let life:ReturnType<typeof manage>|undefined;
+export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,false); }
+/** New initial policy only. Existing narrowed owners cannot be upgraded. */
+export function createTradeOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,true); }
+async function createJournal(input:unknown,trade:boolean):Promise<OwnedJournalHandle> {
+  const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
   try {
     await confirmTerms(p,s);s.check();
     try{await authorizeOperation('send',s.wallet,'Initialize a local journal for the confirmed offer terms.');}catch{return fail('password');}
+    if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
     foreground();s.check();const wasm=await artifact();foreground();s.check();
     const capability=mint(s,p,undefined);let actor:Actor;
     try{actor=new wasm.PlatformOwnedJournal(capability.handle);}finally{capability.wipe();}
     life=manage(actor,s);
     const raw=await actor.initialize();s.check();const publicResult=result(raw,capability.descriptor,'initialized');s.check();
+    s.endStage();
     const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
       ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host) : {};
     return Object.freeze({...publicResult,close:life.close,...messaging});
@@ -331,8 +372,8 @@ function messagingFrame(value:unknown,tag:'offer'|'ack',s:Session,until:number):
 }
 function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string,parent:ProtocolBridgeHost) {
   let busy=false,prepared=false,answered=false,until=0,leaderUsed=false;
-  let retainedLeader:{operation:LtcSpendOperation;preview:OwnedLeaderFundingPreview}|undefined;
-  const current=()=>{foreground();const now=s.check();if(until && now>=until){s.dispose();return fail('clock');}return now;};
+  let retainedLeader:{operation?:LtcSpendOperation;reference?:ProtocolUnsignedRef;preview:OwnedLeaderFundingPreview}|undefined;
+  const current=()=>{foreground();const now=s.check();if(!s.trade && until && now>=until){s.dispose();return fail('clock');}return now;};
   const expose=(result:OwnedMessagingFrame)=>{const now=current();if(now>=result.validUntil||now>=result.semanticDeadline||now>=result.transportExpiresAt){s.dispose();return fail('clock');}return result;};
   const prepareOfferOnce=(recipient:string):Promise<OwnedMessagingFrame>=>{
     if(busy)return Promise.reject(new ProtocolOwnerRefusal('busy'));
@@ -343,13 +384,13 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         current();if(typeof recipient!=='string'||! /^(02|03)[0-9a-f]{64}$/.test(recipient))return fail('arguments');
         await confirmMessaging(recipient,p,s);current();
         try{await authorizeOperation('send',s.wallet,'Prepare one local offer and one matching reply. No messages will be sent.');}catch{return fail('password');}
-        current();until=Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));s.narrow(until);
+        current();until=s.trade?s.beginStage('offer',recipient):Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));if(!s.trade)s.narrow(until);
         const capability=Object.freeze({type:'foreground-messaging-preparation'});
         preparations.set(capability,{session:s,actor,descriptor:desc,session32,recipient,deadline:until});
         prepared=true;
         let raw:unknown;try{raw=await actor.prepareOfferOnce!(capability);}finally{preparations.delete(capability);}
         current();const result=messagingFrame(raw,'offer',s,until);return expose(result);
-      }catch(error){if(prepared)s.dispose();throw refusal(error);}finally{busy=false;}
+      }catch(error){if(prepared)s.dispose();throw refusal(error);}finally{if(s.trade)s.endStage();busy=false;}
     })();
   };
   const answerConnectOnce=(wire:Uint8Array):Promise<OwnedMessagingFrame>=>{
@@ -360,19 +401,23 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       try {
         current();let owned:Uint8Array;
         try{owned=wire instanceof Uint8Array&&wire.length>0&&wire.length<=72*1024?new Uint8Array(wire):new Uint8Array();}catch{owned=new Uint8Array();}
+        if(s.trade){
+          if(owned.length===0)return fail('arguments');
+          await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.');current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
+        }
         const raw=await actor.answerConnectOnce!(owned);current();
         const result=messagingFrame(raw,'ack',s,until);answered=true;return expose(result);
       }catch(error){
         const typed=refusal(error);
         if(typed.storage?.cause==='messaging peer rejected'||typed.cause==='arguments'||typed.cause==='peer'){current();throw new ProtocolOwnerRefusal('peer');}
         s.dispose();throw typed;
-      }finally{busy=false;}
+      }finally{if(s.trade)s.endStage();busy=false;}
     })();
   };
   const leaderMethods=typeof actor.prepareLeaderOnce==='function'&&typeof actor.observeLeaderPreparation==='function'?{
     prepareLeaderOnce:async(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>=>{
       if(busy)return fail('busy');if(!answered||leaderUsed)return fail('capability');busy=true;
-      let lease:LtcSpendLease|undefined;
+      let lease:LtcSpendLease|undefined;let stageSucceeded=false;let exposureUntil:number|undefined;
       const capability=Object.freeze({type:'foreground-leader-preparation'});
       try {
         current();
@@ -383,21 +428,52 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         const selection=await selectLeaderTemplate(s,p,lease);current();lease.assertCurrent();
         await confirmLeaderTemplate(selection.template,p,s);current();lease.assertCurrent();
         try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.');}catch{return fail('password');}
-        current();lease.assertCurrent();leaderUsed=true;
-        const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false};
+        current();lease.assertCurrent();if(s.trade)s.beginStage('create-v3',templateCommitment(desc.approvalCommitment32,selection.template));leaderUsed=true;
+        const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,address:selection.address,feeRate:selection.feeRate,amount:p.amount_from};
         leaderPreparations.set(capability,state);
         const raw=await actor.prepareLeaderOnce!(capability,ownedBid,ownedSplits);current();lease.assertCurrent();
-        const preview=leaderPreview(raw,state),plan=completeLeaderPlan(preview,selection.template,selection.address,uint(p.amount_from),selection.feeRate);
-        const operation=await lease.reserve(plan);current();lease.assertCurrent();
+        let createdBinding:CreatedLeaderBinding|undefined;
+        let projected=raw;
+        if(s.trade){const value=raw as Record<string,unknown>;createdBinding=value.createdBinding as CreatedLeaderBinding;const {createdBinding:_,...publicPart}=value;projected=publicPart;}
+        const preview=leaderPreview(projected,state),plan=completeLeaderPlan(preview,selection.template,selection.address,uint(p.amount_from),selection.feeRate);
+        let operation:Pick<LtcSpendOperation,'id'|'planDigest'>;
+        if(s.trade){
+          const reservation=lease.reserveProtocolUnsigned(createdBinding!);
+          // Keep the exact pending identity before its first ledger CAS can settle.
+          retainedLeader={reference:reservation.reference,preview:{...preview,reservation:{operationId:reservation.reference.operationId,planDigest:reservation.reference.planDigest,namespace:ltcLedgerNamespace(s.wallet.fingerprint),walletFingerprint:s.wallet.fingerprint}}};
+          const committed=await reservation.committed;operation={id:committed.operationId,planDigest:committed.planDigest};
+        }else operation=await lease.reserve(plan);
+        current();lease.assertCurrent();
         const fresh=leaderPreview(await actor.observeLeaderPreparation!(),state);current();lease.assertCurrent();
         if(JSON.stringify({...preview,unsignedLock:Array.from(preview.unsignedLock),lockOutputScript:Array.from(preview.lockOutputScript),lockScript:Array.from(preview.lockScript),kal:Array.from(preview.kal)})!==JSON.stringify({...fresh,unsignedLock:Array.from(fresh.unsignedLock),lockOutputScript:Array.from(fresh.lockOutputScript),lockScript:Array.from(fresh.lockScript),kal:Array.from(fresh.kal)}))return fail('storage');
         const result:OwnedLeaderFundingPreview=Object.freeze({...preview,unsignedLock:new Uint8Array(preview.unsignedLock),lockOutputScript:new Uint8Array(preview.lockOutputScript),lockScript:new Uint8Array(preview.lockScript),kal:new Uint8Array(preview.kal),
           reservation:Object.freeze({operationId:operation.id,planDigest:operation.planDigest,namespace:ltcLedgerNamespace(s.wallet.fingerprint),walletFingerprint:s.wallet.fingerprint})});
-        retainedLeader={operation,preview:result};current();lease.assertCurrent();if(current()>=result.validUntil)return fail('clock');
+        retainedLeader={...(s.trade?{reference:retainedLeader?.reference??fail('capability')}:{operation:operation as LtcSpendOperation}),preview:result};current();lease.assertCurrent();if(current()>=result.validUntil)return fail('clock');
         // Only a public copy escapes. The exact actor and ledger operation stay private.
-        return Object.freeze({...retainedLeader.preview,unsignedLock:new Uint8Array(result.unsignedLock),lockOutputScript:new Uint8Array(result.lockOutputScript),lockScript:new Uint8Array(result.lockScript),kal:new Uint8Array(result.kal)});
-      }catch(error){s.dispose();throw refusal(error);}finally{leaderPreparations.delete(capability);busy=false;}
+        exposureUntil=result.validUntil;stageSucceeded=true;
+        return Object.freeze({...result,unsignedLock:new Uint8Array(result.unsignedLock),lockOutputScript:new Uint8Array(result.lockOutputScript),lockScript:new Uint8Array(result.lockScript),kal:new Uint8Array(result.kal)});
+      }catch(error){s.dispose();throw refusal(error);}finally{
+        leaderPreparations.delete(capability);
+        try{
+          if(s.trade){
+            try{await s.releaseLedger();}catch(error){if(stageSucceeded){s.dispose();throw refusal(error);}}
+            if(stageSucceeded){const latest=s.requireStage();if(exposureUntil===undefined||latest>=exposureUntil){s.dispose();return fail('clock');}}
+          }
+        }finally{if(s.trade)s.endStage();busy=false;}
+      }
     },
+    ...(s.trade?{adoptReservedUnsigned:async():Promise<ProtocolUnsignedReceipt>=>{
+      if(busy)return fail('busy');if(!retainedLeader?.reference)return fail('capability');busy=true;let stageSucceeded=false;
+      try{
+        foreground();s.checkOwner();await confirmTradeStage('Adopt the identical unsigned reservation',s);s.checkOwner();
+        await authorizeOperation('send',s.wallet,'Reacquire only the same unsigned reservation. No transaction is signed or sent.');s.checkOwner();
+        s.beginStage('adopt-unsigned',retainedLeader.reference.operationId+retainedLeader.preview.graphDigest32);
+        s.consumeStage('adopt-unsigned',retainedLeader.reference.operationId+retainedLeader.preview.graphDigest32);
+        const lease=await s.acquireLedger();s.requireStage();lease.assertCurrent();if(lease.mode!=='ledger')return fail('storage');
+        const receipt=await lease.adoptProtocolUnsigned(retainedLeader.reference);s.requireStage();lease.assertCurrent();
+        stageSucceeded=true;return Object.freeze({...receipt,fundingReady:false});
+      }catch(error){s.dispose();throw refusal(error);}finally{try{try{await s.releaseLedger();}catch(error){if(stageSucceeded){s.dispose();throw refusal(error);}}if(stageSucceeded)s.requireStage();}finally{s.endStage();busy=false;}}
+    }}:{}),
   }:{};
   return {prepareOfferOnce,answerConnectOnce,...leaderMethods};
 }
@@ -409,7 +485,7 @@ interface LeaderTemplate {
 }
 interface LeaderPending {
   session:Session; actor:Actor; descriptor:JournalDescriptor; session32:string; parent:ProtocolBridgeHost;
-  lease:LtcSpendLease; template:LeaderTemplate; commitment:string; claimed:boolean; sibling?:ProtocolBridgeHost;
+  lease:LtcSpendLease; template:LeaderTemplate; commitment:string; claimed:boolean; sibling?:ProtocolBridgeHost; address:string;feeRate:number;amount:string;
 }
 const leaderPreparations=new WeakMap<object,LeaderPending>();
 const LTC={bech32:'ltc',pubKeyHash:0x30,scriptHash:0x32,wif:0xb0} as const;
@@ -440,9 +516,17 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
   if(namespace!==bytesToHex(expected)||until>state.session.deadline||until>Number(uint(state.template.deadline))||until<=state.session.check())return fail('capability');
   const original=state.session,lease=state.lease;
   const sibling=createProtocolLeaderSibling(state.parent,identity,h32(state.descriptor.approvalCommitment32),h32(template),{
-    signal:original.controller.signal,validUntil:until,now:()=>{lease.assertCurrent();return original.check();},
-    assertCurrent:()=>{original.check();lease.assertCurrent();},
-  });
+    signal:original.controller.signal,validUntil:until,now:()=>{if(!original.trade)lease.assertCurrent();return original.check();},
+    assertCurrent:()=>{original.check();if(!original.trade)lease.assertCurrent();},
+  },original.trade?{
+    wallet:original.wallet,lease,
+    inputs:state.template.inputs.map(input=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,
+      ownerScript:bytesToHex(OutScript.encode(Address(LTC).decode(state.address)))})),
+    amountAtoms:state.amount,
+    change:state.template.change?{script:state.template.change.script,valueAtoms:state.template.change.value}:null,
+    maxFeeAtoms:state.template.maxFee,feeRate:state.feeRate,
+    assertOwner:()=>{original.checkOwner();},assertAction:()=>original.requireStage(),
+  }:undefined);
   state.sibling=sibling;state.session.check();state.lease.assertCurrent();return sibling;
 }
 interface NativeLeaderPreview {
@@ -532,4 +616,22 @@ function confirmLeaderTemplate(template:LeaderTemplate,p:OwnedJournalProposal,s:
       <button type="button" data-testid="protocol-leader-confirm" onClick={()=>finish(true)}>Prepare graph</button>
     </section>,host);
   });
+}
+
+async function confirmTradeStage(label:string,s:Session):Promise<void>{
+  foreground();s.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
+  const root=document.createElement('div');root.className='modal-root';document.body.appendChild(root);
+  try{await new Promise<void>((resolve,reject)=>{
+    const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));s.controller.signal.addEventListener('abort',abort,{once:true});
+    const finish=(accepted:boolean)=>{s.controller.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
+    render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>This authorizes one local action for at most 30 seconds. Funding remains disabled.</p>
+      <button data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div>,root);
+  });foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
+}
+
+/** Fixed native import. The named grant is private, live, and consumed before work. */
+export function claimTradeStage(session:string,action:string,binding?:string):string{
+  const owner=tradeOwners.get(session);if(!owner)return fail('capability');
+  const deadline=owner.consumeStage(action,binding||undefined);
+  return JSON.stringify({session,generation:String(owner.generation),action,deadline:String(deadline)});
 }

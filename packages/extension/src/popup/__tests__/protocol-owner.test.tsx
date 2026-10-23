@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createOwnedJournal,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
+import {createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -59,6 +59,15 @@ test('the original monotonic owner deadline expires even while the wall clock do
  const current=performance.now();context.mock.method(performance,'now',()=>current+3000);
  try{const confirm=byTestId(body,'protocol-owner-confirm');assert.ok(confirm);click(confirm);await refused;}
  finally{context.mock.restoreAll();}
+});
+test('new trade cutoff cannot exceed the actual finite wallet custody lifetime',async()=>{
+ await select();const wallet=walletKeystore.getUnlocked(),before=wallet.sessionExpiresAtMs;
+ wallet.sessionExpiresAtMs=Date.now()+60000;
+ try{await assert.rejects(createTradeOwnedJournal(p()),check('clock'));assert.equal(body.childNodes.length,0);}
+ finally{if(before===undefined)delete wallet.sessionExpiresAtMs;else wallet.sessionExpiresAtMs=before;}
+});
+test('raw named stage labels cannot mint or revive a trade grant',()=>{
+ assert.throws(()=>claimTradeStage('11'.repeat(32),'adopt-unsigned'),check('capability'));
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;

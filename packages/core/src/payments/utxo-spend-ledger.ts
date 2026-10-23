@@ -7,6 +7,7 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type Storage
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
+import { consumeCreatedLeaderBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;
@@ -180,8 +181,23 @@ interface RoutingAuthority {
   reservationRevision: number;
   validUntil: number;
 }
+export interface ProtocolReservationAssociation {
+  readonly ownerScope: string;
+  readonly makerApproval: string;
+  readonly session: string;
+  readonly graph: string;
+  readonly template: string;
+  readonly namespace: string;
+  readonly checkpoint: string;
+  readonly checkpointRevision: string;
+}
+interface StoredProtocolReservation {
+  association: ProtocolReservationAssociation;
+  adoptions: RoutingAuthority[];
+}
 interface StoredOperation {
   authority: RoutingAuthority;
+  protocol?: StoredProtocolReservation;
   id: string;
   state: LedgerOperationState;
   plan: LtcSpendPlan;
@@ -207,6 +223,23 @@ export interface WalletLtcLedgerEnvelope {
   fence: string;
   ciphertext: Uint8Array;
 }
+function validateAuthority(value: unknown, revision: number): RoutingAuthority {
+  const a = plain(value);
+  if (!HEX32.test(String(a.session)) || !integer(a.generation) || !integer(a.providerGeneration) || !integer(a.clientGeneration)
+    || !safeBackend(a.url) || !['flat', 'namespaced'].includes(String(a.dialect)) || !HEX32.test(String(a.fence))
+    || !integer(a.validUntil) || !integer(a.reservationRevision) || a.reservationRevision > revision) return fail('invalid_authority');
+  return { session: a.session as string, generation: a.generation as number, providerGeneration: a.providerGeneration as number,
+    clientGeneration: a.clientGeneration as number, url: a.url as string, dialect: a.dialect as RoutingAuthority['dialect'],
+    fence: a.fence as string, reservationRevision: a.reservationRevision as number, validUntil: a.validUntil as number };
+}
+function validateProtocolAssociation(value: unknown): ProtocolReservationAssociation {
+  const p = plain(value), keys = ['ownerScope', 'makerApproval', 'session', 'graph', 'template', 'namespace', 'checkpoint'] as const;
+  if (keys.some(k => typeof p[k] !== 'string' || !HEX32.test(p[k] as string))
+    || typeof p.checkpointRevision !== 'string' || (!/^[1-9][0-9]{0,19}$/.test(p.checkpointRevision) || BigInt(p.checkpointRevision) > (1n << 64n)-1n)) return fail('protocol_association');
+  return Object.freeze({ ownerScope: p.ownerScope as string, makerApproval: p.makerApproval as string, session: p.session as string,
+    graph: p.graph as string, template: p.template as string, namespace: p.namespace as string, checkpoint: p.checkpoint as string,
+    checkpointRevision: p.checkpointRevision });
+}
 export function validateLtcLedgerSnapshot(value: unknown, namespace: string): WalletLtcLedgerSnapshot {
   const s = plain(value);
   if (s.schema !== 1 || s.namespace !== namespace || typeof s.genesis !== 'string' || !HEX32.test(s.genesis) || !integer(s.revision)
@@ -214,9 +247,19 @@ export function validateLtcLedgerSnapshot(value: unknown, namespace: string): Wa
     return fail('invalid_record');
   const ids = new Set<string>(), holds = new Set<string>();
   const operations = s.operations.map(value => {
-    const o = plain(value), plan = validateLtcSpendPlan(o.plan), a = plain(o.authority);
-    if (!HEX32.test(String(a.session)) || !integer(a.generation) || !integer(a.providerGeneration) || !integer(a.clientGeneration) || !safeBackend(a.url) || !['flat', 'namespaced'].includes(String(a.dialect)) || !HEX32.test(String(a.fence)) || !integer(a.validUntil) || !integer(a.reservationRevision) || a.reservationRevision > (s.revision as number))
-      return fail('invalid_authority');
+    const o = plain(value), plan = validateLtcSpendPlan(o.plan), a = validateAuthority(o.authority, s.revision as number);
+    let protocol: StoredProtocolReservation | undefined;
+    if (Object.hasOwn(o, 'protocol')) {
+      const p = plain(o.protocol), association = validateProtocolAssociation(p.association);
+      if (!Array.isArray(p.adoptions) || p.adoptions.length > 32) return fail('adoption_capacity');
+      const adoptions = p.adoptions.map(v => validateAuthority(v, s.revision as number));
+      let revision = a.reservationRevision;
+      for (const next of adoptions) {
+        if (next.reservationRevision <= revision || next.url !== a.url || next.dialect !== a.dialect) return fail('adoption_history');
+        revision = next.reservationRevision;
+      }
+      protocol = { association, adoptions };
+    }
     if (typeof o.id !== 'string' || !HEX32.test(o.id) || ids.has(o.id) || !['ReservedUnsigned', 'ExactBroadcastIntent', 'Submitted', 'Unknown', 'Consumed', 'ReleasedBeforeIntent'].includes(String(o.state))
       || o.planDigest !== digest(encode(plan)) || typeof o.attempted !== 'boolean')
       return fail('invalid_record');
@@ -239,7 +282,7 @@ export function validateLtcLedgerSnapshot(value: unknown, namespace: string): Wa
     return {
       authority: {
         session: a.session as string, generation: a.generation as number, providerGeneration: a.providerGeneration as number, clientGeneration: a.clientGeneration as number, url: a.url as string, dialect: a.dialect as RoutingAuthority['dialect'], fence: a.fence as string, reservationRevision: a.reservationRevision as number, validUntil: a.validUntil as number
-      }, id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
+      }, ...(protocol ? { protocol } : {}), id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
     };
   });
   const result: WalletLtcLedgerSnapshot = {
@@ -532,6 +575,32 @@ export interface LtcSpendOperation {
   }>;
   releaseBeforeIntent(): Promise<void>;
 }
+export interface ProtocolUnsignedRef {
+  readonly operationId: string;
+  readonly planDigest: string;
+}
+export interface ProtocolUnsignedReceipt extends ProtocolUnsignedRef {
+  readonly fundingReady: false;
+  readonly authorityCount: number;
+}
+export interface ProtocolUnsignedReservation {
+  readonly reference: ProtocolUnsignedRef;
+  readonly committed: Promise<ProtocolUnsignedReceipt>;
+}
+interface UnsignedIdentity {
+  gate: WalletLtcSpendGate;
+  fingerprint: string;
+  association: ProtocolReservationAssociation;
+  plan: LtcSpendPlan;
+  id: string;
+  planDigest: string;
+  history: string | null;
+  uncertain: boolean;
+  busy: boolean;
+  assertOwner(): void;
+  assertAction(): void;
+}
+const unsignedReferences = new WeakMap<ProtocolUnsignedRef, UnsignedIdentity>();
 export interface LtcSpendLease {
   readonly mode: 'legacy' | 'ledger';
   readonly walletFingerprint: string;
@@ -539,6 +608,8 @@ export interface LtcSpendLease {
   assertCurrent(): void;
   excludedInputs(): ReadonlySet<string>;
   reserve(plan: LtcSpendPlan): Promise<LtcSpendOperation>;
+  reserveProtocolUnsigned(binding: CreatedLeaderBinding): ProtocolUnsignedReservation;
+  adoptProtocolUnsigned(reference: ProtocolUnsignedRef): Promise<ProtocolUnsignedReceipt>;
   close(): Promise<void>;
 }
 const leases = new WeakMap<LtcSpendLease, {
@@ -599,6 +670,61 @@ class Session {
     this.tail = work;
     return work;
   }
+  reserveProtocol(binding: CreatedLeaderBinding, lease: LtcSpendLease, gate: WalletLtcSpendGate,
+    authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): ProtocolUnsignedReservation {
+    this.current();
+    const created = consumeCreatedLeaderBinding(binding, lease);
+    const plan = validateLtcSpendPlan(created.plan), association = validateProtocolAssociation(created.association);
+    const id = randomID(), planDigest = digest(encode(plan));
+    const reference: ProtocolUnsignedRef = Object.freeze({ operationId: id, planDigest });
+    const identity: UnsignedIdentity = { gate, fingerprint: lease.walletFingerprint, association, plan, id, planDigest,
+      history: null, uncertain: false, busy: true, assertOwner: created.assertOwner, assertAction: created.assertAction };
+    unsignedReferences.set(reference, identity);
+    // The returned identity is available before CAS. Failure never creates a replacement ID.
+    const committed = this.mutate(s => {
+      identity.assertAction();
+      if (s.operations.length >= MAX_OPS) return fail('ledger_capacity');
+      const held = new Set(s.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
+      if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`))) return fail('input_reserved');
+      s.operations.push({ authority: { ...authority, fence: s.fence, reservationRevision: s.revision },
+        protocol: { association, adoptions: [] }, id, state: 'ReservedUnsigned', plan, planDigest,
+        attempted: false, wire: null, txid: null, wireDigest: null });
+    }).then(() => {
+      identity.assertAction();
+      const op = this.state.operations.find(o => o.id === id)!;
+      identity.history = digest(encode({ authority: op.authority, protocol: op.protocol }));
+      return Object.freeze({ ...reference, fundingReady: false as const, authorityCount: 1 });
+    }).catch(error => { identity.uncertain = true; throw error; }).finally(() => { identity.busy = false; });
+    return Object.freeze({ reference, committed });
+  }
+  async adoptProtocol(reference: ProtocolUnsignedRef, lease: LtcSpendLease, gate: WalletLtcSpendGate,
+    authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): Promise<ProtocolUnsignedReceipt> {
+    this.current();
+    const identity = unsignedReferences.get(reference);
+    if (!identity || identity.gate !== gate || identity.fingerprint !== lease.walletFingerprint) return fail('protocol_reference_required');
+    identity.assertOwner(); identity.assertAction();
+    if (identity.uncertain || identity.busy || identity.history === null) return fail('reservation_unresolved');
+    identity.busy = true;
+    try {
+      await this.mutate(s => {
+        identity.assertAction();
+        const op = s.operations.find(o => o.id === identity.id);
+        if (!op || !op.protocol || op.state !== 'ReservedUnsigned' || op.attempted || op.wire !== null || op.txid !== null || op.wireDigest !== null
+          || op.planDigest !== identity.planDigest || digest(encode(op.plan)) !== identity.planDigest
+          || digest(encode(op.protocol.association)) !== digest(encode(identity.association))
+          || digest(encode({ authority: op.authority, protocol: op.protocol })) !== identity.history
+          || op.authority.url !== authority.url || op.authority.dialect !== authority.dialect) return fail('protocol_reservation_differs');
+        if (op.protocol.adoptions.length >= 32) return fail('adoption_capacity');
+        op.protocol.adoptions.push({ ...authority, fence: s.fence, reservationRevision: s.revision });
+      });
+      identity.assertOwner(); identity.assertAction(); this.current();
+      const op = this.state.operations.find(o => o.id === identity.id)!;
+      identity.history = digest(encode({ authority: op.authority, protocol: op.protocol }));
+      return Object.freeze({ operationId: identity.id, planDigest: identity.planDigest, fundingReady: false,
+        authorityCount: 1 + op.protocol!.adoptions.length });
+    } catch (error) { identity.uncertain = true; throw error; }
+    finally { identity.busy = false; }
+  }
   async reserve(input: LtcSpendPlan, broadcast: (wire: string) => ReturnType<LtcSpendLease['provider']['broadcast']>, authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): Promise<LtcSpendOperation> {
     const plan = validateLtcSpendPlan(input), id = randomID(), planDigest = digest(encode(plan));
     await this.mutate(s => {
@@ -622,7 +748,7 @@ class Session {
           return fail('intent_retained');
         await this.mutate(s => {
           const op = s.operations.find(o => o.id === id);
-          if (!op || op.state !== 'ReservedUnsigned' || op.attempted)
+          if (!op || op.protocol || op.state !== 'ReservedUnsigned' || op.attempted)
             return fail('intent_retained');
           op.state = 'ReleasedBeforeIntent';
         });
@@ -635,7 +761,7 @@ class Session {
         const actual = validateSignedLtcPlan(plan, wire);
         await this.mutate(s => {
           const op = s.operations.find(o => o.id === id);
-          if (!op || op.state !== 'ReservedUnsigned' || op.attempted || op.planDigest !== planDigest)
+          if (!op || op.protocol || op.state !== 'ReservedUnsigned' || op.attempted || op.planDigest !== planDigest)
             return fail('intent_retained');
           Object.assign(op, {
             state: 'ExactBroadcastIntent', attempted: true, wire, txid: actual.txid, wireDigest: actual.wireDigest
@@ -770,6 +896,18 @@ export class WalletLtcSpendGate {
           return session.reserve(plan, broadcast, {
             session: sessionId, generation, providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!, validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER)
           });
+        },
+        reserveProtocolUnsigned: (binding: CreatedLeaderBinding) => {
+          current(); if (!session) return fail('ledger_not_enrolled');
+          return session.reserveProtocol(binding, lease, this, { session: sessionId, generation,
+            providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
+            validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
+        },
+        adoptProtocolUnsigned: async (reference: ProtocolUnsignedRef) => {
+          current(); if (!session) return fail('ledger_not_enrolled');
+          return session.adoptProtocol(reference, lease, this, { session: sessionId, generation,
+            providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
+            validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
         },
         close: () => {
           if (closing)

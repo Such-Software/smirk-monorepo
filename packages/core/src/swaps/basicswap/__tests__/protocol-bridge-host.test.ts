@@ -3,7 +3,7 @@ import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
-  compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+  completeLeaderCreated, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
 function make(generation = 1n) {
@@ -206,4 +206,12 @@ test('a sibling observation cannot expose a mixed snapshot after its callback re
     claimHost(child);changed=true;assert.throws(()=>leaderSnapshot(child),canary);
     await quiesceAndRelease(child,0n);await quiesceAndRelease(parent.host,1n);
   });
+});
+
+test('raw Created labels and genuine nontrade hosts cannot mint a reservation binding',async()=>{
+ const f=make();claimHost(f.host);
+ assert.throws(()=>completeLeaderCreated({...f.host},{graphDigest32:'11'.repeat(32)}));
+ assert.throws(()=>completeLeaderCreated(f.host,{schema:1,tag:'leader-prepared'}));
+ assert.throws(()=>consumeCreatedLeaderBinding({type:'committed-created-leader'},{} as never));
+ await quiesceAndRelease(f.host,0n);
 });

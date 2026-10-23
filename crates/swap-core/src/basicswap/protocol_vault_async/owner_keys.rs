@@ -180,6 +180,22 @@ pub(super) struct ClaimedInput {
     proposal: Option<Proposal>,
     descriptor: Option<String>,
 }
+/// Consumed only when the fixed controller initializes a new original owner.
+/// No deserializer, clone, or caller-selected lifetime constructor.
+pub(in crate::basicswap) struct InitialTradePolicy {
+    scope: [u8; 32],
+    approval: [u8; 32],
+    session: [u8; 32],
+    generation: u64,
+    deadline: u64,
+}
+impl InitialTradePolicy {
+    pub(in crate::basicswap) fn matches(&self, scope: [u8; 32], approval: [u8; 32], generation: u64, deadline: u64) -> bool {
+        self.scope == scope && self.approval == approval && self.generation == generation && self.deadline == deadline
+    }
+    pub(in crate::basicswap) fn session(&self) -> [u8; 32] { self.session }
+    pub(in crate::basicswap) fn deadline(&self) -> u64 { self.deadline }
+}
 /// Private fields and construction. No Deserialize or raw namespace constructor.
 pub(super) struct OwnedStoreBinding {
     descriptor: Descriptor,
@@ -187,6 +203,8 @@ pub(super) struct OwnedStoreBinding {
     generation: u64,
     deadline: u64,
     approval: Option<MakerApproval>,
+    initial_trade: std::cell::RefCell<Option<InitialTradePolicy>>,
+    trade: bool,
 }
 impl OwnedStoreBinding {
     #[cfg(all(target_arch = "wasm32", feature = "browser-protocol-owner"))]
@@ -213,10 +231,10 @@ impl OwnedStoreBinding {
             return Err(Error("owner claim identity refused"));
         }
         let (descriptor, approval) = match c.mode.as_str() {
-            "create" if c.descriptor.is_none() => {
+            "create" | "create-trade" if c.descriptor.is_none() => {
                 let p = c.proposal.ok_or(Error("owner proposal missing"))?;
                 let a = p.approval(w, hex32(&c.approval_id32)?)?;
-                if deadline > a.deadline {
+                if deadline > a.deadline || (c.mode == "create-trade" && deadline != a.deadline) {
                     return Err(Error("owner deadline differs"));
                 }
                 let d =
@@ -235,13 +253,17 @@ impl OwnedStoreBinding {
             }
             _ => return Err(Error("owner operation refused")),
         };
+        let initial_trade = if c.mode == "create-trade" {
+            Some(InitialTradePolicy { scope: descriptor.namespace(), approval: descriptor.approval(), session, generation, deadline })
+        } else { None };
         Ok(Self {
-            descriptor,
-            session,
-            generation,
-            deadline,
-            approval,
+            descriptor, session, generation, deadline, approval,
+            trade: initial_trade.is_some(), initial_trade: std::cell::RefCell::new(initial_trade),
         })
+    }
+    pub(super) fn is_initial_trade(&self) -> bool { self.trade }
+    pub(super) fn take_initial_trade_policy(&self) -> Option<InitialTradePolicy> {
+        self.initial_trade.borrow_mut().take()
     }
     pub(super) fn namespace(&self) -> [u8; 32] {
         self.descriptor.namespace()

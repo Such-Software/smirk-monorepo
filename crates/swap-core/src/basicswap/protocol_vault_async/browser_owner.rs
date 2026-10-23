@@ -34,9 +34,17 @@ extern "C" {
     #[cfg(feature = "browser-owned-leader-preparation")]
     #[wasm_bindgen(catch,js_name=claimLeaderSibling)]
     fn claim_leader_sibling(capability: &JsValue, session: &str, namespace: &str, template: &str, deadline: &str) -> std::result::Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch,js_name=claimTradeStage)]
+    fn claim_trade_stage(session: &str, action: &str, binding: &str) -> std::result::Result<JsValue, JsValue>;
     #[cfg(feature = "browser-owned-messaging")]
     #[wasm_bindgen(catch,js_name=claimMessagingPreparation)]
     fn claim_preparation(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+#[wasm_bindgen(raw_module = "@smirk/internal/protocol-bridge-host")]
+extern "C" {
+    #[wasm_bindgen(catch,js_name=completeLeaderCreated)]
+    fn complete_leader_created(host: &JsValue, preview: &JsValue) -> std::result::Result<JsValue, JsValue>;
 }
 type Store = FencedOutboxStore<BrowserFencedStore>;
 #[cfg(feature = "browser-owned-leader-preparation")]
@@ -130,6 +138,7 @@ struct Lifetime {
     live: BrowserLiveContext,
     closed: Cell<bool>,
     deadline: Cell<u64>,
+    stage_deadline: Cell<Option<u64>>,
     #[cfg(feature = "browser-owned-messaging")]
     initialized: Cell<bool>,
 }
@@ -138,6 +147,8 @@ struct Control {
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
     #[cfg(feature = "browser-owned-leader-preparation")]
     protocol_sibling: RefCell<Option<Zeroizing<[u8; 32]>>>,
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    created_host: RefCell<Option<JsValue>>,
     #[cfg(feature = "browser-owned-leader-preparation")]
     leader: RefCell<Option<Rc<LeaderActor>>>,
     journal: RefCell<Option<Outbox<Store>>>,
@@ -174,6 +185,7 @@ impl OwnerContext for Lifetime {
         if v.session != self.binding.session()
             || v.generation != self.binding.generation()
             || v.now >= self.deadline.get()
+            || self.stage_deadline.get().is_some_and(|until| v.now >= until)
             || self.closed.get()
             || !self.store.active()
         {
@@ -202,7 +214,30 @@ impl super::owned_messaging::MessagingContext for Lifetime {
         self.store.revoke();
     }
     fn deadline(&self) -> u64 {
-        self.deadline.get()
+        if self.binding.is_initial_trade() { self.stage_deadline.get().unwrap_or(self.deadline.get()) }
+        else { self.deadline.get() }
+    }
+}
+impl Lifetime {
+    fn consume_stage(&self, action: &str, binding: &str) -> Result<()> {
+        if !self.binding.is_initial_trade() { return Ok(()); }
+        if self.stage_deadline.get().is_some() { return Err(Error("trade stage already active")); }
+        let now = self.observe()?.now;
+        let value = claim_trade_stage(&hex::encode(self.binding.session()), action, binding)
+            .map_err(|_| Error("trade stage refused"))?.as_string().ok_or(Error("trade stage refused"))?;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Receipt { session: String, generation: String, action: String, deadline: String }
+        if value.len() > 512 { return Err(Error("trade stage refused")); }
+        let receipt: Receipt = serde_json::from_str(&value).map_err(|_| Error("trade stage refused"))?;
+        let until = receipt.deadline.parse::<u64>().map_err(|_| Error("trade stage refused"))?;
+        if receipt.session != hex::encode(self.binding.session()) || receipt.generation != self.binding.generation().to_string()
+            || receipt.action != action || receipt.deadline != until.to_string() || until <= now
+            || until > now.checked_add(30).ok_or(Error("trade stage refused"))? || until > self.deadline.get() {
+            return Err(Error("trade stage refused"));
+        }
+        self.stage_deadline.set(Some(until));
+        Ok(())
     }
 }
 impl Control {
@@ -237,6 +272,7 @@ impl Control {
         let c = Rc::clone(self);
         future_to_promise(async move {
             let result=Abortable::new(async {
+                c.lifetime.consume_stage("initialize", "")?;
                 c.observe()?;
                 let key=c.protector.borrow_mut().take().ok_or(Error("owner import already consumed"))?;
                 let result=if create {
@@ -245,7 +281,9 @@ impl Control {
                     let mut probe=Zeroizing::new([0u8;24]);OsRng.try_fill_bytes(probe.as_mut()).map_err(|_|Error("owner entropy unavailable"))?;
                     c.observe()?;
                     let approval=c.binding.approval().ok_or(Error("owner create unavailable"))?.clone();
-                    let journal=Outbox::create_owned(c.store.clone(),key,c.binding.namespace(),approval,c.as_ref(),&mut OsRng).await?;
+                    let journal=if let Some(policy)=c.binding.take_initial_trade_policy(){
+                        Outbox::create_owned_trade(c.store.clone(),key,c.binding.namespace(),approval,c.as_ref(),&mut OsRng,policy).await?
+                    }else{Outbox::create_owned(c.store.clone(),key,c.binding.namespace(),approval,c.as_ref(),&mut OsRng).await?};
                     c.observe()?;c.journal.replace(Some(journal));
                     #[cfg(feature = "browser-owned-messaging")]
                     c.lifetime.initialized.set(true);
@@ -259,6 +297,10 @@ impl Control {
                 c.observe()?;Ok::<_,Error>(js(&result))
             },registration).await;
             c.abort.borrow_mut().take();
+            let result = match result {
+                Ok(Ok(value)) if c.observe().is_ok() => {c.stage_deadline.set(None);Ok(Ok(value))},
+                other => other,
+            };
             match result {
                 Ok(Ok(v)) if c.observe().is_ok() => Ok(v),
                 Ok(Err(e)) => {
@@ -316,6 +358,7 @@ impl PlatformOwnedJournal {
                 live,
                 closed: Cell::new(false),
                 deadline: Cell::new(deadline),
+                stage_deadline: Cell::new(None),
                 #[cfg(feature = "browser-owned-messaging")]
                 initialized: Cell::new(false),
             });
@@ -324,6 +367,8 @@ impl PlatformOwnedJournal {
                 protector: RefCell::new(Some(protector)),
                 #[cfg(feature = "browser-owned-leader-preparation")]
                 protocol_sibling: RefCell::new(protocol_sibling),
+                #[cfg(feature = "browser-owned-leader-preparation")]
+                created_host: RefCell::new(None),
                 #[cfg(feature = "browser-owned-leader-preparation")]
                 leader: RefCell::new(None),
                 journal: RefCell::new(None),
@@ -369,6 +414,9 @@ impl PlatformOwnedJournal {
             Some(v) if v.length() as usize <= crate::basicswap::MAX_EVENT_BYTES => v.to_vec(),
             _ => Vec::new(),
         };
+        if c.lifetime.consume_stage("ack", &hex::encode(super::hash(&bytes))).is_err() {
+            c.stop();return Promise::reject(&refused("trade stage refused", None));
+        }
         let work = owner.answer(bytes);
         c.run_messaging(work)
     }
@@ -468,7 +516,10 @@ impl Control {
             }
             let recipient = k256::PublicKey::from_sec1_bytes(&bytes)
                 .map_err(|_| Error("messaging recipient"))?;
-            self.deadline.set(deadline);
+            if self.binding.is_initial_trade() {
+                self.lifetime.consume_stage("offer", &p.recipient)?;
+                if self.stage_deadline.get() != Some(deadline) { return Err(Error("trade stage differs")); }
+            } else { self.deadline.set(deadline); }
             self.observe()?;
             let journal = self
                 .journal
@@ -534,9 +585,11 @@ impl Control {
                         c.stop();
                         return Err(refused("messaging frame expired", c.store.failure()));
                     }
+                    c.stage_deadline.set(None);
                     Ok(result)
                 }
                 Ok(Err(super::owned_messaging::Failure::PeerRejected)) if c.observe().is_ok() => {
+                    c.stage_deadline.set(None);
                     Err(refused("messaging peer rejected", None))
                 }
                 Ok(Err(super::owned_messaging::Failure::Busy)) => {
@@ -620,6 +673,7 @@ impl Control {
             let parts = splits.dyn_ref::<js_sys::Array>().ok_or(super::Failure::Identity)?;
             if parts.length() != 4 { return Err(super::Failure::Identity); }
             let parts = parts.iter().map(|part| leader_bytes(&part).map_err(super::Failure::Protocol)).collect::<super::Result<Vec<_>>>()?;
+            self.lifetime.consume_stage("create-v3", &claim.template_commitment32).map_err(super::Failure::Protocol)?;
             let owner = self.messaging.borrow().clone().ok_or(super::Failure::NotInitialized)?;
             let (owner, maker, rng) = owner.take_retained_for_leader().map_err(|error| match error {
                 super::owned_messaging::Failure::Protocol(error) => super::Failure::Protocol(error),
@@ -634,6 +688,7 @@ impl Control {
             let namespace = super::state_leader::namespace(session);
             let host = claim_leader_sibling(capability, &hex::encode(session.digest()), &hex::encode(namespace.0),
                 &hex::encode(template_commitment), &session.deadline.to_string()).map_err(|_| super::Failure::Identity)?;
+            if self.binding.is_initial_trade() { self.created_host.replace(Some(host.clone())); }
             let store = BrowserFencedStore::claim_leader(host, session, self.binding.generation()).map_err(super::Failure::Storage)?;
             let sibling = self.protocol_sibling.borrow_mut().take().ok_or(super::Failure::AlreadyInitialized)?;
             let protector = self.binding.protocol_protector(sibling, session);
@@ -688,10 +743,14 @@ impl Control {
                 let value = js(&serde_json::to_value(&preview).map_err(|_| super::Failure::Encoding)?);
                 let latest = actor.0.context.observe()?;
                 if latest.now >= preview.valid_until { return Err(super::Failure::Clock); }
+                if let Some(host) = control.created_host.borrow_mut().take() {
+                    let binding = complete_leader_created(&host, &value).map_err(|_| super::Failure::Identity)?;
+                    Reflect::set(&value, &"createdBinding".into(), &binding).map_err(|_| super::Failure::Identity)?;
+                }
                 Ok(value)
             })();
             match finish {
-                Ok(value) => Ok(value),
+                Ok(value) => { control.stage_deadline.set(None);Ok(value) },
                 Err(error) => { control.stop(); Err(leader_failure(error)) }
             }
         })

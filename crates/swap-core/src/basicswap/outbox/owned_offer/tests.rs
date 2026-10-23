@@ -764,3 +764,17 @@ fn own_offer_creation_final_readback_revocation_suppresses_owner() {
     assert!(s.0.borrow().bytes.is_some());
     assert!(run(Outbox::observe_owned(s, &[4; 32], &[3; 32])).is_ok());
 }
+
+#[test]
+fn original_owned_checkpoint_omits_initial_trade_policy_and_rejects_malformed_policy() {
+    let (store, context, approval, mut rng) = setup();
+    let owner = create(&store, &context, &approval, &mut rng);
+    let value = serde_json::to_value(owner.owned().unwrap()).unwrap();
+    assert!(value.get("initial_trade").is_none());
+    let mut changed = value;
+    let zero_session = [0u8; 32];
+    changed["initial_trade"] = serde_json::json!({"session":zero_session,"deadline":approval.deadline});
+    let invalid: OwnedState = serde_json::from_value(changed).unwrap();
+    let raw = super::super::super::checkpoint::encode(&invalid, &owner.key, &aad(&owner.scope), &mut rng).unwrap();
+    assert!(decode(&raw, &owner.key, &owner.scope).is_err());
+}

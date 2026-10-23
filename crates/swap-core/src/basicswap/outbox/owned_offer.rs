@@ -82,6 +82,14 @@ pub(super) struct OwnedState {
     approval: MakerApproval,
     offer: Option<OfferRecord>,
     ack: Option<AckRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initial_trade: Option<InitialTradeRecord>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InitialTradeRecord {
+    session: [u8; 32],
+    deadline: u64,
 }
 pub(super) enum OwnerFormat {
     LegacyV1,
@@ -245,6 +253,7 @@ fn decode(raw: &[u8], protector: &[u8; 32], scope: &[u8; 32]) -> Result<OwnedSta
         || s.generation == 0
         || s.clock >= s.approval.deadline
         || s.ack.is_some() && s.offer.is_none()
+        || s.initial_trade.as_ref().is_some_and(|p| p.session == [0; 32] || p.deadline != s.approval.deadline)
     {
         return Err(Error("owned state scope or lifetime differs"));
     }
@@ -303,6 +312,9 @@ impl<S: CheckpointStore> Outbox<S> {
         }
     }
     fn guard_owned(&mut self, c: &impl OwnerContext) -> Result<u64> {
+        self.guard_owned_policy(c, false)
+    }
+    fn guard_owned_policy(&mut self, c: &impl OwnerContext, trade: bool) -> Result<u64> {
         let o = c.observe()?;
         let previous = self.state.clock;
         let s = self.owned_mut()?;
@@ -316,10 +328,10 @@ impl<S: CheckpointStore> Outbox<S> {
         {
             return Err(Error("owned offer live authority changed"));
         }
-        if s.offer.as_ref().is_some_and(|x| o.now >= x.record.deadline) {
+        if !trade && s.offer.as_ref().is_some_and(|x| o.now >= x.record.deadline) {
             return Err(Error("owned offer expired"));
         }
-        if s.ack.as_ref().is_some_and(|x| o.now >= x.record.deadline) {
+        if !trade && s.ack.as_ref().is_some_and(|x| o.now >= x.record.deadline) {
             return Err(Error("owned ACK expired"));
         }
         s.clock = o.now;
@@ -365,15 +377,35 @@ impl<S: CheckpointStore> Outbox<S> {
         Ok(())
     }
     pub(in crate::basicswap) async fn create_owned(
-        mut store: S,
+        store: S,
         protector: Zeroizing<[u8; 32]>,
         scope: [u8; 32],
         approval: MakerApproval,
         c: &impl OwnerContext,
         rng: &mut impl CryptoRngCore,
     ) -> Result<Self> {
+        Self::create_owned_inner(store, protector, scope, approval, c, rng, None).await
+    }
+    #[cfg(feature = "basicswap-fenced-outbox")]
+    pub(in crate::basicswap) async fn create_owned_trade(
+        store: S, protector: Zeroizing<[u8; 32]>, scope: [u8; 32], approval: MakerApproval,
+        c: &impl OwnerContext, rng: &mut impl CryptoRngCore,
+        policy: crate::basicswap::protocol_vault_async::InitialTradePolicy,
+    ) -> Result<Self> {
+        let o = c.observe()?;
+        if !policy.matches(scope, approval.commitment(), o.generation, approval.deadline) { return Err(Error("initial trade owner differs")); }
+        Self::create_owned_inner(store, protector, scope, approval, c, rng,
+            Some(InitialTradeRecord { session: policy.session(), deadline: policy.deadline() })).await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn create_owned_inner(
+        mut store: S, protector: Zeroizing<[u8; 32]>, scope: [u8; 32], approval: MakerApproval,
+        c: &impl OwnerContext, rng: &mut impl CryptoRngCore,
+        initial_trade: Option<InitialTradeRecord>,
+    ) -> Result<Self> {
         approval.validate()?;
         let o = c.observe()?;
+
         if !o.active
             || scope == [0; 32]
             || o.scope != scope
@@ -406,6 +438,7 @@ impl<S: CheckpointStore> Outbox<S> {
                 approval,
                 offer: None,
                 ack: None,
+                initial_trade,
             })),
         };
         owner.guard_owned(c)?;
@@ -687,6 +720,9 @@ mod leader_owner {
         }
     }
     impl<S: CheckpointStore, C: OwnerContext> OwnedResponderMessaging<S, C> {
+        pub(in crate::basicswap) fn initial_trade_cutoff(&self) -> Option<u64> {
+            self.owner.owned().ok()?.initial_trade.as_ref().map(|p| p.deadline)
+        }
         pub(in crate::basicswap) fn route(&self) -> &FrozenResponderRoute {
             &self.route
         }
@@ -774,9 +810,15 @@ mod leader_owner {
             Ok((parent, proof))
         }
         pub(in crate::basicswap) fn bind(
-            mut self,
+            self,
             a: &AdmittedLeaderBid,
         ) -> Result<BoundOwnedResponderMessaging<S, C>> {
+            self.bind_policy(a, false)
+        }
+        pub(in crate::basicswap) fn bind_initial_trade(self, a: &AdmittedLeaderBid) -> Result<BoundOwnedResponderMessaging<S, C>> {
+            self.bind_policy(a, true)
+        }
+        fn bind_policy(mut self, a: &AdmittedLeaderBid, trade: bool) -> Result<BoundOwnedResponderMessaging<S, C>> {
             let now = self.guard()?;
             let p = &a.public;
             let s = &a.session;
@@ -790,7 +832,7 @@ mod leader_owner {
                 || proof.encryption_public_key().as_slice() != p.peer_p
                 || proof.spend_public_key() != &p.peer_q
                 || p.checked_at < proof.checked_at()
-                || p.deadline > proof.valid_until()
+                || p.admission_valid_until.unwrap_or(p.deadline) > proof.valid_until()
             {
                 return Err(Error("verified follower receipt differs"));
             }
@@ -809,7 +851,9 @@ mod leader_owner {
                 || s.leader_route != self.route.maker_route
                 || s.follower_route != self.route.taker_route
                 || now < p.checked_at
-                || s.deadline > self.route.deadline
+                || (!trade && s.deadline > self.route.deadline)
+                || (trade && (self.initial_trade_cutoff() != Some(s.deadline)
+                    || p.admission_valid_until.is_none_or(|until| until > self.route.deadline || now >= until)))
             {
                 return Err(Error("leader owner admission differs"));
             }
@@ -817,6 +861,7 @@ mod leader_owner {
                 owner: self,
                 session: s.digest(),
                 deadline: s.deadline,
+                trade,
             })
         }
     }
@@ -872,6 +917,7 @@ mod leader_owner {
         owner: OwnedResponderMessaging<S, C>,
         session: [u8; 32],
         deadline: u64,
+        trade: bool,
     }
     impl<S: CheckpointStore, C: OwnerContext> leader_materializer::sealed::Sealed
         for BoundOwnedResponderMessaging<S, C>
@@ -1081,7 +1127,13 @@ mod leader_owner {
             Ok(draft)
         }
         fn guard(&mut self, session: [u8; 32]) -> Result<u64> {
-            let now = self.owner.guard()?;
+            let now = if self.trade {
+                if self.owner.owner.poisoned || self.owner.initial_trade_cutoff() != Some(self.deadline) {
+                    return Err(Error("initial trade owner differs"));
+                }
+                self.owner.owner.guard_owned_policy(&self.owner.context, true)
+                    .inspect_err(|_| self.owner.owner.poisoned = true)?
+            } else { self.owner.guard()? };
             if session != self.session || now >= self.deadline {
                 self.owner.owner.poisoned = true;
                 return Err(Error("bound leader messaging expired or differs"));

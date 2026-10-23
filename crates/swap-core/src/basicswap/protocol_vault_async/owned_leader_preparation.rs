@@ -135,8 +135,12 @@ pub(super) fn admit<S: CheckpointStore + 'static, C: OwnerContext + 'static>(
     }
     let (parent, proof) = owner.verified_follower().map_err(Failure::Protocol)?;
     let now = context.observe().map_err(Failure::Protocol)?.now;
-    let admitted = AdmittedLeaderBid::new(owner.route(), maker, template, parent, proof, now)?;
-    let messaging = owner.bind(&admitted).map_err(Failure::Protocol)?;
+    let trade = owner.initial_trade_cutoff().is_some();
+    let admitted = if trade {
+        AdmittedLeaderBid::new_initial_trade(&owner, maker, template, parent, proof, now)?
+    } else { AdmittedLeaderBid::new(owner.route(), maker, template, parent, proof, now)? };
+    let messaging = if trade { owner.bind_initial_trade(&admitted) } else { owner.bind(&admitted) }
+        .map_err(Failure::Protocol)?;
     Ok(Admission {
         admitted,
         messaging: Box::new(messaging),

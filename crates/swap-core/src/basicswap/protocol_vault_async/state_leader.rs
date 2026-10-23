@@ -604,7 +604,7 @@ pub(super) fn funding_preview(v: &V3Engine, session: &ImmutableSession, checkpoi
         graph_digest32: hex::encode(s.graph.digest), template_commitment32: hex::encode(s.context.template.commitment()),
         session32: hex::encode(session.digest()), store_namespace32: hex::encode(namespace(session).0), owner_scope32: hex::encode(s.context.owner_scope),
         maker_approval32: hex::encode(s.context.maker.commitment()), checkpoint_revision: s.revision.to_string(), checkpoint_digest32: hex::encode(checkpoint),
-        valid_until: session.deadline, funding_ready: false,
+        valid_until: v.admission.public.admission_valid_until.unwrap_or(session.deadline).min(session.deadline), funding_ready: false,
     })
 }
 

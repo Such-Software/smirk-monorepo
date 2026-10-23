@@ -49,6 +49,8 @@ pub(super) mod state_v2;
 #[cfg(feature = "basicswap-fenced-outbox")]
 mod owner_keys;
 #[cfg(feature = "basicswap-fenced-outbox")]
+pub(super) use owner_keys::InitialTradePolicy;
+#[cfg(feature = "basicswap-fenced-outbox")]
 mod fenced_outbox;
 #[cfg(feature = "basicswap-owned-messaging")]
 mod owned_messaging;

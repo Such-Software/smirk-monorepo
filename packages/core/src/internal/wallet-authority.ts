@@ -1,5 +1,5 @@
 /** Fixed wallet-shell internals. Re-export the canonical core objects without another authority instance. */
-export { grinProviderGeneration } from '../chain/registry';
+export { grinProviderGeneration, utxoProviderGeneration } from '../chain/registry';
 export { smirkBackendBinding } from '../chain/smirk-backend';
 export { slatepackChannelBinding } from '../payments/slatepack-channel';
 export { canonicalJson } from '../state/session-state';
@@ -16,3 +16,6 @@ export type {
 export { createProtocolBridgeHost, createProtocolLeaderSibling } from '../swaps/basicswap/protocol-bridge-host';
 export type { ProtocolBridgeHost } from '../swaps/basicswap/protocol-bridge-host';
 export { ltcLedgerNamespace } from '../payments/utxo-spend-ledger';
+
+export type { CreatedLeaderBinding, CreatedLeaderTerms } from '../swaps/basicswap/protocol-bridge-host';
+export type { ProtocolUnsignedRef, ProtocolUnsignedReceipt } from '../payments/utxo-spend-ledger';
