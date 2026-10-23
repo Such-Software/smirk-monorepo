@@ -1061,6 +1061,34 @@ actual refund signature and graph through the pinned reference implementation. T
 72-byte other-party witness placeholder is for size accounting only. It does not
 create a completed signed refund or establish chain acceptance. No generic raw-key,
 producer, payload or signing API is exposed. Apps, publication and funding remain
-closed. Later MSG3, recovery and platform custody are separate work. Secret-dependent
-bounded rejection, scalar copies, DRBG state, compiler spills and JIT memory prevent
-a blanket constant-time or complete-erasure claim.
+closed. The separately gated MSG3 continuation is described below; recovery and
+platform custody remain separate work. Secret-dependent bounded rejection, scalar
+copies, DRBG state, compiler spills and JIT memory prevent a blanket constant-time
+or complete-erasure claim.
+
+### Closed same-follower MSG3 custody
+
+The default-off `basicswap-native-refund` feature continues the original ordinary
+follower actor. It verifies the leader's encrypted Accept and four proof splits
+through the retained Outbox owner. Authenticated original offer fees and a distinct
+local graph/destination approval constrain the exact graph and leader signature.
+No received-message token is fabricated, and no peer decryption key is borrowed.
+
+The live v2 record moves once into FollowerRefundV4 under the same namespace,
+lease and expected ciphertext digest. Its original KAF and messaging custody remain
+owned. One Started commit and authenticated readback precede both the plain refund
+and refund-spend adaptor signatures. The B2 nonce domains and wire equations stay
+unchanged; both adaptor nonces are checked against each other and both signs of
+the effective low-S plain nonce. Collision or any uncertain/cancelled operation
+poisons the actor without resampling or partial output. The complete encrypted
+MSG3 is exposed only after exact bundle commit/readback. Reopen is observation-only.
+
+The fixed native/WASM fixture executes the full encrypted exchange with both
+original owners. The pinned stock decoder and public transaction signature checks
+are separate from the transient synthetic completion/extraction oracle. Neither
+proves broadcast, chain acceptance or funded recovery. No generic secret, signer,
+plaintext payload or producer API is exposed. The coherent host snapshot and atomic
+store remain platform contracts, not physical durability or rollback protection.
+Scalar copies, DRBG state, compiler spills and host-readable WASM memory prevent
+complete-erasure or blanket constant-time claims. Application activation and funds
+remain closed.

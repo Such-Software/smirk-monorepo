@@ -408,6 +408,15 @@ impl MessageDraft {
     }
 }
 
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) fn encrypt_refund(
+    request: &super::protocol_vault_async::refund_materializer::ReservedRefundEnvelope,
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    encrypt(&request.encode()?, context, rng)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

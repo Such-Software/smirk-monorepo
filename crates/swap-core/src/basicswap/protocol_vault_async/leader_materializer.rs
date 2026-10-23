@@ -10,6 +10,18 @@ pub(in crate::basicswap) mod sealed {
 pub(in crate::basicswap) trait LeaderProtocolMessaging:
     sealed::Sealed
 {
+    #[cfg(feature = "basicswap-native-refund")]
+    fn receive_refund(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+    ) -> super::super::Result<super::super::refund_messages::RefundMessage>;
+    #[cfg(feature = "basicswap-native-refund-fixtures")]
+    fn original_bid_fixture(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+    ) -> super::super::Result<super::super::negotiation::AuthenticatedNegotiation>;
     fn guard(&mut self, session: [u8; 32]) -> super::super::Result<u64>;
     fn prepare(
         &mut self,

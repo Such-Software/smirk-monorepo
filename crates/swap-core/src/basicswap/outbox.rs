@@ -576,6 +576,63 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Seal
 impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
     for ProtocolOutbox<S>
 {
+    #[cfg(feature = "basicswap-native-refund")]
+    fn guard_refund(&self, session: [u8; 32], now: u64) -> Result<()> {
+        self.guarded_entry(session, now).map(|_| ())
+    }
+    #[cfg(feature = "basicswap-native-refund")]
+    fn receive_refund_parent(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+        now: u64,
+    ) -> Result<super::negotiation::AuthenticatedNegotiation> {
+        let e = self.guarded_entry(session, now)?;
+        let key = SecretKey::from_slice(e.messaging.as_ref())
+            .map_err(|_| Error("stored messaging key invalid"))?;
+        let parent = super::negotiation::receive_negotiation(bytes, &key, now)?;
+        match parent.payload() {
+            super::negotiation::NegotiationPayload::Accept(_) => Ok(parent),
+            super::negotiation::NegotiationPayload::Split(s) if s.subtype == 2 => Ok(parent),
+            _ => Err(Error("refund admission requires Accept or subtype-2 Split")),
+        }
+    }
+    #[cfg(feature = "basicswap-native-refund")]
+    fn prepare_refund(
+        &mut self,
+        request: &super::protocol_vault_async::refund_materializer::ReservedRefundEnvelope,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> Result<super::MessageDraft> {
+        let e = self.guarded_entry(request.session(), now)?;
+        if request.sent() > now
+            || request.sent() >= request.deadline()
+            || request.deadline() > self.deadline
+        {
+            return Err(Error("refund envelope time differs"));
+        }
+        let messaging = SecretKey::from_slice(e.messaging.as_ref())
+            .map_err(|_| Error("stored messaging key invalid"))?;
+        let route = SecretKey::from_slice(e.route.as_ref())
+            .map_err(|_| Error("stored route key invalid"))?;
+        let recipient = k256::PublicKey::from_sec1_bytes(&self.remote)
+            .map_err(|_| Error("stored peer key invalid"))?;
+        let context = super::MessageContext {
+            sender: &messaging,
+            event_signer: &route,
+            recipient: &recipient,
+            address_prefix: 118,
+            sent: request.sent(),
+            ttl_seconds: 3600,
+        };
+        let mut draft = super::outbound::encrypt_refund(
+            request,
+            &context,
+            &mut super::protocol_vault_async::materializer::BorrowedRng(rng),
+        )?;
+        draft.valid_until = draft.valid_until.min(request.deadline());
+        Ok(draft)
+    }
     fn prepare(
         &mut self,
         request: &super::protocol_vault_async::materializer::ReservedProtocolEnvelope,

@@ -95,3 +95,11 @@ pub use protocol_vault_async::fixture::leader::end_to_end as native_leader_fixtu
 
 #[cfg(feature = "basicswap-native-leader-fixtures")]
 pub use protocol_vault_async::fixture::leader::stock_public as native_leader_stock_public;
+
+#[cfg(feature = "basicswap-native-refund")]
+mod refund_messages;
+
+#[cfg(feature = "basicswap-native-refund-fixtures")]
+pub use protocol_vault_async::fixture::refund::{
+    end_to_end as native_refund_fixture_digest, stock_public as native_refund_stock_public,
+};

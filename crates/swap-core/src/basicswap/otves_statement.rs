@@ -224,6 +224,32 @@ pub fn bind_statement(
         Purpose::RefundSpendAdaptor => 1,
         Purpose::LockSpendAdaptor => 3,
     }];
+    Ok(encode_statement(
+        session,
+        bid_id,
+        *accept_parent.id(),
+        *counterparty.encryption_public_key(),
+        purpose,
+        deadline,
+        message,
+        graph_digest,
+        now,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_statement(
+    session: &SessionDescriptor,
+    bid_id: [u8; 28],
+    accept_id: [u8; 28],
+    encryption: [u8; 33],
+    purpose: Purpose,
+    deadline: u64,
+    message: [u8; 32],
+    graph_digest: [u8; 32],
+    now: u64,
+) -> BoundStatement {
+    let s = &session.session;
     let mut bytes = DOMAIN.to_vec();
     bytes.extend_from_slice(&7u32.to_be_bytes());
     bytes.extend_from_slice(&[s.direction_tag(), s.role.tag(), purpose.tag()]);
@@ -231,30 +257,34 @@ pub fn bind_statement(
         &s.scope[..],
         &s.offer_id,
         &bid_id,
-        accept_parent.id(),
+        &accept_id,
         &s.leader_messaging,
         &s.follower_messaging,
         &s.leader_route,
         &s.follower_route,
         &deadline.to_be_bytes(),
         &session.signing_public_key,
-        counterparty.encryption_public_key(),
+        &encryption,
         &message,
         &graph_digest,
     ] {
         bytes.extend_from_slice(value);
     }
-    Ok(BoundStatement {
+    BoundStatement {
         bytes,
         session: s.digest(),
         key: session.signing_public_key,
         purpose,
         deadline,
         checked_at: now,
-    })
+    }
 }
 
-pub(super) fn graph_digest(lock: &SuppliedLockTransaction, terms: &Terms, graph: &Graph) -> Result<[u8; 32]> {
+pub(super) fn graph_digest(
+    lock: &SuppliedLockTransaction,
+    terms: &Terms,
+    graph: &Graph,
+) -> Result<[u8; 32]> {
     graph.validate(lock, terms)?;
     let mut h = Sha256::new();
     h.update(GRAPH_DOMAIN);
@@ -281,4 +311,131 @@ pub(crate) fn stored_shape(bytes: &[u8]) -> bool {
     bytes.len() == DOMAIN.len() + 4 + 3 + 32 + 28 * 3 + 33 * 4 + 32 * 2 + 8 + 32 * 2
         && bytes.starts_with(DOMAIN)
         && bytes[DOMAIN.len()..DOMAIN.len() + 4] == 7u32.to_be_bytes()
+}
+
+/// Sealed committed-parent binding, never an invented received Bid.
+#[cfg(feature = "basicswap-native-refund")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bind_follower_refund_bundle(
+    s: &super::protocol_vault::ImmutableSession,
+    own: &super::protocol_vault_async::refund_admission::CommittedFollowerParent,
+    accept: &AuthenticatedNegotiation,
+    proof: &VerifiedNegotiatedDleag,
+    lock: &SuppliedLockTransaction,
+    terms: &Terms,
+    graph: &Graph,
+    now: u64,
+) -> Result<BoundStatement> {
+    let context = ExpectedContext {
+        scope: s.scope,
+        direction: s.direction,
+        offer_id: s.offer_id,
+        bid_id: own.id,
+        expected_sender: s.leader_messaging,
+        expected_recipient: s.follower_messaging,
+        expected_route_signer: s.leader_route,
+        deadline: s.deadline,
+    };
+    accept.check_binding(&context, now)?;
+    let NegotiationPayload::Accept(a) = accept.payload() else {
+        return Err(Error("refund requires Accept"));
+    };
+    if s.role != SignerRole::Follower
+        || s.direction != Direction::LtcForWow
+        || now < own.created_at
+        || now < own.sent
+        || now < proof.checked_at()
+        || own.key != *terms.follower_key()
+        || a.pkal != *terms.leader_key()
+        || proof.role() != NegotiatedProofRole::Leader
+        || proof.binding().context != context
+        || proof.binding().parent_id != *accept.id()
+        || proof.signing_public_key() != &a.pkal
+        || own.key == a.pkal
+    {
+        return Err(Error("refund committed parent binding differs"));
+    }
+    let sighashes = graph.sighashes(lock, terms)?;
+    if terms.lock_output().value.to_sat() != own.amount
+        || graph.claim.output[0].script_pubkey != Destination::p2wpkh(own.destination).script()
+        || a.lock_tx.as_slice() != serialize(lock.transaction())
+        || a.refund_tx.as_slice() != serialize(&graph.refund)
+        || a.refund_spend_tx.as_slice() != serialize(&graph.refund_spend)
+        || a.lock_script.as_slice() != terms.lock_script().as_bytes()
+        || a.refund_script.as_slice() != terms.refund_script().as_bytes()
+    {
+        return Err(Error("refund exact graph differs"));
+    }
+    super::protocol_vault_async::plain_refund::verify_refund_public(
+        terms.leader_key(),
+        &sighashes[0],
+        &a.leader_refund_signature,
+    )
+    .map_err(|_| Error("refund leader signature invalid"))?;
+    let deadline = s
+        .deadline
+        .min(own.expires)
+        .min(own.valid_until)
+        .min(accept.expires())
+        .min(proof.valid_until());
+    if now >= deadline {
+        return Err(Error("refund authenticated proof expired"));
+    }
+    let descriptor = SessionDescriptor {
+        session: s.clone(),
+        signing_public_key: own.key,
+        created_at: own.created_at,
+    };
+    Ok(encode_statement(
+        &descriptor,
+        own.id,
+        *accept.id(),
+        *proof.encryption_public_key(),
+        Purpose::RefundSpendAdaptor,
+        deadline,
+        sighashes[1],
+        graph_digest(lock, terms, graph)?,
+        now,
+    ))
+}
+
+#[cfg(feature = "basicswap-native-refund")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn validate_follower_refund_encoding(
+    bytes: &[u8],
+    session: &super::protocol_vault::ImmutableSession,
+    key: [u8; 33],
+    bid: [u8; 28],
+    accept: [u8; 28],
+    y: [u8; 33],
+    message: [u8; 32],
+    graph: [u8; 32],
+    deadline: u64,
+) -> Result<()> {
+    if session.role != SignerRole::Follower
+        || session.direction != Direction::LtcForWow
+        || deadline > session.deadline
+    {
+        return Err(Error("stored refund role or deadline differs"));
+    }
+    let descriptor = SessionDescriptor {
+        session: session.clone(),
+        signing_public_key: key,
+        created_at: 0,
+    };
+    let expected = encode_statement(
+        &descriptor,
+        bid,
+        accept,
+        y,
+        Purpose::RefundSpendAdaptor,
+        deadline,
+        message,
+        graph,
+        0,
+    );
+    if bytes != expected.as_bytes() {
+        return Err(Error("stored refund B2 associations differ"));
+    }
+    Ok(())
 }

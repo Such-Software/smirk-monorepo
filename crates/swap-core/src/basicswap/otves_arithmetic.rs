@@ -1,8 +1,8 @@
-//! Closed stock196 arithmetic. No vault access, production constructors or dispatch.
+//! Closed stock196 arithmetic with a separately gated durable MSG3 input.
 //! Bounded rejection branches on secret candidates; no whole-operation constant-time
 //! or complete erasure claim. DRBG internals and Copy scalar spills are not erased.
-//! Pure arithmetic has no consumption ledger: a future caller MUST consume its
-//! reservation on error. This slice cannot access or transition the vault.
+//! The synthetic pure path has no ledger. The custody path consumes a private
+//! Started token and its caller poisons the actor on any computation failure.
 #[cfg(any(test, feature = "basicswap-otves-fixtures"))]
 use super::otves_statement::BoundStatement;
 use super::{verification::verify_ecdsa_otves, Error, Result};
@@ -142,6 +142,9 @@ fn rho(r2: &[u8; 33]) -> Result<Scalar> {
     Ok(s)
 }
 fn produce(input: &Input) -> Result<[u8; 196]> {
+    produce_checked(input, None)
+}
+fn produce_checked(input: &Input, plain_nonce: Option<&Scalar>) -> Result<[u8; 196]> {
     let m = nonzero_message(&input.message)?;
     let y = point(&input.encryption)?;
     let b = input.binding();
@@ -153,7 +156,11 @@ fn produce(input: &Input) -> Result<[u8; 196]> {
     h.update(r1);
     h.update(r2);
     let w = nonce(&input.x, &m, W_TAG, &h.finalize().into())?;
-    collision(&k, &w)?;
+    if let Some(n) = plain_nonce {
+        bundle_collision(&k, &w, n)?;
+    } else {
+        collision(&k, &w)?;
+    }
     let k1 = encode(ProjectivePoint::GENERATOR * *w)?;
     let k2 = encode(y * *w)?;
     let c = challenge(&r1, &r2, &k1, &k2);
@@ -295,4 +302,102 @@ pub(crate) fn authenticated_fixture(statement: &BoundStatement, x: Scalar) -> bo
         return false;
     };
     produce(&input).is_ok()
+}
+
+/// The sole custody producer consumes the private durable Started token.
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) fn produce_refund_bundle(
+    started: super::protocol_vault_async::state_refund_bundle::StartedRefundBundle,
+) -> Result<(Zeroizing<Vec<u8>>, [u8; 196])> {
+    let bytes = *started.statement();
+    if !bytes.starts_with(DOMAIN)
+        || bytes[57..61] != 7u32.to_be_bytes()
+        || bytes[61..64] != [1, 2, 1]
+    {
+        return Err(Error("refund B2 role or purpose differs"));
+    }
+    let (plain, n) = super::protocol_vault_async::plain_refund::sign_bundle(&started)
+        .map_err(|_| Error("refund plain signature failed"))?;
+    let key = started.into_adaptor_key();
+    let x = canonical(key.as_slice())?;
+    let signer: [u8; 33] = bytes[318..351].try_into().expect("fixed");
+    if encode(ProjectivePoint::GENERATOR * x)? != signer {
+        return Err(Error("refund original KAF differs"));
+    }
+    let input = Input {
+        x: Zeroizing::new(x),
+        statement: bytes,
+        signer,
+        encryption: bytes[351..384].try_into().expect("fixed"),
+        message: bytes[384..416].try_into().expect("fixed"),
+    };
+    let adaptor = produce_checked(&input, Some(&n))?;
+    Ok((plain, adaptor))
+}
+
+/// Fixed public-algebra oracle only. No share input or recovered-share output.
+#[cfg(any(
+    feature = "basicswap-native-refund-fixtures",
+    all(
+        test,
+        feature = "basicswap-native-refund",
+        feature = "basicswap-native-leader"
+    )
+))]
+pub(super) fn fixed_refund_completion_oracle(
+    ct: &[u8],
+    x: &[u8; 33],
+    y: &[u8; 33],
+    message: &[u8; 32],
+) -> Result<bool> {
+    // Same documented fixed synthetic leader stream, never wallet material.
+    let mut witness: [u8; 32] = Sha256::digest(10002u64.to_be_bytes()).into();
+    witness[0] &= 15;
+    let share = Share(Zeroizing::new(canonical(&witness)?));
+    use zeroize::Zeroize;
+    witness.zeroize();
+    if !share.matches(y) {
+        return Err(Error("fixed synthetic recipient mismatch"));
+    }
+    let completed = Zeroizing::new(decrypt(ct, x, y, message, &share)?);
+    let sig = Signature::from_der(&completed[..completed.len() - 1])
+        .map_err(|_| Error("oracle signature"))?;
+    let mut high = Zeroizing::new(
+        Signature::from_scalars(sig.r().to_bytes(), (-*sig.s()).to_bytes())
+            .map_err(|_| Error("oracle opposite S"))?
+            .to_der()
+            .as_bytes()
+            .to_vec(),
+    );
+    high.push(1);
+    Ok(extract(ct, x, y, message, &completed)?.matches(y)
+        && extract(ct, x, y, message, &high)?.matches(y))
+}
+
+fn bundle_collision(k: &Scalar, w: &Scalar, n: &Scalar) -> Result<()> {
+    #[cfg(test)]
+    let (k, w) = match REFUND_COLLISION.with(|v| v.replace(0)) {
+        1 => (*w, *w),
+        2 => (-*w, *w),
+        3 => (*n, *w),
+        4 => (-*n, *w),
+        5 => (*k, *n),
+        6 => (*k, -*n),
+        _ => (*k, *w),
+    };
+    #[cfg(not(test))]
+    let (k, w) = (*k, *w);
+    let bad =
+        k.ct_eq(&w) | k.ct_eq(&(-w)) | k.ct_eq(n) | k.ct_eq(&(-*n)) | w.ct_eq(n) | w.ct_eq(&(-*n));
+    if bool::from(bad) {
+        Err(Error("refund bundle nonce sign collision"))
+    } else {
+        Ok(())
+    }
+}
+#[cfg(test)]
+std::thread_local! { static REFUND_COLLISION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+#[cfg(all(test, feature = "basicswap-native-refund"))]
+pub(super) fn force_refund_collision(case: u8) {
+    REFUND_COLLISION.with(|v| v.set(case));
 }

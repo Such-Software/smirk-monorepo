@@ -66,6 +66,7 @@ fn compute(key: &[u8; 32], message: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
     )?;
     Ok(bytes)
 }
+#[cfg(feature = "basicswap-native-leader")]
 pub(super) fn sign(
     started: super::state_leader::StartedLeaderRefund,
 ) -> Result<Zeroizing<Vec<u8>>> {
@@ -84,6 +85,43 @@ pub(super) fn verify(public: &[u8], message: &[u8; 32], bytes: &[u8]) -> Result<
         .map_err(|_| Failure::Identity)?
         .verify_prehash(message, &sig)
         .map_err(|_| Failure::Identity)
+}
+
+/// Separate typed Started adapter. The effective nonce never leaves private arithmetic.
+#[cfg(feature = "basicswap-native-refund")]
+fn sign_bundle_inner(
+    started: &super::state_refund_bundle::StartedRefundBundle,
+) -> Result<(Zeroizing<Vec<u8>>, Zeroizing<Scalar>)> {
+    let (key, message) = started.plain_parts();
+    let bytes = compute(key, message)?;
+    let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
+    let x = Zeroizing::new(
+        Option::<Scalar>::from(Scalar::from_repr((*key).into())).ok_or(Failure::Identity)?,
+    );
+    let r = *sig.r();
+    let s = *sig.s();
+    let inverse = Option::<Scalar>::from(s.invert()).ok_or(Failure::Identity)?;
+    let n = Zeroizing::new((reduce(message) + r * *x) * inverse);
+    if bool::from(n.is_zero()) {
+        return Err(Failure::Identity);
+    }
+    Ok((bytes, n))
+}
+
+#[cfg(feature = "basicswap-native-refund")]
+pub(in crate::basicswap) fn sign_bundle(
+    started: &super::state_refund_bundle::StartedRefundBundle,
+) -> super::super::Result<(Zeroizing<Vec<u8>>, Zeroizing<Scalar>)> {
+    sign_bundle_inner(started).map_err(|_| super::super::Error("refund plain signature failed"))
+}
+#[cfg(feature = "basicswap-native-refund")]
+pub(in crate::basicswap) fn verify_refund_public(
+    public: &[u8],
+    message: &[u8; 32],
+    bytes: &[u8],
+) -> super::super::Result<()> {
+    verify(public, message, bytes)
+        .map_err(|_| super::super::Error("refund plain signature invalid"))
 }
 
 #[cfg(test)]

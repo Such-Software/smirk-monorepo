@@ -278,6 +278,25 @@ pub(super) fn decode_observed(
 ) -> Result<State> {
     let s: State =
         checkpoint::decode(raw, protector, &aad(session)).map_err(|_| Failure::Encoding)?;
+    validate_observed(
+        &s,
+        session,
+        offer_event,
+        checked_at,
+        outbox_scope,
+        connection,
+    )?;
+    Ok(s)
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn validate_observed(
+    s: &State,
+    session: &ImmutableSession,
+    offer_event: [u8; 32],
+    checked_at: u64,
+    outbox_scope: [u8; 32],
+    connection: [u8; 32],
+) -> Result<()> {
     if s.version != 2
         || s.session != session.digest()
         || s.offer_event != offer_event
@@ -363,7 +382,7 @@ pub(super) fn decode_observed(
             return Err(Failure::Identity);
         }
     }
-    Ok(s)
+    Ok(())
 }
 
 fn scalar_range(b: &[u8; 32], minimum: u32) -> bool {
@@ -410,6 +429,32 @@ pub(super) async fn open_observation_v2<S: AsyncFencedStore>(
         outbox_scope: s.outbox_scope,
         connection: s.connection,
     })
+}
+
+#[cfg(feature = "basicswap-native-refund")]
+impl State {
+    pub(super) fn refund_offer_event(&self) -> [u8; 32] {
+        self.offer_event
+    }
+    pub(super) fn refund_created_at(&self) -> u64 {
+        self.created_at
+    }
+    pub(super) fn refund_q(&self) -> [u8; 32] {
+        self.q
+    }
+    pub(super) fn start_refund(
+        &self,
+        seal: super::state_refund_bundle::StartedSeal,
+    ) -> Result<super::state_refund_bundle::StartedRefundBundle> {
+        if self.stage != Stage::Committed {
+            return Err(Failure::Reserved);
+        }
+        super::state_refund_bundle::StartedRefundBundle::from_custody(
+            seal,
+            &self.signing,
+            &self.public,
+        )
+    }
 }
 
 #[cfg(test)]

@@ -18,10 +18,19 @@ pub(super) mod leader_materializer;
 pub(super) mod materializer;
 #[cfg(feature = "basicswap-own-offer")]
 pub(super) mod own_offer_admission;
-#[cfg(feature = "basicswap-native-leader")]
+#[cfg(any(
+    feature = "basicswap-native-leader",
+    feature = "basicswap-native-refund"
+))]
 pub(super) mod plain_refund;
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) mod refund_admission;
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) mod refund_materializer;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod state_leader;
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) mod state_refund_bundle;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod state_v2;
 mod store;
@@ -112,6 +121,8 @@ struct State {
     entries: Vec<Entry>,
 }
 enum StateEngine {
+    #[cfg(feature = "basicswap-native-refund")]
+    FollowerRefundV4(Box<state_refund_bundle::V4Engine>),
     #[cfg(feature = "basicswap-native-leader")]
     LeaderV3(Box<state_leader::V3Engine>),
     LegacyAsyncV1,
@@ -152,6 +163,14 @@ impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     }
 }
 enum Request {
+    #[cfg(feature = "basicswap-native-refund")]
+    AdmitFollowerRefund {
+        approval: Box<refund_admission::FollowerRefundApproval>,
+        host: Rc<dyn refund_admission::RefundHostContext>,
+        frames: Vec<Vec<u8>>,
+    },
+    #[cfg(feature = "basicswap-native-refund")]
+    MaterializeFollowerRefund,
     #[cfg(feature = "basicswap-native-leader")]
     CreateV3,
     #[cfg(feature = "basicswap-native-leader")]
@@ -180,6 +199,10 @@ enum Request {
     Synthetic,
 }
 enum PublicResult {
+    #[cfg(feature = "basicswap-native-refund")]
+    RefundReserved,
+    #[cfg(feature = "basicswap-native-refund")]
+    RefundCommitted(refund_materializer::CommittedRefund),
     #[cfg(feature = "basicswap-native-leader")]
     LeaderCreated {
         signing_public_key: Vec<u8>,
@@ -333,6 +356,19 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
             }
             observed.now = owner_now;
         }
+        #[cfg(feature = "basicswap-native-refund")]
+        if let StateEngine::FollowerRefundV4(v) = &engine.flavor {
+            if engine.session != v.original.admission.session
+                || observed.now < v.state.bound.checked_at
+                || observed.now >= v.state.bound.deadline
+            {
+                return Err(Failure::Clock);
+            }
+            v.original
+                .messaging
+                .guard_refund(engine.session.digest(), observed.now)
+                .map_err(Failure::Protocol)?;
+        }
         if let Some(entry) = engine.state.as_ref().and_then(|s| s.entries.first()) {
             if observed.now < entry.checked_at || observed.now >= entry.deadline {
                 return Err(Failure::Clock);
@@ -358,6 +394,27 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
                 return Err(Failure::Clock);
             }
             observed = final_observed;
+        }
+        #[cfg(feature = "basicswap-native-refund")]
+        if let StateEngine::FollowerRefundV4(v) = &engine.flavor {
+            // Last external observation after messaging and store callbacks.
+            let snap = v.host.observe_refund()?;
+            if !snap.active
+                || snap.session != engine.session.digest()
+                || snap.outbox_scope != v.state.own.outbox_scope
+                || snap.connection != v.state.own.connection
+                || snap.approval != v.state.bound.approval
+                || snap.generation != engine.generation
+            {
+                return Err(Failure::Identity);
+            }
+            if snap.now < observed.now
+                || snap.now < engine.last_now
+                || snap.now >= v.state.bound.deadline
+            {
+                return Err(Failure::Clock);
+            }
+            observed.now = snap.now;
         }
         // A context or supervisor callback may revoke synchronously. Never let
         // its successful return turn a revoked handle back into an idle one.
@@ -567,6 +624,10 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<()> {
     load_current(a, e).await?;
     let (raw, revision) = match &mut e.flavor {
+        #[cfg(feature = "basicswap-native-refund")]
+        StateEngine::FollowerRefundV4(v) => {
+            state_refund_bundle::encode(v, &e.protector, &mut e.rng)?
+        }
         StateEngine::LegacyAsyncV1 => {
             let state = e.state.as_mut().ok_or(Failure::NotInitialized)?;
             state.revision = state.revision.checked_add(1).ok_or(Failure::Revision)?;
@@ -636,6 +697,20 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         e.revision = Some(expected);
         return Ok(());
     }
+    #[cfg(feature = "basicswap-native-refund")]
+    if let StateEngine::FollowerRefundV4(v) = &mut e.flavor {
+        let verified = state_refund_bundle::decode(&actual, &e.protector, &v.original.admission)?;
+        if verified.revision != revision
+            || verified.source_v2 != v.state.source_v2
+            || verified.intent != v.state.intent
+            || verified.bound != v.state.bound
+        {
+            return Err(Failure::Identity);
+        }
+        v.state = verified;
+        e.revision = Some(expected);
+        return Ok(());
+    }
     let verified = decode(&actual, &e.protector, &e.session)?;
     if verified.revision != revision
         || verified.public != e.state.as_ref().ok_or(Failure::NotInitialized)?.public
@@ -653,6 +728,14 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<PublicResult> {
     a.guard(e)?;
     match request {
+        #[cfg(feature = "basicswap-native-refund")]
+        Request::AdmitFollowerRefund {
+            approval,
+            host,
+            frames,
+        } => refund_materializer::admit(a, e, *approval, host, frames).await,
+        #[cfg(feature = "basicswap-native-refund")]
+        Request::MaterializeFollowerRefund => refund_materializer::materialize(a, e).await,
         #[cfg(feature = "basicswap-native-leader")]
         Request::CreateV3 => {
             if e.grant.is_some() {
@@ -852,6 +935,13 @@ async fn open_observation<S: AsyncFencedStore>(
 }
 
 impl<R> Engine<R> {
+    #[cfg(feature = "basicswap-native-refund")]
+    fn v4_mut(&mut self) -> Result<&mut state_refund_bundle::V4Engine> {
+        match &mut self.flavor {
+            StateEngine::FollowerRefundV4(v) => Ok(v),
+            _ => Err(Failure::Identity),
+        }
+    }
     #[cfg(feature = "basicswap-native-leader")]
     fn v3_mut(&mut self) -> Result<&mut state_leader::V3Engine> {
         match &mut self.flavor {
@@ -863,6 +953,8 @@ impl<R> Engine<R> {
     fn namespace(&self) -> Namespace {
         match &self.flavor {
             StateEngine::LegacyAsyncV1 => Namespace(self.session.digest()),
+            #[cfg(feature = "basicswap-native-refund")]
+            StateEngine::FollowerRefundV4(_) => state_v2::namespace(&self.session),
             #[cfg(feature = "basicswap-native-follower")]
             StateEngine::ProtocolV2(_) => state_v2::namespace(&self.session),
             #[cfg(feature = "basicswap-native-leader")]

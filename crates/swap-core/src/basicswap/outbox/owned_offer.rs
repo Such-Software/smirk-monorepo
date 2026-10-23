@@ -861,6 +861,77 @@ mod leader_owner {
     impl<S: CheckpointStore, C: OwnerContext> LeaderProtocolMessaging
         for BoundOwnedResponderMessaging<S, C>
     {
+        #[cfg(feature = "basicswap-native-refund")]
+        fn receive_refund(
+            &mut self,
+            session: [u8; 32],
+            bytes: &[u8],
+        ) -> Result<crate::basicswap::refund_messages::RefundMessage> {
+            let now = LeaderProtocolMessaging::guard(self, session)?;
+            let result = (|| {
+                let state = self.owner.owner.owned()?;
+                let offer = state.offer.as_ref().ok_or(Error("owned offer missing"))?;
+                let recipient = key(&offer.messaging)?;
+                let received = crate::basicswap::envelope::receive_with(
+                    bytes,
+                    &recipient,
+                    now,
+                    crate::basicswap::refund_messages::RefundMessage::decode,
+                )?;
+                let bid = self
+                    .owner
+                    .verified
+                    .as_ref()
+                    .ok_or(Error("verified follower missing"))?
+                    .binding()
+                    .parent_id;
+                let route = &self.owner.route;
+                if received.metadata.sender != route.taker
+                    || received.metadata.recipient != route.maker
+                    || received.metadata.route_signer != route.taker_route
+                    || received.payload.bid != bid
+                    || received.metadata.sent > now
+                    || received.metadata.sent >= self.deadline
+                {
+                    return Err(Error("MSG3 retained leader route or Bid differs"));
+                }
+                Ok(received.payload)
+            })();
+            LeaderProtocolMessaging::guard(self, session)?;
+            result
+        }
+        #[cfg(feature = "basicswap-native-refund-fixtures")]
+        fn original_bid_fixture(
+            &mut self,
+            session: [u8; 32],
+            bytes: &[u8],
+        ) -> Result<crate::basicswap::negotiation::AuthenticatedNegotiation> {
+            let now = LeaderProtocolMessaging::guard(self, session)?;
+            let result = (|| {
+                let state = self.owner.owner.owned()?;
+                let offer = state.offer.as_ref().ok_or(Error("owned offer missing"))?;
+                let recipient = key(&offer.messaging)?;
+                let received =
+                    crate::basicswap::negotiation::receive_negotiation(bytes, &recipient, now)?;
+                let receipt = self
+                    .owner
+                    .verified
+                    .as_ref()
+                    .ok_or(Error("verified follower missing"))?;
+                received.check_binding(&receipt.binding().context, now)?;
+                if received.id() != &receipt.binding().parent_id
+                    || !matches!(
+                        received.payload(),
+                        crate::basicswap::negotiation::NegotiationPayload::Bid(_)
+                    )
+                {
+                    return Err(Error("fixed original Bid differs"));
+                }
+                Ok(received)
+            })();
+            LeaderProtocolMessaging::guard(self, session)?;
+            result
+        }
         fn guard(&mut self, session: [u8; 32]) -> Result<u64> {
             let now = self.owner.guard()?;
             if session != self.session || now >= self.deadline {

@@ -30,10 +30,10 @@ impl CheckpointStore for HandshakeStore {
         Ok(())
     }
 }
-struct Host {
-    owner: Cell<OwnerObservation>,
+pub(super) struct Host {
+    pub(super) owner: Cell<OwnerObservation>,
     plan: Cell<PlanObservation>,
-    tick: Cell<u64>,
+    pub(super) tick: Cell<u64>,
     revoke_plan_on_owner: Cell<bool>,
     snapshot_callback: RefCell<Option<Box<dyn FnOnce()>>>,
 }
@@ -72,7 +72,7 @@ fn immediate<F: Future>(f: F) -> F::Output {
     }
     panic!("bounded handshake schedule")
 }
-fn run<F: Future>(backend: &Rc<RefCell<Backend>>, f: F) -> F::Output {
+pub(super) fn run<F: Future>(backend: &Rc<RefCell<Backend>>, f: F) -> F::Output {
     let mut f = Box::pin(f);
     for _ in 0..8192 {
         if let Poll::Ready(v) = poll(f.as_mut()) {
@@ -125,9 +125,9 @@ fn template(m: &MakerApproval) -> LeaderTemplateApproval {
     )
     .unwrap()
 }
-struct LeaderStore {
+pub(super) struct LeaderStore {
     inner: FakeStore,
-    host: Rc<Host>,
+    pub(super) host: Rc<Host>,
     revoke_plan: Rc<Cell<bool>>,
 }
 impl AsyncFencedStore for LeaderStore {
@@ -172,7 +172,7 @@ impl AsyncFencedStore for LeaderStore {
         self.inner.quiesce_and_release().await
     }
 }
-struct FollowerRng {
+pub(super) struct FollowerRng {
     inner: Rng,
     alter_view: bool,
 }
@@ -195,18 +195,32 @@ impl RngCore for FollowerRng {
         Ok(())
     }
 }
-type LeaderVault = AsyncVault<LeaderStore, LeaderLiveContext<Host>, Rng>;
-struct LeaderHarness {
-    vault: LeaderVault,
-    backend: Rc<RefCell<Backend>>,
-    host: Rc<Host>,
-    entropy: Rc<Cell<usize>>,
-    session: ImmutableSession,
-    public: LeaderPublicContext,
-    store_revoke_plan: Rc<Cell<bool>>,
+pub(super) type LeaderVault = AsyncVault<LeaderStore, LeaderLiveContext<Host>, Rng>;
+pub(super) struct LeaderHarness {
+    pub(super) vault: LeaderVault,
+    pub(super) backend: Rc<RefCell<Backend>>,
+    pub(super) host: Rc<Host>,
+    pub(super) entropy: Rc<Cell<usize>>,
+    pub(super) session: ImmutableSession,
+    pub(super) public: LeaderPublicContext,
+    pub(super) store_revoke_plan: Rc<Cell<bool>>,
 }
 type MakerOwner = b::outbox::owned_offer::OwnedResponderMessaging<HandshakeStore, Host>;
+type FollowerVault = AsyncVault<FakeStore, Rc<Live>, FollowerRng>;
+pub(super) struct FollowerHarness {
+    pub(super) vault: FollowerVault,
+    pub(super) backend: Rc<RefCell<Backend>>,
+    pub(super) live: Rc<Live>,
+    pub(super) original_offer: b::ReceivedMessage,
+    pub(super) bid: materializer::CommittedOutboundNegotiation,
+}
 fn admission_setup(follower_offset: u64) -> (MakerOwner, AdmittedLeaderBid, Rc<Host>) {
+    let (maker, admitted, host, _) = admission_setup_full(follower_offset);
+    (maker, admitted, host)
+}
+fn admission_setup_full(
+    follower_offset: u64,
+) -> (MakerOwner, AdmittedLeaderBid, Rc<Host>, FollowerHarness) {
     let mut rng = Rng::new(Rc::new(Cell::new(0)));
     let key = |n| SecretKey::from_slice(&[n; 32]).unwrap();
     let discovery = key(12);
@@ -351,7 +365,7 @@ fn admission_setup(follower_offset: u64) -> (MakerOwner, AdmittedLeaderBid, Rc<H
     };
     let follower_vault = AsyncVault::new_follower(
         FakeStore(Rc::clone(&follower_backend)),
-        live,
+        Rc::clone(&live),
         admitted,
         Box::new(messaging),
         1,
@@ -383,10 +397,32 @@ fn admission_setup(follower_offset: u64) -> (MakerOwner, AdmittedLeaderBid, Rc<H
     assert_eq!(proof.proof_sha256(), &bid.proof_digest);
     let admission =
         AdmittedLeaderBid::new(maker.route(), approval, plan, parent, proof, 100).unwrap();
-    (maker, admission, host)
+    (
+        maker,
+        admission,
+        host,
+        FollowerHarness {
+            vault: follower_vault,
+            backend: follower_backend,
+            live,
+            original_offer: received,
+            bid,
+        },
+    )
 }
 fn setup() -> LeaderHarness {
-    let (maker, admission, host) = admission_setup(0);
+    setup_exchange().0
+}
+pub(super) fn setup_exchange() -> (LeaderHarness, FollowerHarness) {
+    setup_exchange_with_offset(0)
+}
+#[cfg(feature = "basicswap-native-refund")]
+pub(super) fn setup_refund_exchange() -> (LeaderHarness, FollowerHarness) {
+    // A fixed publicly known fixture stream, never a retry or low-R search.
+    setup_exchange_with_offset(100)
+}
+fn setup_exchange_with_offset(offset: u64) -> (LeaderHarness, FollowerHarness) {
+    let (maker, admission, host, follower) = admission_setup_full(offset);
     let messaging = maker.bind(&admission).unwrap();
     let session = admission.session.clone();
     let public = admission.public.clone();
@@ -408,15 +444,18 @@ fn setup() -> LeaderHarness {
         Zeroizing::new([40; 32]),
         leader_rng,
     );
-    LeaderHarness {
-        vault,
-        backend,
-        host,
-        entropy,
-        session,
-        public,
-        store_revoke_plan,
-    }
+    (
+        LeaderHarness {
+            vault,
+            backend,
+            host,
+            entropy,
+            session,
+            public,
+            store_revoke_plan,
+        },
+        follower,
+    )
 }
 fn complete(advance: bool) -> ([u8; 32], String) {
     let h = setup();

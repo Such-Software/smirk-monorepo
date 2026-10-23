@@ -1015,3 +1015,13 @@ pub(in crate::basicswap) mod follower;
     feature = "basicswap-native-leader-fixtures"
 ))]
 pub(in crate::basicswap) mod leader;
+
+#[cfg(any(
+    feature = "basicswap-native-refund-fixtures",
+    all(
+        test,
+        feature = "basicswap-native-refund",
+        feature = "basicswap-native-leader"
+    )
+))]
+pub(in crate::basicswap) mod refund;

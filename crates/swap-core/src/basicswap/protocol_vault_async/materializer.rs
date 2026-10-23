@@ -8,6 +8,23 @@ pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
 pub(in crate::basicswap) trait ProtocolMessaging: sealed::Sealed {
+    #[cfg(feature = "basicswap-native-refund")]
+    fn receive_refund_parent(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+        now: u64,
+    ) -> WireResult<super::super::negotiation::AuthenticatedNegotiation>;
+    #[cfg(feature = "basicswap-native-refund")]
+    fn prepare_refund(
+        &mut self,
+        request: &super::refund_materializer::ReservedRefundEnvelope,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> WireResult<MessageDraft>;
+    #[cfg(feature = "basicswap-native-refund")]
+    fn guard_refund(&self, session: [u8; 32], now: u64) -> WireResult<()>;
+
     fn prepare(
         &mut self,
         request: &ReservedProtocolEnvelope,
