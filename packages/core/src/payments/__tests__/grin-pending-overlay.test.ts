@@ -1,7 +1,8 @@
 /**
  * Money-critical overlay behaviour: exclude just-spent inputs from selection,
  * surface unconfirmed change/incoming as pending, clear entries only when scan
- * proves settlement (or the 7-day backstop), and NEVER reuse a child index.
+ * observes expected outputs and absent inputs, retain uncertain input holds, and
+ * never reuse a child index.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,22 +66,64 @@ test('reconcile clears a receive entry when its incoming output is scanned', () 
   assert.equal(p.entries['r1'], undefined, 'cleared when incoming scanned');
 });
 
-test('reconcile clears a no-change sweep once inputs are gone', () => {
-  let p = EMPTY_GRIN_PENDING;
-  p = addPendingEntry(p, 'sweep', { spentCommits: ['in1', 'in2'] }, NOW);
+test('input-only absence is unknown, including an aged no-change spend', () => {
+  let p = addPendingEntry(EMPTY_GRIN_PENDING, 'sweep', { spentCommits: ['in1', 'in2'] }, NOW);
   p = reconcilePending(p, [{ commit: 'in2' }], NOW);
-  assert.ok(p.entries['sweep'], 'kept while any input remains');
-  p = reconcilePending(p, [], NOW);
-  assert.equal(p.entries['sweep'], undefined, 'cleared once all inputs mined');
+  assert.ok(p.entries['sweep'], 'kept while an input remains');
+  p = reconcilePending(p, [], NOW + GRIN_PENDING_TTL_SECS + 1);
+  assert.ok(p.entries['sweep'], 'absence without an expected own output is not settlement');
+  assert.ok(selectablePendingSpentSet(p).has('in1'));
+  assert.ok(selectablePendingSpentSet(p).has('in2'));
 });
 
-test('reconcile 7-day backstop drops a wedged entry even if unsettled', () => {
-  let p = EMPTY_GRIN_PENDING;
-  p = addPendingEntry(p, 'stuck', { spentCommits: ['in1'] }, NOW);
-  // Inputs still present (never mined) but past TTL.
-  const later = NOW + GRIN_PENDING_TTL_SECS + 1;
-  p = reconcilePending(p, [{ commit: 'in1' }], later);
-  assert.equal(p.entries['stuck'], undefined, 'aged-out entry removed');
+test('aged input holds survive whether broadcast was recorded or remains uncertain', () => {
+  for (const broadcast of [false, true]) {
+    const p = addPendingEntry(EMPTY_GRIN_PENDING, 'held', {
+      spentCommits: ['input'], change: { commit: 'change', value: 7 }, broadcast,
+    }, NOW);
+    for (const scan of [[], [{ commit: 'input' }], [{ commit: 'unrelated' }]]) {
+      const next = reconcilePending(p, scan, NOW + GRIN_PENDING_TTL_SECS + 1);
+      assert.ok(next.entries['held'], 'age and absence cannot release an input hold');
+      assert.ok(selectablePendingSpentSet(next).has('input'));
+    }
+  }
+});
+
+test('all expected own outputs must appear before a spend settles', () => {
+  const p = addPendingEntry(EMPTY_GRIN_PENDING, 'send', {
+    spentCommits: ['input'], change: { commit: 'change', value: 7 }, incoming: { commit: 'incoming', value: 9 },
+  }, NOW);
+  assert.ok(reconcilePending(p, [{ commit: 'change' }], NOW).entries['send']);
+  assert.ok(reconcilePending(p, [{ commit: 'incoming' }], NOW).entries['send']);
+  assert.ok(reconcilePending(p, [{ commit: 'input' }, { commit: 'change' }, { commit: 'incoming' }], NOW).entries['send']);
+  assert.equal(reconcilePending(p, [{ commit: 'change' }, { commit: 'incoming' }], NOW).entries['send'], undefined);
+});
+
+test('reconcile returns only affirmative settlements, excluding expired display entries', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const aged = now - GRIN_PENDING_TTL_SECS - 1;
+  let p = addPendingEntry(EMPTY_GRIN_PENDING, 'confirmed-receive', { incoming: { commit: 'received', value: 7 } }, now);
+  p = addPendingEntry(p, 'stale-display', { incoming: { commit: 'never-received', value: 9 } }, aged);
+  p = addPendingEntry(p, 'unrelated-transfer', { incoming: { commit: 'other-received', value: 10 } }, now);
+  p = addPendingEntry(p, 'uncertain-spend', { spentCommits: ['missing-input'] }, aged);
+  const overlay = new GrinPendingOverlay(createMemoryGrinPendingStore(p));
+  const settled = await overlay.reconcile([{ commit: 'received' }, { commit: 'unrelated-chain-output' }]);
+  assert.deepEqual(settled, ['confirmed-receive']);
+  const after = await overlay.load();
+  assert.equal(after.entries['confirmed-receive'], undefined);
+  assert.equal(after.entries['stale-display'], undefined, 'stale output-only display may be removed');
+  assert.ok(after.entries['unrelated-transfer'], 'another output is not this transfer');
+  assert.ok(after.entries['uncertain-spend'], 'uncertain input-only hold remains');
+  assert.deepEqual(await overlay.reconcile([{ commit: 'received' }]), [], 'settlement is reported once');
+});
+
+test('aged display cleanup alone never returns a confirmed slate ID', async () => {
+  const p = addPendingEntry(EMPTY_GRIN_PENDING, 'display-only', {
+    change: { commit: 'unobserved', value: 5 },
+  }, Math.floor(Date.now() / 1000) - GRIN_PENDING_TTL_SECS - 1);
+  const overlay = new GrinPendingOverlay(createMemoryGrinPendingStore(p));
+  assert.deepEqual(await overlay.reconcile([]), []);
+  assert.equal((await overlay.load()).entries['display-only'], undefined);
 });
 
 test('broadcast flag round-trips through clone/persist (build-reservation vs broadcast)', async () => {

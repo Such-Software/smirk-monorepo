@@ -257,22 +257,11 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
   const scanned: GrinScanOutput[] = scanRes.data.outputs;
   const tip = heightRes.data?.height ?? 0;
 
-  // Reconcile BEFORE reading the overlay so settled entries stop excluding
-  // inputs / inflating the counter.
-  //
-  // Capture which slates were still pending first, so the journal can be
-  // advanced for the ones this reconcile settles. A receive is signed as S2 and
-  // then BROADCAST BY THE SENDER, so the receiving wallet never has a moment
-  // where it knows the transfer went through, and its history row sat on
-  // "pending" forever. The scan settling the entry IS that moment, and it is
-  // the only one the receiver gets.
-  const pendingBefore = await deps.overlay.pendingSlateIds();
-  await deps.overlay.reconcile(scanned);
-  const pendingAfter = await deps.overlay.pendingSlateIds();
-  for (const slateId of pendingBefore) {
-    if (!pendingAfter.has(slateId)) {
-      void updateGrinTxStatus(slateId, 'finalized').catch(() => undefined);
-    }
+  // Only affirmative output observations settle a journal row. Removing an
+  // expired output-only display entry does not establish settlement.
+  const settledSlateIds = await deps.overlay.reconcile(scanned);
+  for (const slateId of settledSlateIds) {
+    void updateGrinTxStatus(slateId, 'finalized').catch(() => undefined);
   }
   const pendingSpent = await deps.overlay.selectablePendingSpent();
 
