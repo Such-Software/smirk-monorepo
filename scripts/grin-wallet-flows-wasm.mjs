@@ -20,6 +20,44 @@ console.warn = console.error = () => { diagnostics += 1; };
 try {
   const { wasm_bindgen: wasm } = await import(pathToFileURL(resolve(pkg, 'smirk_wasm.js')).href);
   await wasm({ module_or_path: await readFile(resolve(pkg, 'smirk_wasm_bg.wasm')) });
+  phase = 'slatepack_payload_lengths';
+  const plaintextHex = '010203';
+  const validBin = wasm.grin_slatepack_bin_encode_plain(plaintextHex, undefined);
+  const transportMnemonic = generateMnemonic(wordlist);
+  const transportSecret = wasm.grin_slatepack_address_secret(transportMnemonic, 0);
+  const transportAddress = wasm.grin_slatepack_address(transportMnemonic, 0, 'mainnet');
+  const transportPublic = wasm.grin_slatepack_address_to_pubkey_hex(transportAddress);
+  const rejected = action => {
+    let error;
+    try { action(); } catch (caught) { error = caught; }
+    // Result errors cross the WASM boundary as strings; traps are objects.
+    check(typeof error === 'string');
+  };
+  for (const mode of [0, 1]) {
+    for (const length of [4n, 65_536n, 0xffff_ffffn, 0x1_0000_0000n, 0x1_0000_0003n, 0xffff_ffff_ffff_ffffn]) {
+      const bytes = Buffer.from(validBin, 'hex');
+      bytes[2] = mode;
+      bytes.writeBigUInt64BE(length, 9);
+      const malformedHex = bytes.toString('hex');
+      const armored = wasm.grin_slatepack_armor(malformedHex);
+      rejected(() => wasm.grin_slatepack_bin_decode(malformedHex));
+      rejected(() => wasm.grin_slatepack_unpack(armored));
+      rejected(() => wasm.grin_slatepack_unpack_with_secret(armored, transportSecret));
+      check(parse(wasm.grin_slatepack_bin_decode(validBin)).payload_hex === plaintextHex);
+    }
+  }
+  passed += 1;
+
+  phase = 'slatepack_valid_transports';
+  const plainPack = wasm.grin_slatepack_pack_plain(plaintextHex, transportAddress);
+  check(parse(wasm.grin_slatepack_unpack(plainPack)).payload_hex === plaintextHex);
+  check(parse(wasm.grin_slatepack_unpack_with_secret(plainPack, transportSecret)).payload_hex === plaintextHex);
+  const encryptedPack = wasm.grin_slatepack_pack_encrypted(plaintextHex, transportAddress, transportPublic);
+  const encrypted = parse(wasm.grin_slatepack_unpack(encryptedPack));
+  check(encrypted.mode === 'encrypted' && encrypted.sender === transportAddress && encrypted.payload_hex !== plaintextHex);
+  check(parse(wasm.grin_slatepack_unpack_with_secret(encryptedPack, transportSecret)).payload_hex === plaintextHex);
+  passed += 1;
+
   const nonce = () => wasm.grin_random_secret_nonce();
   const extended = () => parse(wasm.grin_derive_extended_key(generateMnemonic(wordlist))).extended_private_key_hex;
   const alice = extended(), bob = extended();

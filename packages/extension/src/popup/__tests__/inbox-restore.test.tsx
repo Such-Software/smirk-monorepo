@@ -1,4 +1,5 @@
 import './_chrome-stub';
+import { installSessionWriteLocks } from './session-write-locks';
 import { randomBytes } from 'node:crypto';
 import { WalletKeystore, InMemoryStorage, generateMnemonicPhrase, SmirkApi, createChainProviders, type GrinSessionSummary } from '@smirk/core';
 import { GrinPayInvoiceWizard, GrinPasteIncomingWizard, GrinRequestWizard } from '@smirk/ui';
@@ -36,7 +37,9 @@ let previousRaf: typeof hookOptions.requestAnimationFrame;
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function flush() { for (let i = 0; i < 5; i++) await tick(); }
 
+let restoreLocks: () => Promise<void>;
 beforeEach(async () => {
+  restoreLocks = installSessionWriteLocks();
   restoreDom = installMiniDom(); root = miniDocument.createElement('div');
   previousRaf = hookOptions.requestAnimationFrame;
   hookOptions.requestAnimationFrame = cb => { setImmediate(cb); };
@@ -54,6 +57,7 @@ beforeEach(async () => {
 afterEach(async () => {
   render(null, root as unknown as Element); await flush();
   mock.restoreAll(); hookOptions.requestAnimationFrame = previousRaf; restoreDom();
+  await restoreLocks();
 });
 async function context(skip: boolean): Promise<RestoreContext> {
   const intent: ImportIntent = { kind: 'import', assets: { xmr: { kind: 'skip' }, wow: { kind: 'skip' },

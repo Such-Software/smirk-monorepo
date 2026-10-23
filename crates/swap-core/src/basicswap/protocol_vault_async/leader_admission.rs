@@ -294,6 +294,7 @@ impl AdmittedLeaderBid {
     ) -> Result<Self> {
         Self::new_policy(route, maker, template, parent, proof, now, None)
     }
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
     pub(super) fn new_initial_trade<S: crate::basicswap::outbox::CheckpointStore, C: crate::basicswap::outbox::owned_offer::OwnerContext>(
         owner: &crate::basicswap::outbox::owned_offer::OwnedResponderMessaging<S, C>,
         maker: MakerApproval, template: LeaderTemplateApproval, parent: AuthenticatedNegotiation,

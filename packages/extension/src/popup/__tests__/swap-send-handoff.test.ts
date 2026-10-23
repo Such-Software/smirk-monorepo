@@ -1,29 +1,13 @@
 /**
- * The Swap tab's "Open Send → pre-filled" lands on Compose with the deposit,
- * and Inbox's pasted pay link lands on Send's address step with its recipient.
- *
- * Owner report (v0.3.0, Trocador, 0.003 BTC to LTC, 2026-10-11) and the live
- * v0.3.1 run (THORChain, 2026-10-10): the tap opened Send on "Send what?" with
- * nothing filled in. The handler saved the Send draft and the route in two
- * writes while the Swap tab saved its status step, and the store lost one of
- * them (the storage echo fixed in session-state.ts). Reproduced in Chromium
- * at 97b265e1 (v0.3.0), 14a74e10 (v0.3.1 candidate) and 8a70917 (main) with
- * the popup's SwapRouter and SendWizard; sometimes the route was lost instead
- * and Send never opened.
- *
- * Review of #50 added: a declined "replace your draft?" still moved the swap
- * to its status step, where the deposit could no longer be paid; the pay link
- * replaced any Send state without asking, including a Grin payment waiting for
- * its reply; and nothing here failed if the handoff went back to two writes.
- *
- * Runs the popup's real handoffs (the Swap tab's tap through the UI's own
- * openSendFromDeposit, and the pay link's), the real session store and router
- * over a storage double that answers like chrome.storage.local, a second
- * window saving from its own view, and Send's real mount preparation.
+ * Deposit and pay-link handoffs preserve Send drafts and unresolved Grin exchanges.
+ * Real handoffs, session stores, routers and Send mount preparation run against
+ * ordered Chrome-like storage with concurrent writes from a second window.
  */
-import { test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
+import { installSessionWriteLocks } from './session-write-locks';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SESSION_STATE,
   RouteController,
   SessionStateStore,
   Wizard,
@@ -64,6 +48,10 @@ function sortedCopy<T>(value: T): T {
   };
   return sort(JSON.parse(JSON.stringify(value))) as T;
 }
+
+let restoreLocks: () => Promise<void>;
+beforeEach(() => { restoreLocks = installSessionWriteLocks(); });
+afterEach(async () => { await restoreLocks(); });
 
 /**
  * chrome.storage.local as extension pages see it: writes applied in order
@@ -166,6 +154,20 @@ const GRIN_EXCHANGE: WizardState = {
   },
 };
 
+async function assertRetainedGrinExchange(storage: ChromeLikeStorage, state: SessionState): Promise<void> {
+  const view = state.wizards[SEND_WIZARD_ID]!;
+  assert.equal(view.fields.grinSlateId, GRIN_EXCHANGE.fields.grinSlateId);
+  assert.equal(view.fields.grinLegacyPending, true);
+  assert.equal(Object.hasOwn(view.fields, 'grinSenderContextJson'), false);
+  assert.equal(Object.hasOwn(view.fields, 'grinSenderInputsJson'), false);
+  const persisted = await storage.get<SessionState>(KEY);
+  const retained = persisted?.wizards[SEND_WIZARD_ID];
+  assert.equal(retained?.step, GRIN_EXCHANGE.step);
+  assert.equal(retained?.startedAt, GRIN_EXCHANGE.startedAt);
+  for (const [key, value] of Object.entries(GRIN_EXCHANGE.fields))
+    assert.deepEqual(retained?.fields[key], value, 'every original exchange field stays preserved in storage');
+}
+
 /** A Send draft the user typed. */
 const LTC_DRAFT: WizardState = {
   step: 2,
@@ -180,12 +182,13 @@ const LTC_DRAFT: WizardState = {
  */
 async function popupOnDepositStep(wizardId: string, deposit: SwapInFlight, send?: WizardState, route = 'swap') {
   const storage = new ChromeLikeStorage();
+  // A retained legacy exchange predates the protected writer. Ordinary updates cannot create it.
+  if (send) await storage.set(KEY, { ...structuredClone(DEFAULT_SESSION_STATE), wizards: { [SEND_WIZARD_ID]: send } });
   const store = new SessionStateStore(storage);
   const router = new RouteController(store);
   await router.navigate(route);
   await store.update((s) => {
     s.wizards[wizardId] = { step: 0, startedAt: 1, fields: { step: 2, inFlight: deposit } };
-    if (send) s.wizards[SEND_WIZARD_ID] = send;
   });
   await settle();
   const mounts: string[] = [];
@@ -315,7 +318,7 @@ for (const [provider, wizardId, deposit] of PROVIDERS) {
     assert.equal(tap.told.length, 1, 'the refusal is shown');
     assert.match(tap.told[0]!, /Grin/, 'the refusal names what it protects');
     const s = await store.load();
-    assert.deepEqual(s.wizards[SEND_WIZARD_ID], GRIN_EXCHANGE, 'the sender context is still there to finalize');
+    await assertRetainedGrinExchange(storage, s);
     assert.equal(s.route.current, 'swap');
     assert.equal(swapStep(s, wizardId), 2);
     assert.deepEqual(mounts, []);
@@ -324,17 +327,15 @@ for (const [provider, wizardId, deposit] of PROVIDERS) {
 }
 
 test('a Grin payment saved just before the handoff writes is still not replaced', async () => {
-  const { store } = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT);
-  // Queued ahead of the handoff's write, after it looked at Send: the write
-  // itself must see it.
-  void store.update((s) => {
-    s.wizards[SEND_WIZARD_ID] = GRIN_EXCHANGE;
-  });
+  const { storage, store } = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT);
+  // An older window publishes retained legacy state before the handoff writes.
+  const prior = await store.load();
+  void storage.set(KEY, { ...prior, wizards: { ...prior.wizards, [SEND_WIZARD_ID]: GRIN_EXCHANGE } });
   const tap = await tapOpenSend(store, TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT);
   assert.equal(tap.opened, false);
   assert.equal(tap.told.length, 1);
   const s = await store.load();
-  assert.deepEqual(s.wizards[SEND_WIZARD_ID], GRIN_EXCHANGE);
+  await assertRetainedGrinExchange(storage, s);
   assert.equal(s.route.current, 'swap');
   assert.equal(swapStep(s, TROCADOR_WIZARD_ID), 2);
 });
@@ -459,7 +460,7 @@ test('a pasted pay link never replaces a Grin payment waiting for its reply', as
   assert.equal(result.ok, false);
   assert.ok(!result.ok && /Grin/.test(result.error), 'the refusal names what it protects');
   const s = await store.load();
-  assert.deepEqual(s.wizards[SEND_WIZARD_ID], GRIN_EXCHANGE, 'the sender context is still there to finalize');
+  await assertRetainedGrinExchange(storage, s);
   assert.equal(s.route.current, 'home/inbox/paste');
   assert.deepEqual(mounts, []);
   assert.equal(storage.history.length, writesBefore, 'nothing was written');

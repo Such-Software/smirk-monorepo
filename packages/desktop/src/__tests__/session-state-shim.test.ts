@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { mockIPC } from '@tauri-apps/api/mocks';
 import { ChromeLocalStorage, SessionStateStore, withoutWriteStamp, type SessionState } from '@smirk/core';
 import { installChromeShim } from '../chrome-shim';
+import { protectedWriteLocks } from '../../../core/src/state/__tests__/protected-write-locks';
 
 const KEY = 'smirk:popup-state';
 
@@ -68,7 +69,8 @@ test('the shim announces a write before the write settles', async () => {
   assert.deepEqual(order, ['announced', 'settled']);
 });
 
-test("Open Send's writes on desktop keep the Send draft, and the store holds what the file holds", async () => {
+test("Open Send's writes on desktop keep the Send draft, and the store holds what the file holds", async (t) => {
+  protectedWriteLocks(t);
   const store = new SessionStateStore(new ChromeLocalStorage(chromeApi as never), KEY, null);
   const shown: SessionState[] = [];
   store.subscribe((s) => shown.push(s));

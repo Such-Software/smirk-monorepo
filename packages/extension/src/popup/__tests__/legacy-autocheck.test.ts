@@ -10,6 +10,7 @@
  * wallet read without a bearer token, as smirk-backend-core does.
  */
 import './_chrome-stub';
+import { installSessionWriteLocks } from './session-write-locks';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -98,16 +99,19 @@ async function until(cond: () => boolean | Promise<boolean>, what: string, ms = 
 
 let backend: ReturnType<typeof fakeBackend> | null = null;
 
+let restoreLocks: () => Promise<void>;
 beforeEach(async () => {
+  restoreLocks = installSessionWriteLocks();
   api.setAccessToken(null);
   await store.update((s) => ({ ...s, ui: { ...s.ui, legacyFundsAutoCheck: true } }));
   await storage.remove(LEGACY_WALLET_KEY);
 });
 
-afterEach(() => {
+afterEach(async () => {
   backend?.restore();
   backend = null;
   api.setAccessToken(null);
+  await restoreLocks();
 });
 
 test('without a sign-in the automatic check reads nothing and keeps nothing', async () => {
