@@ -139,16 +139,20 @@ test('a lock during Litecoin input lookup prevents signing and broadcast', async
   const wallet = await walletKeystore.createWallet({ mnemonic: MNEMONIC, password: 'test-only', iterations: 1_000 });
   await writeSessionCache(wallet, 60);
   const provider = chainProviders.utxo('ltc');
+  let lookedUp = false;
   t.mock.method(provider, 'listOutputs', async () => {
+    lookedUp = true;
     await walletKeystore.lock();
     return { data: { utxos: [{ txid: 'ab'.repeat(32), vout: 0, value: 20_000, height: 1 }] }, status: 200 };
   });
   let broadcast = false;
   t.mock.method(provider, 'broadcast', async () => { broadcast = true; return { status: 500 }; });
-  await assert.rejects(send(wallet, {
+  const result = await send(wallet, {
     fromAssetId: 'ltc', amountAtomic: 10_000n, toAddress: wallet.addresses.ltc,
     feeRateSatPerVb: 2, sweep: false,
-  }));
+  });
+  assert.equal(lookedUp, true);
+  assert.equal(result.ok, false);
   assert.equal(broadcast, false);
   await walletKeystore.destroy();
   await clearSessionCache();
