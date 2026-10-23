@@ -1,26 +1,15 @@
 /**
- * Two windows of the extension changing the session state at once.
- *
- * Review of #47, 2026-10-11: another window's write landing anywhere in this
- * window's run of updates was lost. Each later update built on a cache from
- * before that write and saved the whole state over it. At risk: a send a dapp
- * approval window recorded while the popup was writing (its inputs keep the
- * next send off in-flight UTXOs), a swap's in-flight record, a setting.
- *
- * Each window here is a page of one extension. What the browser sends a page
- * (change announcements, read answers, write replies) arrives in order, each
- * as its own task, as probed in Chromium: a write is announced to the writing
- * page before its promise settles, a read is answered in order with the
- * writes, keys sorted. Announcements to the other windows can arrive late.
- * The windows share one navigator.locks, whose grants travel apart from
- * storage's messages. Without it (Node 22 in CI has none), an update writes
- * one window's whole state, never pieces of two (#54's handoff relies on it).
+ * Concurrent extension windows over ordered Chrome-like storage events.
+ * The optional update lock and mandatory protected-write lock have separate
+ * namespaces. Both outer-lock variants retain the complete-write assertions.
  */
 
 import { test } from 'node:test';
+import { protectedWriteLocks, withoutWebLocks } from './protected-write-locks';
 import assert from 'node:assert/strict';
 import {
   SessionStateStore,
+  DEFAULT_SESSION_STATE,
   canonicalJson,
   withoutWriteStamp,
   type CrossWindowLock,
@@ -50,7 +39,7 @@ async function settled(): Promise<void> {
   for (let i = 0; i < 300; i++) await tick();
 }
 
-/** navigator.locks for the windows of one extension: one holder per name, in request order. */
+/** Optional cross-window update lock, independently queued by name. */
 class SharedLock implements CrossWindowLock {
   private readonly tails = new Map<string, Promise<unknown>>();
   run<T>(name: string, task: () => Promise<T>): Promise<T> {
@@ -156,7 +145,7 @@ function send(txHash: string): PendingOutgoingTx {
   return { asset: 'btc', txHash, amount: '1000', fee: '10', recipient: 'bc1q', submittedAt: 1 };
 }
 
-/** One window of `extension`, sharing its lock unless `locked` is false. */
+/** One window of `extension`, sharing its optional update lock unless `locked` is false. */
 function windowOf(extension: Extension, locked = true): SessionStateStore {
   return new SessionStateStore(extension.page(), 'k', locked ? extension.lock : null);
 }
@@ -185,7 +174,8 @@ for (const lag of [0, 3]) {
   const when = lag === 0 ? 'announced at once' : 'announced late in the other window';
 
   for (const n of [3, 5, 8]) {
-    test(`${when}: another window's write landing anywhere in a run of ${n} updates survives`, async () => {
+    test(`${when}: another window's write landing anywhere in a run of ${n} updates survives`, async (t) => {
+    protectedWriteLocks(t);
       for (let off = 0; off <= 6 * n + 6; off++) {
         const { extension, popup, popout } = await twoWindows(lag);
         const run = (async () => {
@@ -218,7 +208,8 @@ for (const lag of [0, 3]) {
     });
   }
 
-  test(`${when}: a send recorded by another window survives this window clearing a settled one`, async () => {
+  test(`${when}: a send recorded by another window survives this window clearing a settled one`, async (t) => {
+    protectedWriteLocks(t);
     const { extension, popup, popout } = await twoWindows(lag);
     await popup.update((s) => {
       s.pendingOutgoing.push(send('settled'));
@@ -243,7 +234,8 @@ for (const lag of [0, 3]) {
     popout.destroy();
   });
 
-  test(`${when}: another window's update while this window's mutator waits lands after it, not under it`, async () => {
+  test(`${when}: another window's update while this window's mutator waits lands after it, not under it`, async (t) => {
+    protectedWriteLocks(t);
     const { extension, popup, popout } = await twoWindows(lag);
     let release!: () => void;
     const released = new Promise<void>((r) => (release = r));
@@ -267,7 +259,8 @@ for (const lag of [0, 3]) {
   });
 
   for (const locked of [true, false]) {
-    test(`${when}, ${locked ? 'with' : 'without'} the lock: two windows writing at once end on what storage holds`, async () => {
+    test(`${when}, ${locked ? 'with' : 'without'} the optional update lock: two windows writing at once end on what storage holds`, async (t) => {
+    protectedWriteLocks(t);
       for (let off = 0; off < 12; off++) {
         const { extension, popup, popout } = await twoWindows(lag, locked);
         const issued = extension.writes.get('k')!;
@@ -299,7 +292,8 @@ for (const lag of [0, 3]) {
     });
   }
 
-  test(`${when}: a check inside the mutator holds for the state the write replaces`, async () => {
+  test(`${when}: a check inside the mutator holds for the state the write replaces`, async (t) => {
+    protectedWriteLocks(t);
     // The pop-out saves a Send draft; the popup, not yet told, opens Send on
     // something else only if Send is empty (the swap and pay-link handoffs).
     const { extension, popup, popout } = await twoWindows(lag);
@@ -325,7 +319,8 @@ for (const lag of [0, 3]) {
   });
 
   for (const locked of [true, false]) {
-    test(`${when}, ${locked ? 'with' : 'without'} the lock: no stored state pairs one window's route with another's swap step`, async () => {
+    test(`${when}, ${locked ? 'with' : 'without'} the optional update lock: no stored state pairs one window's route with another's swap step`, async (t) => {
+    protectedWriteLocks(t);
       // The popup opens Send on a swap deposit, then moves the swap on to its
       // status step; another window saves a preference at every offset.
       for (let off = 0; off < 16; off++) {
@@ -365,7 +360,8 @@ for (const lag of [0, 3]) {
     });
   }
 
-  test(`${when}: an update that changes nothing writes nothing`, async () => {
+  test(`${when}: an update that changes nothing writes nothing`, async (t) => {
+    protectedWriteLocks(t);
     // The balance refresh runs one every 25 s in every unlocked window; each
     // write would wake every other window to read the state again.
     const { extension, popup, popout } = await twoWindows(lag);
@@ -381,7 +377,8 @@ for (const lag of [0, 3]) {
     popout.destroy();
   });
 
-  test(`${when}: each update is written and shown once; its echo, keys sorted, shows nothing more`, async () => {
+  test(`${when}: each update is written and shown once; its echo, keys sorted, shows nothing more`, async (t) => {
+    protectedWriteLocks(t);
     const extension = new Extension(lag);
     const store = windowOf(extension);
     await store.load();
@@ -401,8 +398,9 @@ for (const lag of [0, 3]) {
   });
 }
 
-test("another window's state read while this window's write is in flight is adopted once it settles", async () => {
-  // Write replies that trail later announcements, and no lock: the pop-out
+test("another window's state read while this window's write is in flight is adopted once it settles", async (t) => {
+    protectedWriteLocks(t);
+  // Write replies trail later announcements with the outer update lock disabled. The pop-out
   // writes while the popup's write is in flight, and the popup reads it then.
   const extension = new Extension(0);
   const popup = new SessionStateStore(extension.page((e) => new SlowRepliesPage(e)), 'k', null);
@@ -428,4 +426,39 @@ test("another window's state read while this window's write is in flight is adop
   await assertConverged(extension, popup, popout);
   popup.destroy();
   popout.destroy();
+});
+
+
+test('protected-write fixture holds an exclusive name through rejection and releases its queued successor', async (t) => {
+  const locks = protectedWriteLocks(t), name = 'smirk:session-state:protected:fixture';
+  const order: string[] = []; let release!: () => void, entered!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const first = locks.request(name, { mode: 'exclusive' }, async lock => {
+    assert.equal(lock.name, name); assert.equal(lock.mode, 'exclusive');
+    order.push('first'); entered(); await waiting; throw new Error('Synthetic protected-write refusal');
+  });
+  const refused = assert.rejects(first);
+  await started;
+  const second = locks.request(name, { mode: 'exclusive' }, () => { order.push('second'); });
+  await locks.request(name + ':other', { mode: 'exclusive' }, () => { order.push('other'); });
+  assert.deepEqual(order, ['first', 'other'], 'the same name waits while independent names progress');
+  release(); await refused; await second;
+  assert.deepEqual(order, ['first', 'other', 'second']);
+});
+
+test('custom storage without Web Locks refuses writes and preserves legacy financial state', async (t) => {
+  withoutWebLocks(t);
+  const extension = new Extension(0), storage = extension.page();
+  const legacy: SessionState = { ...DEFAULT_SESSION_STATE, wizards: { send: { step: 2, startedAt: 1,
+    fields: { grinSenderContextJson: JSON.stringify({ synthetic: true }), grinArmoredOutgoing: 'synthetic legacy envelope' } } } };
+  await storage.set('k', legacy); await settled();
+  const before = canonicalJson(extension.stored()), writes = extension.writes.get('k');
+  const store = new SessionStateStore(storage, 'k', null);
+  try {
+    await assert.rejects(store.update(state => { state.route = { current: 'settings' }; }));
+    await assert.rejects(store.save({ ...DEFAULT_SESSION_STATE, wizards: {} }));
+    assert.ok(canonicalJson(extension.stored()) === before, 'refusal preserves every stored legacy field');
+    assert.equal(extension.writes.get('k'), writes, 'unsupported writes never reach storage');
+  } finally { store.destroy(); }
 });
