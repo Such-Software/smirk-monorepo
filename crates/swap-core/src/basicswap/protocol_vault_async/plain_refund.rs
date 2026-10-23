@@ -124,6 +124,78 @@ pub(in crate::basicswap) fn verify_refund_public(
         .map_err(|_| super::super::Error("refund plain signature invalid"))
 }
 
+#[cfg(feature = "basicswap-native-leader-recovery")]
+fn effective_recovery_nonce(
+    key: &[u8; 32],
+    message: &[u8; 32],
+    bytes: &[u8],
+) -> Result<Zeroizing<Scalar>> {
+    let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
+    verify(
+        public.verifying_key().to_encoded_point(true).as_bytes(),
+        message,
+        bytes,
+    )?;
+    let x = Zeroizing::new(
+        Option::<Scalar>::from(Scalar::from_repr((*key).into())).ok_or(Failure::Identity)?,
+    );
+    let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
+    let inverse = Option::<Scalar>::from(sig.s().invert()).ok_or(Failure::Identity)?;
+    let value = Zeroizing::new((reduce(message) + *sig.r() * *x) * inverse);
+    if bool::from(value.is_zero()) {
+        return Err(Failure::Identity);
+    }
+    Ok(value)
+}
+#[cfg(feature = "basicswap-native-leader-recovery")]
+fn distinct_recovery_nonces(prior: &Scalar, next: &Scalar) -> Result<()> {
+    use k256::elliptic_curve::subtle::ConstantTimeEq;
+    if bool::from(next.ct_eq(prior) | next.ct_eq(&(-*prior))) {
+        Err(Failure::Identity)
+    } else {
+        Ok(())
+    }
+}
+#[cfg(feature = "basicswap-native-leader-recovery")]
+pub(super) fn verify_recovery_nonce_pair(
+    key: &[u8],
+    prior_message: &[u8; 32],
+    prior_signature: &[u8],
+    message: &[u8; 32],
+    signature: &[u8],
+) -> Result<()> {
+    let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
+    distinct_recovery_nonces(
+        &*effective_recovery_nonce(key, prior_message, prior_signature)?,
+        &*effective_recovery_nonce(key, message, signature)?,
+    )
+}
+/// One private Started continuation; an error consumes the actor's attempt.
+#[cfg(feature = "basicswap-native-leader-recovery")]
+pub(super) fn sign_leader_recovery(
+    started: &state_leader_recovery::StartedLeaderRecovery<'_>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (key, message, prior_message, prior_signature) = started.signing_parts();
+    let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
+    let prior = effective_recovery_nonce(key, prior_message, prior_signature)?;
+    let bytes = compute(key, message)?;
+    let next = effective_recovery_nonce(key, message, &bytes)?;
+    #[cfg(test)]
+    let next = match RECOVERY_COLLISION.with(|v| v.replace(0)) {
+        1 => Zeroizing::new(*prior),
+        2 => Zeroizing::new(-*prior),
+        _ => next,
+    };
+    distinct_recovery_nonces(&prior, &next)?;
+    Ok(bytes)
+}
+#[cfg(all(test, feature = "basicswap-native-leader-recovery"))]
+std::thread_local! { static RECOVERY_COLLISION: Cell<u8> = const { Cell::new(0) }; }
+#[cfg(all(test, feature = "basicswap-native-leader-recovery"))]
+pub(super) fn force_recovery_collision(sign: u8) {
+    RECOVERY_COLLISION.with(|v| v.set(sign));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

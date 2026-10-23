@@ -103,3 +103,9 @@ mod refund_messages;
 pub use protocol_vault_async::fixture::refund::{
     end_to_end as native_refund_fixture_digest, stock_public as native_refund_stock_public,
 };
+
+#[cfg(feature = "basicswap-native-leader-recovery-fixtures")]
+pub use protocol_vault_async::fixture::leader_recovery::end_to_end as native_leader_recovery_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-recovery-fixtures")]
+pub use protocol_vault_async::fixture::leader_recovery::stock_public as native_leader_recovery_stock_public;

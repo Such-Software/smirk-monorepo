@@ -10,6 +10,12 @@ pub(in crate::basicswap) mod sealed {
 pub(in crate::basicswap) trait LeaderProtocolMessaging:
     sealed::Sealed
 {
+    #[cfg(feature = "basicswap-native-leader-recovery")]
+    fn receive_recovery(
+        &mut self,
+        session: [u8; 32],
+        bytes: &[u8],
+    ) -> super::super::Result<super::super::outbox::owned_offer::AuthenticatedRecoveryMessage>;
     #[cfg(feature = "basicswap-native-refund")]
     fn receive_refund(
         &mut self,

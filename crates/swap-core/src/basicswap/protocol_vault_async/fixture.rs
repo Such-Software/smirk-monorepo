@@ -1025,3 +1025,9 @@ pub(in crate::basicswap) mod leader;
     )
 ))]
 pub(in crate::basicswap) mod refund;
+
+#[cfg(any(
+    feature = "basicswap-native-leader-recovery-fixtures",
+    all(test, feature = "basicswap-native-leader-recovery")
+))]
+pub(crate) mod leader_recovery;

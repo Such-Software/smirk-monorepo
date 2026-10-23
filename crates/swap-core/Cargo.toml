@@ -56,6 +56,8 @@ basicswap-native-leader = ["basicswap-own-offer", "basicswap-dleag-arithmetic", 
 basicswap-native-leader-fixtures = ["basicswap-native-leader", "basicswap-native-follower-fixtures"]
 # Closed same-owner follower MSG3; no application activation.
 basicswap-native-refund = ["basicswap-native-follower", "basicswap-otves-arithmetic", "dep:rfc6979"]
+basicswap-native-leader-recovery = ["basicswap-native-leader", "basicswap-native-refund"]
+basicswap-native-leader-recovery-fixtures = ["basicswap-native-leader-recovery", "basicswap-native-refund-fixtures"]
 basicswap-native-refund-fixtures = ["basicswap-native-refund", "basicswap-native-leader-fixtures"]
 
 basicswap-settlement-state = ["basicswap-interop"]
@@ -150,3 +152,7 @@ required-features = ["basicswap-native-leader-fixtures"]
 [[example]]
 name = "basicswap_native_refund"
 required-features = ["basicswap-native-refund-fixtures"]
+
+[[example]]
+name = "basicswap_native_leader_recovery"
+required-features = ["basicswap-native-leader-recovery-fixtures"]

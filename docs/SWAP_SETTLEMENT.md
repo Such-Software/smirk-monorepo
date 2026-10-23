@@ -1092,3 +1092,30 @@ store remain platform contracts, not physical durability or rollback protection.
 Scalar copies, DRBG state, compiler spills and host-readable WASM memory prevent
 complete-erasure or blanket constant-time claims. Application activation and funds
 remain closed.
+
+### Closed same-leader recovery construction
+
+The default-off `basicswap-native-leader-recovery` feature consumes the same live
+LeaderV3 after receiving the follower's actual encrypted MSG3. Its sealed receipt
+binds the retained maker route and Bid; the one retained Accept and graph are local
+bindings, since MSG3 does not name an Accept on the wire. Both refund signatures
+and the adaptor are verified before reserving the continuation.
+
+LeaderRecoveryV5 retains the original KAL/KBSL, namespace, lease and expected
+ciphertext digest. Reserved and one Started each require authenticated readback
+before completion or signing. The new plain signature uses the unchanged reduced
+RFC6979 profile, refuses either sign of the retained effective refund nonce, and
+never resamples on collision. Exact recovery witnesses remain in encrypted custody;
+only operation, graph and prepared digests are returned. Polled cancellation,
+uncertain commit, stale context or failed readback poisons the actor. Reopen observes
+metadata only and cannot resume authoring or export recovery transactions.
+
+A separate fixed synthetic native/WASM exchange exercises this construction. Its
+pinned reference process reconstructs only documented, publicly known fixture
+streams internally, verifies the signatures and witness stacks, and compares signed
+transaction hashes. Completed adaptor signatures and signed recovery bytes never
+cross child output or enter retained reports. This proves source interoperability,
+not broadcast, chain acceptance, funded recovery or platform durability. The host
+snapshot, fencing and freshness remain platform contracts. Existing scalar-copy,
+DRBG and host-readable-memory erasure limits remain. Apps and all funding paths
+stay closed; future exact-byte recovery broadcast needs separate admission.

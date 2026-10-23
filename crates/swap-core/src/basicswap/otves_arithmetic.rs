@@ -401,3 +401,40 @@ std::thread_local! { static REFUND_COLLISION: std::cell::Cell<u8> = const { std:
 pub(super) fn force_refund_collision(case: u8) {
     REFUND_COLLISION.with(|v| v.set(case));
 }
+
+/// The original KBSL is borrowed only from the authenticated Started continuation.
+#[cfg(feature = "basicswap-native-leader-recovery")]
+pub(super) fn complete_leader_recovery(
+    started: &super::protocol_vault_async::state_leader_recovery::StartedLeaderRecovery<'_>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (ct, x, y, message, secret) = started.completion_parts();
+    let x: &[u8; 33] = x.try_into().map_err(|_| Error("recovery signer shape"))?;
+    let y: &[u8; 33] = y
+        .try_into()
+        .map_err(|_| Error("recovery recipient shape"))?;
+    let bytes: &[u8; 32] = secret
+        .try_into()
+        .map_err(|_| Error("recovery share shape"))?;
+    let scalar = Option::<Scalar>::from(Scalar::from_repr((*bytes).into()))
+        .ok_or(Error("recovery share canonical"))?;
+    let share = Share(Zeroizing::new(scalar));
+    Ok(Zeroizing::new(decrypt(ct, x, y, message, &share)?))
+}
+#[cfg(feature = "basicswap-native-leader-recovery")]
+pub(super) fn verify_recovery_completion(
+    ct: &[u8],
+    x: &[u8],
+    y: &[u8],
+    message: &[u8; 32],
+    completed: &[u8],
+) -> Result<()> {
+    let x: &[u8; 33] = x.try_into().map_err(|_| Error("recovery signer shape"))?;
+    let y: &[u8; 33] = y
+        .try_into()
+        .map_err(|_| Error("recovery recipient shape"))?;
+    let share = extract(ct, x, y, message, completed)?;
+    if !share.matches(y) {
+        return Err(Error("recovery completion recipient differs"));
+    }
+    Ok(())
+}

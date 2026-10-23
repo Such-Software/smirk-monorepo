@@ -339,6 +339,14 @@ fn decode_observed(
 ) -> Result<State> {
     let s: State =
         checkpoint::decode(raw, protector, &aad(session)).map_err(|_| Failure::Encoding)?;
+    validate_observed(&s, session, c)?;
+    Ok(s)
+}
+pub(super) fn validate_observed(
+    s: &State,
+    session: &ImmutableSession,
+    c: &LeaderPublicContext,
+) -> Result<()> {
     if s.version != 3
         || s.session != session.digest()
         || &s.context != c
@@ -428,7 +436,7 @@ fn decode_observed(
         s.stage,
         Stage::RefundStarted | Stage::RefundCommitted | Stage::Committed
     ) {
-        if s.refund_intent != Some(refund_intent(&s, session)?) {
+        if s.refund_intent != Some(refund_intent(s, session)?) {
             return Err(Failure::Identity);
         }
     } else if s.refund_intent.is_some() {
@@ -444,7 +452,7 @@ fn decode_observed(
     } else if !s.envelopes.is_empty() {
         return Err(Failure::Identity);
     }
-    Ok(s)
+    Ok(())
 }
 fn scalar_range(b: &[u8; 32], minimum: u32) -> bool {
     b[0] < 16
@@ -502,6 +510,41 @@ pub(super) fn check_joint(
         return Err(Failure::RoleAlias);
     }
     Ok(())
+}
+
+#[cfg(feature = "basicswap-native-leader-recovery")]
+impl State {
+    pub(super) fn validate_recovery_nonce(
+        &self,
+        message: &[u8; 32],
+        signature: &[u8],
+    ) -> Result<()> {
+        plain_refund::verify_recovery_nonce_pair(
+            &self.signing,
+            &self.graph.sighash,
+            &self.signature,
+            message,
+            signature,
+        )
+    }
+    pub(super) fn recovery_public(&self) -> &[u8] {
+        &self.p
+    }
+    pub(super) fn recovery_peer_matches(&self, peer: &[u8; 32]) -> bool {
+        self.peer_view.as_slice() == peer
+    }
+    pub(super) fn start_recovery<'a>(
+        &'a self,
+        seal: state_leader_recovery::StartedSeal<'a>,
+    ) -> state_leader_recovery::StartedLeaderRecovery<'a> {
+        state_leader_recovery::StartedLeaderRecovery::from_custody(
+            seal,
+            &self.signing,
+            &self.spend,
+            &self.graph.sighash,
+            &self.signature,
+        )
+    }
 }
 
 #[cfg(test)]

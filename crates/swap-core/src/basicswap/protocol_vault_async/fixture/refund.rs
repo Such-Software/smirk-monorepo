@@ -16,7 +16,14 @@ impl RefundHostContext for Host {
         Ok(self.value.get())
     }
 }
-fn complete() -> ([u8; 32], String) {
+pub(super) struct RetainedExchange {
+    pub(super) leader: leader::LeaderHarness,
+    pub(super) follower: leader::FollowerHarness,
+    pub(super) accept: leader_materializer::CommittedLeaderAccept,
+    pub(super) msg: refund_materializer::CommittedRefund,
+    pub(super) original_key: Vec<u8>,
+}
+pub(super) fn retained_exchange() -> RetainedExchange {
     let (leader, follower) = setup_exchange();
     run(
         &leader.backend,
@@ -106,6 +113,22 @@ fn complete() -> ([u8; 32], String) {
     .unwrap() else {
         panic!("MSG3")
     };
+    RetainedExchange {
+        leader,
+        follower,
+        accept,
+        msg,
+        original_key,
+    }
+}
+fn complete() -> ([u8; 32], String) {
+    let RetainedExchange {
+        leader,
+        follower,
+        accept,
+        msg,
+        original_key,
+    } = retained_exchange();
     let mut le = leader.vault.0.engine.borrow_mut();
     let e = le.as_mut().unwrap();
     let leader_session = e.session.digest();

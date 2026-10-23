@@ -12,6 +12,25 @@ use std::{
     pin::Pin,
     task::{Context, Poll},
 };
+/// Minted only after real retained-owner receive and the final owner guard.
+#[cfg(feature = "basicswap-native-leader-recovery")]
+pub(in crate::basicswap) struct AuthenticatedRecoveryMessage {
+    metadata: crate::basicswap::envelope::EnvelopeMetadata,
+    message: crate::basicswap::refund_messages::RefundMessage,
+    checked_at: u64,
+}
+#[cfg(feature = "basicswap-native-leader-recovery")]
+impl AuthenticatedRecoveryMessage {
+    pub(in crate::basicswap) fn into_parts(
+        self,
+    ) -> (
+        crate::basicswap::envelope::EnvelopeMetadata,
+        crate::basicswap::refund_messages::RefundMessage,
+        u64,
+    ) {
+        (self.metadata, self.message, self.checked_at)
+    }
+}
 const HEADER: &[u8] = b"smirk-basicswap-outbox-own-offer-v2";
 #[derive(Clone, Copy)]
 pub(in crate::basicswap) struct OwnerObservation {
@@ -861,6 +880,50 @@ mod leader_owner {
     impl<S: CheckpointStore, C: OwnerContext> LeaderProtocolMessaging
         for BoundOwnedResponderMessaging<S, C>
     {
+        #[cfg(feature = "basicswap-native-leader-recovery")]
+        fn receive_recovery(
+            &mut self,
+            session: [u8; 32],
+            bytes: &[u8],
+        ) -> Result<AuthenticatedRecoveryMessage> {
+            let now = LeaderProtocolMessaging::guard(self, session)?;
+            let result = (|| {
+                let state = self.owner.owner.owned()?;
+                let offer = state.offer.as_ref().ok_or(Error("owned offer missing"))?;
+                let recipient = key(&offer.messaging)?;
+                let received = crate::basicswap::envelope::receive_with(
+                    bytes,
+                    &recipient,
+                    now,
+                    crate::basicswap::refund_messages::RefundMessage::decode,
+                )?;
+                let bid = self
+                    .owner
+                    .verified
+                    .as_ref()
+                    .ok_or(Error("verified follower missing"))?
+                    .binding()
+                    .parent_id;
+                let route = &self.owner.route;
+                if received.metadata.sender != route.taker
+                    || received.metadata.recipient != route.maker
+                    || received.metadata.route_signer != route.taker_route
+                    || received.payload.bid != bid
+                    || received.metadata.sent > now
+                    || received.metadata.sent >= self.deadline
+                {
+                    return Err(Error("MSG3 retained leader route or Bid differs"));
+                }
+                Ok(received)
+            })();
+            let checked_at = LeaderProtocolMessaging::guard(self, session)?;
+            let received = result?;
+            Ok(AuthenticatedRecoveryMessage {
+                metadata: received.metadata,
+                message: received.payload,
+                checked_at,
+            })
+        }
         #[cfg(feature = "basicswap-native-refund")]
         fn receive_refund(
             &mut self,
