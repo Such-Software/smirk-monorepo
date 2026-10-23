@@ -83,8 +83,15 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Check package transaction lock
+        run: node --test scripts/__tests__/ci-apt-lock.test.mjs
+
       - name: Install clang for public-input verifier WASM
-        run: sudo apt-get update && sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+          '
 
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
@@ -382,8 +389,15 @@ jobs:
       - name: BasicSwap E2E suite guards (fundless)
         run: npm run test:basicswap-suite-guards -w @smirk/e2e
 
+      - name: Check package transaction lock
+        run: node --test scripts/__tests__/ci-apt-lock.test.mjs
+
       - name: Install clang (wasm C target)
-        run: sudo apt-get update && sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang
+          '
 
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
@@ -470,8 +484,11 @@ jobs:
       # enforces them. test:e-swaps-guards is part of this suite.
       - name: E2E lane guards (all live areas)
         run: |
-          sudo apt-get install -y ffmpeg
-          npx playwright install --with-deps chromium firefox
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
+            npx playwright install-deps chromium firefox
+          '
+          npx playwright install chromium firefox
           npm run test:live-v031-guards -w @smirk/e2e
 
       - name: Native swap control lifecycle (fundless Chromium)
