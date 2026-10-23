@@ -20,8 +20,13 @@
  * Document the difference at the call site if it matters.
  */
 
+/** Presence is distinct from a stored null or malformed value. */
+export type StoragePresence = { readonly present: false } | { readonly present: true; readonly value: unknown };
+
 /** Common storage interface every backend implements. */
 export interface PlatformStorage {
+  /** Optional because older/custom adapters cannot prove own-property presence. */
+  readPresence?(key: string): Promise<StoragePresence>;
   /** Read a typed value; returns `null` if the key doesn't exist. */
   get<T>(key: string): Promise<T | null>;
 
@@ -55,6 +60,10 @@ export interface PlatformStorage {
 export class InMemoryStorage implements PlatformStorage {
   private readonly map = new Map<string, unknown>();
   private readonly listeners = new Set<(key: string) => void>();
+
+  async readPresence(key: string): Promise<StoragePresence> {
+    return this.map.has(key) ? { present: true, value: this.map.get(key) } : { present: false };
+  }
 
   async get<T>(key: string): Promise<T | null> {
     return (this.map.get(key) as T | undefined) ?? null;
@@ -137,6 +146,16 @@ export class ChromeSessionStorage implements PlatformStorage {
     this.onChanged = chromeApi.storage.onChanged;
   }
 
+  async readPresence(key: string): Promise<StoragePresence> {
+    const result = await this.area.get(key);
+    if (!result || typeof result !== 'object' || Array.isArray(result)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(result))) {
+      throw new Error('Chrome storage returned an invalid presence result.');
+    }
+    return Object.prototype.hasOwnProperty.call(result, key)
+      ? { present: true, value: result[key] } : { present: false };
+  }
+
   async get<T>(key: string): Promise<T | null> {
     const result = await this.area.get(key);
     return (result[key] as T | undefined) ?? null;
@@ -189,6 +208,16 @@ export class ChromeLocalStorage implements PlatformStorage {
     this.onChanged = chromeApi.storage.onChanged;
   }
 
+  async readPresence(key: string): Promise<StoragePresence> {
+    const result = await this.area.get(key);
+    if (!result || typeof result !== 'object' || Array.isArray(result)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(result))) {
+      throw new Error('Chrome storage returned an invalid presence result.');
+    }
+    return Object.prototype.hasOwnProperty.call(result, key)
+      ? { present: true, value: result[key] } : { present: false };
+  }
+
   async get<T>(key: string): Promise<T | null> {
     const result = await this.area.get(key);
     return (result[key] as T | undefined) ?? null;
@@ -238,6 +267,13 @@ export class WebLocalStorage implements PlatformStorage {
     if (!storage) {
       throw new Error('WebLocalStorage: localStorage is unavailable in this context.');
     }
+  }
+
+  async readPresence(key: string): Promise<StoragePresence> {
+    const raw = this.storage.getItem(key);
+    if (raw === null) return { present: false };
+    try { return { present: true, value: JSON.parse(raw) }; }
+    catch { throw new Error('Persistent storage value has invalid JSON.'); }
   }
 
   async get<T>(key: string): Promise<T | null> {

@@ -73,7 +73,8 @@ export * from './fees';
 export * from './hd';
 
 // BTC/LTC HD gap-limit address book (Lane 5, gated behind ENABLE_BTCLTC_FRESH_ADDRS)
-export * from './utxo-addressbook';
+export { GAP_LIMIT, ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT, btcLtcFreshAddrsEnabled, GapLimitError, UtxoAddressBook, bip84MasterPath, utxoAddressAt, buildUtxoScanRefs, parseBip84MasterPath, recordUtxoActivity } from './utxo-addressbook';
+export type { UtxoAddressBookState, UtxoBookAsset } from './utxo-addressbook';
 
 // Wallet keystore: encrypted-at-rest seed + unlock state machine
 export * from './keystore';
@@ -97,3 +98,7 @@ export * from './state';
 
 // Shared types
 export * from './types';
+
+// Bounded wallet LTC spend interface. Installation policy and constructors stay internal.
+export { createLtcSpendPlan, validateSignedLtcPlan, assertLtcSpendLease, LtcLedgerRefusal } from './payments/utxo-spend-ledger';
+export type { LtcSpendPlan, LtcSpendLease, LtcSpendOperation } from './payments/utxo-spend-ledger';

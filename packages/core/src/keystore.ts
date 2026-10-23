@@ -70,6 +70,22 @@ import { HDKey } from '@scure/bip32';
 import type { NostrSessionRoots } from './nostr/session-roots';
 import type { PlatformStorage } from './state/platform';
 
+import { sha256 } from '@noble/hashes/sha256';
+import { hkdf } from '@noble/hashes/hkdf';
+import { requireNostrKeySource } from './nostr/session-roots';
+import { deriveAppEncryptionKey } from './nostr/app-enc';
+import { encryptWithAad, decryptWithAad } from './crypto';
+import { WalletLtcSpendGate, LtcLedgerRefusal, ltcLedgerNamespace, ltcLedgerAad, validateLtcLedgerEnvelope, validateLtcLedgerSnapshot,
+  type LtcSpendLease, type WalletLtcLedgerSnapshot, type WalletLtcLedgerEnvelope } from './payments/utxo-spend-ledger';
+
+export interface WalletLtcLedgerCodec {
+  readonly fingerprint:string; readonly namespace:string;
+  assertCurrent():void;
+  seal(value:WalletLtcLedgerSnapshot):WalletLtcLedgerEnvelope;
+  open(value:WalletLtcLedgerEnvelope):WalletLtcLedgerSnapshot;
+}
+const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
+
 const KEYSTORE_KEY = 'smirk_keystore_v1';
 
 /** Current keystore on-disk format version. Bump on schema changes. */
@@ -490,8 +506,101 @@ export class WalletKeystore {
   private cached: UnlockedWallet | null = null;
   private lockGeneration = 0;
   private sessionResources = new AbortController();
+  private ltcLedger: WalletLtcSpendGate | undefined;
 
   constructor(private storage: PlatformStorage) {}
+
+  static ltcSpendGateFor(wallet: UnlockedWallet): WalletLtcSpendGate {
+    const owner = ltcWalletOwners.get(wallet);
+    if (!owner)
+      throw new LtcLedgerRefusal('custodian_admission_required');
+    owner.assertUnlockedWallet(wallet);
+    return owner.ltcLedger ??= (new WalletLtcSpendGate(owner, owner.storage));
+  }
+
+  beginLtcSpend(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+    this.assertUnlockedWallet(wallet);
+    if (ltcWalletOwners.get(wallet) !== this)
+      throw new LtcLedgerRefusal('custodian_admission_required');
+    return WalletKeystore.ltcSpendGateFor(wallet).enter(wallet);
+  }
+
+  installLtcSpendLedger(wallet: UnlockedWallet): Promise<void> {
+    this.assertUnlockedWallet(wallet);
+    return WalletKeystore.ltcSpendGateFor(wallet).install(wallet);
+  }
+
+  /** Fixed-purpose seal/open only. Neither raw roots nor symmetric keys escape. */
+  async captureLtcLedgerCodec(wallet: UnlockedWallet): Promise<WalletLtcLedgerCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, namespace = ltcLedgerNamespace(fingerprint), generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
+    const check = () => {
+      this.assertUnlockedWallet(wallet);
+      if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation || wallet.fingerprint !== fingerprint) {
+        throw new LtcLedgerRefusal('wallet_changed');
+      }
+    };
+    const stored = await this.loadKeystore();
+    check();
+    if (!stored || stored.fingerprint !== fingerprint)
+      throw new LtcLedgerRefusal('wallet_identity');
+    if (wallet.seed instanceof Uint8Array) {
+      if (wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint)
+        throw new LtcLedgerRefusal('wallet_identity');
+    }
+    else if (wallet.mnemonic) {
+      const seed = mnemonicToSeed(wallet.mnemonic);
+      try {
+        if (bytesToHex(sha256(sha256(seed))) !== fingerprint)
+          throw new LtcLedgerRefusal('wallet_identity');
+      }
+      finally {
+        seed.fill(0);
+      }
+    }
+    else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint)
+      throw new LtcLedgerRefusal('wallet_identity');
+    const use = <T>(operation: (key: Uint8Array) => T): T => {
+      check();
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', 'LTC/mainnet');
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode('Smirk/wallet/LTC/mainnet/spend-ledger-key/v1\0'), 32);
+        const result = operation(key);
+        check();
+        return result;
+      }
+      finally {
+        key?.fill(0);
+        app.privateKey.fill(0);
+      }
+    };
+    return Object.freeze({ fingerprint, namespace, assertCurrent: check,
+      seal: (input: WalletLtcLedgerSnapshot) => use(key => {
+        const state = validateLtcLedgerSnapshot(input, namespace), header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
+        const bytes = new TextEncoder().encode(JSON.stringify(state));
+        try {
+          return { ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) };
+        }
+        finally {
+          bytes.fill(0);
+        }
+      }),
+      open: (input: WalletLtcLedgerEnvelope) => use(key => {
+        const value = validateLtcLedgerEnvelope(input, namespace);
+        const bytes = decryptWithAad(value.ciphertext, key, ltcLedgerAad(value));
+        try {
+          const state = validateLtcLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
+          if (state.genesis !== value.genesis || state.revision !== value.revision || state.fence !== value.fence)
+            throw new LtcLedgerRefusal('ledger_header');
+          return state;
+        }
+        finally {
+          bytes.fill(0);
+        }
+      }),
+    });
+  }
 
   /** Resource leases belong to this exact live session and end on revocation. */
   captureSessionSignal(expectedWallet: UnlockedWallet): AbortSignal {
@@ -529,6 +638,7 @@ export class WalletKeystore {
       return null;
     }
     this.cached = wallet;
+    ltcWalletOwners.set(wallet, this);
     return wallet;
   }
 
@@ -583,6 +693,7 @@ export class WalletKeystore {
       throw new WalletLockedError();
     }
     this.cached = wallet;
+    ltcWalletOwners.set(wallet, this);
     return wallet;
   }
 
@@ -604,6 +715,7 @@ export class WalletKeystore {
       throw new WalletLockedError();
     }
     this.cached = wallet;
+    ltcWalletOwners.set(wallet, this);
     return wallet;
   }
 

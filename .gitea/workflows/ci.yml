@@ -528,6 +528,13 @@ jobs:
           npx playwright install chromium firefox
           npm run test:live-v031-guards -w @smirk/e2e
 
+      - name: Wallet LTC spend ledger (synthetic activation, fundless browsers)
+        run: |
+          cat > "$RUNNER_TEMP/ltc-spend-ledger.config.mjs" <<EOF
+          export default {testDir:"$PWD/packages/e2e/tests",testMatch:"utxo-spend-ledger.spec.ts",outputDir:"$RUNNER_TEMP/ltc-ledger-results",timeout:90000,workers:1,retries:0,reporter:"list",preserveOutput:"never",use:{headless:true,trace:"off",screenshot:"off",video:"off"},projects:[{name:"chromium",use:{browserName:"chromium"}},{name:"firefox",use:{browserName:"firefox"}}]};
+          EOF
+          LTC_LEDGER_FIXTURE_EVIDENCE_DIR="$RUNNER_TEMP/ltc-ledger-fixture" npx playwright test --config "$RUNNER_TEMP/ltc-spend-ledger.config.mjs"
+
       - name: Native swap control lifecycle (fundless Chromium)
         run: |
           npm run typecheck:local-swaps -w @smirk/e2e

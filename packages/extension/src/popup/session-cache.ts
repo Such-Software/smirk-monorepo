@@ -4,7 +4,7 @@ import {
   clampAutoLockMinutes, sweepLegacyBtcLtc, LEGACY_WALLET_KEY,
   type SessionCachePayload, type UnlockedWallet, type LegacySweepResult,
 } from '@smirk/core';
-import { storage, walletKeystore, sessionStorage } from './singletons';
+import { storage, walletKeystore, sessionStorage, ltcSpendLedger } from './singletons';
 import { clearCachedActiveNostrKey } from './nostr-vault';
 import { ensureSessionSecrets } from './session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
@@ -181,7 +181,10 @@ export async function convergeLegacySweep(
     // it; the sweep then retries after a full password unlock.
     if (!wallet.mnemonic) return out;
     for (const asset of ['btc', 'ltc'] as const) {
+      const ltcSpend = asset === 'ltc' ? await ltcSpendLedger.begin(wallet) : undefined;
+      try {
       const r = await sweepLegacyBtcLtc(asset, wallet, storage, {
+        ...(ltcSpend ? { ltcSpend } : {}),
         authorize: () => authorizeOperation('send', wallet, `Move legacy ${asset.toUpperCase()} funds to your current wallet address`),
         assertActive: () => assertOperationSession(wallet),
       });
@@ -190,6 +193,7 @@ export async function convergeLegacySweep(
         out.anySwept = true;
         console.info(`[smirk] swept legacy ${asset} → m/84'`, r.txid);
       }
+      } finally { await ltcSpend?.close(); }
     }
   } catch (e) {
     out.errored = true;

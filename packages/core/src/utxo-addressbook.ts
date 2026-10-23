@@ -1,3 +1,4 @@
+import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withLtcBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
 /**
  * BTC/LTC HD gap-limit address book (Lane 5).
  *
@@ -132,6 +133,28 @@ function parseState(raw: unknown): UtxoAddressBookState {
   };
 }
 
+function validState(value: unknown): value is UtxoAddressBookState {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as UtxoAddressBookState;
+  return s.version === 1 && [s.usedReceiveHigh, s.receiveHigh, s.changeNext, s.changeUsedHigh].every(Number.isSafeInteger)
+    && s.usedReceiveHigh >= -1 && s.receiveHigh >= Math.max(0, s.usedReceiveHigh) && s.changeNext >= Math.max(0, s.changeUsedHigh + 1)
+    && s.changeUsedHigh >= -1 && Math.max(s.receiveHigh, s.changeNext) < 0x80000000;
+}
+/** Internal installer operation; raw labels cannot authorize a book write. */
+export async function prepareLtcBookInstallation(storage: PlatformStorage, fingerprint: string, permit: unknown): Promise<void> {
+  const current = () => assertLtcBookInstallationPermit(permit, storage, fingerprint);
+  current();
+  const key = storageKey(fingerprint, 'ltc'), prior = await storage.readPresence?.(key);
+  current();
+  if (!prior || (prior.present && !validState(prior.value))) throw new LtcLedgerRefusal('address_book_unavailable');
+  const state = prior.present ? prior.value : defaultState();
+  await storage.set(key, state);
+  current();
+  const back = await storage.readPresence?.(key);
+  current();
+  if (!back?.present || !validState(back.value) || JSON.stringify(back.value) !== JSON.stringify(state)) throw new LtcLedgerRefusal('address_book_readback');
+}
+
 export type UtxoBookAsset = 'btc' | 'ltc';
 
 /** Storage-key namespace for the address book. */
@@ -157,6 +180,7 @@ export class UtxoAddressBook {
     private readonly storage: PlatformStorage,
     private readonly fingerprint: string,
     private readonly asset: UtxoBookAsset,
+    private readonly ltcLease?: LtcSpendLease,
   ) {}
 
   private get key(): string {
@@ -165,7 +189,13 @@ export class UtxoAddressBook {
 
   /** Current book (read-only snapshot). */
   async read(): Promise<UtxoAddressBookState> {
-    return parseState(await this.storage.get(this.key));
+    const read = async (enrolled = false) => {
+      if (!enrolled) return parseState(await this.storage.get(this.key));
+      const raw = await this.storage.readPresence?.(this.key);
+      if (!raw?.present || !validState(raw.value)) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
+      return parseState(raw.value);
+    };
+    return this.asset === 'ltc' ? withLtcBookMutation(this.storage, this.fingerprint, read, this.ltcLease) : read();
   }
 
   /**
@@ -174,13 +204,21 @@ export class UtxoAddressBook {
    * observe each other's writes (mirrors `SessionStateStore.update`).
    */
   private runExclusive<T>(mutator: (s: UtxoAddressBookState) => { next: UtxoAddressBookState; result: T }): Promise<T> {
-    const run = async (): Promise<T> => {
-      const current = parseState(await this.storage.get(this.key));
+    const run = async (enrolled = false): Promise<T> => {
+      const raw = enrolled ? await this.storage.readPresence?.(this.key) : undefined;
+      if (enrolled && (!raw?.present || !validState(raw.value))) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
+      const current = parseState(enrolled && raw?.present ? raw.value : await this.storage.get(this.key));
       const { next, result } = mutator(current);
+      if (enrolled && (!validState(next) || next.receiveHigh < current.receiveHigh || next.usedReceiveHigh < current.usedReceiveHigh || next.changeNext < current.changeNext || next.changeUsedHigh < current.changeUsedHigh)) throw new LtcLedgerRefusal('address_book_regression');
       await this.storage.set(this.key, next);
+      if (enrolled) {
+        const back = await this.storage.readPresence?.(this.key);
+        if (!back?.present || !validState(back.value) || JSON.stringify(back.value) !== JSON.stringify(next)) throw new LtcLedgerRefusal('address_book_readback');
+      }
       return result;
     };
-    const p = this.chain.then(run, run);
+    const guarded = () => this.asset === 'ltc' ? withLtcBookMutation(this.storage, this.fingerprint, run, this.ltcLease) : run();
+    const p = this.chain.then(guarded, guarded);
     // Keep the chain alive across rejections so one failing op doesn't strand
     // every subsequent queued op.
     this.chain = p.catch(() => {});

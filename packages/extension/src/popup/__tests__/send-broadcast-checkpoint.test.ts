@@ -1,7 +1,8 @@
 import './_chrome-stub';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { test, beforeEach, afterEach, mock } from 'node:test';
-import { api, chainProviders, SmirkApi, SmirkUtxoProvider, SmirkLwsProvider, type UnlockedWallet, type UtxoChainProvider, type LwsChainProvider } from '@smirk/core';
+import { generateMnemonicPhrase, WalletKeystore, api, chainProviders, SmirkApi, SmirkUtxoProvider, SmirkLwsProvider, type UnlockedWallet, type UtxoChainProvider, type LwsChainProvider } from '@smirk/core';
 import { bitcoin, monero } from '@smirk/wasm';
 import { walletKeystore } from '../singletons';
 import { send } from '../send-handler';
@@ -20,23 +21,27 @@ let historyWrites: string[];
 beforeEach(() => {
     historyWrites = [];
     mock.method(walletKeystore, 'assertUnlockedWallet', (wallet: UnlockedWallet) => {
-        if (wallet !== active)
-            throw new Error('locked');
+        if (wallet !== active) throw new Error('locked');
+        if (wallet.fingerprint !== 'public-fixture-wallet') WalletKeystore.prototype.assertUnlockedWallet.call(walletKeystore, wallet);
     });
-    mock.method(chrome.storage.local, 'set', async (items: Record<string, unknown>) => { historyWrites.push(...Object.keys(items).filter((key) => key.startsWith(SEND_JOURNAL_KEY))); });
+    const set = chrome.storage.local.set.bind(chrome.storage.local);
+    mock.method(chrome.storage.local, 'set', async (items: Record<string, unknown>) => { await set(items); historyWrites.push(...Object.keys(items).filter((key) => key.startsWith(SEND_JOURNAL_KEY))); });
     setSendJournalScope('public-fixture-wallet');
 });
-afterEach(() => {
+afterEach(async () => {
+    await walletKeystore.destroy();
     mock.restoreAll();
     chainProviders.setUtxo('ltc', originalUtxo);
     chainProviders.setLws('wow', originalLws);
     api.setBaseUrl(originalBase);
     setSendJournalScope(null);
 });
-function harness(asset: 'ltc' | 'wow') {
+async function harness(asset: 'ltc' | 'wow') {
     const cn = { privateViewKey: new Uint8Array(32).fill(7), privateSpendKey: new Uint8Array(32).fill(3) };
-    const wallet = { fingerprint: 'public-fixture-wallet', mnemonic: 'PUBLIC MOCK SIGNER INPUT', keys: { btc: { privateKey: new Uint8Array(32).fill(1) }, wow: cn }, addresses: { ltc: 'PUBLIC-LTC-SOURCE', wow: 'PUBLIC-WOW-SOURCE' } } as unknown as UnlockedWallet;
+    const wallet = asset === 'ltc' ? await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') }) : { fingerprint: 'public-fixture-wallet', mnemonic: 'PUBLIC MOCK SIGNER INPUT', keys: { btc: { privateKey: new Uint8Array(32).fill(1) }, wow: cn }, addresses: { ltc: 'PUBLIC-LTC-SOURCE', wow: 'PUBLIC-WOW-SOURCE' } } as unknown as UnlockedWallet;
+    if (asset === 'ltc') wallet.addresses.ltc = 'PUBLIC-LTC-SOURCE';
     active = wallet;
+    setSendJournalScope(wallet.fingerprint);
     let signs = 0, broadcasts = 0;
     let onBroadcast = () => { };
     let response: 'success' | 'error' | 'throw' | 'mismatch' | 'false-success' = 'success';
@@ -85,7 +90,7 @@ function harness(asset: 'ltc' | 'wow') {
 async function settleHistory() { await new Promise((resolve) => setTimeout(resolve, 10)); }
 for (const asset of ['ltc', 'wow'] as const) {
     test(`${asset}: custom provider or another client is refused before admission/signing/POST`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.replaceProvider();
         assert.equal((await h.invoke()).ok, false);
         const other = new SmirkApi(api.getBaseUrl());
@@ -98,14 +103,14 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.deepEqual(h.events, []);
     });
     test(`${asset}: changed provider asset refuses before admission and signing`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.mutateProviderAsset();
         assert.equal((await h.invoke()).ok, false);
         assert.deepEqual(h.counts(), { signs: 0, broadcasts: 0 });
     });
     for (const phase of ['signer', 'backend'] as const) {
         test(`${asset}: controlled ${phase} PRIVATE_CANARY diagnostics never escape or broadcast`, async () => {
-            const h = harness(asset);
+            const h = await harness(asset);
             if (phase === 'signer') {
                 if (asset === 'ltc')
                     mock.method(bitcoin, 'signPsbt', () => { throw new Error('PRIVATE_CANARY_SIGNER'); });
@@ -125,7 +130,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         });
     }
     test(`${asset}: absent sink, expired review and mismatched loaded wallet refuse before signing`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         for (const control of [{ ...h.control, sink: undefined }, { ...h.control, review: { ...h.control.review, validUntil: Date.now() - 1 } }, { ...h.control, review: { ...h.control.review, walletFingerprint: 'different-wallet' } }]) {
             const result = await h.invoke(control as ControlledSend);
             assert.equal(result.ok, false);
@@ -134,7 +139,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.equal(historyWrites.length, 0);
     });
     test(`${asset}: durable prepare is before POST and receives exact immutable public projection`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         const result = await h.invoke();
         assert.equal(result.ok, true);
         assert.deepEqual(h.events, ['admit', 'sign', 'prepare', 'broadcast', 'outcome']);
@@ -157,7 +162,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     });
     for (const refusal of ['duplicate', 'unknown', 'throw', 'wrong-operation', 'wrong-context'] as const) {
         test(`${asset}: ${refusal} admission blocks all signing and submission`, async () => {
-            const h = harness(asset);
+            const h = await harness(asset);
             h.sink.admit = async (context) => {
                 if (refusal === 'throw')
                     throw new Error('PRIVATE_ADMISSION_DETAIL');
@@ -174,7 +179,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     }
     for (const refusal of ['throw', 'duplicate', 'unknown', 'wrong-digest'] as const) {
         test(`${asset}: ${refusal} prepare cannot grant submission or success history`, async () => {
-            const h = harness(asset);
+            const h = await harness(asset);
             h.sink.prepare = async (statement) => {
                 h.statements.push(statement);
                 if (refusal === 'throw')
@@ -192,7 +197,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     }
     for (const change of ['expiry', 'wallet', 'fingerprint', 'source', 'provider', 'asset', 'backend'] as const) {
         test(`${asset}: ${change} change during durable prepare refuses before POST`, async () => {
-            const h = harness(asset);
+            const h = await harness(asset);
             h.sink.prepare = async (statement) => {
                 if (change === 'expiry')
                     mock.method(Date, 'now', () => h.control.review.validUntil + 1);
@@ -219,7 +224,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     }
     for (const failure of ['error', 'throw', ...(asset === 'ltc' ? ['mismatch'] as const : ['false-success'] as const)] as const) {
         test(`${asset}: ambiguous ${failure} records uncertainty once without rebuilding or success history`, async () => {
-            const h = harness(asset);
+            const h = await harness(asset);
             h.fail(failure);
             const consoleCalls = mock.method(console, 'error', () => { });
             const result = await h.invoke();
@@ -233,7 +238,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         });
     }
     test(`${asset}: retained uncertain operation cannot rebuild or resubmit on another invocation`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.fail('throw');
         let admitted = false;
         h.sink.admit = async (context) => {
@@ -250,7 +255,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.equal(historyWrites.length, 0);
     });
     test(`${asset}: another admission cannot acknowledge this prepared wire`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.sink.prepare = async (statement) => ({ status: 'fresh', admissionId: 'other-admission', txid: statement.txid, wireSha256: statement.wireSha256 });
         assert.equal((await h.invoke()).ok, false);
         assert.equal(h.counts().broadcasts, 0);
@@ -258,7 +263,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.equal(historyWrites.length, 0);
     });
     test(`${asset}: outcome recording remains permitted after admission expiry and lock`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.onBroadcast(() => {
             mock.method(Date, 'now', () => h.control.review.validUntil + 1);
             active = {} as UnlockedWallet;
@@ -269,7 +274,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.deepEqual(h.counts(), { signs: 1, broadcasts: 1 });
     });
     test(`${asset}: outcome sink failure holds uncertainty and cannot record success`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         h.sink.recordOutcome = async () => { throw Object.assign(new Error('PRIVATE_DISK_CONTEXT'), { code: 'ENOSPC' }); };
         const result = await h.invoke();
         assert.equal(result.ok, false);
@@ -279,7 +284,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.equal(historyWrites.length, 0);
     });
     test(`${asset}: no controlled option preserves ordinary send without a sink`, async () => {
-        const h = harness(asset);
+        const h = await harness(asset);
         const result = await send(h.wallet, { fromAssetId: asset, amountAtomic: 1000n, toAddress: 'PUBLIC-DESTINATION', feeRateSatPerVb: 1, sweep: false });
         assert.equal(result.ok, true);
         assert.deepEqual(h.counts(), { signs: 1, broadcasts: 1 });

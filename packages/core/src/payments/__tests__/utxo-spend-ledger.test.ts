@@ -1,0 +1,161 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { Transaction, p2wpkh } from '@scure/btc-signer';
+import { secp256k1 } from '@noble/curves/secp256k1';
+import { bytesToHex } from '@noble/hashes/utils';
+import { WalletKeystore } from '../../keystore';
+import { generateMnemonicPhrase } from '../../hd';
+import { readFile } from 'node:fs/promises';
+import { initialize } from '@smirk/wasm';
+import { ensureSessionSecrets } from '../../../../extension/src/popup/session-signing';
+import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCache } from '../../keystore';
+import { InMemoryStorage } from '../../state/platform';
+import { chainProviders } from '../../chain/registry';
+import { UtxoAddressBook } from '../../utxo-addressbook';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, } from '../utxo-spend-ledger';
+const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
+async function fixture() {
+  const storage = new InMemoryStorage(), owner = new WalletKeystore(storage);
+  const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') });
+  return { storage, owner, wallet };
+}
+test('custody seals bounded ledger data, authenticates headers and survives scoped derivation', async () => {
+  const { owner, wallet } = await fixture();
+  const codec = await owner.captureLtcLedgerCodec(wallet);
+  assert.ok(/^[0-9a-f]{64}$/.test(wallet.fingerprint));
+  const state = { schema: 1 as const, namespace: codec.namespace, genesis: '11'.repeat(32), revision: 0, fence: '22'.repeat(32), operations: [] };
+  const sealed = codec.seal(state);
+  assert.ok(!new TextDecoder().decode(sealed.ciphertext).includes('operations'));
+  assert.ok(codec.open(sealed).genesis === state.genesis);
+  for (const changed of [{ ...sealed, revision: 1 }, { ...sealed, fence: '33'.repeat(32) }, { ...sealed, namespace: '44'.repeat(32) }])
+    assert.throws(() => codec.open(changed));
+  const other = await fixture();
+  try {
+    const otherCodec = await other.owner.captureLtcLedgerCodec(other.wallet);
+    assert.throws(() => otherCodec.open(sealed));
+  }
+  finally {
+    await other.owner.lock();
+  }
+  // Restore the real scoped cache without recovering the phrase or seed.
+  await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
+  const runtime = globalThis as unknown as {
+    chrome?: unknown;
+  };
+  const previous = runtime.chrome;
+  runtime.chrome = { runtime: { getURL: () => 'https://public-fixture.invalid/wallet.wasm' } };
+  try {
+    await ensureSessionSecrets(wallet);
+  }
+  finally {
+    runtime.chrome = previous;
+  }
+  const cache = reviveForSessionCache(serializeForSessionCache({ keys: wallet.keys, addresses: wallet.addresses, fingerprint: wallet.fingerprint, sessionSecrets: wallet.sessionSecrets })) as Parameters<typeof restoreUnlockedFromCache>[0];
+  await owner.lock();
+  const restored = restoreUnlockedFromCache(cache);
+  assert.ok(owner.admitRestoredSession(restored, owner.captureSessionGeneration(), restored.fingerprint, true) === restored);
+  const scoped = await owner.captureLtcLedgerCodec(restored);
+  assert.ok(scoped.open(sealed).genesis === state.genesis);
+  await owner.lock();
+  assert.throws(() => scoped.open(sealed));
+});
+test('installation remains closed; genuine never-enrolled lease requires no IDB', async () => {
+  const { owner, wallet } = await fixture();
+  try {
+    assert.ok(LTC_SPEND_LEDGER_INSTALLATION_ENABLED === false);
+    await assert.rejects(owner.installLtcSpendLedger(wallet), LtcLedgerRefusal);
+    const lease = await owner.beginLtcSpend(wallet);
+    assert.ok(lease.mode === 'legacy');
+    assert.ok(assertLtcSpendLease(lease, wallet) === lease);
+    assert.throws(() => assertLtcSpendLease({ ...lease }, wallet));
+    await lease.close();
+    assert.throws(() => lease.assertCurrent());
+  }
+  finally {
+    await owner.lock();
+  }
+});
+test('unknown, null, undefined, corrupt, Installing and missing enrolled state never become absence', async () => {
+  for (const value of [null, undefined, {}, { schema: 1, state: 'Installing' }]) {
+    const { owner, wallet, storage } = await fixture();
+    try {
+      await storage.set(ltcLedgerLatchKey(wallet.fingerprint), value);
+      await assert.rejects(owner.beginLtcSpend(wallet));
+    }
+    finally {
+      await owner.lock();
+    }
+  }
+  const { owner, wallet, storage } = await fixture();
+  try {
+    const key = ltcLedgerLatchKey(wallet.fingerprint);
+    await storage.set(key, { schema: 1, fingerprint: wallet.fingerprint, namespace: ltcLedgerNamespace(wallet.fingerprint), genesis: '11'.repeat(32), state: 'Enrolled' });
+    await assert.rejects(owner.beginLtcSpend(wallet));
+    await storage.remove(key);
+    await assert.rejects(owner.beginLtcSpend(wallet));
+    await assert.rejects(new UtxoAddressBook(storage, wallet.fingerprint, 'ltc').reserveChange());
+  }
+  finally {
+    await owner.lock();
+  }
+});
+test('original wallet and A-to-B-to-A provider generations cannot revive a lease', async () => {
+  const { owner, wallet } = await fixture(), provider = chainProviders.utxo('ltc');
+  try {
+    const lease = await owner.beginLtcSpend(wallet);
+    chainProviders.setUtxo('ltc', Object.create(provider));
+    chainProviders.setUtxo('ltc', provider);
+    assert.throws(() => lease.assertCurrent());
+    await lease.close();
+    const next = await owner.beginLtcSpend(wallet);
+    await owner.lock();
+    assert.throws(() => next.assertCurrent());
+    await next.close();
+  }
+  finally {
+    chainProviders.setUtxo('ltc', provider);
+    await owner.lock();
+  }
+});
+test('signed structure and local txid match the exact immutable plan before POST', () => {
+  const txid = bytesToHex(Uint8Array.from({ length: 32 }, (_, index) => index));
+  const key = secp256k1.utils.randomPrivateKey();
+  try {
+    const payment = p2wpkh(secp256k1.getPublicKey(key, true), network), address = payment.address!;
+    const plan = createLtcSpendPlan({ inputs: [{ txid, vout: 300, value: 10000, ownerAddress: address }], destination: address, amount: 8000, fee: 1000, feeRate: 2, change: 1000, changeAddress: address, memo: 'public fixture' });
+    assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.inputs[0]));
+    const make = (alter = false) => {
+      const tx = new Transaction({ version: 2, lockTime: 0, allowUnknownOutputs: true });
+      tx.addInput({ txid, index: 300, sequence: 0xfffffffd, witnessUtxo: { script: payment.script, amount: 10000n } });
+      for (const output of plan.outputs)
+        tx.addOutput({ script: Uint8Array.from(Buffer.from(output.script, 'hex')), amount: BigInt(output.valueAtoms) + (alter ? 1n : 0n) });
+      tx.sign(key);
+      tx.finalize();
+      return { wire: bytesToHex(tx.extract()), id: tx.id };
+    };
+    const actual = make();
+    assert.ok(validateSignedLtcPlan(plan, actual.wire).txid === actual.id);
+    assert.throws(() => validateSignedLtcPlan(plan, make(true).wire));
+    for (const changed of [{ ...plan, lockTime: 1 }, { ...plan, inputs: [{ ...plan.inputs[0]!, sequence: 0xffffffff }] }, { ...plan, outputs: [...plan.outputs].reverse() }])
+      assert.throws(() => validateSignedLtcPlan(changed as typeof plan, actual.wire));
+  }
+  finally {
+    key.fill(0);
+  }
+});
+
+test('unsupported presence and storage errors refuse; clock rollback is terminal', async context => {
+  for (const unsupported of [true, false]) {
+    const {owner,wallet,storage}=await fixture();
+    Object.defineProperty(storage,'readPresence',{value:unsupported?undefined:async()=>{throw new Error('fixture read refusal');}});
+    try { await assert.rejects(owner.beginLtcSpend(wallet)); } finally { await owner.lock(); }
+  }
+  const {owner,wallet}=await fixture();
+  try {
+    const lease=await owner.beginLtcSpend(wallet), now=Date.now();
+    context.mock.method(Date,'now',()=>now-1);
+    assert.throws(()=>lease.assertCurrent()); context.mock.restoreAll();
+    assert.throws(()=>lease.assertCurrent()); await lease.close();
+  } finally { context.mock.restoreAll(); await owner.lock(); }
+});

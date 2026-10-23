@@ -22,6 +22,10 @@ import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeCont
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import {
+  createLtcSpendPlan,
+  LtcLedgerRefusal,
+  type LtcSpendLease,
+  type LtcSpendOperation,
   chainProviders,
   api,
   smirkBackendBinding,
@@ -34,7 +38,7 @@ import {
   type UnlockedWallet,
   buildDecoyRings,
 } from '@smirk/core';
-import { storage } from './singletons';
+import { storage, ltcSpendLedger } from './singletons';
 import { mustGetAsset } from '@smirk/assets';
 import {
   bitcoin as wasmBitcoin,
@@ -289,6 +293,7 @@ async function sendBtcLtc(
    */
   memo?: string,
   controlled?: AdmittedSend,
+  ltcLease?: LtcSpendLease,
 ): Promise<SendSubmitResult> {
   if (memo !== undefined && sweep) {
     return { ok: false, error: 'A swap deposit cannot be a sweep. Enter the quoted amount.' };
@@ -310,6 +315,8 @@ async function sendBtcLtc(
   const accountXpub = (
     wallet.keys as unknown as Record<string, { accountXpub?: string }>
   )[asset]?.accountXpub;
+  const provider = ltcLease?.provider ?? chainProviders.utxo(asset);
+  ltcLease?.assertCurrent();
   const freshEnabled = btcLtcFreshAddrsEnabled() && typeof accountXpub === 'string';
   const coin = asset === 'btc' ? 0 : 2;
   const singlePath = `m/84'/${coin}'/0'/0/0`;
@@ -333,33 +340,36 @@ async function sendBtcLtc(
     address?: string;
   };
   let fetchedUtxos: WalletUtxo[];
-  const book = freshEnabled ? new UtxoAddressBook(storage, wallet.fingerprint, asset) : null;
+  const book = freshEnabled ? new UtxoAddressBook(storage, wallet.fingerprint, asset, ltcLease) : null;
   if (freshEnabled && book) {
     const refs = await buildUtxoScanRefs(book, asset, accountXpub as string);
-    const resp = await chainProviders.utxo(asset).listOutputsMulti(refs);
+    const resp = await provider.listOutputsMulti(refs);
     if (resp.error || !resp.data) {
       return { ok: false, error: resp.error ?? 'Failed to fetch UTXOs' };
     }
     fetchedUtxos = resp.data.utxos;
     // Gap discovery, free of charge: every address the listing came back with
     // is an address that holds money, so mark its index used and slide the
-    // receive / change windows forward. Best-effort: a book write failing
-    // must never block a send that is otherwise ready to go.
+    // receive / change windows forward. Enrolled LTC requires the strict
+    // book write and readback; legacy discovery remains best-effort.
     try {
       const active = fetchedUtxos.map((u) => u.address).filter((a): a is string => !!a);
       if (active.length > 0) await recordUtxoActivity(book, refs, active);
     } catch (e) {
+      if (ltcLease?.mode === 'ledger') throw e;
       if (!controlled) console.warn('[smirk] utxo activity record failed', e);
     }
   } else {
-    const utxosResp = await chainProviders.utxo(asset).listOutputs(fromAddress);
+    const utxosResp = await provider.listOutputs(fromAddress);
     if (utxosResp.error || !utxosResp.data) {
       return { ok: false, error: utxosResp.error ?? 'Failed to fetch UTXOs' };
     }
     fetchedUtxos = utxosResp.data.utxos;
   }
 
-  const utxos = fetchedUtxos.filter((u) => !excludeInputs.has(`${u.txid}:${u.vout}`));
+  ltcLease?.assertCurrent();
+  const held = ltcLease?.excludedInputs() ?? new Set<string>();
+  const utxos = fetchedUtxos.filter((u) => !excludeInputs.has(`${u.txid}:${u.vout}`) && !held.has(`${u.txid}:${u.vout}`));
   if (utxos.length === 0) {
     if (fetchedUtxos.length > 0) {
       return {
@@ -422,6 +432,18 @@ async function sendBtcLtc(
     try { controlled.assertCurrent(); } catch (error) { return controlledFailure(error); }
   }
   assertOperationSession(wallet);
+  ltcLease?.assertCurrent();
+  let operation: LtcSpendOperation | undefined;
+  if (ltcLease?.mode === 'ledger') {
+    operation = await ltcLease.reserve(createLtcSpendPlan({
+      inputs: selection.inputs.map(input => ({ ...input, ownerAddress: tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress ?? fromAddress })),
+      destination: toAddress, amount: selection.recipientSat,
+      changeAddress, change: selection.changeSat, fee: selection.feeSat, feeRate: feeRateSatPerVb,
+      ...(memo !== undefined ? { memo } : {}),
+    }));
+    ltcLease.assertCurrent();
+  }
+  // An unsigned failure retains its hold until explicit pre-intent release.
   let txHex: string;
   if (wallet.sessionSecrets?.[asset]) {
     try {
@@ -519,11 +541,17 @@ async function sendBtcLtc(
         inputIds: selection.inputs.map((i) => `${i.txid}:${i.vout}`), signedWire: txHex, txid,
       });
       const result = await submitControlled(controlled, statement, async () => {
-        const response = await chainProviders.utxo(asset).broadcast(txHex);
+        ltcLease?.assertCurrent();
+        if (operation) return (await operation.submit(txHex)).ok;
+        const response = await provider.broadcast(txHex);
         return !response.error && response.data?.txid === txid;
       });
       if (!result.ok) return result;
     } catch (error) { return controlledFailure(error); }
+  } else if (operation) {
+    const result = await operation.submit(txHex);
+    if (!result.ok) return { ok: false, error: result.error ?? 'LTC submission outcome unknown; intent retained.' };
+    txid = result.txid;
   } else {
   // 7. Broadcast. On failure, dump tx hex + the inputs/recipient/change/fee
   //    to the browser console so we can decode the raw tx offline
@@ -531,7 +559,8 @@ async function sendBtcLtc(
   //    https://blockstream.info/tools/tx-decoder) and find the exact
   //    rejection reason. Diagnostic-only; the hex carries no private data.
   assertOperationSession(wallet);
-  const broadcast = await chainProviders.utxo(asset).broadcast(txHex);
+  ltcLease?.assertCurrent();
+  const broadcast = await provider.broadcast(txHex);
   if (broadcast.error || !broadcast.data) {
     console.error('[smirk send] broadcast failed', {
       asset,
@@ -1018,6 +1047,35 @@ export async function send(
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
 ): Promise<SendSubmitResult> {
+  let lease: LtcSpendLease | undefined;
+  try {
+    if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
+    return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
+  } catch (error) {
+    if (fields.fromAssetId !== 'ltc') throw error;
+    return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : 'LTC spend refused: wallet_or_storage_unavailable' };
+  } finally { await lease?.close(); }
+}
+
+async function sendAuthorized(
+  wallet: UnlockedWallet,
+  fields: {
+    fromAssetId: string;
+    amountAtomic: bigint;
+    toAddress: string;
+    feeRateSatPerVb: number;
+    sweep: boolean;
+    /**
+     * Swap memo for a provider deposit (THORChain). BTC/LTC carry it in an
+     * `OP_RETURN` output, XMR in `tx_extra` arbitrary data. WOW and Grin
+     * refuse it: no provider reads a memo there.
+     */
+    memo?: string;
+  },
+  excludeInputs: Set<string> = new Set(),
+  control?: ControlledSend,
+  ltcLease?: LtcSpendLease,
+): Promise<SendSubmitResult> {
   const asset = mustGetAsset(fields.fromAssetId);
   let controlled: AdmittedSend | undefined;
   if (control) {
@@ -1068,6 +1126,7 @@ export async function send(
       excludeInputs,
       fields.memo,
       controlled,
+      ltcLease,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }
