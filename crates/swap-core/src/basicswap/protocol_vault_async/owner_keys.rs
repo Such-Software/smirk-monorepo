@@ -261,6 +261,22 @@ impl OwnedStoreBinding {
     pub(super) fn approval(&self) -> Option<&MakerApproval> {
         self.approval.as_ref()
     }
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    pub(super) fn protocol_sibling(&self, root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+        let mut info = b"Smirk/native-leader-protocol-sibling/v1\0".to_vec();
+        info.extend_from_slice(&self.namespace());
+        hkdf(root, &hex32(&self.descriptor.wallet_scope32).expect("validated scope"), &info)
+    }
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    pub(super) fn protocol_protector(&self, sibling: Zeroizing<[u8; 32]>, session: &super::ImmutableSession) -> Zeroizing<[u8; 32]> {
+        let mut info = b"Smirk/native-leader-protocol-protector/v1\0".to_vec();
+        info.extend_from_slice(&self.namespace());
+        info.extend_from_slice(&session.digest());
+        info.extend_from_slice(&super::state_leader::namespace(session).0);
+        let protector = hkdf(sibling.as_ref(), &hex32(&self.descriptor.wallet_scope32).expect("validated scope"), &info);
+        drop(sibling);
+        protector
+    }
     pub(super) fn protector(&self, root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
         let mut info = b"Smirk/native-outbox-protector/v1\0".to_vec();
         info.extend_from_slice(&self.namespace());

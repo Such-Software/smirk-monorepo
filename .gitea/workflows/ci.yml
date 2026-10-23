@@ -610,7 +610,7 @@ jobs:
           cargo test --locked -p swap-core --no-default-features --features basicswap-owned-messaging --lib owned_messaging
           cargo clippy --locked -p swap-core --no-default-features --features basicswap-owned-messaging --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
-          node --input-type=module -e 'import {execFileSync} from "node:child_process"; for(const features of [null,"browser-interop","browser-protocol-owner","browser-protocol-owner-fixtures"]){const args=["metadata","--locked","--format-version=1","--manifest-path","crates/swap-core/Cargo.toml"];if(features)args.push("--no-default-features","--features",features);const m=JSON.parse(execFileSync("cargo",args,{encoding:"utf8",maxBuffer:16*1024*1024}));const p=m.packages.find(p=>p.name==="swap-core");const n=m.resolve.nodes.find(n=>n.id===p.id);for(const forbidden of ["basicswap-owned-messaging","browser-owned-messaging","browser-owned-messaging-fixtures"])if(n.features.includes(forbidden))throw new Error("Existing feature closure enables owned messaging");}'
+          node --input-type=module -e 'import {execFileSync} from "node:child_process"; for(const features of [null,"browser-interop","browser-protocol-owner","browser-protocol-owner-fixtures","browser-owned-messaging","browser-owned-messaging-fixtures"]){const args=["metadata","--locked","--format-version=1","--manifest-path","crates/swap-core/Cargo.toml"];if(features)args.push("--no-default-features","--features",features);const m=JSON.parse(execFileSync("cargo",args,{encoding:"utf8",maxBuffer:16*1024*1024}));const p=m.packages.find(p=>p.name==="swap-core");const n=m.resolve.nodes.find(n=>n.id===p.id);for(const forbidden of ["basicswap-owned-leader-preparation","browser-owned-leader-preparation","browser-owned-leader-preparation-fixtures",...(features?.includes("owned-messaging")?[]:["basicswap-owned-messaging","browser-owned-messaging","browser-owned-messaging-fixtures"])])if(n.features.includes(forbidden))throw new Error("Existing feature closure enables a new owned bridge");}'
           cargo test --locked --release -p swap-core --no-default-features --features basicswap-owned-messaging --lib --no-run --message-format=json > "$RUNNER_TEMP/owned-messaging-native-build.jsonl"
           OWNED_MESSAGING_NATIVE=$(node --input-type=module -e 'import fs from "node:fs";const rows=fs.readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(v=>JSON.parse(v));const row=rows.find(v=>v.reason==="compiler-artifact"&&v.target?.name==="swap_core"&&v.profile?.test&&v.executable);if(!row)throw new Error("Owned messaging test artifact absent");console.log(row.executable);' "$RUNNER_TEMP/owned-messaging-native-build.jsonl")
           cargo build --locked --release -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown
@@ -618,6 +618,23 @@ jobs:
           node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
           npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts
           node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-messaging" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --owned-messaging --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --reference "$RUNNER_TEMP/basicswap-browser-reference" --native-test-binary "$OWNED_MESSAGING_NATIVE"
+
+      - name: Disabled wallet-owned leader preparation (fundless)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          cargo test --locked --release -p swap-core --no-default-features --features basicswap-owned-leader-preparation --lib owned_leader_preparation
+          cargo clippy --locked -p swap-core --no-default-features --features basicswap-owned-leader-preparation --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --no-default-features --features browser-owned-leader-preparation-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-preparation --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-leader-product target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --input-type=module -e 'import fs from "node:fs";const m=await WebAssembly.compile(fs.readFileSync("target/basicswap-owned-leader-product/swap_core_bg.wasm"));if(WebAssembly.Module.exports(m).some(v=>v.name.startsWith("owned_leader_")||v.name.startsWith("owned_messaging_")||v.name==="protocol_owner_hkdf_fixture"||v.name==="protocol_owner_transfer_checks"))throw new Error("Product selector exposes fixture helpers");'
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-preparation-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-leader-preparation target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts packages/e2e/fixtures/authoritative-chrome-storage.ts
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-leader-preparation" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --leader-preparation
 
       - name: BasicSwap browser E2E suite (fundless)
         run: |

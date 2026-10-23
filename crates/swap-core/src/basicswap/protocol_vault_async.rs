@@ -52,6 +52,8 @@ mod owner_keys;
 mod fenced_outbox;
 #[cfg(feature = "basicswap-owned-messaging")]
 mod owned_messaging;
+#[cfg(feature = "basicswap-owned-leader-preparation")]
+mod owned_leader_preparation;
 #[cfg(all(feature = "browser-protocol-owner", target_arch = "wasm32"))]
 mod browser_owner;
 #[cfg(all(feature = "browser-protocol-owner-fixtures", target_arch = "wasm32"))]
@@ -216,6 +218,8 @@ enum Request {
     MaterializeFollowerRefund,
     #[cfg(feature = "basicswap-native-leader")]
     CreateV3,
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    LeaderPreview,
     #[cfg(feature = "basicswap-native-leader")]
     MaterializeLeader,
     #[cfg(feature = "basicswap-native-follower")]
@@ -242,6 +246,8 @@ enum Request {
     Synthetic,
 }
 enum PublicResult {
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    LeaderPreview(owned_leader_preparation::FundingPreview),
     #[cfg(feature = "basicswap-native-lock-spend")]
     LockSpendReserved,
     #[cfg(feature = "basicswap-native-lock-spend")]
@@ -907,6 +913,14 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
                     .public
                     .clone(),
             })
+        }
+        #[cfg(feature = "basicswap-owned-leader-preparation")]
+        Request::LeaderPreview => {
+            load_current(a, e).await?;
+            let session = e.session.clone();
+            let checkpoint = e.revision.ok_or(Failure::NotInitialized)?;
+            let preview = state_leader::funding_preview(e.v3_mut()?, &session, checkpoint)?;
+            Ok(PublicResult::LeaderPreview(preview))
         }
         #[cfg(feature = "basicswap-native-leader")]
         Request::MaterializeLeader => leader_materializer::materialize(a, e).await,

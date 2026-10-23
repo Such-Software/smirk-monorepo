@@ -23,74 +23,8 @@ import { chainProviders } from './packages/core/src/chain/registry';
 import { SmirkUtxoProvider } from './packages/core/src/chain/smirk-backend';
 import { createLtcSpendPlan, ltcLedgerLatchKey, LTC_LEDGER_DB } from './packages/core/src/payments/utxo-spend-ledger';
 import { UtxoAddressBook, prepareLtcBookInstallation } from './packages/core/src/utxo-addressbook';
-// This fixture models the shared asynchronous Chrome/Tauri storage host.
-const PLATFORM_DB = 'smirk-ltc-fixture-platform-storage-v1';
-let platformDatabase;
-async function platformDb() {
- if (!platformDatabase) platformDatabase = new Promise((resolve, reject) => {
-  const request = indexedDB.open(PLATFORM_DB, 1);
-  let refused = false;
-  request.onupgradeneeded = () => { if (refused) request.transaction.abort(); else request.result.createObjectStore('values'); };
-  request.onerror = () => { refused = true; reject(new Error('fixture platform open refused')); };
-  request.onblocked = () => { refused = true; reject(new Error('fixture platform open blocked')); };
-  request.onsuccess = () => { const database = request.result; if (refused) { database.close(); return; } database.onversionchange = () => database.close(); resolve(database); };
- });
- return platformDatabase;
-}
-async function platformTransaction(mode, work) {
- const database = await platformDb();
- return new Promise((resolve, reject) => {
-  const tx = database.transaction('values', mode);
-  let result, cause;
-  tx.onerror = () => { cause = new Error('fixture platform request refused'); };
-  tx.onabort = () => reject(cause ?? new Error('fixture platform transaction aborted'));
-  tx.oncomplete = () => cause ? reject(cause) : resolve(result?.());
-  try { result = work(tx.objectStore('values')); }
-  catch (error) { cause = error; tx.abort(); }
- });
-}
-const area = {
- async get(keys) {
-  return platformTransaction('readonly', store => {
-   const values = new Map();
-   const request = store.openCursor();
-   request.onsuccess = () => { const cursor = request.result; if (cursor) { values.set(cursor.key, cursor.value.value); cursor.continue(); } };
-   return () => {
-    const names = keys === undefined || keys === null ? [...values.keys()] : typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
-    return Object.fromEntries(names.filter(key => values.has(key) || (keys && !Array.isArray(keys) && typeof keys === 'object'))
-     .map(key => [key, values.has(key) ? values.get(key) : keys[key]]));
-   };
-  });
- },
- async set(items) {
-  await platformTransaction('readwrite', store => { for (const [key, value] of Object.entries(items)) store.put({ value }, key); });
- },
- async remove(keys) {
-  await platformTransaction('readwrite', store => { for (const key of typeof keys === 'string' ? [keys] : keys) store.delete(key); });
- }
-};
-async function storageBoundary() {
- const first = 'public-fixture-storage-null', second = 'public-fixture-storage-undefined';
- const database = await platformDb(), original = database.transaction.bind(database);
- let complete = false;
- database.transaction = (...args) => { const tx = original(...args); tx.addEventListener('complete', () => { complete = true; }); return tx; };
- try { await area.set({ [first]: null, [second]: undefined }); }
- finally { database.transaction = original; }
- const committedBeforeResolve = complete;
- const own = await area.get([first, second]);
- const defaults = await area.get({ [first]: 'public-default', 'public-fixture-storage-absent': 'public-default' });
- const all = await area.get(null);
- let aborted = false;
- try { await area.set({ 'public-fixture-abort-first': true, 'public-fixture-abort-second': () => {} }); }
- catch { aborted = true; }
- const afterAbort = await area.get(['public-fixture-abort-first', 'public-fixture-abort-second']);
- await area.remove([first, second]);
- return { nullPresent: Object.hasOwn(own, first) && own[first] === null,
-  undefinedPresent: Object.hasOwn(own, second) && own[second] === undefined,
-  defaultsPreserved: defaults[first] === null && defaults['public-fixture-storage-absent'] === 'public-default',
-  allOwnKeys: Object.hasOwn(all, first) && Object.hasOwn(all, second),
-  committedBeforeResolve, aborted, atomicAbort: Object.keys(afterAbort).length === 0 };
-}
+import { authoritativeChromeStorage } from './packages/e2e/fixtures/authoritative-chrome-storage';
+const { area, storageBoundary } = authoritativeChromeStorage('smirk-ltc-fixture-platform-storage-v1');
 async function unsupportedInstallations() {
  const results = [];
  for (const adapter of [new InMemoryStorage(), new WebLocalStorage(localStorage)]) {

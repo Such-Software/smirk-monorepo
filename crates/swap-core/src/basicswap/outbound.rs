@@ -239,6 +239,11 @@ pub(super) fn encrypt_leader_protocol(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
+#[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
+pub(super) fn encrypt_leader_preparation_fixture(payload: &[u8], context: &MessageContext<'_>, rng: &mut impl CryptoRngCore) -> Result<MessageDraft> {
+    encrypt_bounded(payload, context, rng, super::MAX_PAYLOAD_BYTES)
+}
+
 fn encrypt_bounded(
     payload: &[u8],
     context: &MessageContext<'_>,

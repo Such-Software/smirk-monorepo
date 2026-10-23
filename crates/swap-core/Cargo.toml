@@ -77,6 +77,11 @@ basicswap-owned-messaging = ["basicswap-fenced-outbox", "basicswap-native-leader
 browser-owned-messaging = ["browser-protocol-owner", "basicswap-owned-messaging"]
 browser-owned-messaging-fixtures = ["browser-owned-messaging", "browser-protocol-owner-fixtures", "basicswap-protocol-vault-async-fixtures"]
 
+# Closed same-owner V3 preparation and public preview, without funding or relay.
+basicswap-owned-leader-preparation = ["basicswap-owned-messaging"]
+browser-owned-leader-preparation = ["browser-owned-messaging", "basicswap-owned-leader-preparation"]
+browser-owned-leader-preparation-fixtures = ["browser-owned-leader-preparation", "browser-owned-messaging-fixtures", "basicswap-native-leader-fixtures"]
+
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }
 wasm-bindgen-futures = { version = "=0.4.71", optional = true }

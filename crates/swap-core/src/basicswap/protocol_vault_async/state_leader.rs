@@ -587,6 +587,27 @@ impl State {
     }
 }
 
+#[cfg(feature = "basicswap-owned-leader-preparation")]
+pub(super) fn funding_preview(v: &V3Engine, session: &ImmutableSession, checkpoint: [u8; 32]) -> Result<super::owned_leader_preparation::FundingPreview> {
+    use bitcoin::{absolute::LockTime, consensus::deserialize, transaction::Version, Transaction};
+    let s = v.state.as_ref().ok_or(Failure::NotInitialized)?;
+    validate_observed(s, session, &v.admission.public)?;
+    let tx: Transaction = deserialize(&s.graph.lock).map_err(|_| Failure::Encoding)?;
+    if s.stage != Stage::Created || tx.version != Version::TWO || tx.lock_time != LockTime::ZERO || tx.output.is_empty() || tx.output.len() > 2
+        || !tx.output[0].script_pubkey.is_p2wsh() || tx.output.get(1).is_some_and(|o| !o.script_pubkey.is_p2wpkh())
+        || tx.input.iter().any(|i| i.sequence.0 != 0xfffffffd || !i.script_sig.is_empty() || !i.witness.is_empty()) {
+        return Err(Failure::Identity);
+    }
+    Ok(super::owned_leader_preparation::FundingPreview {
+        schema: 1, tag: "leader-prepared", unsigned_lock: s.graph.lock.clone(), lock_txid: tx.compute_txid().to_string(), lock_vout: 0,
+        lock_output_script: tx.output[0].script_pubkey.as_bytes().to_vec(), lock_script: s.graph.lock_script.clone(), kal: s.public.clone(),
+        graph_digest32: hex::encode(s.graph.digest), template_commitment32: hex::encode(s.context.template.commitment()),
+        session32: hex::encode(session.digest()), store_namespace32: hex::encode(namespace(session).0), owner_scope32: hex::encode(s.context.owner_scope),
+        maker_approval32: hex::encode(s.context.maker.commitment()), checkpoint_revision: s.revision.to_string(), checkpoint_digest32: hex::encode(checkpoint),
+        valid_until: session.deadline, funding_ready: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

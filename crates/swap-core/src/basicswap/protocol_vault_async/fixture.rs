@@ -1041,3 +1041,7 @@ pub(crate) mod leader_lock_spend;
 #[cfg(any(all(test, feature = "basicswap-owned-messaging"), feature = "browser-owned-messaging-fixtures"))]
 #[path = "owned_messaging_fixture.rs"]
 pub(super) mod owned_messaging;
+
+#[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
+#[path = "owned_leader_preparation_fixture.rs"]
+pub(super) mod owned_leader_preparation;

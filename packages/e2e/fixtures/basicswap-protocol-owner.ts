@@ -1,5 +1,6 @@
 /** Genuine disposable WalletKeystore + optional Rust owned journal, no delivery. */
 import {initialize} from '../../wasm/src/index';
+import {authoritativeChromeStorage} from './authoritative-chrome-storage';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '../../core/src/index';
 import {PROTOCOL_DB} from '../../core/src/swaps/basicswap/protocol-indexeddb';
 import {sha256} from '@noble/hashes/sha256';
@@ -11,12 +12,16 @@ const wait=async(predicate:()=>boolean,label:string)=>{const end=performance.now
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return {promise,resolve};}
 function memoryChrome(){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
- const area=(name:string)=>{const data=new Map<string,unknown>();return {
-  async get(key:string){return {[key]:data.get(key)};},
-  async set(values:Record<string,unknown>){for(const [k,v]of Object.entries(values)){const oldValue=data.get(k);data.set(k,structuredClone(v));for(const fn of listeners)fn({[k]:{oldValue,newValue:v}},name);}},
-  async remove(key:string){data.delete(key);for(const fn of listeners)fn({[key]:{}},name);},
- };};
- Object.assign(globalThis,{chrome:{storage:{local:area('local'),session:area('session'),onChanged:{addListener:(fn:never)=>listeners.add(fn),removeListener:(fn:never)=>listeners.delete(fn)}}}});
+ const emit=(keys:string[],name:string)=>{const changes=Object.fromEntries(keys.map(key=>[key,{}]));for(const fn of listeners)fn(changes,name);};
+ const local=authoritativeChromeStorage('smirk-owner-fixture-platform-storage-v1',keys=>emit(keys,'local')).area;
+ // Session data belongs to this disposable harness context and does not enroll.
+ const data=new Map<string,unknown>();
+ const session={
+  async get(key:string){return data.has(key)?{[key]:structuredClone(data.get(key))}:{};},
+  async set(values:Record<string,unknown>){for(const [key,value]of Object.entries(values))data.set(key,structuredClone(value));emit(Object.keys(values),'session');},
+  async remove(key:string){data.delete(key);emit([key],'session');},
+ };
+ Object.assign(globalThis,{chrome:{runtime:{getURL:()=>new URL('/smirk_wasm_bg.wasm',location.href).href},storage:{local,session,onChanged:{addListener:(fn:never)=>listeners.add(fn),removeListener:(fn:never)=>listeners.delete(fn)}}}});
 }
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 async function rejected(work:Promise<unknown>,owner:Owner,cause?:string){try{await work;}catch(error){check(error instanceof owner.ProtocolOwnerRefusal,'Unexpected owner refusal type.');if(cause)check((error as InstanceType<Owner['ProtocolOwnerRefusal']>).cause===cause,'Unexpected owner refusal cause.');return error as InstanceType<Owner['ProtocolOwnerRefusal']>;}throw new Error('Owner operation unexpectedly succeeded.');}
@@ -29,7 +34,7 @@ function terminal(mode:IDBTransactionMode,nth:number){
  const prototype=IDBTransaction.prototype,original=Object.getOwnPropertyDescriptor(prototype,'oncomplete')!;
  const occurred=deferred(),delivered=deferred();let seen=0;
  Object.defineProperty(prototype,'oncomplete',{...original,set(this:IDBTransaction,callback:(e:Event)=>void){
-  if(this.mode===mode&&++seen===nth){Object.defineProperty(prototype,'oncomplete',original);original.set!.call(this,(e:Event)=>{occurred.resolve();void delivered.promise.then(()=>callback.call(this,e));});}
+  if(this.db.name===PROTOCOL_DB&&this.mode===mode&&++seen===nth){Object.defineProperty(prototype,'oncomplete',original);original.set!.call(this,(e:Event)=>{occurred.resolve();void delivered.promise.then(()=>callback.call(this,e));});}
   else original.set!.call(this,callback);
  }});
  return {occurred:occurred.promise,release:delivered.resolve,restore(){Object.defineProperty(prototype,'oncomplete',original);delivered.resolve();}};
@@ -141,4 +146,108 @@ export async function run(stock?:StockPacket):Promise<string[]>{
   }
   phase='complete';return props;
  }finally{offset=0;walletKeystore.lock();password='';}
+}
+
+/** Actual disposable custody through Created and durable unsigned reservation only. */
+export async function runLeaderPreparation():Promise<string[]> {
+ memoryChrome();const properties:string[]=[];
+ const walletBytes=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(walletBytes.ok,'Wallet WASM unavailable.');await initialize(await walletBytes.arrayBuffer());
+ const native=await import('@smirk/internal/protocol-owner-wasm') as Awaited<typeof import('@smirk/internal/protocol-owner-wasm')>&{
+  owned_messaging_discovery():string;owned_messaging_peer_request(wire:Uint8Array,now:bigint):Uint8Array;
+  owned_messaging_peer_ack(offer:Uint8Array,ack:Uint8Array,now:bigint):boolean;
+  owned_leader_peer_bid(offer:Uint8Array,ack:Uint8Array,now:bigint):Uint8Array[];
+ };
+ await native.default();
+ let nativePreparations=0;
+ const nativePrepare=native.PlatformOwnedJournal.prototype.prepareLeaderOnce!,nativeObserve=native.PlatformOwnedJournal.prototype.observeLeaderPreparation!;
+ native.PlatformOwnedJournal.prototype.prepareLeaderOnce=async function(...args){nativePreparations++;try{const result=await nativePrepare.apply(this,args);phase='leader_native_committed';return result;}catch(error){phase='leader_native_refusal';throw error;}};
+ native.PlatformOwnedJournal.prototype.observeLeaderPreparation=async function(){const result=await nativeObserve.call(this);phase='leader_native_reobserved';return result;};
+ const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
+ const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
+ const {chainProviders}=await import('../../core/src/chain/registry');
+ const {SmirkUtxoProvider}=await import('../../core/src/chain/smirk-backend');
+ const {LTC_LEDGER_DB}=await import('../../core/src/payments/utxo-spend-ledger');
+ const {bitcoin}=await import('../../wasm/src/index');
+ const owner=await import('../../extension/src/popup/protocol-owner');
+ const secret=crypto.getRandomValues(new Uint8Array(32));let password=bytesToHex(secret);secret.fill(0);
+ let handle:Awaited<ReturnType<typeof owner.createOwnedJournal>>|undefined,signs=0,posts=0;
+ const sign=bitcoin.signPsbt;
+ bitcoin.signPsbt=((...args:Parameters<typeof sign>)=>{signs++;return sign(...args);}) as typeof sign;
+ async function approvePassword(){
+  await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Operation password unavailable.');
+  const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;
+  input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,0));await button('operation-password-confirm');
+ }
+ try {
+  phase='leader_wallet';const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password});await ensureSessionSecrets(wallet);
+  const config={url:'https://public-fixture.invalid/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
+  await walletKeystore.installLtcSpendLedger(wallet);
+  const provider=new SmirkUtxoProvider('ltc',api),inputTxid=bytesToHex(Uint8Array.from({length:32},(_,index)=>index));
+  provider.listOutputs=async address=>({data:{asset:'ltc',address,utxos:[{txid:inputTxid,vout:300,value:200000,height:1}]}});
+  provider.broadcast=async()=>{posts++;throw new Error('Fundless fixture refuses broadcast.');};chainProviders.setUtxo('ltc',provider);
+  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
+  phase='leader_initialize';const initializing=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
+  check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
+  phase='leader_offer';const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
+  phase='leader_connect';const connect=native.owned_messaging_peer_request(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ack=await handle.answerConnectOnce!(connect);
+  check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
+  phase='leader_bid';const frames=native.owned_leader_peer_bid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  check(frames.length===5,'Authenticated Bid split count differs.');
+  phase='leader_create';const building=handle.prepareLeaderOnce!(frames[0]!,frames.slice(1));await button('protocol-leader-confirm');await approvePassword();const preview=await building;
+  check(preview.tag==='leader-prepared'&&!preview.fundingReady&&preview.validUntil<=ack.validUntil&&preview.validUntil>Math.floor(Date.now()/1000),'Original preparation lifetime differs.');
+  check(preview.ownerScope32===handle.descriptor.storeNamespace32&&preview.makerApproval32===handle.descriptor.approvalCommitment32,'Retained owner binding differs.');
+  check(preview.reservation.walletFingerprint===wallet.fingerprint&&preview.lockVout===0&&!Object.hasOwn(handle,'submit')&&!Object.hasOwn(preview,'submit'),'Public preview exposed funding authority.');
+  const codec=await walletKeystore.captureLtcLedgerCodec(wallet),ledger=await new Promise<Parameters<typeof codec.open>[0]>((resolve,reject)=>{
+   const request=indexedDB.open(LTC_LEDGER_DB,1);request.onerror=()=>reject(new Error('Ledger observation refused.'));request.onsuccess=()=>{
+    const database=request.result,tx=database.transaction('wallets'),read=tx.objectStore('wallets').get(codec.namespace);
+    tx.oncomplete=()=>{database.close();resolve(read.result);};tx.onabort=()=>{database.close();reject(new Error('Ledger observation aborted.'));};
+   };
+  });
+  const state=codec.open(ledger),operation=state.operations.find(value=>value.id===preview.reservation.operationId);
+  check(operation?.state==='ReservedUnsigned'&&!operation.attempted&&operation.wire===null&&operation.txid===null&&operation.planDigest===preview.reservation.planDigest,'Durable exact unsigned reservation differs.');
+  check(operation!.plan.inputs[0]?.txid===inputTxid&&operation!.plan.inputs[0]?.vout===300&&operation!.plan.outputs[0]?.script===bytesToHex(preview.lockOutputScript),'Committed funding plan differs.');
+  const committed=await records();check(committed.has(handle.descriptor.storeNamespace32)&&committed.has(preview.storeNamespace32),'Independent original and actor records absent.');
+  check(signs===0&&posts===0,'Fundless preparation signed or broadcast.');
+  await rejected(handle.prepareLeaderOnce!(frames[0]!,frames.slice(1)),owner,'capability');
+  properties.push('genuine initialized wallet retains the original OFFER/ACK responder through authenticated Bid and four public-proof splits into CreateV3');
+  properties.push('actual enrolled exclusive selection lease persists exact complete unsigned plan before copied public preview; no sign or broadcast');
+  properties.push('original preparation deadline bounds public graph and independent actor grant; repeated preparation cannot mint authority');
+  properties.push('public graph digest '+preview.graphDigest32);
+  phase='leader_close';await handle.close();handle=undefined;
+  check(await available(preview.ownerScope32)&&await available(preview.storeNamespace32),'Terminal close retained an original or actor grant.');
+  const lockState=await navigator.locks.query();check(!lockState.held?.some(value=>value.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Terminal close retained wallet selection lease.');
+  properties.push('terminal close drains original outbox, sibling actor and enrolled wallet lease; unsigned reservation remains durable');
+  phase='leader_late_initialize';
+  const initializingLate=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializingLate;
+  const offerLateWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offerLate=await offerLateWork;
+  const ackLate=await handle.answerConnectOnce!(native.owned_messaging_peer_request(offerLate.wire,BigInt(Math.floor(Date.now()/1000))));
+  const lateFrames=native.owned_leader_peer_bid(offerLate.wire,ackLate.wire,BigInt(Math.floor(Date.now()/1000)));
+  const beforeKeys=await records(),beforePreparations=nativePreparations,acquired=deferred(),handoff=deferred();
+  const begin=walletKeystore.beginLtcSpend;
+  let lateLease:Awaited<ReturnType<typeof begin>>|undefined,preparation:Promise<boolean>|undefined;
+  walletKeystore.beginLtcSpend=async function(currentWallet){
+   lateLease=await begin.call(this,currentWallet);acquired.resolve();await handoff.promise;return lateLease;
+  };
+  try {
+   phase='leader_late_handoff';
+   preparation=handle.prepareLeaderOnce!(lateFrames[0]!,lateFrames.slice(1)).then(()=>false,error=>error instanceof owner.ProtocolOwnerRefusal);
+   await acquired.promise;
+   check(lateLease?.mode==='ledger','Delayed acquisition did not retain a genuine enrolled lease.');
+   let closed=false;const closing=handle.close().then(()=>{closed=true;});
+   // Observe Rust owner retirement before checking the remaining ledger handoff.
+   await navigator.locks.request(`${PROTOCOL_DB}:${handle.descriptor.storeNamespace32}`,{mode:'exclusive'},()=>true);
+   await new Promise(resolve=>setTimeout(resolve,0));
+   check(!closed,'Owner close resolved before ledger handoff retired.');
+   handoff.resolve();check(await preparation,'Closed owner accepted late ledger acquisition.');await closing;
+   check(nativePreparations===beforePreparations&&signs===0&&posts===0,'Late ledger handoff reached a producer or broadcast.');
+   const afterKeys=await records();check(beforeKeys.size===afterKeys.size&&[...beforeKeys.keys()].every(key=>afterKeys.has(key)),'Late ledger handoff created a sibling record.');
+   const probe=await begin.call(walletKeystore,wallet);try{check(probe.mode==='ledger','Terminal close retained the genuine ledger owner gate.');}finally{await probe.close();}
+   let profileReleased=false;try{await walletKeystore.installLtcSpendLedger(wallet);}catch(error){profileReleased=(error as {cause?:string}).cause==='enrollment_already_required';}
+   check(profileReleased,'Terminal close retained the genuine shared profile gate.');
+   properties.push('owner close waits for an actually acquired late ledger handoff, suppresses preparation and releases genuine owner/profile gates');
+   handle=undefined;
+  }finally{handoff.resolve();walletKeystore.beginLtcSpend=begin;if(preparation)await preparation;await lateLease?.close();}
+
+  phase='complete';return properties;
+ } finally {native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';}
 }

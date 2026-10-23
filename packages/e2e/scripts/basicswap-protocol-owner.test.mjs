@@ -96,3 +96,21 @@ test('oracle startup reports the actual OS cause without interpreter or artifact
     });
   });
 });
+
+test('leader runner requires its explicit fixture mode and preserves prior admissions', async () => {
+  const {activateLedgerFixture,admitOwnerExports}=await import('./basicswap-protocol-owner.mjs');
+  const args=['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-preparation'];
+  assert.equal(admit(args,{}).leaderPreparation,true);
+  for(const bad of [[...args,'--owned-messaging'],[...args,'--override'],[...args.slice(0,4),'--leader']])assert.throws(()=>admit(bad,{}),safe);
+  const source='export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;\nconst untouched = false;';
+  const result=activateLedgerFixture(source,'fixture.ts');
+  assert.equal(result.source,'export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;\nconst untouched = false;');
+  assert.notEqual(result.provenance.originalSourceSha256,result.provenance.activatedSourceSha256);
+  for(const invalid of [source.replace('= false;','= true;'),source+'\n'+source,source.replace('LTC_SPEND_LEDGER_INSTALLATION_ENABLED','other')])assert.throws(()=>activateLedgerFixture(invalid,'fixture.ts'),safe);
+  const messaging=new Set(['owned_messaging_discovery','owned_messaging_peer_request','owned_messaging_peer_ack','owned_messaging_fixed_digest']);
+  assert.doesNotThrow(()=>admitOwnerExports(messaging,{messaging:true}));
+  assert.throws(()=>admitOwnerExports(messaging,{leaderPreparation:true}),safe);
+  const leader=new Set([...messaging,'owned_leader_peer_bid']);
+  assert.doesNotThrow(()=>admitOwnerExports(leader,{leaderPreparation:true}));
+  for(const options of [{},{messaging:true}])assert.throws(()=>admitOwnerExports(leader,options),safe);
+});

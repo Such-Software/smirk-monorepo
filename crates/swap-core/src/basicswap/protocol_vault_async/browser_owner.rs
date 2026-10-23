@@ -28,11 +28,37 @@ use zeroize::Zeroizing;
 extern "C" {
     #[wasm_bindgen(catch,js_name=claimOwner)]
     fn claim_owner(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    #[wasm_bindgen(catch,js_name=claimLeaderPreparation)]
+    fn claim_leader_preparation(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    #[wasm_bindgen(catch,js_name=claimLeaderSibling)]
+    fn claim_leader_sibling(capability: &JsValue, session: &str, namespace: &str, template: &str, deadline: &str) -> std::result::Result<JsValue, JsValue>;
     #[cfg(feature = "browser-owned-messaging")]
     #[wasm_bindgen(catch,js_name=claimMessagingPreparation)]
     fn claim_preparation(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
 }
 type Store = FencedOutboxStore<BrowserFencedStore>;
+#[cfg(feature = "browser-owned-leader-preparation")]
+type LeaderActor = super::AsyncVault<BrowserFencedStore, super::leader_admission::LeaderLiveContext<LeaderLifetime>, OsRng>;
+#[cfg(feature = "browser-owned-leader-preparation")]
+struct LeaderLifetime {
+    original: Rc<Lifetime>,
+    store: BrowserFencedStore,
+    template: [u8; 32],
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+impl OwnerContext for LeaderLifetime {
+    fn observe(&self) -> Result<OwnerObservation> { self.original.observe() }
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+impl super::leader_admission::LeaderHostContext for LeaderLifetime {
+    fn observe_leader(&self) -> Result<super::leader_admission::LeaderHostSnapshot> {
+        self.original.observe()?;
+        self.store.leader_snapshot(self.original.binding.namespace(), self.original.binding.descriptor().approval(), self.template)
+            .map_err(|_| Error("leader live context differs"))
+    }
+}
 /// Nonforgeable outside this fixed import module; consumed by owner binding.
 pub(super) struct ImportedOwnerClaim {
     text: String,
@@ -110,6 +136,10 @@ struct Lifetime {
 struct Control {
     lifetime: Rc<Lifetime>,
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    protocol_sibling: RefCell<Option<Zeroizing<[u8; 32]>>>,
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    leader: RefCell<Option<Rc<LeaderActor>>>,
     journal: RefCell<Option<Outbox<Store>>>,
     started: Cell<bool>,
     abort: RefCell<Option<AbortHandle>>,
@@ -183,6 +213,11 @@ impl Control {
             h.abort();
         }
         self.protector.borrow_mut().take();
+        #[cfg(feature = "browser-owned-leader-preparation")]
+        {
+            self.protocol_sibling.borrow_mut().take();
+            if let Some(actor) = self.leader.borrow().as_ref() { actor.revoke(); }
+        }
         self.journal.borrow_mut().take();
         #[cfg(feature = "browser-owned-messaging")]
         if let Some(owner) = self.messaging.borrow_mut().take() {
@@ -272,6 +307,8 @@ impl PlatformOwnedJournal {
                 .map_err(|e| refused("host binding", Some(e)))?;
             let live = store.context();
             let protector = binding.protector(&key);
+            #[cfg(feature = "browser-owned-leader-preparation")]
+            let protocol_sibling = binding.approval().map(|_| binding.protocol_sibling(&key));
             let deadline = binding.deadline();
             let lifetime = Rc::new(Lifetime {
                 store: Store::new(store, &binding),
@@ -285,6 +322,10 @@ impl PlatformOwnedJournal {
             let c = Rc::new(Control {
                 lifetime,
                 protector: RefCell::new(Some(protector)),
+                #[cfg(feature = "browser-owned-leader-preparation")]
+                protocol_sibling: RefCell::new(protocol_sibling),
+                #[cfg(feature = "browser-owned-leader-preparation")]
+                leader: RefCell::new(None),
                 journal: RefCell::new(None),
                 started: Cell::new(false),
                 abort: RefCell::new(None),
@@ -331,14 +372,27 @@ impl PlatformOwnedJournal {
         let work = owner.answer(bytes);
         c.run_messaging(work)
     }
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    #[wasm_bindgen(js_name = prepareLeaderOnce)]
+    pub fn prepare_leader_once(&self, capability: &JsValue, bid: &JsValue, splits: &JsValue) -> Promise {
+        self.control.prepare_leader(capability, bid, splits)
+    }
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    #[wasm_bindgen(js_name = observeLeaderPreparation)]
+    pub fn observe_leader_preparation(&self) -> Promise { self.control.observe_leader_preparation() }
     pub fn close(&self) -> Promise {
         self.control.stop();
         let c = Rc::clone(&self.control);
         future_to_promise(async move {
-            c.store
-                .close()
-                .await
-                .map_err(|e| refused("terminal cleanup", Some(e)))?;
+            #[cfg(feature = "browser-owned-leader-preparation")]
+            let leader_result = {
+                let actor = c.leader.borrow().clone();
+                match actor { Some(actor) => actor.quiesce_and_release().await.map_err(leader_failure), None => Ok(()) }
+            };
+            let outbox_result = c.store.close().await.map_err(|e| refused("terminal cleanup", Some(e)));
+            #[cfg(feature = "browser-owned-leader-preparation")]
+            leader_result?;
+            outbox_result?;
             Ok(js(
                 &serde_json::json!({"schema":1,"tag":"closed","fundingReady":false}),
             ))
@@ -514,4 +568,132 @@ pub(super) fn fixed_fixture_binding() -> OwnedStoreBinding {
         text: super::fixture::owned_messaging::fixed_claim(),
     })
     .expect("fixed synthetic binding")
+}
+
+#[cfg(feature = "browser-owned-leader-preparation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LeaderPreparation {
+    schema: u8,
+    session: String,
+    generation: String,
+    descriptor: String,
+    template_commitment32: String,
+    template: super::owned_leader_preparation::TemplateClaim,
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+fn leader_failure(error: super::Failure) -> JsValue {
+    use super::Failure;
+    match error {
+        Failure::Storage(cause) => refused("leader storage refused", Some(cause)),
+        Failure::Protocol(error) => refused(error.0, None),
+        Failure::Clock => refused("leader preparation expired", None),
+        Failure::Busy => refused("leader busy", None),
+        Failure::Entropy => refused("leader entropy unavailable", None),
+        Failure::Identity => refused("leader admission differs", None),
+        _ => refused("leader preparation refused", None),
+    }
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+fn leader_bytes(value: &JsValue) -> Result<Vec<u8>> {
+    match value.dyn_ref::<Uint8Array>() {
+        Some(bytes) if bytes.length() > 0 && bytes.length() as usize <= crate::basicswap::MAX_EVENT_BYTES => Ok(bytes.to_vec()),
+        _ => Err(Error("leader peer bounds")),
+    }
+}
+#[cfg(feature = "browser-owned-leader-preparation")]
+impl Control {
+    fn prepare_leader(self: &Rc<Self>, capability: &JsValue, bid: &JsValue, splits: &JsValue) -> Promise {
+        if self.abort.borrow().is_some() { return Promise::reject(&refused("leader busy", None)); }
+        let prepared = (|| {
+            self.observe().map_err(super::Failure::Protocol)?;
+            if self.leader.borrow().is_some() { return Err(super::Failure::AlreadyInitialized); }
+            let text = claim_leader_preparation(capability).map_err(|_| super::Failure::Identity)?
+                .as_string().ok_or(super::Failure::Identity)?;
+            if text.is_empty() || text.len() > 65536 { return Err(super::Failure::Identity); }
+            let claim: LeaderPreparation = serde_json::from_str(&text).map_err(|_| super::Failure::Identity)?;
+            if claim.schema != 1 || claim.session != hex::encode(self.binding.session())
+                || claim.generation != self.binding.generation().to_string()
+                || claim.descriptor != self.binding.descriptor().json().map_err(super::Failure::Protocol)?
+                || claim.template.deadline()? > self.deadline.get() { return Err(super::Failure::Identity); }
+            let bid = leader_bytes(bid).map_err(super::Failure::Protocol)?;
+            let parts = splits.dyn_ref::<js_sys::Array>().ok_or(super::Failure::Identity)?;
+            if parts.length() != 4 { return Err(super::Failure::Identity); }
+            let parts = parts.iter().map(|part| leader_bytes(&part).map_err(super::Failure::Protocol)).collect::<super::Result<Vec<_>>>()?;
+            let owner = self.messaging.borrow().clone().ok_or(super::Failure::NotInitialized)?;
+            let (owner, maker, rng) = owner.take_retained_for_leader().map_err(|error| match error {
+                super::owned_messaging::Failure::Protocol(error) => super::Failure::Protocol(error),
+                _ => super::Failure::Identity,
+            })?;
+            let template = claim.template.approval(&maker)?;
+            let template_commitment = template.commitment();
+            if claim.template_commitment32 != hex::encode(template_commitment) { return Err(super::Failure::Identity); }
+            let admitted = super::owned_leader_preparation::admit(owner, maker, template, &bid, &parts, self.as_ref())?;
+            self.observe().map_err(super::Failure::Protocol)?;
+            let session = &admitted.admitted.session;
+            let namespace = super::state_leader::namespace(session);
+            let host = claim_leader_sibling(capability, &hex::encode(session.digest()), &hex::encode(namespace.0),
+                &hex::encode(template_commitment), &session.deadline.to_string()).map_err(|_| super::Failure::Identity)?;
+            let store = BrowserFencedStore::claim_leader(host, session, self.binding.generation()).map_err(super::Failure::Storage)?;
+            let sibling = self.protocol_sibling.borrow_mut().take().ok_or(super::Failure::AlreadyInitialized)?;
+            let protector = self.binding.protocol_protector(sibling, session);
+            let context = Rc::new(LeaderLifetime { original: Rc::clone(&self.lifetime), store: store.clone(), template: template_commitment });
+            let actor = Rc::new(super::AsyncVault::new_leader(store, context, admitted.admitted, admitted.messaging, self.binding.generation(), protector, rng));
+            self.leader.replace(Some(Rc::clone(&actor)));
+            Ok(actor)
+        })();
+        match prepared {
+            Ok(actor) => {
+                let work = async move {
+                    match actor.begin(super::Request::CreateV3)?.await? {
+                        super::PublicResult::LeaderCreated { .. } => {},
+                        _ => return Err(super::Failure::Identity),
+                    }
+                    match actor.begin(super::Request::LeaderPreview)?.await? {
+                        super::PublicResult::LeaderPreview(value) => Ok(value),
+                        _ => Err(super::Failure::Identity),
+                    }
+                };
+                self.run_leader(work)
+            }
+            Err(error) => { self.stop(); Promise::reject(&leader_failure(error)) }
+        }
+    }
+    fn observe_leader_preparation(self: &Rc<Self>) -> Promise {
+        if self.abort.borrow().is_some() { return Promise::reject(&refused("leader busy", None)); }
+        let actor = self.leader.borrow().clone();
+        match actor {
+            Some(actor) => self.run_leader(async move {
+                match actor.begin(super::Request::LeaderPreview)?.await? {
+                    super::PublicResult::LeaderPreview(value) => Ok(value),
+                    _ => Err(super::Failure::Identity),
+                }
+            }),
+            None => Promise::reject(&refused("leader phase", None)),
+        }
+    }
+    fn run_leader(self: &Rc<Self>, work: impl std::future::Future<Output = super::Result<super::owned_leader_preparation::FundingPreview>> + 'static) -> Promise {
+        let (handle, registration) = AbortHandle::new_pair();
+        self.abort.replace(Some(handle));
+        let control = Rc::clone(self);
+        future_to_promise(async move {
+            let result = Abortable::new(work, registration).await;
+            control.abort.borrow_mut().take();
+            let finish = (|| {
+                let preview = result.map_err(|_| super::Failure::Revoked)??;
+                control.observe().map_err(super::Failure::Protocol)?;
+                let actor = control.leader.borrow().clone().ok_or(super::Failure::NotInitialized)?;
+                let current = actor.0.context.observe()?;
+                if current.now >= preview.valid_until { return Err(super::Failure::Clock); }
+                let value = js(&serde_json::to_value(&preview).map_err(|_| super::Failure::Encoding)?);
+                let latest = actor.0.context.observe()?;
+                if latest.now >= preview.valid_until { return Err(super::Failure::Clock); }
+                Ok(value)
+            })();
+            match finish {
+                Ok(value) => Ok(value),
+                Err(error) => { control.stop(); Err(leader_failure(error)) }
+            }
+        })
+    }
 }

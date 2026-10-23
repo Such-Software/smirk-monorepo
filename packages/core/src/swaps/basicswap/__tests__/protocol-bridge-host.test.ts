@@ -181,3 +181,29 @@ test('idle admission abort retires the claimed host without another host call', 
     assert.equal(saved.held, false); assert.equal(registry?.has(entry), false);
   });
 });
+
+test('leader sibling requires the actual claimed outbox grant and derives the V3 namespace', async () => {
+  const { createProtocolLeaderSibling, leaderSnapshot } = await import('../protocol-bridge-host');
+  assert.throws(() => createProtocolLeaderSibling({type:'protocol-bridge-host'},bytes(2),bytes(3),bytes(4),{
+    signal:new AbortController().signal,validUntil:900,now:()=>100,assertCurrent(){} }),canary);
+  await inert(async () => {
+    const parent=make();claimHost(parent.host);await acquireCreate(parent.host,1n,bytes());
+    const child=createProtocolLeaderSibling(parent.host,bytes(2),bytes(3),bytes(4),{signal:parent.abort.signal,validUntil:900,now:()=>100,assertCurrent(){}});
+    const binding=claimHost(child);const expected=sha256(new Uint8Array([...new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v3\0'),...bytes(2)]));
+    assert.deepEqual(binding.namespace,expected);
+    const sample=leaderSnapshot(child);assert.deepEqual(sample.ownerScope,bytes());assert.deepEqual(sample.ownerApproval,bytes(3));assert.deepEqual(sample.planCommitment,bytes(4));assert.equal(sample.now,100n);
+    sample.ownerScope.fill(0);sample.planCommitment.fill(0);assert.deepEqual(leaderSnapshot(child).planCommitment,bytes(4));
+    revoke(parent.host);assert.throws(()=>leaderSnapshot(child),canary);
+    await quiesceAndRelease(child,0n);await quiesceAndRelease(parent.host,1n);
+  });
+});
+test('a sibling observation cannot expose a mixed snapshot after its callback revokes the original grant', async () => {
+  const { createProtocolLeaderSibling, leaderSnapshot } = await import('../protocol-bridge-host');
+  await inert(async () => {
+    const parent=make();claimHost(parent.host);await acquireCreate(parent.host,1n,bytes());let changed=false;
+    const child=createProtocolLeaderSibling(parent.host,bytes(2),bytes(3),bytes(4),{signal:parent.abort.signal,validUntil:900,now:()=>100,
+      assertCurrent(){if(changed)revoke(parent.host);}});
+    claimHost(child);changed=true;assert.throws(()=>leaderSnapshot(child),canary);
+    await quiesceAndRelease(child,0n);await quiesceAndRelease(parent.host,1n);
+  });
+});

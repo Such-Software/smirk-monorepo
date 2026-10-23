@@ -9,6 +9,9 @@ use wasm_bindgen_futures::JsFuture;
 extern "C" {
     #[wasm_bindgen(catch, js_name = claimHost)]
     fn host_claim(host: &JsValue) -> Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    #[wasm_bindgen(catch, js_name = leaderSnapshot)]
+    fn host_leader_snapshot(host: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = liveSnapshot)]
     fn host_snapshot(host: &JsValue) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = acquireCreate)]
@@ -232,6 +235,27 @@ impl BrowserFencedStore {
             owner.deadline(),
             Some(owner.generation()),
         )
+    }
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    pub(super) fn claim_leader(host: JsValue, session: &super::ImmutableSession, generation: u64) -> StoreResult<Self> {
+        Self::claim_bound(host, super::state_leader::namespace(session), session.digest(), session.deadline, Some(generation))
+    }
+    #[cfg(feature = "browser-owned-leader-preparation")]
+    pub(super) fn leader_snapshot(&self, scope: [u8; 32], approval: [u8; 32], plan: [u8; 32]) -> super::Result<super::leader_admission::LeaderHostSnapshot> {
+        let value = host_leader_snapshot(&self.0.host).map_err(|_| Failure::Identity)?;
+        if !exact(&value, &["session", "generation", "deadline", "now", "ownerScope", "ownerApproval", "planCommitment"])
+            || !header(&value, &self.0.binding, OperationId(0), "leader") || !fence_matches(&value, self.0.fence.get())
+            || array(&value, "session") != Some(self.0.binding.session) || array(&value, "ownerScope") != Some(scope)
+            || array(&value, "ownerApproval") != Some(approval) || array(&value, "planCommitment") != Some(plan)
+            || get(&value, "generation").and_then(integer) != Some(self.0.binding.generation)
+            || get(&value, "deadline").and_then(integer) != Some(self.0.binding.deadline) { return Err(Failure::Identity); }
+        let now = get(&value, "now").and_then(integer).ok_or(Failure::Clock)?;
+        if now < self.0.now.get() || now >= self.0.binding.deadline { return Err(Failure::Clock); }
+        self.0.now.set(now);
+        Ok(super::leader_admission::LeaderHostSnapshot {
+            owner: crate::basicswap::outbox::owned_offer::OwnerObservation { scope, approval, generation: self.0.binding.generation, now, active: true },
+            plan: super::leader_admission::PlanObservation { commitment: plan, generation: self.0.binding.generation, now, active: true },
+        })
     }
     fn claim_bound(
         host: JsValue,

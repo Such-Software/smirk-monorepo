@@ -178,6 +178,14 @@ impl<S: CheckpointStore, C: MessagingContext, R: CryptoRngCore> Bridge<S, C, R> 
         }
         Ok(())
     }
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    pub(super) fn take_retained_for_leader(&self) -> Result<(OwnedResponderMessaging<S, C>, MakerApproval, R), Failure> {
+        self.current()?;
+        if !matches!(*self.state.borrow(), State::Retained(_)) { return Err(Failure::Repeated); }
+        let State::Retained(owner) = self.state.replace(State::Closed) else { unreachable!() };
+        let rng = self.rng.borrow_mut().take().ok_or(Failure::Repeated)?;
+        Ok((*owner, self.approval.clone(), rng))
+    }
     #[cfg(test)]
     pub(super) fn after_pin_for_test(&self, callback: Box<dyn FnOnce()>) {
         self.after_pin.replace(Some(callback));

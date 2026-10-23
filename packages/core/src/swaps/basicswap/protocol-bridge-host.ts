@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha256';
+import { concatBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
@@ -12,6 +14,9 @@ const kinds = new Set<StoreFailure>(['Conflict', 'LeaseLost', 'ConfirmedNotWritt
 export interface ProtocolBridgeHost { readonly type: 'protocol-bridge-host' }
 interface State {
   readonly supervisor: ProtocolStorageSupervisor;
+  readonly admission: ProtocolAdmission;
+  stopped: boolean;
+  leader?: { parent: State; approval: Uint8Array; plan: Uint8Array };
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
   readonly session: Uint8Array;
@@ -72,6 +77,7 @@ async function drain(state: State): Promise<void> {
   await state.supervisor.quiesceAndRelease();
 }
 function stop(state: State): void {
+  state.stopped = true;
   state.supervisor.revoke();
   observeRetirement(state);
 }
@@ -96,7 +102,7 @@ export function createProtocolBridgeHost(namespace: Uint8Array, session: Uint8Ar
       assertCurrent() { admission.assertCurrent(); },
     });
     const binding = supervisor.binding();
-    const state: State = { supervisor, epoch: binding.epoch, namespace: ns, session: identity, generation,
+    const state: State = { supervisor, admission, stopped: false, epoch: binding.epoch, namespace: ns, session: identity, generation,
       deadline: BigInt(admission.validUntil), get now() { return sample.now; }, set now(value) { sample.now = value; },
       claimed: false, lastOperation: 0n, fence: null };
     const host: ProtocolBridgeHost = Object.freeze({ type: 'protocol-bridge-host' });
@@ -199,4 +205,36 @@ export async function quiesceAndRelease(host: ProtocolBridgeHost, operation: big
   }
   try { await drain(state); return Object.freeze(common(state, operation, 'released')); }
   catch (error) { return errorReceipt(state, operation, error, true); }
+}
+
+/** Fixed controller continuation. The original claimed outbox grant is mandatory. */
+export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, session: Uint8Array, approval: Uint8Array,
+  plan: Uint8Array, admission: ProtocolAdmission): ProtocolBridgeHost {
+  const parent = owner(parentHost);
+  try {
+    if (!parent.grant || parent.stopped || parent.leader) throw refused();
+    parent.supervisor.checkLive(parent.grant);
+    const identity = copyBytes(session, 32), maker = copyBytes(approval, 32), template = copyBytes(plan, 32);
+    if (!identity.some(Boolean) || !maker.some(Boolean) || !template.some(Boolean) || admission.validUntil > Number(parent.deadline)) throw refused();
+    const namespace = sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v3\0'), identity));
+    const child = createProtocolBridgeHost(namespace, identity, parent.generation, admission);
+    const state = owner(child, false);
+    state.leader = { parent, approval: maker, plan: template };
+    parent.supervisor.checkLive(parent.grant);
+    if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
+    return child;
+  } catch (error) { stop(parent); throw error; }
+}
+/** One final sampled time supplies both owner and plan observations. */
+export function leaderSnapshot(host: ProtocolBridgeHost) {
+  const state = owner(host), linked = state.leader;
+  try {
+    if (!linked || !linked.parent.grant) throw refused();
+    linked.parent.supervisor.checkLive(linked.parent.grant);
+    if (state.grant) state.supervisor.checkLive(state.grant); else state.supervisor.binding();
+    if (state.stopped || linked.parent.stopped || state.admission.signal.aborted || linked.parent.admission.signal.aborted) throw refused();
+    return Object.freeze({ ...common(state, 0n, 'leader'), session: new Uint8Array(state.session), generation: state.generation,
+      deadline: state.deadline, now: BigInt(state.now), ownerScope: new Uint8Array(linked.parent.namespace),
+      ownerApproval: new Uint8Array(linked.approval), planCommitment: new Uint8Array(linked.plan) });
+  } catch (error) { stop(state); if (linked) stop(linked.parent); throw error; }
 }
