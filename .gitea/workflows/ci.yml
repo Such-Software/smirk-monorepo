@@ -235,6 +235,19 @@ jobs:
           RUSTFLAGS="-C link-arg=--max-memory=16777216" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-dleag-primitives/Cargo.toml
           node scripts/basicswap-dleag-mapping-wasm.mjs crates/swap-core/tests/wasm-dleag-primitives/target/wasm32-unknown-unknown/release/basicswap_dleag_primitives_wasm_fixture.wasm target/release/examples/basicswap_dleag_mapping
 
+      - name: DLEAG synthetic arithmetic (default closed)
+        run: |
+          ulimit -c 0
+          python3 -c 'import subprocess; targets=[[],["--features","browser-interop"]]; outputs=[subprocess.check_output(["cargo","tree","--locked","-p","swap-core","-e","features"]+t,text=True) for t in targets]; assert all("curve25519-dalek v4.1.3" not in x and "basicswap-dleag-arithmetic" not in x and "basicswap-dleag-proof-fixtures" not in x for x in outputs)'
+          cargo test --locked --release -p swap-core --features basicswap-dleag-arithmetic --lib dleag_synthetic
+          cargo clippy --locked -p swap-core --features basicswap-dleag-proof-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-dleag-arithmetic --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --features basicswap-dleag-proof-fixtures --example basicswap_dleag_synthetic
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.toml
+          node scripts/basicswap-dleag-arithmetic-wasm.mjs crates/swap-core/tests/wasm-dleag-arithmetic/target/wasm32-unknown-unknown/release/basicswap_dleag_arithmetic_wasm_fixture.wasm target/release/examples/basicswap_dleag_synthetic
+
       - name: BasicSwap reference compatibility (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -252,6 +265,7 @@ jobs:
             --directory "$RUNNER_TEMP/basicswap-verification-reference"
           OT_LIBRARY_SHA=$("$RUNNER_TEMP/basicswap-fixtures/bin/python" -c 'import hashlib,pathlib,coincurve._libsecp256k1 as m; print(hashlib.sha256(pathlib.Path(m.__file__).read_bytes()).hexdigest())')
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/otves_arithmetic_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --crypto-directory "$RUNNER_TEMP/basicswap-verification-reference" --binary target/debug/examples/basicswap_otves_synthetic --native-sha256 "$OT_LIBRARY_SHA"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/dleag_arithmetic_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --crypto-directory "$RUNNER_TEMP/basicswap-verification-reference" --binary target/release/examples/basicswap_dleag_synthetic --native-sha256 "$OT_LIBRARY_SHA"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/proof_verification_reference.py \
             --reference "$RUNNER_TEMP/basicswap-reference" \
             --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \

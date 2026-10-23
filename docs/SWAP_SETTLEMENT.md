@@ -981,3 +981,50 @@ host imports and a 16 MiB memory ceiling. Fixed source schedules do not prove
 compiled constant-time execution or comprehensive erasure. Full proof arithmetic,
 authenticated pre-bid context, durable cross-curve custody and every funding path
 remain separately closed.
+
+## Closed synthetic DLEAG arithmetic
+
+The additional default-off `basicswap-dleag-arithmetic` feature implements private
+proof arithmetic for synthetic inputs only. It does not change the phase-one
+mapping schedule. A complete proof contains 48,893 bytes: the two public points,
+compact low-S ECDSA and custom unclamped Edwards signatures, 252 commitments on
+each curve, aggregate endpoint hashes and four response arrays. Both ring
+branches execute, with validity selected alongside the responses. Shared or
+selected failures refuse only after all 756 mapping pairs complete; an invalid
+unused counterfactual must not invalidate the selected proof.
+
+The version-one expansion is HMAC-SHA512 over the fixed context, lane and public
+index. It uses separate lanes for blinds, real nonces, simulated responses and
+signature nonces. Wide reductions have negligible bias; they do not reproduce
+the stock prover's RNG. Actual blinds and real nonces must be nonzero. Wire
+responses retain the pinned stock scalar ranges. This finite refusal policy is
+not an exact stock-prover acceptance or formal zero-knowledge claim.
+
+The explicit non-release `basicswap-dleag-proof-fixtures` feature accepts only
+transient entropy and named synthetic scenario selectors. It internally derives
+a synthetic share, seed and context. Named minimum, maximum and alternating-bit
+witnesses are publicly known test values, never wallet credentials. Context
+fixtures cover both roles and directions, but create no authenticated offer or
+session token. A mathematically valid proof is context-free at the stock
+verifier; production replay protection and authenticated parent binding remain
+unimplemented here. No raw scalar, proof seed, message or generator import API,
+vault access, materializer, completion, key release or transport is added.
+
+Only the complete synthetic public proof crosses the fixed C verifier and
+separately pinned stock public verifier. No C secret producer is called. Native
+and Node/WASM release harnesses compare complete-proof digests for matching
+transient inputs and measure the full computation, separately from the mapping
+workload. The WASM fixture has one synthetic digest entrypoint, no host imports
+and a 32 MiB memory ceiling. Its linear memory is host-readable test material.
+
+Fixed-capacity workspaces are allocated before share and seed derivation. The
+reported capacity sum is bounded by 256 KiB; it excludes allocator overhead,
+verifier allocations and stack. Whole-heap peak, stack high-water and compiled
+side-channel assurance are not established by this measurement. Timing families
+are diagnostic evidence, not a constant-time proof or a runtime budget. Owned
+buffers are zeroized, but scalar, point and encoded-byte copies, hash/HMAC state,
+compiler spills and host-readable WASM memory are not comprehensively erased.
+The pure function has no durable consumed-intent state; a future caller must
+consume its reservation on any computation failure. Production entropy,
+authenticated context, persistent cross-curve custody, cancellation/recovery,
+platform freshness and all funding paths remain closed.

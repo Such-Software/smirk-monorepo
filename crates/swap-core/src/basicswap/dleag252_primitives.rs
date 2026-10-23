@@ -246,3 +246,6 @@ pub(super) fn mapping_workload() -> [u8; 32] {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "basicswap-dleag-arithmetic")]
+pub(super) mod producer;

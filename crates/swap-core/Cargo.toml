@@ -39,6 +39,9 @@ basicswap-otves-fixtures = ["basicswap-otves-arithmetic"]
 basicswap-dleag-primitives = ["basicswap-interop", "dep:curve25519-dalek"]
 # Fixed public-input mapping benchmark only, never an application selector.
 basicswap-dleag-fixtures = ["basicswap-dleag-primitives"]
+# Private synthetic arithmetic only, no custody or authenticated input constructor.
+basicswap-dleag-arithmetic = ["basicswap-dleag-primitives", "basicswap-proof-verification"]
+basicswap-dleag-proof-fixtures = ["basicswap-dleag-arithmetic"]
 
 basicswap-settlement-state = ["basicswap-interop"]
 
@@ -109,3 +112,7 @@ required-features = ["basicswap-otves-fixtures"]
 [[example]]
 name = "basicswap_dleag_mapping"
 required-features = ["basicswap-dleag-fixtures"]
+
+[[example]]
+name = "basicswap_dleag_synthetic"
+required-features = ["basicswap-dleag-proof-fixtures"]
