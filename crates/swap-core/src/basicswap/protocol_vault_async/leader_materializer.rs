@@ -1,0 +1,355 @@
+//! Typed Accept/subtype2 production, no generic payload or signing API.
+use super::super::{
+    negotiation::{Accept, NegotiationPayload, Split, ViewShare, CHUNK_LENGTHS, PREFIX_BYTES},
+    MessageDraft, PreparedEnvelope, WorkProgress,
+};
+use super::*;
+pub(in crate::basicswap) mod sealed {
+    pub trait Sealed {}
+}
+pub(in crate::basicswap) trait LeaderProtocolMessaging:
+    sealed::Sealed
+{
+    fn guard(&mut self, session: [u8; 32]) -> super::super::Result<u64>;
+    fn prepare(
+        &mut self,
+        payload: &ReservedLeaderEnvelope,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> super::super::Result<MessageDraft>;
+    fn finish(
+        &mut self,
+        session: [u8; 32],
+        draft: MessageDraft,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> super::super::Result<PreparedEnvelope>;
+}
+pub(in crate::basicswap) struct BorrowedRng<'a>(pub &'a mut dyn CryptoRngCore);
+impl k256::elliptic_curve::rand_core::CryptoRng for BorrowedRng<'_> {}
+impl k256::elliptic_curve::rand_core::RngCore for BorrowedRng<'_> {
+    fn next_u32(&mut self) -> u32 {
+        self.0.next_u32()
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.0.next_u64()
+    }
+    fn fill_bytes(&mut self, b: &mut [u8]) {
+        self.0.fill_bytes(b)
+    }
+    fn try_fill_bytes(
+        &mut self,
+        b: &mut [u8],
+    ) -> std::result::Result<(), k256::elliptic_curve::rand_core::Error> {
+        self.0.try_fill_bytes(b)
+    }
+}
+pub(in crate::basicswap) struct ReservedLeaderEnvelope {
+    session: [u8; 32],
+    sent: u64,
+    payload: NegotiationPayload,
+}
+impl ReservedLeaderEnvelope {
+    pub(in crate::basicswap) fn session(&self) -> [u8; 32] {
+        self.session
+    }
+    pub(in crate::basicswap) fn sent(&self) -> u64 {
+        self.sent
+    }
+    pub(in crate::basicswap) fn encode(&self) -> super::super::Result<Zeroizing<Vec<u8>>> {
+        self.payload.encode()
+    }
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum EnvelopeKind {
+    Accept,
+    Split { sequence: u8, parent: [u8; 28] },
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredLeaderEnvelope {
+    pub(super) id: [u8; 28],
+    pub(super) event_id: [u8; 32],
+    pub(super) bytes: Vec<u8>,
+    pub(super) kind: EnvelopeKind,
+    pub(super) sent: u64,
+    pub(super) expires: u64,
+    pub(super) valid_until: u64,
+}
+pub(super) struct CommittedLeaderAccept {
+    pub(super) envelopes: Vec<StoredLeaderEnvelope>,
+    pub(super) proof_digest: [u8; 32],
+    pub(super) graph_digest: [u8; 32],
+    pub(super) session: [u8; 32],
+    pub(super) operation: [u8; 32],
+    pub(super) public: Vec<u8>,
+}
+struct YieldOnce(bool);
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+async fn finish<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+    payload: ReservedLeaderEnvelope,
+) -> Result<StoredLeaderEnvelope> {
+    let now = a.guard(e)?;
+    let session = e.session.digest();
+    let bid = e.v3_mut()?.admission.public.bid_id;
+    let kind = match &payload.payload {
+        NegotiationPayload::Accept(v) if v.bid_id == bid => EnvelopeKind::Accept,
+        NegotiationPayload::Split(v)
+            if v.bid_id == bid && v.subtype == 2 && (1..=4).contains(&v.sequence) =>
+        {
+            EnvelopeKind::Split {
+                sequence: u8::try_from(v.sequence).map_err(|_| Failure::Identity)?,
+                parent: v.parent_id,
+            }
+        }
+        _ => return Err(Failure::Identity),
+    };
+    let StateEngine::LeaderV3(v) = &mut e.flavor else {
+        return Err(Failure::Identity);
+    };
+    let mut draft = v
+        .messaging
+        .prepare(&payload, now, &mut e.rng)
+        .map_err(Failure::Protocol)?;
+    loop {
+        a.guard(e)?;
+        if draft.advance_work(4096).map_err(Failure::Protocol)? == WorkProgress::Ready {
+            break;
+        }
+        YieldOnce(false).await;
+        a.guard(e)?;
+    }
+    let now = a.guard(e)?;
+    let StateEngine::LeaderV3(v) = &mut e.flavor else {
+        return Err(Failure::Identity);
+    };
+    let p = v
+        .messaging
+        .finish(session, draft, now, &mut e.rng)
+        .map_err(Failure::Protocol)?;
+    a.guard(e)?;
+    Ok(StoredLeaderEnvelope {
+        id: *p.id(),
+        event_id: *p.event_id(),
+        bytes: p.as_bytes().to_vec(),
+        kind,
+        sent: payload.sent,
+        expires: p.expires(),
+        valid_until: p.valid_until(),
+    })
+}
+struct BoundLeaderAcceptPlan {
+    intent: [u8; 32],
+}
+impl BoundLeaderAcceptPlan {
+    fn bind(s: &state_leader::State, session: &ImmutableSession, now: u64) -> Result<Self> {
+        if s.stage != state_leader::Stage::ProofCommitted
+            || now < s.context.checked_at
+            || now >= session.deadline
+        {
+            return Err(Failure::Clock);
+        }
+        let resolved = s.context.template.resolve(
+            &s.context.maker,
+            s.public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            s.context
+                .kaf
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            s.context.destination,
+        )?;
+        if resolved != s.graph {
+            return Err(Failure::Identity);
+        }
+        Ok(Self {
+            intent: state_leader::refund_intent(s, session)?,
+        })
+    }
+    fn start(self, s: &mut state_leader::State) {
+        s.refund_intent = Some(self.intent);
+        s.stage = state_leader::Stage::RefundStarted;
+    }
+}
+pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+) -> Result<PublicResult> {
+    load_current(a, e).await?;
+    a.guard(e)?;
+    let v = e.v3_mut()?;
+    let s = v.state.as_mut().ok_or(Failure::NotInitialized)?;
+    if s.stage != state_leader::Stage::Created {
+        return Err(Failure::Reserved);
+    }
+    s.stage = state_leader::Stage::ProofStarted;
+    persist(a, e).await?;
+    a.guard(e)?;
+    let v = e.v3_mut()?;
+    let workspace = v.workspace.take().ok_or(Failure::Reserved)?;
+    let s = v.state.as_mut().ok_or(Failure::NotInitialized)?;
+    s.proof = workspace
+        .produce_leader(state_leader::StartedLeaderProof::new(s)?)
+        .map_err(Failure::Protocol)?;
+    s.stage = state_leader::Stage::ProofCommitted;
+    persist(a, e).await?;
+    let now = a.guard(e)?;
+    let session = e.session.clone();
+    let s = e.v3_mut()?.state.as_mut().ok_or(Failure::NotInitialized)?;
+    BoundLeaderAcceptPlan::bind(s, &session, now)?.start(s);
+    persist(a, e).await?;
+    a.guard(e)?;
+    let s = e.v3_mut()?.state.as_mut().ok_or(Failure::NotInitialized)?;
+    s.signature = plain_refund::sign(state_leader::StartedLeaderRefund::new(s, &session)?)?;
+    s.stage = state_leader::Stage::RefundCommitted;
+    persist(a, e).await?;
+    let now = a.guard(e)?;
+    let s = e.v3_mut()?.state.as_ref().ok_or(Failure::NotInitialized)?;
+    let payload = ReservedLeaderEnvelope {
+        session: session.digest(),
+        sent: now,
+        payload: NegotiationPayload::Accept(Accept {
+            bid_id: s.context.bid_id,
+            pkal: s
+                .public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            kbvl: ViewShare::from_bytes(Zeroizing::new(
+                s.view
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Failure::Identity)?,
+            )),
+            kbsl_dleag: Zeroizing::new(s.proof[..PREFIX_BYTES].to_vec()),
+            lock_tx: Zeroizing::new(s.graph.lock.clone()),
+            lock_script: Zeroizing::new(s.graph.lock_script.clone()),
+            refund_tx: Zeroizing::new(s.graph.refund.clone()),
+            refund_script: Zeroizing::new(s.graph.refund_script.clone()),
+            refund_spend_tx: Zeroizing::new(s.graph.refund_spend.clone()),
+            leader_refund_signature: Zeroizing::new(s.signature.to_vec()),
+        }),
+    };
+    let parent = finish(a, e, payload).await?;
+    let parent_id = parent.id;
+    let mut envelopes = Vec::with_capacity(5);
+    envelopes.push(parent);
+    let mut offset = PREFIX_BYTES;
+    for (i, len) in CHUNK_LENGTHS.into_iter().enumerate() {
+        let now = a.guard(e)?;
+        let s = e.v3_mut()?.state.as_ref().ok_or(Failure::NotInitialized)?;
+        let p = ReservedLeaderEnvelope {
+            session: session.digest(),
+            sent: now,
+            payload: NegotiationPayload::Split(Split {
+                bid_id: s.context.bid_id,
+                parent_id,
+                subtype: 2,
+                sequence: i as u64 + 1,
+                dleag: Zeroizing::new(s.proof[offset..offset + len].to_vec()),
+            }),
+        };
+        envelopes.push(finish(a, e, p).await?);
+        offset += len;
+    }
+    let s = e.v3_mut()?.state.as_mut().ok_or(Failure::NotInitialized)?;
+    s.envelopes = envelopes;
+    s.stage = state_leader::Stage::Committed;
+    persist(a, e).await?;
+    a.guard(e)?;
+    let s = e.v3_mut()?.state.as_ref().ok_or(Failure::NotInitialized)?;
+    Ok(PublicResult::LeaderCommitted(CommittedLeaderAccept {
+        envelopes: s.envelopes.clone(),
+        proof_digest: hash(&s.proof),
+        graph_digest: s.graph.digest,
+        session: session.digest(),
+        operation: s.refund_operation,
+        public: s.public.clone(),
+    }))
+}
+pub(super) fn validate_stored(
+    envelopes: &[StoredLeaderEnvelope],
+    session: &ImmutableSession,
+    c: &leader_admission::LeaderPublicContext,
+    created: u64,
+) -> Result<()> {
+    if envelopes.len() != 5 {
+        return Err(Failure::Identity);
+    }
+    for (i, e) in envelopes.iter().enumerate() {
+        let expected = if i == 0 {
+            EnvelopeKind::Accept
+        } else {
+            EnvelopeKind::Split {
+                sequence: u8::try_from(i).map_err(|_| Failure::Identity)?,
+                parent: envelopes[0].id,
+            }
+        };
+        if e.kind != expected
+            || e.bytes.is_empty()
+            || e.bytes.len() > super::super::MAX_EVENT_BYTES
+            || e.sent < created
+            || e.sent >= session.deadline
+            || e.valid_until > session.deadline
+            || e.valid_until <= e.sent
+            || e.expires != e.sent.checked_add(3600).ok_or(Failure::Clock)?
+            || e.id[..8] != e.sent.to_be_bytes()
+            || e.id == c.bid_id
+        {
+            return Err(Failure::Identity);
+        }
+        let event: super::super::envelope::Event =
+            serde_json::from_slice(&e.bytes).map_err(|_| Failure::Encoding)?;
+        if super::super::envelope::event_digest(&event).map_err(Failure::Protocol)? != e.event_id
+            || super::super::hex_array::<32>(&event.id).map_err(Failure::Protocol)? != e.event_id
+            || super::super::hex_array::<32>(&event.pubkey).map_err(Failure::Protocol)?
+                != session.leader_route
+            || event.created_at < e.sent
+            || event.created_at >= e.valid_until
+        {
+            return Err(Failure::Identity);
+        }
+        let key = k256::schnorr::VerifyingKey::from_bytes(&session.leader_route)
+            .map_err(|_| Failure::Identity)?;
+        let signature = super::super::hex_array::<64>(&event.sig).map_err(Failure::Protocol)?;
+        let sig = k256::schnorr::Signature::try_from(signature.as_slice())
+            .map_err(|_| Failure::Identity)?;
+        key.verify_raw(&e.event_id, &sig)
+            .map_err(|_| Failure::Identity)?;
+        if event.kind != 4859
+            || !event
+                .tags
+                .iter()
+                .any(|t| t.len() >= 2 && t[0] == "t" && t[1] == "bsx")
+        {
+            return Err(Failure::Identity);
+        }
+        let expirations: Vec<_> = event
+            .tags
+            .iter()
+            .filter(|t| t.first().is_some_and(|v| v == "expiration"))
+            .collect();
+        if expirations.len() != 1
+            || expirations[0].get(1).and_then(|v| v.parse::<u64>().ok()) != Some(e.expires)
+        {
+            return Err(Failure::Identity);
+        }
+    }
+    Ok(())
+}

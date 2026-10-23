@@ -633,3 +633,309 @@ impl<S: CheckpointStore> Outbox<S> {
 }
 #[cfg(any(test, feature = "basicswap-own-offer-fixtures"))]
 pub(in crate::basicswap) mod tests;
+
+#[cfg(feature = "basicswap-native-leader")]
+mod leader_owner {
+    use super::super::super::{
+        negotiation::{self, AuthenticatedNegotiation, Direction, ExpectedContext, ProofAssembly},
+        protocol_vault_async::{
+            leader_admission::AdmittedLeaderBid,
+            leader_materializer::{self, LeaderProtocolMessaging, ReservedLeaderEnvelope},
+            own_offer_admission::FrozenResponderRoute,
+        },
+        verification::{self, VerifiedNegotiatedDleag},
+    };
+    use super::*;
+    use std::rc::Rc;
+    struct SharedContext<C>(Rc<C>);
+    impl<C: OwnerContext> OwnerContext for SharedContext<C> {
+        fn observe(&self) -> Result<OwnerObservation> {
+            self.0.observe()
+        }
+    }
+    pub(in crate::basicswap) struct OwnedResponderMessaging<S: CheckpointStore, C: OwnerContext> {
+        owner: Outbox<S>,
+        context: SharedContext<C>,
+        route: FrozenResponderRoute,
+        parent: Option<AuthenticatedNegotiation>,
+        assembly: Option<ProofAssembly>,
+        received: bool,
+        verified: Option<VerifiedNegotiatedDleag>,
+    }
+    impl<S: CheckpointStore, C: OwnerContext> Drop for OwnedResponderMessaging<S, C> {
+        fn drop(&mut self) {
+            self.owner.poisoned = true;
+        }
+    }
+    impl<S: CheckpointStore, C: OwnerContext> OwnedResponderMessaging<S, C> {
+        pub(in crate::basicswap) fn route(&self) -> &FrozenResponderRoute {
+            &self.route
+        }
+        fn guard(&mut self) -> Result<u64> {
+            if self.owner.poisoned {
+                return Err(Error("responder owner poisoned"));
+            }
+            self.owner
+                .guard_owned(&self.context)
+                .inspect_err(|_| self.owner.poisoned = true)
+        }
+        fn context(&self, bid: [u8; 28]) -> ExpectedContext {
+            ExpectedContext {
+                scope: self.route.transcript,
+                direction: Direction::LtcForWow,
+                offer_id: self.route.offer_id,
+                bid_id: bid,
+                expected_sender: self.route.taker,
+                expected_recipient: self.route.maker,
+                expected_route_signer: self.route.taker_route,
+                deadline: self.route.deadline,
+            }
+        }
+        fn receive(&mut self, bytes: &[u8]) -> Result<AuthenticatedNegotiation> {
+            let now = self.guard()?;
+            let result = (|| {
+                let o = self
+                    .owner
+                    .owned()?
+                    .offer
+                    .as_ref()
+                    .ok_or(Error("owned offer missing"))?;
+                negotiation::receive_negotiation(bytes, &key(&o.messaging)?, now)
+            })();
+            self.guard()?;
+            result
+        }
+        pub(in crate::basicswap) fn receive_follower_bid(&mut self, bytes: &[u8]) -> Result<()> {
+            let received = self.receive(bytes)?;
+            let now = self.guard()?;
+            if self.received {
+                return Err(Error("follower parent already retained"));
+            }
+            let expected = self.context(*received.id());
+            received.check_binding(&expected, now)?;
+            if !matches!(received.payload(), negotiation::NegotiationPayload::Bid(_)) {
+                return Err(Error("ordinary follower Bid required"));
+            }
+            let assembly = ProofAssembly::new(expected, &received, now)?;
+            self.guard()?;
+            self.parent = Some(received);
+            self.assembly = Some(assembly);
+            self.received = true;
+            Ok(())
+        }
+        pub(in crate::basicswap) fn accept_follower_split(&mut self, bytes: &[u8]) -> Result<()> {
+            let received = self.receive(bytes)?;
+            let now = self.guard()?;
+            let result = self
+                .assembly
+                .as_mut()
+                .ok_or(Error("follower parent missing"))?
+                .push(&received, now);
+            self.guard()?;
+            result
+        }
+        pub(in crate::basicswap) fn verified_follower(
+            &mut self,
+        ) -> Result<(AuthenticatedNegotiation, VerifiedNegotiatedDleag)> {
+            let now = self.guard()?;
+            let result = verification::verify_negotiated_dleag(
+                self.assembly
+                    .as_mut()
+                    .ok_or(Error("follower assembly missing"))?,
+                self.parent
+                    .as_ref()
+                    .ok_or(Error("follower parent missing"))?,
+                now,
+            );
+            self.guard()?;
+            let proof = result?;
+            let parent = self.parent.take().ok_or(Error("follower parent missing"))?;
+            self.assembly = None;
+            self.verified = Some(proof.clone());
+            Ok((parent, proof))
+        }
+        pub(in crate::basicswap) fn bind(
+            mut self,
+            a: &AdmittedLeaderBid,
+        ) -> Result<BoundOwnedResponderMessaging<S, C>> {
+            let now = self.guard()?;
+            let p = &a.public;
+            let s = &a.session;
+            let proof = self
+                .verified
+                .as_ref()
+                .ok_or(Error("verified follower receipt missing"))?;
+            if proof.binding().parent_id != p.bid_id
+                || proof.proof_sha256() != &p.peer_proof
+                || proof.signing_public_key().as_slice() != p.kaf
+                || proof.encryption_public_key().as_slice() != p.peer_p
+                || proof.spend_public_key() != &p.peer_q
+                || p.checked_at < proof.checked_at()
+                || p.deadline > proof.valid_until()
+            {
+                return Err(Error("verified follower receipt differs"));
+            }
+            if !self.received
+                || self.parent.is_some()
+                || self.assembly.is_some()
+                || p.owner_scope != self.route.scope
+                || p.offer_event != self.route.offer_event
+                || p.request_event != self.route.request_event
+                || p.ack_event != self.route.ack_event
+                || p.transcript != self.route.transcript
+                || p.maker.commitment() != self.route.approval
+                || s.offer_id != self.route.offer_id
+                || s.leader_messaging != self.route.maker
+                || s.follower_messaging != self.route.taker
+                || s.leader_route != self.route.maker_route
+                || s.follower_route != self.route.taker_route
+                || now < p.checked_at
+                || s.deadline > self.route.deadline
+            {
+                return Err(Error("leader owner admission differs"));
+            }
+            Ok(BoundOwnedResponderMessaging {
+                owner: self,
+                session: s.digest(),
+                deadline: s.deadline,
+            })
+        }
+    }
+    impl<S: CheckpointStore> Outbox<S> {
+        pub(in crate::basicswap) async fn pin_owned_responder<C: OwnerContext>(
+            mut self,
+            route: FrozenResponderRoute,
+            context: Rc<C>,
+        ) -> Result<OwnedResponderMessaging<S, C>> {
+            let context = SharedContext(context);
+            let now = self.begin_owned(&context)?;
+            let raw = self.store.load().await?;
+            self.guard_owned(&context)?;
+            let raw = raw.ok_or(Error("responder checkpoint missing"))?;
+            if Some(digest(&raw)) != self.revision {
+                return Err(Error("responder checkpoint changed"));
+            }
+            let decoded = decode(&raw, &self.key, &self.scope)?;
+            let o = decoded.offer.as_ref().ok_or(Error("owned offer missing"))?;
+            let a = decoded.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            if route.scope != self.scope
+                || route.approval != decoded.approval.commitment()
+                || route.offer_id != o.record.id
+                || route.offer_event != o.record.event_id
+                || route.request_event != a.request_event
+                || route.ack_event != a.record.event_id
+                || route.maker != public(&key(&o.messaging)?)
+                || route.taker.as_slice() != a.taker
+                || route.maker_route != xonly(&key(&a.route)?)
+                || route.taker_route != a.requested_key
+                || route.deadline != a.record.deadline
+                || now < route.checked_at
+            {
+                return Err(Error("responder pin associations differ"));
+            }
+            self.guard_owned(&context)?;
+            self.poisoned = false;
+            Ok(OwnedResponderMessaging {
+                owner: self,
+                context,
+                route,
+                parent: None,
+                assembly: None,
+                received: false,
+                verified: None,
+            })
+        }
+    }
+    pub(in crate::basicswap) struct BoundOwnedResponderMessaging<
+        S: CheckpointStore,
+        C: OwnerContext,
+    > {
+        owner: OwnedResponderMessaging<S, C>,
+        session: [u8; 32],
+        deadline: u64,
+    }
+    impl<S: CheckpointStore, C: OwnerContext> leader_materializer::sealed::Sealed
+        for BoundOwnedResponderMessaging<S, C>
+    {
+    }
+    impl<S: CheckpointStore, C: OwnerContext> LeaderProtocolMessaging
+        for BoundOwnedResponderMessaging<S, C>
+    {
+        fn guard(&mut self, session: [u8; 32]) -> Result<u64> {
+            let now = self.owner.guard()?;
+            if session != self.session || now >= self.deadline {
+                self.owner.owner.poisoned = true;
+                return Err(Error("bound leader messaging expired or differs"));
+            }
+            Ok(now)
+        }
+        fn prepare(
+            &mut self,
+            payload: &ReservedLeaderEnvelope,
+            now: u64,
+            rng: &mut dyn CryptoRngCore,
+        ) -> Result<MessageDraft> {
+            let current = LeaderProtocolMessaging::guard(self, payload.session())?;
+            if payload.sent() > now || payload.sent() > current || payload.sent() >= self.deadline {
+                return Err(Error("leader reserved timestamp differs"));
+            }
+            let s = self.owner.owner.owned()?;
+            let o = s.offer.as_ref().ok_or(Error("owned offer missing"))?;
+            let a = s.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            let messaging = key(&o.messaging)?;
+            let route = key(&a.route)?;
+            let recipient = PublicKey::from_sec1_bytes(&a.taker)
+                .map_err(|_| Error("owned taker key invalid"))?;
+            let context = MessageContext {
+                sender: &messaging,
+                event_signer: &route,
+                recipient: &recipient,
+                address_prefix: 118,
+                sent: payload.sent(),
+                ttl_seconds: 3600,
+            };
+            let mut draft = super::super::super::outbound::encrypt_leader_protocol(
+                payload,
+                &context,
+                &mut leader_materializer::BorrowedRng(rng),
+            )?;
+            draft.valid_until = draft.valid_until.min(self.deadline);
+            LeaderProtocolMessaging::guard(self, payload.session())?;
+            Ok(draft)
+        }
+        fn finish(
+            &mut self,
+            session: [u8; 32],
+            draft: MessageDraft,
+            now: u64,
+            rng: &mut dyn CryptoRngCore,
+        ) -> Result<PreparedEnvelope> {
+            let current = LeaderProtocolMessaging::guard(self, session)?;
+            let a = self
+                .owner
+                .owner
+                .owned()?
+                .ack
+                .as_ref()
+                .ok_or(Error("owned ACK missing"))?;
+            let route = key(&a.route)?;
+            let result = draft.finish(
+                &route,
+                now.max(current),
+                &mut leader_materializer::BorrowedRng(rng),
+            );
+            LeaderProtocolMessaging::guard(self, session)?;
+            result
+        }
+    }
+}
+
+#[cfg(any(
+    all(
+        test,
+        feature = "basicswap-native-leader",
+        feature = "basicswap-native-follower"
+    ),
+    feature = "basicswap-native-leader-fixtures"
+))]
+pub(in crate::basicswap) use leader_owner::OwnedResponderMessaging;

@@ -51,6 +51,9 @@ basicswap-native-follower-fixtures = ["basicswap-native-follower"]
 # Own-offer/responder messaging custody only, never leader protocol production.
 basicswap-own-offer = ["basicswap-protocol-vault"]
 basicswap-own-offer-fixtures = ["basicswap-own-offer"]
+# Closed ordinary leader custody; no application or network selector.
+basicswap-native-leader = ["basicswap-own-offer", "basicswap-dleag-arithmetic", "dep:rfc6979"]
+basicswap-native-leader-fixtures = ["basicswap-native-leader", "basicswap-native-follower-fixtures"]
 
 basicswap-settlement-state = ["basicswap-interop"]
 
@@ -133,3 +136,7 @@ required-features = ["basicswap-native-follower-fixtures"]
 [[example]]
 name = "basicswap_own_offer"
 required-features = ["basicswap-own-offer-fixtures"]
+
+[[example]]
+name = "basicswap_native_leader"
+required-features = ["basicswap-native-leader-fixtures"]

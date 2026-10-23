@@ -1005,3 +1005,13 @@ pub fn run_synthetic_case(case: u32) -> bool {
 
 #[cfg(feature = "basicswap-native-follower")]
 pub(in crate::basicswap) mod follower;
+
+#[cfg(any(
+    all(
+        test,
+        feature = "basicswap-native-leader",
+        feature = "basicswap-native-follower"
+    ),
+    feature = "basicswap-native-leader-fixtures"
+))]
+pub(in crate::basicswap) mod leader;

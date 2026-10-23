@@ -1028,3 +1028,39 @@ The pure function has no durable consumed-intent state; a future caller must
 consume its reservation on any computation failure. Production entropy,
 authenticated context, persistent cross-curve custody, cancellation/recovery,
 platform freshness and all funding paths remain closed.
+
+### Closed native ordinary leader pre-Accept custody
+
+The default-off `basicswap-native-leader` feature consumes the live owned-offer
+responder, receives the actual encrypted ordinary follower Bid and proof splits,
+and verifies their retained route, parent and DLEAG bindings. A separate immutable
+template approval binds the asserted lock inputs, change, fee bound and destination.
+Those assertions do not establish input ownership, unspentness or chain suitability.
+
+LeaderV3 uses the existing async authority and fenced store contract. Its distinct
+checkpoint retains generated signing, spend, view and proof material. The proof
+workspace is allocated before secret draws. ProofStarted and RefundStarted each
+require authenticated commit/readback before their respective producer runs; the
+complete encrypted Accept and four subtype-2 splits require another exact readback
+before output. Cancellation, stale acknowledgements and revoked owner or plan state
+poison authoring. Reopening is observation-only. Legacy codecs and B2 stay unchanged.
+The coherent host snapshot and store fencing are platform contracts, not evidence
+of physical durability or protection against an old backup or cloned installation.
+
+The plain refund signature uses reduced-message RFC6979, bounded canonical nonce
+rejection, low-S DER and SIGHASH_ALL. It does not grind for low R. Its private typed
+input is available only after RefundStarted readback. Remote view shares obey the
+stock big-endian scalar bounds. Joint view and equal-key checks match stock; refusing
+an identity combined spend point is an additional local safety policy. No resampling
+follows a joint-key refusal. Existing internal role-alias checks still apply.
+
+The separate fixed fixture executes the owned maker, accepted follower-v2 and
+leader-v3 wire flow in native Rust and WASM, then independently decrypts and verifies
+the peer proof and graph. Its public-only stock mode checks the complete proof,
+actual refund signature and graph through the pinned reference implementation. The
+72-byte other-party witness placeholder is for size accounting only. It does not
+create a completed signed refund or establish chain acceptance. No generic raw-key,
+producer, payload or signing API is exposed. Apps, publication and funding remain
+closed. Later MSG3, recovery and platform custody are separate work. Secret-dependent
+bounded rejection, scalar copies, DRBG state, compiler spills and JIT memory prevent
+a blanket constant-time or complete-erasure claim.

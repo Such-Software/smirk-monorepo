@@ -89,3 +89,9 @@ pub use protocol_vault_async::fixture::follower::end_to_end as native_follower_f
 
 #[cfg(feature = "basicswap-own-offer-fixtures")]
 pub use outbox::owned_offer::tests::handshake_digest as own_offer_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-fixtures")]
+pub use protocol_vault_async::fixture::leader::end_to_end as native_leader_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-fixtures")]
+pub use protocol_vault_async::fixture::leader::stock_public as native_leader_stock_public;

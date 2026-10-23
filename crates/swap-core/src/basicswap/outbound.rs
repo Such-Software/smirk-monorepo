@@ -229,6 +229,16 @@ pub(super) fn encrypt_protocol(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) fn encrypt_leader_protocol(
+    payload: &super::protocol_vault_async::leader_materializer::ReservedLeaderEnvelope,
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    let plaintext = payload.encode()?;
+    encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
+}
+
 fn encrypt_bounded(
     payload: &[u8],
     context: &MessageContext<'_>,

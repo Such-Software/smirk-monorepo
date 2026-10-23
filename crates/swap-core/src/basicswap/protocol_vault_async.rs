@@ -1,4 +1,4 @@
-//! Internal async custody with separately gated follower proof and maker approval paths.
+//! Internal async custody with separately gated follower and ordinary leader producers.
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 #[cfg(feature = "basicswap-native-follower")]
@@ -6,13 +6,22 @@ pub(super) mod admission;
 #[cfg(any(
     test,
     feature = "basicswap-protocol-vault-async-fixtures",
-    feature = "basicswap-native-follower-fixtures"
+    feature = "basicswap-native-follower-fixtures",
+    feature = "basicswap-native-leader-fixtures"
 ))]
 pub(super) mod fixture;
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) mod leader_admission;
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) mod leader_materializer;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod materializer;
 #[cfg(feature = "basicswap-own-offer")]
 pub(super) mod own_offer_admission;
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) mod plain_refund;
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) mod state_leader;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod state_v2;
 mod store;
@@ -53,9 +62,15 @@ enum Failure {
     Revision,
     Encoding,
     Entropy,
-    #[cfg(feature = "basicswap-native-follower")]
+    #[cfg(any(
+        feature = "basicswap-native-follower",
+        feature = "basicswap-native-leader"
+    ))]
     RoleAlias,
-    #[cfg(feature = "basicswap-native-follower")]
+    #[cfg(any(
+        feature = "basicswap-native-follower",
+        feature = "basicswap-native-leader"
+    ))]
     Protocol(super::Error),
     Readback,
     Ack,
@@ -97,6 +112,8 @@ struct State {
     entries: Vec<Entry>,
 }
 enum StateEngine {
+    #[cfg(feature = "basicswap-native-leader")]
+    LeaderV3(Box<state_leader::V3Engine>),
     LegacyAsyncV1,
     #[cfg(feature = "basicswap-native-follower")]
     ProtocolV2(Box<state_v2::V2Engine>),
@@ -135,6 +152,10 @@ impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     }
 }
 enum Request {
+    #[cfg(feature = "basicswap-native-leader")]
+    CreateV3,
+    #[cfg(feature = "basicswap-native-leader")]
+    MaterializeLeader,
     #[cfg(feature = "basicswap-native-follower")]
     CreateV2,
     #[cfg(feature = "basicswap-native-follower")]
@@ -159,6 +180,12 @@ enum Request {
     Synthetic,
 }
 enum PublicResult {
+    #[cfg(feature = "basicswap-native-leader")]
+    LeaderCreated {
+        signing_public_key: Vec<u8>,
+    },
+    #[cfg(feature = "basicswap-native-leader")]
+    LeaderCommitted(leader_materializer::CommittedLeaderAccept),
     #[cfg(feature = "basicswap-native-follower")]
     FollowerCreated {
         signing_public_key: Vec<u8>,
@@ -268,7 +295,8 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         if self.status.get() == Status::Revoked {
             return Err(Failure::Revoked);
         }
-        let observed = self.context.observe()?;
+        #[allow(unused_mut)]
+        let mut observed = self.context.observe()?;
         if observed.session != engine.session.digest() || observed.generation != engine.generation {
             return Err(Failure::Identity);
         }
@@ -287,6 +315,24 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
                 return Err(Failure::Clock);
             }
         }
+        #[cfg(feature = "basicswap-native-leader")]
+        if let StateEngine::LeaderV3(v) = &mut engine.flavor {
+            if engine.session.role != super::protocol_vault::SignerRole::Leader
+                || engine.session.direction != super::negotiation::Direction::LtcForWow
+                || engine.session != v.admission.session
+                || observed.now < v.admission.public.checked_at
+            {
+                return Err(Failure::Identity);
+            }
+            let owner_now = v
+                .messaging
+                .guard(engine.session.digest())
+                .map_err(Failure::Protocol)?;
+            if owner_now < observed.now || owner_now >= engine.session.deadline {
+                return Err(Failure::Clock);
+            }
+            observed.now = owner_now;
+        }
         if let Some(entry) = engine.state.as_ref().and_then(|s| s.entries.first()) {
             if observed.now < entry.checked_at || observed.now >= entry.deadline {
                 return Err(Failure::Clock);
@@ -297,6 +343,21 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
                 return Err(Failure::Identity);
             }
             self.store.check_live(grant).map_err(Failure::Storage)?;
+        }
+        #[cfg(feature = "basicswap-native-leader")]
+        if matches!(engine.flavor, StateEngine::LeaderV3(_)) {
+            // Observe the coherent owner/plan snapshot after every external
+            // owner/store callback, before the final actor-revocation check.
+            let final_observed = self.context.observe()?;
+            if final_observed.session != engine.session.digest()
+                || final_observed.generation != engine.generation
+            {
+                return Err(Failure::Identity);
+            }
+            if final_observed.now < observed.now || final_observed.now >= engine.session.deadline {
+                return Err(Failure::Clock);
+            }
+            observed = final_observed;
         }
         // A context or supervisor callback may revoke synchronously. Never let
         // its successful return turn a revoked handle back into an idle one.
@@ -517,6 +578,8 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         }
         #[cfg(feature = "basicswap-native-follower")]
         StateEngine::ProtocolV2(v) => state_v2::encode(v, &e.protector, &mut e.rng)?,
+        #[cfg(feature = "basicswap-native-leader")]
+        StateEngine::LeaderV3(v) => state_leader::encode(v, &e.protector, &mut e.rng)?,
     };
     let expected = hash(&raw);
     let next = NextRecord::new(raw.clone()).ok_or(Failure::Encoding)?;
@@ -561,6 +624,18 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         e.revision = Some(expected);
         return Ok(());
     }
+    #[cfg(feature = "basicswap-native-leader")]
+    if let StateEngine::LeaderV3(v) = &mut e.flavor {
+        let verified = state_leader::decode(&actual, &e.protector, v)?;
+        if verified.revision != revision
+            || verified.public != v.state.as_ref().ok_or(Failure::NotInitialized)?.public
+        {
+            return Err(Failure::Identity);
+        }
+        v.state = Some(verified);
+        e.revision = Some(expected);
+        return Ok(());
+    }
     let verified = decode(&actual, &e.protector, &e.session)?;
     if verified.revision != revision
         || verified.public != e.state.as_ref().ok_or(Failure::NotInitialized)?.public
@@ -578,6 +653,34 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<PublicResult> {
     a.guard(e)?;
     match request {
+        #[cfg(feature = "basicswap-native-leader")]
+        Request::CreateV3 => {
+            if e.grant.is_some() {
+                return Err(Failure::AlreadyInitialized);
+            }
+            e.v3_mut()?;
+            let id = a.id()?;
+            let response = a.store.acquire_create(e.namespace(), id).await;
+            e.grant = Some(a.resumed(e, id, response)?);
+            let now = a.guard(e)?;
+            load_current(a, e).await?;
+            let StateEngine::LeaderV3(v) = &mut e.flavor else {
+                return Err(Failure::Identity);
+            };
+            state_leader::create(v, now, &mut e.rng)?;
+            persist(a, e).await?;
+            Ok(PublicResult::LeaderCreated {
+                signing_public_key: e
+                    .v3_mut()?
+                    .state
+                    .as_ref()
+                    .ok_or(Failure::NotInitialized)?
+                    .public
+                    .clone(),
+            })
+        }
+        #[cfg(feature = "basicswap-native-leader")]
+        Request::MaterializeLeader => leader_materializer::materialize(a, e).await,
         #[cfg(feature = "basicswap-native-follower")]
         Request::CreateV2 => {
             if e.grant.is_some() {
@@ -749,11 +852,21 @@ async fn open_observation<S: AsyncFencedStore>(
 }
 
 impl<R> Engine<R> {
+    #[cfg(feature = "basicswap-native-leader")]
+    fn v3_mut(&mut self) -> Result<&mut state_leader::V3Engine> {
+        match &mut self.flavor {
+            StateEngine::LeaderV3(v) => Ok(v),
+            _ => Err(Failure::Identity),
+        }
+    }
+
     fn namespace(&self) -> Namespace {
         match &self.flavor {
             StateEngine::LegacyAsyncV1 => Namespace(self.session.digest()),
             #[cfg(feature = "basicswap-native-follower")]
             StateEngine::ProtocolV2(_) => state_v2::namespace(&self.session),
+            #[cfg(feature = "basicswap-native-leader")]
+            StateEngine::LeaderV3(_) => state_leader::namespace(&self.session),
         }
     }
     #[cfg(feature = "basicswap-native-follower")]
@@ -804,5 +917,46 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
 impl std::fmt::Debug for PublicResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PublicResult")
+    }
+}
+
+#[cfg(feature = "basicswap-native-leader")]
+impl<
+        S: AsyncFencedStore + 'static,
+        H: leader_admission::LeaderHostContext + 'static,
+        R: CryptoRngCore + 'static,
+    > AsyncVault<S, leader_admission::LeaderLiveContext<H>, R>
+{
+    fn new_leader(
+        store: S,
+        host: Rc<H>,
+        admission: leader_admission::AdmittedLeaderBid,
+        messaging: Box<dyn leader_materializer::LeaderProtocolMessaging>,
+        generation: u64,
+        protector: Zeroizing<[u8; 32]>,
+        rng: R,
+    ) -> Self {
+        let context = leader_admission::LeaderLiveContext::new(host, &admission, generation);
+        let vault = Self::new(
+            store,
+            context,
+            admission.session.clone(),
+            generation,
+            protector,
+            rng,
+        );
+        vault
+            .0
+            .engine
+            .borrow_mut()
+            .as_mut()
+            .expect("new owner")
+            .flavor = StateEngine::LeaderV3(Box::new(state_leader::V3Engine {
+            admission,
+            messaging,
+            workspace: None,
+            state: None,
+        }));
+        vault
     }
 }

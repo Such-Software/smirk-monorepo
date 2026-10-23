@@ -467,12 +467,18 @@ pub(crate) fn fixture_proof(
 mod tests;
 
 /// Private retained workspace. Construction accepts no secret inputs.
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(
+    feature = "basicswap-native-follower",
+    feature = "basicswap-native-leader"
+))]
 pub(in crate::basicswap) struct PreparedDleagWorkspace {
     workspace: Workspace,
     generators: Generators,
 }
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(
+    feature = "basicswap-native-follower",
+    feature = "basicswap-native-leader"
+))]
 impl PreparedDleagWorkspace {
     pub(in crate::basicswap) fn new() -> Result<Self> {
         #[cfg(test)]
@@ -487,6 +493,7 @@ impl PreparedDleagWorkspace {
             generators: generators()?,
         })
     }
+    #[cfg(feature = "basicswap-native-follower")]
     pub(in crate::basicswap) fn produce(
         self,
         input: super::super::protocol_vault_async::state_v2::StartedProof,
@@ -512,15 +519,59 @@ impl PreparedDleagWorkspace {
         let mut proof = produce(self.workspace, input, &self.generators)?;
         Ok(std::mem::take(&mut proof.bytes))
     }
+    #[cfg(feature = "basicswap-native-leader")]
+    pub(in crate::basicswap) fn produce_leader(
+        self,
+        input: super::super::protocol_vault_async::state_leader::StartedLeaderProof,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let (bytes, seed, context) = input.into_parts();
+        let secp = q_response(&bytes);
+        let ed = ed_candidate(&bytes);
+        if !bool::from(share_range(&bytes) & secp.found & ed.found) {
+            return Err(Error("custody share range refused"));
+        }
+        let input = SyntheticIntent {
+            share: SyntheticShare {
+                bytes,
+                secp: secp.value,
+                ed: ed.value,
+            },
+            seed,
+            context,
+            #[cfg(test)]
+            fault: None,
+        };
+        // Only the complete validated public proof crosses the public verifier boundary.
+        let mut proof = produce(self.workspace, input, &self.generators)?;
+        Ok(std::mem::take(&mut proof.bytes))
+    }
 }
 
-#[cfg(all(test, feature = "basicswap-native-follower"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "basicswap-native-follower",
+        feature = "basicswap-native-leader"
+    )
+))]
 thread_local! {static WORKSPACE_ATTEMPTS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};static FAIL_WORKSPACE:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
-#[cfg(all(test, feature = "basicswap-native-follower"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "basicswap-native-follower",
+        feature = "basicswap-native-leader"
+    )
+))]
 pub(in crate::basicswap) fn workspace_attempts() -> usize {
     WORKSPACE_ATTEMPTS.with(std::cell::Cell::get)
 }
-#[cfg(all(test, feature = "basicswap-native-follower"))]
+#[cfg(all(
+    test,
+    any(
+        feature = "basicswap-native-follower",
+        feature = "basicswap-native-leader"
+    )
+))]
 pub(in crate::basicswap) fn fail_next_workspace() {
     FAIL_WORKSPACE.with(|f| f.set(true));
 }

@@ -254,7 +254,7 @@ pub fn bind_statement(
     })
 }
 
-fn graph_digest(lock: &SuppliedLockTransaction, terms: &Terms, graph: &Graph) -> Result<[u8; 32]> {
+pub(super) fn graph_digest(lock: &SuppliedLockTransaction, terms: &Terms, graph: &Graph) -> Result<[u8; 32]> {
     graph.validate(lock, terms)?;
     let mut h = Sha256::new();
     h.update(GRAPH_DOMAIN);

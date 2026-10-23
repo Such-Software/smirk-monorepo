@@ -1,0 +1,142 @@
+//! Private Started-only plain refund signature, reduced RFC6979 and no low-R grind.
+//! Bounded rejection and exceptional refusals are secret dependent. DRBG state,
+//! scalar copies, compiler spills and JIT memory are not completely erased.
+use super::*;
+use k256::{
+    ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey},
+    elliptic_curve::{bigint::U256, ops::Reduce, sec1::ToEncodedPoint, PrimeField},
+    ProjectivePoint, Scalar,
+};
+use rfc6979::HmacDrbg;
+fn reduce(b: &[u8; 32]) -> Scalar {
+    <Scalar as Reduce<U256>>::reduce_bytes(&(*b).into())
+}
+fn sample(mut draw: impl FnMut(&mut [u8; 32])) -> Result<Zeroizing<Scalar>> {
+    let mut bytes = Zeroizing::new([0; 32]);
+    for _ in 0..1024 {
+        draw(&mut bytes);
+        if let Some(k) = Option::<Scalar>::from(Scalar::from_repr((*bytes).into())) {
+            if !bool::from(k.is_zero()) {
+                return Ok(Zeroizing::new(k));
+            }
+        }
+    }
+    Err(Failure::Entropy)
+}
+fn nonce(x: &Scalar, m: &Scalar) -> Result<Zeroizing<Scalar>> {
+    let xb = Zeroizing::new(x.to_bytes());
+    let mb = Zeroizing::new(m.to_bytes());
+    let mut drbg = HmacDrbg::<Sha256>::new(&xb, &mb, &[]);
+    sample(|b| drbg.fill_bytes(b))
+}
+fn compute(key: &[u8; 32], message: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
+    let x = Zeroizing::new(
+        Option::<Scalar>::from(Scalar::from_repr((*key).into())).ok_or(Failure::Identity)?,
+    );
+    if bool::from(x.is_zero()) {
+        return Err(Failure::Identity);
+    }
+    let m = reduce(message);
+    let k = nonce(&x, &m)?;
+    let point = (ProjectivePoint::GENERATOR * *k)
+        .to_affine()
+        .to_encoded_point(false);
+    let rx: [u8; 32] = point.x().ok_or(Failure::Identity)?[..]
+        .try_into()
+        .map_err(|_| Failure::Identity)?;
+    let r = reduce(&rx);
+    let inverse = Option::<Scalar>::from(k.invert()).ok_or(Failure::Identity)?;
+    let s = inverse * (m + r * *x);
+    if bool::from(r.is_zero() | s.is_zero()) {
+        return Err(Failure::Identity);
+    }
+    let raw = Signature::from_scalars(r.to_bytes(), s.to_bytes()).map_err(|_| Failure::Identity)?;
+    let signature = raw.normalize_s().unwrap_or(raw);
+    let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
+    public
+        .verifying_key()
+        .verify_prehash(message, &signature)
+        .map_err(|_| Failure::Identity)?;
+    let mut bytes = Zeroizing::new(signature.to_der().as_bytes().to_vec());
+    bytes.push(1);
+    verify(
+        public.verifying_key().to_encoded_point(true).as_bytes(),
+        message,
+        &bytes,
+    )?;
+    Ok(bytes)
+}
+pub(super) fn sign(
+    started: super::state_leader::StartedLeaderRefund,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (key, message) = started.into_parts();
+    compute(&key, &message)
+}
+pub(super) fn verify(public: &[u8], message: &[u8; 32], bytes: &[u8]) -> Result<()> {
+    if !(9..=72).contains(&bytes.len()) || bytes.last() != Some(&1) {
+        return Err(Failure::Identity);
+    }
+    let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
+    if sig.normalize_s().is_some() || sig.to_der().as_bytes() != &bytes[..bytes.len() - 1] {
+        return Err(Failure::Identity);
+    }
+    VerifyingKey::from_sec1_bytes(public)
+        .map_err(|_| Failure::Identity)?
+        .verify_prehash(message, &sig)
+        .map_err(|_| Failure::Identity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_leader_plain_refund_independent_reduced_rfc6979_vectors() {
+        let mut public_algebra_one = [0; 32];
+        public_algebra_one[31] = 1;
+        for (message,expected) in [
+("0000000000000000000000000000000000000000000000000000000000000000","3045022100a0b37f8fba683cc68f6574cd43b39f0343a50008bf6ccea9d13231d9e7e2e1e4022011edc8d307254296264aebfc3dc76cd8b668373a072fd64665b50000e9fcce5201"),
+("0000000000000000000000000000000000000000000000000000000000000001","304402206673ffad2147741f04772b6f921f0ba6af0c1e77fc439e65c36dedf4092e889802204c1a971652e0ada880120ef8025e709fff2080c4a39aae068d12eed009b68c8901"),
+("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140","304402200315f68838865553c4bd6fab5d27c7ebc72b94f1e2939a4f34d6954f998ef2d302202464db52707d432135c48d6f37d18ee645d7a893a5505350e57b04300098ebe901"),
+("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141","3045022100a0b37f8fba683cc68f6574cd43b39f0343a50008bf6ccea9d13231d9e7e2e1e4022011edc8d307254296264aebfc3dc76cd8b668373a072fd64665b50000e9fcce5201"),
+("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142","304402206673ffad2147741f04772b6f921f0ba6af0c1e77fc439e65c36dedf4092e889802204c1a971652e0ada880120ef8025e709fff2080c4a39aae068d12eed009b68c8901"),
+("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","304402207cb38cc5712e9e11a767615f6080dbc111c9cdd613eb98999fd92a86bafd454002207923ca1f4d03471d2866f776ef8a6d3cac099b427331aeb245aa9dafeddcf11501"),]{let m=super::super::super::hex_array::<32>(message).unwrap();let sig=compute(&public_algebra_one,&m).unwrap();assert_eq!(hex::encode(&*sig),expected);}
+    }
+    #[test]
+    fn native_leader_plain_refund_sampler_bounded_first_valid() {
+        let mut draws = 0;
+        let k = sample(|b| {
+            draws += 1;
+            b.fill(0);
+            if draws == 3 {
+                b[31] = 1;
+            }
+        })
+        .unwrap();
+        assert_eq!(draws, 3);
+        assert_eq!(*k, Scalar::ONE);
+        let mut draws = 0;
+        assert!(sample(|b| {
+            draws += 1;
+            b.fill(255)
+        })
+        .is_err());
+        assert_eq!(draws, 1024);
+    }
+    #[test]
+    fn native_leader_plain_refund_strict_der_and_sighash_marker() {
+        let mut key = [0; 32];
+        key[31] = 1;
+        let m = [0; 32];
+        let mut sig = compute(&key, &m).unwrap();
+        assert_eq!(sig.len(), 72);
+        let pk = SigningKey::from_slice(&key)
+            .unwrap()
+            .verifying_key()
+            .to_encoded_point(true);
+        sig.push(0);
+        assert!(verify(pk.as_bytes(), &m, &sig).is_err());
+        sig.pop();
+        *sig.last_mut().unwrap() = 2;
+        assert!(verify(pk.as_bytes(), &m, &sig).is_err());
+    }
+}
