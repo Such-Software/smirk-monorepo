@@ -10,6 +10,11 @@ publish = false
 [lib]
 crate-type = ["lib", "cdylib"]
 
+[features]
+default = []
+# Output decoding only. No shipping caller enables this funding prerequisite.
+swap-p2wsh-recipient = []
+
 [dependencies]
 # BIP39 mnemonic — same library grin-ext uses.
 bip39 = { version = "2.1", default-features = false, features = ["std", "zeroize"] }

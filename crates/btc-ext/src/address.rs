@@ -58,11 +58,14 @@ impl std::error::Error for AddressError {}
 /// Decode a bech32(/bech32m) recipient address into the script_pubkey
 /// rust-bitcoin needs to build a transaction output. Supports P2WPKH
 /// (witness v0, 20-byte program) and P2TR (witness v1, 32-byte program).
+/// The default-off `swap-p2wsh-recipient` feature also accepts P2WSH outputs
+/// (witness v0, 32-byte program). Decoding does not establish wallet ownership
+/// or add an input signing mode.
 ///
 /// Works for BTC and LTC. Network mismatches (e.g. mainnet `bc1` parsed
 /// under LtcMainnet) return [`AddressError::BadHrp`]. Witness versions
-/// or program lengths we don't yet support (P2WSH, future witness
-/// versions) return [`AddressError::UnsupportedWitness`].
+/// or program lengths outside the enabled output types return
+/// [`AddressError::UnsupportedWitness`].
 ///
 /// We can't use rust-bitcoin's `Address::from_str` directly here because
 /// it only knows BTC HRPs (`bc`/`tb`); LTC's `ltc`/`tltc` HRPs would
@@ -85,6 +88,16 @@ pub fn decode_recipient_script(
                 .map_err(|_| AddressError::Bech32Decode)?;
             let wpkh = bitcoin::WPubkeyHash::from_byte_array(arr);
             Ok(bitcoin::ScriptBuf::new_p2wpkh(&wpkh))
+        }
+        #[cfg(feature = "swap-p2wsh-recipient")]
+        (0, 32) => {
+            let arr: [u8; 32] = program
+                .as_slice()
+                .try_into()
+                .map_err(|_| AddressError::Bech32Decode)?;
+            Ok(bitcoin::ScriptBuf::new_p2wsh(
+                &bitcoin::WScriptHash::from_byte_array(arr),
+            ))
         }
         (1, 32) => {
             let arr: [u8; 32] = program
@@ -184,5 +197,88 @@ mod tests {
         let child = derive_xpriv(&master, "m/84'/1'/0'/0/0").unwrap();
         let addr = derive_address(&child, AddressKind::P2wpkh, Network::BtcTestnet).unwrap();
         assert!(addr.starts_with("tb1q"), "got {addr}");
+    }
+
+    #[test]
+    fn p2wsh_recipient_feature_policy() {
+        for network in [
+            Network::BtcMainnet,
+            Network::BtcTestnet,
+            Network::LtcMainnet,
+            Network::LtcTestnet,
+        ] {
+            let program = [0x42; 32];
+            let address =
+                segwit::encode_v0(Hrp::parse(network.bech32_hrp()).unwrap(), &program).unwrap();
+            let decoded = decode_recipient_script(&address, network);
+            #[cfg(not(feature = "swap-p2wsh-recipient"))]
+            assert!(matches!(decoded, Err(AddressError::UnsupportedWitness)));
+            #[cfg(feature = "swap-p2wsh-recipient")]
+            assert!(
+                decoded.unwrap()
+                    == bitcoin::ScriptBuf::new_p2wsh(&bitcoin::WScriptHash::from_byte_array(
+                        program
+                    ))
+            );
+        }
+    }
+
+    #[test]
+    fn recipient_decoder_preserves_p2wpkh_and_p2tr() {
+        for network in [
+            Network::BtcMainnet,
+            Network::BtcTestnet,
+            Network::LtcMainnet,
+            Network::LtcTestnet,
+        ] {
+            let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", network).unwrap();
+            for kind in [AddressKind::P2wpkh, AddressKind::P2tr] {
+                let child = derive_xpriv(&master, "m/0/0").unwrap();
+                let address = derive_address(&child, kind, network).unwrap();
+                let script = decode_recipient_script(&address, network).unwrap();
+                assert!(match kind {
+                    AddressKind::P2wpkh => script.is_p2wpkh(),
+                    AddressKind::P2tr => script.is_p2tr(),
+                });
+            }
+        }
+    }
+
+    #[cfg(feature = "swap-p2wsh-recipient")]
+    #[test]
+    fn p2wsh_recipient_rejects_invalid_encoding_and_network() {
+        for network in [
+            Network::BtcMainnet,
+            Network::BtcTestnet,
+            Network::LtcMainnet,
+            Network::LtcTestnet,
+        ] {
+            let hrp = Hrp::parse(network.bech32_hrp()).unwrap();
+            let address = segwit::encode_v0(hrp, &[0x42; 32]).unwrap();
+            let wrong_hrp = segwit::encode_v0(Hrp::parse("other").unwrap(), &[0x42; 32]).unwrap();
+            assert!(matches!(
+                decode_recipient_script(&wrong_hrp, network),
+                Err(AddressError::BadHrp)
+            ));
+            let mut bad_checksum = address.into_bytes();
+            let last = bad_checksum.last_mut().unwrap();
+            *last = if *last == b'q' { b'p' } else { b'q' };
+            assert!(
+                decode_recipient_script(std::str::from_utf8(&bad_checksum).unwrap(), network)
+                    .is_err()
+            );
+            for (version, length) in [(0, 19), (0, 21), (0, 31), (0, 33), (1, 20), (2, 32)] {
+                let mut invalid = String::new();
+                // The unchecked encoder creates checksum-valid negative fixtures.
+                segwit::encode_to_fmt_unchecked(
+                    &mut invalid,
+                    hrp,
+                    Fe32::try_from(version).unwrap(),
+                    &vec![0x42; length],
+                )
+                .unwrap();
+                assert!(decode_recipient_script(&invalid, network).is_err());
+            }
+        }
     }
 }

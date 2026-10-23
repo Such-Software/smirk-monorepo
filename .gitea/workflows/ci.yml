@@ -150,6 +150,14 @@ jobs:
             -p smirk-wasm -p btc-ext -p swap-core -p basicswap-desktop-engine \
             -- -D warnings
 
+      - name: Test default-off P2WSH recipient outputs (fundless)
+        run: |
+          cargo test --locked -p btc-ext --lib
+          cargo test --locked -p btc-ext --features swap-p2wsh-recipient --lib
+          cargo clippy --locked -p btc-ext --features swap-p2wsh-recipient --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p btc-ext --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo clippy --locked -p btc-ext --features swap-p2wsh-recipient --target wasm32-unknown-unknown --no-deps -- -D warnings
+
       # ADVISORY: grin-ext carries 13 findings (doc formatting, two very-complex
       # types, a dead method, and three cast truncations that are worth a real
       # look on wasm32, where usize is 32-bit). Reported, not enforced, so the
