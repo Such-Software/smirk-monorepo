@@ -29,6 +29,8 @@ basicswap-secret-capsule = ["basicswap-proof-verification", "basicswap-ltc-graph
 
 # Inert dedicated-key storage contract and B2 public binding, no signing or funding.
 basicswap-protocol-vault = ["basicswap-proof-verification", "basicswap-ltc-graph"]
+# Non-release deterministic scheduler, no application storage or producer API.
+basicswap-protocol-vault-async-fixtures = ["basicswap-protocol-vault"]
 
 # Closed arithmetic only; no application entrypoint or vault secret access.
 basicswap-otves-arithmetic = ["basicswap-protocol-vault", "dep:rfc6979"]

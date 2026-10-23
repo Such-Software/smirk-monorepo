@@ -1,0 +1,987 @@
+//! Fixed synthetic scheduler only. No filesystem, browser, threads or clocks.
+//! Applied effects, terminal callbacks and caller delivery are separate steps.
+use super::*;
+use crate::basicswap::{
+    negotiation::Direction,
+    protocol_vault::{Network, SignerRole},
+};
+use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, RngCore};
+use std::{collections::VecDeque, task::Waker};
+use store::{CommitAck, NotWritten, StoreResult};
+
+struct Rng {
+    counter: u64,
+    calls: Rc<Cell<usize>>,
+}
+impl Rng {
+    fn new(calls: Rc<Cell<usize>>) -> Self {
+        Self { counter: 0, calls }
+    }
+}
+impl RngCore for Rng {
+    fn next_u32(&mut self) -> u32 {
+        let mut b = [0; 4];
+        self.fill_bytes(&mut b);
+        u32::from_be_bytes(b)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut b = [0; 8];
+        self.fill_bytes(&mut b);
+        u64::from_be_bytes(b)
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        self.calls.set(self.calls.get() + 1);
+        for chunk in dest.chunks_mut(32) {
+            self.counter += 1;
+            let bytes = hash(&self.counter.to_be_bytes());
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> std::result::Result<(), RngError> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+impl CryptoRng for Rng {}
+
+struct Live {
+    value: Cell<LiveObservation>,
+    reads: Cell<usize>,
+    callback: RefCell<Option<Box<dyn FnOnce()>>>,
+    callback_after: Cell<usize>,
+}
+impl LiveContext for Rc<Live> {
+    fn observe(&self) -> Result<LiveObservation> {
+        self.reads.set(self.reads.get() + 1);
+        let callback = if self.reads.get() >= self.callback_after.get() {
+            self.callback.borrow_mut().take()
+        } else {
+            None
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
+        Ok(self.value.get())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Acquire,
+    Load,
+    Commit,
+    Readback,
+    Observe,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Queued,
+    Applied,
+    Terminal,
+    Delivered,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    None,
+    NotSubmitted,
+    Abort,
+    UnknownAfterCommit,
+    WrongErrorOperation,
+    OldOperationAck,
+    WrongFenceAck,
+    ForeignAck,
+    WrongDigestAck,
+    ForeignAcquire,
+    OversizedReadback,
+    TamperReadback,
+    MissingReadback,
+    StaleFence,
+    StaleRevision,
+    LostReply,
+}
+struct Command {
+    kind: Kind,
+    namespace: Namespace,
+    fence: Option<[u8; 32]>,
+    id: OperationId,
+    expected: Option<[u8; 32]>,
+    next: Option<NextRecord>,
+}
+enum Reply {
+    Grant(LeaseGrant),
+    Loaded(Option<Vec<u8>>),
+    Bytes(Vec<u8>),
+    Ack(CommitAck),
+}
+struct Job {
+    serial: u64,
+    command: Command,
+    phase: Phase,
+    reply: Option<StoreResult<Reply>>,
+    lost: bool,
+}
+struct Backend {
+    namespace: Option<Namespace>,
+    fence: Option<[u8; 32]>,
+    own_fence: Option<[u8; 32]>,
+    record: Option<Vec<u8>>,
+    revoked: bool,
+    serial: u64,
+    jobs: VecDeque<Job>,
+    fault: Fault,
+    trace: Vec<(Kind, Phase)>,
+    writes: Vec<Vec<u8>>,
+    live_checks: usize,
+}
+impl Backend {
+    fn new() -> Self {
+        Self {
+            namespace: None,
+            fence: None,
+            own_fence: None,
+            record: None,
+            revoked: false,
+            serial: 0,
+            jobs: VecDeque::new(),
+            fault: Fault::None,
+            trace: Vec::new(),
+            writes: Vec::new(),
+            live_checks: 0,
+        }
+    }
+    fn matches(&self, c: &Command) -> bool {
+        self.namespace == Some(c.namespace) && self.fence == c.fence && self.fence.is_some()
+    }
+    fn apply(&mut self, c: &mut Command) -> StoreResult<Reply> {
+        match c.kind {
+            Kind::Acquire => {
+                if self.namespace.is_some()
+                    || self.fence.is_some()
+                    || self.record.is_some()
+                    || self.revoked
+                {
+                    return Err(StoreError::Conflict);
+                }
+                let namespace = if self.fault == Fault::ForeignAcquire {
+                    Namespace([99; 32])
+                } else {
+                    c.namespace
+                };
+                let grant = LeaseGrant::issue(namespace, &mut Rng::new(Rc::new(Cell::new(0))))
+                    .expect("fixture fence");
+                self.namespace = Some(c.namespace);
+                self.fence = Some(grant.fence());
+                self.own_fence = self.fence;
+                Ok(Reply::Grant(grant))
+            }
+            Kind::Observe => {
+                if self.namespace != Some(c.namespace) {
+                    return Err(StoreError::Conflict);
+                }
+                self.record
+                    .clone()
+                    .map(Reply::Bytes)
+                    .ok_or(StoreError::Conflict)
+            }
+            Kind::Load | Kind::Readback => {
+                if !self.matches(c) {
+                    return Err(StoreError::LeaseLost);
+                }
+                if c.kind == Kind::Load {
+                    return Ok(Reply::Loaded(self.record.clone()));
+                }
+                let mut bytes = self.record.clone().ok_or(StoreError::Conflict)?;
+                match self.fault {
+                    Fault::OversizedReadback => {
+                        bytes.resize(checkpoint::MAX_CHECKPOINT_BYTES + 1, 0)
+                    }
+                    Fault::TamperReadback => bytes[0] ^= 1,
+                    Fault::MissingReadback => bytes.clear(),
+                    _ => {}
+                }
+                Ok(Reply::Bytes(bytes))
+            }
+            Kind::Commit => {
+                if self.fault == Fault::StaleFence {
+                    self.fence = Some([88; 32]);
+                }
+                if self.fault == Fault::StaleRevision {
+                    self.record = Some(vec![77; 40]);
+                }
+                if !self.matches(c) {
+                    return Err(StoreError::LeaseLost);
+                }
+                if self.record.as_deref().map(hash) != c.expected {
+                    return Err(StoreError::Conflict);
+                }
+                if self.fault == Fault::Abort {
+                    return Err(StoreError::ConfirmedNotWritten(
+                        c.id,
+                        NotWritten::TerminalAbort,
+                    ));
+                }
+                let next = c.next.take().expect("one owned replacement");
+                let digest = next.digest();
+                self.record = Some(next.into_bytes());
+                self.writes.push(self.record.clone().expect("committed"));
+                if self.fault == Fault::UnknownAfterCommit {
+                    return Err(StoreError::OutcomeUnknown(c.id));
+                }
+                if self.fault == Fault::WrongErrorOperation {
+                    return Err(StoreError::ConfirmedNotWritten(
+                        OperationId(c.id.0 - 1),
+                        NotWritten::TerminalAbort,
+                    ));
+                }
+                // The fake adapter retains the actual grant independently. A new
+                // grant here constructs only a simulated terminal acknowledgement.
+                let mut grant =
+                    LeaseGrant::issue(c.namespace, &mut Rng::new(Rc::new(Cell::new(0))))
+                        .expect("fixture fence");
+                if self.fault == Fault::WrongFenceAck {
+                    let mut rng = Rng::new(Rc::new(Cell::new(0)));
+                    rng.next_u32();
+                    grant =
+                        LeaseGrant::issue(c.namespace, &mut rng).expect("different fixture fence");
+                }
+                if self.fault == Fault::ForeignAck {
+                    grant = LeaseGrant::issue(
+                        Namespace([99; 32]),
+                        &mut Rng::new(Rc::new(Cell::new(0))),
+                    )
+                    .expect("foreign fixture fence");
+                }
+                let id = if self.fault == Fault::OldOperationAck {
+                    OperationId(c.id.0 - 1)
+                } else {
+                    c.id
+                };
+                let digest = if self.fault == Fault::WrongDigestAck {
+                    [99; 32]
+                } else {
+                    digest
+                };
+                Ok(Reply::Ack(CommitAck::completed(&grant, id, digest)))
+            }
+        }
+    }
+    fn advance(&mut self) -> bool {
+        let Some(index) = self.jobs.iter().position(|j| j.phase != Phase::Delivered) else {
+            return false;
+        };
+        let mut job = self.jobs.remove(index).expect("queued job");
+        match job.phase {
+            Phase::Queued => {
+                job.reply = Some(self.apply(&mut job.command));
+                job.phase = Phase::Applied;
+            }
+            Phase::Applied => job.phase = Phase::Terminal,
+            Phase::Terminal => job.phase = Phase::Delivered,
+            Phase::Delivered => unreachable!(),
+        }
+        self.trace.push((job.command.kind, job.phase));
+        self.jobs.insert(index, job);
+        true
+    }
+    fn unterminal(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| matches!(j.phase, Phase::Queued | Phase::Applied))
+    }
+}
+struct FakeStore(Rc<RefCell<Backend>>);
+struct Ticket {
+    backend: Rc<RefCell<Backend>>,
+    serial: u64,
+}
+impl Future for Ticket {
+    type Output = StoreResult<Reply>;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut b = self.backend.borrow_mut();
+        let index = b
+            .jobs
+            .iter()
+            .position(|j| j.serial == self.serial)
+            .expect("supervisor retains job");
+        if b.jobs[index].phase != Phase::Delivered || b.jobs[index].lost {
+            return Poll::Pending;
+        }
+        Poll::Ready(
+            b.jobs
+                .remove(index)
+                .expect("delivered")
+                .reply
+                .expect("terminal result"),
+        )
+    }
+}
+impl FakeStore {
+    async fn request(&self, c: Command) -> StoreResult<Reply> {
+        let serial = {
+            let mut b = self.0.borrow_mut();
+            if c.kind == Kind::Commit && b.fault == Fault::NotSubmitted {
+                return Err(StoreError::ConfirmedNotWritten(
+                    c.id,
+                    NotWritten::NotSubmitted,
+                ));
+            }
+            if b.revoked && c.kind != Kind::Observe {
+                return Err(StoreError::LeaseLost);
+            }
+            b.serial += 1;
+            let serial = b.serial;
+            let lost = c.kind == Kind::Commit && b.fault == Fault::LostReply;
+            b.trace.push((c.kind, Phase::Queued));
+            b.jobs.push_back(Job {
+                serial,
+                command: c,
+                phase: Phase::Queued,
+                reply: None,
+                lost,
+            });
+            serial
+        };
+        Ticket {
+            backend: Rc::clone(&self.0),
+            serial,
+        }
+        .await
+    }
+}
+fn command(kind: Kind, namespace: Namespace, fence: Option<[u8; 32]>, id: OperationId) -> Command {
+    Command {
+        kind,
+        namespace,
+        fence,
+        id,
+        expected: None,
+        next: None,
+    }
+}
+impl AsyncFencedStore for FakeStore {
+    async fn acquire_create(&self, n: Namespace, id: OperationId) -> StoreResult<LeaseGrant> {
+        match self.request(command(Kind::Acquire, n, None, id)).await? {
+            Reply::Grant(g) => Ok(g),
+            _ => unreachable!(),
+        }
+    }
+    async fn open_observation(&self, n: Namespace, id: OperationId) -> StoreResult<Vec<u8>> {
+        match self.request(command(Kind::Observe, n, None, id)).await? {
+            Reply::Bytes(b) => Ok(b),
+            _ => unreachable!(),
+        }
+    }
+    async fn load_under_grant(
+        &self,
+        g: &LeaseGrant,
+        id: OperationId,
+    ) -> StoreResult<Option<Vec<u8>>> {
+        match self
+            .request(command(Kind::Load, g.namespace(), Some(g.fence()), id))
+            .await?
+        {
+            Reply::Loaded(b) => Ok(b),
+            _ => unreachable!(),
+        }
+    }
+    async fn compare_replace(
+        &self,
+        g: &LeaseGrant,
+        id: OperationId,
+        expected: Option<[u8; 32]>,
+        next: NextRecord,
+    ) -> StoreResult<CommitAck> {
+        let mut c = command(Kind::Commit, g.namespace(), Some(g.fence()), id);
+        c.expected = expected;
+        c.next = Some(next);
+        match self.request(c).await? {
+            Reply::Ack(ack) => Ok(ack),
+            _ => unreachable!(),
+        }
+    }
+    async fn readback_under_grant(&self, g: &LeaseGrant, id: OperationId) -> StoreResult<Vec<u8>> {
+        match self
+            .request(command(Kind::Readback, g.namespace(), Some(g.fence()), id))
+            .await?
+        {
+            Reply::Bytes(b) => Ok(b),
+            _ => unreachable!(),
+        }
+    }
+    fn check_live(&self, g: &LeaseGrant) -> StoreResult<()> {
+        let mut b = self.0.borrow_mut();
+        b.live_checks += 1;
+        if b.revoked || b.namespace != Some(g.namespace()) || b.fence != Some(g.fence()) {
+            Err(StoreError::LeaseLost)
+        } else {
+            Ok(())
+        }
+    }
+    fn revoke(&self) {
+        self.0.borrow_mut().revoked = true;
+    }
+    async fn quiesce_and_release(&self) -> StoreResult<()> {
+        std::future::poll_fn(|_| {
+            let mut b = self.0.borrow_mut();
+            if b.unterminal() {
+                return Poll::Pending;
+            }
+            if b.fence == b.own_fence {
+                b.fence = None;
+            }
+            b.own_fence = None;
+            Poll::Ready(Ok(()))
+        })
+        .await
+    }
+}
+
+type Vault = AsyncVault<FakeStore, Rc<Live>, Rng>;
+type Op = Operation<FakeStore, Rc<Live>, Rng>;
+struct Harness {
+    vault: Vault,
+    backend: Rc<RefCell<Backend>>,
+    live: Rc<Live>,
+    entropy: Rc<Cell<usize>>,
+    session: ImmutableSession,
+}
+impl Harness {
+    fn new(role: SignerRole, direction: Direction) -> Self {
+        let public = |n| {
+            <[u8; 33]>::try_from(
+                SigningKey::from_slice(&[n; 32])
+                    .expect("synthetic scalar")
+                    .verifying_key()
+                    .to_encoded_point(true)
+                    .as_bytes(),
+            )
+            .expect("compressed")
+        };
+        let leader = public(1);
+        let follower = public(2);
+        let session = ImmutableSession::new(
+            [1; 32],
+            [2; 32],
+            Network::Mainnet,
+            direction,
+            role,
+            [3; 28],
+            leader,
+            follower,
+            leader[1..].try_into().expect("xonly"),
+            follower[1..].try_into().expect("xonly"),
+            1000,
+        )
+        .expect("synthetic session");
+        let live = Rc::new(Live {
+            value: Cell::new(LiveObservation {
+                session: session.digest(),
+                generation: 1,
+                now: 100,
+            }),
+            reads: Cell::new(0),
+            callback: RefCell::new(None),
+            callback_after: Cell::new(0),
+        });
+        let backend = Rc::new(RefCell::new(Backend::new()));
+        let entropy = Rc::new(Cell::new(0));
+        let vault = Vault::new(
+            FakeStore(Rc::clone(&backend)),
+            Rc::clone(&live),
+            session.clone(),
+            1,
+            Zeroizing::new([4; 32]),
+            Rng::new(Rc::clone(&entropy)),
+        );
+        Self {
+            vault,
+            backend,
+            live,
+            entropy,
+            session,
+        }
+    }
+    fn ordinary() -> Self {
+        Self::new(SignerRole::Follower, Direction::LtcForWow)
+    }
+    fn descriptor(&self) -> SessionDescriptor {
+        match drive(self, self.vault.create().expect("create admission")).expect("create") {
+            PublicResult::Created(d) => d,
+            _ => panic!("descriptor required"),
+        }
+    }
+    fn statement(&self, descriptor: &SessionDescriptor) -> BoundStatement {
+        let mut bytes = b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/statement/v2\0".to_vec();
+        bytes.extend_from_slice(&7u32.to_be_bytes());
+        bytes.resize(
+            bytes.len() + 3 + 32 + 28 * 3 + 33 * 4 + 32 * 2 + 8 + 32 * 2,
+            0,
+        );
+        BoundStatement {
+            bytes,
+            session: self.session.digest(),
+            key: *descriptor.signing_public_key(),
+            purpose: if self.session.role == SignerRole::Follower {
+                Purpose::RefundSpendAdaptor
+            } else {
+                Purpose::LockSpendAdaptor
+            },
+            checked_at: 100,
+            deadline: 900,
+        }
+    }
+    fn reserved(&self) -> BoundStatement {
+        let statement = self.statement(&self.descriptor());
+        assert!(matches!(
+            drive(
+                self,
+                self.vault
+                    .reserve(statement.purpose, &statement)
+                    .expect("reserve")
+            ),
+            Ok(PublicResult::Reserved(_))
+        ));
+        statement
+    }
+    fn observe(&self) -> Result<Observation> {
+        drive(
+            self,
+            open_observation(
+                &FakeStore(Rc::clone(&self.backend)),
+                &Zeroizing::new([4; 32]),
+                &self.session,
+            ),
+        )
+    }
+    fn poisoned(&self) {
+        assert!(matches!(
+            self.vault.create(),
+            Err(Failure::Poisoned | Failure::Revoked)
+        ));
+        assert!(!Vault::funding_ready());
+    }
+}
+fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+fn drive<F: Future>(h: &Harness, future: F) -> F::Output {
+    let mut future = Box::pin(future);
+    for _ in 0..512 {
+        if let Poll::Ready(value) = poll(future.as_mut()) {
+            return value;
+        }
+        assert!(
+            h.backend.borrow_mut().advance(),
+            "fixture stalled before terminal delivery"
+        );
+    }
+    panic!("bounded scheduler exhausted")
+}
+fn until(h: &Harness, op: &mut Pin<Box<Op>>, kind: Kind, phase: Phase) {
+    for _ in 0..256 {
+        assert!(poll(op.as_mut()).is_pending(), "no early result");
+        if h.backend
+            .borrow()
+            .jobs
+            .iter()
+            .any(|j| j.command.kind == kind && j.phase == phase)
+        {
+            return;
+        }
+        assert!(h.backend.borrow_mut().advance());
+    }
+    panic!("requested scheduler boundary missing")
+}
+
+pub(super) fn success() {
+    for role in [SignerRole::Leader, SignerRole::Follower] {
+        for direction in [Direction::LtcForWow, Direction::WowForLtc] {
+            let h = Harness::new(role, direction);
+            let statement = h.reserved();
+            let out = drive(
+                &h,
+                h.vault
+                    .begin(Request::Synthetic)
+                    .expect("synthetic admission"),
+            )
+            .expect("synthetic success");
+            let PublicResult::Synthetic(bytes) = out else {
+                panic!("synthetic bytes required")
+            };
+            let observation = h.observe().expect("authenticated observation");
+            assert_eq!(observation.operations[0].public_bytes, bytes);
+            assert_eq!(
+                observation.operations[0].state,
+                OperationState::Materialized
+            );
+            assert!(!observation.funding_ready());
+            assert!(!observation.session.funding_ready());
+            assert!(observation.recovery_required());
+            let states: Vec<_> = h
+                .backend
+                .borrow()
+                .writes
+                .iter()
+                .map(|raw| {
+                    decode(raw, &[4; 32], &h.session)
+                        .expect("authenticated commit")
+                        .entries
+                        .first()
+                        .map(|e| e.state)
+                })
+                .collect();
+            let intent = states
+                .iter()
+                .position(|x| *x == Some(OperationState::EffectUnknown))
+                .expect("durable intent");
+            let materialized = states
+                .iter()
+                .position(|x| *x == Some(OperationState::Materialized))
+                .expect("committed output");
+            assert!(intent < materialized);
+            assert!(h.backend.borrow().live_checks > 0);
+            assert!(h.live.reads.get() > 0);
+            assert_eq!(
+                drive(
+                    &h,
+                    h.vault
+                        .reserve(statement.purpose, &statement)
+                        .expect("reserve call")
+                )
+                .unwrap_err(),
+                Failure::Reserved
+            );
+            h.poisoned();
+        }
+    }
+}
+pub(super) fn unpolled() {
+    let h = Harness::ordinary();
+    let op = h.vault.create().expect("reserved synchronously");
+    assert!(matches!(h.vault.create(), Err(Failure::Busy)));
+    drop(op);
+    assert_eq!(h.entropy.get(), 0);
+    assert_eq!(h.live.reads.get(), 0);
+    assert!(h.backend.borrow().trace.is_empty());
+    assert!(!h.backend.borrow().revoked);
+    let op = h.vault.create().expect("never-polled reservation restored");
+    h.vault.revoke();
+    drop(op);
+    h.poisoned();
+    assert_eq!(h.entropy.get(), 0);
+    assert_eq!(h.live.reads.get(), 0);
+    assert!(h.backend.borrow().jobs.is_empty());
+}
+fn target(h: &Harness, kind: u8) -> Op {
+    match kind {
+        0 => h.vault.create().expect("create"),
+        1 => {
+            let s = h.statement(&h.descriptor());
+            h.vault.reserve(s.purpose, &s).expect("reserve")
+        }
+        _ => {
+            h.reserved();
+            h.vault.begin(Request::Synthetic).expect("synthetic")
+        }
+    }
+}
+pub(super) fn cancellations() {
+    for kind in 0..3 {
+        let baseline = Harness::ordinary();
+        let op = target(&baseline, kind);
+        let before = baseline.backend.borrow().trace.len();
+        drive(&baseline, op).expect("baseline succeeds");
+        let steps = baseline.backend.borrow().trace[before..]
+            .iter()
+            .filter(|(_, p)| *p != Phase::Queued)
+            .count();
+        for steps_before_drop in 0..=steps {
+            let h = Harness::ordinary();
+            let mut op = Box::pin(target(&h, kind));
+            assert!(poll(op.as_mut()).is_pending());
+            for step in 0..steps_before_drop {
+                assert!(h.backend.borrow_mut().advance());
+                if step + 1 < steps_before_drop {
+                    assert!(poll(op.as_mut()).is_pending());
+                }
+            }
+            drop(op);
+            h.poisoned();
+            let held = h.backend.borrow().fence;
+            let mut cleanup = Box::pin(h.vault.quiesce_and_release());
+            if h.backend.borrow().unterminal() {
+                assert!(poll(cleanup.as_mut()).is_pending());
+                assert_eq!(h.backend.borrow().fence, held);
+            }
+            while h.backend.borrow().unterminal() {
+                assert!(h.backend.borrow_mut().advance());
+            }
+            assert!(matches!(poll(cleanup.as_mut()), Poll::Ready(Ok(()))));
+            assert!(h.backend.borrow().fence.is_none());
+            h.poisoned();
+        }
+    }
+}
+pub(super) fn revoke_final() {
+    let h = Harness::ordinary();
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    until(&h, &mut op, Kind::Readback, Phase::Terminal);
+    assert!(h.backend.borrow_mut().advance()); // readback is complete, reply not polled
+    h.vault.revoke();
+    assert!(matches!(
+        poll(op.as_mut()),
+        Poll::Ready(Err(Failure::Revoked))
+    ));
+    h.poisoned();
+    assert!(h.observe().is_ok());
+    let h = Harness::ordinary();
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    until(&h, &mut op, Kind::Readback, Phase::Terminal);
+    assert!(h.backend.borrow_mut().advance());
+    let authority = Rc::clone(&h.vault.0);
+    // Trigger on the outward admission, after the readback continuation checked
+    // its clock. A successful callback cannot override the revoked state.
+    h.live.callback_after.set(h.live.reads.get() + 2);
+    h.live.callback.replace(Some(Box::new(move || {
+        authority.status.set(Status::Revoked);
+    })));
+    assert!(matches!(
+        poll(op.as_mut()),
+        Poll::Ready(Err(
+            Failure::Revoked | Failure::Storage(StoreError::LeaseLost)
+        ))
+    ));
+    h.poisoned();
+}
+pub(super) fn cleanup_cancellation() {
+    let h = Harness::ordinary();
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    until(&h, &mut op, Kind::Commit, Phase::Queued);
+    let held = h.backend.borrow().fence;
+    drop(op);
+    let mut cleanup = Box::pin(h.vault.quiesce_and_release());
+    assert!(poll(cleanup.as_mut()).is_pending());
+    drop(cleanup);
+    assert_eq!(h.backend.borrow().fence, held);
+    assert!(h.backend.borrow_mut().advance()); // queued work can still commit
+    assert!(!h.backend.borrow().writes.is_empty());
+    assert_eq!(h.backend.borrow().fence, held);
+    let mut cleanup = Box::pin(h.vault.quiesce_and_release());
+    assert!(poll(cleanup.as_mut()).is_pending());
+    assert!(h.backend.borrow_mut().advance()); // actual terminal callback
+    assert!(matches!(poll(cleanup.as_mut()), Poll::Ready(Ok(()))));
+    assert!(h.backend.borrow().fence.is_none());
+    h.poisoned();
+}
+pub(super) fn ack_and_readback() {
+    for fault in [
+        Fault::OldOperationAck,
+        Fault::WrongFenceAck,
+        Fault::ForeignAck,
+        Fault::WrongDigestAck,
+        Fault::ForeignAcquire,
+        Fault::OversizedReadback,
+        Fault::TamperReadback,
+        Fault::MissingReadback,
+    ] {
+        let h = Harness::ordinary();
+        h.backend.borrow_mut().fault = fault;
+        let error = drive(&h, h.vault.create().expect("create")).unwrap_err();
+        assert!(matches!(
+            error,
+            Failure::Ack | Failure::Identity | Failure::Encoding | Failure::Readback
+        ));
+        h.poisoned();
+        if fault == Fault::ForeignAcquire {
+            assert_eq!(h.entropy.get(), 0);
+            assert!(h.backend.borrow().writes.is_empty());
+        }
+    }
+}
+pub(super) fn uncertain() {
+    for fault in [
+        Fault::NotSubmitted,
+        Fault::Abort,
+        Fault::UnknownAfterCommit,
+        Fault::WrongErrorOperation,
+    ] {
+        let h = Harness::ordinary();
+        h.backend.borrow_mut().fault = fault;
+        let error = drive(&h, h.vault.create().expect("create")).unwrap_err();
+        h.poisoned();
+        match fault {
+            Fault::NotSubmitted => {
+                assert!(matches!(
+                    error,
+                    Failure::Storage(StoreError::ConfirmedNotWritten(_, NotWritten::NotSubmitted))
+                ));
+                assert!(h.backend.borrow().writes.is_empty());
+            }
+            Fault::Abort => {
+                assert!(matches!(
+                    error,
+                    Failure::Storage(StoreError::ConfirmedNotWritten(
+                        _,
+                        NotWritten::TerminalAbort
+                    ))
+                ));
+                assert!(h.backend.borrow().writes.is_empty());
+            }
+            _ => {
+                assert!(matches!(
+                    error,
+                    Failure::Storage(StoreError::OutcomeUnknown(_))
+                ));
+                assert!(!h.backend.borrow().writes.is_empty());
+            }
+        }
+    }
+    let h = Harness::ordinary();
+    h.backend.borrow_mut().fault = Fault::LostReply;
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    until(&h, &mut op, Kind::Commit, Phase::Delivered);
+    assert!(poll(op.as_mut()).is_pending());
+    drop(op);
+    h.poisoned();
+    assert!(h.observe().is_ok());
+}
+pub(super) fn atomic_fences() {
+    for fault in [Fault::StaleFence, Fault::StaleRevision] {
+        let h = Harness::ordinary();
+        h.backend.borrow_mut().fault = fault;
+        let error = drive(&h, h.vault.create().expect("create")).unwrap_err();
+        assert!(matches!(
+            error,
+            Failure::Storage(StoreError::LeaseLost | StoreError::Conflict)
+        ));
+        assert!(h.backend.borrow().writes.is_empty());
+        h.poisoned();
+        drive(&h, h.vault.quiesce_and_release()).expect("cleanup");
+        if fault == Fault::StaleFence {
+            assert_eq!(h.backend.borrow().fence, Some([88; 32]));
+        }
+    }
+    let h = Harness::ordinary();
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    until(&h, &mut op, Kind::Acquire, Phase::Applied);
+    drop(op);
+    drive(&h, h.vault.quiesce_and_release()).expect("drain acquisition");
+    // A fresh capability after supervised shutdown sees the orphaned namespace.
+    // Reset only the fake process revocation, never its retained storage state.
+    h.backend.borrow_mut().revoked = false;
+    let fresh = Vault::new(
+        FakeStore(Rc::clone(&h.backend)),
+        Rc::clone(&h.live),
+        h.session.clone(),
+        1,
+        Zeroizing::new([4; 32]),
+        Rng::new(Rc::new(Cell::new(0))),
+    );
+    assert!(matches!(
+        drive(&h, fresh.create().expect("fresh call")),
+        Err(Failure::Storage(StoreError::Conflict))
+    ));
+    assert_eq!(h.entropy.get(), 0);
+}
+pub(super) fn fresh_context() {
+    for kind in 0..3 {
+        let baseline = Harness::ordinary();
+        let op = target(&baseline, kind);
+        let before = baseline.backend.borrow().trace.len();
+        drive(&baseline, op).expect("baseline");
+        let steps = baseline.backend.borrow().trace[before..]
+            .iter()
+            .filter(|(_, p)| *p != Phase::Queued)
+            .count();
+        for mutation in 0..4 {
+            for after in 0..=steps {
+                let h = Harness::ordinary();
+                let mut op = Box::pin(target(&h, kind));
+                assert!(poll(op.as_mut()).is_pending());
+                for step in 0..after {
+                    assert!(h.backend.borrow_mut().advance());
+                    if step + 1 < after {
+                        assert!(poll(op.as_mut()).is_pending());
+                    }
+                }
+                let mut value = h.live.value.get();
+                match mutation {
+                    0 => value.now = 99,
+                    1 => value.now = 1000,
+                    2 => value.generation += 1,
+                    _ => value.session = [99; 32],
+                };
+                h.live.value.set(value);
+                let error = drive(&h, op).unwrap_err();
+                assert!(matches!(error, Failure::Clock | Failure::Identity));
+                h.poisoned();
+            }
+        }
+    }
+    let h = Harness::ordinary();
+    h.reserved();
+    let mut op = Box::pin(h.vault.begin(Request::Synthetic).expect("synthetic"));
+    until(&h, &mut op, Kind::Commit, Phase::Applied);
+    let mut value = h.live.value.get();
+    value.now = 900;
+    h.live.value.set(value);
+    assert_eq!(drive(&h, op).unwrap_err(), Failure::Clock);
+    h.poisoned();
+    let observed = h.observe().expect("expired observation remains read only");
+    assert_eq!(observed.operations[0].state, OperationState::EffectUnknown);
+    assert!(!observed.funding_ready());
+}
+pub(super) fn ciphertext_binding() {
+    let h = Harness::ordinary();
+    let d = h.descriptor();
+    let s = h.statement(&d);
+    let original = h.backend.borrow().record.clone().expect("record");
+    let mut modified = original.clone();
+    modified[24] ^= 1;
+    h.backend.borrow_mut().record = Some(modified);
+    assert!(h.observe().is_err());
+    assert!(matches!(
+        drive(&h, h.vault.reserve(s.purpose, &s).expect("reserve call")),
+        Err(Failure::Revision)
+    ));
+    h.poisoned();
+    h.backend.borrow_mut().record = Some(original);
+    assert!(h.observe().is_ok());
+    h.poisoned(); // Authentic rollback cannot restore authority.
+    assert!(NextRecord::new(vec![0; 39]).is_none());
+    assert!(NextRecord::new(vec![0; checkpoint::MAX_CHECKPOINT_BYTES + 1]).is_none());
+}
+
+/// Fixed scenarios only, no caller-provided identity, scalar, bytes or storage.
+pub(super) fn handle_drop() {
+    let h = Harness::ordinary();
+    let mut op = Box::pin(h.vault.create().expect("create"));
+    assert!(poll(op.as_mut()).is_pending());
+    let backend = Rc::clone(&h.backend);
+    let entropy = Rc::clone(&h.entropy);
+    drop(h);
+    assert!(backend.borrow().revoked);
+    // The outstanding acquisition belongs to the supervisor, not the handle.
+    while backend.borrow_mut().advance() {}
+    assert!(matches!(poll(op.as_mut()), Poll::Ready(Err(_))));
+    assert_eq!(entropy.get(), 0);
+    assert!(backend.borrow().writes.is_empty());
+}
+
+/// Fixed scenarios only, no caller-provided identity, scalar, bytes or storage.
+pub fn run_synthetic_case(case: u32) -> bool {
+    match case {
+        1 => success(),
+        2 => unpolled(),
+        3 => cancellations(),
+        4 => revoke_final(),
+        5 => ack_and_readback(),
+        6 => uncertain(),
+        7 => atomic_fences(),
+        8 => fresh_context(),
+        9 => ciphertext_binding(),
+        10 => cleanup_cancellation(),
+        11 => handle_drop(),
+        _ => return false,
+    };
+    true
+}

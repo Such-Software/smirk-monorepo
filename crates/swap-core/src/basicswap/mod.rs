@@ -25,6 +25,11 @@ mod outbound;
 pub mod outbox;
 #[cfg(feature = "basicswap-protocol-vault")]
 pub mod protocol_vault;
+#[cfg(feature = "basicswap-protocol-vault")]
+#[allow(dead_code)] // Internal core has no production caller or platform adapter.
+mod protocol_vault_async;
+#[cfg(feature = "basicswap-protocol-vault-async-fixtures")]
+pub use protocol_vault_async::fixture::run_synthetic_case as async_vault_synthetic_case;
 mod publication;
 mod routes;
 #[cfg(feature = "basicswap-secret-capsule")]

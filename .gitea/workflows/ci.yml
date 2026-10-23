@@ -224,6 +224,16 @@ jobs:
           cargo clippy --locked -p swap-core --features basicswap-protocol-vault --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --features basicswap-protocol-vault --target wasm32-unknown-unknown --no-deps -- -D warnings
 
+      - name: Closed async protocol vault scheduler and synthetic WASM (fundless)
+        run: |
+          ulimit -c 0
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault-async-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault-async-fixtures --target wasm32-unknown-unknown --no-deps -- -D warnings
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-protocol-vault-async/Cargo.toml
+          node scripts/basicswap-protocol-vault-async-wasm.mjs crates/swap-core/tests/wasm-protocol-vault-async/target/wasm32-unknown-unknown/release/basicswap_protocol_vault_async_wasm_fixture.wasm
+
       - name: Closed B2 arithmetic and synthetic WASM (fundless)
         run: |
           ulimit -c 0

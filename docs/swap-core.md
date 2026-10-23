@@ -879,3 +879,31 @@ SMIRK_CAPSULE_REFERENCE_PYTHON=/path/to/pinned-venv/bin/python \
 `VerifiedNegotiatedDleag::checked_at` records the verification clock;
 `valid_until` carries the assembly's actual shortest expiry. Neither value
 means continuing authorization or runtime health.
+
+## Internal asynchronous vault core
+
+The default-off protocol-vault feature also compiles a private async core. It has
+no application entrypoint, platform storage adapter, signing producer or funding
+permission. The existing synchronous vault, B2 statements and platform stores are
+unchanged. The async checkpoint has a separate format, with no migration or
+authoring reopen. Authenticated observation cannot establish backup freshness.
+
+Beginning an operation reserves the handle before returning its future. Dropping
+that future without polling returns only the in-memory reservation, with no
+entropy, context or store work. Revocation prevents that restoration. Once polled,
+any cancellation or error poisons authoring. A successful operation requires an
+operation-bound terminal commit acknowledgement, exact authenticated readback and
+fresh session, generation, fence and clock checks before releasing any result.
+
+The combined store contract owns an opaque nonclone grant and requires atomic
+fence plus ciphertext-revision comparison. An adapter supervisor must retain
+queued work independently of a canceled caller, and release only its own fence
+after terminal outcomes. No-submission and terminal-abort evidence are distinct
+from an uncertain commit. Dropping a future does not prove asynchronous cleanup.
+
+The explicit non-release `basicswap-protocol-vault-async-fixtures` feature exposes
+only fixed synthetic scenario IDs. Native tests and a no-import, memory-bounded
+WASM fixture step through enqueue, effect, terminal callback and reply delivery.
+They cover cancellation, stale fences, malformed acknowledgements, uncertain
+writes and clock/session changes. They do not qualify filesystem or IndexedDB
+durability, browser suspension, process recovery or packaged wallet custody.

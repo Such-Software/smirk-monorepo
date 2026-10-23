@@ -1,0 +1,626 @@
+//! Internal async custody experiment. No platform adapter, application entrypoint,
+//! authoring reopen, producer or funding capability. Sync vault/B2 are unchanged.
+#[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+pub(super) mod fixture;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    checkpoint,
+    otves_statement::{BoundStatement, Purpose, PROFILE_VERSION},
+    protocol_vault::{
+        ImmutableSession, Observation, OperationSnapshot, OperationState, SessionDescriptor,
+    },
+};
+use k256::{ecdsa::SigningKey, elliptic_curve::rand_core::CryptoRngCore};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll},
+};
+use store::{AsyncFencedStore, LeaseGrant, Namespace, NextRecord, OperationId, StoreError};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    Busy,
+    Poisoned,
+    Revoked,
+    NotInitialized,
+    AlreadyInitialized,
+    Identity,
+    Clock,
+    Statement,
+    Reserved,
+    Revision,
+    Encoding,
+    Entropy,
+    Readback,
+    Ack,
+    OperationFinished,
+    Storage(StoreError),
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Clone, Copy)]
+struct LiveObservation {
+    session: [u8; 32],
+    generation: u64,
+    now: u64,
+}
+trait LiveContext {
+    fn observe(&self) -> Result<LiveObservation>;
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    purpose: Purpose,
+    statement: Vec<u8>,
+    digest: [u8; 32],
+    checked_at: u64,
+    deadline: u64,
+    state: OperationState,
+    bytes: Vec<u8>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct State {
+    version: u8,
+    session: [u8; 32],
+    revision: u64,
+    created_at: u64,
+    secret: Zeroizing<Vec<u8>>,
+    public: Vec<u8>,
+    entries: Vec<Entry>,
+}
+struct Engine<R> {
+    session: ImmutableSession,
+    generation: u64,
+    protector: Zeroizing<[u8; 32]>,
+    rng: R,
+    grant: Option<LeaseGrant>,
+    state: Option<State>,
+    revision: Option<[u8; 32]>,
+    last_now: u64,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Idle,
+    Reserved,
+    Poisoned,
+    Revoked,
+}
+struct Authority<S, C, R> {
+    store: S,
+    context: C,
+    engine: RefCell<Option<Engine<R>>>,
+    status: Cell<Status>,
+    sequence: Cell<u64>,
+}
+struct AsyncVault<S: AsyncFencedStore, C, R>(Rc<Authority<S, C, R>>);
+impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
+    fn drop(&mut self) {
+        self.0.status.set(Status::Revoked);
+        self.0.store.revoke();
+        self.0.engine.borrow_mut().take();
+    }
+}
+enum Request {
+    Create,
+    Reserve {
+        purpose: Purpose,
+        statement_purpose: Purpose,
+        bytes: Vec<u8>,
+        session: [u8; 32],
+        key: [u8; 33],
+        checked_at: u64,
+        deadline: u64,
+    },
+    #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+    Synthetic,
+}
+#[derive(Debug)]
+enum PublicResult {
+    Created(SessionDescriptor),
+    Reserved(OperationSnapshot),
+    #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+    Synthetic(Vec<u8>),
+}
+type Running<R> = Pin<Box<dyn Future<Output = (Engine<R>, Result<PublicResult>)>>>;
+struct Operation<S: AsyncFencedStore, C, R> {
+    authority: Rc<Authority<S, C, R>>,
+    engine: Option<Engine<R>>,
+    request: Option<Request>,
+    running: Option<Running<R>>,
+    started: bool,
+    finished: bool,
+}
+// Only the boxed future is pinned. Moving this owner never moves its allocation.
+impl<S: AsyncFencedStore, C, R> Unpin for Operation<S, C, R> {}
+
+fn hash(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+fn aad(session: &ImmutableSession) -> Vec<u8> {
+    // Separate storage format. This is not a change to B2 or a protocol nonce domain.
+    let mut bytes = b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v1\0".to_vec();
+    bytes.extend_from_slice(&session.digest());
+    bytes
+}
+fn bounded(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if !(40..=checkpoint::MAX_CHECKPOINT_BYTES).contains(&bytes.len()) {
+        return Err(Failure::Encoding);
+    }
+    Ok(bytes)
+}
+fn decode(bytes: &[u8], key: &[u8; 32], session: &ImmutableSession) -> Result<State> {
+    let state: State =
+        checkpoint::decode(bytes, key, &aad(session)).map_err(|_| Failure::Encoding)?;
+    if state.version != 1
+        || state.session != session.digest()
+        || state.revision == 0
+        || state.created_at >= session.deadline
+        || state.entries.len() > 1
+    {
+        return Err(Failure::Identity);
+    }
+    let signing = SigningKey::from_slice(&state.secret).map_err(|_| Failure::Identity)?;
+    if signing.verifying_key().to_encoded_point(true).as_bytes() != state.public {
+        return Err(Failure::Identity);
+    }
+    for entry in &state.entries {
+        if entry.purpose.role() != session.role
+            || entry.digest != hash(&entry.statement)
+            || !super::otves_statement::stored_shape(&entry.statement)
+            || entry.checked_at < state.created_at
+            || entry.deadline > session.deadline
+            || entry.checked_at >= entry.deadline
+            || entry.bytes.len() > 128 * 1024
+            || (entry.state == OperationState::Reserved && !entry.bytes.is_empty())
+            || (matches!(
+                entry.state,
+                OperationState::Materialized | OperationState::Observed
+            ) && entry.bytes.is_empty())
+        {
+            return Err(Failure::Identity);
+        }
+    }
+    Ok(state)
+}
+fn descriptor(state: &State, session: &ImmutableSession) -> SessionDescriptor {
+    SessionDescriptor {
+        session: session.clone(),
+        signing_public_key: state.public.as_slice().try_into().expect("validated key"),
+        created_at: state.created_at,
+    }
+}
+fn snapshot(state: &State, entry: &Entry) -> OperationSnapshot {
+    OperationSnapshot {
+        slot: entry.purpose,
+        statement_digest: entry.digest,
+        key_reference: hash(&state.public),
+        profile: PROFILE_VERSION,
+        state: entry.state,
+        public_bytes: entry.bytes.clone(),
+    }
+}
+impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
+    fn id(&self) -> Result<OperationId> {
+        let next = self
+            .sequence
+            .get()
+            .checked_add(1)
+            .ok_or(Failure::Revision)?;
+        self.sequence.set(next);
+        Ok(OperationId(next))
+    }
+    fn guard(&self, engine: &mut Engine<R>) -> Result<u64> {
+        if self.status.get() == Status::Revoked {
+            return Err(Failure::Revoked);
+        }
+        let observed = self.context.observe()?;
+        if observed.session != engine.session.digest() || observed.generation != engine.generation {
+            return Err(Failure::Identity);
+        }
+        if observed.now < engine.last_now || observed.now >= engine.session.deadline {
+            return Err(Failure::Clock);
+        }
+        if let Some(entry) = engine.state.as_ref().and_then(|s| s.entries.first()) {
+            if observed.now < entry.checked_at || observed.now >= entry.deadline {
+                return Err(Failure::Clock);
+            }
+        }
+        if let Some(grant) = &engine.grant {
+            if grant.namespace() != Namespace(engine.session.digest()) {
+                return Err(Failure::Identity);
+            }
+            self.store.check_live(grant).map_err(Failure::Storage)?;
+        }
+        // A context or supervisor callback may revoke synchronously. Never let
+        // its successful return turn a revoked handle back into an idle one.
+        if self.status.get() == Status::Revoked {
+            return Err(Failure::Revoked);
+        }
+        engine.last_now = observed.now;
+        Ok(observed.now)
+    }
+    fn fail(&self) {
+        if self.status.get() != Status::Revoked {
+            self.status.set(Status::Poisoned);
+        }
+        self.store.revoke();
+    }
+    fn resumed<T>(
+        &self,
+        engine: &mut Engine<R>,
+        id: OperationId,
+        response: store::StoreResult<T>,
+    ) -> Result<T> {
+        // Observe every continuation, including failures. A failed operation's
+        // own storage cause stays intact; it still poisons the authoring handle.
+        let live = self.guard(engine);
+        let value = response.map_err(|error| {
+            Failure::Storage(match error {
+                StoreError::ConfirmedNotWritten(other, _) | StoreError::OutcomeUnknown(other)
+                    if other != id =>
+                {
+                    StoreError::OutcomeUnknown(id)
+                }
+                other => other,
+            })
+        })?;
+        live?;
+        Ok(value)
+    }
+}
+impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore + 'static>
+    AsyncVault<S, C, R>
+{
+    fn new(
+        store: S,
+        context: C,
+        session: ImmutableSession,
+        generation: u64,
+        protector: Zeroizing<[u8; 32]>,
+        rng: R,
+    ) -> Self {
+        Self(Rc::new(Authority {
+            store,
+            context,
+            engine: RefCell::new(Some(Engine {
+                session,
+                generation,
+                protector,
+                rng,
+                grant: None,
+                state: None,
+                revision: None,
+                last_now: 0,
+            })),
+            status: Cell::new(Status::Idle),
+            sequence: Cell::new(0),
+        }))
+    }
+    fn begin(&self, request: Request) -> Result<Operation<S, C, R>> {
+        match self.0.status.get() {
+            Status::Reserved => return Err(Failure::Busy),
+            Status::Poisoned => return Err(Failure::Poisoned),
+            Status::Revoked => return Err(Failure::Revoked),
+            Status::Idle => {}
+        }
+        let engine = self.0.engine.borrow_mut().take().ok_or(Failure::Busy)?;
+        self.0.status.set(Status::Reserved);
+        Ok(Operation {
+            authority: Rc::clone(&self.0),
+            engine: Some(engine),
+            request: Some(request),
+            running: None,
+            started: false,
+            finished: false,
+        })
+    }
+    fn create(&self) -> Result<Operation<S, C, R>> {
+        self.begin(Request::Create)
+    }
+    fn reserve(&self, purpose: Purpose, statement: &BoundStatement) -> Result<Operation<S, C, R>> {
+        self.begin(Request::Reserve {
+            purpose,
+            statement_purpose: statement.purpose,
+            bytes: statement.bytes.clone(),
+            session: statement.session,
+            key: statement.key,
+            checked_at: statement.checked_at,
+            deadline: statement.deadline,
+        })
+    }
+    fn revoke(&self) {
+        self.0.status.set(Status::Revoked);
+        self.0.store.revoke();
+        self.0.engine.borrow_mut().take();
+    }
+    async fn quiesce_and_release(&self) -> Result<()> {
+        self.revoke();
+        self.0
+            .store
+            .quiesce_and_release()
+            .await
+            .map_err(Failure::Storage)
+    }
+    fn funding_ready() -> bool {
+        false
+    }
+}
+impl<S: AsyncFencedStore, C, R> Drop for Operation<S, C, R> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if !self.started && self.authority.status.get() == Status::Reserved {
+            // Never-polled cancellation performed no entropy, store or context work.
+            self.authority.engine.replace(self.engine.take());
+            self.authority.status.set(Status::Idle);
+        } else {
+            if self.authority.status.get() != Status::Revoked {
+                self.authority.status.set(Status::Poisoned);
+            }
+            self.authority.store.revoke();
+        }
+    }
+}
+impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore + 'static> Future
+    for Operation<S, C, R>
+{
+    type Output = Result<PublicResult>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if this.finished {
+            return Poll::Ready(Err(Failure::OperationFinished));
+        }
+        if !this.started {
+            this.started = true;
+            if this.authority.status.get() != Status::Revoked {
+                this.authority.status.set(Status::Poisoned);
+            }
+            let authority = Rc::clone(&this.authority);
+            let mut engine = this.engine.take().expect("operation owns engine");
+            let request = this.request.take().expect("operation owns request");
+            this.running = Some(Box::pin(async move {
+                let result = execute(&authority, &mut engine, request).await;
+                (engine, result)
+            }));
+        }
+        match this
+            .running
+            .as_mut()
+            .expect("started future")
+            .as_mut()
+            .poll(cx)
+        {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready((mut engine, result)) => {
+                this.finished = true;
+                this.running = None;
+                let result = result.and_then(|value| {
+                    this.authority.guard(&mut engine)?;
+                    Ok(value)
+                });
+                match result {
+                    Ok(value) => {
+                        this.authority.engine.replace(Some(engine));
+                        this.authority.status.set(Status::Idle);
+                        Poll::Ready(Ok(value))
+                    }
+                    Err(error) => {
+                        this.authority.fail();
+                        Poll::Ready(Err(error))
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn load_current<S: AsyncFencedStore, C: LiveContext, R>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+) -> Result<()> {
+    a.guard(e)?;
+    let id = a.id()?;
+    let response = a
+        .store
+        .load_under_grant(e.grant.as_ref().ok_or(Failure::NotInitialized)?, id)
+        .await;
+    let raw = a.resumed(e, id, response)?;
+    let raw = raw.map(bounded).transpose()?;
+    if raw.as_deref().map(hash) != e.revision {
+        return Err(Failure::Revision);
+    }
+    Ok(())
+}
+async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+) -> Result<()> {
+    load_current(a, e).await?;
+    let state = e.state.as_mut().ok_or(Failure::NotInitialized)?;
+    state.revision = state.revision.checked_add(1).ok_or(Failure::Revision)?;
+    let revision = state.revision;
+    let raw = checkpoint::encode(state, &e.protector, &aad(&e.session), &mut e.rng)
+        .map_err(|_| Failure::Encoding)?;
+    let expected = hash(&raw);
+    let next = NextRecord::new(raw.clone()).ok_or(Failure::Encoding)?;
+    a.guard(e)?;
+    let id = a.id()?;
+    let response = a
+        .store
+        .compare_replace(
+            e.grant.as_ref().ok_or(Failure::NotInitialized)?,
+            id,
+            e.revision,
+            next,
+        )
+        .await;
+    let ack = a.resumed(e, id, response)?;
+    if !ack.matches(
+        e.grant.as_ref().ok_or(Failure::NotInitialized)?,
+        id,
+        expected,
+    ) {
+        return Err(Failure::Ack);
+    }
+    let id = a.id()?;
+    let response = a
+        .store
+        .readback_under_grant(e.grant.as_ref().ok_or(Failure::NotInitialized)?, id)
+        .await;
+    let actual = a.resumed(e, id, response)?;
+    let actual = bounded(actual)?;
+    if actual != raw {
+        return Err(Failure::Readback);
+    }
+    let verified = decode(&actual, &e.protector, &e.session)?;
+    if verified.revision != revision
+        || verified.public != e.state.as_ref().ok_or(Failure::NotInitialized)?.public
+    {
+        return Err(Failure::Identity);
+    }
+    e.state = Some(verified);
+    e.revision = Some(expected);
+    Ok(())
+}
+async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+    request: Request,
+) -> Result<PublicResult> {
+    a.guard(e)?;
+    match request {
+        Request::Create => {
+            if e.state.is_some() || e.grant.is_some() {
+                return Err(Failure::AlreadyInitialized);
+            }
+            let id = a.id()?;
+            let response = a
+                .store
+                .acquire_create(Namespace(e.session.digest()), id)
+                .await;
+            let grant = a.resumed(e, id, response)?;
+            e.grant = Some(grant);
+            let created_at = a.guard(e)?;
+            load_current(a, e).await?;
+            let mut secret = Zeroizing::new([0; 32]);
+            let mut public = None;
+            for _ in 0..1024 {
+                e.rng
+                    .try_fill_bytes(secret.as_mut())
+                    .map_err(|_| Failure::Entropy)?;
+                if let Ok(key) = SigningKey::from_slice(secret.as_ref()) {
+                    public = Some(
+                        key.verifying_key()
+                            .to_encoded_point(true)
+                            .as_bytes()
+                            .to_vec(),
+                    );
+                    break;
+                }
+            }
+            e.state = Some(State {
+                version: 1,
+                session: e.session.digest(),
+                revision: 0,
+                created_at,
+                secret: Zeroizing::new(secret.to_vec()),
+                public: public.ok_or(Failure::Entropy)?,
+                entries: Vec::new(),
+            });
+            persist(a, e).await?;
+            Ok(PublicResult::Created(descriptor(
+                e.state.as_ref().ok_or(Failure::NotInitialized)?,
+                &e.session,
+            )))
+        }
+        Request::Reserve {
+            purpose,
+            statement_purpose,
+            bytes,
+            session,
+            key,
+            checked_at,
+            deadline,
+        } => {
+            load_current(a, e).await?;
+            let state = e.state.as_mut().ok_or(Failure::NotInitialized)?;
+            if session != e.session.digest()
+                || key.as_slice() != state.public
+                || purpose != statement_purpose
+                || purpose.role() != e.session.role
+                || checked_at > e.last_now
+                || e.last_now >= deadline
+                || deadline > e.session.deadline
+                || checked_at < state.created_at
+                || !super::otves_statement::stored_shape(&bytes)
+            {
+                return Err(Failure::Statement);
+            }
+            if !state.entries.is_empty() {
+                return Err(Failure::Reserved);
+            }
+            state.entries.push(Entry {
+                purpose,
+                digest: hash(&bytes),
+                statement: bytes,
+                checked_at,
+                deadline,
+                state: OperationState::Reserved,
+                bytes: Vec::new(),
+            });
+            persist(a, e).await?;
+            let state = e.state.as_ref().ok_or(Failure::NotInitialized)?;
+            Ok(PublicResult::Reserved(snapshot(state, &state.entries[0])))
+        }
+        #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+        Request::Synthetic => {
+            let entry = e
+                .state
+                .as_mut()
+                .and_then(|s| s.entries.first_mut())
+                .ok_or(Failure::NotInitialized)?;
+            if entry.state != OperationState::Reserved {
+                return Err(Failure::Reserved);
+            }
+            entry.state = OperationState::EffectUnknown;
+            persist(a, e).await?;
+            // Fixed inert bytes only. There is no closure, signer or producer API.
+            let bytes = b"async storage fixture, not a protocol message".to_vec();
+            let entry = &mut e.state.as_mut().ok_or(Failure::NotInitialized)?.entries[0];
+            entry.bytes = bytes.clone();
+            entry.state = OperationState::Materialized;
+            persist(a, e).await?;
+            Ok(PublicResult::Synthetic(bytes))
+        }
+    }
+}
+async fn open_observation<S: AsyncFencedStore>(
+    store: &S,
+    protector: &Zeroizing<[u8; 32]>,
+    expected: &ImmutableSession,
+) -> Result<Observation> {
+    let bytes = bounded(
+        store
+            .open_observation(Namespace(expected.digest()), OperationId(1))
+            .await
+            .map_err(Failure::Storage)?,
+    )?;
+    let state = decode(&bytes, protector, expected)?;
+    Ok(Observation {
+        session: descriptor(&state, expected),
+        revision: state.revision,
+        operations: state.entries.iter().map(|e| snapshot(&state, e)).collect(),
+    })
+}
