@@ -183,6 +183,27 @@ wallet's own temporary storage. A pass is emitted after cleanup. Unknown owned
 process or database cleanup retains the fixture and refuses. Do not invoke
 this lane with an owner profile, existing-wallet inputs or a production environment.
 
+## Grin transfers
+
+The fundless Grin persistence lane uses actual wallet custody, IndexedDB and
+Web Locks in Chromium and Firefox. It covers competing tabs, namespace isolation,
+exact signed-artifact retention, duplicate submission suppression, uncertain
+commits and native transaction aborts. It uses fresh synthetic wallets and makes
+no backend or chain calls:
+
+```sh
+E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
+```
+
+These tests qualify the initiator storage component. They do not qualify the UI,
+responder exports, Grim interoperability, Tor delivery or funded transfers.
+Complete-transfer acceptance requires standard sends and invoices in both
+directions between the default and moon.vote backends, plus a pinned independent
+wallet peer. Manual Slatepacks can cross backend boundaries. Automatic Tor
+receipt requires a compatible receiver; Tor connectivity alone is insufficient.
+Failed delivery must preserve the original exchange for fallback and exact-byte
+retry. Public-backend funded execution is separate from this CI lane.
+
 ## BasicSwap native swaps: v0.3.2 qualification
 
 BasicSwap has two separate gates: implemented fundless source integration, and

@@ -1,30 +1,20 @@
 /**
- * Grin wallet API methods: scan (balance + spendable UTXOs), broadcast,
- * address→user discovery, and the slatepack relay mailbox.
+ * Grin scan, transaction broadcast, address discovery and Slatepack relay API.
+ * Spending keys and signing remain client-side. The scan service uses a
+ * view-only rewind credential; grin-lws persists that credential, matching
+ * output amounts and derivation paths, spent state and scan cursors.
+ * The forwarding API does not make this full service path stateless.
  *
- * Grin on the v3 backend is NON-CUSTODIAL and nearly stateless: there is NO
- * server-side output store, balance endpoint, history, or output
- * lock/spend/record lifecycle. The client owns output state; the backend only:
+ * `POST /wallet/grin/scan` returns scan-derived balance and spendable outputs.
+ * `GET /wallet/grin/height` supplies the node tip for maturity checks.
+ * `POST /wallet/grin/broadcast` relays a finalized transaction to the node.
+ * Address discovery maps registered Slatepack addresses to local recipients.
  *
- *   - `POST /wallet/grin/scan`: rewinds the UTXO set with the wallet's
- *     `rewind_hash` (a view-only credential) and returns the matching outputs.
- *     Stores nothing. This is the SOURCE OF TRUTH for balance + spendable inputs.
- *   - `GET  /wallet/grin/height`: chain tip (for maturity math).
- *   - `POST /wallet/grin/broadcast {tx}`: relays a finalized tx to the node.
- *   - `GET  /wallet/grin/address/{addr}/user`: resolve a bech32 grin address to
- *     its registered owner (user_id + npub) for send routing.
- *
- * The slatepack relay (`/wallet/grin/relay/*`) is a same-instance convenience
- * mailbox: instead of copy/pasting slatepacks out-of-band, the sender posts to
- * `relay/create` and the recipient pulls from `relay/pending`. The relay never
- * sees plaintext: slatepacks are encrypted to the recipient's slatepack
- * address. v3 keys every entry on its `slate_id` and identifies the caller from
- * the bearer token.
- *
- * The custodial surface (getGrinUserBalance / getGrinOutputs / record / lock /
- * unlock / spend / recordGrinTransaction / updateGrinTransaction / scanUnspent /
- * registerGrinAddress) was deleted: those endpoints 404 on v3. Balance +
- * recovery now come from `scan`; address registration moved to `POST /keys`.
+ * `/wallet/grin/relay/*` is an instance-local mailbox. It stores the submitted
+ * armored payload and delivery metadata, including the declared amount.
+ * Wallets encrypt addressed Slatepacks to the recipient; armor alone is not
+ * encryption. Manual Slatepacks can be exchanged across different backends.
+ * Relay delivery or cancellation does not prove chain submission or inclusion.
  */
 
 import { ApiClient, ApiResponse } from './client';

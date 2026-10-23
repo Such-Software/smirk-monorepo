@@ -78,6 +78,8 @@ import { encryptWithAad, decryptWithAad } from './crypto';
 import { WalletLtcSpendGate, LtcLedgerRefusal, ltcLedgerNamespace, ltcLedgerAad, validateLtcLedgerEnvelope, validateLtcLedgerSnapshot,
   type LtcSpendLease, type WalletLtcLedgerSnapshot, type WalletLtcLedgerEnvelope } from './payments/utxo-spend-ledger';
 
+import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, validateGrinSessionRecord, validateGrinSessionEnvelope, type GrinSessionCodec, type GrinSessionRecord, type GrinSessionEnvelope } from './payments/grin-session';
+
 export interface WalletLtcLedgerCodec {
   readonly fingerprint:string; readonly namespace:string;
   assertCurrent():void;
@@ -598,6 +600,61 @@ export class WalletKeystore {
         finally {
           bytes.fill(0);
         }
+      }),
+    });
+  }
+
+  /** Fixed Grin exchange purpose. Signing material stays in sealed session records. */
+  async captureGrinSessionCodec(wallet: UnlockedWallet): Promise<GrinSessionCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, namespace = grinSessionNamespace(fingerprint);
+    const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
+    const check = () => {
+      this.assertUnlockedWallet(wallet);
+      if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation || wallet.fingerprint !== fingerprint)
+        throw new GrinSessionRefusal('wallet_changed');
+    };
+    const stored = await this.loadKeystore(); check();
+    if (!stored || stored.fingerprint !== fingerprint) throw new GrinSessionRefusal('wallet_identity');
+    if (wallet.seed instanceof Uint8Array) {
+      if (wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint)
+        throw new GrinSessionRefusal('wallet_identity');
+    } else if (wallet.mnemonic) {
+      const seed = mnemonicToSeed(wallet.mnemonic);
+      try { if (bytesToHex(sha256(sha256(seed))) !== fingerprint) throw new GrinSessionRefusal('wallet_identity'); }
+      finally { seed.fill(0); }
+    } else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint) throw new GrinSessionRefusal('wallet_identity');
+    const use = <T>(operation: (key: Uint8Array) => T): T => {
+      check();
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/grin-exchange/v1', 'GRIN/mainnet');
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode('Smirk/wallet/GRIN/mainnet/exchange-key/v1\0'), 32);
+        const result = operation(key); check(); return result;
+      } finally { key?.fill(0); app.privateKey.fill(0); }
+    };
+    return Object.freeze({ fingerprint, namespace, signal, assertCurrent: check,
+      seal: (input: GrinSessionRecord) => use(key => {
+        const record = validateGrinSessionRecord(input, namespace);
+        const header = { schema: 1 as const, namespace, slateId: record.slateId, genesis: record.genesis, revision: record.revision };
+        const bytes = new TextEncoder().encode(JSON.stringify(record));
+        try { return { ...header, ciphertext: encryptWithAad(bytes, key, grinSessionAad(header)) }; }
+        finally { bytes.fill(0); }
+      }),
+      open: (input: GrinSessionEnvelope) => use(key => {
+        const envelope = validateGrinSessionEnvelope(input, namespace);
+        let bytes: Uint8Array;
+        try { bytes = decryptWithAad(envelope.ciphertext, key, grinSessionAad(envelope)); }
+        catch { throw new GrinSessionRefusal('authentication'); }
+        try {
+          let raw: unknown;
+          try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+          catch { throw new GrinSessionRefusal('schema'); }
+          const record = validateGrinSessionRecord(raw, namespace);
+          if (record.slateId !== envelope.slateId || record.genesis !== envelope.genesis || record.revision !== envelope.revision)
+            throw new GrinSessionRefusal('authentication');
+          return record;
+        } finally { bytes.fill(0); }
       }),
     });
   }
