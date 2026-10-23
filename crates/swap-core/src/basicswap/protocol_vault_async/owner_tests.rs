@@ -17,7 +17,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-pub(super) fn claim_json(mode: &str, descriptor: Option<String>) -> String {
+pub(super) fn claim_json(mode: &str, descriptor: Option<&str>) -> String {
     let proposal = serde_json::json!({"protocol_version":"7","coin_from":"3","coin_to":"9","amount_from":"101000","amount_to":"50000000000","min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":"7680","swap_type":"5","message_nets":"nostr","fee_from":"5000","fee_to":"10000000000","deadline":"10000"});
     serde_json::json!({"mode":mode,"walletScope32":hex::encode([1;32]),"approvalId32":hex::encode([2;32]),"backendIdentity32":hex::encode([3;32]),"session32":hex::encode([4;32]),"generation":"1","deadline":"10000","proposal":if mode=="create"{Some(proposal)}else{None},"descriptor":descriptor}).to_string()
 }
@@ -258,7 +258,7 @@ fn descriptor_is_recomputed_and_never_an_authoring_binding() {
     let b = binding();
     let raw = b.descriptor().json().unwrap();
     let observer =
-        OwnedStoreBinding::from_test_claim(&claim_json("observe", Some(raw.clone()))).unwrap();
+        OwnedStoreBinding::from_test_claim(&claim_json("observe", Some(raw.as_str()))).unwrap();
     assert!(observer.approval().is_none());
     assert_eq!(observer.namespace(), b.namespace());
     for (key, value) in [
@@ -303,7 +303,7 @@ fn actual_owned_codec_create_and_observation_keep_empty_delivery_state() {
     block_on(adapter.close()).unwrap();
     let o = OwnedStoreBinding::from_test_claim(&claim_json(
         "observe",
-        Some(b.descriptor().json().unwrap()),
+        Some(b.descriptor().json().unwrap().as_str()),
     ))
     .unwrap();
     let observed = block_on(Outbox::observe_owned(

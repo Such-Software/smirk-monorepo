@@ -238,7 +238,9 @@ mod tests {
             lock_time: LockTime::ZERO,
             input: vec![TxIn {
                 previous_output: OutPoint::new(
-                    bitcoin::Txid::from_byte_array(core::array::from_fn(|i| i as u8)),
+                    bitcoin::Txid::from_byte_array(core::array::from_fn(|i| {
+                        u8::try_from(i).unwrap()
+                    })),
                     1,
                 ),
                 script_sig: ScriptBuf::new(),
@@ -304,8 +306,8 @@ mod tests {
     #[test]
     fn fixed_width_encoding_vector_is_not_a_graph_derived_vout() {
         // Graph bounds cap derived vout at 255. This exercises only the encoding seam.
-        let graph = core::array::from_fn(|i| i as u8);
-        let txid = core::array::from_fn(|i| (63 - i) as u8);
+        let graph = core::array::from_fn(|i| u8::try_from(i).unwrap());
+        let txid = core::array::from_fn(|i| u8::try_from(63 - i).unwrap());
         let mut script = [0x42; 34];
         script[0] = 0;
         script[1] = 0x20;
