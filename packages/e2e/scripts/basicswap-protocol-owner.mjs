@@ -37,7 +37,9 @@ async function bytes(path, max) {
   try {
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     const before = await handle.stat({ bigint: true });
-    if (!before.isFile() || before.size <= 0n || before.size > BigInt(max)) throw new Error('Owner artifact size or kind refused.');
+    if (!before.isFile()) throw new Error('Owner artifact is not a regular file.');
+    if (before.size <= 0n) throw new Error('Owner artifact is empty.');
+    if (before.size > BigInt(max)) throw new Error(`Owner artifact exceeds size bound (${before.size} > ${max} bytes).`);
     const result = await handle.readFile(); const after = await handle.stat({ bigint: true });
     if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== after[key]) || BigInt(result.length) !== before.size) {
       throw new Error('Owner artifact changed while reading.');

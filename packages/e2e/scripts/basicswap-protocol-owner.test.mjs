@@ -42,7 +42,14 @@ test('artifact admission refuses missing, linked, oversized and invalid bytes be
     await assert.rejects(artifacts(path,path), /unavailable/);
     await rm(join(path, 'swap_core.js')); await writeFile(join(path, 'swap_core.js'), 'x');
     await truncate(join(path, 'swap_core.js'), 4 * 1024 * 1024 + 1);
-    await assert.rejects(artifacts(path,path), /size or kind/);
+    await assert.rejects(artifacts(path,path), error => {
+      safe(error);
+      assert.ok(error.message.includes(String(4 * 1024 * 1024 + 1)));
+      assert.ok(error.message.includes(String(4 * 1024 * 1024)));
+      return true;
+    });
+    await truncate(join(path, 'swap_core.js'), 0);
+    await assert.rejects(artifacts(path,path), /empty/);
     await writeFile(join(path, 'swap_core.js'), 'export default 1;');
     await writeFile(join(path, 'smirk_wasm.js'), 'export default 1;');
     await writeFile(join(path, 'smirk_wasm_bg.wasm'), new Uint8Array([0,97,115,109,1,0,0,0]));

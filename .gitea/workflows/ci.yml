@@ -569,6 +569,9 @@ jobs:
           wasm-bindgen --target web --out-dir target/basicswap-protocol-owner target/wasm32-unknown-unknown/release/swap_core.wasm
           node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-protocol-owner" --wallet-pkg "$PWD/crates/smirk-wasm/pkg"
 
+      - name: Approval layout (fundless Chromium and Firefox)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
+
       - name: Disabled wallet-owned messaging bridge (fundless)
         run: |
           export CC_wasm32_unknown_unknown=clang
@@ -578,7 +581,7 @@ jobs:
           cargo clippy --locked -p swap-core --no-default-features --features basicswap-owned-messaging --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
           node --input-type=module -e 'import {execFileSync} from "node:child_process"; for(const features of [null,"browser-interop","browser-protocol-owner","browser-protocol-owner-fixtures"]){const args=["metadata","--locked","--format-version=1","--manifest-path","crates/swap-core/Cargo.toml"];if(features)args.push("--no-default-features","--features",features);const m=JSON.parse(execFileSync("cargo",args,{encoding:"utf8",maxBuffer:16*1024*1024}));const p=m.packages.find(p=>p.name==="swap-core");const n=m.resolve.nodes.find(n=>n.id===p.id);for(const forbidden of ["basicswap-owned-messaging","browser-owned-messaging","browser-owned-messaging-fixtures"])if(n.features.includes(forbidden))throw new Error("Existing feature closure enables owned messaging");}'
-          cargo test --locked -p swap-core --no-default-features --features basicswap-owned-messaging --lib --no-run --message-format=json > "$RUNNER_TEMP/owned-messaging-native-build.jsonl"
+          cargo test --locked --release -p swap-core --no-default-features --features basicswap-owned-messaging --lib --no-run --message-format=json > "$RUNNER_TEMP/owned-messaging-native-build.jsonl"
           OWNED_MESSAGING_NATIVE=$(node --input-type=module -e 'import fs from "node:fs";const rows=fs.readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(v=>JSON.parse(v));const row=rows.find(v=>v.reason==="compiler-artifact"&&v.target?.name==="swap_core"&&v.profile?.test&&v.executable);if(!row)throw new Error("Owned messaging test artifact absent");console.log(row.executable);' "$RUNNER_TEMP/owned-messaging-native-build.jsonl")
           cargo build --locked --release -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown
           wasm-bindgen --target web --out-dir target/basicswap-owned-messaging target/wasm32-unknown-unknown/release/swap_core.wasm
@@ -609,9 +612,6 @@ jobs:
 
       - name: Messaging replies and identity (fundless Chromium)
         run: npx playwright test -c packages/e2e/playwright.layout.config.ts messages.spec.ts --project=chromium
-
-      - name: Approval layout (fundless Chromium and Firefox)
-        run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
 
       - name: Desktop sidebar layout (fundless)
         run: npm run test:layout -w @smirk/e2e -- --project chromium --grep 'desktop sidebar'
