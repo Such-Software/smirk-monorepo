@@ -310,7 +310,7 @@ impl OfferBook {
     }
 }
 
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(feature = "basicswap-native-follower", feature = "basicswap-own-offer"))]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
 pub(super) struct CheckedOffer {
     pub(super) advertisement: Advertisement,
@@ -319,7 +319,7 @@ pub(super) struct CheckedOffer {
     pub(super) recipient: [u8; 33],
     pub(super) sent: u64,
 }
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(feature = "basicswap-native-follower", feature = "basicswap-own-offer"))]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
 impl CheckedOffer {
     pub(super) fn from_received(msg: &ReceivedMessage, now: u64) -> Result<Self> {
@@ -332,7 +332,7 @@ impl CheckedOffer {
         })
     }
 }
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(feature = "basicswap-native-follower", feature = "basicswap-own-offer"))]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
 pub(super) struct CheckedConnect {
     pub(super) connection: Connect,
@@ -340,7 +340,7 @@ pub(super) struct CheckedConnect {
     pub(super) id: [u8; 28],
     pub(super) amounts: Option<(u64, u64)>,
 }
-#[cfg(feature = "basicswap-native-follower")]
+#[cfg(any(feature = "basicswap-native-follower", feature = "basicswap-own-offer"))]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
 impl CheckedConnect {
     pub(super) fn from_received(msg: &ReceivedMessage, prefix: u8, now: u64) -> Result<Self> {

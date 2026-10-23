@@ -48,6 +48,9 @@ basicswap-dleag-proof-fixtures = ["basicswap-dleag-arithmetic"]
 # Private ordinary follower custody; no application selector or publication.
 basicswap-native-follower = ["basicswap-protocol-vault", "basicswap-dleag-arithmetic"]
 basicswap-native-follower-fixtures = ["basicswap-native-follower"]
+# Own-offer/responder messaging custody only, never leader protocol production.
+basicswap-own-offer = ["basicswap-protocol-vault"]
+basicswap-own-offer-fixtures = ["basicswap-own-offer"]
 
 basicswap-settlement-state = ["basicswap-interop"]
 
@@ -126,3 +129,7 @@ required-features = ["basicswap-dleag-proof-fixtures"]
 [[example]]
 name = "basicswap_native_follower"
 required-features = ["basicswap-native-follower-fixtures"]
+
+[[example]]
+name = "basicswap_own_offer"
+required-features = ["basicswap-own-offer-fixtures"]

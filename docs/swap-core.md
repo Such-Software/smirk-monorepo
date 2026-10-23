@@ -936,3 +936,28 @@ application activation and funding remain closed. The proof calculation complete
 synchronously inside a polled operation; its result is suppressed on later guard
 failure. Envelope work yields between bounded batches. Platform cancellation and
 background survival still need separate implementation and qualification.
+
+### Closed own-offer and responder custody prerequisite
+
+The default-off `basicswap-own-offer` feature adds one owned ordinary LTC-for-WOW
+maker offer and one responder ACK to the existing Outbox owner. Its explicit
+own-offer-v2 format has separate authenticated associated data; legacy Outbox-v1,
+follower-v2 and B2 encodings remain unchanged. It does not migrate or reopen an
+authoring handle. Observation retains public IDs only.
+
+Outbox generates and retains the maker messaging and route keys, invokes the
+existing typed offer and ACK encoders, and checks the actual received CONNECT
+request. Exact terms, both fee declarations, approval, scope, event identities,
+keys and encrypted bytes are committed under CAS and authenticated readback before
+the private checked products are returned. A separate responder-route constructor
+consumes those products; locally created messages are never labeled received.
+
+Every storage await and bounded work continuation checks the current approval,
+scope, generation, monotonic clock and revocation context. Cancellation or an
+uncertain write poisons the owner. A receive-time authority failure also poisons;
+a malformed peer payload alone leaves a live offer usable. ACK expiry is checked
+through final readback. A retained orphan cannot be recreated as fresh authority.
+The fixed native/WASM fixture uses actual peer encryption and verification;
+it does not qualify physical durability, queue supervision, backup freshness or a
+platform lease adapter. No leader protocol shares, proof, signing, publication,
+application activation or funding is enabled by this prerequisite.

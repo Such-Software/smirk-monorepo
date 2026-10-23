@@ -75,7 +75,8 @@ jobs:
             --fixture-lock crates/swap-core/tests/wasm-dleag-primitives/Cargo.lock \
             --fixture-lock crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.lock \
             --fixture-lock crates/swap-core/tests/wasm-protocol-vault-async/Cargo.lock \
-            --fixture-lock crates/swap-core/tests/wasm-native-follower/Cargo.lock
+            --fixture-lock crates/swap-core/tests/wasm-native-follower/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-own-offer/Cargo.lock
 
       - uses: actions/setup-node@v4
         with:
@@ -260,10 +261,10 @@ jobs:
       - name: DLEAG synthetic arithmetic (default closed)
         run: |
           ulimit -c 0
-          python3 -c 'import subprocess; targets=[[],["--features","browser-interop"]]; outputs=[subprocess.check_output(["cargo","tree","--locked","-p","swap-core","-e","features"]+t,text=True) for t in targets]; assert all("curve25519-dalek v4.1.3" not in x and "basicswap-dleag-arithmetic" not in x and "basicswap-dleag-proof-fixtures" not in x and "basicswap-native-follower" not in x and "basicswap-native-follower-fixtures" not in x for x in outputs)'
-          cargo test --locked --release -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower --lib
-          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-fixtures,basicswap-dleag-proof-fixtures,basicswap-settlement-state,basicswap-native-follower-fixtures --all-targets --no-deps -- -D warnings
-          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower --target wasm32-unknown-unknown --no-deps -- -D warnings
+          python3 -c 'import subprocess; targets=[[],["--features","browser-interop"]]; outputs=[subprocess.check_output(["cargo","tree","--locked","-p","swap-core","-e","features"]+t,text=True) for t in targets]; assert all("curve25519-dalek v4.1.3" not in x and "basicswap-dleag-arithmetic" not in x and "basicswap-dleag-proof-fixtures" not in x and "basicswap-native-follower" not in x and "basicswap-native-follower-fixtures" not in x and "basicswap-own-offer" not in x and "basicswap-own-offer-fixtures" not in x for x in outputs)'
+          cargo test --locked --release -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower,basicswap-own-offer --lib
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-fixtures,basicswap-dleag-proof-fixtures,basicswap-settlement-state,basicswap-native-follower-fixtures,basicswap-own-offer-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower,basicswap-own-offer --target wasm32-unknown-unknown --no-deps -- -D warnings
           cargo build --locked --release -p swap-core --features basicswap-dleag-proof-fixtures --example basicswap_dleag_synthetic
           AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
           export AR_wasm32_unknown_unknown
@@ -278,6 +279,15 @@ jobs:
           export AR_wasm32_unknown_unknown
           RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-follower/Cargo.toml
           node scripts/basicswap-native-follower-wasm.mjs crates/swap-core/tests/wasm-native-follower/target/wasm32-unknown-unknown/release/basicswap_native_follower_wasm_fixture.wasm target/release/examples/basicswap_native_follower
+
+      - name: Closed own-offer responder custody handshake
+        run: |
+          ulimit -c 0
+          cargo build --locked --release -p swap-core --features basicswap-own-offer-fixtures --example basicswap_own_offer
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-own-offer/Cargo.toml
+          node scripts/basicswap-own-offer-wasm.mjs crates/swap-core/tests/wasm-own-offer/target/wasm32-unknown-unknown/release/basicswap_own_offer_wasm_fixture.wasm target/release/examples/basicswap_own_offer
 
       - name: BasicSwap reference compatibility (fundless)
         env:

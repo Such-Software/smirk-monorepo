@@ -86,3 +86,6 @@ pub mod otves_fixture;
 
 #[cfg(feature = "basicswap-native-follower-fixtures")]
 pub use protocol_vault_async::fixture::follower::end_to_end as native_follower_fixture_digest;
+
+#[cfg(feature = "basicswap-own-offer-fixtures")]
+pub use outbox::owned_offer::tests::handshake_digest as own_offer_fixture_digest;

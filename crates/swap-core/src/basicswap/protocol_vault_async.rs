@@ -1,4 +1,4 @@
-//! Internal async custody with a separately gated ordinary-follower proof flow.
+//! Internal async custody with separately gated follower proof and maker approval paths.
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 #[cfg(feature = "basicswap-native-follower")]
@@ -11,6 +11,8 @@ pub(super) mod admission;
 pub(super) mod fixture;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod materializer;
+#[cfg(feature = "basicswap-own-offer")]
+pub(super) mod own_offer_admission;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod state_v2;
 mod store;

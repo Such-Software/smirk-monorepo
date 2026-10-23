@@ -13,6 +13,11 @@ pub const MAX_SESSIONS: usize = 16;
 pub const MAX_ATTEMPTS: u8 = 8;
 pub use super::checkpoint::MAX_CHECKPOINT_BYTES;
 const HEADER: &[u8] = b"smirk-basicswap-outbox-v1";
+#[cfg(feature = "basicswap-own-offer")]
+#[allow(dead_code)] // Closed private maker prerequisite, no application caller.
+pub(super) mod owned_offer;
+#[cfg(feature = "basicswap-own-offer")]
+use owned_offer::OwnerFormat;
 
 /// Implementations must atomically compare the current ciphertext digest and
 /// durably replace it. A success includes data and directory/transaction commit.
@@ -59,6 +64,8 @@ pub struct Outbox<S: CheckpointStore> {
     revision: Option<[u8; 32]>,
     state: State,
     poisoned: bool,
+    #[cfg(feature = "basicswap-own-offer")]
+    owner_format: OwnerFormat,
     #[cfg(feature = "basicswap-native-follower")]
     #[allow(dead_code)] // Closed private integration; application callers remain absent.
     protocol_pins: Vec<[u8; 32]>,
@@ -168,6 +175,8 @@ impl<S: CheckpointStore> Outbox<S> {
                 entries: Vec::new(),
             },
             poisoned: false,
+            #[cfg(feature = "basicswap-own-offer")]
+            owner_format: OwnerFormat::LegacyV1,
             #[cfg(feature = "basicswap-native-follower")]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
             protocol_pins: Vec::new(),
@@ -189,12 +198,18 @@ impl<S: CheckpointStore> Outbox<S> {
             revision: Some(digest(&bytes)),
             state,
             poisoned: false,
+            #[cfg(feature = "basicswap-own-offer")]
+            owner_format: OwnerFormat::LegacyV1,
             #[cfg(feature = "basicswap-native-follower")]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
             protocol_pins: Vec::new(),
         })
     }
     fn check(&self, now: u64) -> Result<()> {
+        #[cfg(feature = "basicswap-own-offer")]
+        if !matches!(self.owner_format, OwnerFormat::LegacyV1) {
+            return Err(Error("owned offer cannot use legacy outbox authoring"));
+        }
         if self.poisoned {
             return Err(Error("outbox write failed; reload required"));
         }

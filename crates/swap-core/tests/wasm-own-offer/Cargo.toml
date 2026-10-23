@@ -1,0 +1,12 @@
+[package]
+name = "basicswap-own-offer-wasm-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+swap-core = { path = "../..", default-features = false, features = ["basicswap-own-offer-fixtures"] }
+[workspace]
+[profile.release]
+panic = "abort"
