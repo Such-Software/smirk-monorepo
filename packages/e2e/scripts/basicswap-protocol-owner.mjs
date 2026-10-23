@@ -1,0 +1,163 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { constants } from 'node:fs';
+import { open, lstat } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
+import { chromium, firefox } from '@playwright/test';
+import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
+import { runCheck } from './basicswap-suite.mjs';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+const owned = new Set();
+let interrupted = false;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','complete']);
+
+export function admit(args, env = process.env) {
+  storageAdmission([], env);
+  if (args.length !== 4 || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
+    throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
+  }
+  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'] };
+}
+export function allowedRequest(url, origin) {
+  try {
+    const v = new URL(url);
+    return v.origin === origin && !v.username && !v.password && !v.search && !v.hash
+      && ['/', '/fixture.js', '/swap_core_bg.wasm', '/smirk_wasm_bg.wasm'].includes(v.pathname);
+  } catch { return false; }
+}
+async function bytes(path, max) {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const before = await handle.stat({ bigint: true });
+    if (!before.isFile() || before.size <= 0n || before.size > BigInt(max)) throw new Error('Owner artifact size or kind refused.');
+    const result = await handle.readFile(); const after = await handle.stat({ bigint: true });
+    if (['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => before[key] !== after[key]) || BigInt(result.length) !== before.size) {
+      throw new Error('Owner artifact changed while reading.');
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Owner artifact')) throw error;
+    const cause = ['ENOENT', 'EACCES', 'ELOOP', 'ENOTDIR'].includes(error?.code) ? error.code : 'unknown';
+    throw new Error(`Owner artifact unavailable (${cause}).`);
+  } finally { await handle?.close(); }
+}
+export async function artifacts(pkg, walletPkg) {
+  for (const path of [pkg,walletPkg]) {
+    let directory;try { directory=await lstat(path); } catch { throw new Error('Owner package directory unavailable.'); }
+    if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Owner package directory kind refused.');
+  }
+  const js=await bytes(join(pkg,'swap_core.js'),4*1024*1024), wasm=await bytes(join(pkg,'swap_core_bg.wasm'),16*1024*1024);
+  const walletJs=await bytes(join(walletPkg,'smirk_wasm.js'),4*1024*1024), walletWasm=await bytes(join(walletPkg,'smirk_wasm_bg.wasm'),64*1024*1024);
+  let module,walletModule;try { module=await WebAssembly.compile(wasm);walletModule=await WebAssembly.compile(walletWasm); } catch { throw new Error('Owner WASM artifact is invalid.'); }
+  const names=new Set(WebAssembly.Module.exports(module).map(v=>v.name));
+  for(const name of ['platformownedjournal_new','platformownedjournal_initialize','platformownedjournal_observe','platformownedjournal_close','protocol_owner_hkdf_fixture','protocol_owner_transfer_checks'])if(!names.has(name))throw new Error('Owner WASM fixture exports are absent.');
+  const walletNames=new Set(WebAssembly.Module.exports(walletModule).map(v=>v.name));
+  for(const name of ['grin_derive_extended_key','grin_slatepack_address'])if(!walletNames.has(name))throw new Error('Genuine wallet WASM exports are absent.');
+  const entry=value=>({sha256:sha256(value),bytes:value.length});
+  return {js,wasm,walletJs,walletWasm,manifest:{javascript:entry(js),wasm:entry(wasm),walletJavascript:entry(walletJs),walletWasm:entry(walletWasm)}};
+}
+export async function bundle(pkg, walletPkg, admitted) {
+  const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
+  const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
+  const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
+  const source=`import {run,currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase};`;
+  const result=await build({stdin:{contents:source,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+    jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
+    alias:{'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
+      '@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':controller},
+    plugins:[{name:'admitted-owner-and-wallet',setup(builder){
+      builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
+      builder.onResolve({filter:/smirk_wasm\.js$/},args=>{
+        if(resolve(args.importer)!==join(root,'packages/wasm/src/index.ts'))throw new Error('Unexpected wallet loader importer.');
+        return {path:'wallet',namespace:'admitted'};
+      });
+      builder.onLoad({filter:/^(owner|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:walletPkg}));
+    }}]});
+  assert.deepEqual((await artifacts(pkg,walletPkg)).manifest,admitted.manifest,'Owner artifacts changed during bundle.');
+  const inputs=[];
+  for(const path of Object.keys(result.metafile.inputs)) {
+    if(path.startsWith('admitted:')||path.startsWith('<'))continue;
+    const absolute=resolve(root,path);
+    // Workspace source is resolved explicitly above, never through another clone's dist.
+    if(absolute.startsWith(join(root,'packages')+'/'))inputs.push({path:absolute,sha256:sha256(await bytes(absolute,4*1024*1024))});
+  }
+  for(const required of [controller,host,join(root,'packages/core/src/keystore.ts'),join(root,'packages/wasm/src/index.ts')])if(!inputs.some(row=>row.path===required))throw new Error('Current owner source closure is incomplete.');
+  return {script:result.outputFiles[0].contents,inputs};
+}
+async function serve(script, wasm, walletWasm) {
+  const files = new Map([
+    ['/', ['<script type="module" src="/fixture.js"></script>', 'text/html']],
+    ['/fixture.js', [script, 'text/javascript']], ['/swap_core_bg.wasm', [wasm, 'application/wasm']], ['/smirk_wasm_bg.wasm',[walletWasm,'application/wasm']],
+  ]);
+  const server = createServer((request, response) => {
+    const content = files.get(request.url);
+    if (request.method !== 'GET' || !content) { response.writeHead(404).end(); return; }
+    response.setHeader('Cache-Control', 'no-store'); response.setHeader('Content-Type', content[1]);
+    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'");
+    response.end(content[0]);
+  });
+  await bounded(new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes); }), 'bridge fixture listen');
+  return { server, origin: `http://127.0.0.1:${server.address().port}` };
+}
+async function pageAt(context,origin) {
+  let blocked=0;
+  await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
+  const page=await context.newPage();await page.goto(origin);await page.bringToFront();
+  await bounded(page.waitForFunction(()=>!!globalThis.protocolOwnerFixture),'owner module ready');
+  return {page,blocked:()=>blocked};
+}
+function engine(name) {
+  return { async launchPersistentContext(...args) {
+    if (interrupted) throw new Error('Owner runner interrupted.');
+    const context = await { chromium, firefox }[name].launchPersistentContext(...args);
+    owned.add(context); context.once('close', () => owned.delete(context)); return context;
+  } };
+}
+export async function main(args=process.argv.slice(2)) {
+  const options=admit(args);
+  if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
+  const admitted=await artifacts(options.pkg,options.walletPkg);const {script,inputs}=await bundle(options.pkg,options.walletPkg,admitted);
+  const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
+  try {
+    for(const name of options.browsers) {
+      let result;
+      await withProfile(engine(name),async context=>{
+        const {page,blocked}=await pageAt(context,origin);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
+        console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
+        let properties;
+        try {properties=await bounded(page.evaluate(()=>protocolOwnerFixture.run()),`${name} actual owner properties`,120000);}
+        catch {
+          let phase='unknown';try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
+          console.error(JSON.stringify({engine:name,phase,result:'failed'}));throw new Error('Actual owner browser property failed; bounded phase retained.');
+        }
+        assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
+        result={engine:name,version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:true,physicalDurabilityQualified:false,
+          automaticDescriptorDiscovery:false,applicationActivation:false,fundingAuthority:false,artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
+      });
+      results.push(result);console.log(JSON.stringify(result));
+    }
+    return results;
+  }finally {server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'owner server cleanup unknown',5000);}
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  if (args[0] === '--owned-browser-child') {
+    const stop = () => { interrupted = true; for (const context of owned) void bounded(context.close(), 'interrupted cleanup unknown', 5000).catch(() => {}); };
+    process.once('SIGINT', stop); process.once('SIGTERM', stop);
+    main(args.slice(1)).catch(error => { console.error(error instanceof Error ? error.message : 'Owner runner failed.'); process.exitCode = 1; })
+      .finally(() => { process.off('SIGINT', stop); process.off('SIGTERM', stop); });
+  } else {
+    try {
+      admit(args); await artifacts(resolve(args[1]),resolve(args[3]));
+      await runCheck({ id: 'native-platform-owned-journal', command: process.execPath,
+        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: 360_000 });
+    } catch (error) { console.error(error instanceof Error ? error.message : 'Owner runner refused.'); process.exitCode = 1; }
+  }
+}

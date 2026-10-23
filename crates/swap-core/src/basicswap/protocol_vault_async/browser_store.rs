@@ -218,6 +218,28 @@ pub(super) struct BrowserFencedStore(Rc<Shared>);
 pub(super) struct BrowserLiveContext(BrowserFencedStore);
 impl BrowserFencedStore {
     pub(super) fn claim(host: JsValue, session: [u8; 32], deadline: u64) -> StoreResult<Self> {
+        Self::claim_bound(host, Namespace(session), session, deadline, None)
+    }
+    #[cfg(feature = "browser-protocol-owner")]
+    pub(super) fn claim_outbox(
+        host: JsValue,
+        owner: &super::owner_keys::OwnedStoreBinding,
+    ) -> StoreResult<Self> {
+        Self::claim_bound(
+            host,
+            Namespace(owner.namespace()),
+            owner.session(),
+            owner.deadline(),
+            Some(owner.generation()),
+        )
+    }
+    fn claim_bound(
+        host: JsValue,
+        namespace: Namespace,
+        session: [u8; 32],
+        deadline: u64,
+        generation: Option<u64>,
+    ) -> StoreResult<Self> {
         let parsed = (|| {
             let value = host_claim(&host).ok()?;
             let epoch = array(&value, "epoch")?;
@@ -226,11 +248,14 @@ impl BrowserFencedStore {
             }
             let binding = Binding {
                 epoch,
-                namespace: Namespace(session),
+                namespace,
                 session,
                 generation: integer(get(&value, "generation")?)?,
                 deadline,
             };
+            if generation.is_some_and(|expected| expected != binding.generation) {
+                return None;
+            }
             let now = snapshot(&value, &binding, None, "binding", 0)?;
             Some((binding, now))
         })();

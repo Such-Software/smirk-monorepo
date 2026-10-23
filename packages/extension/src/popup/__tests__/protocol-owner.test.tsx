@@ -1,0 +1,48 @@
+/** Real disposable wallet and foreground controller guards, no browser storage actor. */
+import './_chrome-stub';
+import {before,after,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {initialize} from '@smirk/wasm';
+import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
+import {walletKeystore,storage} from '../singletons';
+import {createOwnedJournal,observeOwnedJournal,claimOwner,ProtocolOwnerRefusal} from '../protocol-owner';
+import {advanceBackendGeneration} from '../backend-generation';
+import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
+const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
+const check=(cause:string)=>(error:unknown)=>{assert.ok(error instanceof ProtocolOwnerRefusal);assert.equal(error.cause,cause);assert.ok(!error.message.includes('PRIVATE_CANARY'));return true;};
+const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+const originalFetch=globalThis.fetch;let outbound=0;
+let restore:()=>void;const body=miniDocument.createElement('body');
+before(async()=>{
+ globalThis.fetch=async()=>{outbound++;throw new Error('Unexpected test network request.');};
+ restore=installMiniDom();Object.assign(globalThis,{document:{...miniDocument,body,visibilityState:'visible',hasFocus:()=>true}});
+ await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm',import.meta.url)));
+ const random=crypto.getRandomValues(new Uint8Array(32));
+ try{await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password:Array.from(random,n=>n.toString(16).padStart(2,'0')).join('')});}finally{random.fill(0);}
+});
+after(()=>{walletKeystore.lock();restore();globalThis.fetch=originalFetch;assert.equal(outbound,0);});
+async function prompt(){for(let n=0;n<200;n++){const b=byTestId(body,'protocol-owner-cancel');if(b)return b;await sleep(5);}throw new Error('Real foreground prompt did not appear.');}
+async function select(){const cfg={url:'https://backend.example.invalid/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(cfg.url);api.setWalletApiStyle(cfg.apiStyle);await writeBackendConfig(storage,cfg);}
+test('strict committed-field parser rejects forged authority and unbound destination input',async()=>{
+ for(const bad of [{...p(),destination:'PRIVATE_CANARY'},{...p(),amount_from:'100000'},{...p(),approved:true},{...p(),fee_from:'0'}])await assert.rejects(createOwnedJournal(bad),check('arguments'));
+ assert.throws(()=>claimOwner({type:'foreground-owner-capability'}),check('capability'));
+ await assert.rejects(observeOwnedJournal(undefined),check('arguments'));
+});
+test('unresolved backend refuses before a prompt or network access',async()=>{
+ await storage.remove('smirk_backend_v1');await assert.rejects(createOwnedJournal(p()),check('backend'));assert.equal(body.childNodes.length,0);
+});
+test('raw keystore generation zero is admitted but real confirmation cancellation creates no owner',async()=>{
+ assert.equal(walletKeystore.captureSessionGeneration(),0);await select();
+ const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));const cancel=await prompt();
+ assert.match(body.textContent,/0\.00101000 LTC/);assert.match(body.textContent,/0\.50000000000 WOW/);assert.match(body.textContent,/7680 seconds/);assert.match(body.textContent,/virtual bytes/);
+ click(cancel);await refused;assert.equal(body.childNodes.length,0);
+});
+test('backend A-B-A generation cannot revive a pending foreground confirmation',async()=>{
+ await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('backend'));await prompt();advanceBackendGeneration();
+ const yes=byTestId(body,'protocol-owner-confirm');assert.ok(yes);click(yes);await refused;
+});
+test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
+ await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;
+ await assert.rejects(createOwnedJournal(p()),check('wallet'));
+});

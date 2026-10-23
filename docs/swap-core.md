@@ -974,3 +974,41 @@ The fixed native/WASM fixture uses actual peer encryption and verification;
 it does not qualify physical durability, queue supervision, backup freshness or a
 platform lease adapter. No leader protocol shares, proof, signing, publication,
 application activation or funding is enabled by this prerequisite.
+
+## Closed foreground owned-journal prerequisite
+
+`basicswap-fenced-outbox` adapts the unchanged owned-offer-v2 Outbox ciphertext
+to the asynchronous fenced storage contract. `browser-protocol-owner` adds a
+private one-use constructor shared by the trusted wallet foreground. Neither
+selector is enabled by default, and no app entrypoint imports its controller.
+It creates an initialized journal, observes a retained journal, or closes its
+owner. It cannot enqueue an offer, generate messaging keys, deliver a message,
+construct a protocol actor, sign a transaction or admit funding.
+
+The controller captures the actual unlocked wallet object, raw session
+generation and abort signal, resolved backend and operation-password policy.
+Its foreground confirmation displays only fields committed by MakerApproval:
+amounts, fees, offer and relative-lock durations, and deadline. Destination and
+future graph fields are rejected. A separate nonzero owner generation supports
+a fresh keystore whose raw generation is zero. Actual platform entropy and a
+rollback-checked wall clock remain required; imported claim text or a descriptor
+cannot substitute for the private approval capability.
+
+Purpose-separated HKDF-SHA256 derives a stable wallet/network root in the
+trusted wallet context. Only a scoped 32-byte root enters the fixed WASM import,
+and both transfer copies are wiped. Rust derives the Outbox protector and owns
+the unchanged authenticated codec. The opaque browser store acknowledges real
+transaction completion and exact readback; uncertainty revokes the owner and
+retains host work through actual terminal cleanup. It makes no physical disk
+durability claim. Unpolled futures submit no storage work; dropping a polled
+operation poisons authoring and preserves the current operation identity.
+
+The bounded public descriptor is an explicit observation lookup hint. A fresh
+unlock plus the descriptor recomputes its namespace and authenticates the record.
+Missing descriptors remain unknown. Observation has a new bounded live window
+without extending the original approval deadline, and its result confers no
+authoring or freshness. Automatic descriptor discovery, durable funded-case
+indexing, browser suspension recovery and cross-record atomicity remain absent.
+The `browser-protocol-owner-fixtures` lane uses a disposable genuine wallet in
+headless Linux Chromium and Firefox; packaged desktop and extension acceptance
+and any financial activation require separate evidence.

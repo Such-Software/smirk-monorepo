@@ -66,6 +66,10 @@ browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-fu
 # Private same-realm storage bridge; no application or real-wallet constructor.
 browser-protocol-store = ["browser-interop", "basicswap-protocol-vault"]
 browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol-vault-async-fixtures"]
+# Closed foreground journal constructor, without delivery or protocol producers.
+basicswap-fenced-outbox = ["basicswap-own-offer"]
+browser-protocol-owner = ["browser-protocol-store", "basicswap-fenced-outbox"]
+browser-protocol-owner-fixtures = ["browser-protocol-owner"]
 
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }

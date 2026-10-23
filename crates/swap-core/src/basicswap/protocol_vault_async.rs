@@ -41,6 +41,16 @@ pub(super) mod state_v2;
 mod browser_store;
 #[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
 mod browser_fixture;
+#[cfg(feature = "basicswap-fenced-outbox")]
+mod owner_keys;
+#[cfg(feature = "basicswap-fenced-outbox")]
+mod fenced_outbox;
+#[cfg(all(feature = "browser-protocol-owner", target_arch = "wasm32"))]
+mod browser_owner;
+#[cfg(all(feature = "browser-protocol-owner-fixtures", target_arch = "wasm32"))]
+mod browser_owner_fixture;
+#[cfg(all(feature = "basicswap-fenced-outbox", test))]
+mod owner_tests;
 mod store;
 #[cfg(test)]
 mod tests;
