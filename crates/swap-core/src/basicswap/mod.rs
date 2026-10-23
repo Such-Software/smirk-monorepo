@@ -65,3 +65,9 @@ pub(crate) fn hex_array<const N: usize>(s: &str) -> Result<[u8; N]> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "basicswap-otves-arithmetic")]
+#[allow(dead_code)] // Deliberately unreachable from production application paths.
+mod otves_arithmetic;
+#[cfg(feature = "basicswap-otves-fixtures")]
+pub mod otves_fixture;

@@ -1,0 +1,14 @@
+[package]
+name = "basicswap-otves-arithmetic-wasm-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+swap-core = { path = "../..", default-features = false, features = ["basicswap-otves-fixtures"] }
+sha2 = "0.10"
+zeroize = "1.8"
+[workspace]
+[profile.release]
+panic = "abort"

@@ -214,6 +214,17 @@ jobs:
           cargo clippy --locked -p swap-core --features basicswap-protocol-vault --all-targets --no-deps -- -D warnings
           cargo clippy --locked -p swap-core --features basicswap-protocol-vault --target wasm32-unknown-unknown --no-deps -- -D warnings
 
+      - name: Closed B2 arithmetic and synthetic WASM (fundless)
+        run: |
+          ulimit -c 0
+          cargo test --locked -p swap-core --features basicswap-otves-arithmetic --lib arithmetic
+          cargo clippy --locked -p swap-core --features basicswap-otves-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-otves-arithmetic --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-otves-fixtures --example basicswap_otves_synthetic
+          export AR_wasm32_unknown_unknown="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-ar"
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-otves-arithmetic/Cargo.toml
+          node scripts/basicswap-otves-arithmetic-wasm.mjs crates/swap-core/tests/wasm-otves-arithmetic/target/wasm32-unknown-unknown/release/basicswap_otves_arithmetic_wasm_fixture.wasm target/debug/examples/basicswap_otves_synthetic
+
       - name: BasicSwap reference compatibility (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -229,6 +240,8 @@ jobs:
           python3 scripts/setup-basicswap-verification-reference.py \
             --python "$RUNNER_TEMP/basicswap-fixtures/bin/python" \
             --directory "$RUNNER_TEMP/basicswap-verification-reference"
+          OT_LIBRARY_SHA=$("$RUNNER_TEMP/basicswap-fixtures/bin/python" -c 'import hashlib,pathlib,coincurve._libsecp256k1 as m; print(hashlib.sha256(pathlib.Path(m.__file__).read_bytes()).hexdigest())')
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/otves_arithmetic_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --crypto-directory "$RUNNER_TEMP/basicswap-verification-reference" --binary target/debug/examples/basicswap_otves_synthetic --native-sha256 "$OT_LIBRARY_SHA"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/proof_verification_reference.py \
             --reference "$RUNNER_TEMP/basicswap-reference" \
             --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \

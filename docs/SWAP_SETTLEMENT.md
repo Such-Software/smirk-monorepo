@@ -919,3 +919,37 @@ cloned store. Every public descriptor and observation reports funding readiness
 false. Platform freshness, rollback/restore reconciliation, durable leases,
 operation-specific resume and recovery producers still require independent review
 before either desktop or extension funding can be admitted.
+
+## Closed B2 arithmetic qualification
+
+The default-off `basicswap-otves-arithmetic` module implements stock196 arithmetic
+privately. It has no production constructor, vault-key access, materializer, IPC,
+transport or funding path. The separately named `basicswap-otves-fixtures` feature
+is solely an inert harness: it derives fixed synthetic inputs from transient test
+entropy and is not selected by either application. Native and Node/WASM execution
+are qualified separately from compilation. The standalone WASM harness has no host
+imports and a 32 MiB memory ceiling. Its exact exports are a synthetic digest
+function and four inherited secp256k1 context/callback helpers. Its linear memory
+is host-readable synthetic material, not a secret-isolation boundary. Public
+artifact pairs remain in test pipes and memory, because a ciphertext and completed
+signature permit extraction.
+
+The B2 commitment is SHA256 of the exact 448 statement bytes. Independent RFC6979
+HMAC-DRBG instances use the 16-byte NUL-terminated `SmirkOtVES-k-v2` and
+`SmirkOtVES-w-v2` tags. Each canonical nonzero candidate uses one 32-byte draw,
+with a 1024-draw limit; candidates are not reduced. Equal or opposite nonces
+refuse without internal retry. Pure arithmetic records no consumed intent; a
+future caller must consume its reservation on failure. The stock challenge,
+196-byte layout and unnormalized adaptor s remain unchanged. The public equations
+and the pinned C public verifier
+check fixture output before exposure. Recipient completion matches its established
+share to Y and verifies the resulting signature; extraction checks rho, DER,
+sighash and both signs without returning scalar bytes.
+
+Bounded rejection is secret-dependent control flow. Scalar copies, compiler
+spills and the pinned HMAC-DRBG internal state are not comprehensively erased.
+Neither a blanket constant-time claim nor a cryptographic audit follows from the
+tests. The known-y joint-choice counterexample remains a stock-verifier acceptance
+boundary, not a generic DLEQ soundness guarantee. Future MSG3 integration needs a
+separately reviewed two-sighash refund bundle, durable consumed intent and complete
+output commit; this arithmetic feature grants none of those capabilities.

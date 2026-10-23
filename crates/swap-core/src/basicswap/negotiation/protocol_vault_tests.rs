@@ -59,6 +59,8 @@ struct Case {
     lock: SuppliedLockTransaction,
     terms: Terms,
     graph: Graph,
+    #[cfg(feature = "basicswap-otves-arithmetic")]
+    arithmetic_key: Zeroizing<k256::Scalar>,
 }
 fn case(direction: Direction, role: SignerRole) -> Case {
     let f = Fixture::new();
@@ -81,12 +83,30 @@ fn case(direction: Direction, role: SignerRole) -> Case {
         3000,
     )
     .unwrap();
+    use k256::elliptic_curve::rand_core::SeedableRng;
+    #[cfg(feature = "basicswap-otves-arithmetic")]
+    use k256::elliptic_curve::PrimeField;
+    let mut key_rng = rand_chacha::ChaCha20Rng::from_entropy();
+    #[cfg(feature = "basicswap-otves-arithmetic")]
+    let arithmetic_key = {
+        let mut probe = key_rng.clone();
+        let mut bytes = Zeroizing::new([0; 32]);
+        loop {
+            probe.fill_bytes(bytes.as_mut());
+            if let Some(s) = Option::<k256::Scalar>::from(k256::Scalar::from_repr((*bytes).into()))
+            {
+                if !bool::from(s.is_zero()) {
+                    break Zeroizing::new(s);
+                }
+            }
+        }
+    };
     let vault = ProtocolVault::create(
         Memory(None),
         Lease,
         Protector::new(Zeroizing::new([77; 32])),
         session,
-        &mut OsRng,
+        &mut key_rng,
         999,
     )
     .unwrap();
@@ -247,6 +267,8 @@ fn case(direction: Direction, role: SignerRole) -> Case {
         lock,
         terms,
         graph,
+        #[cfg(feature = "basicswap-otves-arithmetic")]
+        arithmetic_key,
     }
 }
 fn bind(c: &Case) -> Result<BoundStatement> {
@@ -487,6 +509,39 @@ fn authenticated_statement_watermark_refuses_backward_reservation_and_poisons() 
                 .vault
                 .reserve_operation(statement.purpose(), &statement, &mut OsRng, 1002)
                 .is_err());
+        }
+    }
+}
+
+#[cfg(feature = "basicswap-otves-arithmetic")]
+#[test]
+fn synthetic_arithmetic_uses_actual_b2_authenticated_both_roles_and_directions() {
+    for direction in [Direction::LtcForWow, Direction::WowForLtc] {
+        for role in [SignerRole::Leader, SignerRole::Follower] {
+            let c = case(direction, role);
+            let statement = bind(&c).unwrap();
+            assert_eq!(statement.as_bytes().len(), 448);
+            assert!(crate::basicswap::otves_arithmetic::authenticated_fixture(
+                &statement,
+                *c.arithmetic_key
+            ));
+            let later = bind_statement(
+                &c.descriptor,
+                &c.initial,
+                &c.follower,
+                &c.accept,
+                &c.proof,
+                &c.lock,
+                &c.terms,
+                &c.graph,
+                1003,
+            )
+            .unwrap();
+            assert_eq!(statement.digest(), later.digest());
+            assert!(crate::basicswap::otves_arithmetic::authenticated_fixture(
+                &later,
+                *c.arithmetic_key
+            ));
         }
     }
 }
