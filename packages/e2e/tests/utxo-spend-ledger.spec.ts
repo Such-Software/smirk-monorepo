@@ -1,5 +1,6 @@
 /** Fundless source fixture. Installation is transformed only in this isolated bundle. */
 import { test } from '../fixtures/private-test';
+import { noteStep } from '../fixtures/failure-context';
 import { expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import ts from 'typescript';
@@ -317,13 +318,17 @@ test('migration uses exact intent and rejects a missing custody lease', async ({
 test('fresh indices are monotonic across windows and a queued installer cannot deadlock the held profile lease', async ({ page, context }) => {
   const password = randomBytes(24).toString('hex');
   await load(page, password, true);
+  noteStep('ledger held lease installation');
   expect(await call(page, 'holdAndInstall')).toMatchObject({ index: 0, installed: true });
   const second = await context.newPage();
   await load(second, password, false);
+  noteStep('ledger concurrent change reservations');
   const indices = await Promise.all([call<number>(page, 'bookReserve'), call<number>(second, 'bookReserve')]);
   expect(new Set(indices).size).toBe(indices.length);
   expect(indices.every(index => index > 0)).toBe(true);
+  noteStep('ledger fresh change send');
   expect(await call(page, 'spend', { fresh: true })).toMatchObject({ ok: true, posts: 1, observedIntent: true });
+  noteStep('ledger final change advancement');
   expect(await call(page, 'bookReserve')).toBeGreaterThan(Math.max(...indices) + 1);
 });
 test('client A-to-B-to-A invalidates original authority and absent required locks refuse', async ({ page }) => {
