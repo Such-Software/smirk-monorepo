@@ -38,6 +38,7 @@ pub struct MessageDraft {
     next_nonce: u32,
     ready: bool,
     binding: Option<Binding>,
+    request_terms: Option<(u64, u64)>,
 }
 /// Connection preparation uses the same bounded envelope worker.
 pub type ConnectionDraft = MessageDraft;
@@ -58,6 +59,7 @@ pub struct PreparedEnvelope {
     expires: u64,
     valid_until: u64,
     pub(super) binding: Option<Binding>,
+    pub(super) request_terms: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -153,6 +155,7 @@ pub fn prepare_request(
         "nostr_pubkey": hex::encode(xonly(context.event_signer))});
     let mut draft = encrypt(&payload(&data, false)?, context, rng)?;
     draft.valid_until = draft.expires.min(offer.expires);
+    draft.request_terms = Some((offer.terms.amount_from, offer.terms.amount_to));
     draft.binding = Some(Binding {
         offer_id: offer.id,
         sender: public(context.sender).to_vec(),
@@ -208,12 +211,31 @@ pub(super) fn encrypt(
     context: &MessageContext<'_>,
     rng: &mut impl CryptoRngCore,
 ) -> Result<ConnectionDraft> {
+    encrypt_bounded(payload, context, rng, 2048)
+}
+
+#[cfg(feature = "basicswap-native-follower")]
+pub(super) fn encrypt_protocol(
+    payload: &super::protocol_vault_async::materializer::ReservedProtocolEnvelope,
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    let plaintext = payload.encode()?;
+    encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
+}
+
+fn encrypt_bounded(
+    payload: &[u8],
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+    limit: usize,
+) -> Result<MessageDraft> {
     let ttl = u64::from(context.ttl_seconds);
     let expires = context
         .sent
         .checked_add(ttl)
         .ok_or(Error("message expiration overflow"))?;
-    if !(3600..=MAX_OFFER_SECONDS).contains(&ttl) || payload.len() > 2048 {
+    if !(3600..=MAX_OFFER_SECONDS).contains(&ttl) || payload.len() > limit {
         return Err(Error("unsupported outgoing connection size or lifetime"));
     }
     if xonly(context.sender) == xonly(context.event_signer) {
@@ -270,6 +292,7 @@ pub(super) fn encrypt(
         next_nonce: 0,
         ready: false,
         binding: None,
+        request_terms: None,
     })
 }
 impl MessageDraft {
@@ -363,6 +386,7 @@ impl MessageDraft {
             expires: self.expires,
             valid_until: self.valid_until,
             binding: self.binding,
+            request_terms: self.request_terms,
         })
     }
 }
@@ -409,6 +433,7 @@ mod tests {
             ttl_seconds: 3600,
         };
         assert!(encrypt(b"fixture", &context, &mut FailingEntropy).is_err());
+        assert!(encrypt(&[0u8; 2049], &context, &mut FailingEntropy).is_err());
         context.event_signer = &sender;
         assert!(encrypt(b"fixture", &context, &mut rng).is_err());
         context.event_signer = &signer;
@@ -469,6 +494,7 @@ mod tests {
             next_nonce: draft.next_nonce,
             ready: draft.ready,
             binding: draft.binding.clone(),
+            request_terms: draft.request_terms,
         };
         assert!(copy().finish(&signer, 4600, &mut rng).is_err());
         assert!(copy().finish(&other, 1000, &mut rng).is_err());

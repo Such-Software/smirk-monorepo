@@ -59,6 +59,9 @@ pub struct Outbox<S: CheckpointStore> {
     revision: Option<[u8; 32]>,
     state: State,
     poisoned: bool,
+    #[cfg(feature = "basicswap-native-follower")]
+    #[allow(dead_code)] // Closed private integration; application callers remain absent.
+    protocol_pins: Vec<[u8; 32]>,
 }
 
 /// A retry reservation already committed to storage. A crash before publication
@@ -165,6 +168,9 @@ impl<S: CheckpointStore> Outbox<S> {
                 entries: Vec::new(),
             },
             poisoned: false,
+            #[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+            protocol_pins: Vec::new(),
         };
         outbox.persist(rng).await?;
         Ok(outbox)
@@ -183,6 +189,9 @@ impl<S: CheckpointStore> Outbox<S> {
             revision: Some(digest(&bytes)),
             state,
             poisoned: false,
+            #[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+            protocol_pins: Vec::new(),
         })
     }
     fn check(&self, now: u64) -> Result<()> {
@@ -376,6 +385,12 @@ impl<S: CheckpointStore> Outbox<S> {
         })
     }
     pub fn session_keys(&self, id: &[u8; 32]) -> Result<SessionKeys> {
+        #[cfg(feature = "basicswap-native-follower")]
+        #[allow(dead_code)]
+        // Closed private integration; application callers remain absent.
+        if self.protocol_pins.contains(id) {
+            return Err(Error("protocol connection keys cannot be exported"));
+        }
         let e = self.entry(id)?;
         Ok(SessionKeys {
             messaging: SecretKey::from_slice(e.messaging.as_ref())
@@ -388,6 +403,12 @@ impl<S: CheckpointStore> Outbox<S> {
     /// with exhausted retries, retain their keys and deduplication state.
     pub async fn prune_expired(&mut self, now: u64, rng: &mut impl CryptoRngCore) -> Result<()> {
         self.check(now)?;
+        #[cfg(feature = "basicswap-native-follower")]
+        #[allow(dead_code)]
+        // Closed private integration; application callers remain absent.
+        if !self.protocol_pins.is_empty() {
+            return Err(Error("protocol connection is pinned"));
+        }
         self.state
             .entries
             .retain(|entry| now < entry.binding.deadline);
@@ -398,3 +419,191 @@ impl<S: CheckpointStore> Outbox<S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+pub(super) struct CommittedConnection {
+    pub(super) binding: Binding,
+    pub(super) scope: [u8; 32],
+    pub(super) event_id: [u8; 32],
+    pub(super) offer_event: [u8; 32],
+    pub(super) terms: super::Offer,
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl<S: CheckpointStore> Outbox<S> {
+    pub(super) async fn enqueue_checked_connection(
+        &mut self,
+        envelope: &PreparedEnvelope,
+        keys: SessionKeys,
+        offer: &super::messages::CheckedOffer,
+        now: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<CommittedConnection> {
+        let b = envelope
+            .binding
+            .as_ref()
+            .ok_or(Error("checked request binding missing"))?;
+        if b.requested_key.is_some()
+            || b.offer_id != offer.advertisement.id
+            || b.recipient.as_slice() != offer.advertisement.sender
+            || envelope.request_terms
+                != Some((
+                    offer.advertisement.terms.amount_from,
+                    offer.advertisement.terms.amount_to,
+                ))
+        {
+            return Err(Error("checked request differs from authenticated offer"));
+        }
+        let event_id = self.enqueue(envelope, &keys, now, rng).await?;
+        self.verify_protocol_checkpoint().await?;
+        let e = self.entry(&event_id)?;
+        if e.event.as_bytes() != envelope.as_bytes() {
+            self.poisoned = true;
+            return Err(Error("checked request readback differs"));
+        }
+        Ok(CommittedConnection {
+            binding: e.binding.clone(),
+            scope: self.scope,
+            event_id,
+            offer_event: offer.event_id,
+            terms: offer.advertisement.terms.clone(),
+        })
+    }
+    async fn verify_protocol_checkpoint(&mut self) -> Result<()> {
+        self.poisoned = true;
+        let raw = self
+            .store
+            .load()
+            .await?
+            .ok_or(Error("protocol outbox checkpoint missing"))?;
+        if Some(digest(&raw)) != self.revision {
+            return Err(Error("protocol outbox readback differs"));
+        }
+        let restored = decode(&raw, &self.key, &self.scope)?;
+        // Equality of exact authenticated bytes binds all retained fields.
+        if restored.entries.len() != self.state.entries.len() || restored.clock != self.state.clock
+        {
+            return Err(Error("protocol outbox state differs"));
+        }
+        self.poisoned = false;
+        Ok(())
+    }
+    pub(super) async fn pin_protocol_connection(
+        mut self,
+        request: &CommittedConnection,
+        admission: &super::protocol_vault_async::admission::AdmittedPreBid,
+        now: u64,
+    ) -> Result<ProtocolOutbox<S>> {
+        self.check(now)?;
+        self.verify_protocol_checkpoint().await?;
+        let r = &admission.route;
+        let e = self.entry(&request.event_id)?;
+        if request.event_id != r.connection
+            || self.scope != r.scope
+            || request.scope != r.scope
+            || e.peer_key != Some(r.remote_route)
+            || e.binding.route_key != r.local_route
+            || e.binding.sender.as_slice() != r.local
+            || e.binding.recipient.as_slice() != r.remote
+            || now >= r.deadline
+        {
+            return Err(Error("protocol pin transcript differs"));
+        }
+        self.protocol_pins.push(request.event_id);
+        Ok(ProtocolOutbox {
+            outbox: self,
+            connection: r.connection,
+            session: admission.session.digest(),
+            remote: r.remote,
+            local_route: r.local_route,
+            deadline: r.deadline,
+        })
+    }
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+pub(super) struct ProtocolOutbox<S: CheckpointStore> {
+    outbox: Outbox<S>,
+    connection: [u8; 32],
+    session: [u8; 32],
+    remote: [u8; 33],
+    local_route: [u8; 32],
+    deadline: u64,
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl<S: CheckpointStore> ProtocolOutbox<S> {
+    fn guarded_entry(&self, session: [u8; 32], now: u64) -> Result<&Entry> {
+        self.outbox.check(now)?;
+        if session != self.session
+            || now >= self.deadline
+            || !self.outbox.protocol_pins.contains(&self.connection)
+        {
+            return Err(Error("protocol messaging pin expired or changed"));
+        }
+        let e = self.outbox.entry(&self.connection)?;
+        if e.binding.route_key != self.local_route || e.binding.recipient.as_slice() != self.remote
+        {
+            return Err(Error("protocol messaging identity changed"));
+        }
+        Ok(e)
+    }
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Sealed
+    for ProtocolOutbox<S>
+{
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
+    for ProtocolOutbox<S>
+{
+    fn prepare(
+        &mut self,
+        request: &super::protocol_vault_async::materializer::ReservedProtocolEnvelope,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> Result<super::MessageDraft> {
+        let e = self.guarded_entry(request.session(), now)?;
+        if request.sent() > now || request.sent() >= self.deadline {
+            return Err(Error("reserved protocol timestamp differs"));
+        }
+        let messaging = SecretKey::from_slice(e.messaging.as_ref())
+            .map_err(|_| Error("stored messaging key invalid"))?;
+        let route = SecretKey::from_slice(e.route.as_ref())
+            .map_err(|_| Error("stored route key invalid"))?;
+        let recipient = k256::PublicKey::from_sec1_bytes(&self.remote)
+            .map_err(|_| Error("stored peer key invalid"))?;
+        let context = super::MessageContext {
+            sender: &messaging,
+            event_signer: &route,
+            recipient: &recipient,
+            address_prefix: 118,
+            sent: request.sent(),
+            ttl_seconds: 3600,
+        };
+        let mut rng = super::protocol_vault_async::materializer::BorrowedRng(rng);
+        let mut draft = super::outbound::encrypt_protocol(request, &context, &mut rng)?;
+        draft.valid_until = draft.valid_until.min(self.deadline);
+        Ok(draft)
+    }
+    fn finish(
+        &mut self,
+        session: [u8; 32],
+        draft: super::MessageDraft,
+        now: u64,
+        rng: &mut dyn CryptoRngCore,
+    ) -> Result<PreparedEnvelope> {
+        let e = self.guarded_entry(session, now)?;
+        let route = SecretKey::from_slice(e.route.as_ref())
+            .map_err(|_| Error("stored route key invalid"))?;
+        draft.finish(
+            &route,
+            now,
+            &mut super::protocol_vault_async::materializer::BorrowedRng(rng),
+        )
+    }
+}

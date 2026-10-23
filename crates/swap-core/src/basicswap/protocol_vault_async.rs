@@ -1,7 +1,18 @@
-//! Internal async custody experiment. No platform adapter, application entrypoint,
-//! authoring reopen, producer or funding capability. Sync vault/B2 are unchanged.
-#[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+//! Internal async custody with a separately gated ordinary-follower proof flow.
+//! No platform adapter, application entrypoint, authoring reopen or funding capability.
+//! Sync-v1, async-v1 and B2 encodings are unchanged.
+#[cfg(feature = "basicswap-native-follower")]
+pub(super) mod admission;
+#[cfg(any(
+    test,
+    feature = "basicswap-protocol-vault-async-fixtures",
+    feature = "basicswap-native-follower-fixtures"
+))]
 pub(super) mod fixture;
+#[cfg(feature = "basicswap-native-follower")]
+pub(super) mod materializer;
+#[cfg(feature = "basicswap-native-follower")]
+pub(super) mod state_v2;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -40,6 +51,10 @@ enum Failure {
     Revision,
     Encoding,
     Entropy,
+    #[cfg(feature = "basicswap-native-follower")]
+    RoleAlias,
+    #[cfg(feature = "basicswap-native-follower")]
+    Protocol(super::Error),
     Readback,
     Ack,
     OperationFinished,
@@ -79,7 +94,13 @@ struct State {
     public: Vec<u8>,
     entries: Vec<Entry>,
 }
+enum StateEngine {
+    LegacyAsyncV1,
+    #[cfg(feature = "basicswap-native-follower")]
+    ProtocolV2(Box<state_v2::V2Engine>),
+}
 struct Engine<R> {
+    flavor: StateEngine,
     session: ImmutableSession,
     generation: u64,
     protector: Zeroizing<[u8; 32]>,
@@ -112,6 +133,12 @@ impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     }
 }
 enum Request {
+    #[cfg(feature = "basicswap-native-follower")]
+    CreateV2,
+    #[cfg(feature = "basicswap-native-follower")]
+    ReserveDleag,
+    #[cfg(feature = "basicswap-native-follower")]
+    MaterializeFollower,
     Create,
     Reserve {
         purpose: Purpose,
@@ -122,14 +149,29 @@ enum Request {
         checked_at: u64,
         deadline: u64,
     },
-    #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "basicswap-protocol-vault-async-fixtures",
+        feature = "basicswap-native-follower-fixtures"
+    ))]
     Synthetic,
 }
-#[derive(Debug)]
 enum PublicResult {
+    #[cfg(feature = "basicswap-native-follower")]
+    FollowerCreated {
+        signing_public_key: Vec<u8>,
+    },
+    #[cfg(feature = "basicswap-native-follower")]
+    FollowerReserved,
+    #[cfg(feature = "basicswap-native-follower")]
+    FollowerCommitted(materializer::CommittedOutboundNegotiation),
     Created(SessionDescriptor),
     Reserved(OperationSnapshot),
-    #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+    #[cfg(any(
+        test,
+        feature = "basicswap-protocol-vault-async-fixtures",
+        feature = "basicswap-native-follower-fixtures"
+    ))]
     Synthetic(Vec<u8>),
 }
 type Running<R> = Pin<Box<dyn Future<Output = (Engine<R>, Result<PublicResult>)>>>;
@@ -231,13 +273,25 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         if observed.now < engine.last_now || observed.now >= engine.session.deadline {
             return Err(Failure::Clock);
         }
+        #[cfg(feature = "basicswap-native-follower")]
+        if let StateEngine::ProtocolV2(v) = &engine.flavor {
+            if engine.session.role != super::protocol_vault::SignerRole::Follower
+                || engine.session.direction != super::negotiation::Direction::LtcForWow
+                || engine.session != v.admission.session
+            {
+                return Err(Failure::Identity);
+            }
+            if observed.now < v.admission.checked_at {
+                return Err(Failure::Clock);
+            }
+        }
         if let Some(entry) = engine.state.as_ref().and_then(|s| s.entries.first()) {
             if observed.now < entry.checked_at || observed.now >= entry.deadline {
                 return Err(Failure::Clock);
             }
         }
         if let Some(grant) = &engine.grant {
-            if grant.namespace() != Namespace(engine.session.digest()) {
+            if grant.namespace() != engine.namespace() {
                 return Err(Failure::Identity);
             }
             self.store.check_live(grant).map_err(Failure::Storage)?;
@@ -294,6 +348,7 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
             store,
             context,
             engine: RefCell::new(Some(Engine {
+                flavor: StateEngine::LegacyAsyncV1,
                 session,
                 generation,
                 protector,
@@ -448,11 +503,19 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
     e: &mut Engine<R>,
 ) -> Result<()> {
     load_current(a, e).await?;
-    let state = e.state.as_mut().ok_or(Failure::NotInitialized)?;
-    state.revision = state.revision.checked_add(1).ok_or(Failure::Revision)?;
-    let revision = state.revision;
-    let raw = checkpoint::encode(state, &e.protector, &aad(&e.session), &mut e.rng)
-        .map_err(|_| Failure::Encoding)?;
+    let (raw, revision) = match &mut e.flavor {
+        StateEngine::LegacyAsyncV1 => {
+            let state = e.state.as_mut().ok_or(Failure::NotInitialized)?;
+            state.revision = state.revision.checked_add(1).ok_or(Failure::Revision)?;
+            (
+                checkpoint::encode(state, &e.protector, &aad(&e.session), &mut e.rng)
+                    .map_err(|_| Failure::Encoding)?,
+                state.revision,
+            )
+        }
+        #[cfg(feature = "basicswap-native-follower")]
+        StateEngine::ProtocolV2(v) => state_v2::encode(v, &e.protector, &mut e.rng)?,
+    };
     let expected = hash(&raw);
     let next = NextRecord::new(raw.clone()).ok_or(Failure::Encoding)?;
     a.guard(e)?;
@@ -484,6 +547,18 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
     if actual != raw {
         return Err(Failure::Readback);
     }
+    #[cfg(feature = "basicswap-native-follower")]
+    if let StateEngine::ProtocolV2(v) = &mut e.flavor {
+        let verified = state_v2::decode(&actual, &e.protector, v)?;
+        if verified.revision != revision
+            || verified.public != v.state.as_ref().ok_or(Failure::NotInitialized)?.public
+        {
+            return Err(Failure::Identity);
+        }
+        v.state = Some(verified);
+        e.revision = Some(expected);
+        return Ok(());
+    }
     let verified = decode(&actual, &e.protector, &e.session)?;
     if verified.revision != revision
         || verified.public != e.state.as_ref().ok_or(Failure::NotInitialized)?.public
@@ -501,7 +576,49 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<PublicResult> {
     a.guard(e)?;
     match request {
+        #[cfg(feature = "basicswap-native-follower")]
+        Request::CreateV2 => {
+            if e.grant.is_some() {
+                return Err(Failure::AlreadyInitialized);
+            }
+            e.v2_mut()?;
+            let id = a.id()?;
+            let response = a.store.acquire_create(e.namespace(), id).await;
+            e.grant = Some(a.resumed(e, id, response)?);
+            let now = a.guard(e)?;
+            load_current(a, e).await?;
+            let StateEngine::ProtocolV2(v) = &mut e.flavor else {
+                return Err(Failure::Identity);
+            };
+            state_v2::create(v, now, &mut e.rng)?;
+            persist(a, e).await?;
+            Ok(PublicResult::FollowerCreated {
+                signing_public_key: e
+                    .v2_mut()?
+                    .state
+                    .as_ref()
+                    .ok_or(Failure::NotInitialized)?
+                    .public
+                    .clone(),
+            })
+        }
+        #[cfg(feature = "basicswap-native-follower")]
+        Request::ReserveDleag => {
+            load_current(a, e).await?;
+            let s = e.v2_mut()?.state.as_mut().ok_or(Failure::NotInitialized)?;
+            if s.stage != state_v2::Stage::Created {
+                return Err(Failure::Reserved);
+            }
+            s.stage = state_v2::Stage::Reserved;
+            persist(a, e).await?;
+            Ok(PublicResult::FollowerReserved)
+        }
+        #[cfg(feature = "basicswap-native-follower")]
+        Request::MaterializeFollower => materializer::materialize(a, e).await,
         Request::Create => {
+            if !matches!(e.flavor, StateEngine::LegacyAsyncV1) {
+                return Err(Failure::Identity);
+            }
             if e.state.is_some() || e.grant.is_some() {
                 return Err(Failure::AlreadyInitialized);
             }
@@ -584,7 +701,11 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
             let state = e.state.as_ref().ok_or(Failure::NotInitialized)?;
             Ok(PublicResult::Reserved(snapshot(state, &state.entries[0])))
         }
-        #[cfg(any(test, feature = "basicswap-protocol-vault-async-fixtures"))]
+        #[cfg(any(
+            test,
+            feature = "basicswap-protocol-vault-async-fixtures",
+            feature = "basicswap-native-follower-fixtures"
+        ))]
         Request::Synthetic => {
             let entry = e
                 .state
@@ -623,4 +744,63 @@ async fn open_observation<S: AsyncFencedStore>(
         revision: state.revision,
         operations: state.entries.iter().map(|e| snapshot(&state, e)).collect(),
     })
+}
+
+impl<R> Engine<R> {
+    fn namespace(&self) -> Namespace {
+        match &self.flavor {
+            StateEngine::LegacyAsyncV1 => Namespace(self.session.digest()),
+            #[cfg(feature = "basicswap-native-follower")]
+            StateEngine::ProtocolV2(_) => state_v2::namespace(&self.session),
+        }
+    }
+    #[cfg(feature = "basicswap-native-follower")]
+    fn v2_mut(&mut self) -> Result<&mut state_v2::V2Engine> {
+        match &mut self.flavor {
+            StateEngine::ProtocolV2(v) => Ok(v),
+            _ => Err(Failure::Identity),
+        }
+    }
+}
+#[cfg(feature = "basicswap-native-follower")]
+impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore + 'static>
+    AsyncVault<S, C, R>
+{
+    fn new_follower(
+        store: S,
+        context: C,
+        admission: admission::AdmittedPreBid,
+        messaging: Box<dyn materializer::ProtocolMessaging>,
+        generation: u64,
+        protector: Zeroizing<[u8; 32]>,
+        rng: R,
+    ) -> Self {
+        let vault = Self::new(
+            store,
+            context,
+            admission.session.clone(),
+            generation,
+            protector,
+            rng,
+        );
+        vault
+            .0
+            .engine
+            .borrow_mut()
+            .as_mut()
+            .expect("new owner")
+            .flavor = StateEngine::ProtocolV2(Box::new(state_v2::V2Engine {
+            admission,
+            messaging,
+            workspace: None,
+            state: None,
+        }));
+        vault
+    }
+}
+
+impl std::fmt::Debug for PublicResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PublicResult")
+    }
 }

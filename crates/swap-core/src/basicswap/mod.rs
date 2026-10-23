@@ -83,3 +83,6 @@ mod tests;
 mod otves_arithmetic;
 #[cfg(feature = "basicswap-otves-fixtures")]
 pub mod otves_fixture;
+
+#[cfg(feature = "basicswap-native-follower-fixtures")]
+pub use protocol_vault_async::fixture::follower::end_to_end as native_follower_fixture_digest;

@@ -907,3 +907,32 @@ WASM fixture step through enqueue, effect, terminal callback and reply delivery.
 They cover cancellation, stale fences, malformed acknowledgements, uncertain
 writes and clock/session changes. They do not qualify filesystem or IndexedDB
 durability, browser suspension, process recovery or packaged wallet custody.
+
+### Closed native follower custody integration
+
+The optional `basicswap-native-follower` feature implements only the ordinary
+Follower/LTC-for-WOW proof exchange. It validates a received offer and committed
+CONNECT request with an authenticated ACK, freezes the approval and both routes,
+and uses the existing asynchronous fenced storage core with an explicit v2
+checkpoint. Sync-v1, async-v1 and B2 encodings remain unchanged.
+
+A retained arithmetic workspace is allocated before fresh protocol secrets.
+Independent signing, spend, view and proof-seed material stays in encrypted custody;
+a finite alias check refuses obvious equal or opposite representations without
+resampling. The proof computation requires a committed Started record. The proof
+and then the actual encrypted Bid plus four Split envelopes are committed and read
+back before any ciphertext is returned. Outbox alone owns the messaging keys and
+pins the connection; this does not qualify durable key retention across restart.
+
+The explicit fixture selector runs genuine encryption, peer decryption,
+ProofAssembly and public DLEAG verification in native Rust and WASM. It emits only
+a fixed public proof digest. Its instrumented store proves contract behavior, not
+filesystem or IndexedDB durability. AEAD and fencing do not detect restored older
+backups; v2 reopen is observation-only. Later encoding allocates bounded buffers;
+the retained workspace bound is not a whole-session allocation or erasure claim.
+
+Reverse follower, both leader paths, signing, transaction authoring, networking,
+application activation and funding remain closed. The proof calculation completes
+synchronously inside a polled operation; its result is suppressed on later guard
+failure. Envelope work yields between bounded batches. Platform cancellation and
+background survival still need separate implementation and qualification.

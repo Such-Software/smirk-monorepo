@@ -12,10 +12,17 @@ use store::{CommitAck, NotWritten, StoreResult};
 struct Rng {
     counter: u64,
     calls: Rc<Cell<usize>>,
+    #[cfg(all(test, feature = "basicswap-native-follower"))]
+    workspace_at_first_draw: Option<usize>,
 }
 impl Rng {
     fn new(calls: Rc<Cell<usize>>) -> Self {
-        Self { counter: 0, calls }
+        Self {
+            counter: 0,
+            calls,
+            #[cfg(all(test, feature = "basicswap-native-follower"))]
+            workspace_at_first_draw: None,
+        }
     }
 }
 impl RngCore for Rng {
@@ -30,6 +37,11 @@ impl RngCore for Rng {
         u64::from_be_bytes(b)
     }
     fn fill_bytes(&mut self, dest: &mut [u8]) {
+        #[cfg(all(test, feature = "basicswap-native-follower"))]
+        if self.workspace_at_first_draw.is_none() {
+            self.workspace_at_first_draw =
+                Some(crate::basicswap::dleag252_primitives::producer::workspace_attempts());
+        }
         self.calls.set(self.calls.get() + 1);
         for chunk in dest.chunks_mut(32) {
             self.counter += 1;
@@ -45,6 +57,7 @@ impl RngCore for Rng {
 impl CryptoRng for Rng {}
 
 struct Live {
+    tick: Cell<u64>,
     value: Cell<LiveObservation>,
     reads: Cell<usize>,
     callback: RefCell<Option<Box<dyn FnOnce()>>>,
@@ -52,6 +65,9 @@ struct Live {
 }
 impl LiveContext for Rc<Live> {
     fn observe(&self) -> Result<LiveObservation> {
+        let mut observed = self.value.get();
+        observed.now += self.tick.get();
+        self.value.set(observed);
         self.reads.set(self.reads.get() + 1);
         let callback = if self.reads.get() >= self.callback_after.get() {
             self.callback.borrow_mut().take()
@@ -473,6 +489,7 @@ impl Harness {
         )
         .expect("synthetic session");
         let live = Rc::new(Live {
+            tick: Cell::new(0),
             value: Cell::new(LiveObservation {
                 session: session.digest(),
                 generation: 1,
@@ -985,3 +1002,6 @@ pub fn run_synthetic_case(case: u32) -> bool {
     };
     true
 }
+
+#[cfg(feature = "basicswap-native-follower")]
+pub(in crate::basicswap) mod follower;

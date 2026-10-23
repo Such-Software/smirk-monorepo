@@ -45,6 +45,10 @@ basicswap-dleag-fixtures = ["basicswap-dleag-primitives"]
 basicswap-dleag-arithmetic = ["basicswap-dleag-primitives", "basicswap-proof-verification"]
 basicswap-dleag-proof-fixtures = ["basicswap-dleag-arithmetic"]
 
+# Private ordinary follower custody; no application selector or publication.
+basicswap-native-follower = ["basicswap-protocol-vault", "basicswap-dleag-arithmetic"]
+basicswap-native-follower-fixtures = ["basicswap-native-follower"]
+
 basicswap-settlement-state = ["basicswap-interop"]
 
 browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]
@@ -118,3 +122,7 @@ required-features = ["basicswap-dleag-fixtures"]
 [[example]]
 name = "basicswap_dleag_synthetic"
 required-features = ["basicswap-dleag-proof-fixtures"]
+
+[[example]]
+name = "basicswap_native_follower"
+required-features = ["basicswap-native-follower-fixtures"]

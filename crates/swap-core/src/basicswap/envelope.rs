@@ -26,6 +26,8 @@ pub(super) struct Authenticated<T> {
 }
 #[derive(Clone, Copy)]
 pub(super) struct EnvelopeMetadata {
+    #[allow(dead_code)] // Retained authenticated provenance for the closed follower feature.
+    pub(super) event_id: [u8; 32],
     pub(super) id: [u8; 28],
     pub(super) sent: u64,
     pub(super) expires: u64,
@@ -38,6 +40,8 @@ pub(super) struct EnvelopeMetadata {
 /// The Nostr author and SMSG sender are independent identities.
 #[derive(Debug)]
 pub struct ReceivedMessage {
+    #[allow(dead_code)] // Retained authenticated provenance for the closed follower feature.
+    pub(crate) event_id: [u8; 32],
     pub(crate) id: [u8; 28],
     pub(crate) sent: u64,
     pub(crate) expires: u64,
@@ -117,6 +121,7 @@ pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedM
     let authenticated = receive_with(json, recipient, now, WireMessage::decode)?;
     let metadata = authenticated.metadata;
     Ok(ReceivedMessage {
+        event_id: metadata.event_id,
         id: metadata.id,
         sent: metadata.sent,
         expires: metadata.expires,
@@ -239,6 +244,7 @@ pub(super) fn receive_with<T>(
     id[8..].copy_from_slice(&Ripemd160::digest(&data[8..]));
     Ok(Authenticated {
         metadata: EnvelopeMetadata {
+            event_id: digest,
             id,
             sent,
             expires,

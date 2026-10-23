@@ -1,4 +1,5 @@
-//! Private synthetic arithmetic. No authenticated admission, custody or transport.
+//! Private DLEAG arithmetic with synthetic fixtures and a separately gated
+//! custody-only StartedProof adapter. No generic secret import or transport API.
 //! Fixed source schedules are not a whole-library compiled constant-time proof.
 //! Owned buffers are zeroized; local scalar/point/encoded copies, SHA/HMAC
 //! state, spills and host-readable WASM memory are not comprehensively erased.
@@ -433,7 +434,7 @@ fn produce(w: Workspace, input: SyntheticIntent, g: &Generators) -> Result<Compu
     if !bool::from(valid) {
         return Err(Error("synthetic DLEAG selected invariant refused"));
     }
-    // Complete synthetic public-proof boundary only. No witness reaches C.
+    // Complete public-proof boundary only. No witness reaches C.
     verify_dleag(&workspace.proof, &workspace.proof[P], &workspace.proof[Q])?;
     Ok(ComputedProof {
         bytes: std::mem::take(&mut workspace.proof),
@@ -464,3 +465,62 @@ pub(crate) fn fixture_proof(
 }
 #[cfg(test)]
 mod tests;
+
+/// Private retained workspace. Construction accepts no secret inputs.
+#[cfg(feature = "basicswap-native-follower")]
+pub(in crate::basicswap) struct PreparedDleagWorkspace {
+    workspace: Workspace,
+    generators: Generators,
+}
+#[cfg(feature = "basicswap-native-follower")]
+impl PreparedDleagWorkspace {
+    pub(in crate::basicswap) fn new() -> Result<Self> {
+        #[cfg(test)]
+        {
+            WORKSPACE_ATTEMPTS.with(|n| n.set(n.get() + 1));
+            if FAIL_WORKSPACE.with(|f| f.replace(false)) {
+                return Err(Error("custody workspace allocation failed"));
+            }
+        }
+        Ok(Self {
+            workspace: Workspace::new()?,
+            generators: generators()?,
+        })
+    }
+    pub(in crate::basicswap) fn produce(
+        self,
+        input: super::super::protocol_vault_async::state_v2::StartedProof,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let (bytes, seed, context) = input.into_parts();
+        let secp = q_response(&bytes);
+        let ed = ed_candidate(&bytes);
+        if !bool::from(share_range(&bytes) & secp.found & ed.found) {
+            return Err(Error("custody share range refused"));
+        }
+        let input = SyntheticIntent {
+            share: SyntheticShare {
+                bytes,
+                secp: secp.value,
+                ed: ed.value,
+            },
+            seed,
+            context,
+            #[cfg(test)]
+            fault: None,
+        };
+        // Only the complete validated public proof crosses the public verifier boundary.
+        let mut proof = produce(self.workspace, input, &self.generators)?;
+        Ok(std::mem::take(&mut proof.bytes))
+    }
+}
+
+#[cfg(all(test, feature = "basicswap-native-follower"))]
+thread_local! {static WORKSPACE_ATTEMPTS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};static FAIL_WORKSPACE:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+#[cfg(all(test, feature = "basicswap-native-follower"))]
+pub(in crate::basicswap) fn workspace_attempts() -> usize {
+    WORKSPACE_ATTEMPTS.with(std::cell::Cell::get)
+}
+#[cfg(all(test, feature = "basicswap-native-follower"))]
+pub(in crate::basicswap) fn fail_next_workspace() {
+    FAIL_WORKSPACE.with(|f| f.set(true));
+}

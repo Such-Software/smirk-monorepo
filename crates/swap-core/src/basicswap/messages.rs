@@ -309,3 +309,49 @@ impl OfferBook {
         Ok(())
     }
 }
+
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+pub(super) struct CheckedOffer {
+    pub(super) advertisement: Advertisement,
+    pub(super) event_id: [u8; 32],
+    pub(super) route: [u8; 32],
+    pub(super) recipient: [u8; 33],
+    pub(super) sent: u64,
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl CheckedOffer {
+    pub(super) fn from_received(msg: &ReceivedMessage, now: u64) -> Result<Self> {
+        Ok(Self {
+            advertisement: Advertisement::from_received(msg, now)?,
+            event_id: msg.event_id,
+            route: msg.route_signer,
+            recipient: msg.recipient,
+            sent: msg.sent,
+        })
+    }
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+pub(super) struct CheckedConnect {
+    pub(super) connection: Connect,
+    pub(super) event_id: [u8; 32],
+    pub(super) id: [u8; 28],
+    pub(super) amounts: Option<(u64, u64)>,
+}
+#[cfg(feature = "basicswap-native-follower")]
+#[allow(dead_code)] // Closed private integration; application callers remain absent.
+impl CheckedConnect {
+    pub(super) fn from_received(msg: &ReceivedMessage, prefix: u8, now: u64) -> Result<Self> {
+        let connection = Connect::from_received(msg, prefix, now)?;
+        let data: ConnectData = serde_json::from_slice(msg.message.bytes(4)?)
+            .map_err(|_| Error("invalid connection data"))?;
+        Ok(Self {
+            connection,
+            event_id: msg.event_id,
+            id: msg.id,
+            amounts: data.amount_from.zip(data.amount_to),
+        })
+    }
+}
