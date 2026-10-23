@@ -5,6 +5,8 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     constructor(capability: object);
     initialize(): Promise<unknown>;
     observe(): Promise<unknown>;
+    prepareOfferOnce?(capability:object):Promise<unknown>;
+    answerConnectOnce?(wire:Uint8Array):Promise<unknown>;
     close(): Promise<unknown>;
     free(): void;
   }

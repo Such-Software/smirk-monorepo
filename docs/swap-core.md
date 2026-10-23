@@ -1057,3 +1057,50 @@ indexing, browser suspension recovery and cross-record atomicity remain absent.
 The `browser-protocol-owner-fixtures` lane uses a disposable genuine wallet in
 headless Linux Chromium and Firefox; packaged desktop and extension acceptance
 and any financial activation require separate evidence.
+
+### Disabled wallet-owned OFFER and responder bridge
+
+The optional `basicswap-owned-messaging` module continues the original initialized
+owned journal through one OFFER, one matching full-fill CONNECT and one committed
+ACK. It pins the same Outbox into the existing `OwnedResponderMessaging` after
+exact encrypted-record readback. It never creates a protocol actor or funding
+approval. `browser-owned-messaging` adds methods to the fixed foreground owner
+artifact; existing owner-only artifacts retain their previous method surface.
+Defaults and `browser-interop` do not enable either selector.
+
+The original handle requires fresh explicit foreground consent and the existing
+operation-password policy before preparing these messages. Its private one-use
+permit binds the original session, generation, descriptor, approval, public
+discovery recipient and narrowed deadline. The old initialization prompt grants
+no messaging permission. The original wallet object and cancellation signal remain
+authoritative. Both JS and the retained shared Rust lifetime narrow their deadline;
+they do not create a replacement owner or retain another wallet root.
+
+Each operation reserves its phase before returning a future. Original owner,
+clock, epoch, fence and applicable author grant are checked across awaits and
+before exposure. Malformed peer traffic preserves the offer only after another
+fresh owner and grant check. Authority loss, rollback, cancellation and uncertain
+storage outcomes revoke it. Existing typed storage outcomes and terminal cleanup
+remain distinct; lock release waits for actual outstanding storage completion.
+The shared lifetime contains no journal or actor reference, avoiding an Rc cycle.
+
+Only bounded committed public wire bytes and metadata return, with
+`fundingReady:false`. A committed OFFER or ACK consumes its exposure slot even
+when interruption suppresses the result. Exposure is not a physical send: bytes
+can be copied, and this module has no sender. A later transport needs original
+owner admission immediately before each send and separately reviewed exact-byte
+retry/restart recovery. Reopen remains authenticated observation-only and returns
+IDs, never a renewed author or resend capability. Mainnet discovery/relay policy,
+funding input reservation, graph approval, signing and protocol actor creation
+remain separate closed boundaries.
+
+The fixture selector uses the same bridge and original phase scheduler. A bounded
+ignored native test exchanges public frames only through private subprocess pipes
+with pinned offline stock code, which validates OFFER/ACK and constructs CONNECT.
+The actual WASM fixture consumes that same CONNECT and compares public transcript
+digests. Disposable peer keys stay internal; frame bodies are not retained in logs
+or evidence artifacts. The browser runner separately exercises an actual disposable
+wallet, foreground/password flow and IndexedDB/Web Locks. Random wallet runs compare
+custody properties, not byte parity. Python audit/source guards prohibit network
+and service use; they are not an OS sandbox. Installed extension, desktop release,
+transport delivery and funded operation require separate evidence.

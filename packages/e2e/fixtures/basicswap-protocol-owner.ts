@@ -36,7 +36,8 @@ function terminal(mode:IDBTransactionMode,nth:number){
 }
 let phase='not_started';
 export const currentPhase=()=>phase;
-export async function run():Promise<string[]>{
+interface StockPacket {schema:1;digest:string;connect:number[]}
+export async function run(stock?:StockPacket):Promise<string[]>{
  memoryChrome();const props:string[]=[];
  const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'Wallet WASM unavailable.');await initialize(await response.arrayBuffer());
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
@@ -71,10 +72,31 @@ export async function run():Promise<string[]>{
   input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');
   const initialized=await created;check(initialized.tag==='initialized'&&initialized.offer===null&&initialized.ack===null&&!initialized.fundingReady,'Initialized journal reported delivery or funds.');
   check(walletKeystore.getUnlocked()===live,'Password approval replaced live wallet.');const descriptor=structuredClone(initialized.descriptor);
+  let expectedOffer:string|null=null,expectedAck:string|null=null;
+  if(stock){
+   phase='messaging';
+   const peer=wasm as typeof wasm & {owned_messaging_discovery():string;owned_messaging_peer_request(wire:Uint8Array,now:bigint):Uint8Array;owned_messaging_peer_ack(offer:Uint8Array,ack:Uint8Array,now:bigint):boolean;owned_messaging_fixed_digest(wire:Uint8Array):string};
+   check(peer.owned_messaging_fixed_digest(new Uint8Array(stock.connect))===stock.digest,'Native and actual WASM fixed bridge differ.');
+   check(typeof initialized.prepareOfferOnce==='function'&&typeof initialized.answerConnectOnce==='function','New messaging artifact methods absent.');
+   const preparing=initialized.prepareOfferOnce!(peer.owned_messaging_discovery());await button('protocol-messaging-confirm');
+   await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Fresh messaging password dialog unavailable.');
+   const approval=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;
+   approval.value=password;approval.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');
+   const offer=await preparing;
+   check(walletKeystore.getUnlocked()===live&&offer.tag==='offer'&&!offer.fundingReady&&!offer.responderRetained,'Offer custody or authority differs.');
+   await rejected(initialized.answerConnectOnce!(new Uint8Array([0])),owner,'peer');
+   const now=BigInt(Math.floor(wall()/1000));const connect=peer.owned_messaging_peer_request(offer.wire,now);
+   const ack=await initialized.answerConnectOnce!(connect);
+   check(peer.owned_messaging_peer_ack(offer.wire,ack.wire,now)&&ack.responderRetained&&!ack.fundingReady&&ack.offerEvent===offer.eventId,'Actual retained responder association differs.');
+   await rejected(initialized.answerConnectOnce!(connect),owner,'capability');
+   expectedOffer=offer.eventId;expectedAck=ack.eventId;
+   props.push('actual initialized wallet and original journal prepare one OFFER and matching ACK after fresh consent/password, retain the same responder, preserve an invalid-peer refusal and refuse repeated exposure');
+   props.push('actual new-feature WASM fixed scheduler transcript equals native bridge with a pinned-stock CONNECT; no random-wallet byte parity claim');
+  }
   await initialized.close();check(await available(descriptor.storeNamespace32),'Completed close retained Web Lock.');
   props.push('real foreground confirmation and existing operation-password policy create only an initialized Rust owned journal with actual OsRng and completed readback');
   phase='observation';walletKeystore.lock();await walletKeystore.unlock(password);
-  const observed=await owner.observeOwnedJournal(descriptor);check(observed.tag==='observed'&&observed.offer===null&&observed.ack===null&&!observed.fundingReady,'Authenticated observation changed authority.');
+  const observed=await owner.observeOwnedJournal(descriptor);check(observed.tag==='observed'&&observed.offer===expectedOffer&&observed.ack===expectedAck&&!observed.fundingReady,'Authenticated observation changed authority.');
   await rejected(owner.createOwnedJournal(descriptor),owner,'arguments');await rejected(owner.observeOwnedJournal({...descriptor,network:'regtest'}),owner,'arguments');
   await rejected(owner.observeOwnedJournal(undefined),owner,'arguments');
   const before=await records();let original:Uint8Array|undefined;
@@ -104,6 +126,19 @@ export async function run():Promise<string[]>{
   await walletKeystore.unlock(password);
   phase='rollback';const denied=rejected(owner.createOwnedJournal(proposal()),owner,'clock');await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Rollback prompt unavailable.');offset=-10000;await button('protocol-owner-confirm');await denied;offset=0;
   props.push('guarded wall-clock rollback during foreground confirmation permanently cancels that owner');
+  if(stock){
+   phase='messaging_revocation';
+   const peer=wasm as typeof wasm & {owned_messaging_discovery():string;owned_messaging_peer_request(wire:Uint8Array,now:bigint):Uint8Array};
+   const opening=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');const handle=await opening;
+   const preparing=handle.prepareOfferOnce!(peer.owned_messaging_discovery());await button('protocol-messaging-confirm');const offer=await preparing;
+   const connect=peer.owned_messaging_peer_request(offer.wire,BigInt(Math.floor(wall()/1000)));
+   const gate=terminal('readwrite',1);
+   try{const pending=rejected(handle.answerConnectOnce!(connect),owner);await gate.occurred;walletKeystore.lock();await pending;
+    check(!await available(handle.descriptor.storeNamespace32),'ACK cancellation released the lock before terminal completion.');gate.release();
+    const end=performance.now()+10000;while(!await available(handle.descriptor.storeNamespace32)){if(performance.now()>end)throw new Error('ACK terminal drain exceeded bound.');await new Promise(r=>setTimeout(r,5));}
+   }finally{gate.restore();}
+   props.push('wallet lock after actual ACK commit suppresses public output and holds the original Web Lock until terminal completion drains');
+  }
   phase='complete';return props;
  }finally{offset=0;walletKeystore.lock();password='';}
 }

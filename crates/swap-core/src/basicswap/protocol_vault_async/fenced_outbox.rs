@@ -135,6 +135,14 @@ impl<S: AsyncFencedStore> FencedOutboxStore<S> {
             finished: false,
         })
     }
+    #[cfg(feature = "basicswap-owned-messaging")]
+    pub(super) fn check_authority(&self) -> Result<()> {
+        if self.0.phase.get() == Phase::Revoked { return Err(self.0.fail(StoreError::LeaseLost)); }
+        let grant = self.0.grant.borrow().clone().ok_or_else(|| self.0.fail(StoreError::LeaseLost))?;
+        self.0.store.check_live(grant.as_ref()).map_err(|error| self.0.fail(error))?;
+        if self.0.phase.get() == Phase::Revoked { return Err(self.0.fail(StoreError::LeaseLost)); }
+        Ok(())
+    }
     pub(super) fn revoke(&self) {
         self.0.phase.set(Phase::Revoked);
         self.0.store.revoke();

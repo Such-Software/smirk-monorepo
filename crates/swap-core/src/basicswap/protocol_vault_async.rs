@@ -11,7 +11,8 @@ mod browser_store;
     test,
     feature = "basicswap-protocol-vault-async-fixtures",
     feature = "basicswap-native-follower-fixtures",
-    feature = "basicswap-native-leader-fixtures"
+    feature = "basicswap-native-leader-fixtures",
+    feature = "browser-owned-messaging-fixtures"
 ))]
 pub(super) mod fixture;
 #[cfg(feature = "basicswap-native-leader")]
@@ -49,6 +50,8 @@ pub(super) mod state_v2;
 mod owner_keys;
 #[cfg(feature = "basicswap-fenced-outbox")]
 mod fenced_outbox;
+#[cfg(feature = "basicswap-owned-messaging")]
+mod owned_messaging;
 #[cfg(all(feature = "browser-protocol-owner", target_arch = "wasm32"))]
 mod browser_owner;
 #[cfg(all(feature = "browser-protocol-owner-fixtures", target_arch = "wasm32"))]

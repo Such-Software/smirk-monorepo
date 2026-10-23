@@ -10,7 +10,7 @@ import { backendScope } from './backend-generation';
 import { authorizeOperation } from './operation-auth';
 import { createProtocolBridgeHost, type ProtocolBridgeHost } from '../../../core/src/swaps/basicswap/protocol-bridge-host';
 
-type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage';
+type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy';
 export class ProtocolOwnerRefusal extends Error {
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
 }
@@ -20,12 +20,12 @@ function refusal(error: unknown): ProtocolOwnerRefusal {
   try {
     const v=plain(error,['schema','kind','cause','operation','notWritten']);
     const kinds=['Refused','Conflict','LeaseLost','OutcomeUnknown','ConfirmedNotWritten'];
-    const causes=new Set(['approval capability','scoped import','scoped import bounds','claim','claim schema','claim identity','claim encoding','host binding','operation','terminal cleanup',
+    const causes=new Set(['messaging frame expired','messaging frame bounds','messaging frame encoding','messaging frame expiry','messaging capability','messaging phase','messaging recipient','messaging handoff','messaging frame','messaging peer rejected','messaging busy','approval capability','scoped import','scoped import bounds','claim','claim schema','claim identity','claim encoding','host binding','operation','terminal cleanup',
       'owner revoked','owner live context refused','owner live context differs','owner import already consumed','owner entropy unavailable','owner create unavailable','owner observation differs','owner canceled or changed',
       'owner storage conflict','owner storage lease lost','owner storage not submitted','owner storage terminal abort','owner storage outcome unknown',
       'owner claim bounds refused','owner claim schema refused','owner claim identity refused','owner identity encoding refused','owner integer encoding refused','owner integer overflow',
       'owner proposal missing','owner deadline differs','owner descriptor missing','owner observation identity differs','owner operation refused','owner descriptor bounds refused','owner descriptor schema refused','owner descriptor scope refused','owner descriptor binding refused',
-      'outbox encoding failed or checkpoint exceeds size limit','outbox length overflow','outbox entropy unavailable','outbox encryption failed','invalid outbox checkpoint length','outbox authentication failed','invalid outbox checkpoint',
+      'MSG3 retained leader route or Bid differs','bound leader messaging expired or differs','fixed MSG4 fixture expired','fixed MSG4 fixture time differs','fixed original Bid differs','follower assembly missing','follower parent already retained','follower parent missing','leader owner admission differs','leader reserved timestamp differs','ordinary follower Bid required','owned ACK associations differ','owned ACK expired','owned ACK missing','owned SMSG identity differs','owned checkpoint missing','owned discovery key invalid','owned discovery length','owned event canonical identity differs','owned event content invalid','owned event decoding failed','owned event expiration differs','owned event signature invalid','owned event signature refused','owned messaging route alias','owned offer TTL overflow','owned offer approval changed or already used','owned offer authoring poisoned','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer creation context differs','owned offer entropy unavailable','owned offer exact readback differs','owned offer exceeds approval deadline','owned offer expired','owned offer key roles differ','owned offer lifetime overflow','owned offer live authority changed','owned offer missing','owned offer readback missing','owned offer record bounds differ','owned offer scalar draw exhausted','owned offer state required','owned offer stored key invalid','owned request does not match offer','owned request sender invalid','owned responder request differs','owned responder route alias','owned route key invalid','owned state scope or lifetime differs','owned taker key invalid','owned taker length','private MSG4 expired','private MSG4 time differs','responder checkpoint changed','responder checkpoint missing','responder owner poisoned','responder pin associations differ','verified follower missing','verified follower receipt differs','verified follower receipt missing','outbox encoding failed or checkpoint exceeds size limit','outbox length overflow','outbox entropy unavailable','outbox encryption failed','invalid outbox checkpoint length','outbox authentication failed','invalid outbox checkpoint',
       'owned state scope or lifetime differs','owned offer creation context differs','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer readback missing','owned offer exact readback differs','owned offer live authority changed','owned offer expired','owned offer authoring poisoned','owned checkpoint missing']);
     if(v.schema!==1 || typeof v.kind!=='string' || !kinds.includes(v.kind) || typeof v.cause!=='string' || !causes.has(v.cause)
       || typeof v.operation!=='bigint' || v.operation<0n || v.operation>MAX_U64
@@ -100,7 +100,7 @@ let promptOpen=false;
 const issued=new Set<string>();
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
-  deadline: number; backend: Uint8Array; check(): number; dispose(): void;
+  deadline: number; backend: Uint8Array; check(): number; narrow(deadline:number):void; dispose(): void;
 }
 async function capture(deadline: number | undefined): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
@@ -133,7 +133,11 @@ async function capture(deadline: number | undefined): Promise<Session> {
     if(!config || config.url!==scope.url || config.apiStyle!==style) return fail('backend');
     const backend=backendIdentity(config.url,style);
     timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));
-    return {wallet,signal,controller,generation,deadline:until,backend,check,dispose};
+    return {wallet,signal,controller,generation,get deadline(){return until;},backend,check,dispose,narrow(deadline:number){
+      const now=check();if(!Number.isSafeInteger(deadline)||deadline<=now||deadline>until)return fail('clock');
+      until=deadline;if(timer!==undefined)clearTimeout(timer);
+      timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));check();
+    }};
   }catch(error){dispose();throw error instanceof ProtocolOwnerRefusal?error:new ProtocolOwnerRefusal('backend');}
 }
 function foreground():void {
@@ -178,7 +182,7 @@ export function claimOwner(capability: unknown): {schema:1;host:ProtocolBridgeHo
   try {state.session.check();return {schema:1,host:state.host,claim:state.claim,root};}
   catch(error){root.fill(0);throw error;}
 }
-function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|undefined):{handle:Capability;descriptor:JournalDescriptor;wipe():void} {
+function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|undefined):{handle:Capability;descriptor:JournalDescriptor;session32:string;wipe():void} {
   s.check();const seed=s.wallet.seed!;
   if(bytesToHex(sha256(sha256(seed)))!==s.wallet.fingerprint)return fail('wallet');
   const w=sha256(concatBytes(d('Smirk/native-wallet-scope/v1'),sha256(sha256(seed)),new Uint8Array([1])));
@@ -196,7 +200,7 @@ function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|u
     s.check();const host=createProtocolBridgeHost(h32(desc.storeNamespace32),session,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.check(),assertCurrent:()=>{s.check();}});
     const claim=JSON.stringify({mode:p?'create':'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
     const handle:Capability=Object.freeze({type:'foreground-owner-capability'});pending.set(handle,{session:s,host,claim,root,claimed:false});
-    return {handle,descriptor:desc,wipe(){root.fill(0);pending.delete(handle);}};
+    return {handle,descriptor:desc,session32:bytesToHex(session),wipe(){root.fill(0);pending.delete(handle);}};
   }catch(error){root.fill(0);throw error;}
 }
 function result(value:unknown,expected:JournalDescriptor,tag:'initialized'|'observed'):PublicResult {
@@ -229,7 +233,12 @@ function manage(actor:Actor,s:Session) {
   if(s.controller.signal.aborted)abort();
   return {close};
 }
-export async function createOwnedJournal(input:unknown):Promise<PublicResult & {close():Promise<void>}> {
+export interface OwnedJournalHandle extends PublicResult {
+  close():Promise<void>;
+  prepareOfferOnce?(recipient:string):Promise<OwnedMessagingFrame>;
+  answerConnectOnce?(wire:Uint8Array):Promise<OwnedMessagingFrame>;
+}
+export async function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> {
   const p=proposal(input), s=await capture(Number(uint(p.deadline)));let life:ReturnType<typeof manage>|undefined;
   try {
     await confirmTerms(p,s);s.check();
@@ -239,7 +248,9 @@ export async function createOwnedJournal(input:unknown):Promise<PublicResult & {
     try{actor=new wasm.PlatformOwnedJournal(capability.handle);}finally{capability.wipe();}
     life=manage(actor,s);
     const raw=await actor.initialize();s.check();const publicResult=result(raw,capability.descriptor,'initialized');s.check();
-    return Object.freeze({...publicResult,close:life.close});
+    const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
+      ? messagingMethods(actor,s,p,capability.descriptor,capability.session32) : {};
+    return Object.freeze({...publicResult,close:life.close,...messaging});
   }catch(error){s.dispose();if(life)void life.close().catch(()=>{});throw refusal(error);}
 }
 export async function observeOwnedJournal(input:unknown):Promise<PublicResult> {
@@ -251,4 +262,93 @@ export async function observeOwnedJournal(input:unknown):Promise<PublicResult> {
     const raw=await actor.observe();s.check();const publicResult=result(raw,capability.descriptor,'observed');s.check();return publicResult;
   }catch(error){throw refusal(error);}
   finally{s.dispose();if(life)void life.close().catch(()=>{});}
+}
+
+export interface OwnedMessagingFrame {
+  readonly schema:1; readonly tag:'offer'|'ack'; readonly wire:Uint8Array; readonly eventId:string;
+  readonly offerEvent:string; readonly requestEvent:string|null; readonly transcript:string|null;
+  readonly semanticDeadline:number; readonly transportExpiresAt:number; readonly validUntil:number;
+  readonly fundingReady:false; readonly responderRetained:boolean;
+}
+interface PreparationState {
+  session:Session; actor:Actor; descriptor:JournalDescriptor; session32:string;
+  recipient:string; deadline:number;
+}
+const preparations=new WeakMap<object,PreparationState>();
+/** Fixed Rust import. Only the original handle's foreground preparation can mint this entry. */
+export function claimMessagingPreparation(capability:unknown):string {
+  const state=capability && typeof capability==='object'?preparations.get(capability):undefined;
+  if(!state)return fail('capability');preparations.delete(capability as object);
+  foreground();state.session.check();
+  if(typeof state.actor.prepareOfferOnce!=='function' || state.session.check()>=state.deadline)return fail('capability');
+  return JSON.stringify({schema:1,purpose:"prepare_offer_and_ack",session:state.session32,generation:String(state.session.generation),descriptor:JSON.stringify(state.descriptor),
+    approval:state.descriptor.approvalCommitment32,recipient:state.recipient,deadline:String(state.deadline)});
+}
+function confirmMessaging(recipient:string,p:OwnedJournalProposal,s:Session):Promise<void> {
+  foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
+  promptOpen=true;const host=document.createElement('div');document.body.appendChild(host);
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;s.controller.signal.removeEventListener('abort',cancel);
+      if(yes){try{foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
+    const cancel=()=>finish(false);s.controller.signal.addEventListener('abort',cancel,{once:true});
+    render(<section role="dialog" aria-modal="true" aria-label="Prepare offer messages" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
+      <h2>Prepare offer messages</h2><p>Prepare one offer and one reply accepting a matching full-amount request. These messages remain local and will not be sent.</p>
+      <dl>{terms(p).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+        <div><dt>Discovery recipient public key</dt><dd>{recipient}</dd></div></dl>
+      <button type="button" data-testid="protocol-messaging-cancel" onClick={()=>finish(false)}>Cancel</button>
+      <button type="button" data-testid="protocol-messaging-confirm" onClick={()=>finish(true)}>Prepare messages</button>
+    </section>,host);
+  });
+}
+function messagingFrame(value:unknown,tag:'offer'|'ack',s:Session,until:number):OwnedMessagingFrame {
+  const v=plain(value,['schema','tag','wire','eventId','offerEvent','requestEvent','transcript','semanticDeadline','transportExpiresAt','validUntil','fundingReady','responderRetained']);
+  if(v.schema!==1 || v.tag!==tag || v.fundingReady!==false || v.responderRetained!==(tag==='ack') || !Array.isArray(v.wire) || v.wire.length===0 || v.wire.length>72*1024
+    || v.wire.some((n:unknown)=>!Number.isInteger(n)||Number(n)<0||Number(n)>255))return fail('storage');
+  for(const key of ['eventId','offerEvent'])h32(v[key]);
+  for(const key of ['requestEvent','transcript'])if(tag==='offer'?v[key]!==null:typeof v[key]!=='string')return fail('storage');else if(v[key]!==null)h32(v[key]);
+  for(const key of ['semanticDeadline','transportExpiresAt','validUntil'])if(typeof v[key]!=='number'||!Number.isSafeInteger(v[key])||Number(v[key])<=s.check())return fail('clock');
+  if(v.validUntil!==Math.min(until,Number(v.semanticDeadline)) || Number(v.validUntil)>s.deadline)return fail('storage');
+  return Object.freeze({...v,wire:new Uint8Array(v.wire)}) as unknown as OwnedMessagingFrame;
+}
+function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string) {
+  let busy=false,prepared=false,answered=false,until=0;
+  const current=()=>{foreground();const now=s.check();if(until && now>=until){s.dispose();return fail('clock');}return now;};
+  const expose=(result:OwnedMessagingFrame)=>{const now=current();if(now>=result.validUntil||now>=result.semanticDeadline||now>=result.transportExpiresAt){s.dispose();return fail('clock');}return result;};
+  const prepareOfferOnce=(recipient:string):Promise<OwnedMessagingFrame>=>{
+    if(busy)return Promise.reject(new ProtocolOwnerRefusal('busy'));
+    if(prepared)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+    busy=true;
+    return (async()=>{
+      try {
+        current();if(typeof recipient!=='string'||! /^(02|03)[0-9a-f]{64}$/.test(recipient))return fail('arguments');
+        await confirmMessaging(recipient,p,s);current();
+        try{await authorizeOperation('send',s.wallet,'Prepare one local offer and one matching reply. No messages will be sent.');}catch{return fail('password');}
+        current();until=Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));s.narrow(until);
+        const capability=Object.freeze({type:'foreground-messaging-preparation'});
+        preparations.set(capability,{session:s,actor,descriptor:desc,session32,recipient,deadline:until});
+        prepared=true;
+        let raw:unknown;try{raw=await actor.prepareOfferOnce!(capability);}finally{preparations.delete(capability);}
+        current();const result=messagingFrame(raw,'offer',s,until);return expose(result);
+      }catch(error){if(prepared)s.dispose();throw refusal(error);}finally{busy=false;}
+    })();
+  };
+  const answerConnectOnce=(wire:Uint8Array):Promise<OwnedMessagingFrame>=>{
+    if(busy)return Promise.reject(new ProtocolOwnerRefusal('busy'));
+    if(!prepared||answered)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+    busy=true;
+    return (async()=>{
+      try {
+        current();let owned:Uint8Array;
+        try{owned=wire instanceof Uint8Array&&wire.length>0&&wire.length<=72*1024?new Uint8Array(wire):new Uint8Array();}catch{owned=new Uint8Array();}
+        const raw=await actor.answerConnectOnce!(owned);current();
+        const result=messagingFrame(raw,'ack',s,until);answered=true;return expose(result);
+      }catch(error){
+        const typed=refusal(error);
+        if(typed.storage?.cause==='messaging peer rejected'||typed.cause==='arguments'||typed.cause==='peer'){current();throw new ProtocolOwnerRefusal('peer');}
+        s.dispose();throw typed;
+      }finally{busy=false;}
+    })();
+  };
+  return {prepareOfferOnce,answerConnectOnce};
 }

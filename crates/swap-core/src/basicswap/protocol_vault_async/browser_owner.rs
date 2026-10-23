@@ -28,6 +28,9 @@ use zeroize::Zeroizing;
 extern "C" {
     #[wasm_bindgen(catch,js_name=claimOwner)]
     fn claim_owner(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-messaging")]
+    #[wasm_bindgen(catch,js_name=claimMessagingPreparation)]
+    fn claim_preparation(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
 }
 type Store = FencedOutboxStore<BrowserFencedStore>;
 /// Nonforgeable outside this fixed import module; consumed by owner binding.
@@ -95,31 +98,57 @@ fn refused(cause: &'static str, storage: Option<StoreError>) -> JsValue {
 fn field(value: &JsValue, key: &str) -> std::result::Result<JsValue, JsValue> {
     Reflect::get(value, &key.into()).map_err(|_| refused("claim", None))
 }
-struct Control {
+struct Lifetime {
     binding: OwnedStoreBinding,
     store: Store,
     live: BrowserLiveContext,
+    closed: Cell<bool>,
+    deadline: Cell<u64>,
+    #[cfg(feature = "browser-owned-messaging")]
+    initialized: Cell<bool>,
+}
+struct Control {
+    lifetime: Rc<Lifetime>,
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
     journal: RefCell<Option<Outbox<Store>>>,
-    closed: Cell<bool>,
     started: Cell<bool>,
     abort: RefCell<Option<AbortHandle>>,
+    #[cfg(feature = "browser-owned-messaging")]
+    messaging: RefCell<Option<Rc<super::owned_messaging::Bridge<Store, Lifetime, OsRng>>>>,
 }
-impl OwnerContext for Control {
+impl std::ops::Deref for Control {
+    type Target = Lifetime;
+    fn deref(&self) -> &Lifetime {
+        &self.lifetime
+    }
+}
+impl OwnerContext for Lifetime {
     fn observe(&self) -> Result<OwnerObservation> {
         if self.closed.get() || !self.store.active() {
+            self.closed.set(true);
+            self.store.revoke();
             return Err(Error("owner revoked"));
         }
-        let v = self
-            .live
-            .observe()
-            .map_err(|_| Error("owner live context refused"))?;
+        #[cfg(feature = "browser-owned-messaging")]
+        if self.initialized.get() {
+            self.store.check_authority().map_err(|_| {
+                self.closed.set(true);
+                Error("owner live context refused")
+            })?;
+        }
+        let v = self.live.observe().map_err(|_| {
+            self.closed.set(true);
+            self.store.revoke();
+            Error("owner live context refused")
+        })?;
         if v.session != self.binding.session()
             || v.generation != self.binding.generation()
-            || v.now >= self.binding.deadline()
+            || v.now >= self.deadline.get()
             || self.closed.get()
             || !self.store.active()
         {
+            self.closed.set(true);
+            self.store.revoke();
             return Err(Error("owner live context differs"));
         }
         Ok(OwnerObservation {
@@ -131,6 +160,21 @@ impl OwnerContext for Control {
         })
     }
 }
+impl OwnerContext for Control {
+    fn observe(&self) -> Result<OwnerObservation> {
+        self.lifetime.observe()
+    }
+}
+#[cfg(feature = "browser-owned-messaging")]
+impl super::owned_messaging::MessagingContext for Lifetime {
+    fn revoke(&self) {
+        self.closed.set(true);
+        self.store.revoke();
+    }
+    fn deadline(&self) -> u64 {
+        self.deadline.get()
+    }
+}
 impl Control {
     fn stop(&self) {
         self.closed.set(true);
@@ -140,6 +184,10 @@ impl Control {
         }
         self.protector.borrow_mut().take();
         self.journal.borrow_mut().take();
+        #[cfg(feature = "browser-owned-messaging")]
+        if let Some(owner) = self.messaging.borrow_mut().take() {
+            owner.close();
+        }
     }
     fn run(self: &Rc<Self>, create: bool) -> Promise {
         if self.started.replace(true)
@@ -164,6 +212,8 @@ impl Control {
                     let approval=c.binding.approval().ok_or(Error("owner create unavailable"))?.clone();
                     let journal=Outbox::create_owned(c.store.clone(),key,c.binding.namespace(),approval,c.as_ref(),&mut OsRng).await?;
                     c.observe()?;c.journal.replace(Some(journal));
+                    #[cfg(feature = "browser-owned-messaging")]
+                    c.lifetime.initialized.set(true);
                     serde_json::json!({"schema":1,"tag":"initialized","descriptor":c.binding.descriptor(),"offer":null,"ack":null,"fundingReady":false})
                 }else{
                     let observation=Outbox::observe_owned(c.store.clone(),&key,&c.binding.namespace()).await?;
@@ -222,15 +272,24 @@ impl PlatformOwnedJournal {
                 .map_err(|e| refused("host binding", Some(e)))?;
             let live = store.context();
             let protector = binding.protector(&key);
-            let c = Rc::new(Control {
+            let deadline = binding.deadline();
+            let lifetime = Rc::new(Lifetime {
                 store: Store::new(store, &binding),
                 binding,
                 live,
+                closed: Cell::new(false),
+                deadline: Cell::new(deadline),
+                #[cfg(feature = "browser-owned-messaging")]
+                initialized: Cell::new(false),
+            });
+            let c = Rc::new(Control {
+                lifetime,
                 protector: RefCell::new(Some(protector)),
                 journal: RefCell::new(None),
-                closed: Cell::new(false),
                 started: Cell::new(false),
                 abort: RefCell::new(None),
+                #[cfg(feature = "browser-owned-messaging")]
+                messaging: RefCell::new(None),
             });
             c.observe().map_err(|e| {
                 c.stop();
@@ -245,6 +304,32 @@ impl PlatformOwnedJournal {
     }
     pub fn observe(&self) -> Promise {
         self.control.run(false)
+    }
+    #[cfg(feature = "browser-owned-messaging")]
+    #[wasm_bindgen(js_name = prepareOfferOnce)]
+    pub fn prepare_offer_once(&self, capability: &JsValue) -> Promise {
+        self.control.prepare_messaging(capability)
+    }
+    #[cfg(feature = "browser-owned-messaging")]
+    #[wasm_bindgen(js_name = answerConnectOnce)]
+    pub fn answer_connect_once(&self, input: &JsValue) -> Promise {
+        let c = &self.control;
+        if c.abort.borrow().is_some() {
+            return Promise::reject(&refused("messaging busy", None));
+        }
+        if c.observe().is_err() {
+            c.stop();
+            return Promise::reject(&refused("owner revoked", c.store.failure()));
+        }
+        let Some(owner) = c.messaging.borrow().clone() else {
+            return Promise::reject(&refused("messaging phase", None));
+        };
+        let bytes = match input.dyn_ref::<Uint8Array>() {
+            Some(v) if v.length() as usize <= crate::basicswap::MAX_EVENT_BYTES => v.to_vec(),
+            _ => Vec::new(),
+        };
+        let work = owner.answer(bytes);
+        c.run_messaging(work)
     }
     pub fn close(&self) -> Promise {
         self.control.stop();
@@ -264,4 +349,169 @@ impl Drop for PlatformOwnedJournal {
     fn drop(&mut self) {
         self.control.stop();
     }
+}
+
+#[cfg(feature = "browser-owned-messaging")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Preparation {
+    schema: u8,
+    purpose: String,
+    session: String,
+    generation: String,
+    descriptor: String,
+    approval: String,
+    recipient: String,
+    deadline: String,
+}
+#[cfg(feature = "browser-owned-messaging")]
+impl Control {
+    fn prepare_messaging(self: &Rc<Self>, capability: &JsValue) -> Promise {
+        if self.abort.borrow().is_some() {
+            return Promise::reject(&refused("messaging busy", None));
+        }
+        let prepared = (|| {
+            self.observe()?;
+            if self.messaging.borrow().is_some() || self.journal.borrow().is_none() {
+                return Err(Error("messaging phase"));
+            }
+            let value = claim_preparation(capability).map_err(|_| Error("messaging capability"))?;
+            let text = value.as_string().ok_or(Error("messaging capability"))?;
+            if text.len() > 4096 {
+                return Err(Error("messaging capability"));
+            }
+            let p: Preparation =
+                serde_json::from_str(&text).map_err(|_| Error("messaging capability"))?;
+            let deadline = p
+                .deadline
+                .parse::<u64>()
+                .map_err(|_| Error("messaging capability"))?;
+            let approval = self
+                .binding
+                .approval()
+                .ok_or(Error("messaging phase"))?
+                .clone();
+            if p.schema != 1
+                || p.purpose != "prepare_offer_and_ack"
+                || p.session != hex::encode(self.binding.session())
+                || p.generation != self.binding.generation().to_string()
+                || p.descriptor != self.binding.descriptor().json()?
+                || p.approval != hex::encode(approval.commitment())
+                || deadline.to_string() != p.deadline
+                || deadline > self.deadline.get()
+                || deadline <= self.observe()?.now
+                || p.recipient.len() != 66
+                || !p
+                    .recipient
+                    .bytes()
+                    .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+            {
+                return Err(Error("messaging capability"));
+            }
+            let bytes = hex::decode(&p.recipient).map_err(|_| Error("messaging recipient"))?;
+            if !matches!(bytes.first(), Some(2 | 3)) {
+                return Err(Error("messaging recipient"));
+            }
+            let recipient = k256::PublicKey::from_sec1_bytes(&bytes)
+                .map_err(|_| Error("messaging recipient"))?;
+            self.deadline.set(deadline);
+            self.observe()?;
+            let journal = self
+                .journal
+                .borrow_mut()
+                .take()
+                .ok_or(Error("messaging phase"))?;
+            let bridge = super::owned_messaging::Bridge::new(
+                journal,
+                approval,
+                Rc::clone(&self.lifetime),
+                OsRng,
+            );
+            let work = bridge.prepare(recipient);
+            self.messaging.replace(Some(bridge));
+            Ok(work)
+        })();
+        match prepared {
+            Ok(work) => self.run_messaging(work),
+            Err(error) => {
+                self.stop();
+                Promise::reject(&refused(error.0, self.store.failure()))
+            }
+        }
+    }
+    fn run_messaging(
+        self: &Rc<Self>,
+        work: std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                    Output = std::result::Result<
+                        super::owned_messaging::PublicFrame,
+                        super::owned_messaging::Failure,
+                    >,
+                >,
+            >,
+        >,
+    ) -> Promise {
+        let (handle, registration) = AbortHandle::new_pair();
+        self.abort.replace(Some(handle));
+        let c = Rc::clone(self);
+        future_to_promise(async move {
+            let result = Abortable::new(work, registration).await;
+            c.abort.borrow_mut().take();
+            match result {
+                Ok(Ok(value)) if c.observe().is_ok() => {
+                    if value.tag == "ack"
+                        && !c.messaging.borrow().as_ref().is_some_and(|v| v.retained())
+                    {
+                        c.stop();
+                        return Err(refused("messaging handoff", c.store.failure()));
+                    }
+                    let expires = value
+                        .valid_until
+                        .min(value.semantic_deadline)
+                        .min(value.transport_expires_at);
+                    let result = js(&serde_json::to_value(value)
+                        .map_err(|_| refused("messaging frame", None))?);
+                    let latest = c.observe().map_err(|_| {
+                        c.stop();
+                        refused("owner revoked", c.store.failure())
+                    })?;
+                    if latest.now >= expires {
+                        c.stop();
+                        return Err(refused("messaging frame expired", c.store.failure()));
+                    }
+                    Ok(result)
+                }
+                Ok(Err(super::owned_messaging::Failure::PeerRejected)) if c.observe().is_ok() => {
+                    Err(refused("messaging peer rejected", None))
+                }
+                Ok(Err(super::owned_messaging::Failure::Busy)) => {
+                    Err(refused("messaging busy", None))
+                }
+                Ok(Err(super::owned_messaging::Failure::Repeated)) => {
+                    Err(refused("messaging phase", None))
+                }
+                Ok(Err(super::owned_messaging::Failure::FrameExpired)) => {
+                    c.stop();
+                    Err(refused("messaging frame expired", c.store.failure()))
+                }
+                Ok(Err(super::owned_messaging::Failure::Protocol(error))) => {
+                    c.stop();
+                    Err(refused(error.0, c.store.failure()))
+                }
+                _ => {
+                    c.stop();
+                    Err(refused("owner canceled or changed", c.store.failure()))
+                }
+            }
+        })
+    }
+}
+
+#[cfg(feature = "browser-owned-messaging-fixtures")]
+pub(super) fn fixed_fixture_binding() -> OwnedStoreBinding {
+    OwnedStoreBinding::from_import(ImportedOwnerClaim {
+        text: super::fixture::owned_messaging::fixed_claim(),
+    })
+    .expect("fixed synthetic binding")
 }

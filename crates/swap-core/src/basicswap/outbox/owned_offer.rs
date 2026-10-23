@@ -1155,6 +1155,7 @@ mod leader_owner {
         feature = "basicswap-native-leader",
         feature = "basicswap-native-follower"
     ),
-    feature = "basicswap-native-leader-fixtures"
+    feature = "basicswap-native-leader-fixtures",
+    feature = "basicswap-owned-messaging"
 ))]
 pub(in crate::basicswap) use leader_owner::OwnedResponderMessaging;

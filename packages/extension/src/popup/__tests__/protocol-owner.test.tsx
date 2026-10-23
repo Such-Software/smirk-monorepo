@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createOwnedJournal,observeOwnedJournal,claimOwner,ProtocolOwnerRefusal} from '../protocol-owner';
+import {createOwnedJournal,observeOwnedJournal,claimOwner,claimMessagingPreparation,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -41,6 +41,11 @@ test('raw keystore generation zero is admitted but real confirmation cancellatio
 test('backend A-B-A generation cannot revive a pending foreground confirmation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('backend'));await prompt();advanceBackendGeneration();
  const yes=byTestId(body,'protocol-owner-confirm');assert.ok(yes);click(yes);await refused;
+});
+test('the initialize-only prompt and public labels cannot mint messaging consent',async()=>{
+ await select();const opening=createOwnedJournal(p());const refused=assert.rejects(opening,check('canceled'));await prompt();
+ for(const capability of [{},{type:'foreground-messaging-preparation'},{approved:true,recipient:'02'+'00'.repeat(32)}])assert.throws(()=>claimMessagingPreparation(capability),check('capability'));
+ const cancel=byTestId(body,'protocol-owner-cancel');assert.ok(cancel);click(cancel);await refused;
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;

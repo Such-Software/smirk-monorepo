@@ -72,6 +72,10 @@ browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol
 basicswap-fenced-outbox = ["basicswap-own-offer"]
 browser-protocol-owner = ["browser-protocol-store", "basicswap-fenced-outbox"]
 browser-protocol-owner-fixtures = ["browser-protocol-owner"]
+# Closed same-owner offer and responder continuation, without transport or actors.
+basicswap-owned-messaging = ["basicswap-fenced-outbox", "basicswap-native-leader"]
+browser-owned-messaging = ["browser-protocol-owner", "basicswap-owned-messaging"]
+browser-owned-messaging-fixtures = ["browser-owned-messaging", "browser-protocol-owner-fixtures", "basicswap-protocol-vault-async-fixtures"]
 
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }

@@ -68,3 +68,11 @@ test('the reused profile cleanup deadline refuses an actually unresolved close',
   assert.equal(closed, true);
   await assert.rejects(bounded(new Promise(() => {}), 'owned runner deadline', 10), /deadline exceeded/);
 });
+
+
+test('messaging runner requires explicit pinned-oracle artifact inputs and preserves old admission',()=>{
+ const args=['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--owned-messaging','--python','/public/python','--reference','/public/reference','--native-test-binary','/public/deps/swap_core-fixture'];
+ const admitted=admit(args,{});assert.equal(admitted.messaging,true);assert.equal(admitted.nativeBinary,'/public/deps/swap_core-fixture');
+ for(const bad of [args.slice(0,5),[...args.slice(0,10),'relative'],[...args,'--override']])assert.throws(()=>admit(bad,{}),safe);
+ assert.equal('messaging' in admit(args.slice(0,4),{}),false);
+});

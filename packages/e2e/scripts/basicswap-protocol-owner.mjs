@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -14,14 +15,15 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();
 let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','complete']);
+const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','complete']);
 
 export function admit(args, env = process.env) {
   storageAdmission([], env);
-  if (args.length !== 4 || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
+  const messaging=args.length===11 && args[4]==='--owned-messaging' && args[5]==='--python' && args[7]==='--reference' && args[9]==='--native-test-binary' && [args[6],args[8],args[10]].every(isAbsolute);
+  if ((!messaging && args.length !== 4) || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
-  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'] };
+  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 export function allowedRequest(url, origin) {
   try {
@@ -119,10 +121,53 @@ function engine(name) {
     owned.add(context); context.once('close', () => owned.delete(context)); return context;
   } };
 }
+export async function stockPacket(options) {
+  const paths=['crates/swap-core/Cargo.toml','crates/swap-core/src/basicswap/protocol_vault_async.rs',
+    'crates/swap-core/src/basicswap/protocol_vault_async/owned_messaging.rs','crates/swap-core/src/basicswap/protocol_vault_async/owned_messaging_fixture.rs',
+    'crates/swap-core/src/basicswap/protocol_vault_async/fixture.rs','crates/swap-core/src/basicswap/protocol_vault_async/fenced_outbox.rs',
+    'crates/swap-core/src/basicswap/protocol_vault_async/browser_owner.rs','crates/swap-core/src/basicswap/outbox/owned_offer.rs','Cargo.lock'];
+  const source=createHash('sha256').update('Smirk/owned-messaging/oracle-source/v1\0');
+  for(const path of paths.sort()) {const data=Buffer.from(path),length=Buffer.alloc(4);length.writeUInt32BE(data.length);source.update(length).update(data).update(createHash('sha256').update(await bytes(join(root,path),4*1024*1024)).digest());}
+  const native=sha256(await bytes(options.nativeBinary,32*1024*1024));
+  const args=[join(root,'crates/swap-core/tests/owned_messaging_reference.py'),'--reference',options.reference,'--native-test-binary',options.nativeBinary,
+    '--native-sha256',native,'--source-sha256',source.digest('hex'),'--browser-packet'];
+  const output=await new Promise((resolve,reject)=>{
+    const child=spawn(options.python,args,{stdio:['ignore','pipe','pipe'],env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'}});
+    const chunks=[],errors=[];let size=0,errorBytes=0,failed=false,cleanup;
+    const stop=()=>{if(failed)return;failed=true;child.kill('SIGTERM');cleanup=setTimeout(()=>child.kill('SIGKILL'),3000);};
+    const timer=setTimeout(stop,55000);
+    child.stdout.on('data',chunk=>{if(failed)return;size+=chunk.length;if(size>512*1024)return stop();chunks.push(Buffer.from(chunk));});
+    child.stderr.on('data',chunk=>{if(failed)return;errorBytes+=chunk.length;if(errorBytes>16384)return stop();errors.push(Buffer.from(chunk));});
+    child.on('error',stop);child.on('close',code=>{
+      clearTimeout(timer);if(cleanup)clearTimeout(cleanup);
+      if(failed)return reject(new Error('Fixed stock oracle deadline or pipe bound refused.'));
+      if(code!==0){
+        const cause=Buffer.concat(errors).toString('utf8').trim();
+        const allowed=new Set(['oracle_arguments_refused','native_artifact_kind','native_artifact_changed','native_source_changed','stock_source_refused',
+          'coincurve_version_refused','coincurve_provenance_refused','coincurve_module_path_refused','stock_module_path_refused','native_oracle_deadline','native_pipe_bounds',
+          'native_packet_refused','native_packet_encoding','native_bridge_refused','native_offer_missing','stock_connect_bounds','public_wire_bounds',
+          'stock_event_refused','stock_message_identity','stock_offer_type','stock_offer_terms','stock_connect_signature','stock_ack_sender',
+          'stock_ack_binding','retained_owner_binding','oracle_deadline','oracle_interrupted','stock_oracle_refused','network_forbidden']);
+        return reject(new Error(`Fixed stock oracle refused: ${allowed.has(cause)?cause:'oracle_execution_refused'}.`));
+      }
+      resolve(Buffer.concat(chunks));
+    });
+  });
+  let packet;try{packet=JSON.parse(output.toString('utf8'));}catch{throw new Error('Fixed stock oracle encoding refused.');}
+  if(packet.schema!==1||! /^[0-9a-f]{64}$/.test(packet.digest)||packet.nativeSha256!==native||!Array.isArray(packet.connect)||packet.connect.length===0||packet.connect.length>72*1024
+    ||packet.connect.some(n=>!Number.isInteger(n)||n<0||n>255))throw new Error('Fixed stock oracle bounds refused.');
+  return packet;
+}
 export async function main(args=process.argv.slice(2)) {
   const options=admit(args);
   if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
-  const admitted=await artifacts(options.pkg,options.walletPkg);const {script,inputs}=await bundle(options.pkg,options.walletPkg,admitted);
+  const oracle=options.messaging?await stockPacket(options):undefined;
+  const admitted=await artifacts(options.pkg,options.walletPkg);
+  const names=new Set(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name));
+  const messagingExports=['owned_messaging_discovery','owned_messaging_peer_request','owned_messaging_peer_ack','owned_messaging_fixed_digest'];
+  if(options.messaging){for(const name of messagingExports)if(!names.has(name))throw new Error('Messaging fixture exports absent.');}
+  else if([...names].some(name=>name.includes('owned_messaging_')||name.includes('prepareOfferOnce')||name.includes('answerConnectOnce')))throw new Error('Old owner artifact exposes messaging.');
+  const {script,inputs}=await bundle(options.pkg,options.walletPkg,admitted);
   const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
   try {
     for(const name of options.browsers) {
@@ -131,7 +176,7 @@ export async function main(args=process.argv.slice(2)) {
         const {page,blocked}=await pageAt(context,origin);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
         let properties;
-        try {properties=await bounded(page.evaluate(()=>protocolOwnerFixture.run()),`${name} actual owner properties`,120000);}
+        try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),oracle),`${name} actual owner properties`,120000);}
         catch {
           let phase='unknown';try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
           console.error(JSON.stringify({engine:name,phase,result:'failed'}));throw new Error('Actual owner browser property failed; bounded phase retained.');

@@ -1037,3 +1037,7 @@ pub(crate) mod leader_recovery;
     feature = "basicswap-native-lock-spend-fixtures"
 ))]
 pub(crate) mod leader_lock_spend;
+
+#[cfg(any(all(test, feature = "basicswap-owned-messaging"), feature = "browser-owned-messaging-fixtures"))]
+#[path = "owned_messaging_fixture.rs"]
+pub(super) mod owned_messaging;
