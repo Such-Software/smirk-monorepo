@@ -14,7 +14,7 @@
  * a non-default backend (test fixtures, local dev).
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 import { createAuthMethods, AuthMethods } from './auth';
 import { createKeysMethods, KeysMethods } from './keys';
 import { createTipsMethods, TipsMethods } from './tips';
@@ -243,7 +243,7 @@ export class SmirkApi
   }
 
   /** Current blockchain heights for all networks. */
-  getBlockchainHeights(): Promise<
+  getBlockchainHeights(readOptions?: BoundedReadOptions): Promise<
     ApiResponse<{
       btc: number | null;
       ltc: number | null;
@@ -252,7 +252,7 @@ export class SmirkApi
       grin: number | null;
     }>
   > {
-    return this.request('/wallet/heights', { method: 'GET' });
+    return this.request('/wallet/heights', { method: 'GET', ...(readOptions === undefined ? {} : { boundedRead: readOptions }) });
   }
 
   /** Backend health check. */

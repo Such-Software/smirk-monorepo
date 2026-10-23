@@ -12,7 +12,6 @@ use sha2::{Digest, Sha256};
 
 pub const PROFILE_VERSION: u8 = 2;
 const DOMAIN: &[u8] = b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/statement/v2\0";
-const GRAPH_DOMAIN: &[u8] = b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/graph/v1\0";
 /// Role-fixed operation slots; a session can never switch its signing role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Purpose {
@@ -285,26 +284,7 @@ pub(super) fn graph_digest(
     terms: &Terms,
     graph: &Graph,
 ) -> Result<[u8; 32]> {
-    graph.validate(lock, terms)?;
-    let mut h = Sha256::new();
-    h.update(GRAPH_DOMAIN);
-    for bytes in [
-        serialize(lock.transaction()),
-        serialize(&graph.refund),
-        serialize(&graph.refund_spend),
-        serialize(&graph.swipe),
-        serialize(&graph.claim),
-        terms.lock_script().into_bytes(),
-        terms.refund_script().into_bytes(),
-    ] {
-        h.update(
-            u32::try_from(bytes.len())
-                .map_err(|_| Error("statement graph length overflow"))?
-                .to_be_bytes(),
-        );
-        h.update(bytes);
-    }
-    Ok(h.finalize().into())
+    graph.digest(lock, terms)
 }
 
 pub(crate) fn stored_shape(bytes: &[u8]) -> bool {

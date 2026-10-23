@@ -11,7 +11,7 @@
  * Chains diverge too hard for one signature, so there is a provider interface per
  * model (utxo / ring-CT lws / mimblewimble). Each shares a small base.
  */
-import type { ApiResponse } from '../api/client';
+import type { ApiResponse, BoundedReadOptions } from '../api/client';
 import type {
   FeeEstimate,
   FeeModel,
@@ -67,7 +67,7 @@ export interface BaseChainProvider {
   readonly asset: ChainAsset;
   readonly capabilities: ChainCapabilities;
   /** Per-chain tip height. */
-  getHeight(): Promise<ApiResponse<{ height: number | null }>>;
+  getHeight(readOptions?: BoundedReadOptions): Promise<ApiResponse<{ height: number | null }>>;
   /** Fee estimate in the chain's fee model; never "unsupported". */
   estimateFee(): Promise<ApiResponse<FeeEstimate>>;
 }
@@ -76,9 +76,9 @@ export interface BaseChainProvider {
 export interface UtxoChainProvider extends BaseChainProvider {
   readonly asset: UtxoAsset;
   getBalance(address: string): Promise<ApiResponse<UtxoBalance>>;
-  listOutputs(address: string): Promise<ApiResponse<UtxoListing>>;
+  listOutputs(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoListing>>;
   broadcast(txHex: string): Promise<ApiResponse<UtxoBroadcastResult>>;
-  getHistory(address: string): Promise<ApiResponse<UtxoHistory>>;
+  getHistory(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoHistory>>;
 
   // --- Multi-address (BIP84 gap-limit fresh addresses; gated OFF by default) ---
   // These target the backend's FEATURE_UTXO_MULTI_ADDRESS routes, which 404

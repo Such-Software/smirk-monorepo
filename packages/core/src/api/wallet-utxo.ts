@@ -2,7 +2,7 @@
  * BTC/LTC wallet API methods (UTXO-based, backed by Electrum on the server).
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 
 /** An owned address paired with its client-side BIP84 master path (G9). */
 export interface UtxoAddressRef {
@@ -37,6 +37,7 @@ export interface WalletUtxoMethods {
   getUtxos(
     asset: 'btc' | 'ltc',
     address: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       asset: string;
@@ -58,6 +59,7 @@ export interface WalletUtxoMethods {
   getHistory(
     asset: 'btc' | 'ltc',
     address: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       asset: string;
@@ -253,8 +255,9 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       });
     },
 
-    async getUtxos(asset, address) {
+    async getUtxos(asset, address, readOptions) {
       return client.request(utxoPath(client, 'utxos'), {
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
         method: 'POST',
         body: JSON.stringify({ asset, address }),
       });
@@ -269,8 +272,9 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       });
     },
 
-    async getHistory(asset, address) {
+    async getHistory(asset, address, readOptions) {
       return client.request(utxoPath(client, 'history'), {
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
         method: 'POST',
         body: JSON.stringify({ asset, address }),
       });

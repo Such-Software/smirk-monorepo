@@ -30,6 +30,12 @@ export interface ChainProviderRegistry {
   setGrin(provider: GrinChainProvider): void;
 }
 
+const utxoGenerations = new WeakMap<object, Record<UtxoAsset, number>>();
+/** SDK routing epoch only. Unknown registry objects have no admitted generation. */
+export function utxoProviderGeneration(registry: ChainProviderRegistry, asset: UtxoAsset): number | undefined {
+  return utxoGenerations.get(registry)?.[asset];
+}
+
 export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
   const utxo: Record<UtxoAsset, UtxoChainProvider> = {
     btc: new SmirkUtxoProvider('btc', client),
@@ -41,11 +47,16 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
   };
   let grin: GrinChainProvider = new SmirkGrinProvider(client);
 
-  return {
+  const generations: Record<UtxoAsset, number> = { btc: 0, ltc: 0 };
+  const registry: ChainProviderRegistry = {
     utxo: (asset) => utxo[asset],
     lws: (asset) => lws[asset],
     grin: () => grin,
     setUtxo: (asset, provider) => {
+      if (utxo[asset] === provider) return;
+      const next = generations[asset] + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('UTXO provider generation exhausted');
+      generations[asset] = next;
       utxo[asset] = provider;
     },
     setLws: (asset, provider) => {
@@ -55,6 +66,8 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
       grin = provider;
     },
   };
+  utxoGenerations.set(registry, generations);
+  return registry;
 }
 
 /** Default registry over the shared backend singleton. */

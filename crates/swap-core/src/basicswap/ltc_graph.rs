@@ -6,6 +6,7 @@
 //! Signatures, adaptor proofs, custody, chain admission and broadcast are absent.
 
 use super::{Error, Result};
+use sha2::{Digest, Sha256};
 use bitcoin::{
     absolute::LockTime,
     consensus::{deserialize, serialize},
@@ -323,6 +324,29 @@ impl Graph {
             ));
         }
         Ok(())
+    }
+    /// Canonical public graph identity. This does not establish funding or inclusion.
+    pub fn digest(&self, lock: &SuppliedLockTransaction, terms: &Terms) -> Result<[u8; 32]> {
+        self.validate(lock, terms)?;
+        let mut h = Sha256::new();
+        h.update(b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/graph/v1\0");
+        for bytes in [
+            serialize(lock.transaction()),
+            serialize(&self.refund),
+            serialize(&self.refund_spend),
+            serialize(&self.swipe),
+            serialize(&self.claim),
+            terms.lock_script().into_bytes(),
+            terms.refund_script().into_bytes(),
+        ] {
+            h.update(
+                u32::try_from(bytes.len())
+                    .map_err(|_| Error("statement graph length overflow"))?
+                    .to_be_bytes(),
+            );
+            h.update(bytes);
+    }
+    Ok(h.finalize().into())
     }
     /// BIP143 SIGHASH_ALL, in refund/refund-spend/swipe/claim order.
     pub fn sighashes(

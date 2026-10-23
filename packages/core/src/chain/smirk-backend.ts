@@ -12,7 +12,7 @@
  * no consumers yet; they wrap existing data (the shared heights map; the utxo fee
  * endpoint) and declare each chain's fee model.
  */
-import type { ApiResponse } from '../api/client';
+import type { ApiResponse, BoundedReadOptions } from '../api/client';
 import type { SmirkApi } from '../api';
 import type {
   ChainAsset,
@@ -77,8 +77,9 @@ function mapData<A, B>(r: ApiResponse<A>, f: (a: A) => B): ApiResponse<B> {
 async function heightFromBackend(
   api: SmirkApi,
   asset: ChainAsset,
+  readOptions?: BoundedReadOptions,
 ): Promise<ApiResponse<{ height: number | null }>> {
-  return mapData(await api.getBlockchainHeights(), (h) => ({ height: h[asset] ?? null }));
+  return mapData(await (readOptions === undefined ? api.getBlockchainHeights() : api.getBlockchainHeights(readOptions)), (h) => ({ height: h[asset] ?? null }));
 }
 
 /** SDK-owned client identity for controlled sends. This is an in-process
@@ -109,14 +110,14 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
   getBalance(address: string) {
     return this.#api.getUtxoBalance(this.asset, address);
   }
-  listOutputs(address: string) {
-    return this.#api.getUtxos(this.asset, address);
+  listOutputs(address: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.getUtxos(this.asset, address) : this.#api.getUtxos(this.asset, address, readOptions);
   }
   broadcast(txHex: string) {
     return this.#api.broadcastTx(this.asset, txHex);
   }
-  getHistory(address: string) {
-    return this.#api.getHistory(this.asset, address);
+  getHistory(address: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.getHistory(this.asset, address) : this.#api.getHistory(this.asset, address, readOptions);
   }
 
   // Multi-address delegators. Each forwards to the api's `*_multi` method
@@ -165,8 +166,8 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
       (d): UtxoHistory => ({ asset: d.asset, address: '', transactions: d.transactions }),
     );
   }
-  getHeight() {
-    return heightFromBackend(this.#api, this.asset);
+  getHeight(readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? heightFromBackend(this.#api, this.asset) : heightFromBackend(this.#api, this.asset, readOptions);
   }
   async estimateFee(): Promise<ApiResponse<FeeEstimate>> {
     return mapData(

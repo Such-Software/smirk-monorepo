@@ -4,6 +4,8 @@
 
 #[cfg(feature = "basicswap-ltc-graph")]
 pub mod ltc_graph;
+#[cfg(feature = "basicswap-ltc-graph")]
+pub mod ltc_observation;
 
 mod checkpoint;
 #[cfg(feature = "basicswap-dleag-fixtures")]

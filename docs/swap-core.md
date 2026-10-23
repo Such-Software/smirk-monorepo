@@ -975,6 +975,51 @@ it does not qualify physical durability, queue supervision, backup freshness or 
 platform lease adapter. No leader protocol shares, proof, signing, publication,
 application activation or funding is enabled by this prerequisite.
 
+### Public LTC lock observation, source only
+
+`basicswap-ltc-graph` exposes `ltc_observation::LockObservationTarget::from_graph`.
+The constructor first validates the complete canonical public graph, then derives
+the lock outpoint, amount, P2WSH script and lowercase mainnet `ltc1` address. Its
+target digest binds the existing graph digest, display-order txid bytes, big-endian
+vout and value, script, and length-prefixed address padded to 90 bytes. Public
+structure does not prove input ownership, funding, inclusion or unspentness.
+
+The explicitly imported core `swaps/basicswap/ltc-observation` module performs one
+cancellable observation through the existing SDK registry and Smirk UTXO provider.
+It reads the tip, history and UTXOs for that one lock address, then the tip again:
+at most four requests, with no retry, fallback, discovery or polling. Bounded reads
+are opt-in; existing API and provider calls keep their absent-option behavior.
+Success and error bodies are streamed and counted before parsing. Address reads
+are limited to 1 MiB and 4096 rows, and tip reads to 16 KiB. Each request has at
+most 10 seconds, clipped to the original 15-second observation deadline through
+body consumption. Cancellation and registry/client routing generations are checked
+across awaits and immediately before exposure, including A to B to A changes.
+Wall-clock or monotonic-clock rollback refuses freshness. Serialized receipts do
+not retain same-realm freshness, and no receipt grants authoring authority.
+
+Evidence is `backend_relative`: the in-process client routing tuple identifies a
+service URL, dialect and generations. It does not authenticate a saved user choice,
+the operator's upstream Electrum connection or an independently verified best chain.
+A future application integration must consume the actual resolved saved backend
+configuration from its owner controller and explicitly review its operator/full-node
+trust policy. Self-hosted service remains a viable choice; this slice introduces no
+browser SPV or full-consensus requirement.
+
+Negative history heights and zero UTXO heights mean backend-reported unconfirmed
+state. Positive heights must agree when both target rows are listed. A missing row
+is `not_listed_in_response`, with non-atomic incomplete coverage and no combined
+depth conclusion. It never proves transaction absence or a spent output. Moving
+tips produce `unstable_snapshot`; equal tips still cannot establish an atomic
+snapshot or detect same-height block replacement because this API exposes no block
+hash. Only coherent, complete observations with equal tips report a backend-relative
+depth. The listing has no script field: script association comes from the local
+graph and backend address query, not a remotely authenticated output script.
+
+There is no app entrypoint or barrel import, startup action, activation selector,
+wallet access, protocol state transition, signer, broadcast or funding capability.
+This is an inactive source boundary with fixed public fixtures and fake-fetch tests.
+
+
 ## Closed foreground owned-journal prerequisite
 
 `basicswap-fenced-outbox` adapts the unchanged owned-offer-v2 Outbox ciphertext

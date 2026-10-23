@@ -42,6 +42,13 @@ export interface ApiResponse<T> {
   code?: string;
 }
 
+/** Explicit opt-in limits for public reads. No automatic retry is added. */
+export interface BoundedReadOptions {
+  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 500;
@@ -136,8 +143,12 @@ export class ApiClient {
 
   async request<T>(
     endpoint: string,
-    options: RequestInit & { timeoutMs?: number } = {},
+    options: RequestInit & { timeoutMs?: number; boundedRead?: BoundedReadOptions } = {},
   ): Promise<ApiResponse<T>> {
+    if (options.boundedRead !== undefined) {
+      const { boundedRead, timeoutMs: _timeoutMs, ...requestOptions } = options;
+      return this.boundedRequest<T>(endpoint, requestOptions, boundedRead);
+    }
     const accessToken = getGlobalToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -232,6 +243,85 @@ export class ApiClient {
             : err.message
           : 'Network error';
       return { error: message };
+    }
+  }
+
+  /** Opt-in read transport. The timer includes headers, body streaming and parsing. */
+  private async boundedRequest<T>(endpoint: string, options: RequestInit, read: BoundedReadOptions): Promise<ApiResponse<T>> {
+    if (!Number.isSafeInteger(read.maxResponseBytes) || read.maxResponseBytes < 1 ||
+        !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > 10_000) {
+      return { error: 'Invalid bounded read limits', code: 'BOUNDED_INVALID_OPTIONS' };
+    }
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let failure = 'BOUNDED_ABORTED';
+    let rejectAbort!: (reason: Error) => void;
+    const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+    // Keep the rejection handled even when cancellation precedes the first await.
+    void aborted.catch(() => {});
+    const cancelReader = () => { if (reader) void reader.cancel().catch(() => {}); };
+    const onInternalAbort = () => { cancelReader(); rejectAbort(new Error(failure)); };
+    const onCallerAbort = () => { failure = 'BOUNDED_ABORTED'; controller.abort(); };
+    controller.signal.addEventListener('abort', onInternalAbort, { once: true });
+    read.signal.addEventListener('abort', onCallerAbort, { once: true });
+    const timeoutId = setTimeout(() => { failure = 'BOUNDED_TIMEOUT'; controller.abort(); }, read.timeoutMs);
+    const accessToken = getGlobalToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string>) };
+    if (accessToken && !headers['Authorization']) headers['Authorization'] = `Bearer ${accessToken}`;
+    const check = () => {
+      if (performance.now() - startedAt >= read.timeoutMs) { failure = 'BOUNDED_TIMEOUT'; controller.abort(); }
+      if (controller.signal.aborted) throw new Error(failure);
+    };
+    try {
+      if (read.signal.aborted) onCallerAbort();
+      check();
+      const pending = fetch(`${this.baseUrl}${endpoint}`, { ...options, headers, signal: controller.signal });
+      // A fetch implementation may settle after cancellation. Its body is cleanup only.
+      void pending.then((response) => {
+        if (controller.signal.aborted && response.body) void response.body.cancel().catch(() => {});
+      }, () => {});
+      const response = await Promise.race([pending, aborted]);
+      check();
+      if (response.status === 401 && accessToken !== null && headers['Authorization'] === `Bearer ${accessToken}` &&
+          (options.method ?? 'GET').toUpperCase() === 'GET') setRejectedToken(accessToken);
+      if (!response.body) return { error: 'Bounded response body unavailable', code: 'BOUNDED_BODY_UNAVAILABLE' };
+      reader = response.body.getReader();
+      const advertised = response.headers.get('content-length');
+      if (advertised !== null && (!/^\d+$/.test(advertised) || !Number.isSafeInteger(Number(advertised)) || Number(advertised) > read.maxResponseBytes)) {
+        return { error: 'Bounded response exceeds byte limit', code: 'BOUNDED_BODY_LIMIT' };
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const chunk = await Promise.race([reader.read(), aborted]);
+        check();
+        if (chunk.done) break;
+        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > read.maxResponseBytes - size) {
+          return { error: 'Bounded response exceeds byte limit', code: 'BOUNDED_BODY_LIMIT' };
+        }
+        size += chunk.value.byteLength;
+        // Empty chunks carry no bytes and must not grow the retained chunk array.
+        if (chunk.value.byteLength > 0) chunks.push(chunk.value.slice());
+      }
+      check();
+      // Error bodies obey the same byte limit, but their contents never escape.
+      if (!response.ok) return { error: 'Bounded read HTTP failure', code: 'BOUNDED_HTTP_ERROR', status: response.status };
+      const bytes = new Uint8Array(size);
+      let cursor = 0;
+      for (const chunk of chunks) { bytes.set(chunk, cursor); cursor += chunk.byteLength; }
+      const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
+      check();
+      return { data, status: response.status };
+    } catch {
+      return { error: 'Bounded read failed', code: controller.signal.aborted ? failure : 'BOUNDED_TRANSPORT_OR_JSON' };
+    } finally {
+      clearTimeout(timeoutId);
+      read.signal.removeEventListener('abort', onCallerAbort);
+      controller.signal.removeEventListener('abort', onInternalAbort);
+      cancelReader();
+      // Release synchronously when possible; cancellation may settle pending reads later.
+      try { reader?.releaseLock(); } catch { /* pending read retains its cleanup handler */ }
     }
   }
 
