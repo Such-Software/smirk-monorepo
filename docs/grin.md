@@ -471,6 +471,14 @@ the box (it predates browser-WASM as a target). Three changes:
 All patches are localized and labeled with `// Smirk patch:` comments
 so future `git subtree pull` from upstream can re-apply cleanly.
 
+The Rust bindings initialize fixed-array and FFI output storage before use,
+copy array-backed values without constructing uninitialized Rust values, and
+reject overlong range-proof sequences before indexing. `deny(invalid_value)`
+keeps this initialization regression visible at compile time. Valid wire formats,
+C code, ABI and dependency versions are unchanged. Native reference vectors and
+WASM execution check affected behavior; they do not establish complete memory
+safety of the underlying library.
+
 ### Side benefit
 
 The vendored crate also exposes `aggsig` (Grin's Schnorr) and `ecdh`

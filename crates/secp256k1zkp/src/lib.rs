@@ -30,6 +30,8 @@
 #![deny(non_camel_case_types)]
 #![deny(non_snake_case)]
 #![deny(unused_mut)]
+// Smirk patch: FFI outputs must be valid Rust values before the C call.
+#![deny(invalid_value)]
 #![warn(missing_docs)]
 
 // Smirk patch: removed obsolete `dev` cargo feature. Upstream wired
@@ -266,28 +268,25 @@ impl<'de> serde::Deserialize<'de> for Signature {
                 where A: de::SeqAccess<'de>
             {
                 let s = Secp256k1::with_caps(crate::ContextFlag::None);
-                unsafe {
-                    use std::mem;
-                    let mut ret: [u8; constants::COMPACT_SIGNATURE_SIZE] = mem::MaybeUninit::uninit().assume_init();
+                let mut ret = [0u8; constants::COMPACT_SIGNATURE_SIZE];
 
-                    for i in 0..constants::COMPACT_SIGNATURE_SIZE {
-                        ret[i] = match a.next_element()? {
-                            Some(c) => c,
-                            None => return Err(::serde::de::Error::invalid_length(i, &self))
-                        };
-                    }
-                    let one_after_last : Option<u8> = a.next_element()?;
-                    if one_after_last.is_some() {
-                        return Err(serde::de::Error::invalid_length(constants::COMPACT_SIGNATURE_SIZE + 1, &self));
-                    }
-
-                    Signature::from_compact(&s, &ret).map_err(
-                        |e| match e {
-                            Error::InvalidSignature => de::Error::invalid_value(de::Unexpected::Seq, &self),
-                            _ => de::Error::custom(&e.to_string()),
-                        }
-                    )
+                for i in 0..constants::COMPACT_SIGNATURE_SIZE {
+                    ret[i] = match a.next_element()? {
+                        Some(c) => c,
+                        None => return Err(::serde::de::Error::invalid_length(i, &self))
+                    };
                 }
+                let one_after_last : Option<u8> = a.next_element()?;
+                if one_after_last.is_some() {
+                    return Err(serde::de::Error::invalid_length(constants::COMPACT_SIGNATURE_SIZE + 1, &self));
+                }
+
+                Signature::from_compact(&s, &ret).map_err(
+                    |e| match e {
+                        Error::InvalidSignature => de::Error::invalid_value(de::Unexpected::Seq, &self),
+                        _ => de::Error::custom(&e.to_string()),
+                    }
+                )
             }
 
             fn expecting(&self, f: &mut ::std::fmt::Formatter) -> ::std::fmt::Result {
@@ -828,6 +827,37 @@ mod tests {
             0xff, 0x20, 0x80, 0xc4, 0xa3, 0x9a, 0xae, 0x06,
             0x8d, 0x12, 0xee, 0xd0, 0x09, 0xb6, 0x8c, 0x89],
             RecoveryId(1)))
+    }
+
+    #[test]
+    fn signature_deserialization_rejects_incomplete_and_overlong_sequences() {
+        let secp = Secp256k1::new();
+        let message = Message::from_slice(&[0x2a; constants::MESSAGE_SIZE]).unwrap();
+        let signature = secp.sign(&message, &crate::key::ONE_KEY).unwrap();
+        let bytes = signature.serialize_compact(&secp);
+        let valid: Signature = crate::json::from_str(&crate::json::to_string(&bytes[..]).unwrap()).unwrap();
+        assert_eq!(valid, signature);
+        let mut oversized = bytes.to_vec();
+        oversized.push(0);
+        for input in [&bytes[..0], &bytes[..bytes.len() - 1], &oversized[..]] {
+            let encoded = crate::json::to_string(input).unwrap();
+            assert!(crate::json::from_str::<Signature>(&encoded).is_err());
+        }
+        let mut malformed = crate::json::to_value(&bytes[..]).unwrap();
+        malformed[0] = crate::json::Value::from(-1);
+        assert!(crate::json::from_value::<Signature>(malformed).is_err());
+    }
+
+    #[test]
+    fn ffi_output_slots_are_initialized_before_use() {
+        // These are output buffers, not semantically valid keys or signatures.
+        unsafe {
+            assert!(crate::ffi::PublicKey::blank().as_ref().iter().all(|b| *b == 0));
+            assert!(crate::ffi::Signature::blank().as_ref().iter().all(|b| *b == 0));
+            assert!(crate::ffi::RecoverableSignature::blank().as_ref().iter().all(|b| *b == 0));
+            assert!(crate::ffi::AggSigPartialSignature::blank().as_ref().iter().all(|b| *b == 0));
+            assert!(crate::ffi::SharedSecret::blank().as_ref().iter().all(|b| *b == 0));
+        }
     }
 
     #[test]
