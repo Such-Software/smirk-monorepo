@@ -35,6 +35,8 @@ mockIPC(async (cmd, payload) => {
   switch (cmd) {
     case 'plugin:store|load':
       return 1;
+    case 'plugin:store|has':
+      return file.has(args.key!);
     case 'plugin:store|get':
       return [file.get(args.key!) ?? null, file.has(args.key!)];
     case 'plugin:store|set':
