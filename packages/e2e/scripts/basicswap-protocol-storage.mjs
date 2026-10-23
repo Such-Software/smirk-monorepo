@@ -101,8 +101,20 @@ export async function main(args = process.argv.slice(2)) {
       await withProfile(engine, async (context, restart) => {
         const page = await pageAt(context, origin);
         version = context.browser()?.version() ?? await page.evaluate(() => navigator.userAgent);
+        console.log(JSON.stringify({ engine: name, version, phase: 'started', headless: true }));
         properties.push(...await bounded(page.evaluate(() => protocolStorageFixture.localChecks()), `${name} transaction properties`));
-        properties.push(...await bounded(page.evaluate(() => protocolStorageFixture.workerChecks()), `${name} worker properties`));
+        try {
+          properties.push(...await bounded(page.evaluate(() => protocolStorageFixture.workerChecks()), `${name} worker properties`));
+        } catch (error) {
+          let phase = 'unknown';
+          try {
+            const observed = await bounded(page.evaluate(() => protocolStorageFixture.workerPhase()), 'worker phase observation', 2000);
+            if (['not_started', 'worker_ready', 'grant_reply', 'queued_write_submission', 'foreign_blocker_completion',
+              'queued_abort_event', 'terminal_handler_drain', 'message_binding_refusals', 'complete'].includes(observed)) phase = observed;
+          } catch { /* A failed diagnostic remains unknown and cannot change the test failure. */ }
+          console.error(JSON.stringify({ engine: name, version, phase: 'worker_properties_failed', workerPhase: phase }));
+          throw error;
+        }
         const other = await pageAt(context, origin);
         const candidates = [page, other];
         const granted = await Promise.all(candidates.map((p) => p.evaluate(() => protocolStorageFixture.hold(50))));

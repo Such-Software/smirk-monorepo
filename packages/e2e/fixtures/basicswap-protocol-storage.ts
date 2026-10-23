@@ -253,6 +253,8 @@ export async function localChecks(): Promise<string[]> {
   return passed;
 }
 
+let workerStage = 'not_started';
+export function workerPhase(): string { return workerStage; }
 export async function workerChecks(): Promise<string[]> {
   const o = owner(20); const channel = new MessageChannel();
   o.supervisor.bindWorker(channel.port1);
@@ -266,8 +268,10 @@ export async function workerChecks(): Promise<string[]> {
     } };
     waits.add(poll); poll();
   });
+  workerStage = 'worker_ready';
   worker.postMessage({ kind: 'bind', port: channel.port2, binding: o.supervisor.binding() }, [channel.port2]);
-  await until('ready'); worker.postMessage({ kind: 'create' }); await until('reply', 1n);
+  await until('ready'); workerStage = 'grant_reply';
+  worker.postMessage({ kind: 'create' }); await until('reply', 1n);
   const blocker = await blockTransactions();
   const gate = holdTerminal('onabort');
   try {
@@ -276,16 +280,23 @@ export async function workerChecks(): Promise<string[]> {
     IDBDatabase.prototype.transaction = function(...args: Parameters<IDBDatabase['transaction']>) {
       const result = transaction.apply(this, args); submitted.resolve(); return result;
     };
+    workerStage = 'queued_write_submission';
     try { worker.postMessage({ kind: 'write' }); await until('sent', 2n); await submitted.promise; }
     finally { IDBDatabase.prototype.transaction = transaction; }
     o.supervisor.workerTerminated(); worker.terminate();
+    check(!await lockAvailable(20), 'Terminating worker released host lock before queued transaction drain.');
+    workerStage = 'foreign_blocker_completion';
+    await blocker.release();
+    workerStage = 'queued_abort_event';
     await gate.occurred;
     check(!await lockAvailable(20), 'Terminating worker released host lock before transaction drain.');
-    gate.release(); await blocker.release(); await o.supervisor.quiesceAndRelease();
+    workerStage = 'terminal_handler_drain';
+    gate.release(); await o.supervisor.quiesceAndRelease();
     check((await stored(20)).digest === null, 'Aborted worker write persisted.');
     check(!messages.some((m) => m.kind === 'reply' && m.operation === 2n), 'Terminated worker received success.');
   } finally { gate.restore(); await blocker.release(); worker.terminate(); }
 
+  workerStage = 'message_binding_refusals';
   for (const [id, fault] of [[21, 'duplicate'], [22, 'epoch'], [23, 'namespace'], [24, 'handle']] as const) {
     const second = owner(id); const ports = new MessageChannel(); second.supervisor.bindWorker(ports.port1);
     const binding = second.supervisor.binding(); const reply = deferred<MessageEvent>();
@@ -318,6 +329,7 @@ export async function workerChecks(): Promise<string[]> {
       check(replies.length === priorReplies, 'Refused worker request received a success reply.');
     } finally { ports.port2.close(); await second.supervisor.quiesceAndRelease(); }
   }
+  workerStage = 'complete';
   return ['worker termination retains host lock and drains actual queued abort',
     'duplicate operation and foreign epoch, namespace and handle refuse over real MessagePorts'];
 }
