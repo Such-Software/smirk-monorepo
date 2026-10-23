@@ -6,7 +6,8 @@ import { generateMnemonicPhrase } from '../../hd';
 import { InMemoryStorage } from '../../state/platform';
 import {
   grinSessionOriginalDigest, grinSessionSignedDigest, grinSessionReplyDigest, grinSessionDigest,
-  validateGrinSessionRecord, GrinSessionRefusal, type GrinSessionRecord, type GrinSessionCodec, type GrinSessionEnvelope, type GrinSessionRef,
+  validateGrinSessionRecord, validateGrinAuthority, grinReservationProjection, grinObservationRetires,
+  type GrinReservationAuthority, type GrinReservationObservation, GrinSessionRefusal, type GrinSessionRecord, type GrinSessionCodec,
 } from '../grin-session';
 import { GrinSessionStore } from '../grin-session-store';
 const id = '00000000-0000-4000-8000-000000000001';
@@ -128,42 +129,6 @@ test('A writable durability downgrade refuses before body execution and waits fo
   } finally { await store.close(); owner.lock(); }
 });
 
-// A controlled transaction/cursor host isolates enumeration and native-terminal
-// ordering. Actual wallet codecs authenticate every record; browser IDB/locks
-// remain covered by the separate persistence lane.
-type SelectionRow = { key: unknown; value: unknown };
-function selectionHost(codec: GrinSessionCodec, rows: SelectionRow[], options: { autoComplete?: boolean; earlyCompleteAt?: number } = {}) {
-  const rangeDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'IDBKeyRange');
-  Object.defineProperty(globalThis, 'IDBKeyRange', { configurable: true, value: { bound: () => ({}) } });
-  const store = new GrinSessionStore(codec);
-  let position = 0, aborted = false, cursorEnded = false;
-  const request = { result: null as unknown, onsuccess: null as (() => void) | null };
-  const tx = {
-    onabort: null as (() => void) | null, onerror: null as (() => void) | null,
-    oncomplete: null as (() => void) | null, durability: 'strict',
-    abort() { aborted = true; queueMicrotask(() => tx.onabort?.()); },
-    objectStore() { return { openCursor() { queueMicrotask(advance); return request; } }; },
-  };
-  function advance() {
-    if (aborted) return;
-    if (options.earlyCompleteAt === position) { tx.oncomplete?.(); return; }
-    const row = rows[position];
-    request.result = row ? { key: row.key, value: row.value, continue() { position++; queueMicrotask(advance); } } : null;
-    if (!row) cursorEnded = true;
-    request.onsuccess?.();
-    if (!row && options.autoComplete !== false) queueMicrotask(() => tx.oncomplete?.());
-  }
-  const db = { transaction: () => tx } as unknown as IDBDatabase;
-  const internal = store as unknown as { locked<T>(ref: GrinSessionRef, work: (db: IDBDatabase) => Promise<T>): Promise<T> };
-  internal.locked = async (_ref, work) => await work(db);
-  return {
-    store, complete: () => tx.oncomplete?.(), cursorEnded: () => cursorEnded,
-    restore() {
-      if (rangeDescriptor) Object.defineProperty(globalThis, 'IDBKeyRange', rangeDescriptor);
-      else Reflect.deleteProperty(globalThis, 'IDBKeyRange');
-    },
-  };
-}
 const selectionInput = () => ({ path: [0, 0, 1, 0], amount: 100,
   commitment_hex: '08' + randomBytes(32).toString('hex'), is_coinbase: false });
 function selectionRecord(template: GrinSessionRecord, role: GrinSessionRecord['role'], flow: GrinSessionRecord['flow'],
@@ -195,100 +160,155 @@ function selectionRecord(template: GrinSessionRecord, role: GrinSessionRecord['r
   }
   return record;
 }
-function selectionRow(codec: GrinSessionCodec, record: GrinSessionRecord): SelectionRow {
-  return { key: [record.namespace, record.slateId], value: codec.seal(record) };
+
+function authority(codec: GrinSessionCodec): GrinReservationAuthority {
+  return { schema: 1, namespace: codec.namespace, genesis: randomBytes(32).toString('hex'), revision: 0,
+    kind: 'manifest', state: 'ready', cursor: null, entries: [] };
 }
-
-test('selection holds authenticate all history and project only unresolved spend commitments', async () => {
-  const { owner, codec, record } = await fixture();
-  const legacyInput = selectionInput();
-  const { is_coinbase: _omitted, ...legacyWithoutFlag } = legacyInput;
-  const holding = [
-    selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()]),
-    selectionRecord(record, 'initiator', 'send', 'legacy_preserved', [legacyWithoutFlag]),
-    selectionRecord(record, 'initiator', 'send', 'submission_unknown', [selectionInput()]),
-    selectionRecord(record, 'responder', 'invoice', 'responder_prepared', [selectionInput()]),
-    selectionRecord(record, 'responder', 'invoice', 'reply_committed', [selectionInput()]),
-  ];
-  const excluded = [
-    selectionRecord(record, 'initiator', 'send', 'cancelled', [selectionInput()]),
-    selectionRecord(record, 'initiator', 'invoice', 'awaiting_response', []),
-    selectionRecord(record, 'responder', 'send', 'reply_committed', []),
-  ];
-  const host = selectionHost(codec, [...holding, ...excluded].map(value => selectionRow(codec, value)), { autoComplete: false });
-  try {
-    let escaped = false;
-    const pending = host.store.listSelectionHolds().then(value => { escaped = true; return value; });
-    await new Promise<void>(resolve => setImmediate(resolve));
-    assert.ok(host.cursorEnded());
-    assert.equal(escaped, false, 'even a complete cursor waits for transaction completion');
-    host.complete();
-    const holds = await pending, byId = new Map(holds.map(value => [value.sessionRef.slateId, value]));
-    for (const expected of holding) {
-      const hold = byId.get(expected.slateId);
-      assert.ok(hold);
-      assert.deepEqual(hold.sessionRef, { namespace: codec.namespace, slateId: expected.slateId });
-      assert.deepEqual(hold.spentCommits, JSON.parse(expected.original.inputsJson).map((input: { commitment_hex: string }) => input.commitment_hex));
-      assert.ok(Object.keys(hold).every(key => key === 'sessionRef' || key === 'spentCommits'));
-    }
-    for (const expected of excluded) assert.ok(!byId.has(expected.slateId));
-  } finally { await host.store.close(); host.restore(); owner.lock(); }
-});
-
-test('selection hold capacity counts cancelled owner history and refuses rather than truncating', async () => {
-  const { owner, codec, record } = await fixture();
-  const records = [selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()]),
-    selectionRecord(record, 'initiator', 'send', 'cancelled', [selectionInput()])];
-  const host = selectionHost(codec, records.map(value => selectionRow(codec, value)));
-  try {
-    await assert.rejects(host.store.listSelectionHolds(1), error => error instanceof GrinSessionRefusal && error.cause === 'capacity');
-    for (const limit of [0, -1, 257, 1.5, Number.NaN])
-      await assert.rejects(host.store.listSelectionHolds(limit), error => error instanceof GrinSessionRefusal && error.cause === 'arguments');
-  } finally { await host.store.close(); host.restore(); owner.lock(); }
-});
-
-test('selection holds refuse an incomplete cursor even after a valid row was read', async () => {
-  const { owner, codec, record } = await fixture();
-  const records = [selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()]),
-    selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()])];
-  const host = selectionHost(codec, records.map(value => selectionRow(codec, value)), { earlyCompleteAt: 1 });
-  try {
-    await assert.rejects(host.store.listSelectionHolds(), error => error instanceof GrinSessionRefusal && error.cause === 'outcome_unknown');
-  } finally { await host.store.close(); host.restore(); owner.lock(); }
-});
-
-test('selection holds authenticate corrupt cancelled and nonholding rows instead of skipping them', async () => {
+function observedRecord(template: GrinSessionRecord) {
+  const record = selectionRecord(template, 'initiator', 'send', 'awaiting_response', [selectionInput()]);
+  record.original.ownOutputJson = JSON.stringify({ commitment_hex: '08' + randomBytes(32).toString('hex'), amount: 42 });
+  record.original.counterparty = { channel: 'manual', backendUrl: 'https://selected-public.test', apiStyle: 'flat' };
+  record.originalDigest = grinSessionOriginalDigest(record.original);
+  return record;
+}
+function observation(record: GrinSessionRecord): GrinReservationObservation {
+  const scanCommits = grinReservationProjection(record).ownOutputs;
+  return { backendUrl: 'https://selected-public.test', apiStyle: 'flat', ownerGeneration: 1, backendGeneration: 1,
+    providerGeneration: 1, observedAt: 100, scanCommits, scanDigest: grinSessionDigest(JSON.stringify(scanCommits)) };
+}
+test('fixed owner authority codec binds kind, namespace, generation and complete active projection', async () => {
   const { owner, codec, record } = await fixture();
   try {
-    for (const skipped of [selectionRecord(record, 'initiator', 'send', 'cancelled', [selectionInput()]),
-      selectionRecord(record, 'initiator', 'invoice', 'awaiting_response', [])]) {
-      const send = selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()]);
-      const corrupt = selectionRow(codec, skipped), envelope = corrupt.value as GrinSessionEnvelope;
-      envelope.ciphertext[envelope.ciphertext.length - 1]! ^= 1;
-      const host = selectionHost(codec, [selectionRow(codec, send), corrupt]);
-      try {
-        await assert.rejects(host.store.listSelectionHolds(), error => error instanceof GrinSessionRefusal && error.cause === 'authentication');
-      } finally { await host.store.close(); host.restore(); }
-    }
+    const pending = observedRecord(record), projection = grinReservationProjection(pending), manifest = authority(codec);
+    manifest.entries = [{ slateId: pending.slateId, genesis: pending.genesis, originalDigest: pending.originalDigest,
+      descriptorDigest: projection.digest, inputCount: projection.spentCommits.length }];
+    const envelope = codec.sealAuthority(manifest);
+    assert.deepEqual(codec.openAuthority(envelope), manifest);
+    assert.throws(() => codec.openAuthority({ ...envelope, kind: 'anchor' }), GrinSessionRefusal);
+    assert.throws(() => codec.openAuthority({ ...envelope, revision: 1 }), GrinSessionRefusal);
+    const damaged = structuredClone(envelope); damaged.ciphertext[damaged.ciphertext.length - 1]! ^= 1;
+    assert.throws(() => codec.openAuthority(damaged), GrinSessionRefusal);
+    owner.lock(); assert.throws(() => codec.openAuthority(envelope));
   } finally { owner.lock(); }
 });
-
-test('selection holds refuse incomplete or conflicting input descriptions and misplaced records', async () => {
+test('active authority bounds entries and aggregate inputs independently from retained history', async () => {
   const { owner, codec, record } = await fixture();
   try {
-    const duplicate = selectionInput();
-    for (const inputs of [[], {}, [null], [duplicate, duplicate], [{ ...selectionInput(), commitment_hex: 'invalid' }],
-      [{ ...selectionInput(), amount: 0 }], [{ ...selectionInput(), path: [0, 0] }],
-      [{ ...selectionInput(), is_coinbase: 'false' }], [{ ...selectionInput(), path: [0, 0, -1, 0] }]]) {
-      const pending = selectionRecord(record, 'initiator', 'send', 'awaiting_response', inputs);
-      const host = selectionHost(codec, [selectionRow(codec, pending)]);
-      try { await assert.rejects(host.store.listSelectionHolds(), error => error instanceof GrinSessionRefusal && error.cause === 'schema'); }
-      finally { await host.store.close(); host.restore(); }
-    }
-    const pending = selectionRecord(record, 'initiator', 'send', 'awaiting_response', [selectionInput()]);
-    const row = selectionRow(codec, pending); row.key = [codec.namespace, randomUUID()];
-    const host = selectionHost(codec, [row]);
-    try { await assert.rejects(host.store.listSelectionHolds(), error => error instanceof GrinSessionRefusal && error.cause === 'schema'); }
-    finally { await host.store.close(); host.restore(); }
+    const manifest = authority(codec), pending = observedRecord(record), projection = grinReservationProjection(pending);
+    const entry = { slateId: pending.slateId, genesis: pending.genesis, originalDigest: pending.originalDigest,
+      descriptorDigest: projection.digest, inputCount: 1 };
+    assert.ok(validateGrinAuthority(manifest, codec.namespace));
+    const entries = Array.from({ length: 257 }, () => ({ ...entry, slateId: randomUUID() })).sort((a, b) => a.slateId.localeCompare(b.slateId));
+    assert.throws(() => validateGrinAuthority({ ...manifest, entries }, codec.namespace), error => error instanceof GrinSessionRefusal && error.cause === 'capacity' && /active/.test(error.message));
+    assert.throws(() => validateGrinAuthority({ ...manifest, entries: [{ ...entry, inputCount: 4097 }] }, codec.namespace), error => error instanceof GrinSessionRefusal && error.cause === 'capacity' && /input/.test(error.message));
+    assert.throws(() => validateGrinAuthority({ ...manifest, entries: [entry, entry] }, codec.namespace));
   } finally { owner.lock(); }
+});
+test('reservation projection preserves omitted coinbase and refuses malformed input authority', async () => {
+  const { owner, record } = await fixture();
+  try {
+    const input = selectionInput(), { is_coinbase: _omitted, ...legacy } = input;
+    const pending = selectionRecord(record, 'initiator', 'send', 'legacy_preserved', [legacy]);
+    assert.deepEqual(grinReservationProjection(pending).spentCommits, [input.commitment_hex]);
+    for (const inputs of [[], {}, [null], [input, input], [{ ...input, path: [0, 0] }], [{ ...input, is_coinbase: 'false' }], [{ ...input, amount: 0 }]]) {
+      const invalid = selectionRecord(record, 'initiator', 'send', 'awaiting_response', inputs);
+      assert.throws(() => grinReservationProjection(invalid), GrinSessionRefusal);
+    }
+    for (const excluded of [selectionRecord(record, 'initiator', 'send', 'cancelled', [input]), selectionRecord(record, 'initiator', 'invoice', 'awaiting_response', [])])
+      assert.equal(grinReservationProjection(excluded).required, false);
+  } finally { owner.lock(); }
+});
+test('retirement requires affirmative exact outputs and input absence for the selected route', async () => {
+  const { owner, codec, record } = await fixture();
+  try {
+    const pending = observedRecord(record), observed = observation(pending), projection = grinReservationProjection(pending);
+    assert.equal(grinObservationRetires(pending, observed), true);
+    for (const invalid of [{ ...observed, scanCommits: [] }, { ...observed, scanCommits: [...observed.scanCommits, ...projection.spentCommits] },
+      { ...observed, backendUrl: 'https://other-public.test' }]) assert.equal(grinObservationRetires(pending, invalid), false);
+    const noChange = structuredClone(pending); noChange.original.ownOutputJson = 'null';
+    assert.equal(grinObservationRetires(noChange, observed), false);
+    const retired: GrinSessionRecord = { ...pending, reservationRetirement: { descriptorDigest: projection.digest,
+      authorityGenesis: authority(codec).genesis, authorityRevision: 2, observation: observed } };
+    assert.equal(grinReservationProjection(codec.open(codec.seal(retired))).required, false);
+    assert.equal(retired.phase, pending.phase);
+    assert.equal(retired.original.contextJson, pending.original.contextJson);
+    assert.throws(() => codec.seal({ ...retired, reservationRetirement: { ...retired.reservationRetirement!, descriptorDigest: randomBytes(32).toString('hex') } }));
+  } finally { owner.lock(); }
+});
+test('retired records retain cached reply and signed bytes but refuse first producer transitions', async () => {
+  const { owner, codec, record } = await fixture();
+  const store = new GrinSessionStore(codec);
+  let current = observedRecord(record);
+  const internal = store as unknown as { mutate(ref: unknown, mutation: (prior: GrinSessionRecord) => { record: GrinSessionRecord }): Promise<GrinSessionRecord> };
+  internal.mutate = async (_ref, mutation) => mutation(current).record;
+  const retire = () => { current = { ...current, reservationRetirement: { descriptorDigest: grinReservationProjection(current).digest,
+    authorityGenesis: authority(codec).genesis, authorityRevision: 1, observation: observation(current) } }; };
+  try {
+    retire(); const ref = { namespace: codec.namespace, slateId: current.slateId };
+    const response = JSON.stringify({ id: current.slateId, sta: 'S2' });
+    await assert.rejects(store.bindResponse(ref, 0, response), error => error instanceof GrinSessionRefusal && error.cause === 'phase');
+    current = { ...current, phase: 'response_bound', response: { slateJson: response, digest: grinSessionDigest(response) } };
+    const exact = { txJson: '{}', txBytesHex: '0102', responseDigest: current.response!.digest,
+      slateJson: JSON.stringify({ id: current.slateId, sta: 'S3' }), kernelExcessHex: '08' + randomBytes(32).toString('hex') };
+    const signed = { ...exact, digest: grinSessionSignedDigest(exact) };
+    await assert.rejects(store.commitSigned(ref, 0, signed), error => error instanceof GrinSessionRefusal && error.cause === 'phase');
+    current = { ...current, phase: 'signed', signed };
+    assert.deepEqual((await store.commitSigned(ref, 0, signed)).signed, signed);
+    current = selectionRecord(record, 'responder', 'invoice', 'responder_prepared', [selectionInput()]);
+    current.original.ownOutputJson = 'null'; retire();
+    const reply = { slateJson: JSON.stringify({ id: current.slateId, sta: 'I2' }), armored: 'synthetic exact reply', contextJson: '{}', ownOutputJson: 'null', kernelExcessHex: '08' + randomBytes(32).toString('hex') };
+    const cached = { ...reply, digest: grinSessionReplyDigest(reply) };
+    await assert.rejects(store.commitReply({ namespace: codec.namespace, slateId: current.slateId }, 0, cached), GrinSessionRefusal);
+    current = { ...current, phase: 'reply_committed', reply: cached };
+    assert.deepEqual((await store.commitReply({ namespace: codec.namespace, slateId: current.slateId }, 0, cached)).reply, cached);
+  } finally { await store.close(); owner.lock(); }
+});
+
+
+
+test('named cancellation preserves exact retry semantics and refuses stale or producer-bearing records', async () => {
+  const { owner, codec, record } = await fixture(), store = new GrinSessionStore(codec);
+  const cancelled = { ...observedRecord(record), phase: 'cancelled' as const, revision: 3 };
+  const internal = store as unknown as { cancellation(record: GrinSessionRecord, revision: number): { record: GrinSessionRecord; write: boolean } };
+  try {
+    const repeated = internal.cancellation(cancelled, 2);
+    assert.equal(repeated.write, false); assert.deepEqual(repeated.record, cancelled);
+    assert.throws(() => internal.cancellation(cancelled, 0), error => error instanceof GrinSessionRefusal && error.cause === 'revision');
+    const pending = observedRecord(record), changed = internal.cancellation(pending, pending.revision);
+    assert.equal(changed.record.phase, 'cancelled'); assert.deepEqual(changed.record.original, pending.original);
+    assert.equal(changed.record.genesis, pending.genesis);
+    assert.throws(() => internal.cancellation(pending, pending.revision + 1), error => error instanceof GrinSessionRefusal && error.cause === 'revision');
+    for (const forbidden of [selectionRecord(record, 'initiator', 'send', 'legacy_preserved', [selectionInput()]),
+      selectionRecord(record, 'initiator', 'send', 'submission_unknown', [selectionInput()]),
+      selectionRecord(record, 'responder', 'invoice', 'reply_committed', [selectionInput()]),
+      { ...selectionRecord(record, 'responder', 'invoice', 'responder_prepared', [selectionInput()]), exposed: true as const }])
+      assert.throws(() => internal.cancellation(forbidden, forbidden.revision), error => error instanceof GrinSessionRefusal && error.cause === 'phase');
+  } finally { await store.close(); await owner.lock(); }
+});
+
+
+test('closed cached recovery preserves signed identity and requires the exact route, revision and attempt', async () => {
+  const { owner, codec, record } = await fixture(), store = new GrinSessionStore(codec);
+  const internal = store as unknown as { recoveryChange(record: GrinSessionRecord, transition: {
+    kind: 'exactRetry' | 'submissionResult'; revision?: number; backend?: { backendUrl: string; apiStyle: 'namespaced' };
+    attemptId?: string; result?: 'submitted' | 'submission_unknown';
+  }): { record: GrinSessionRecord; createdIntent: boolean; write: boolean } };
+  try {
+    const prior = selectionRecord(record, 'initiator', 'send', 'submission_unknown', [selectionInput()]);
+    const backend = { backendUrl: prior.submission!.backendUrl, apiStyle: 'namespaced' as const };
+    assert.throws(() => internal.recoveryChange(prior, { kind: 'exactRetry', revision: prior.revision + 1, backend }), error => error instanceof GrinSessionRefusal && error.cause === 'revision');
+    assert.throws(() => internal.recoveryChange(prior, { kind: 'exactRetry', revision: prior.revision, backend: { ...backend, backendUrl: 'https://other-public.test' } }), GrinSessionRefusal);
+    const retry = internal.recoveryChange(prior, { kind: 'exactRetry', revision: prior.revision, backend });
+    assert.equal(retry.createdIntent, true); assert.equal(retry.record.phase, 'submission_intent');
+    assert.ok(JSON.stringify(retry.record.signed) === JSON.stringify(prior.signed));
+    assert.ok(JSON.stringify(retry.record.original) === JSON.stringify(prior.original));
+    assert.equal(grinReservationProjection(retry.record).digest, grinReservationProjection(prior).digest);
+    const duplicate = internal.recoveryChange(retry.record, { kind: 'exactRetry', revision: prior.revision, backend });
+    assert.equal(duplicate.createdIntent, false); assert.equal(duplicate.write, false);
+    assert.throws(() => internal.recoveryChange(retry.record, { kind: 'submissionResult', attemptId: randomBytes(32).toString('hex'), result: 'submitted' }), GrinSessionRefusal);
+    const result = internal.recoveryChange(retry.record, { kind: 'submissionResult', attemptId: retry.record.submission!.attemptId, result: 'submitted' });
+    assert.equal(result.record.phase, 'submitted'); assert.equal(result.createdIntent, false);
+    assert.equal(result.record.signed?.digest, prior.signed?.digest);
+  } finally { await store.close(); await owner.lock(); }
 });

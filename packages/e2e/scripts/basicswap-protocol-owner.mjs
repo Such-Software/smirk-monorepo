@@ -96,7 +96,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
   const result=await build({stdin:{contents:source,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
     jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
-    alias:{'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
+    alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
       '@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':controller},
     plugins:[{name:'admitted-owner-and-wallet',setup(builder){
       if(activation)builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{if(resolve(args.path)!==ledger)throw new Error('Unexpected ledger fixture input.');return {contents:activation.source,loader:'ts'};});

@@ -1,0 +1,18 @@
+/** Fixed wallet-shell internals. Re-export the canonical core objects without another authority instance. */
+export { grinProviderGeneration } from '../chain/registry';
+export { smirkBackendBinding } from '../chain/smirk-backend';
+export { slatepackChannelBinding } from '../payments/slatepack-channel';
+export { canonicalJson } from '../state/session-state';
+export type { BoundedReadOptions } from '../api/client';
+export { GrinSessionStore } from '../payments/grin-session-store';
+export {
+  GrinSessionRefusal, grinObservationRetires, grinReservationProjection, grinSessionSummary, grinSessionSignedDigest,
+  grinSessionReplyDigest, grinSessionDigest,
+} from '../payments/grin-session';
+export type {
+  GrinSessionCodec, GrinSessionOriginal, GrinSessionRef, GrinSessionRecord,
+  GrinSessionSummary, GrinResponderPreparation, GrinReservationObservation,
+} from '../payments/grin-session';
+export { createProtocolBridgeHost, createProtocolLeaderSibling } from '../swaps/basicswap/protocol-bridge-host';
+export type { ProtocolBridgeHost } from '../swaps/basicswap/protocol-bridge-host';
+export { ltcLedgerNamespace } from '../payments/utxo-spend-ledger';

@@ -188,8 +188,10 @@ this lane with an owner profile, existing-wallet inputs or a production environm
 The fundless Grin persistence lane uses actual wallet custody, IndexedDB and
 Web Locks in Chromium and Firefox. It covers competing tabs, namespace isolation,
 exact signed-artifact retention, duplicate submission suppression, uncertain
-commits and native transaction aborts. It uses fresh synthetic wallets and makes
-no backend or chain calls:
+commits and native transaction aborts. It also covers sealed active-reservation
+migration, histories exceeding active capacity, interrupted cache cleanup and
+exact cached recovery while new authoring is blocked. Historical records remain
+retained. It uses fresh synthetic wallets and makes no backend or chain calls:
 
 ```sh
 E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
@@ -216,7 +218,13 @@ preparation and input-hold writes, clean restart and exact-byte retry
 after an uncertain broadcast. Cached backend replies retain their original route
 across reopen; changing backends preserves manual armor and refuses automatic
 delivery through the new backend. A stalled response body must drain when the wallet
-locks without losing the durable submission intent:
+locks without losing the durable submission intent. The fixture resolves compiled
+core and WASM packages from the current worktree. A genuine priced scan can retire
+selection holds when every expected own output is present and prior inputs are
+absent, while preserving the submitted phase and signed bytes. A backend change
+during the tip request prevents the subsequent credential scan and retirement.
+This selected-backend observation does not establish chain confirmation; a
+no-change transaction remains held without separate affirmative evidence:
 
 ```sh
 E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-ceremony.config.ts

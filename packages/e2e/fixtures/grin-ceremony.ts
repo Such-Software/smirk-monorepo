@@ -1,15 +1,15 @@
 /** Actual controller/WASM fixture. Wallet roots and signing contexts remain in a fresh extension profile. */
-import { initialize, grin } from '../../wasm/src/index';
-import { api, generateMnemonicPhrase, requireNostrKeySource, deriveNostrIdentity, writeBackendConfig } from '../../core/src/index';
-import { BackendRelayChannel, NostrGiftwrapChannel } from '../../core/src/payments/slatepack-channel';
+import { initialize, grin } from '@smirk/wasm';
+import { api, generateMnemonicPhrase, requireNostrKeySource, deriveNostrIdentity, writeBackendConfig } from '@smirk/core';
+import { BackendRelayChannel, NostrGiftwrapChannel } from '@smirk/core';
 import { walletKeystore, storage } from '../../extension/src/popup/singletons';
 import { ensureSessionSecrets, grinKeySource, grinExtendedKey, grinSlatepackAddress, grinSlatepackSecret } from '../../extension/src/popup/session-signing';
 import { grinOverlay, grinRewindHashFromMnemonic, armorSlate, dearmorSlateAndSender } from '../../extension/src/popup/grin-flows';
 import { GrinSessionController } from '../../extension/src/popup/grin-session-controller';
-import { GrinSessionStore } from '../../core/src/payments/grin-session-store';
-import type { GrinSessionRef } from '../../core/src/payments/grin-session';
-import { chainProviders } from '../../core/src/chain/registry';
-import { SmirkGrinProvider } from '../../core/src/chain/smirk-backend';
+import { GrinSessionStore } from '@smirk/core/internal/wallet-authority';
+import type { GrinSessionRef } from '@smirk/core/internal/wallet-authority';
+import { chainProviders } from '@smirk/core';
+import { SmirkGrinProvider } from '@smirk/core';
 
 let controller: GrinSessionController, password = '', selectedBackend = '', phase = 'not_started';
 let wallet: NonNullable<ReturnType<typeof walletKeystore.getUnlocked>>;
@@ -166,6 +166,43 @@ function beginSend(address: string) {
 }
 async function finishSend() { return { refused: await pendingSend }; }
 function changeRouteOnly() { api.setBaseUrl(selectedBackend + '/changed'); api.setBaseUrl(selectedBackend); return true; }
+// Observation fixtures replace only the loopback UTXO response; no chain confirmation is claimed.
+const observationSnapshots = new Map<string, string>();
+async function seedExpectedOwnOutput(sessionRef: GrinSessionRef) {
+  const inspection = new GrinSessionStore(await walletKeystore.captureGrinSessionCodec(wallet));
+  try {
+    const record = await inspection.read(sessionRef);
+    check(record.phase === 'submitted' && record.signed && !record.reservationRetirement);
+    const own = JSON.parse(record.original.ownOutputJson);
+    check(own && typeof own.commitment_hex === 'string');
+    observationSnapshots.set(sessionRef.slateId, JSON.stringify({ ...record, revision: 0 }));
+    const response = await fetch(selectedBackend + '/fixture/seed', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ rewindHash: grinRewindHashFromMnemonic(source()), output: own }) });
+    check(response.ok); return true;
+  } finally { await inspection.close(); }
+}
+async function inspectObservation(sessionRef: GrinSessionRef) {
+  const inspection = new GrinSessionStore(await walletKeystore.captureGrinSessionCodec(wallet));
+  try {
+    const record = await inspection.read(sessionRef);
+    const { reservationRetirement, ...retained } = record;
+    const active = await inspection.listSelectionHolds();
+    const pending = await grinOverlay.load();
+    return { retired: !!reservationRetirement, phase: record.phase,
+      artifactsUnchanged: observationSnapshots.get(sessionRef.slateId) === JSON.stringify({ ...retained, revision: 0 }),
+      activeHold: active.some(entry => entry.sessionRef.slateId === sessionRef.slateId),
+      cacheHold: Object.hasOwn(pending.entries, sessionRef.slateId) };
+  } finally { await inspection.close(); }
+}
+async function observeReservation(sessionRef: GrinSessionRef) {
+  await controller.observeReservation(sessionRef); return await inspectObservation(sessionRef);
+}
+let pendingObservation: Promise<{ refused: boolean }> | undefined;
+function beginObservation(sessionRef: GrinSessionRef) {
+  pendingObservation = controller.observeReservation(sessionRef).then(() => ({ refused: false }), () => ({ refused: true }));
+  return true;
+}
+async function finishObservation() { return await pendingObservation; }
 async function noPrivateWizardFields() {
   const all = await chrome.storage.local.get(null);
   const blocked = new Set(['receiverContextJson', 'grinSenderContextJson', 'grinSenderInputsJson', 'grinChangeOutputJson']);
@@ -177,4 +214,5 @@ async function noPrivateWizardFields() {
 }
 Object.assign(globalThis, { grinCeremonyFixture: { currentPhase: () => phase, boot, startSend, startInvoice, answerSend, answerBackendSend, deliverCachedReply, reopenReplyOnBackend, quoteInvoice,
   answerInvoice, finalize, beginFinalize, finishFinalization, reopen, retry, cachedSend, cachedInvoice, alternativeSend, race, holds, changeBackend,
+  seedExpectedOwnOutput, observeReservation, beginObservation, finishObservation, inspectObservation,
   noPrivateWizardFields, pauseInvoiceHold, noNewInputReuse, holdWritePaused: () => holdWritePaused, changeProvider, beginSend, finishSend, changeRouteOnly, handoffForRestart: () => password, signingCounts: () => ({ ...counts }) } });

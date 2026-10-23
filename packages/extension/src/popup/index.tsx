@@ -4189,10 +4189,10 @@ if (root) {
 
 function GrinExchangeRecovery(props: {
   open: () => Promise<GrinSessionController>;
-  onOpen: (saved: import('../../../core/src/payments/grin-session').GrinSessionSummary) => Promise<void>;
+  onOpen: (saved: import('@smirk/core').GrinSessionSummary) => Promise<void>;
   onBack: () => void;
 }) {
-  const [rows, setRows] = useState<import('../../../core/src/payments/grin-session').GrinSessionSummary[]>([]);
+  const [rows, setRows] = useState<import('@smirk/core').GrinSessionSummary[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const load = async (more = false) => {

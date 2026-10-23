@@ -1,21 +1,20 @@
 import { parseRelayRef } from './relay-ref';
-import { BackendRelayChannel, slatepackChannelBinding, selectSendChannel, type SlatepackChannel } from '../../../core/src/payments/slatepack-channel';
-import { api, requireNostrKeySource, buildSlatepackChannels, type SmirkApi, type RestoreContext } from '@smirk/core';
-import { ApiClient } from '../../../core/src/api/client';
-import { WalletKeystore, type UnlockedWallet } from '../../../core/src/keystore';
-import { chainProviders, grinProviderGeneration, type ChainProviderRegistry } from '../../../core/src/chain/registry';
-import { smirkBackendBinding } from '../../../core/src/chain/smirk-backend';
-import type { SessionStateStore } from '../../../core/src/state/session-state';
-import { GrinSessionStore } from '../../../core/src/payments/grin-session-store';
 import {
-  GrinSessionRefusal, grinSessionSummary, grinSessionSignedDigest, grinSessionReplyDigest, grinSessionDigest,
+  api, ApiClient, WalletKeystore, chainProviders, BackendRelayChannel, selectSendChannel,
+  requireNostrKeySource, buildSlatepackChannels,
+  type SmirkApi, type RestoreContext, type UnlockedWallet, type ChainProviderRegistry,
+  type SessionStateStore, type SlatepackChannel,
+} from '@smirk/core';
+import {
+  grinProviderGeneration, smirkBackendBinding, slatepackChannelBinding, GrinSessionStore,
+  GrinSessionRefusal, grinObservationRetires, grinReservationProjection, grinSessionSummary, grinSessionSignedDigest, grinSessionReplyDigest, grinSessionDigest,
   type GrinSessionCodec, type GrinSessionOriginal, type GrinSessionRef, type GrinSessionRecord,
-  type GrinSessionSummary, type GrinResponderPreparation,
-} from '../../../core/src/payments/grin-session';
+  type GrinSessionSummary, type GrinResponderPreparation, type GrinReservationObservation,
+} from '@smirk/core/internal/wallet-authority';
 import { grin as wasmGrin, type GrinUnspentOutput } from '@smirk/wasm';
 import {
   startGrinSend, startGrinInvoice, armorSlate, dearmorSlate, dearmorSlateAndSender,
-  grinOverlay, setGrinOverlayScope, assertGrinOverlayScope, makeGrinResolver, grinRewindHashFromMnemonic,
+  grinOverlay, setGrinOverlayScope, assertGrinOverlayScope, makeGrinResolver, captureGrinScan, createChromeGrinPendingStore, grinRewindHashFromMnemonic,
 } from './grin-flows';
 import { grinKeySource, grinExtendedKey, grinLegacyExtendedKey, grinSlatepackAddress, grinSlatepackSecret, type GrinKeySource } from './session-signing';
 import type { SlatepackChannels } from '@smirk/core';
@@ -137,12 +136,78 @@ export class GrinSessionController {
       const record = await this.store.read(hold.sessionRef); this.assertCurrent();
       await this.ensureHold(record);
     }
+    const cached = await grinOverlay.load(); this.assertCurrent();
+    if (Object.keys(cached.entries).length > 4096) throw new GrinSessionRefusal('capacity');
+    for (const slateId of Object.keys(cached.entries)) {
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(slateId)) continue;
+      const record = await this.store.find({ namespace: this.codec.namespace, slateId }); this.assertCurrent();
+      if (record && (record.reservationRetirement || record.phase === 'cancelled')) await this.cleanupInactive(record);
+    }
     const resolver = makeGrinResolver({ mnemonic: this.source, rewindHash: grinRewindHashFromMnemonic(this.source),
-      overlay: grinOverlay, api: this.client, ...(restoreContext ? { restoreContext } : {}) });
+      overlay: grinOverlay, api: this.client, ...(restoreContext ? { restoreContext } : {}),
+      onValidatedScan: async outputs => {
+        const observation = this.observation(outputs), retiredIds: string[] = [];
+        for (const hold of holds) {
+          const record = await this.store.read(hold.sessionRef); this.assertCurrent();
+          if (grinObservationRetires(record, observation)) {
+            await this.store.retireObserved(hold.sessionRef, record.revision, observation); this.assertCurrent();
+            retiredIds.push(record.slateId);
+          }
+        }
+        return retiredIds;
+      } });
     const result = await resolver.fetchSpendable({ client: this.client, provider: this.provider,
       readOptions: Object.freeze({ signal: this.cancellation.signal, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024,
         assertCurrent: () => this.assertCurrent() }) });
     this.assertCurrent(); return result;
+  }
+  private observation(outputs: readonly { commit: string }[]): GrinReservationObservation {
+    this.assertCurrent();
+    const scanCommits = outputs.map(output => output.commit).sort();
+    return { backendUrl: this.backendUrl, apiStyle: this.apiStyle, ownerGeneration: this.generation,
+      backendGeneration: this.backendGeneration, providerGeneration: this.providerGeneration, observedAt: Date.now(),
+      scanCommits, scanDigest: grinSessionDigest(JSON.stringify(scanCommits)) };
+  }
+  private async cleanupInactive(record: GrinSessionRecord): Promise<void> {
+    this.assertCurrent();
+    if (!this.selectionHeld || (!record.reservationRetirement && record.phase !== 'cancelled')) throw new GrinSessionRefusal('phase');
+    const projection = grinReservationProjection(record), cache = createChromeGrinPendingStore();
+    // Output-only cancelled display entries retain their existing removal path.
+    if (!projection.spentCommits.length) return;
+    if (!cache.withExclusive) throw new GrinSessionRefusal('unsupported');
+    await cache.withExclusive(async () => {
+      const pending = await cache.load(); this.assertCurrent();
+      const entry = pending.entries[record.slateId];
+      if (!entry || (record.phase === 'cancelled' && entry.broadcast)) return;
+      // A responder preparation can have committed its input-only cache before
+      // the durable exact reply supplied change. Repair that conservative cache.
+      if (!entry.change && !entry.incoming && projection.ownOutputs.length === 1
+        && JSON.stringify([...entry.spentCommits].sort()) === JSON.stringify(projection.spentCommits)) {
+        const own = JSON.parse(record.role === 'initiator' ? record.original.ownOutputJson : record.reply!.ownOutputJson) as { commitment_hex: string; amount: number };
+        entry.change = { commit: own.commitment_hex, value: own.amount };
+        await cache.save(pending); this.assertCurrent();
+      }
+      const outputs = [...(entry.change ? [entry.change.commit] : []), ...(entry.incoming ? [entry.incoming.commit] : [])].sort();
+      if (JSON.stringify([...entry.spentCommits].sort()) !== JSON.stringify(projection.spentCommits)
+        || JSON.stringify(outputs) !== JSON.stringify([...projection.ownOutputs].sort())) throw new GrinSessionRefusal('authentication');
+      delete pending.entries[record.slateId];
+      await cache.save(pending); this.assertCurrent();
+    });
+  }
+  /** Named observation remains available while active capacity blocks fresh authoring. */
+  async observeReservation(ref: GrinSessionRef, restoreContext?: RestoreContext): Promise<GrinSessionSummary> {
+    return await this.withSelection(async () => {
+      const record = await this.store.read(ref); this.assertRecordRoute(record);
+      if (record.reservationRetirement) { await this.cleanupInactive(record); return grinSessionSummary(record); }
+      const { scanned } = await captureGrinScan({ mnemonic: this.source, rewindHash: grinRewindHashFromMnemonic(this.source),
+        overlay: grinOverlay, api: this.client, ...(restoreContext ? { restoreContext } : {}),
+        authority: { client: this.client, provider: this.provider, readOptions: Object.freeze({ signal: this.cancellation.signal, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024, assertCurrent: () => this.assertCurrent() }) } });
+      this.assertCurrent();
+      const observation = this.observation(scanned);
+      if (!grinObservationRetires(record, observation)) return grinSessionSummary(record);
+      const retired = await this.store.retireObserved(ref, record.revision, observation); this.assertCurrent();
+      await this.cleanupInactive(retired); return grinSessionSummary(retired);
+    });
   }
   private async actualSenderIdentity() {
     const { getActiveNostrIdentity } = await import('./nostr-vault'); this.assertCurrent();
@@ -348,7 +413,7 @@ export class GrinSessionController {
   private async ensureHold(record: GrinSessionRecord): Promise<void> {
     const ownsInputs = (record.role === 'initiator' && record.flow === 'send')
       || (record.role === 'responder' && record.flow === 'invoice');
-    if (!ownsInputs || record.phase === 'cancelled') return;
+    if (!ownsInputs || record.phase === 'cancelled' || record.reservationRetirement) return;
     const inputs = JSON.parse(record.original.inputsJson) as GrinUnspentOutput[];
     const commits = new Set(inputs.map(input => input.commitment_hex));
     const pending = await grinOverlay.load(); this.assertCurrent();
@@ -378,7 +443,9 @@ export class GrinSessionController {
     return await this.withSelection(async () => {
       const record = await this.store.read(ref); this.assertCurrent();
       const cancelled = await this.store.cancelBeforeExposure(ref, record.revision); this.assertCurrent();
-      await grinOverlay.remove(ref.slateId); this.assertCurrent(); return grinSessionSummary(cancelled);
+      if (grinReservationProjection(cancelled).spentCommits.length) await this.cleanupInactive(cancelled);
+      else await grinOverlay.remove(ref.slateId);
+      this.assertCurrent(); return grinSessionSummary(cancelled);
     });
   }
   async quoteInvoice(options: { armored: string; restoreContext?: RestoreContext; relayId?: string; localUserId?: string }): Promise<GrinInvoiceQuote> {
@@ -447,7 +514,7 @@ export class GrinSessionController {
       let record = await this.store.read(ref); this.assertCurrent();
       if (record.reply) return await this.expose(ref);
       this.assertRecordRoute(record);
-      if (record.phase !== 'responder_prepared' || !record.prepared || record.prepared.approvedFee !== approvedFee)
+      if (record.reservationRetirement || record.phase !== 'responder_prepared' || !record.prepared || record.prepared.approvedFee !== approvedFee)
         throw new GrinSessionRefusal('phase');
       await this.ensureHold(record);
       const p = record.prepared;
@@ -476,6 +543,7 @@ export class GrinSessionController {
       const current = await this.store.read(options.sessionRef); this.assertRecordRoute(current);
       await this.ensureHold(current); return current;
     });
+    if (record.reservationRetirement && !record.signed) throw new GrinSessionRefusal('phase');
     if (record.role !== 'initiator' || (record.phase === 'cancelled' || record.phase === 'legacy_preserved')) throw new GrinSessionRefusal('phase');
     const response = options.response.includes('BEGINSLATEPACK') ? dearmorSlate(options.response, grinSlatepackSecret(this.source)) : options.response;
     const original = record.original;

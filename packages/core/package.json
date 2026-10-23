@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./internal/wallet-authority": {
+      "types": "./dist/internal/wallet-authority.d.ts",
+      "import": "./dist/internal/wallet-authority.js"
     }
   },
   "files": [

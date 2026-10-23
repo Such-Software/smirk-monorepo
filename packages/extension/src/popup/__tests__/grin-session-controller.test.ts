@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { WalletKeystore } from '../../../../core/src/keystore';
-import { generateMnemonicPhrase } from '../../../../core/src/hd';
-import { InMemoryStorage } from '../../../../core/src/state/platform';
-import { SmirkApi } from '../../../../core/src/api';
-import { createChainProviders } from '../../../../core/src/chain/registry';
-import { SmirkGrinProvider } from '../../../../core/src/chain/smirk-backend';
-import { GrinSessionRefusal } from '../../../../core/src/payments/grin-session';
+import { WalletKeystore } from '@smirk/core';
+import { generateMnemonicPhrase } from '@smirk/core';
+import { InMemoryStorage } from '@smirk/core';
+import { SmirkApi } from '@smirk/core';
+import { createChainProviders } from '@smirk/core';
+import { SmirkGrinProvider } from '@smirk/core';
+import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
 import { GrinSessionController } from '../grin-session-controller';
 
 async function fixture() {
@@ -121,4 +121,15 @@ test('Captured voucher recipient lookup refuses a route A-B-A change before a la
     await assert.rejects(lookup, error => error instanceof GrinSessionRefusal && error.cause === 'wallet_changed');
     assert.throws(() => controller.assertCurrent());
   } finally { await controller.close(); f.owner.lock(); }
+});
+
+
+test('named observation remains closed without real selection coordination resources', async () => {
+  const f = await fixture();
+  const controller = await GrinSessionController.open({ keystore: f.owner, wallet: f.wallet, client: f.client, registry: f.registry });
+  try {
+    const codec = await f.owner.captureGrinSessionCodec(f.wallet);
+    await assert.rejects(controller.observeReservation({ namespace: codec.namespace, slateId: crypto.randomUUID() }),
+      error => error instanceof GrinSessionRefusal && error.cause === 'unsupported');
+  } finally { await controller.close(); await f.owner.lock(); }
 });

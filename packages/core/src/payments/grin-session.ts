@@ -2,6 +2,9 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 
 export const GRIN_SESSION_DB = 'smirk-grin-exchanges-v1';
+export const GRIN_SESSION_DB_VERSION = 2;
+export const MAX_GRIN_ACTIVE_RESERVATIONS = 256;
+export const MAX_GRIN_RESERVATION_INPUTS = 4096;
 export const MAX_GRIN_SESSION_BYTES = 2 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -88,6 +91,7 @@ export interface GrinSessionRecord {
   response?: { slateJson: string; digest: string };
   signed?: GrinSessionSigned;
   submission?: GrinSubmission;
+  reservationRetirement?: GrinReservationRetirement;
 }
 export interface GrinSessionEnvelope {
   schema: 1;
@@ -104,6 +108,8 @@ export interface GrinSessionCodec {
   assertCurrent(): void;
   seal(record: GrinSessionRecord): GrinSessionEnvelope;
   open(envelope: GrinSessionEnvelope): GrinSessionRecord;
+  sealAuthority(authority: GrinReservationAuthority): GrinAuthorityEnvelope;
+  openAuthority(envelope: GrinAuthorityEnvelope): GrinReservationAuthority;
 }
 
 function exact(value: unknown, required: string[], optional: string[] = []): asserts value is Record<string, unknown> {
@@ -157,7 +163,7 @@ export function grinSessionSummary(record: GrinSessionRecord): GrinSessionSummar
     ...(record.prepared ? { quoteId: grinSessionDigest(JSON.stringify(record.prepared)) } : {}) };
 }
 export function validateGrinSessionRecord(value: unknown, namespace: string): GrinSessionRecord {
-  exact(value, ['schema', 'namespace', 'slateId', 'genesis', 'revision', 'flow', 'role', 'phase', 'original', 'originalDigest'], ['response', 'signed', 'submission', 'exposed', 'prepared', 'reply']);
+  exact(value, ['schema', 'namespace', 'slateId', 'genesis', 'revision', 'flow', 'role', 'phase', 'original', 'originalDigest'], ['response', 'signed', 'submission', 'exposed', 'prepared', 'reply', 'reservationRetirement']);
   validateGrinSessionRef({ namespace: value.namespace, slateId: value.slateId }, namespace);
   if (value.schema !== 1 || typeof value.genesis !== 'string' || !HASH.test(value.genesis)
     || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0
@@ -248,6 +254,12 @@ export function validateGrinSessionRecord(value: unknown, namespace: string): Gr
     }
   }
   if (phase === 'cancelled' && value.role === 'responder' && value.exposed) throw new GrinSessionRefusal('phase');
+  if (value.reservationRetirement !== undefined) {
+    const retirement = validateGrinRetirement(value.reservationRetirement);
+    if (retirement.descriptorDigest !== grinReservationProjection(value as unknown as GrinSessionRecord).digest
+      || !grinObservationRetires(value as unknown as GrinSessionRecord, retirement.observation))
+      throw new GrinSessionRefusal('authentication');
+  }
   const encoded = new TextEncoder().encode(JSON.stringify(value));
   try { if (encoded.byteLength > MAX_GRIN_SESSION_BYTES) throw new GrinSessionRefusal('schema'); }
   finally { encoded.fill(0); }
@@ -265,4 +277,121 @@ export function validateGrinSessionEnvelope(value: unknown, namespace: string): 
 }
 export function grinSessionAad(value: Pick<GrinSessionEnvelope, 'namespace' | 'slateId' | 'genesis' | 'revision'>): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(['Smirk/GRIN/mainnet/exchange/v1', value.namespace, value.slateId, value.genesis, value.revision]));
+}
+
+/** Complete bounded authority. History remains in the records store. */
+export interface GrinReservationEntry { slateId: string; genesis: string; originalDigest: string; descriptorDigest: string; inputCount: number }
+export interface GrinReservationAuthority {
+  schema: 1; namespace: string; genesis: string; revision: number;
+  kind: 'anchor' | 'manifest'; state: 'building' | 'ready'; cursor: string | null;
+  entries: GrinReservationEntry[];
+}
+export interface GrinAuthorityEnvelope {
+  schema: 1; namespace: string; genesis: string; revision: number;
+  kind: 'anchor' | 'manifest'; ciphertext: Uint8Array;
+}
+export interface GrinReservationObservation {
+  backendUrl: string; apiStyle: 'flat' | 'namespaced';
+  ownerGeneration: number; backendGeneration: number; providerGeneration: number;
+  observedAt: number; scanCommits: string[]; scanDigest: string;
+}
+export interface GrinReservationRetirement {
+  descriptorDigest: string; authorityGenesis: string; authorityRevision: number;
+  observation: GrinReservationObservation;
+}
+export function grinReservationCapacity(detail: string): never {
+  const error = new GrinSessionRefusal('capacity');
+  error.message = `Grin reservation capacity: ${detail}`; throw error;
+}
+/** Validate inputs even for nonholding history; omitted coinbase means false. */
+export function grinReservationProjection(record: GrinSessionRecord): { spentCommits: string[]; ownOutputs: string[]; digest: string; required: boolean } {
+  const inputs: unknown = JSON.parse(record.original.inputsJson);
+  if (!Array.isArray(inputs)) throw new GrinSessionRefusal('schema');
+  const commits = new Set<string>();
+  for (const input of inputs) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || typeof input.commitment_hex !== 'string' || !/^[0-9a-f]{66}$/.test(input.commitment_hex)
+      || commits.has(input.commitment_hex) || !Number.isSafeInteger(input.amount) || input.amount <= 0
+      || (Object.hasOwn(input, 'is_coinbase') && typeof input.is_coinbase !== 'boolean')
+      || !Array.isArray(input.path) || input.path.length !== 4
+      || input.path.some((index: unknown) => !Number.isSafeInteger(index) || Number(index) < 0 || Number(index) > 0xffffffff))
+      throw new GrinSessionRefusal('schema');
+    commits.add(input.commitment_hex);
+  }
+  const ownsInputs = (record.role === 'initiator' && record.flow === 'send') || (record.role === 'responder' && record.flow === 'invoice');
+  const ownOutputs: string[] = [];
+  if (ownsInputs) {
+    if (!commits.size) throw new GrinSessionRefusal('schema');
+    const own: unknown = JSON.parse(record.role === 'initiator' ? record.original.ownOutputJson : record.reply?.ownOutputJson ?? 'null');
+    if (own !== null) {
+      if (!own || typeof own !== 'object' || !('commitment_hex' in own) || !('amount' in own)
+        || typeof own.commitment_hex !== 'string' || !/^[0-9a-f]{66}$/.test(own.commitment_hex)
+        || !Number.isSafeInteger(own.amount) || Number(own.amount) <= 0) throw new GrinSessionRefusal('schema');
+      ownOutputs.push(own.commitment_hex);
+    }
+  }
+  const spentCommits = [...commits].sort();
+  const digest = grinSessionDigest(JSON.stringify([record.namespace, record.slateId, record.genesis, record.originalDigest,
+    spentCommits, ownOutputs, record.reply?.digest ?? null, record.signed?.digest ?? null]));
+  return { spentCommits, ownOutputs, digest, required: ownsInputs && record.phase !== 'cancelled' && !record.reservationRetirement };
+}
+export function validateGrinObservation(value: unknown): GrinReservationObservation {
+  exact(value, ['backendUrl', 'apiStyle', 'ownerGeneration', 'backendGeneration', 'providerGeneration', 'observedAt', 'scanCommits', 'scanDigest']);
+  text(value.backendUrl, 2048);
+  try { const url = new URL(value.backendUrl); if (url.username || url.password || url.search || url.hash || !['http:', 'https:'].includes(url.protocol)) throw new Error(); }
+  catch { throw new GrinSessionRefusal('schema'); }
+  if (!['flat', 'namespaced'].includes(String(value.apiStyle)) || !Array.isArray(value.scanCommits)
+    || value.scanCommits.length > 4096 || value.scanCommits.some((commit, index, list) => typeof commit !== 'string'
+      || !/^[0-9a-f]{66}$/.test(commit) || (index > 0 && String(list[index - 1]) >= commit))) throw new GrinSessionRefusal('schema');
+  for (const key of ['ownerGeneration', 'backendGeneration', 'providerGeneration', 'observedAt'])
+    if (!Number.isSafeInteger(value[key]) || Number(value[key]) < 0) throw new GrinSessionRefusal('schema');
+  if (value.scanDigest !== grinSessionDigest(JSON.stringify(value.scanCommits))) throw new GrinSessionRefusal('authentication');
+  return structuredClone(value) as unknown as GrinReservationObservation;
+}
+export function validateGrinRetirement(value: unknown): GrinReservationRetirement {
+  exact(value, ['descriptorDigest', 'authorityGenesis', 'authorityRevision', 'observation']);
+  if (typeof value.descriptorDigest !== 'string' || !HASH.test(value.descriptorDigest)
+    || typeof value.authorityGenesis !== 'string' || !HASH.test(value.authorityGenesis)
+    || !Number.isSafeInteger(value.authorityRevision) || Number(value.authorityRevision) < 0) throw new GrinSessionRefusal('schema');
+  validateGrinObservation(value.observation);
+  return structuredClone(value) as unknown as GrinReservationRetirement;
+}
+export function validateGrinAuthority(value: unknown, namespace: string): GrinReservationAuthority {
+  exact(value, ['schema', 'namespace', 'genesis', 'revision', 'kind', 'state', 'cursor', 'entries']);
+  if (value.schema !== 1 || value.namespace !== namespace || typeof value.genesis !== 'string' || !HASH.test(value.genesis)
+    || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0
+    || !['anchor', 'manifest'].includes(String(value.kind)) || !['building', 'ready'].includes(String(value.state))
+    || (value.cursor !== null && (typeof value.cursor !== 'string' || !UUID.test(value.cursor)))
+    || !Array.isArray(value.entries)) throw new GrinSessionRefusal('schema');
+  if (value.entries.length > MAX_GRIN_ACTIVE_RESERVATIONS) grinReservationCapacity('active record bound exceeded');
+  for (let i = 0; i < value.entries.length; i++) {
+    const entry = value.entries[i]; exact(entry, ['slateId', 'genesis', 'originalDigest', 'descriptorDigest', 'inputCount']);
+    if (!Number.isSafeInteger(entry.inputCount) || Number(entry.inputCount) < 1) throw new GrinSessionRefusal('schema');
+    validateGrinSessionRef({ namespace, slateId: entry.slateId }, namespace);
+    for (const key of ['genesis', 'originalDigest', 'descriptorDigest']) if (typeof entry[key] !== 'string' || !HASH.test(entry[key])) throw new GrinSessionRefusal('schema');
+    if (i && String(value.entries[i - 1].slateId) >= String(entry.slateId)) throw new GrinSessionRefusal('schema');
+  }
+  if (value.state === 'building' && value.entries.some(entry => value.cursor === null || entry.slateId > String(value.cursor))) throw new GrinSessionRefusal('schema');
+  if (value.entries.reduce((count, entry) => count + entry.inputCount, 0) > MAX_GRIN_RESERVATION_INPUTS) grinReservationCapacity('active input commitment bound exceeded');
+  if (value.kind === 'anchor' && (value.revision !== 0 || value.state !== 'building' || value.cursor !== null || value.entries.length)) throw new GrinSessionRefusal('schema');
+  if (new TextEncoder().encode(JSON.stringify(value)).length > 128 * 1024) grinReservationCapacity('authority byte bound exceeded');
+  return structuredClone(value) as unknown as GrinReservationAuthority;
+}
+export function validateGrinAuthorityEnvelope(value: unknown, namespace: string): GrinAuthorityEnvelope {
+  exact(value, ['schema', 'namespace', 'genesis', 'revision', 'kind', 'ciphertext']);
+  if (value.schema !== 1 || value.namespace !== namespace || !['anchor', 'manifest'].includes(String(value.kind))
+    || typeof value.genesis !== 'string' || !HASH.test(value.genesis) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0
+    || !(value.ciphertext instanceof Uint8Array) || value.ciphertext.length < 40 || value.ciphertext.length > 128 * 1024 + 40) throw new GrinSessionRefusal('schema');
+  return structuredClone(value) as unknown as GrinAuthorityEnvelope;
+}
+export function grinAuthorityAad(value: Pick<GrinAuthorityEnvelope, 'namespace' | 'genesis' | 'revision' | 'kind'>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(['Smirk/GRIN/mainnet/reservation-authority/v1', value.namespace, value.kind, value.genesis, value.revision]));
+}
+
+/** Selected-backend spend-selection evidence, not kernel confirmation. */
+export function grinObservationRetires(record: GrinSessionRecord, observation: GrinReservationObservation): boolean {
+  const projection = grinReservationProjection(record), scanned = new Set(observation.scanCommits), route = record.original.counterparty;
+  return record.phase !== 'cancelled' && projection.spentCommits.length > 0 && projection.ownOutputs.length > 0
+    && projection.ownOutputs.every(commit => scanned.has(commit)) && projection.spentCommits.every(commit => !scanned.has(commit))
+    && route?.backendUrl === observation.backendUrl && route.apiStyle === observation.apiStyle;
 }

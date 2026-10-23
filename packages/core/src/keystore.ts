@@ -78,7 +78,7 @@ import { encryptWithAad, decryptWithAad } from './crypto';
 import { WalletLtcSpendGate, LtcLedgerRefusal, ltcLedgerNamespace, ltcLedgerAad, validateLtcLedgerEnvelope, validateLtcLedgerSnapshot,
   type LtcSpendLease, type WalletLtcLedgerSnapshot, type WalletLtcLedgerEnvelope } from './payments/utxo-spend-ledger';
 
-import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, validateGrinSessionRecord, validateGrinSessionEnvelope, type GrinSessionCodec, type GrinSessionRecord, type GrinSessionEnvelope } from './payments/grin-session';
+import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, grinAuthorityAad, validateGrinAuthority, validateGrinAuthorityEnvelope, type GrinReservationAuthority, type GrinAuthorityEnvelope, validateGrinSessionRecord, validateGrinSessionEnvelope, type GrinSessionCodec, type GrinSessionRecord, type GrinSessionEnvelope } from './payments/grin-session';
 
 export interface WalletLtcLedgerCodec {
   readonly fingerprint:string; readonly namespace:string;
@@ -634,6 +634,28 @@ export class WalletKeystore {
       } finally { key?.fill(0); app.privateKey.fill(0); }
     };
     return Object.freeze({ fingerprint, namespace, signal, assertCurrent: check,
+      sealAuthority: (input: GrinReservationAuthority) => use(key => {
+        const authority = validateGrinAuthority(input, namespace);
+        const header = { schema: 1 as const, namespace, kind: authority.kind, genesis: authority.genesis, revision: authority.revision };
+        const bytes = new TextEncoder().encode(JSON.stringify(authority));
+        try { return { ...header, ciphertext: encryptWithAad(bytes, key, grinAuthorityAad(header)) }; }
+        finally { bytes.fill(0); }
+      }),
+      openAuthority: (input: GrinAuthorityEnvelope) => use(key => {
+        const envelope = validateGrinAuthorityEnvelope(input, namespace);
+        let bytes: Uint8Array;
+        try { bytes = decryptWithAad(envelope.ciphertext, key, grinAuthorityAad(envelope)); }
+        catch { throw new GrinSessionRefusal('authentication'); }
+        try {
+          let raw: unknown;
+          try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+          catch { throw new GrinSessionRefusal('schema'); }
+          const authority = validateGrinAuthority(raw, namespace);
+          if (authority.kind !== envelope.kind || authority.genesis !== envelope.genesis || authority.revision !== envelope.revision)
+            throw new GrinSessionRefusal('authentication');
+          return authority;
+        } finally { bytes.fill(0); }
+      }),
       seal: (input: GrinSessionRecord) => use(key => {
         const record = validateGrinSessionRecord(input, namespace);
         const header = { schema: 1 as const, namespace, slateId: record.slateId, genesis: record.genesis, revision: record.revision };

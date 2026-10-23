@@ -5,7 +5,7 @@ import { expect, chromium, type BrowserContext, type Page } from '@playwright/te
 import { build } from 'esbuild';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, readFile, writeFile, mkdir, rm, chmod } from 'node:fs/promises';
-import { dirname, resolve, join } from 'node:path';
+import { dirname, resolve, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -30,9 +30,29 @@ function json(response: import('node:http').ServerResponse, value: unknown, stat
 test.beforeAll(async () => {
   // Refuse missing generated inputs before bundling or opening any browser.
   const wasm = await readFile(resolve(root, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'));
-  const bundled = await build({ entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-ceremony.ts')],
-    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
-    alias: Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser'].map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])) });
+  const bundled = await build({ absWorkingDir: root, entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-ceremony.ts')],
+    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', metafile: true });
+  const inputs = Object.keys(bundled.metafile!.inputs).map(path => resolve(root, path));
+  if (inputs.some(path => /[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)
+    && (!path.startsWith(root + sep) || /[/\\]packages[/\\](core|wasm)[/\\]src[/\\]/.test(path))))
+    throw new Error('Grin ceremony requires current compiled core and WASM package authority');
+  const critical = ['packages/core/dist/keystore.js', 'packages/core/dist/api/client.js', 'packages/core/dist/chain/registry.js',
+    'packages/core/dist/payments/slatepack-channel.js', 'packages/core/dist/payments/grin-session-store.js',
+    'packages/core/dist/state/session-state.js', 'packages/core/dist/internal/wallet-authority.js', 'packages/wasm/dist/index.js'];
+  const packageInputs = [];
+  for (const path of critical) {
+    const absolute = resolve(root, path);
+    if (!inputs.includes(absolute)) throw new Error('Compiled Grin authority input is absent');
+    packageInputs.push({ path: absolute, sha256: digest(await readFile(absolute, 'utf8')) });
+  }
+  if (process.env.GRIN_CEREMONY_EVIDENCE_DIR) {
+    await mkdir(process.env.GRIN_CEREMONY_EVIDENCE_DIR, { recursive: true });
+    await writeFile(resolve(process.env.GRIN_CEREMONY_EVIDENCE_DIR, 'browser-compiled-authority.json'), JSON.stringify({
+      compiledPackages: true, aliases: false, currentWorktree: root, inputs: packageInputs,
+      bundleSha256: createHash('sha256').update(bundled.outputFiles[0]!.contents).digest('hex'),
+      wasmSha256: createHash('sha256').update(wasm).digest('hex'),
+    }, null, 2));
+  }
   fixtureRoot = await mkdtemp(join(tmpdir(), 'smirk-grin-ceremony-')); await chmod(fixtureRoot, 0o700);
   extension = join(fixtureRoot, 'extension'); await mkdir(extension, { mode: 0o700 });
   await Promise.all([
@@ -306,5 +326,47 @@ test('a cached backend reply retains its original route and manual armor after b
     expect(await call(b.page, 'reopenReplyOnBackend', reply.sessionRef, `${base}/default/api/v1`, reply.armored))
       .toEqual({ refused: true, manualUnchanged: true, noNewSigning: true });
     expect(relayResponses.length === 1 && posts.length === 0).toBe(true);
+  });
+});
+
+
+test('a genuine priced scan retires selection holds without changing the submitted transaction', async () => {
+  await pair('default', async (a, b) => {
+    const started = await call<Summary>(a.page, 'startSend', b.address);
+    const reply = await call<Summary>(b.page, 'answerSend', started.armored);
+    expect((await call<Summary>(a.page, 'finalize', started.sessionRef, reply.armored)).phase).toBe('submitted');
+    expect(await call(a.page, 'seedExpectedOwnOutput', started.sessionRef)).toBe(true);
+    const before = await call(a.page, 'signingCounts'), scansBefore = scanCalls;
+    expect(await call(a.page, 'observeReservation', started.sessionRef)).toEqual({ retired: true, phase: 'submitted',
+      artifactsUnchanged: true, activeHold: false, cacheHold: false });
+    expect(scanCalls > scansBefore && posts.length === 1).toBe(true);
+    expect(await call(a.page, 'signingCounts')).toEqual(before);
+    // Reopen authenticates the durable retirement, without dispatch or re-signing.
+    expect((await call<{ phase: string }>(a.page, 'reopen', started.sessionRef)).phase).toBe('submitted');
+    expect(await call(a.page, 'inspectObservation', started.sessionRef)).toEqual({ retired: true, phase: 'submitted',
+      artifactsUnchanged: true, activeHold: false, cacheHold: false });
+    expect(posts.length).toBe(1);
+  });
+});
+
+test('a route generation change during observation refuses before the next credential scan or retirement', async () => {
+  await pair('default', async (a, b) => {
+    const started = await call<Summary>(a.page, 'startSend', b.address);
+    const reply = await call<Summary>(b.page, 'answerSend', started.armored);
+    expect((await call<Summary>(a.page, 'finalize', started.sessionRef, reply.armored)).phase).toBe('submitted');
+    expect(await call(a.page, 'seedExpectedOwnOutput', started.sessionRef)).toBe(true);
+    const scansBefore = scanCalls, before = await call(a.page, 'signingCounts');
+    const entered = new Promise<void>(resolve => { heightEntered = resolve; }); holdHeight = true;
+    try {
+      expect(await call(a.page, 'beginObservation', started.sessionRef)).toBe(true);
+      await entered;
+      expect(await call(a.page, 'changeRouteOnly')).toBe(true);
+      releaseHeight?.();
+      expect(await call(a.page, 'finishObservation')).toEqual({ refused: true });
+      expect(scanCalls === scansBefore && posts.length === 1).toBe(true);
+      expect(await call(a.page, 'signingCounts')).toEqual(before);
+      expect(await call(a.page, 'inspectObservation', started.sessionRef)).toEqual({ retired: false, phase: 'submitted',
+        artifactsUnchanged: true, activeHold: true, cacheHold: true });
+    } finally { releaseHeight?.(); }
   });
 });

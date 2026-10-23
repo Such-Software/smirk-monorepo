@@ -9,25 +9,7 @@
       "chrome"
     ],
     "jsx": "react-jsx",
-    "jsxImportSource": "preact",
-    "baseUrl": ".",
-    "paths": {
-      "@smirk/core": [
-        "../core/src/index.ts"
-      ],
-      "@smirk/assets": [
-        "../assets/src/index.ts"
-      ],
-      "@smirk/wasm": [
-        "../wasm/src/index.ts"
-      ],
-      "@smirk/ui": [
-        "../ui/src/index.ts"
-      ],
-      "@smirk/dapp-browser": [
-        "../dapp-browser/src/index.ts"
-      ]
-    }
+    "jsxImportSource": "preact"
   },
   "include": [
     "playwright.grin-ceremony.config.ts",

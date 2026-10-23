@@ -10,11 +10,11 @@ import {
   invalidateCapabilities, peekCapabilities, requiredRestorePowBits, generateMnemonicPhrase,
   type BackendCapabilities, type CapabilitiesApi,
 } from '@smirk/core';
-import { GrinSessionRefusal } from '../../../../core/src/payments/grin-session';
+import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
 import { grin as wasmGrin } from '@smirk/wasm';
 import {
   processGrinS2, processGrinI2, cancelGrinSend, startGrinSend, startGrinInvoice,
-  signGrinInvoice, signIncomingGrinSlate, resolveGrinSpendable, calcGrinFee, resolveGrinFee,
+  signGrinInvoice, signIncomingGrinSlate, resolveGrinSpendable, captureGrinScan, calcGrinFee, resolveGrinFee,
 } from '../grin-flows';
 
 type AnyFn = (...args: unknown[]) => unknown;
@@ -349,4 +349,32 @@ test('resolveGrinSpendable refuses, without sending a scan, when the restore pol
   });
   assert.equal(sent.length, 0, 'an unpriceable scan is never sent');
   assert.ok(capsApi.calls >= 2, 'a cached failure is retried once before refusing');
+});
+
+
+test('captured observation receives the validated full scan before pending or maturity filtering', async (t) => {
+  const overlay = new GrinPendingOverlay(createMemoryGrinPendingStore());
+  const immature = output(COMMIT_A, canonicalKeyId(8), { height: 0 });
+  const held = output(COMMIT_B, canonicalKeyId(9));
+  await overlay.addPending('synthetic-held', { spentCommits: [COMMIT_B] });
+  const deps = scanDeps(overlay);
+  chainProviders.setGrin({ getHeight: async () => ({ data: { height: 100 } }), scan: async () => ({ data: { outputs: [immature, held], last_pmmr_index: 9 } }) } as never);
+  let observed = false, reconciled = false;
+  const reconcile = overlay.reconcile.bind(overlay);
+  t.mock.method(overlay, 'reconcile', async (outputs: Parameters<GrinPendingOverlay['reconcile']>[0]) => { assert.ok(observed); reconciled = true; return await reconcile(outputs); });
+  const result = await resolveGrinSpendable({ ...deps, onValidatedScan: async outputs => {
+    assert.deepEqual(outputs.map(output => output.commit), [COMMIT_A, COMMIT_B]);
+    assert.ok(!reconciled); observed = true; return [];
+  } });
+  assert.ok(observed && reconciled);
+  assert.equal(result.outputs.length, 0);
+});
+test('observation-only scan does not read or mutate the pending overlay or invoke a producer', async (t) => {
+  const overlay = new GrinPendingOverlay(createMemoryGrinPendingStore());
+  for (const method of ['load', 'reconcile', 'nextChildIndex', 'selectablePendingSpent'] as const)
+    t.mock.method(overlay, method, async () => { throw new Error('Observation touched a selection cache'); });
+  const deps = scanDeps(overlay);
+  chainProviders.setGrin({ getHeight: async () => ({ data: { height: 100 } }), scan: async () => ({ data: { outputs: [output(COMMIT_A, null)], last_pmmr_index: 9 } }) } as never);
+  const captured = await captureGrinScan(deps);
+  assert.deepEqual(captured.scanned.map(output => output.commit), [COMMIT_A]);
 });

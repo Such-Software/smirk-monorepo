@@ -6,11 +6,10 @@ import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { api, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction } from '@scure/btc-signer';
-import { ltcLedgerNamespace } from '../../../core/src/payments/utxo-spend-ledger';
 import { storage, walletKeystore } from './singletons';
 import { backendScope } from './backend-generation';
 import { authorizeOperation } from './operation-auth';
-import { createProtocolBridgeHost, createProtocolLeaderSibling, type ProtocolBridgeHost } from '../../../core/src/swaps/basicswap/protocol-bridge-host';
+import { createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy';
 export class ProtocolOwnerRefusal extends Error {

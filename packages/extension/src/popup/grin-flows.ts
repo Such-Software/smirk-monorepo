@@ -1,6 +1,6 @@
-import { canonicalJson } from '../../../core/src/state/session-state';
+import { canonicalJson } from '@smirk/core/internal/wallet-authority';
 import type { SmirkApi, GrinChainProvider, WizardState } from '@smirk/core';
-import type { BoundedReadOptions } from '../../../core/src/api/client';
+import type { BoundedReadOptions } from '@smirk/core/internal/wallet-authority';
 /**
  * Grin scan and Slatepack helpers for the wallet-owned exchange controller.
  *
@@ -31,9 +31,9 @@ import {
   type GrinScanOutput,
   type SlatepackChannels,
 } from '@smirk/core';
-import { GrinSessionRefusal } from '../../../core/src/payments/grin-session';
+import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
 import { assertGrinController, type GrinSessionController } from './grin-session-controller';
-import type { GrinSessionRef, GrinSessionSummary } from '../../../core/src/payments/grin-session';
+import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core/internal/wallet-authority';
 import { grin as wasmGrin } from '@smirk/wasm';
 import { recordGrinTx, updateGrinTxStatus } from './grin-tx-journal';
 import type {
@@ -175,6 +175,8 @@ export interface GrinScanAuthority { client: SmirkApi; provider: GrinChainProvid
 
 export interface GrinScanDeps {
   authority?: GrinScanAuthority;
+  /** Runs on the complete validated priced scan, before any filtering/cache removal. */
+  onValidatedScan?: (outputs: readonly GrinScanOutput[]) => Promise<readonly string[]>;
   restoreContext?: RestoreContext | undefined;
   /** Mnemonic: derives ext keys for `identifyOutput`. Never logged. */
   mnemonic: GrinKeySource;
@@ -220,7 +222,8 @@ export interface GrinSpendable {
  *    Only `identifyOutput`-verified indices seed it; a raw `key_id` index is
  *    trusted for spending but never moves the counter (see the seed note below).
  */
-export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpendable> {
+/** Observation-only read; it never selects inputs, signs or mutates the pending overlay. */
+export async function captureGrinScan(deps: GrinScanDeps): Promise<{ scanned: GrinScanOutput[]; tip: number }> {
   // The scan must be priced exactly like the balance read. A bare
   // `grin.scan({ rewindHash })` lets the backend assume its deepest scan, which
   // a priced operator refuses ("this restore depth requires a 9-bit
@@ -261,13 +264,19 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
       throw new GrinSessionRefusal('arguments');
     observed.add(output.commit);
   }
-  const tip = heightRes.data?.height ?? 0;
+  return { scanned, tip: heightRes.data?.height ?? 0 };
+}
+
+export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpendable> {
+  const { scanned, tip } = await captureGrinScan(deps);
+  const retiredSlateIds = await deps.onValidatedScan?.(scanned) ?? [];
+  deps.authority?.readOptions.assertCurrent?.();
 
   // Only affirmative output observations settle a journal row. Removing an
   // expired output-only display entry does not establish settlement.
   const settledSlateIds = await deps.overlay.reconcile(scanned);
   deps.authority?.readOptions.assertCurrent?.();
-  for (const slateId of settledSlateIds) {
+  for (const slateId of new Set([...settledSlateIds, ...retiredSlateIds])) {
     void updateGrinTxStatus(slateId, 'finalized').catch(() => undefined);
   }
   const pendingSpent = await deps.overlay.selectablePendingSpent();
