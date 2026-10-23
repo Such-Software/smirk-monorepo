@@ -25,7 +25,7 @@ fn deterministic_public_roundtrip_and_exact_stock_layout() {
     }
 }
 #[test]
-fn candidate_boundaries_are_one_draw_each_not_reduction() {
+fn candidate_boundaries_are_rejected_without_reduction_or_shortened_schedule() {
     let q =
         hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141").unwrap();
     let mut qp = q.clone();
@@ -42,7 +42,7 @@ fn candidate_boundaries_are_one_draw_each_not_reduction() {
     })
     .unwrap();
     assert!(bool::from(s.ct_eq(&Scalar::from(19u32))));
-    assert_eq!(calls, 4);
+    assert_eq!(calls, 1024);
     calls = 0;
     assert!(sample(|b| {
         calls += 1;
@@ -205,6 +205,17 @@ fn known_y_joint_choice_passes_stock_but_completion_fails() {
     .is_err());
 }
 
+fn first_valid_reference(mut next: impl FnMut(&mut [u8; 32])) -> Zeroizing<Scalar> {
+    let mut bytes = Zeroizing::new([0; 32]);
+    for _ in 0..1024 {
+        next(&mut bytes);
+        if let Ok(value) = canonical(bytes.as_ref()) {
+            return Zeroizing::new(value);
+        }
+    }
+    panic!("synthetic reference sampling exhausted");
+}
+
 #[test]
 fn independent_hmac_drbg_reference_agrees_without_nonce_output() {
     use hmac::{Hmac, Mac};
@@ -229,15 +240,14 @@ fn independent_hmac_drbg_reference_agrees_without_nonce_output() {
             *k = mac(k.as_ref(), &data);
             *v = mac(k.as_ref(), v.as_ref());
         }
-        let reference = sample(|out| {
+        let reference = first_valid_reference(|out| {
             *v = mac(k.as_ref(), v.as_ref());
             out.copy_from_slice(v.as_ref());
             let mut data = Zeroizing::new(v.to_vec());
             data.push(0);
             *k = mac(k.as_ref(), &data);
             *v = mac(k.as_ref(), v.as_ref());
-        })
-        .unwrap();
+        });
         reference
     };
     let actual_k = nonce(&i.x, &m, K_TAG, &i.binding()).unwrap();
@@ -308,4 +318,55 @@ fn encrypted_s_is_not_normalized() {
         }
     }
     assert!(found, "synthetic samples must exercise high encrypted s");
+}
+
+#[test]
+fn sampler_full_schedule_keeps_the_first_valid_candidate() {
+    for first in [0, 1, 17, 1023] {
+        let expected = Scalar::from(19u32);
+        let later = Scalar::from(23u32);
+        let mut calls = 0;
+        let selected = sample(|bytes| {
+            if calls == first {
+                bytes.copy_from_slice(&expected.to_bytes());
+            } else if calls > first {
+                bytes.copy_from_slice(&later.to_bytes());
+            } else {
+                bytes.fill(if calls % 2 == 0 { 0 } else { 255 });
+            }
+            calls += 1;
+        })
+        .unwrap();
+        assert!(bool::from(selected.ct_eq(&expected)));
+        assert_eq!(calls, 1024);
+        assert_eq!(calls - (first + 1), 1023 - first);
+    }
+}
+
+#[test]
+fn sampler_rejects_an_entire_noncanonical_candidate_budget() {
+    let mut calls = 0;
+    assert!(sample(|bytes| {
+        calls += 1;
+        bytes.fill(255);
+    })
+    .is_err());
+    assert_eq!(calls, 1024);
+}
+
+#[test]
+fn sampler_does_not_mask_a_candidate_source_unwind() {
+    for failure_at in [0, 5] {
+        let mut calls = 0;
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sample(|bytes| {
+                let index = calls;
+                calls += 1;
+                assert!(index != failure_at, "synthetic candidate source failure");
+                bytes.copy_from_slice(&Scalar::from(19u32).to_bytes());
+            })
+        }));
+        assert!(failed.is_err());
+        assert_eq!(calls, failure_at + 1);
+    }
 }

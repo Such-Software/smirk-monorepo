@@ -1,5 +1,6 @@
 //! Closed stock196 arithmetic with a separately gated durable MSG3 input.
-//! Bounded rejection branches on secret candidates; no whole-operation constant-time
+//! Sampling uses a fixed candidate budget and masked first-valid selection.
+//! Exceptional scalar/collision outcomes still branch; no whole-operation constant-time
 //! or complete erasure claim. DRBG internals and Copy scalar spills are not erased.
 //! The synthetic pure path has no ledger. The custody path consumes a private
 //! Started token and its caller poisons the actor on any computation failure.
@@ -13,7 +14,7 @@ use k256::{
         ops::Reduce,
         scalar::IsHigh,
         sec1::ToEncodedPoint,
-        subtle::{ConditionallySelectable, ConstantTimeEq},
+        subtle::{Choice, ConditionallySelectable, ConstantTimeEq},
         PrimeField,
     },
     AffinePoint, ProjectivePoint, PublicKey, Scalar,
@@ -104,13 +105,25 @@ fn encode(p: ProjectivePoint) -> Result<[u8; 33]> {
 }
 fn sample(mut next: impl FnMut(&mut [u8; 32])) -> Result<Zeroizing<Scalar>> {
     let mut b = Zeroizing::new([0; 32]);
+    let mut selected = Zeroizing::new(Scalar::ZERO);
+    let mut found = Choice::from(0);
+    // Consume the full budget even after selection, advancing the supplier's state.
+    // The current supplier is an infallible, private per-nonce HMAC DRBG.
     for _ in 0..1024 {
         next(&mut b);
-        if let Ok(s) = canonical(b.as_ref()) {
-            return Ok(Zeroizing::new(s));
-        }
+        let parsed = Scalar::from_repr((*b).into());
+        let canonical = parsed.is_some();
+        let candidate = Zeroizing::new(parsed.unwrap_or(Scalar::ZERO));
+        let take = canonical & !candidate.is_zero() & !found;
+        *selected = Scalar::conditional_select(&selected, &candidate, take);
+        found |= take;
     }
-    Err(Error("nonce sampling exhausted"))
+    // Declassify only aggregate exhaustion after the complete candidate schedule.
+    if bool::from(found) {
+        Ok(selected)
+    } else {
+        Err(Error("nonce sampling exhausted"))
+    }
 }
 fn nonce(x: &Scalar, m: &Scalar, tag: &[u8; 16], commit: &[u8; 32]) -> Result<Zeroizing<Scalar>> {
     let x = Zeroizing::new(x.to_bytes());
