@@ -412,7 +412,12 @@ test("another window's state read while this window's write is in flight is adop
   const own = popup.update((s) => {
     s.scroll.home = 1;
   });
-  for (let i = 0; i < 3; i++) await tick();
+  let ownCompleted = false;
+  void own.then(() => { ownCompleted = true; });
+  // Wait for the other window to adopt the actual first write, while its reply remains delayed.
+  for (let i = 0; i < 100 && (await popout.load()).scroll.home !== 1; i++) await tick();
+  assert.equal((await popout.load()).scroll.home, 1);
+  assert.equal(ownCompleted, false);
   await popout.update((s) => {
     s.ui.denomination = 'BTC';
   });

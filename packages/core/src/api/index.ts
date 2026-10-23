@@ -266,8 +266,8 @@ export class SmirkApi
    * disabled chains/features and shape the import-restore UX to the policy (see
    * `earliestRestoreDate`).
    */
-  getCapabilities(): Promise<ApiResponse<BackendCapabilities>> {
-    return this.request('/capabilities', { method: 'GET' });
+  getCapabilities(readOptions?: BoundedReadOptions): Promise<ApiResponse<BackendCapabilities>> {
+    return this.request('/capabilities', { method: 'GET', ...(readOptions === undefined ? {} : { boundedRead: readOptions }) });
   }
 
   /**

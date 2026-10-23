@@ -94,6 +94,14 @@ mod dto {
         pub is_coinbase: bool,
     }
 
+    #[derive(Deserialize)]
+    pub struct LegacySessionDto {
+        pub original_slate_json: String,
+        pub context_json: String,
+        pub inputs: Vec<UnspentOutputDto>,
+        pub own_output: Option<ChangeOutputInfoDto>,
+    }
+
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct ChangeOutputInfoDto {
         pub path: [u32; 4],
@@ -539,6 +547,28 @@ pub fn grin_quote_invoice_fee(i1_slate_json: &str, inputs_json: &str) -> Result<
     grin_ext::wallet_flows::quote_invoice_fee(&slate, &inputs)
         .map(|fee| fee.to_string())
         .map_err(err_string)
+}
+
+/// Read-only ownership and original participant binding for preserved legacy sessions.
+#[wasm_bindgen]
+pub fn grin_verify_legacy_session(ext_key_hex: &str, legacy_ext_key_hex: &str, session_json: &str) -> Result<bool, JsValue> {
+    let ext = hex_to_64(ext_key_hex, "extended_private_key_hex")?;
+    let legacy = if legacy_ext_key_hex.is_empty() { None } else { Some(hex_to_64(legacy_ext_key_hex, "legacy_extended_private_key_hex")?) };
+    let session: dto::LegacySessionDto = serde_json::from_str(session_json).map_err(err_string)?;
+    let original = grin_ext::parse_slate_v4(&session.original_slate_json).map_err(err_string)?;
+    let inputs = unspent_outputs_from_dtos(&session.inputs)?;
+    let output = session.own_output.as_ref().map(change_output_from_dto).transpose()?;
+    grin_ext::wallet_flows::verify_legacy_session(&ext, legacy.as_ref(), &original, &session.context_json, &inputs, output.as_ref()).map_err(err_string)
+}
+
+/// Wallet-side ownership check at an exact public path, without exporting its blind.
+#[wasm_bindgen]
+pub fn grin_verify_output(ext_key_hex: &str, legacy_ext_key_hex: &str, input_json: &str) -> Result<bool, JsValue> {
+    let ext_key = hex_to_64(ext_key_hex, "extended_private_key_hex")?;
+    let legacy = if legacy_ext_key_hex.is_empty() { None } else { Some(hex_to_64(legacy_ext_key_hex, "legacy_extended_private_key_hex")?) };
+    let input: dto::UnspentOutputDto = serde_json::from_str(input_json).map_err(err_string)?;
+    let inputs = unspent_outputs_from_dtos(&[input])?;
+    Ok(grin_ext::wallet_flows::verify_output(&ext_key, legacy.as_ref(), &inputs[0]))
 }
 
 // ============================================================================

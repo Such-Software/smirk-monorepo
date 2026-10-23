@@ -1,3 +1,6 @@
+import { grinOverlay } from './grin-flows';
+import { GrinSessionController } from './grin-session-controller';
+import { walletKeystore } from './singletons';
 /**
  * Tip-handler: orchestrates the per-asset funding tx + backend POST
  * for social tipping.
@@ -67,7 +70,6 @@ import {
 } from '@smirk/core';
 import { send } from './send-handler';
 import type { RestoreContext } from '@smirk/core';
-import { resolveGrinSpendable } from './grin-flows';
 import { recordGrinTx } from './grin-tx-journal';
 import { annotateTipKeyBackup, storeTipKeyBackup } from './tip-key-backup';
 import { wasmAgeSealer } from './tip-age-sealer';
@@ -413,8 +415,9 @@ async function lookupRecipientTipKey(
   platform: TipPlatform,
   username: string,
   asset: AssetType,
+  controller?: GrinSessionController,
 ): Promise<{ ok: true; targetKeyHex: string } | { ok: false; error: string }> {
-  const r =
+  const r = controller ? await controller.lookupVoucherRecipient(platform, username) :
     platform === 'smirk'
       ? await api.lookupSmirkName(username)
       : await api.lookupSocial(platform, username);
@@ -726,36 +729,35 @@ async function createGrinTip(
   fields: TipSubmitFields,
   deps: { overlay: GrinPendingOverlay; rewindHash: string; restoreContext?: RestoreContext | undefined },
 ): Promise<TipSubmitOutcome> {
+  if (deps.overlay !== grinOverlay) return { ok: false, error: 'Grin funding requires the wallet pending store.' };
   if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
     return { ok: false, error: 'Wallet not unlocked' };
   }
   void senderUserId; // v3 is non-custodial: scan (rewindHash) identifies outputs.
 
+  const controller = await GrinSessionController.open({ keystore: walletKeystore, wallet });
+  try {
   // 1. Resolve the recipient's GRIN key for targeted tips: their canonical
   //    grin1 slatepack address, which is what the backend publishes for grin.
   let recipientTipKeyHex: string | undefined;
   if (!fields.isPublic) {
-    const lookup = await lookupRecipientTipKey(fields.platform, fields.username, 'grin');
+    const lookup = await lookupRecipientTipKey(fields.platform, fields.username, 'grin', controller);
     if (!lookup.ok) return { ok: false, error: lookup.error };
     recipientTipKeyHex = lookup.targetKeyHex;
   }
 
+  const prepared = await controller.withSelection(async () => {
   // 2. Scan for spendable Grin inputs (each already carries its identified BIP32
   //    path) and pick inputs to cover voucher_amount + fee. Same greedy-with-fee
   //    scheme as startGrinSend in grin-flows.ts.
   let spendableSet;
   try {
-    spendableSet = await resolveGrinSpendable({
-      mnemonic: grinKeySource(wallet),
-      rewindHash: deps.rewindHash,
-      overlay: deps.overlay,
-      restoreContext: deps.restoreContext,
-    });
+    spendableSet = await controller.fetchSpendable(deps.restoreContext);
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Failed to scan Grin outputs' };
+    return { ok: false as const, error: e instanceof Error ? e.message : 'Failed to scan Grin outputs' };
   }
   if (spendableSet.outputs.length === 0) {
-    return { ok: false, error: 'No spendable Grin outputs' };
+    return { ok: false as const, error: 'No spendable Grin outputs' };
   }
   const sortedDesc = [...spendableSet.outputs].sort((a, b) => b.amount - a.amount);
 
@@ -789,7 +791,7 @@ async function createGrinTip(
         break;
       }
       return {
-        ok: false,
+        ok: false as const,
         error: `Insufficient Grin: have ${totalSelected / 1e9}, need ${
           target / 1e9
         }`,
@@ -844,6 +846,14 @@ async function createGrinTip(
     change_bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
   });
 
+  const slateId = randomBytesHexUuidLike();
+  await deps.overlay.addPending(slateId, { spentCommits: selected.map(input => input.commitment_hex),
+    ...(voucherResult.change ? { change: { commit: voucherResult.change.commitment_hex, value: voucherResult.change.amount } } : {}) });
+  controller.assertCurrent();
+  return { ok: true as const, slateId, voucherResult, selected, voucherAmount, fee };
+  });
+  if (!prepared.ok) return prepared;
+  const { slateId, voucherResult, selected, voucherAmount, fee } = prepared;
   // 6. Encrypt the voucher BEFORE broadcast so the encrypted payload is durable
   //    on the backend before any on-chain action. Without this blob the funds
   //    are unsweepable even by the sender: the blinding factor is the spend
@@ -871,8 +881,7 @@ async function createGrinTip(
   //    attach-funding), the voucher data is safe server-side and the
   //    sender can recover via the asset-detail tip row → Clawback once the funding
   //    is either attached or the draft is cancelled.
-  const slateId = randomBytesHexUuidLike(); // voucher txs aren't slate-shaped; backend keys by funding_txid which will be slate_id-compatible
-  const draft = await api.createSocialTip({
+  const draft = await controller.createVoucherDraft({
     ...(fields.isPublic ? {} : { platform: fields.platform, username: fields.username }),
     asset: 'grin',
     amount: voucherAmount,
@@ -914,15 +923,13 @@ async function createGrinTip(
   // (offset + body{inputs, outputs, kernels}), NOT a hex-encoded wire blob.
   // `voucherResult.tx_json` is the canonical shape, emitted by
   // `crates/grin-ext/src/voucher.rs::serialize_voucher_tx_json`.
-  assertOperationSession(wallet);
-  const broadcast = await chainProviders.grin().broadcast({
-    tx: voucherResult.tx_json as object,
-  });
-  if (broadcast.error) {
-    // No overlay entry recorded yet (we add it only after broadcast succeeds),
-    // so the inputs are still selectable; just cancel the draft tip.
-    await api.cancelSocialTip(tipId).catch(() => undefined);
-    return { ok: false, error: `Grin broadcast failed: ${broadcast.error}` };
+  await deps.overlay.addPending(slateId, { broadcast: true });
+  controller.assertCurrent();
+  const broadcast = await controller.broadcastVoucher(voucherResult.tx_json as object);
+  controller.assertCurrent();
+  if (broadcast.error || !broadcast.data?.success) {
+
+    return { ok: false, error: 'Grin submission is uncertain. The input hold and encrypted voucher backup were preserved.' };
   }
 
   // 9. Record the client pending overlay now that the tx is on the wire:
@@ -954,12 +961,12 @@ async function createGrinTip(
 
   // 10. Phase 2: attach the slate_id (acts as the funding identifier
   //     for Grin since the kernel commit IS the on-chain identity).
-  //     Client retries 3x with exponential backoff.
-  const attach = await attachFundingWithRetry(tipId, slateId);
-  if (!attach.ok) {
+  //     One bounded attempt; failure preserves the funded voucher backup.
+  const attach = await controller.attachVoucherFunding(tipId, slateId);
+  if (attach.error || !attach.data) {
     return {
       ok: false,
-      error: `Voucher broadcast (slate ${slateId}) but couldn't attach funding to backend tip ${tipId} after 3 retries: ${attach.error}. Open this asset on Home → tap the tip to Clawback.`,
+      error: `Voucher broadcast (slate ${slateId}) but couldn't attach funding to backend tip ${tipId} on this attempt: ${attach.error ?? 'unknown'}. Open this asset on Home → tap the tip to Clawback.`,
     };
   }
 
@@ -972,6 +979,9 @@ async function createGrinTip(
       : null,
     shareUrlPending: fields.isPublic,
   };
+  } catch {
+    return { ok: false, error: 'Grin funding was interrupted. Retained input holds and any encrypted voucher backup were preserved; inspect the funding state before another payment.' };
+  } finally { await controller.close(); }
 }
 
 /** Generate a UUID-shaped hex string. Voucher txs need a slate_id for

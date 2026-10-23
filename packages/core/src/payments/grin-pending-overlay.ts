@@ -19,7 +19,8 @@
  * they never release input holds or establish settlement.
  *
  * It also owns `nextChildIndex`: the monotonic BIP32 change/receive counter.
- * With the server output store gone there is no `next_child_index` field; the
+ * The former server spend-tracking/index allocator is removed; grin-lws still
+ * retains scan state. There is no server `next_child_index` field, so the
  * client MUST own it. Reusing an index re-derives an IDENTICAL commitment, which
  * makes the second output unspendable and silently loses funds, so the counter
  * is money-critical and lives here alongside the pending entries it protects.
@@ -68,6 +69,8 @@ export interface GrinPendingStore {
    * state (unique per test) may omit it or supply a unique key to opt out.
    */
   key?: string;
+  /** Production hosts serialize complete read-modify-write operations across windows. */
+  withExclusive?<T>(operation: () => Promise<T>): Promise<T>;
 }
 
 /** A scan output, reduced to the only field the overlay reads. */
@@ -109,12 +112,14 @@ export function addPendingEntry(
   nowSecs: number,
 ): GrinPending {
   const next = clone(p);
+  const prior = next.entries[slateId];
+  const change = fields.change ?? prior?.change, incoming = fields.incoming ?? prior?.incoming;
   next.entries[slateId] = {
-    spentCommits: fields.spentCommits ? [...fields.spentCommits] : [],
-    ...(fields.change ? { change: { ...fields.change } } : {}),
-    ...(fields.incoming ? { incoming: { ...fields.incoming } } : {}),
-    ...(fields.broadcast ? { broadcast: true } : {}),
-    broadcastAt: nowSecs,
+    spentCommits: [...new Set([...(prior?.spentCommits ?? []), ...(fields.spentCommits ?? [])])],
+    ...(change ? { change: { ...change } } : {}),
+    ...(incoming ? { incoming: { ...incoming } } : {}),
+    ...(fields.broadcast || prior?.broadcast ? { broadcast: true } : {}),
+    broadcastAt: fields.broadcast && !prior?.broadcast ? nowSecs : prior?.broadcastAt ?? nowSecs,
   };
   return next;
 }
@@ -251,7 +256,8 @@ export class GrinPendingOverlay {
     // queue.
     const prev =
       key !== undefined ? GLOBAL_OVERLAY_LOCKS.get(key) ?? Promise.resolve() : this.tail;
-    const result = prev.then(op, op);
+    const run = () => this.store.withExclusive ? this.store.withExclusive(op) : op();
+    const result = prev.then(run, run);
     const settled = result.then(
       () => undefined,
       () => undefined,

@@ -61,7 +61,7 @@ const GRIN_CAPS: ChainCapabilities = {
   requiresRegistration: false,
   hasDecoys: false,
   hasRecoveryScan: true,
-  // No server-side output store on v3; the client owns output state via scan.
+  // No legacy custodial lock/spend API. The LWS retains view and scan state.
   serverSideOutputStore: false,
 };
 
@@ -89,7 +89,7 @@ async function heightFromBackend(
  */
 export interface SmirkBackendBinding {
   readonly client: SmirkApi;
-  readonly asset: UtxoAsset | LwsAsset;
+  readonly asset: UtxoAsset | LwsAsset | 'grin';
 }
 const backendBindings = new WeakMap<object, Readonly<SmirkBackendBinding>>();
 export function smirkBackendBinding(provider: object): Readonly<SmirkBackendBinding> | undefined {
@@ -261,21 +261,25 @@ export class SmirkLwsProvider implements LwsChainProvider {
 export class SmirkGrinProvider implements GrinChainProvider {
   readonly asset = 'grin' as const;
   readonly capabilities = GRIN_CAPS;
-  constructor(private readonly api: SmirkApi) {}
+  readonly #api: SmirkApi;
+  constructor(api: SmirkApi) {
+    this.#api = api;
+    backendBindings.set(this, Object.freeze({ client: api, asset: 'grin' }));
+  }
 
   scan(params: {
     rewindHash: string;
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
     restoreMode?: 'resume' | 'height' | undefined;
-  }) {
-    return this.api.scanGrin(params);
+  }, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.scanGrin(params) : this.#api.scanGrin(params, readOptions);
   }
-  broadcast(params: { tx: object }) {
-    return this.api.broadcastGrinTransaction(params);
+  broadcast(params: { tx: object }, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.broadcastGrinTransaction(params) : this.#api.broadcastGrinTransaction(params, readOptions);
   }
-  getHeight() {
-    return heightFromBackend(this.api, 'grin');
+  getHeight(readOptions?: BoundedReadOptions) {
+    return heightFromBackend(this.#api, 'grin', readOptions);
   }
   // Grin fee is a deterministic formula computed client-side from tx weight.
   async estimateFee(): Promise<ApiResponse<FeeEstimate>> {

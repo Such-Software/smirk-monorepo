@@ -1,67 +1,75 @@
+import { canonicalJson } from '../../../core/src/state/session-state';
+import type { SmirkApi, GrinChainProvider, WizardState } from '@smirk/core';
+import type { BoundedReadOptions } from '../../../core/src/api/client';
 /**
- * Grin send + invoice + receive orchestration.
+ * Grin scan and Slatepack helpers for the wallet-owned exchange controller.
  *
- * Sits between `@smirk/wasm`'s slate-ceremony primitives and the v3 Grin backend
- * (`@smirk/core/api/grin.ts`). Grin on v3 is NON-CUSTODIAL: there is no
- * server-side output store, balance, or lock/spend lifecycle. Spendable inputs
- * come from `POST /wallet/grin/scan` (the source of truth), and the client owns
- * output state via a minimal local pending overlay
- * (`@smirk/core` `GrinPendingOverlay`):
+ * Initial transcripts are sealed before delivery. The UI receives public
+ * summaries and session locators, while signing contexts and approved inputs
+ * remain in the wallet-scoped exchange store. The controller owns selection,
+ * response consumption, exact reply caching and submission intent.
  *
- *   - `resolveGrinSpendable`: scan → maturity filter → exclude just-spent
- *     (overlay) → recover each output's BIP32 path (preferring grin-lws's
- *     verified `key_id`, else the `wasmGrin.identifyOutput` search). This is the
- *     scan-based replacement for the old custodial `listOutputs`.
- *   - `startGrinSend`, sender's S1: select inputs, build S1, RESERVE the spent
- *     inputs + change index in the overlay AT BUILD TIME (so a concurrent
- *     send/receive/invoice can neither re-select the inputs nor re-derive the
- *     change index), then deliver over the unified channel seam
- *     (`selectSendChannel`).
- *   - `processGrinS2`, sender's S3: finalize + broadcast, then mark the reserved
- *     overlay entry `broadcast` (re-anchoring its TTL to the real broadcast) and
- *     settle the exchange on the wire. The child index was already advanced at
- *     build time: it does NOT bump again here.
- *   - `cancelGrinSend`: drop the overlay entry (inputs selectable again), but
- *     ONLY while still pre-broadcast, and cancel the exchange on its channel.
- *   - `startGrinInvoice` / `signGrinInvoice` / `processGrinI2`: receiver-
- *     initiated trio.
- *   - `signIncomingGrinSlate`: external wallet hands us an S1; we sign as S2.
- *
- * The child-index counter (`overlay.nextChildIndex`) is money-critical: with the
- * server output store gone there is no `next_child_index` field, and reusing an
- * index re-derives an identical commitment (the second output is unspendable →
- * fund loss). Every flow that mints a new output advances the counter.
+ * Scans use a view credential. The lightweight wallet service retains scan
+ * state; it does not receive spend keys. Local pending input holds survive
+ * uncertain submission and are released only by a permitted local cancellation
+ * or affirmative scan settlement. Child indices never rewind.
  */
 
-import { grinExtendedKey, grinLegacyExtendedKey, grinSlatepackSecret, grinSlatepackAddress, type GrinKeySource } from './session-signing';
+import { grinExtendedKey, grinLegacyExtendedKey, grinSlatepackAddress, type GrinKeySource } from './session-signing';
 import {
   api,
+  ChromeLocalStorage,
   chainProviders,
   loadGrinRestorePolicy,
   pricedGrinScan,
   grinRestoreSelection,
   type RestoreContext,
   GrinPendingOverlay,
-  selectSendChannel,
   type CapabilitiesApi,
   type GrinPending,
   type GrinPendingStore,
   type GrinScanOutput,
   type SlatepackChannels,
 } from '@smirk/core';
+import { GrinSessionRefusal } from '../../../core/src/payments/grin-session';
+import { assertGrinController, type GrinSessionController } from './grin-session-controller';
+import type { GrinSessionRef, GrinSessionSummary } from '../../../core/src/payments/grin-session';
 import { grin as wasmGrin } from '@smirk/wasm';
 import { recordGrinTx, updateGrinTxStatus } from './grin-tx-journal';
 import type {
-  GrinChangeOutputInfo,
   GrinCreateInvoiceResult,
   GrinCreateSendTxResult,
-  GrinFinalizeInvoiceResult,
-  GrinFinalizeSendResult,
-  GrinReceiverOutputInfo,
-  GrinSignIncomingSendResult,
-  GrinSignInvoiceResult,
   GrinUnspentOutput,
 } from '@smirk/wasm';
+
+/** Universal invoice paste obtains a retained selected-input quote before Confirm. */
+export async function prepareGrinInvoiceWizard(controller: GrinSessionController, armored: string, restoreContext?: RestoreContext): Promise<WizardState> {
+  assertGrinController(controller);
+  const quote = await controller.quoteInvoice({ armored, ...(restoreContext ? { restoreContext } : {}) });
+  return { step: 1, startedAt: Date.now(), fields: { armoredIncoming: armored, inspectedAmount: quote.amount,
+    inspectedFee: quote.fee, inspectedSlateId: quote.sessionRef.slateId, sessionRef: quote.sessionRef, quoteId: quote.quoteId } };
+}
+
+/** Open only a summary already loaded by the original owner's controller. */
+export function grinRecoveryTarget(saved: GrinSessionSummary): { id: string; route: string; wizard: WizardState } {
+  const atoms = BigInt(saved.amount), amountText = `${atoms / 1_000_000_000n}.${(atoms % 1_000_000_000n).toString().padStart(9, '0')}`;
+  const id = saved.role === 'initiator' ? (saved.flow === 'send' ? 'send' : 'grin-request')
+    : (saved.flow === 'send' ? 'grin-paste-incoming' : 'grin-pay-invoice');
+  const fields = saved.role === 'initiator' && saved.flow === 'send'
+    ? { fromAssetId: 'grin', amountText, toAddress: saved.counterparty?.slatepackAddress ?? saved.counterparty?.pubkeyHex ?? saved.counterparty?.userId ?? 'Saved counterparty',
+      grinSessionRef: saved.sessionRef, grinArmoredOutgoing: saved.armored, grinPhase: saved.phase,
+      ...(saved.phase === 'legacy_preserved' ? { grinLegacyPreserved: true } : {}) }
+    : { sessionRef: saved.sessionRef, phase: saved.phase, amountText, armoredIncoming: '',
+      ...(saved.phase === 'reply_committed' || saved.role === 'initiator' ? { armoredOutgoing: saved.armored } : {}),
+      inspectedAmount: saved.amount, inspectedFee: saved.fee, inspectedSlateId: saved.sessionRef.slateId,
+      ...(saved.counterparty?.relayId ? { relayId: saved.counterparty.relayId } : {}),
+      ...(saved.quoteId ? { quoteId: saved.quoteId } : {}),
+      ...(saved.phase === 'legacy_preserved' ? { grinLegacyPreserved: true } : {}) };
+  return { id, route: saved.role === 'initiator' ? (saved.flow === 'send' ? 'home/send/asset/grin' : 'home/receive/grin-request')
+    : saved.flow === 'send' ? 'home/receive/grin-incoming' : 'home/inbox/pay-invoice',
+    wizard: { startedAt: Date.now(), step: saved.role === 'initiator' && saved.flow === 'send' ? 3
+      : saved.role === 'responder' && saved.flow === 'invoice' && saved.phase === 'reply_committed' ? 2 : 1, fields } };
+}
 
 /** Grin coinbase maturity: coinbase outputs are unspendable for 1440 blocks. */
 const GRIN_COINBASE_MATURITY = 1440;
@@ -153,28 +161,8 @@ export function grinRewindHashFromMnemonic(mnemonic: GrinKeySource): string {
  *  - Silently empty / wrong-typed `armored` from a stale wizard slot.
  *  - Relay-side encoding / quoting that mangled the payload in transit.
  */
-function augmentDearmorError(e: unknown, armored: string): Error {
-  const orig = e instanceof Error ? e.message : String(e);
-  const preview = armored.slice(0, 80);
-  const bytes = new TextEncoder().encode(preview);
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  const hasAsciiDot = armored.includes('.');
-  // Single concatenated string so chrome://extensions Errors panel
-  // shows something readable (it renders %O / object args as
-  // "[object Object]"). Also captured in DevTools console with full
-  // structured fields below.
-  const summary = `[grin-dearmor] failed: ${orig} | len=${armored.length} asciiDot=${hasAsciiDot} preview=${JSON.stringify(preview)} first80hex=${hex}`;
-  console.error(summary);
-  console.error('[grin-dearmor] details:', {
-    error: orig,
-    length: armored.length,
-    preview,
-    previewHex: hex,
-    hasAsciiDot,
-  });
-  return new Error(
-    `${orig} (len=${armored.length}, asciiDot=${hasAsciiDot}, first80hex=${hex.slice(0, 80)}…)`,
-  );
+function augmentDearmorError(_error: unknown, _armored: string): Error {
+  return new Error('The slatepack could not be decoded. Its contents were preserved.');
 }
 
 
@@ -183,7 +171,10 @@ function augmentDearmorError(e: unknown, armored: string): Error {
 // ============================================================================
 
 /** Dependencies for a scan-based spendable resolution. */
+export interface GrinScanAuthority { client: SmirkApi; provider: GrinChainProvider; readOptions: BoundedReadOptions }
+
 export interface GrinScanDeps {
+  authority?: GrinScanAuthority;
   restoreContext?: RestoreContext | undefined;
   /** Mnemonic: derives ext keys for `identifyOutput`. Never logged. */
   mnemonic: GrinKeySource;
@@ -237,8 +228,11 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
   // v0.3.0 while the balance read fine. Resolve the policy by awaiting the
   // cached capabilities, never a synchronous peek, and refuse rather than send
   // a scan we cannot price.
-  const selection = deps.restoreContext ? grinRestoreSelection(deps.restoreContext, deps.api ?? api, deps.rewindHash) : undefined;
-  const restorePolicy = await loadGrinRestorePolicy(deps.api ?? api);
+  deps.authority?.readOptions.assertCurrent?.();
+  const client = deps.authority?.client ?? deps.api ?? api;
+  const selection = deps.restoreContext ? grinRestoreSelection(deps.restoreContext, client, deps.rewindHash) : undefined;
+  const restorePolicy = await loadGrinRestorePolicy(client, deps.authority?.readOptions);
+  deps.authority?.readOptions.assertCurrent?.();
   if (!restorePolicy) {
     throw new Error(
       "Failed to scan Grin outputs: this backend's restore policy (GET /capabilities) " +
@@ -246,24 +240,38 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
     );
   }
   const { scan: scanRes, height: heightRes } = await pricedGrinScan(
-    chainProviders.grin(),
+    deps.authority?.provider ?? chainProviders.grin(),
     deps.rewindHash,
     restorePolicy,
     selection,
+    deps.authority?.readOptions,
   );
+  deps.authority?.readOptions.assertCurrent?.();
   if (scanRes.error || !scanRes.data) {
     throw new Error(`Failed to scan Grin outputs: ${scanRes.error ?? 'network error'}`);
   }
   const scanned: GrinScanOutput[] = scanRes.data.outputs;
+  if (!Array.isArray(scanned) || scanned.length > 4096) throw new GrinSessionRefusal('arguments');
+  const observed = new Set<string>();
+  for (const output of scanned) {
+    if (!/^[0-9a-f]{66}$/.test(output.commit) || observed.has(output.commit)
+      || !Number.isSafeInteger(output.value) || output.value <= 0
+      || !Number.isSafeInteger(output.height) || output.height < 0
+      || !Number.isSafeInteger(output.lock_height) || output.lock_height < 0)
+      throw new GrinSessionRefusal('arguments');
+    observed.add(output.commit);
+  }
   const tip = heightRes.data?.height ?? 0;
 
   // Only affirmative output observations settle a journal row. Removing an
   // expired output-only display entry does not establish settlement.
   const settledSlateIds = await deps.overlay.reconcile(scanned);
+  deps.authority?.readOptions.assertCurrent?.();
   for (const slateId of settledSlateIds) {
     void updateGrinTxStatus(slateId, 'finalized').catch(() => undefined);
   }
   const pendingSpent = await deps.overlay.selectablePendingSpent();
+  deps.authority?.readOptions.assertCurrent?.();
 
   const selectable = scanned.filter((o) => {
     const spendableHeight = o.is_coinbase
@@ -279,6 +287,7 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
   const legacyExtKeyHex = grinLegacyExtendedKey(deps.mnemonic);
 
   const persisted = await deps.overlay.nextChildIndex();
+  deps.authority?.readOptions.assertCurrent?.();
   const maxN = persisted + GRIN_IDENTIFY_SEARCH_SPAN;
 
   const outputs: GrinUnspentOutput[] = [];
@@ -290,25 +299,17 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
   // a hostile/buggy LWS could report a wrong index), so it must never move the
   // counter: see the residual-trust note on the seed below.
   const verifiedIndices: number[] = [];
-  for (const o of selectable) {
+  const selectableCommits = new Set(selectable.map(output => output.commit));
+  for (const o of scanned) {
     // SPEND PATH: prefer grin-lws's recovered `key_id`. When it is the canonical
     // Smirk shape we spend directly and skip the O(span) identify search. Fall
     // back to the client-side verified search when the scan carried no usable
     // key_id (the grin-wallet fallback path, or a non-canonical identifier).
     const fromKeyId = o.key_id ? parseGrinCanonicalKeyId(o.key_id) : null;
-    let path = fromKeyId;
-    if (!path) {
-      path = wasmGrin.identifyOutput(
-        extKeyHex,
-        legacyExtKeyHex,
-        o.commit,
-        BigInt(o.value),
-        maxN,
-      );
-      // Only a path returned by the verified search is safe to seed the counter:
-      // it is cryptographically bound to this output's commitment.
-      if (path) verifiedIndices.push(path[2]);
-    }
+    let path = fromKeyId && wasmGrin.verifyOutput(extKeyHex, legacyExtKeyHex,
+      { path: fromKeyId, amount: o.value, commitment_hex: o.commit, is_coinbase: o.is_coinbase }) ? fromKeyId : null;
+    if (!path) path = wasmGrin.identifyOutput(extKeyHex, legacyExtKeyHex, o.commit, BigInt(o.value), maxN);
+    if (path) verifiedIndices.push(path[2]);
     if (!path) {
       console.warn(
         '[grin-spend] could not identify derivation path for output; dropping from selection:',
@@ -316,55 +317,22 @@ export async function resolveGrinSpendable(deps: GrinScanDeps): Promise<GrinSpen
       );
       continue;
     }
-    outputs.push({ path, amount: o.value, commitment_hex: o.commit, is_coinbase: o.is_coinbase });
+    if (selectableCommits.has(o.commit)) outputs.push({ path, amount: o.value, commitment_hex: o.commit, is_coinbase: o.is_coinbase });
   }
 
-  // Seed the counter from the highest index we CRYPTOGRAPHICALLY VERIFIED, so the
-  // next new output allocates a fresh index. seedNextChildIndex never rewinds.
-  //
-  // Residual trust: `@smirk/wasm` exposes no O(1) "commitment for a path+value"
-  // primitive, and the scan output carries no rangeproof for `recoverOutput`, so
-  // there is no cheap per-`key_id` verification. We therefore split the trust:
-  //   - `key_id` is still trusted for SPENDING (fast path). That is safe: a wrong
-  //     path only yields a bad blind → an invalid, node-rejected tx, never a loss
-  //     of funds (a duplicate-commitment mint is likewise consensus-rejected).
-  //   - `key_id` indices do NOT seed the counter, so a hostile/buggy LWS cannot
-  //     poison `nextChildIndex` (e.g. push it toward u32 overflow, or deflate it
-  //     to force a reuse). The trade-off: a fresh restore whose every output
-  //     carries a `key_id` won't seed the counter from scan and leans on the
-  //     persisted counter + consensus reject-on-reuse; that reject is non-fatal
-  //     (the failed mint self-heals: reserveNextChildIndex already advanced).
+  // Only locally verified ownership can advance the restored counter.
   if (verifiedIndices.length > 0) {
     await deps.overlay.seedNextChildIndex(Math.max(...verifiedIndices) + 1);
+  deps.authority?.readOptions.assertCurrent?.();
   }
   const nextChildIndex = await deps.overlay.nextChildIndex();
+  deps.authority?.readOptions.assertCurrent?.();
   return { outputs, nextChildIndex };
 }
 
 /** Build a {@link GrinSendInputResolver} bound to a scan context. */
 export function makeGrinResolver(deps: GrinScanDeps): GrinSendInputResolver {
-  return { fetchSpendable: () => resolveGrinSpendable(deps) };
-}
-
-// ── Counterparty ref codec ───────────────────────────────────────────────────
-//
-// The send channel (nostr vs backend) + the counterparty address are threaded
-// through the wizard as one opaque string so the wizard contract stays a single
-// `relayId`/`relay_id`. `settle`/`cancel` decode it to pick the right channel.
-
-type ChannelKind = 'nostr' | 'backend';
-
-function encodeCounterparty(kind: ChannelKind, ref: string): string {
-  return `${kind}:${ref}`;
-}
-
-function decodeCounterparty(s: string): { kind: ChannelKind; ref: string } | null {
-  const i = s.indexOf(':');
-  if (i <= 0) return null;
-  const kind = s.slice(0, i);
-  const ref = s.slice(i + 1);
-  if ((kind !== 'nostr' && kind !== 'backend') || !ref) return null;
-  return { kind, ref };
+  return { fetchSpendable: (authority) => resolveGrinSpendable({ ...deps, ...(authority ? { authority } : {}) }) };
 }
 
 /**
@@ -581,44 +549,14 @@ export function resolveGrinFee(
  * change/receive output. Build one with {@link makeGrinResolver}.
  */
 export interface GrinSendInputResolver {
-  fetchSpendable: () => Promise<GrinSpendable>;
+  fetchSpendable: (authority?: GrinScanAuthority) => Promise<GrinSpendable>;
 }
 
-export interface GrinSendInitResult {
-  slate_id: string;
-  /** Armored slatepack for clipboard / external interop. */
-  armored: string;
-  /** Slate JSON for backend relay (Smirk-to-Smirk). */
-  slate_json: string;
-  /** Opaque sender context (persist in wizard fields). */
-  sender_context_json: string;
-  /** Inputs consumed, needed at finalize (+ their commits become pending-spent). */
-  sender_inputs: GrinUnspentOutput[];
-  change_output?: GrinChangeOutputInfo;
-  /** Opaque counterparty ref (`kind:ref`) when delivered over a channel;
-   *  round-tripped to finalize (settle) + cancel. Absent for manual/clipboard. */
-  relay_id?: string;
-  amount: number;
-  fee: number;
-}
+export type GrinSendInitResult = GrinSessionSummary;
 
-/**
- * Start a Grin send: scan for spendable inputs, select, build S1, deliver over
- * the unified channel seam.
- *
- * Delivery routing (Nostr default, backend fallback, else manual):
- *   - `recipientPubkeyHex` present → Nostr gift-wrap.
- *   - else `recipientUserId` present → backend relay.
- *   - else → manual (armored blob only; no channel).
- *
- * NO backend output record/lock here: v3 has no output store. The overlay entry
- * (spent inputs + change) is RESERVED here at BUILD TIME so a concurrent flow
- * can't re-select the inputs or re-derive the change index; {@link processGrinS2}
- * flips it to `broadcast`, and a pre-broadcast {@link cancelGrinSend} frees it.
- * The selected inputs + change also flow up through the wizard so finalize can
- * build the tx.
- */
+/** Build and retain S1 under the captured owner before delivery or display. */
 export async function startGrinSend(args: {
+  controller: GrinSessionController;
   /** Bound by production callers to the exact unlocked session. */
   assertSession?: () => void;
   mnemonic: GrinKeySource;
@@ -633,10 +571,13 @@ export async function startGrinSend(args: {
   /** Both send transports, built by the caller (`buildSlatepackChannels`). */
   channels: SlatepackChannels;
   amount: number;
-  resolver: GrinSendInputResolver;
+  restoreContext?: RestoreContext;
   /** Client pending overlay: reserves the spent inputs + change index at build. */
-  overlay: GrinPendingOverlay;
 }): Promise<GrinSendInitResult> {
+  assertGrinController(args.controller); args.controller.assertSource(args.mnemonic);
+  const delivery = await args.controller.captureSendChannel(args);
+  const built = await args.controller.withSelection(async () => {
+
   // 1. Derive both v3 and legacy ext keys. JS-side; never logged. The
   //    orchestrator tries v3 first per input, falls back to legacy on
   //    commitment mismatch; lets v0.3 spend outputs created by pre-2026-05
@@ -648,7 +589,7 @@ export async function startGrinSend(args: {
 
   // 2. Pick inputs via greedy + fee iteration. Grin fee depends on input
   //    count, so loop until stable.
-  const spendable = await args.resolver.fetchSpendable();
+  const spendable = await args.controller.fetchSpendable(args.restoreContext);
   if (spendable.outputs.length === 0) {
     throw new Error('No spendable Grin outputs');
   }
@@ -668,6 +609,7 @@ export async function startGrinSend(args: {
     for (const out of sorted) {
       selected.push(out);
       total += out.amount;
+      if (!Number.isSafeInteger(total)) throw new GrinSessionRefusal('arguments');
       if (total >= target) break;
     }
     if (total < target) {
@@ -702,10 +644,10 @@ export async function startGrinSend(args: {
   //     flows read the same index and mint duplicate (unspendable) commitments.
   //     If this send turns out to have no change, the reserved index is simply
   //     skipped (harmless; the counter never re-hands a value).
-  const changeIndex = await args.overlay.reserveNextChildIndex();
+  const changeIndex = await grinOverlay.reserveNextChildIndex();
 
   // 4. Build S1 slate via wasm orchestrator.
-  args.assertSession?.();
+  args.controller.assertCurrent();
   const sendResult: GrinCreateSendTxResult = wasmGrin.createSendTransaction({
     extended_private_key_hex: extKeyHex,
     legacy_extended_private_key_hex: legacyExtKeyHex,
@@ -721,7 +663,7 @@ export async function startGrinSend(args: {
     bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
   });
 
-  console.debug('[grin-send] input derivations:', sendResult.input_derivations);
+
 
   // 4b. Reserve the selected inputs + the change index in the overlay AT BUILD
   //     TIME (before delivery), matching the invoice/receive flows. This is
@@ -730,8 +672,8 @@ export async function startGrinSend(args: {
   //     change index (duplicate commitment → unspendable → fund loss), because
   //     the overlay wasn't updated until broadcast. The entry starts NOT
   //     broadcast; processGrinS2 flips it, cancelGrinSend frees it while still
-  //     pre-broadcast, and the 7-day reconcile backstop frees an abandoned one.
-  await args.overlay.addPending(sendResult.slate_id, {
+  //     before partial signing, or affirmative scan observations settle the hold.
+  await grinOverlay.addPending(sendResult.slate_id, {
     spentCommits: inputs.map((i) => i.commitment_hex),
     ...(sendResult.change_output
       ? {
@@ -759,55 +701,32 @@ export async function startGrinSend(args: {
     args.recipientPubkeyHex ? undefined : hasRecipientAddr ? args.recipientSlatepackAddress : undefined,
   );
 
-  let relay_id: string | undefined;
+  const sessionRef = await args.controller.retainInitial('send', {
+    slateJson: sendResult.slate_json, contextJson: sendResult.sender_context_json, armored,
+    inputsJson: JSON.stringify(inputs), ownOutputJson: JSON.stringify(sendResult.change_output ?? null),
+    counterparty: delivery.counterparty,
+  });
+  args.controller.assertCurrent();
+  return { sessionRef, armored, slateId: sendResult.slate_id };
+  });
+  const exposed = await args.controller.expose(built.sessionRef);
   const recipient = {
     ...(args.recipientPubkeyHex ? { pubkeyHex: args.recipientPubkeyHex } : {}),
     ...(args.recipientUserId ? { userId: args.recipientUserId } : {}),
   };
-  if (recipient.pubkeyHex || recipient.userId) {
-    const channel = selectSendChannel(recipient, args.channels);
-    args.assertSession?.();
-    await channel.deliver({
-      slateId: sendResult.slate_id,
-      slatepack: armored,
-      amountNanogrin: args.amount,
-      ...(recipient.pubkeyHex ? { recipientPubkeyHex: recipient.pubkeyHex } : {}),
-      ...(recipient.userId ? { recipientUserId: recipient.userId } : {}),
-    });
-    relay_id = encodeCounterparty(channel.kind, recipient.pubkeyHex ?? recipient.userId!);
+  if (delivery.channel) {
+    const channel = delivery.channel;
+    args.controller.assertCurrent();
+    try {
+      await channel.deliver({ slateId: built.slateId, slatepack: built.armored, amountNanogrin: args.amount,
+        ...(recipient.pubkeyHex ? { recipientPubkeyHex: recipient.pubkeyHex } : {}),
+        ...(recipient.userId ? { recipientUserId: recipient.userId } : {}) }, args.controller.transportOptions());
+    } catch { /* Manual fallback exposes the same already sealed original. */ }
+    args.controller.assertCurrent();
   }
-
-  // Best-effort tx-journal (display-only history; NEVER gates money). Record the
-  // send as pending at build time; processGrinS2 upgrades it to finalized +
-  // kernelExcess after broadcast. A failure here must never break the send.
-  void recordGrinTx({
-    slateId: sendResult.slate_id,
-    direction: 'send',
-    amountNanogrin: args.amount,
-    fee,
-    ...(args.recipientUserId ?? args.recipientSlatepackAddress ?? args.recipientPubkeyHex
-      ? {
-          counterparty:
-            args.recipientUserId ??
-            args.recipientSlatepackAddress ??
-            args.recipientPubkeyHex,
-        }
-      : {}),
-    status: 'pending',
-    createdAt: Date.now(),
-  }).catch(() => undefined);
-
-  return {
-    slate_id: sendResult.slate_id,
-    armored,
-    slate_json: sendResult.slate_json,
-    sender_context_json: sendResult.sender_context_json,
-    sender_inputs: inputs,
-    ...(sendResult.change_output ? { change_output: sendResult.change_output } : {}),
-    ...(relay_id !== undefined ? { relay_id } : {}),
-    amount: args.amount,
-    fee,
-  };
+  void recordGrinTx({ slateId: built.slateId, direction: 'send', amountNanogrin: args.amount,
+    fee: exposed.fee, status: 'pending', createdAt: Date.now() }).catch(() => undefined);
+  return exposed;
 }
 
 export interface GrinSendBroadcastResult {
@@ -817,155 +736,24 @@ export interface GrinSendBroadcastResult {
   kernel_excess_hex: string;
 }
 
-/**
- * Receiver returned S2; finalize, broadcast, and record the pending overlay.
- *
- * `s2` is either an armored slatepack (clipboard/relay) or raw slate JSON.
- */
-export async function processGrinS2(args: {
-  /** Bound by production callers to the exact unlocked session. */
-  assertSession?: () => void;
-  /** Sender's mnemonic: derives the slatepack secret for decrypting an
-   *  S2 the receiver encrypted to us. */
-  mnemonic: GrinKeySource;
-  s2: string;
-  sender_context_json: string;
-  sender_inputs: GrinUnspentOutput[];
-  change_output?: GrinChangeOutputInfo;
-  /** Opaque counterparty ref from startGrinSend, used to settle on its channel. */
-  relay_id?: string;
-  channels: SlatepackChannels;
-  overlay: GrinPendingOverlay;
-}): Promise<GrinSendBroadcastResult> {
-  const secretKeyHex = grinSlatepackSecret(args.mnemonic);
-  const s2_slate_json = looksArmored(args.s2)
-    ? dearmorSlate(args.s2, secretKeyHex)
-    : args.s2;
-
-  args.assertSession?.();
-  const finalize: GrinFinalizeSendResult = wasmGrin.finalizeSendSlate({
-    s2_slate_json,
-    sender_context_json: args.sender_context_json,
-    sender_inputs: args.sender_inputs,
-    ...(args.change_output ? { change_output: args.change_output } : {}),
-  });
-
-  // Broadcast the tx_json via the backend (reads only { tx }). Grin's
-  // /v2/foreign push_transaction expects a JSON Transaction object, NOT the
-  // binary wire-format hex; tx_json matches grin_core's Transaction serde shape.
-  const slateId = JSON.parse(finalize.slate_json).id as string;
-  args.assertSession?.();
-  const broadcastRes = await chainProviders.grin().broadcast({
-    tx: finalize.tx_json as object,
-  });
-  // CRITICAL: bail on broadcast failure so we never record a pending overlay
-  // entry (excluding inputs) for a tx that never hit the chain.
-  if (broadcastRes.error) {
-    throw new Error(`Broadcast failed: ${broadcastRes.error}`);
-  }
-
-  // Mark the reserved overlay entry (created at startGrinSend) as broadcast:
-  // exclude the spent inputs until they leave the UTXO set, show the change as
-  // pending until scanned, and re-anchor broadcastAt to the real broadcast time
-  // (the TTL age-out clock). The child index was ALREADY advanced at build time
-  // (startGrinSend): do NOT bump again here or it would double-advance and skip
-  // an index.
-  await args.overlay.addPending(slateId, {
-    broadcast: true,
-    spentCommits: args.sender_inputs.map((i) => i.commitment_hex),
-    ...(args.change_output
-      ? { change: { commit: args.change_output.commitment_hex, value: args.change_output.amount } }
-      : {}),
-  });
-
-  // Best-effort tx-journal: upgrade the build-time `pending` row (if the send
-  // build journalled one) to `finalized` + its on-chain kernel excess. amount 0
-  // preserves whatever the build recorded (see recordGrinTx merge semantics).
-  void recordGrinTx({
-    slateId,
-    direction: 'send',
-    amountNanogrin: 0,
-    status: 'finalized',
-    kernelExcess: finalize.kernel_excess_hex,
-    createdAt: Date.now(),
-  }).catch(() => undefined);
-
-  // Settle the exchange on its channel (S3 notice / relay finalize). Best-effort:
-  // never undo an on-chain broadcast.
-  if (args.relay_id) {
-    const cp = decodeCounterparty(args.relay_id);
-    if (cp) {
-      const channel = cp.kind === 'nostr' ? args.channels.nostr : args.channels.backend;
-      // Pass the finalized kernel excess as the tx reference: the backend relay's
-      // relay/finalize rejects an empty tx_hash (400), so an empty string here
-      // silently failed every same-instance Grin settle. The Nostr channel ignores it.
-      try {
-        args.assertSession?.();
-        await channel.settle(slateId, cp.ref, finalize.kernel_excess_hex);
-      } catch {
-        // The transaction is already broadcast; a locked session must not sign a notice.
-      }
-    }
-  }
-
-  return { slate_id: slateId, kernel_excess_hex: finalize.kernel_excess_hex };
+/** Continue an existing sealed exchange; callers supply no private finalizer state. */
+export async function processGrinS2(args: { controller: GrinSessionController; sessionRef: GrinSessionRef; s2: string }): Promise<GrinSessionSummary> {
+  assertGrinController(args.controller);
+  return await args.controller.finalize({ sessionRef: args.sessionRef, response: args.s2 });
 }
-
-export async function cancelGrinSend(args: {
-  slate_id: string;
-  /** Opaque counterparty ref from startGrinSend, if the send was delivered. */
-  relay_id?: string;
-  channels: SlatepackChannels;
-  overlay: GrinPendingOverlay;
-  beforeCancel?: () => Promise<void>;
-}): Promise<void> {
-  // Guard: once the tx has broadcast, its inputs are genuinely spent in-flight;
-  // freeing them here would let a later send re-select them and build a
-  // double-spend (node reject at best, fund confusion at worst). Only a send
-  // that's still pre-broadcast (a build-time reservation that never went out)
-  // frees its inputs on cancel; a broadcast tx retires scan-driven (reconcile)
-  // instead, and there is nothing legitimate to cancel on the wire.
-  //
-  // FAIL SAFE: if we can't even read the overlay, ASSUME broadcast and do NOT
-  // free: a spurious free (double-spend risk) is far worse than leaving a
-  // pre-broadcast reservation to age out via the 7-day backstop. (overlay.remove
-  // carries its own pre-broadcast guard as defense-in-depth, but we must not even
-  // attempt the wire-cancel of a possibly-broadcast tx on an unknown state.)
-  const pending = await args.overlay.load().catch(() => null);
-  if (pending === null || pending.entries[args.slate_id]?.broadcast) return;
-  // Best-effort tx-journal: mark the row cancelled (display-only; runs only on a
-  // genuine pre-broadcast cancel, never for a broadcast tx).
-  void updateGrinTxStatus(args.slate_id, 'cancelled').catch(() => undefined);
-  // Free the reserved inputs immediately (they become selectable again).
-  // remove() re-checks the broadcast flag, so this can only free a pre-broadcast
-  // reservation.
-  await args.overlay.remove(args.slate_id).catch(() => undefined);
-  // Notify the counterparty over the exact channel the send used.
-  if (args.relay_id) {
-    const cp = decodeCounterparty(args.relay_id);
-    if (cp) {
-      const channel = cp.kind === 'nostr' ? args.channels.nostr : args.channels.backend;
-      await args.beforeCancel?.();
-      await channel.cancel(args.slate_id, cp.ref).catch(() => undefined);
-    }
-  }
+export async function cancelGrinSend(args: { controller: GrinSessionController; sessionRef: GrinSessionRef }): Promise<void> {
+  assertGrinController(args.controller);
+  await args.controller.cancelBeforeExposure(args.sessionRef);
 }
 
 // ============================================================================
 // Invoice flow (receiver-initiated I1 → I2 → I3)
 // ============================================================================
 
-export interface GrinInvoiceInitResult {
-  slate_id: string;
-  armored: string;
-  slate_json: string;
-  receiver_context_json: string;
-  output: GrinReceiverOutputInfo;
-  amount: number;
-  fee: number;
-}
+export type GrinInvoiceInitResult = GrinSessionSummary;
 
 export async function startGrinInvoice(args: {
+  controller: GrinSessionController;
   /** Bound by production callers to the exact unlocked session. */
   assertSession?: () => void;
   mnemonic: GrinKeySource;
@@ -973,13 +761,15 @@ export async function startGrinInvoice(args: {
   amount: number;
   /** Receiver picks the fee in the invoice; sender accepts or rejects. */
   fee: number;
-  resolver: GrinSendInputResolver;
-  overlay: GrinPendingOverlay;
+  restoreContext?: RestoreContext;
 }): Promise<GrinInvoiceInitResult> {
+  assertGrinController(args.controller); args.controller.assertSource(args.mnemonic);
+  const sessionRef = await args.controller.withSelection(async () => {
+
   const extKey = JSON.parse(grinExtendedKey(args.mnemonic)) as {
     extended_private_key_hex: string;
   };
-  await args.resolver.fetchSpendable();
+  await args.controller.fetchSpendable(args.restoreContext);
 
   // ATOMICALLY reserve the receiver's output index so it can never be reused
   // (reuse = duplicate commitment = fund loss), even if this invoice is
@@ -989,9 +779,9 @@ export async function startGrinInvoice(args: {
   // has committed to pay it yet, so counting it would inflate the headline pending
   // balance on speculation. The incoming only becomes genuinely in-flight once the
   // payer returns I2 and we finalize + broadcast (processGrinI2).
-  const outputIndex = await args.overlay.reserveNextChildIndex();
+  const outputIndex = await grinOverlay.reserveNextChildIndex();
 
-  args.assertSession?.();
+  args.controller.assertCurrent();
   const invoice: GrinCreateInvoiceResult = wasmGrin.createInvoice({
     extended_private_key_hex: extKey.extended_private_key_hex,
     amount: args.amount,
@@ -1004,326 +794,26 @@ export async function startGrinInvoice(args: {
     bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
   });
 
-  return {
-    slate_id: invoice.slate_id,
-    armored: armorSlate(invoice.slate_json, args.receiverSlatepackAddress),
-    slate_json: invoice.slate_json,
-    receiver_context_json: invoice.receiver_context_json,
-    output: invoice.output,
-    amount: args.amount,
-    fee: args.fee,
-  };
+    const armored = armorSlate(invoice.slate_json, args.receiverSlatepackAddress);
+    return await args.controller.retainInitial('invoice', { slateJson: invoice.slate_json,
+      contextJson: invoice.receiver_context_json, armored, inputsJson: '[]', ownOutputJson: JSON.stringify(invoice.output) });
+  });
+  return await args.controller.expose(sessionRef);
 }
 
-export interface GrinInvoiceSignedResult {
-  slate_id: string;
-  armored: string;
-  slate_json: string;
-  sender_context_json: string;
-  sender_inputs: GrinUnspentOutput[];
-  change_output?: GrinChangeOutputInfo;
+export type GrinInvoiceSignedResult = GrinSessionSummary;
+export async function signGrinInvoice(args: { controller: GrinSessionController; sessionRef: GrinSessionRef; quoteId: string; approvedFee: number }): Promise<GrinSessionSummary> {
+  assertGrinController(args.controller);
+  return await args.controller.answerInvoice(args);
 }
-
-/** Payer signs an invoice (I1 → I2). */
-export async function signGrinInvoice(args: {
-  /** Bound by production callers to the exact unlocked session. */
-  assertSession?: () => void;
-  mnemonic: GrinKeySource;
-  payerSlatepackAddress: string;
-  i1Armored: string;
-  resolver: GrinSendInputResolver;
-  overlay: GrinPendingOverlay;
-}): Promise<GrinInvoiceSignedResult> {
-  const secretKeyHex = grinSlatepackSecret(args.mnemonic);
-  // Pull the invoice originator's address out of the envelope so we can encrypt
-  // I2 back to them.
-  const { slate_json: i1_slate_json, sender: i1Sender } = dearmorSlateAndSender(
-    args.i1Armored,
-    secretKeyHex,
-  );
-  const parsed = JSON.parse(i1_slate_json) as {
-    sta: string;
-    id: string;
-    amt: number | string;
-    fee: number | string;
-  };
-  if (parsed.sta !== 'I1') {
-    throw new Error(`expected I1 slate, got ${parsed.sta}`);
-  }
-
-  const extKey = JSON.parse(grinExtendedKey(args.mnemonic)) as {
-    extended_private_key_hex: string;
-  };
-  const legacyExtKeyHex = grinLegacyExtendedKey(args.mnemonic);
-  const spendable = await args.resolver.fetchSpendable();
-
-  // Pick inputs covering amount + fee declared in the invoice.
-  const amount = Number(parsed.amt);
-  const fee = Number(parsed.fee);
-  const sorted = [...spendable.outputs].sort((a, b) => b.amount - a.amount);
-  const selected: typeof sorted = [];
-  let total = 0;
-  for (const o of sorted) {
-    selected.push(o);
-    total += o.amount;
-    if (total >= amount + fee) break;
-  }
-  if (total < amount + fee) {
-    throw new Error('Insufficient funds to pay invoice');
-  }
-  const inputs: GrinUnspentOutput[] = selected;
-
-  // ATOMICALLY reserve the change index BEFORE the build (the builder needs the
-  // change_path up front). Reserving in one step closes the race where a
-  // concurrent mint flow reads the same index → duplicate commitment → fund loss.
-  // A no-change invoice payment simply skips the reserved index (harmless).
-  const changeIndex = await args.overlay.reserveNextChildIndex();
-
-  args.assertSession?.();
-  const signed: GrinSignInvoiceResult = wasmGrin.signInvoice({
-    extended_private_key_hex: extKey.extended_private_key_hex,
-    legacy_extended_private_key_hex: legacyExtKeyHex,
-    i1_slate_json,
-    inputs,
-    change_path: childIndexToPath(changeIndex),
-    sender_kernel_nonce_hex: wasmGrin.randomSecretNonce(),
-    sender_kernel_offset_hex: wasmGrin.randomSecretNonce(),
-    bp_rewind_nonce_hex: wasmGrin.randomSecretNonce(),
-    bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
-  });
-
-  console.debug('[grin-pay-invoice] input derivations:', signed.input_derivations);
-
-  // Record the pending overlay at the payer's side: exclude the spent inputs +
-  // show the change as pending until the receiver broadcasts and scan reflects
-  // it. The change index was already reserved atomically above: do NOT bump here.
-  await args.overlay.addPending(parsed.id, {
-    spentCommits: inputs.map((i) => i.commitment_hex),
-    ...(signed.change_output
-      ? { change: { commit: signed.change_output.commitment_hex, value: signed.change_output.amount } }
-      : {}),
-  });
-
-  // Best-effort tx-journal. Paying an invoice was the one money flow that
-  // never wrote a row, so the payer's Activity simply never showed it: money
-  // left the wallet with no history entry anywhere.
-  void recordGrinTx({
-    slateId: parsed.id,
-    direction: 'send',
-    amountNanogrin: Number(parsed.amt),
-    ...(i1Sender ? { counterparty: i1Sender } : {}),
-    status: 'pending',
-    createdAt: Date.now(),
-  }).catch(() => undefined);
-
-  return {
-    slate_id: parsed.id,
-    // Encrypt I2 back to whoever sent us I1 (invoice originator); plaintext
-    // fallback when the envelope carried no sender.
-    armored: armorSlate(
-      signed.slate_json,
-      args.payerSlatepackAddress,
-      i1Sender ?? undefined,
-    ),
-    slate_json: signed.slate_json,
-    sender_context_json: signed.sender_context_json,
-    sender_inputs: inputs,
-    ...(signed.change_output ? { change_output: signed.change_output } : {}),
-  };
+export async function processGrinI2(args: { controller: GrinSessionController; sessionRef: GrinSessionRef; i2: string }): Promise<GrinSessionSummary> {
+  assertGrinController(args.controller);
+  return await args.controller.finalize({ sessionRef: args.sessionRef, response: args.i2 });
 }
-
-/** Recipient finalizes their invoice (I2 → I3 + broadcast).
- *
- * Sender's inputs are extracted from the I2 slate's `coms` list: entries
- * without a rangeproof `p` are input refs (vs outputs which carry a proof).
- * The Rust finalize uses commitment + features only, so path + amount are
- * dummy on the receiver side. The receiver's incoming output's child index was
- * already reserved at {@link startGrinInvoice}; here, after a SUCCESSFUL
- * broadcast, we also record the `incoming` pending entry so the received value
- * shows in the pending balance until the next scan confirms it (symmetric with
- * {@link signIncomingGrinSlate}). The output commitment + amount come from the
- * receiver context we created at invoice time.
- */
-export async function processGrinI2(args: {
-  /** Bound by production callers to the exact unlocked session. */
-  assertSession?: () => void;
-  /** Receiver's mnemonic: derives the slatepack secret for
-   *  decrypting an I2 the payer encrypted to us. */
-  mnemonic: GrinKeySource;
-  i2: string;
-  receiver_context_json: string;
-  /** Client pending overlay: records the incoming after broadcast. */
-  overlay: GrinPendingOverlay;
-}): Promise<GrinSendBroadcastResult> {
-  const secretKeyHex = grinSlatepackSecret(args.mnemonic);
-  const i2_slate_json = looksArmored(args.i2)
-    ? dearmorSlate(args.i2, secretKeyHex)
-    : args.i2;
-  const parsed = JSON.parse(i2_slate_json) as {
-    coms?: Array<{ c: string; p?: string | null; f?: number }>;
-  };
-  const sender_inputs: GrinUnspentOutput[] = (parsed.coms ?? [])
-    .filter((c) => c.p === undefined || c.p === null)
-    .map((c) => ({
-      path: [0, 0, 0, 0] as [number, number, number, number],
-      amount: 0,
-      commitment_hex: c.c,
-      is_coinbase: (c.f ?? 0) === 1,
-    }));
-  args.assertSession?.();
-  const finalize: GrinFinalizeInvoiceResult = wasmGrin.finalizeInvoice({
-    i2_slate_json,
-    receiver_context_json: args.receiver_context_json,
-    sender_inputs,
-  });
-  const slateId = JSON.parse(finalize.slate_json).id as string;
-  args.assertSession?.();
-  const broadcastRes = await chainProviders.grin().broadcast({
-    tx: finalize.tx_json as object,
-  });
-  if (broadcastRes.error) {
-    throw new Error(`Broadcast failed: ${broadcastRes.error}`);
-  }
-
-  // Broadcast succeeded: record our incoming output as pending so the received
-  // value is visible in the balance until the next scan (~1 block) confirms it,
-  // symmetric with signIncomingGrinSlate. The receiver context (created at
-  // startGrinInvoice) carries our output's commitment + amount as JSON (see the
-  // Rust `ReceiverContext` serde: `commitment` hex + `amount`). Best-effort: an
-  // unparsable/absent context must never undo an on-chain broadcast.
-  try {
-    const ctx = JSON.parse(args.receiver_context_json) as {
-      commitment?: string;
-      amount?: number;
-    };
-    if (ctx.commitment && typeof ctx.amount === 'number') {
-      // Flag broadcast: WE just put this tx on-chain (unlike signIncomingGrinSlate,
-      // where the SENDER broadcasts). This keeps the invoice wizard's onCancel →
-      // remove() from wiping a legitimately in-flight incoming before scan confirms.
-      await args.overlay.addPending(slateId, {
-        incoming: { commit: ctx.commitment, value: ctx.amount },
-        broadcast: true,
-      });
-      // Best-effort tx-journal: our invoice was paid, record a finalized
-      // receive with its on-chain kernel excess (display-only).
-      void recordGrinTx({
-        slateId,
-        direction: 'receive',
-        amountNanogrin: ctx.amount,
-        status: 'finalized',
-        kernelExcess: finalize.kernel_excess_hex,
-        createdAt: Date.now(),
-      }).catch(() => undefined);
-    }
-  } catch {
-    // Non-fatal: the next scan still surfaces the confirmed output.
-  }
-
-  return { slate_id: slateId, kernel_excess_hex: finalize.kernel_excess_hex };
-}
-
-// ============================================================================
-// Receive flow (external S1 → we sign as S2 → external broadcasts)
-// ============================================================================
-
-export interface GrinSignS1Result {
-  slate_id: string;
-  /** S2 armored slatepack to hand back to the sender. */
-  s2_armored: string;
-  s2_slate_json: string;
-  receiver_context_json: string;
-  output: GrinReceiverOutputInfo;
-  kernel_excess_hex: string;
-  amount: number;
-}
-
-/**
- * External wallet handed us an S1 slatepack. Sign as S2 and emit the result.
- * The sender finalizes + broadcasts; we reserve our incoming output's child
- * index and show it as pending until scan confirms it on chain.
- */
-export async function signIncomingGrinSlate(args: {
-  /** Bound by production callers to the exact unlocked session. */
-  assertSession?: () => void;
-  mnemonic: GrinKeySource;
-  receiverSlatepackAddress: string;
-  s1Armored: string;
-  resolver: GrinSendInputResolver;
-  overlay: GrinPendingOverlay;
-}): Promise<GrinSignS1Result> {
-  // Sanity-check that the current mnemonic actually derives the slatepack
-  // address the wallet claims: a mismatch means the wallet was recreated since
-  // this slatepack was sent (age decrypt would fail with "No matching keys").
-  const derivedAddress = grinSlatepackAddress(args.mnemonic);
-  if (derivedAddress !== args.receiverSlatepackAddress) {
-    throw new Error(
-      `wallet/address mismatch — your current mnemonic derives ${derivedAddress.slice(0, 24)}… ` +
-        `but this slatepack was encrypted to ${args.receiverSlatepackAddress.slice(0, 24)}…. ` +
-        `The receiver wallet was likely recreated since the slatepack was sent. ` +
-        `Cancel this row and ask the sender to re-send to your current address.`,
-    );
-  }
-  const secretKeyHex = grinSlatepackSecret(args.mnemonic);
-  const { slate_json: s1_slate_json, sender: s1Sender } = dearmorSlateAndSender(
-    args.s1Armored,
-    secretKeyHex,
-  );
-  const parsed = JSON.parse(s1_slate_json) as { sta: string; id: string; amt: number | string };
-  if (parsed.sta !== 'S1') {
-    throw new Error(`expected S1 slate, got ${parsed.sta}`);
-  }
-
-  const extKey = JSON.parse(grinExtendedKey(args.mnemonic)) as {
-    extended_private_key_hex: string;
-  };
-  await args.resolver.fetchSpendable();
-
-  // ATOMICALLY reserve our incoming output's index before the build (one persisted
-  // step, so a concurrent mint flow can't be handed the same index → duplicate
-  // commitment → fund loss).
-  const outputIndex = await args.overlay.reserveNextChildIndex();
-
-  args.assertSession?.();
-  const signed: GrinSignIncomingSendResult = wasmGrin.signIncomingSendSlate({
-    extended_private_key_hex: extKey.extended_private_key_hex,
-    s1_slate_json,
-    output_path: childIndexToPath(outputIndex),
-    receiver_kernel_nonce_hex: wasmGrin.randomSecretNonce(),
-    bp_rewind_nonce_hex: wasmGrin.randomSecretNonce(),
-    bp_private_nonce_hex: wasmGrin.randomSecretNonce(),
-  });
-
-  // Show our incoming output as pending until the sender broadcasts and scan
-  // reflects it. The index was already reserved atomically above.
-  const amount = Number(parsed.amt);
-  await args.overlay.addPending(parsed.id, {
-    incoming: { commit: signed.output.commitment_hex, value: signed.output.amount },
-  });
-
-  // Best-effort tx-journal: we signed an incoming send as S2, record it as a
-  // pending receive (the sender broadcasts; scan later confirms the amount).
-  void recordGrinTx({
-    slateId: parsed.id,
-    direction: 'receive',
-    amountNanogrin: amount,
-    ...(s1Sender ? { counterparty: s1Sender } : {}),
-    status: 'pending',
-    createdAt: Date.now(),
-  }).catch(() => undefined);
-
-  return {
-    slate_id: parsed.id,
-    s2_armored: armorSlate(
-      signed.slate_json,
-      args.receiverSlatepackAddress,
-      s1Sender ?? undefined,
-    ),
-    s2_slate_json: signed.slate_json,
-    receiver_context_json: signed.receiver_context_json,
-    output: signed.output,
-    kernel_excess_hex: signed.kernel_excess_hex,
-    amount,
-  };
+export type GrinSignS1Result = GrinSessionSummary;
+export async function signIncomingGrinSlate(args: { controller: GrinSessionController; s1Armored: string; restoreContext?: RestoreContext }): Promise<GrinSessionSummary> {
+  assertGrinController(args.controller);
+  return await args.controller.answerSend({ armored: args.s1Armored, ...(args.restoreContext ? { restoreContext: args.restoreContext } : {}) });
 }
 
 // ============================================================================
@@ -1332,10 +822,6 @@ export async function signIncomingGrinSlate(args: {
 
 function childIndexToPath(nChild: number): [number, number, number, number] {
   return [0, 0, nChild, 0];
-}
-
-function looksArmored(s: string): boolean {
-  return s.trimStart().startsWith('BEGINSLATEPACK');
 }
 
 // ============================================================================
@@ -1350,47 +836,56 @@ const GRIN_PENDING_STORAGE_KEY = 'grin_pending_v1';
  * this adapter and injects the resulting {@link GrinPendingOverlay}.
  */
 export function createChromeGrinPendingStore(): GrinPendingStore {
-  const empty = (): GrinPending => ({ entries: {}, nextChildIndex: 0 });
+  const host = () => new ChromeLocalStorage();
+  const owner = (): string => {
+    if (!overlayFingerprint || !/^[0-9a-f]{64}$/.test(overlayFingerprint)) throw new GrinSessionRefusal('wallet_identity');
+    return overlayFingerprint;
+  };
+  const current = (fingerprint: string) => { if (owner() !== fingerprint) throw new GrinSessionRefusal('wallet_changed'); };
+  const keyFor = (fingerprint: string) => `${GRIN_PENDING_STORAGE_KEY}:${fingerprint}`;
+  const validated = (value: unknown, fingerprint: string): GrinPending => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new GrinSessionRefusal('schema');
+    const raw = value as GrinPending & { fingerprint?: string };
+    if (raw.fingerprint !== fingerprint || !Number.isSafeInteger(raw.nextChildIndex) || raw.nextChildIndex < 0
+      || raw.nextChildIndex > 0xffffffff || !raw.entries || typeof raw.entries !== 'object' || Array.isArray(raw.entries))
+      throw new GrinSessionRefusal('schema');
+    for (const entry of Object.values(raw.entries)) {
+      if (!entry || !Array.isArray(entry.spentCommits) || entry.spentCommits.some(commit => typeof commit !== 'string' || !/^[0-9a-f]{66}$/.test(commit))
+        || !Number.isSafeInteger(entry.broadcastAt) || entry.broadcastAt < 0
+        || (entry.broadcast !== undefined && typeof entry.broadcast !== 'boolean')) throw new GrinSessionRefusal('schema');
+      for (const output of [entry.change, entry.incoming]) if (output && (!/^[0-9a-f]{66}$/.test(output.commit)
+        || !Number.isSafeInteger(output.value) || output.value < 0)) throw new GrinSessionRefusal('schema');
+    }
+    return structuredClone({ entries: raw.entries, nextChildIndex: raw.nextChildIndex });
+  };
   return {
-    // Report the storage key so EVERY overlay over this same chrome slot shares
-    // one process-global serialization lock (see GrinPendingStore.key), even a
-    // code path that constructs its own overlay instead of importing the shared
-    // `grinOverlay` singleton below. Belt-and-suspenders with the singleton.
-    key: GRIN_PENDING_STORAGE_KEY,
-    async load(): Promise<GrinPending> {
-      try {
-        const got = await chrome.storage.local.get(GRIN_PENDING_STORAGE_KEY);
-        const raw = got[GRIN_PENDING_STORAGE_KEY];
-        if (raw && typeof raw === 'object' && 'entries' in raw) {
-          const owner = (raw as { fingerprint?: string }).fingerprint;
-          // This slot is global to the browser profile, so without an owner
-          // stamp a different seed inherited the previous wallet's pending
-          // entries and its child-index counter: phantom pending balance for
-          // up to the 7-day sweep, on coins this wallet never had.
-          //
-          // A mismatch resets rather than merges. Starting a DIFFERENT wallet
-          // at child index 0 is correct and safe; the reuse that loses funds is
-          // reusing an index within ONE wallet, which this cannot cause.
-          //
-          // An unstamped slot (written before this shipped) is adopted as-is:
-          // the overwhelmingly common case is the one wallet that wrote it, and
-          // discarding a live counter would be the dangerous direction.
-          if (owner && overlayFingerprint && owner !== overlayFingerprint) {
-            return empty();
-          }
-          return raw as GrinPending;
-        }
-        return empty();
-      } catch {
-        return empty();
-      }
-    },
-    async save(p: GrinPending): Promise<void> {
-      await chrome.storage.local.set({
-        [GRIN_PENDING_STORAGE_KEY]: overlayFingerprint
-          ? { ...p, fingerprint: overlayFingerprint }
-          : p,
+    get key() { return keyFor(owner()); },
+    async withExclusive<T>(operation: () => Promise<T>): Promise<T> {
+      const fingerprint = owner();
+      if (!globalThis.navigator?.locks) throw new GrinSessionRefusal('unsupported');
+      return await navigator.locks.request(`smirk:GRIN:mainnet:pending:${fingerprint}`, { mode: 'exclusive' }, async () => {
+        current(fingerprint); const result = await operation(); current(fingerprint); return result;
       });
+    },
+    async load(): Promise<GrinPending> {
+      const fingerprint = owner(), storage = host();
+      const present = await storage.readPresence(keyFor(fingerprint)); current(fingerprint);
+      if (present.present) return validated(present.value, fingerprint);
+      const legacy = await storage.readPresence(GRIN_PENDING_STORAGE_KEY); current(fingerprint);
+      if (!legacy.present) return { entries: {}, nextChildIndex: 0 };
+      // Unknown or foreign unscoped state is preserved. Absence is never inferred from it.
+      // The first coordinated mutation writes the verified legacy state into
+      // its namespace. Read-only callers never race a migration write.
+      return validated(legacy.value, fingerprint);
+    },
+    async save(value: GrinPending): Promise<void> {
+      const fingerprint = owner(), storage = host(), stored = { ...structuredClone(value), fingerprint };
+      validated(stored, fingerprint);
+      await storage.set(keyFor(fingerprint), stored); current(fingerprint);
+      const readback = await storage.readPresence(keyFor(fingerprint)); current(fingerprint);
+      if (!readback.present) throw new GrinSessionRefusal('outcome_unknown');
+      validated(readback.value, fingerprint);
+      if (canonicalJson(readback.value) !== canonicalJson(stored)) throw new GrinSessionRefusal('outcome_unknown');
     },
   };
 }
@@ -1401,6 +896,11 @@ export function createChromeGrinPendingStore(): GrinPendingStore {
  */
 let overlayFingerprint: string | null = null;
 
+/** Assert the local adapter still belongs to the captured actual wallet. */
+export function assertGrinOverlayScope(fingerprint: string): void {
+  if (overlayFingerprint !== fingerprint) throw new GrinSessionRefusal('wallet_changed');
+}
+
 /** Bind the pending overlay to a wallet. Call on unlock, `null` on lock. */
 export function setGrinOverlayScope(fingerprint: string | null): void {
   overlayFingerprint = fingerprint;
@@ -1408,24 +908,8 @@ export function setGrinOverlayScope(fingerprint: string | null): void {
 
 /** Drop the pending overlay outright. Used when a wallet is forgotten. */
 export async function clearGrinOverlay(): Promise<void> {
-  try {
-    await chrome.storage.local.remove(GRIN_PENDING_STORAGE_KEY);
-  } catch {
-    // Best-effort: never block forgetting a wallet on a display/pending store.
-  }
+  // Wallet destruction does not authorize deleting unresolved exchanges or their holds.
 }
 
-/**
- * THE single shared client-only Grin pending overlay (v3 is non-custodial: no
- * server output store). Backed by the one `chrome.storage.local` slot, so every
- * money-critical flow (the always-on ~30s balance reconcile, send/receive/
- * invoice child-index reservation, and the voucher tip/claim + inbox handlers)
- * MUST route through this instance rather than constructing its own.
- *
- * The overlay's serialization lock is now process-global per storage key (see
- * `GrinPendingStore.key`), so even a stray `new GrinPendingOverlay(...)` over the
- * same slot would still serialize; sharing this singleton is the primary guard
- * and the global lock is the belt-and-suspenders backstop. Import THIS: do not
- * build a fresh overlay.
- */
+/** Fixed wallet-scoped host used by every normal Grin authoring entry. */
 export const grinOverlay = new GrinPendingOverlay(createChromeGrinPendingStore());

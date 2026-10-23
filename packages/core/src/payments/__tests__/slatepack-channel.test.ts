@@ -31,7 +31,7 @@ function fakeRelay() {
         filters.some(
           (f) =>
             (!f.kinds || f.kinds.includes(e.kind)) &&
-            (!f['#p'] || e.tags.some((t) => t[0] === 'p' && f['#p']!.includes(t[1]))),
+            (!f['#p'] || e.tags.some((t) => t[0] === 'p' && typeof t[1] === 'string' && f['#p']!.includes(t[1]))),
         ),
       );
     },
@@ -231,4 +231,59 @@ test('selectSendChannel prefers Nostr when the recipient is npub-addressable', (
   assert.equal(selectSendChannel({ pubkeyHex: 'ab', userId: 'u' }, { nostr, backend }), nostr);
   assert.equal(selectSendChannel({ userId: 'u' }, { nostr, backend }), backend);
   assert.throws(() => selectSendChannel({}, { nostr, backend }), /no channel/);
+});
+
+test('scoped nostr relay lookup retires on abort without later signing or publishing', async () => {
+  const relay = fakeRelay();
+  const identity = generateBurnerIdentity();
+  const recipient = generateBurnerIdentity();
+  let release!: (relays: string[]) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  let keyReads = 0;
+  const io = relay.ioFor({ ...identity, get privateKey() { keyReads++; return identity.privateKey; } });
+  io.outboundRelays = () => { entered(); return new Promise(resolve => { release = resolve; }); };
+  const channel = new NostrGiftwrapChannel(io);
+  const cancellation = new AbortController();
+  const operation = channel.settle(SLATE, recipient.pubkeyHex, undefined,
+    { signal: cancellation.signal, timeoutMs: 1000, maxResponseBytes: 1024 });
+  await waiting;
+  cancellation.abort();
+  await assert.rejects(operation);
+  release(['wss://relay.test']);
+  await Promise.resolve();
+  assert.equal(keyReads, 0);
+  assert.equal(relay.events.length, 0);
+});
+
+test('scoped nostr stalled publish retires on abort and cannot send a later self notice', async () => {
+  const relay = fakeRelay();
+  const identity = generateBurnerIdentity();
+  const recipient = generateBurnerIdentity();
+  let release!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const io = relay.ioFor(identity);
+  let publishes = 0;
+  io.publish = () => { publishes++; entered(); return new Promise(resolve => { release = resolve; }); };
+  const channel = new NostrGiftwrapChannel(io);
+  const cancellation = new AbortController();
+  const operation = channel.settle(SLATE, recipient.pubkeyHex, undefined,
+    { signal: cancellation.signal, timeoutMs: 1000, maxResponseBytes: 1024 });
+  await waiting;
+  cancellation.abort();
+  await assert.rejects(operation);
+  release();
+  await Promise.resolve();
+  assert.equal(publishes, 1);
+});
+
+test('scoped nostr stalled lookup has a finite deadline', async () => {
+  const relay = fakeRelay();
+  const io = relay.ioFor(generateBurnerIdentity());
+  io.outboundRelays = () => new Promise(() => undefined);
+  const channel = new NostrGiftwrapChannel(io);
+  await assert.rejects(channel.settle(SLATE, generateBurnerIdentity().pubkeyHex, undefined,
+    { signal: new AbortController().signal, timeoutMs: 10, maxResponseBytes: 1024 }));
+  assert.equal(relay.events.length, 0);
 });

@@ -1,3 +1,4 @@
+import type { BoundedReadOptions } from '../api/client';
 /**
  * Runtime {@link NostrChannelIO} for {@link NostrGiftwrapChannel}: the bridge
  * from the pure P3a seam to real relays. Payments share the gift-wrap inbox with
@@ -28,8 +29,8 @@ export function createNostrChannelIO(identity: NostrIdentity): NostrChannelIO {
   return {
     identity,
 
-    async publish(relays: string[], event: NostrWireEvent): Promise<void> {
-      await messagingProvider().publishWrap({ wrap: event as unknown as GiftWrapEvent, relays });
+    async publish(relays: string[], event: NostrWireEvent, options?: BoundedReadOptions): Promise<void> {
+      await messagingProvider().publishWrap({ wrap: event as unknown as GiftWrapEvent, relays, ...(options ? { options } : {}) });
     },
 
     async query(relays: string[], filters: NostrFilter[]): Promise<NostrWireEvent[]> {
@@ -44,8 +45,12 @@ export function createNostrChannelIO(identity: NostrIdentity): NostrChannelIO {
       return wraps as unknown as NostrWireEvent[];
     },
 
-    async outboundRelays(recipientPubkeyHex: string): Promise<string[]> {
+    async outboundRelays(recipientPubkeyHex: string, options?: BoundedReadOptions): Promise<string[]> {
+      options?.assertCurrent?.();
+      if (options?.signal.aborted) throw new Error('Slatepack operation cancelled');
       const { relays } = await resolveDmRelays(recipientPubkeyHex);
+      options?.assertCurrent?.();
+      if (options?.signal.aborted) throw new Error('Slatepack operation cancelled');
       // Publish where they read PLUS our own relay, so a copy lands in our inbox.
       const out = dedup([...relays, ...messagingRelays()]);
       // Publishing to zero relays silently "succeeds" and the payment simply
@@ -65,13 +70,17 @@ export function createNostrChannelIO(identity: NostrIdentity): NostrChannelIO {
       return messagingRelays();
     },
 
-    async powBits(): Promise<number> {
+    async powBits(options?: BoundedReadOptions): Promise<number> {
       // The relay sees every wrap's ephemeral signer as an unknown author, so it
       // asks the same proof-of-work of a tip or slatepack as of any DM. The
       // figure passes through unclamped: mining fewer bits than the relay asks
       // is refused anyway, so wrapSealWithPow refuses an excessive demand up
       // front and names it (see MAX_WRAP_POW_BITS).
-      const caps = await loadCapabilities(api);
+      options?.assertCurrent?.();
+      if (options?.signal.aborted) throw new Error('Slatepack operation cancelled');
+      const caps = options ? (await api.getCapabilities(options)).data : await loadCapabilities(api);
+      options?.assertCurrent?.();
+      if (options?.signal.aborted) throw new Error('Slatepack operation cancelled');
       const bits = caps?.messaging?.inbound_pow_bits;
       return typeof bits === 'number' && Number.isInteger(bits) && bits > 0 ? bits : 0;
     },

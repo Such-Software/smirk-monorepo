@@ -73,7 +73,7 @@ export interface GrinMethods {
   // ----- Scan (balance + spendable UTXOs; source of truth) -----
   /**
    * Rewind the node's UTXO set with the wallet's `rewind_hash` (view-only) and
-   * return this wallet's currently-unspent outputs. Stores nothing server-side.
+   * return this wallet's currently-unspent outputs. The lightweight wallet service retains wallet scan state.
    * Idempotent read → retryable. `rewind_hash` is a 64-hex view credential
    * derived from the public root key; it can read but never spend.
    */
@@ -82,7 +82,7 @@ export interface GrinMethods {
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
     restoreMode?: 'resume' | 'height' | undefined;
-  }): Promise<ApiResponse<GrinScanResponse>>;
+  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<GrinScanResponse>>;
 
   // ----- Address → user discovery (send routing) -----
   /**
@@ -98,7 +98,7 @@ export interface GrinMethods {
   /** Relay a finalized tx to the node. Backend reads only `{ tx }`. */
   broadcastGrinTransaction(params: {
     tx: object;
-  }): Promise<ApiResponse<{ success: boolean }>>;
+  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ success: boolean }>>;
 
   // ----- Slatepack relay -----
   createGrinRelay(params: {
@@ -108,7 +108,7 @@ export interface GrinMethods {
     amount: number;
     /** REQUIRED: v3 relay routes by recipient user_id (no address→user lookup). */
     recipientUserId: string;
-  }): Promise<ApiResponse<{ id: string; expires_at: string }>>;
+  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ id: string; expires_at: string }>>;
 
   getGrinPendingSlatepacks(userId: string): Promise<
     ApiResponse<{
@@ -137,24 +137,30 @@ export interface GrinMethods {
     relayId: string;
     userId: string;
     signedSlatepack: string;
-  }): Promise<ApiResponse<{ success: boolean }>>;
+  }, options?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ success: boolean }>>;
 
   finalizeGrinSlatepack(params: {
     relayId: string;
     userId: string;
     finalizedSlatepack: string;
-  }): Promise<ApiResponse<{ broadcast: boolean }>>;
+  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ broadcast: boolean }>>;
 
   cancelGrinSlatepack(params: {
     relayId: string;
     userId: string;
-  }): Promise<ApiResponse<{ success: boolean }>>;
+  }, options?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ success: boolean }>>;
 }
 
 export function createGrinMethods(client: ApiClient): GrinMethods {
   return {
     // ----- Scan -----
-    async scanGrin(params) {
+    async scanGrin(params, readOptions) {
+      if (readOptions !== undefined) return client.request<GrinScanResponse>('/wallet/grin/scan', {
+        method: 'POST', body: JSON.stringify({ rewind_hash: params.rewindHash,
+          ...(params.startHeight !== undefined ? { start_height: params.startHeight } : {}),
+          ...(params.restorePowNonce !== undefined ? { restore_pow_nonce: params.restorePowNonce } : {}),
+          ...(params.restoreMode !== undefined ? { restore_mode: params.restoreMode } : {}) }), boundedRead: readOptions,
+      });
       return client.retryableRequest<GrinScanResponse>('/wallet/grin/scan', {
         method: 'POST',
         body: JSON.stringify({
@@ -177,16 +183,16 @@ export function createGrinMethods(client: ApiClient): GrinMethods {
     },
 
     // ----- Broadcast (backend reads only { tx }) -----
-    async broadcastGrinTransaction(params) {
+    async broadcastGrinTransaction(params, readOptions) {
       return client.request('/wallet/grin/broadcast', {
-        method: 'POST',
-        body: JSON.stringify({ tx: params.tx }),
+        method: 'POST', body: JSON.stringify({ tx: params.tx }),
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
       });
     },
 
     // ----- Slatepack relay (v3: /wallet/grin/relay/*, keyed on slate_id,
     // caller identified by the bearer token) -----
-    async createGrinRelay(params) {
+    async createGrinRelay(params, readOptions) {
       const res = await client.request<GrinRelayEntryV3>('/wallet/grin/relay/create', {
         method: 'POST',
         body: JSON.stringify({
@@ -195,6 +201,7 @@ export function createGrinMethods(client: ApiClient): GrinMethods {
           slatepack: params.slatepack,
           amount_nanogrin: params.amount,
         }),
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
       });
       // Legacy callers read `.data.id`; v3 keys on slate_id. Map it through so
       // the value they round-trip back to respond/cancel is the slate_id.
@@ -245,11 +252,12 @@ export function createGrinMethods(client: ApiClient): GrinMethods {
       };
     },
 
-    async signGrinSlatepack(params) {
+    async signGrinSlatepack(params, options) {
       // v3 "respond": the recipient attaches their response slatepack. relayId
       // is the slate_id (synthesized above).
       return client.request('/wallet/grin/relay/respond', {
         method: 'POST',
+        ...(options ? { boundedRead: options } : {}),
         body: JSON.stringify({
           slate_id: params.relayId,
           response_slatepack: params.signedSlatepack,
@@ -257,17 +265,21 @@ export function createGrinMethods(client: ApiClient): GrinMethods {
       });
     },
 
-    async finalizeGrinSlatepack(params) {
+    async finalizeGrinSlatepack(params, readOptions) {
       return client.request('/wallet/grin/relay/finalize', {
         method: 'POST',
         body: JSON.stringify({
           slate_id: params.relayId,
           tx_hash: params.finalizedSlatepack,
         }),
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
       });
     },
 
-    async cancelGrinSlatepack(params) {
+    async cancelGrinSlatepack(params, options) {
+      if (options) return client.request('/wallet/grin/relay/cancel', {
+        method: 'POST', body: JSON.stringify({ slate_id: params.relayId }), boundedRead: options,
+      });
       return client.retryableRequest('/wallet/grin/relay/cancel', {
         method: 'POST',
         body: JSON.stringify({ slate_id: params.relayId }),

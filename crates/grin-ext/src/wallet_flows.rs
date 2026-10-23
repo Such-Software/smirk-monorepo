@@ -1035,6 +1035,194 @@ pub(crate) fn derive_input_blind_with_fallback(
     ))
 }
 
+/// Prove a supplied public output belongs to the existing wallet derivation candidates.
+/// Returns no blinding factor or signing material.
+pub fn verify_output(
+    v3_ext_key: &[u8; 64],
+    legacy_ext_key: Option<&[u8; 64]>,
+    input: &UnspentOutput,
+) -> bool {
+    derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, input).is_ok()
+}
+
+/// Prove retained legacy material belongs to this wallet, without signing.
+/// Ownership does not prove the original nonce was never used.
+pub fn verify_legacy_session(
+    v3_ext_key: &[u8; 64],
+    legacy_ext_key: Option<&[u8; 64]>,
+    original: &SlateV4,
+    context_json: &str,
+    inputs: &[UnspentOutput],
+    own_output: Option<&ChangeOutputInfo>,
+) -> Result<bool, String> {
+    if original.ver.version != 4
+        || original.num_parts != 2
+        || original.sigs.len() != 1
+        || original.sigs[0].part.is_some()
+        || original.amt == 0
+        || inputs.len() > 4096
+    {
+        return Ok(false);
+    }
+    crate::transaction::validate_offset(&original.off)?;
+    let output_blind = if let Some(output) = own_output {
+        let public = UnspentOutput {
+            path: output.path,
+            amount: output.amount,
+            commitment: output.commitment,
+            is_coinbase: false,
+        };
+        let Ok((blind, _)) = derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, &public)
+        else {
+            return Ok(false);
+        };
+        if !crate::bulletproof::bullet_proof_verify(&output.commitment, &output.proof)? {
+            return Ok(false);
+        }
+        Some(blind)
+    } else {
+        None
+    };
+    let (id, amount, excess, nonce) = match original.sta {
+        SlateStateV4::Standard1 => {
+            let context: SenderContext = serde_json::from_str(context_json)
+                .map_err(|_| "invalid retained sender context")?;
+            if inputs.is_empty()
+                || context.kernel_offset != original.off
+                || context.fee != original.fee
+                || context.kernel_features
+                    != KernelFeatures::from_slate_fields(
+                        original.feat,
+                        original.fee,
+                        original.feat_args.as_ref().map(|args| args.lock_hgt),
+                    )?
+            {
+                return Ok(false);
+            }
+            let mut input_blinds = Vec::new();
+            let mut commitments = std::collections::BTreeSet::new();
+            let mut total = 0u64;
+            for input in inputs {
+                if !commitments.insert(input.commitment) {
+                    return Ok(false);
+                }
+                total = total
+                    .checked_add(input.amount)
+                    .ok_or("retained input total overflow")?;
+                let Ok((blind, _)) =
+                    derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, input)
+                else {
+                    return Ok(false);
+                };
+                input_blinds.push(blind);
+            }
+            let target = context
+                .amount
+                .checked_add(context.fee)
+                .ok_or("retained amount and fee overflow")?;
+            let Some(change) = total.checked_sub(target) else {
+                return Ok(false);
+            };
+            if own_output.map_or(change != 0, |output| output.amount != change || change == 0) {
+                return Ok(false);
+            }
+            if context
+                .original_slate
+                .as_ref()
+                .is_some_and(|retained| retained != original)
+            {
+                return Ok(false);
+            }
+            if let Some(coms) = &original.coms {
+                let mut expected: Vec<_> = inputs
+                    .iter()
+                    .map(|input| crate::slate::CommitsV4 {
+                        f: u8::from(input.is_coinbase),
+                        c: input.commitment,
+                        p: None,
+                    })
+                    .collect();
+                if let Some(output) = own_output {
+                    expected.push(crate::slate::CommitsV4 {
+                        f: 0,
+                        c: output.commitment,
+                        p: Some(output.proof.clone()),
+                    });
+                }
+                if coms.len() != expected.len()
+                    || coms.iter().any(|entry| !expected.contains(entry))
+                {
+                    return Ok(false);
+                }
+            }
+            let output_blinds: Vec<_> = output_blind.into_iter().collect();
+            if crate::blind::sender_blind_excess(
+                &input_blinds,
+                &output_blinds,
+                &context.kernel_offset,
+            ) != context.sender_blind_excess
+            {
+                return Ok(false);
+            }
+            (
+                context.slate_id,
+                context.amount,
+                context.sender_blind_excess,
+                context.kernel_nonce,
+            )
+        }
+        SlateStateV4::Invoice1 => {
+            let context: ReceiverContext = serde_json::from_str(context_json)
+                .map_err(|_| "invalid retained receiver context")?;
+            let Some(output) = own_output else {
+                return Ok(false);
+            };
+            if context
+                .original_slate
+                .as_ref()
+                .is_some_and(|retained| retained != original)
+            {
+                return Ok(false);
+            }
+            if !inputs.is_empty()
+                || output.commitment != context.commitment
+                || output.amount != context.amount
+                || output_blind != Some(context.output_blind)
+                || context
+                    .initial_offset
+                    .is_some_and(|offset| offset != original.off)
+            {
+                return Ok(false);
+            }
+            let Some(coms) = original.coms.as_ref() else {
+                return Ok(false);
+            };
+            if coms.len() != 1
+                || coms[0].f != 0
+                || coms[0].c != output.commitment
+                || coms[0].p.as_ref() != Some(&output.proof)
+            {
+                return Ok(false);
+            }
+            let excess = crate::blind::sub(
+                &context.output_blind,
+                &context.initial_offset.unwrap_or([0; 32]),
+            );
+            (
+                context.slate_id,
+                context.amount,
+                excess,
+                context.kernel_nonce,
+            )
+        }
+        _ => return Ok(false),
+    };
+    Ok(id == original.id
+        && amount == original.amt
+        && crate::secp256k1::public_key_from_secret_key(&excess)? == original.sigs[0].xs
+        && crate::secp256k1::public_key_from_secret_key(&nonce)? == original.sigs[0].nonce)
+}
+
 /// Recover the BIP32 path of one of our own on-chain outputs from its
 /// commitment + value alone, so a stateless scan-based wallet can spend it.
 ///

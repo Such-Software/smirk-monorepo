@@ -202,3 +202,50 @@ test('local status and counters cause no discovery or network calls', () => {
     assert.equal(chatTextSize('😀').codePoints, 1); assert.equal(calls, 0); }
   finally { setMessagingProvider(previous); globalThis.fetch = previousFetch; }
 });
+
+test('scoped prebuilt wrap cannot publish after a late connection completes following abort', async () => {
+  let release!: (relay: never) => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  let publishCalls = 0;
+  let connectionSignal: AbortSignal | undefined;
+  const provider = new NostrMessagingProvider({
+    publish() { throw new Error('Unscoped publish must not run'); },
+    querySync: async () => [], close() {}, subscribeMany() { throw new Error('unused'); },
+    ensureRelay: (_url, options) => {
+      connectionSignal = options?.abort; entered();
+      return new Promise(resolve => { release = resolve; });
+    },
+  });
+  const cancellation = new AbortController();
+  const operation = provider.publishWrap({ wrap: { kind: 1059, content: 'public synthetic envelope' } as never,
+    relays: ['wss://inert.example'], options: { signal: cancellation.signal, timeoutMs: 1000, maxResponseBytes: 1024 } });
+  await waiting;
+  cancellation.abort();
+  await assert.rejects(operation);
+  assert.ok(connectionSignal?.aborted);
+  release({ connected: true, publish: async () => { publishCalls++; return 'ok'; } } as never);
+  await Promise.resolve();
+  assert.equal(publishCalls, 0);
+});
+
+test('scoped prebuilt wrap retires stalled acknowledgement without another dispatch', async () => {
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  let publishCalls = 0;
+  let release!: (value: string) => void;
+  const provider = new NostrMessagingProvider({
+    publish() { throw new Error('Unscoped publish must not run'); },
+    querySync: async () => [], close() {}, subscribeMany() { throw new Error('unused'); },
+    ensureRelay: async () => ({ connected: true, publish: () => {
+      publishCalls++; entered(); return new Promise(resolve => { release = resolve; });
+    } }) as never,
+  });
+  const cancellation = new AbortController();
+  const operation = provider.publishWrap({ wrap: { kind: 1059, content: 'public synthetic envelope' } as never,
+    relays: ['wss://inert.example'], options: { signal: cancellation.signal, timeoutMs: 1000, maxResponseBytes: 1024 } });
+  await waiting; cancellation.abort();
+  await assert.rejects(operation);
+  release('ok'); await Promise.resolve();
+  assert.equal(publishCalls, 1);
+});

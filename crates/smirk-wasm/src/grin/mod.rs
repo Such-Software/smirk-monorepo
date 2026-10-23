@@ -83,7 +83,7 @@ pub use transaction::{grin_pubkey_to_commitment, grin_slate_to_transaction_bytes
 pub use voucher::{grin_create_grin_voucher, grin_sweep_grin_voucher};
 pub use wallet_flows::{
     grin_create_invoice, grin_create_send_transaction, grin_finalize_invoice,
-    grin_finalize_send_slate, grin_identify_output, grin_random_secret_nonce,
+    grin_finalize_send_slate, grin_identify_output, grin_verify_output, grin_verify_legacy_session, grin_random_secret_nonce,
     grin_prepare_finalize_send, grin_prepare_finalize_invoice, grin_quote_invoice_fee,
     grin_sign_incoming_send_slate, grin_sign_invoice, grin_slate_v4_from_bin_hex,
     grin_slate_v4_to_bin_hex,

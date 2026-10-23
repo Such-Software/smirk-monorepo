@@ -1,3 +1,4 @@
+import { GrinSessionController } from './grin-session-controller';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -195,17 +196,11 @@ import { canHostOnboarding, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
 import { openOrCreateOnboardingWallet } from './onboarding-keystore';
 import {
-  startGrinSend,
-  processGrinS2,
-  cancelGrinSend,
-  startGrinInvoice,
-  signGrinInvoice,
-  processGrinI2,
-  signIncomingGrinSlate,
   inspectSlatepack,
+  prepareGrinInvoiceWizard,
+  grinRecoveryTarget,
   canonicalGrinSlatepackAddress,
   calcGrinFee,
-  makeGrinResolver,
   resolveGrinSpendable,
   grinRewindHashFromMnemonic,
   grinOverlay,
@@ -274,27 +269,10 @@ import { BrowseTab } from './routes/browse';
 /** Wizard slots that hold a Grin slate ceremony in flight. Each one
  *  persists across popup-close; left untouched forever they'd leak
  *  state for slates the backend already dropped. */
-const GRIN_WIZARD_IDS = ['send', 'grin-request', 'grin-paste-incoming'] as const;
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-/**
- * Drop Grin wizard slots whose `startedAt` is more than 7 days old.
- * Matches the backend relay's row TTL: once `grin_slatepacks.expires_at`
- * fires server-side, the local wizard has no counterparty left to
- * resume against. Runs once on popup mount; visual age indicators on
- * Inbox rows (1h "Stale", 24h "Expiring") are independent and never
- * drop anything.
- */
+/** Retained exchanges require an explicit phase-checked action, never an age sweep. */
 async function sweepStaleGrinWizards(): Promise<void> {
-  const cutoff = Date.now() - SEVEN_DAYS_MS;
-  await store.update((s) => {
-    for (const id of GRIN_WIZARD_IDS) {
-      const w = s.wizards[id];
-      if (w && w.startedAt < cutoff) {
-        delete s.wizards[id];
-      }
-    }
-  });
+  // Expiration does not authorize deleting retained signing state or exchanges.
 }
 
 /**
@@ -537,8 +515,7 @@ async function fetchGrinInbox(
   return { items, loading: false, error: null };
 }
 
-// The client-only Grin pending overlay (v3 is non-custodial: no server output
-// store) is the shared `grinOverlay` singleton exported from ./grin-flows, so
+// The client Grin input-hold and index overlay is the shared `grinOverlay` singleton exported from ./grin-flows, so
 // this popup, the tip/claim handler, and the inbox actions all mutate ONE
 // instance over the single chrome.storage slot. Imported above.
 
@@ -2800,6 +2777,9 @@ function HomeRouter({
     if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
   };
 
+  const getGrinController = () => GrinSessionController.open({ keystore: walletKeystore, wallet });
+
+
   const skippedAsset = (asset: string) => !!restoreContext
     && ['xmr', 'wow', 'grin'].includes(asset)
     && (restoreContext.skippedAssets.includes(asset as 'xmr' | 'wow' | 'grin') || !restoreContext.assets[asset as 'xmr' | 'wow' | 'grin']);
@@ -3169,104 +3149,45 @@ function HomeRouter({
             assertGrinSession();
             const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet));
             const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-            const result = await startGrinSend({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              senderSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
+            const result = await (await getGrinController()).startSend({
               ...(recipientPubkeyHex ? { recipientPubkeyHex } : {}),
               ...(recipientUserId ? { recipientUserId } : {}),
-              // Encrypt to the grin address for the non-Nostr paths (backend relay
-              // + manual); the Nostr path armors plain (gift-wrap secures it).
               ...(recipientPubkeyHex ? {} : { recipientSlatepackAddress: toAddress }),
-              channels,
-              amount: Number(amountAtomic),
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-                ...(restoreContext ? { restoreContext } : {}),
-              }),
-              // Reserve the selected inputs + change index at build time.
-              overlay: grinOverlay,
+              channels, amount: Number(amountAtomic), ...(restoreContext ? { restoreContext } : {}),
             });
             return {
               ok: true,
-              slate_id: result.slate_id,
-              armored: result.armored,
-              sender_context_json: result.sender_context_json,
-              sender_inputs_json: JSON.stringify(result.sender_inputs),
-              ...(result.change_output
-                ? { change_output_json: JSON.stringify(result.change_output) }
-                : {}),
-              ...(result.relay_id ? { relay_id: result.relay_id } : {}),
+              slate_id: result.sessionRef.slateId, armored: result.armored, sessionRef: result.sessionRef, phase: result.phase,
               fee_atomic: result.fee,
             };
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onGrinFinalize={async ({ s2, senderContextJson, senderInputsJson, changeOutputJson, relayId }) => {
-          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            return { ok: false, error: 'Wallet not unlocked' };
-          }
-          await ensureWasmInit();
-          try {
-            // Inside the try: see the note on onGrinSend. A non-default active
-            // identity whose secret will not decrypt now throws here.
-            await authorizeOperation('send', wallet, 'Finalize and send this Grin transfer');
-            assertGrinSession();
-            const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet));
-            const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-            const result = await processGrinS2({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              s2,
-              sender_context_json: senderContextJson,
-              sender_inputs: JSON.parse(senderInputsJson),
-              ...(changeOutputJson ? { change_output: JSON.parse(changeOutputJson) } : {}),
-              ...(relayId ? { relay_id: relayId } : {}),
-              channels,
-              overlay: grinOverlay,
-            });
-            return {
-              ok: true,
-              slate_id: result.slate_id,
-              kernel_excess_hex: result.kernel_excess_hex,
-            };
-          } catch (e) {
-            return { ok: false, error: e instanceof Error ? e.message : String(e) };
-          }
+        onGrinContinue={async (ref) => {
+          try { await authorizeOperation('send', wallet, 'Finalize the retained Grin response');
+            const result = await (await getGrinController()).finalizeStored(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
         }}
-        onGrinCancel={async ({ slateId, relayId }) => {
-          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            // Still free the reserved inputs locally even if we can't build the
-            // channel to notify the counterparty.
-            await grinOverlay.remove(slateId).catch(() => undefined);
-            return;
-          }
-          await ensureWasmInit();
-          const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet)).catch(() => null);
-          if (!identity) {
-            // The active identity's secret will not decrypt, so we cannot build a
-            // channel to tell the counterparty. Free the reserved inputs locally
-            // anyway, exactly as the locked-wallet branch above does: leaving them
-            // reserved would strand that balance with nothing to release it.
-            await grinOverlay.remove(slateId).catch(() => undefined);
-            return;
-          }
-          const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-          await cancelGrinSend({
-            slate_id: slateId,
-            ...(relayId ? { relay_id: relayId } : {}),
-            channels,
-            overlay: grinOverlay,
-            beforeCancel: async () => {
-              await authorizeOperation('sign', wallet, 'Notify the recipient that this Grin send was canceled');
-              assertGrinSession();
-            },
-          }).catch(() => undefined);
+        onGrinRetry={async (ref) => {
+          try { await authorizeOperation('send', wallet, 'Retry this exact Grin transaction');
+            const result = await (await getGrinController()).retryExact(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin retry refused' }; }
+        }}
+        onGrinMigrate={async () => (await getGrinController()).migrateLegacyWizard({ sessionStore: store, wizardId: 'send' })}
+        onGrinResume={async (ref) => (await getGrinController()).resume(ref)}
+        onGrinFinalize={async ({ s2, sessionRef }) => {
+          try {
+            await ensureWasmInit(); await authorizeOperation('send', wallet, 'Finalize and submit this Grin transfer');
+            assertGrinSession();
+            const result = await (await getGrinController()).finalize({ sessionRef, response: s2 });
+            return { ok: true, slate_id: sessionRef.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
+        }}
+        onGrinCancel={async ({ sessionRef }) => {
+          assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
         onExit={() => void navigate('home')}
         resolveIcon={resolveIcon}
@@ -3367,9 +3288,18 @@ function HomeRouter({
   // Pulls per-chain history + sparkline; renders BalanceCard + sparkline
   // + action row + activity list. Per-chain shape adapters live in
   // `loadAssetHistory` below.
+  if (route.current === 'home/grin-exchanges') {
+    return <GrinExchangeRecovery key={wallet.fingerprint} open={getGrinController} onBack={() => { void navigate('home/asset/grin'); }} onOpen={async saved => {
+      const target = grinRecoveryTarget(saved);
+      await store.update(state => { state.wizards[target.id] = target.wizard; });
+      await navigate(target.route);
+    }} />;
+  }
+
   if (route.current.startsWith('home/asset/')) {
     const drilldownAssetId = route.current.substring('home/asset/'.length);
-    return (
+    return (<>
+      {drilldownAssetId === 'grin' && <Button data-testid="grin-saved-exchanges" onClick={() => { void navigate('home/grin-exchanges'); }}>Saved Slatepack exchanges</Button>}
       <AssetDetailRoute
         assetId={drilldownAssetId}
         wallet={wallet}
@@ -3385,13 +3315,27 @@ function HomeRouter({
         {...(onTipClaim ? { onTipClaim } : {})}
         resolveIcon={resolveIcon}
       />
-    );
+    </>);
   }
 
   if (route.current === 'home/receive/grin-request') {
     return (
       <GrinRequestWizard
         assetId="grin"
+        onContinue={async (ref) => {
+          try { await authorizeOperation('sign', wallet, 'Finalize the retained Grin response');
+            const result = await (await getGrinController()).finalizeStored(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
+        }}
+        onRetry={async (ref) => {
+          try { await authorizeOperation('sign', wallet, 'Retry this exact Grin transaction');
+            const result = await (await getGrinController()).retryExact(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin retry refused' }; }
+        }}
+        onMigrate={async () => (await getGrinController()).migrateLegacyWizard({ sessionStore: store, wizardId: 'grin-request' })}
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         parseAmount={parseAmount}
         onBuild={async ({ amountAtomic, feeAtomic }) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
@@ -3402,25 +3346,12 @@ function HomeRouter({
           try {
             await authorizeOperation('sign', wallet, 'Sign this Grin payment request');
             assertGrinSession();
-            const result = await startGrinInvoice({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              receiverSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              amount: Number(amountAtomic),
-              fee: Number(feeAtomic),
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-                ...(restoreContext ? { restoreContext } : {}),
-              }),
-              overlay: grinOverlay,
-            });
+            const result = await (await getGrinController()).startInvoice({ amount: Number(amountAtomic), fee: Number(feeAtomic), ...(restoreContext ? { restoreContext } : {}) });
             return {
               ok: true,
-              slate_id: result.slate_id,
+              slate_id: result.sessionRef.slateId,
               armored: result.armored,
-              receiver_context_json: result.receiver_context_json,
+              sessionRef: result.sessionRef, phase: result.phase,
               amount: result.amount,
               fee: result.fee,
             };
@@ -3428,7 +3359,7 @@ function HomeRouter({
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onFinalize={async ({ i2, receiverContextJson }) => {
+        onFinalize={async ({ i2, sessionRef }) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
@@ -3437,30 +3368,14 @@ function HomeRouter({
           try {
             await authorizeOperation('sign', wallet, 'Finalize this Grin payment request');
             assertGrinSession();
-            const result = await processGrinI2({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              i2,
-              receiver_context_json: receiverContextJson,
-              overlay: grinOverlay,
-            });
-            return {
-              ok: true,
-              slate_id: result.slate_id,
-              kernel_excess_hex: result.kernel_excess_hex,
-            };
+            const result = await (await getGrinController()).finalize({ sessionRef, response: i2 });
+            return { ok: true, slate_id: sessionRef.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onCancel={async ({ slateId }) => {
-          if (!slateId) return;
-          // v3 has no server tx record to mark cancelled. startGrinInvoice records
-          // NO pending-incoming entry (it doesn't inflate the pending balance), so
-          // there's normally nothing to drop; the reserved receive-output index is
-          // intentionally never released (reuse would risk a duplicate commitment).
-          // remove() stays as a harmless no-op / safety net for any later entry.
-          await grinOverlay.remove(slateId).catch(() => undefined);
+        onCancel={async ({ sessionRef }) => {
+          if (sessionRef) await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
         onExit={() => void navigate('home/receive')}
       />
@@ -3471,9 +3386,10 @@ function HomeRouter({
     return (
       <GrinPasteIncomingWizard
         assetId="grin"
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         onReadClipboard={async () => navigator.clipboard.readText()}
         onCopy={(text) => void copyText(text).catch(() => undefined)}
-        onSign={async ({ s1Armored, relayId }) => {
+        onSign={async ({ s1Armored, relayId, sessionRef }) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
@@ -3482,19 +3398,8 @@ function HomeRouter({
           try {
             await authorizeOperation('sign', wallet, 'Sign this incoming Grin transfer');
             assertGrinSession();
-            const signed = await signIncomingGrinSlate({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              receiverSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              s1Armored,
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-                ...(restoreContext ? { restoreContext } : {}),
-              }),
-              overlay: grinOverlay,
-            });
+            const controller = await getGrinController();
+            const signed = sessionRef ? await controller.answerRetainedSend(sessionRef) : await controller.answerSend({ armored: s1Armored, ...(relayId ? { relayId, localUserId: grinUserId } : {}), ...(restoreContext ? { restoreContext } : {}) });
             // When the S1 came from a Smirk relay row (Inbox tap), post
             // the S2 back via the relay's `sign` endpoint so the
             // sender's queue advances and the row moves from
@@ -3503,7 +3408,7 @@ function HomeRouter({
             // from the clipboard copy instead.
             // Relay back the S2 so the sender's `pending_to_finalize`
             // counter ticks immediately. If this fails the receiver is
-            // still in a valid state: their S2 is in `signed.s2_armored`
+            // still in a valid state: their S2 is in `signed.armored`
             // and they can hand it to the sender out-of-band. Surface
             // the failure so the UI can render a "copy manually" hint
             // instead of silently lying about success.
@@ -3511,25 +3416,22 @@ function HomeRouter({
             // item (relayId packs the counterparty) is answered with a gift-wrap
             // response; a backend item hits the relay's `sign` endpoint. Either
             // way the receiver is still valid on failure: their S2 is in
-            // `signed.s2_armored` for manual hand-off.
+            // `signed.armored` for manual hand-off.
             let relayDeliveryFailed = false;
             if (relayId) {
               const relayRes = await respondToInboxItem({
-                relayId,
-                s2Armored: signed.s2_armored,
-                userId: grinUserId,
-                mnemonic: requireNostrKeySource(wallet),
-                assertSession: assertGrinSession,
+                controller, sessionRef: signed.sessionRef,
               });
               if (relayRes.error) {
-                console.warn('[smirk-popup] S2 delivery failed:', relayRes.error);
+                console.warn('[smirk-popup] Cached S2 delivery failed');
                 relayDeliveryFailed = true;
               }
             }
             return {
               ok: true,
-              slate_id: signed.slate_id,
-              s2_armored: signed.s2_armored,
+              slate_id: signed.sessionRef.slateId,
+              s2_armored: signed.armored,
+              sessionRef: signed.sessionRef,
               amount_atomic: String(signed.amount),
               relay_delivery_failed: relayDeliveryFailed,
             };
@@ -3600,20 +3502,12 @@ function HomeRouter({
               return { ok: true };
             }
             case 'I1': {
-              await store.update((s) => {
-                s.wizards['grin-pay-invoice'] = {
-                  step: 1, // skip Paste, go to Confirm
-                  startedAt: Date.now(),
-                  fields: {
-                    armoredIncoming: armored,
-                    inspectedAmount: inspected.amount,
-                    inspectedFee: inspected.fee,
-                    inspectedSlateId: inspected.id,
-                  },
-                };
-              });
-              void navigate('home/inbox/pay-invoice');
-              return { ok: true };
+              try {
+                const wizard = await prepareGrinInvoiceWizard(await getGrinController(), armored, restoreContext ?? undefined);
+                await store.update(state => { state.wizards['grin-pay-invoice'] = wizard; });
+                await navigate('home/inbox/pay-invoice');
+                return { ok: true };
+              } catch { return { ok: false, error: 'The invoice quote could not be retained. Its original Slatepack was preserved.' }; }
             }
             case 'S2': {
               // Pre-fill the SendWizard's S2 textarea + clipboard fallback.
@@ -3722,27 +3616,19 @@ function HomeRouter({
     return (
       <GrinPayInvoiceWizard
         assetId="grin"
+        onCancelPrepared={async (ref) => { await (await getGrinController()).cancelBeforeExposure(ref); }}
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         onReadClipboard={async () => navigator.clipboard.readText()}
         onCopy={(text) => void copyText(text).catch(() => undefined)}
-        onInspect={(i1Armored) => {
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            return { ok: false, error: 'Wallet not unlocked' };
-          }
+        onInspect={async (i1Armored, relayId) => {
           try {
-            const secretKeyHex = grinSlatepackSecret(grinKeySource(wallet));
-            const i = inspectSlatepack(i1Armored, secretKeyHex);
-            return {
-              ok: true,
-              sta: i.sta,
-              amount: i.amount,
-              fee: i.fee,
-              slate_id: i.id,
-            };
-          } catch (e) {
-            return { ok: false, error: e instanceof Error ? e.message : String(e) };
-          }
+            await ensureWasmInit(); assertGrinSession();
+            const quote = await (await getGrinController()).quoteInvoice({ armored: i1Armored, ...(relayId ? { relayId, localUserId: grinUserId } : {}), ...(restoreContext ? { restoreContext } : {}) });
+            return { ok: true, sta: 'I1', amount: quote.amount, fee: quote.fee, slate_id: quote.sessionRef.slateId,
+              sessionRef: quote.sessionRef, quoteId: quote.quoteId };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin quote refused' }; }
         }}
-        onSign={async ({ i1Armored, relayId }) => {
+        onSign={async ({ sessionRef, quoteId, approvedFee, relayId }) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
@@ -3751,43 +3637,25 @@ function HomeRouter({
           try {
             await authorizeOperation('send', wallet, 'Sign and pay this Grin invoice');
             assertGrinSession();
-            const signed = await signGrinInvoice({
-              assertSession: assertGrinSession,
-              mnemonic: grinKeySource(wallet),
-              payerSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              i1Armored,
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-                ...(restoreContext ? { restoreContext } : {}),
-              }),
-              overlay: grinOverlay,
-            });
+            const controller = await getGrinController();
+            const signed = await controller.answerInvoice({ sessionRef, quoteId, approvedFee });
             // See `signGrinSlatepack` rationale at the receiver-S2
             // handler above: receiver is in a valid state regardless,
             // surface a flag for the UI to render a fallback hint.
             let relayDeliveryFailed = false;
             if (relayId) {
               const relayRes = await respondToInboxItem({
-                relayId,
-                s2Armored: signed.armored,
-                userId: grinUserId,
-                mnemonic: requireNostrKeySource(wallet),
-                assertSession: assertGrinSession,
+                controller, sessionRef: signed.sessionRef,
               });
               if (relayRes.error) {
-                console.warn('[smirk-popup] I2 delivery failed:', relayRes.error);
+                console.warn('[smirk-popup] Cached I2 delivery failed');
                 relayDeliveryFailed = true;
               }
             }
             return {
               ok: true,
-              slate_id: signed.slate_id,
-              i2_armored: signed.armored,
-              amount_atomic: String(
-                JSON.parse(signed.slate_json).amt ?? 0,
-              ),
+              slate_id: signed.sessionRef.slateId, sessionRef: signed.sessionRef,
+              i2_armored: signed.armored, amount_atomic: String(signed.amount),
               relay_delivery_failed: relayDeliveryFailed,
             };
           } catch (e) {
@@ -4317,4 +4185,41 @@ if (root) {
   } else {
     render(<BackendScopedApp />, root);
   }
+}
+
+function GrinExchangeRecovery(props: {
+  open: () => Promise<GrinSessionController>;
+  onOpen: (saved: import('../../../core/src/payments/grin-session').GrinSessionSummary) => Promise<void>;
+  onBack: () => void;
+}) {
+  const [rows, setRows] = useState<import('../../../core/src/payments/grin-session').GrinSessionSummary[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = async (more = false) => {
+    setBusy(true); setError('');
+    let controller: GrinSessionController | undefined;
+    try {
+      controller = await props.open();
+      const page = await controller.listSummaries(20, more ? rows.at(-1)?.sessionRef : undefined);
+      setRows(previous => more ? [...previous, ...page] : page);
+    } catch { setError('Saved exchanges could not be read. Their records were preserved.'); }
+    finally { await controller?.close(); setBusy(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  return <div data-testid="grin-recovery" style={{ padding: 12 }}>
+    <Button variant="secondary" onClick={props.onBack}>Back</Button>
+    <h2>Saved Grin exchanges</h2>
+    <p>Submission is not confirmation. Uncertain signed exchanges keep their input holds.</p>
+    {rows.map(saved => <div key={saved.sessionRef.slateId} style={{ marginBottom: 8 }}>
+      <div>{saved.role} {saved.flow}: {saved.phase.replaceAll('_', ' ')}</div>
+      <Button data-testid="grin-open-exchange" disabled={busy || saved.phase === 'cancelled'} onClick={async () => {
+        setBusy(true); let controller: GrinSessionController | undefined;
+        try { controller = await props.open(); await props.onOpen(await controller.resume(saved.sessionRef)); }
+        catch { setError('This exchange cannot continue in the current wallet session. Its record was preserved.'); }
+        finally { await controller?.close(); setBusy(false); }
+      }}>Open exchange</Button>
+    </div>)}
+    {error && <p data-testid="grin-status">{error}</p>}
+    <Button data-testid="grin-more-exchanges" disabled={busy} onClick={() => { void load(true); }}>Load more</Button>
+  </div>;
 }

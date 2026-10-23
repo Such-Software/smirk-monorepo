@@ -600,6 +600,13 @@ export const grin = {
     const json = wasm.grin_identify_output(extKeyHex, legacyExtKeyHex, commitHex, value, maxN);
     return JSON.parse(json) as [number, number, number, number] | null;
   },
+  /** Ownership proof only. It does not certify an old signing nonce unused. */
+  verifyLegacySession: (extKeyHex: string, legacyExtKeyHex: string, session: {
+    original_slate_json: string; context_json: string; inputs: GrinUnspentOutput[]; own_output: GrinChangeOutputInfo | null;
+  }): boolean => wasm.grin_verify_legacy_session(extKeyHex, legacyExtKeyHex, JSON.stringify(session)),
+  /** Check one exact public output path against this wallet's existing derivations. */
+  verifyOutput: (extKeyHex: string, legacyExtKeyHex: string, input: GrinUnspentOutput): boolean =>
+    wasm.grin_verify_output(extKeyHex, legacyExtKeyHex, JSON.stringify(input)),
   signIncomingSendSlate: (
     params: GrinSignIncomingSendParams,
   ): GrinSignIncomingSendResult => {

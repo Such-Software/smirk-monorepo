@@ -1,3 +1,4 @@
+import type { BoundedReadOptions } from '../api/client';
 /**
  * MessagingProvider seam: the messaging plane (identity + encrypted delivery),
  * parallel to the ChainProvider seam. Nostr is the default (and interop
@@ -40,7 +41,7 @@ export interface MessagingProvider {
    * payload, not DM text. Same 1059 rail, same relays. Resolves once at least one
    * relay accepts.
    */
-  publishWrap(params: { wrap: GiftWrapEvent; relays: string[] }): Promise<void>;
+  publishWrap(params: { wrap: GiftWrapEvent; relays: string[]; options?: BoundedReadOptions }): Promise<void>;
 
   /**
    * Subscribe to incoming direct messages for `identity` on `relays`. Each

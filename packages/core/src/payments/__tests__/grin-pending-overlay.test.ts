@@ -278,3 +278,17 @@ test('overlay adapter persists across load/save through the store', async () => 
   const reopened = new GrinPendingOverlay(store);
   assert.equal(await reopened.nextChildIndex(), 4);
 });
+
+test('Broadcast and uncertain-retry metadata updates preserve prior input holds and outputs', () => {
+  const held = addPendingEntry(EMPTY_GRIN_PENDING, 'same-exchange', {
+    spentCommits: ['public-input'], change: { commit: 'public-change', value: 42 },
+  }, 100);
+  const marked = addPendingEntry(held, 'same-exchange', { broadcast: true }, 101);
+  assert.ok(selectablePendingSpentSet(marked).has('public-input'));
+  assert.ok(marked.entries['same-exchange']?.change?.commit === 'public-change');
+  const repeated = addPendingEntry(marked, 'same-exchange', { incoming: { commit: 'public-incoming', value: 17 } }, 102);
+  assert.ok(selectablePendingSpentSet(repeated).has('public-input'));
+  assert.ok(repeated.entries['same-exchange']?.broadcast);
+  assert.ok(repeated.entries['same-exchange']?.change?.value === 42);
+  assert.ok(repeated.entries['same-exchange']?.incoming?.value === 17);
+});

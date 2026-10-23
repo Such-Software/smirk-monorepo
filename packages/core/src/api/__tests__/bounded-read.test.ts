@@ -111,3 +111,77 @@ test('empty transport chunks do not accumulate retained chunk copies', async () 
     assert.equal(emptyCopies, 0);
   }, async () => response(chunks));
 });
+
+test('Captured authority refuses before dispatch and cancels a body received after revocation', async () => {
+  const client = new ApiClient('https://public-test.invalid');
+  let calls = 0, cancelled = false;
+  await fakeFetch(async () => {
+    const before = await client.request('/bounded', { boundedRead: options(new AbortController(), {
+      assertCurrent: () => { throw new Error('synthetic authority revoked'); },
+    }) });
+    assert.ok(before.code === 'BOUNDED_AUTHORITY_CHANGED');
+    assert.ok(calls === 0);
+    let checks = 0;
+    const after = await client.request('/bounded', { boundedRead: options(new AbortController(), {
+      assertCurrent: () => { if (++checks > 1) throw new Error('synthetic authority revoked'); },
+    }) });
+    assert.ok(after.code === 'BOUNDED_AUTHORITY_CHANGED');
+    assert.ok(after.data === undefined);
+    assert.ok(cancelled);
+  }, async () => {
+    calls++;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(bytes('{"public":true}')); },
+      cancel() { cancelled = true; },
+    }));
+  });
+});
+
+test('Bounded Grin broadcast aborts a withheld response body without retrying the POST', async () => {
+  const { SmirkApi } = await import('../index');
+  const { createChainProviders } = await import('../../chain/registry');
+  const client = new SmirkApi('https://public-test.invalid');
+  const provider = createChainProviders(client).grin();
+  const controller = new AbortController();
+  let entered!: () => void;
+  const reading = new Promise<void>(resolve => { entered = resolve; });
+  let calls = 0, cancelled = false;
+  await fakeFetch(async () => {
+    const pending = provider.broadcast({ tx: { offset: 'synthetic-public-transaction' } }, options(controller));
+    await reading;
+    controller.abort();
+    const result = await pending;
+    assert.ok(result.code === 'BOUNDED_ABORTED' && result.data === undefined);
+    assert.ok(calls === 1 && cancelled);
+  }, async (_url, request) => {
+    calls++; assert.ok(request?.method === 'POST');
+    return new Response(new ReadableStream<Uint8Array>({
+      pull() { entered(); return new Promise<void>(() => undefined); },
+      cancel() { cancelled = true; },
+    }));
+  });
+});
+
+test('Scoped social lookup and funding methods are single bounded attempts and reject stale authority', async () => {
+  const { SmirkApi } = await import('../index');
+  const client = new SmirkApi('https://public-test.invalid');
+  let calls = 0;
+  const run = [
+    (read: ReturnType<typeof options>) => client.lookupSmirkName('public-fixture', read),
+    (read: ReturnType<typeof options>) => client.lookupSocial('fixture', 'public-fixture', read),
+    (read: ReturnType<typeof options>) => client.createSocialTip({ asset: 'grin', amount: 42, is_public: true,
+      encrypted_key: 'public-invalid-fixture', tip_address: 'public-invalid-commitment' } as never, read),
+    (read: ReturnType<typeof options>) => client.attachSocialTipFunding('public-tip', 'public-funding', read),
+  ];
+  await fakeFetch(async () => {
+    for (const call of run) {
+      const before = calls;
+      const refused = await call(options(new AbortController(), { assertCurrent: () => { throw new Error('Synthetic authority revoked'); } }));
+      assert.equal(refused.code, 'BOUNDED_AUTHORITY_CHANGED');
+      assert.equal(calls, before);
+      const result = await call(options(new AbortController()));
+      assert.equal(result.status, 503);
+      assert.equal(calls, before + 1, 'one authorized attempt cannot enter the default retry path');
+    }
+  }, async () => { calls++; return response([bytes('{"error":"synthetic refusal"}')], 503); });
+});

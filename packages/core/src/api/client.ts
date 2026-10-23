@@ -47,6 +47,8 @@ export interface BoundedReadOptions {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
+  /** Captured operation authority, checked before dispatch and after each await. */
+  readonly assertCurrent?: () => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -255,12 +257,16 @@ export class ApiClient {
     const startedAt = performance.now();
     const controller = new AbortController();
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let responseBody: ReadableStream<Uint8Array> | null | undefined;
     let failure = 'BOUNDED_ABORTED';
     let rejectAbort!: (reason: Error) => void;
     const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
     // Keep the rejection handled even when cancellation precedes the first await.
     void aborted.catch(() => {});
-    const cancelReader = () => { if (reader) void reader.cancel().catch(() => {}); };
+    const cancelReader = () => {
+      if (reader) void reader.cancel().catch(() => {});
+      else if (responseBody) void responseBody.cancel().catch(() => {});
+    };
     const onInternalAbort = () => { cancelReader(); rejectAbort(new Error(failure)); };
     const onCallerAbort = () => { failure = 'BOUNDED_ABORTED'; controller.abort(); };
     controller.signal.addEventListener('abort', onInternalAbort, { once: true });
@@ -270,6 +276,8 @@ export class ApiClient {
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string>) };
     if (accessToken && !headers['Authorization']) headers['Authorization'] = `Bearer ${accessToken}`;
     const check = () => {
+      try { read.assertCurrent?.(); }
+      catch { failure = 'BOUNDED_AUTHORITY_CHANGED'; controller.abort(); }
       if (performance.now() - startedAt >= read.timeoutMs) { failure = 'BOUNDED_TIMEOUT'; controller.abort(); }
       if (controller.signal.aborted) throw new Error(failure);
     };
@@ -282,6 +290,7 @@ export class ApiClient {
         if (controller.signal.aborted && response.body) void response.body.cancel().catch(() => {});
       }, () => {});
       const response = await Promise.race([pending, aborted]);
+      responseBody = response.body;
       check();
       if (response.status === 401 && accessToken !== null && headers['Authorization'] === `Bearer ${accessToken}` &&
           (options.method ?? 'GET').toUpperCase() === 'GET') setRejectedToken(accessToken);

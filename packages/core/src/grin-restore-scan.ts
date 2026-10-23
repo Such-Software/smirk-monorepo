@@ -13,7 +13,7 @@
  * live run (rc-11599).
  */
 
-import type { ApiResponse } from './api/client';
+import type { ApiResponse, BoundedReadOptions } from './api/client';
 import type { GrinScanResult } from './chain/types';
 import { loadCapabilities, type CapabilitiesApi } from './api/capabilities-cache';
 import type { GrinChainProvider } from './chain/provider';
@@ -93,12 +93,16 @@ export async function pricedGrinScan(
   rewindHash: string,
   restorePolicy: RestorePowPolicy | null | undefined,
   selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  readOptions?: BoundedReadOptions,
 ): Promise<PricedGrinScan> {
   selection?.assertCurrent?.();
-  const height = await grin.getHeight();
+  readOptions?.assertCurrent?.();
+  const height = await grin.getHeight(readOptions);
+  readOptions?.assertCurrent?.();
   selection?.assertCurrent?.();
   const tip = height.data?.height ?? 0;
   const params = await grinScanParams(rewindHash, tip, restorePolicy, selection);
+  readOptions?.assertCurrent?.();
   if (!params) {
     return {
       height,
@@ -109,7 +113,9 @@ export async function pricedGrinScan(
     };
   }
   selection?.assertCurrent?.();
-  return { height, scan: await grin.scan(params) };
+  const scan = await grin.scan(params, readOptions);
+  readOptions?.assertCurrent?.();
+  return { height, scan };
 }
 
 /**
@@ -126,7 +132,13 @@ export async function pricedGrinScan(
  * restore pricing and prices nothing, so that maps to an empty policy, which
  * {@link grinScanParams} treats as free.
  */
-export async function loadGrinRestorePolicy(api: CapabilitiesApi): Promise<RestorePowPolicy | null> {
+export async function loadGrinRestorePolicy(api: CapabilitiesApi, readOptions?: BoundedReadOptions): Promise<RestorePowPolicy | null> {
+  if (readOptions !== undefined) {
+    readOptions.assertCurrent?.();
+    const response = await (api as CapabilitiesApi & { getCapabilities(read?: BoundedReadOptions): ReturnType<CapabilitiesApi['getCapabilities']> }).getCapabilities(readOptions);
+    readOptions.assertCurrent?.();
+    return response.data ? response.data.restore ?? {} : null;
+  }
   const caps = (await loadCapabilities(api)) ?? (await loadCapabilities(api, { force: true }));
   if (!caps) return null;
   return caps.restore ?? {};

@@ -102,3 +102,6 @@ export * from './types';
 // Bounded wallet LTC spend interface. Installation policy and constructors stay internal.
 export { createLtcSpendPlan, validateSignedLtcPlan, assertLtcSpendLease, LtcLedgerRefusal } from './payments/utxo-spend-ledger';
 export type { LtcSpendPlan, LtcSpendLease, LtcSpendOperation } from './payments/utxo-spend-ledger';
+
+// UI receives locators and public exchange summaries, never sealed record payloads.
+export type { GrinSessionRef, GrinSessionSummary } from './payments/grin-session';

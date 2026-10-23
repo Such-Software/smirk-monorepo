@@ -1,3 +1,4 @@
+import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 /**
  * SendWizard: Send flow with a Compose step (amount / fee tier / Max
  * sweep) and a separate Review step.
@@ -71,16 +72,15 @@ export interface SendFields extends Record<string, unknown> {
   /** S1 slatepack armored string the user displays/copies to recipient. */
   grinArmoredOutgoing?: string;
   /** Opaque sender context JSON: passed back to `onGrinFinalize`. */
-  grinSenderContextJson?: string;
   /** Slate UUID for backend bookkeeping. */
   grinSlateId?: string;
+  grinSessionRef?: GrinSessionRef;
+  grinPhase?: GrinSessionSummary['phase'];
   /** Backend relay entry id, set when recipient is a Smirk user. */
   grinRelayId?: string;
   /** Serialized GrinUnspentOutput[] used to fund this send: needed at
    *  finalize to build the broadcastable tx bytes. */
-  grinSenderInputsJson?: string;
   /** Serialized GrinChangeOutputInfo, present iff this tx has change. */
-  grinChangeOutputJson?: string;
   /** Last paste/finalize error to surface in the Exchange step. */
   grinExchangeError?: string;
   /** S2 slatepack pre-pasted by the Inbox dispatcher (when the user
@@ -267,12 +267,13 @@ export interface SendWizardProps {
    * excess. Returns the slate id (used as Grin's "txid") + the
    * on-chain kernel commitment.
    */
+  onGrinContinue?: (ref: GrinSessionRef) => Promise<GrinFinalizeOutcome>;
+  onGrinRetry?: (ref: GrinSessionRef) => Promise<GrinFinalizeOutcome>;
+  onGrinMigrate?: () => Promise<GrinSessionSummary>;
+  onGrinResume?: (ref: GrinSessionRef) => Promise<GrinSessionSummary>;
   onGrinFinalize?: (args: {
     s2: string;
-    senderContextJson: string;
-    senderInputsJson: string;
-    changeOutputJson: string | undefined;
-    relayId: string | undefined;
+    sessionRef: GrinSessionRef;
   }) => Promise<GrinFinalizeOutcome>;
 
   /**
@@ -280,8 +281,7 @@ export interface SendWizardProps {
    * deletes relay entry if any, marks tx cancelled.
    */
   onGrinCancel?: (args: {
-    slateId: string;
-    relayId: string | undefined;
+    sessionRef: GrinSessionRef;
   }) => Promise<void>;
 
   onExit: () => void;
@@ -294,12 +294,8 @@ export interface GrinBuildSlateResult {
   slate_id: string;
   /** Armored slatepack to display to the user. */
   armored: string;
-  /** Opaque JSON the wizard persists for the finalize step. */
-  sender_context_json: string;
-  /** Serialized GrinUnspentOutput[]. */
-  sender_inputs_json: string;
-  /** Serialized GrinChangeOutputInfo. Omitted/empty when no change. */
-  change_output_json?: string;
+  sessionRef: GrinSessionRef;
+  phase: GrinSessionSummary['phase'];
   /** Backend relay id, set whenever the slatepack was posted to the
    *  Smirk relay. The relay accepts any well-formed slatepack; whether
    *  the recipient (a registered Smirk user vs. an external wallet)
@@ -316,6 +312,7 @@ export type GrinBuildSlateOutcome = GrinBuildSlateResult | { ok: false; error: s
 
 export interface GrinFinalizeResult {
   ok: true;
+  phase: GrinSessionSummary['phase'];
   slate_id: string;
   /** 33-byte kernel commitment hex: Grin's analog of a txid. */
   kernel_excess_hex: string;
@@ -331,6 +328,22 @@ const AUTO_DISMISS_SECS = 12;
 export function SendWizard(props: SendWizardProps) {
   const wizard = useWizard<SendFields>(WIZARD_ID, {});
   const fields = wizard.fields;
+
+  const [grinLoaded, setGrinLoaded] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (!fields.grinSessionRef) { setGrinLoaded(true); return; }
+    setGrinLoaded(false);
+    const ref = fields.grinSessionRef;
+    void (async () => {
+      if (!props.onGrinResume) throw new Error('Saved Grin exchange cannot be opened.');
+      const saved = await props.onGrinResume(ref);
+      if (!live) return;
+      await wizard.patchFields({ grinArmoredOutgoing: saved.armored, grinFeeAtomic: saved.fee, grinPhase: saved.phase });
+      if (live) setGrinLoaded(true);
+    })().catch(() => { if (live) setOpenError('Saved Grin state is preserved but could not be opened.'); });
+    return () => { live = false; };
+  }, [fields.grinSessionRef?.namespace, fields.grinSessionRef?.slateId]);
 
   const [ready, setReady] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -349,7 +362,7 @@ export function SendWizard(props: SendWizardProps) {
   }, []);
 
   if (openError) return <div><FieldError>{openError}</FieldError><Button onClick={props.onExit}>Close</Button></div>;
-  if (!ready || !wizard.active) {
+  if (!ready || !wizard.active || (fields.grinSessionRef && !grinLoaded)) {
     return <FullPageStatus>Loading…</FullPageStatus>;
   }
 
@@ -490,18 +503,29 @@ export function SendWizard(props: SendWizardProps) {
         fields.toAddress !== undefined &&
         fields.amountText !== undefined &&
         mustGetAsset(fields.fromAssetId).family.family === 'mimblewimble' && (
-          <GrinExchange
+          ((fields.grinLegacyPending || fields.grinLegacyPreserved) ? <div><FieldError>{fields.grinLegacyPreserved ? 'This saved exchange is preserved for inspection. Its earlier signing history is unknown.' : 'This saved exchange needs verified migration. Its original state is preserved.'}</FieldError>
+            {!fields.grinLegacyPreserved && props.onGrinMigrate && <Button testid="grin-migrate" onClick={() => { void props.onGrinMigrate!().catch(() => setOpenError('The original exchange was preserved. Wallet ownership or storage could not be verified.')); }}>Preserve saved exchange</Button>}</div> : ['response_bound', 'signed', 'submission_intent', 'submission_unknown', 'submitted'].includes(fields.grinPhase ?? '') ?
+            <div data-testid="grin-status"><p>{fields.grinPhase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.grinPhase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : 'Submission is unknown. The exact transaction and input hold are preserved.'}</p>
+              {fields.grinSessionRef && props.onGrinContinue && fields.grinPhase === 'response_bound' && <Button testid="grin-continue" onClick={async () => {
+                const result = await props.onGrinContinue!(fields.grinSessionRef!);
+                if (result.ok) await wizard.patchFields({ grinPhase: result.phase, lastTxid: result.kernel_excess_hex });
+                else await wizard.patchFields({ grinExchangeError: result.error });
+              }}>Finish retained response</Button>}
+              {fields.grinSessionRef && props.onGrinRetry && fields.grinPhase !== 'submitted' && fields.grinPhase !== 'response_bound' && <Button testid="grin-retry" onClick={async () => {
+                const result = await props.onGrinRetry!(fields.grinSessionRef!);
+                if (result.ok) await wizard.patchFields({ grinPhase: result.phase, lastTxid: result.kernel_excess_hex });
+                else await wizard.patchFields({ grinExchangeError: result.error });
+              }}>Retry exact transaction</Button>}
+              {fields.grinExchangeError && <FieldError>{fields.grinExchangeError}</FieldError>}
+            </div> : <GrinExchange
             assetId={fields.fromAssetId}
             toAddress={fields.toAddress}
             amountText={fields.amountText}
             parseAmount={props.parseAmount}
             {...(props.resolveUsdPrice ? { resolveUsdPrice: props.resolveUsdPrice } : {})}
             {...(fields.grinArmoredOutgoing ? { armoredOutgoing: fields.grinArmoredOutgoing } : {})}
-            {...(fields.grinSenderContextJson ? { senderContextJson: fields.grinSenderContextJson } : {})}
             {...(fields.grinSlateId ? { slateId: fields.grinSlateId } : {})}
             {...(fields.grinRelayId ? { relayId: fields.grinRelayId } : {})}
-            {...(fields.grinSenderInputsJson ? { senderInputsJson: fields.grinSenderInputsJson } : {})}
-            {...(fields.grinChangeOutputJson ? { changeOutputJson: fields.grinChangeOutputJson } : {})}
             {...(fields.grinExchangeError ? { error: fields.grinExchangeError } : {})}
             {...(fields.grinPastedS2 ? { pastedS2: fields.grinPastedS2 } : {})}
             {...(typeof fields.grinFeeAtomic === 'number'
@@ -518,12 +542,8 @@ export function SendWizard(props: SendWizardProps) {
               if (result.ok) {
                 await wizard.patchFields({
                   grinArmoredOutgoing: result.armored,
-                  grinSenderContextJson: result.sender_context_json,
+                  grinSessionRef: result.sessionRef, grinPhase: result.phase,
                   grinSlateId: result.slate_id,
-                  grinSenderInputsJson: result.sender_inputs_json,
-                  ...(result.change_output_json
-                    ? { grinChangeOutputJson: result.change_output_json }
-                    : {}),
                   ...(result.relay_id ? { grinRelayId: result.relay_id } : {}),
                   ...(result.fee_atomic !== undefined
                     ? { grinFeeAtomic: result.fee_atomic }
@@ -542,7 +562,7 @@ export function SendWizard(props: SendWizardProps) {
                   error: 'Grin finalize unavailable: no onGrinFinalize callback wired',
                 };
               }
-              if (!fields.grinSenderContextJson || !fields.grinSenderInputsJson) {
+              if (!fields.grinSessionRef) {
                 return {
                   ok: false,
                   error: 'Missing sender state — was the wizard reset mid-flow?',
@@ -550,44 +570,37 @@ export function SendWizard(props: SendWizardProps) {
               }
               const result = await props.onGrinFinalize({
                 s2,
-                senderContextJson: fields.grinSenderContextJson,
-                senderInputsJson: fields.grinSenderInputsJson,
-                changeOutputJson: fields.grinChangeOutputJson,
-                relayId: fields.grinRelayId,
+                sessionRef: fields.grinSessionRef,
               });
               if (result.ok) {
                 // Use kernel_excess as the on-chain identifier shown on
                 // the Done step. Grin block explorers index by kernel.
                 await wizard.patchFields({
-                  lastTxid: result.kernel_excess_hex,
+                  lastTxid: result.kernel_excess_hex, grinPhase: result.phase,
                   grinExchangeError: '',
                 });
-                await wizard.goToStep(TOTAL_STEPS);
+                if (result.phase === 'submitted') await wizard.goToStep(TOTAL_STEPS);
               } else {
                 await wizard.patchFields({ grinExchangeError: result.error });
               }
               return result;
             }}
             onCancel={async () => {
-              if (props.onGrinCancel && fields.grinSlateId) {
+              if (props.onGrinCancel && fields.grinSessionRef) {
                 await props.onGrinCancel({
-                  slateId: fields.grinSlateId,
-                  relayId: fields.grinRelayId,
+                  sessionRef: fields.grinSessionRef,
                 });
               }
               // Clear the Grin-specific persisted state before exiting.
               await wizard.patchFields({
                 grinArmoredOutgoing: '',
-                grinSenderContextJson: '',
                 grinSlateId: '',
                 grinRelayId: '',
-                grinSenderInputsJson: '',
-                grinChangeOutputJson: '',
                 grinExchangeError: '',
               });
               await exit(wizard, props.onExit);
             }}
-          />
+          />)
         )}
     </div>
   );
@@ -1986,7 +1999,7 @@ function GrinExchange(props: GrinExchangeProps) {
       >
         Paste their signed response
       </div>
-      <textarea
+      <textarea data-testid="grin-response"
         value={s2Text}
         onInput={(e) => setS2Text((e.target as HTMLTextAreaElement).value)}
         placeholder="BEGINSLATEPACK…"

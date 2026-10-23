@@ -576,3 +576,80 @@ fn compact_send_preflight_rejects_mutations_and_canonicalizes_only_verified_lega
     validate(final_tx.tx_json);
     validate_binary(&final_tx.tx_bytes);
 }
+
+#[test]
+fn legacy_ownership_verification_preserves_keys_and_refuses_foreign_or_changed_context() {
+    let ext = master();
+    let selected = input(&ext);
+    assert!(grin_ext::wallet_flows::verify_output(&ext, None, &selected));
+    assert!(!grin_ext::wallet_flows::verify_output(
+        &master(),
+        None,
+        &selected
+    ));
+    let mut changed_input = selected.clone();
+    changed_input.amount += 1;
+    assert!(!grin_ext::wallet_flows::verify_output(
+        &ext,
+        None,
+        &changed_input
+    ));
+    let original = create_invoice(&CreateInvoiceParams {
+        extended_private_key: ext,
+        amount: AMOUNT,
+        fee: FEE,
+        kernel_features: KernelFeatures::Plain { fee: FEE },
+        output_path: [0, 0, 4, 0],
+        kernel_offset: random_secret_nonce(),
+        receiver_kernel_nonce: random_secret_nonce(),
+        bp_rewind_nonce: random_secret_nonce(),
+        bp_private_nonce: random_secret_nonce(),
+        slate_id: None,
+    })
+    .unwrap();
+    let own = grin_ext::wallet_flows::ChangeOutputInfo {
+        path: original.output.path,
+        amount: original.output.amount,
+        commitment: original.output.commitment,
+        proof: original.output.proof.clone(),
+    };
+    let context = serde_json::to_string(&original.context).unwrap();
+    assert!(grin_ext::wallet_flows::verify_legacy_session(
+        &ext,
+        None,
+        &original.slate,
+        &context,
+        &[],
+        Some(&own)
+    )
+    .unwrap());
+    assert!(!grin_ext::wallet_flows::verify_legacy_session(
+        &master(),
+        None,
+        &original.slate,
+        &context,
+        &[],
+        Some(&own)
+    )
+    .unwrap());
+    let mut wrong = original.context.clone();
+    wrong.kernel_nonce = random_secret_nonce();
+    assert!(!grin_ext::wallet_flows::verify_legacy_session(
+        &ext,
+        None,
+        &original.slate,
+        &serde_json::to_string(&wrong).unwrap(),
+        &[],
+        Some(&own)
+    )
+    .unwrap());
+    assert!(!grin_ext::wallet_flows::verify_legacy_session(
+        &ext,
+        None,
+        &original.slate,
+        &context,
+        &[],
+        None
+    )
+    .unwrap());
+}

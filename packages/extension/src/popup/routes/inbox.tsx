@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { api, assertRestoreAssetReady, nostrKeySource, type RestoreContext, type UnlockedWallet } from '@smirk/core';
+import { api, assertRestoreAssetReady, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   InboxTab,
   useRoute,
@@ -393,7 +393,6 @@ export function PasteTipLinkScreen({
 export function InboxRouter({
   wallet,
   restoreContext,
-  userId,
   inbox,
   tips,
   onRefresh,
@@ -478,19 +477,7 @@ export function InboxRouter({
     void copyText(slatepack).catch(() => undefined);
     void navigate('home/send');
   };
-  // Drop a row from the relay. Backend marks the entry cancelled; our 30s poll
-  // picks up the removal.
-  //
-  // A `pending_to_finalize` row is an in-flight send we initiated but have NOT
-  // broadcast yet (we're waiting on the recipient's S2 / to finalize). The
-  // overlay reserves this send's inputs + change index AT BUILD TIME
-  // (startGrinSend), so cancelling the row must ALSO free those reserved inputs
-  // or they stay excluded from selection until the 7-day age-out (stuck funds).
-  // cancelInboxItem does exactly that; it calls the overlay's pre-broadcast
-  // remove() (which refuses to free an already-broadcast tx's inputs) before
-  // cancelling on the transport. (The old custodial
-  // unlockGrinOutputs/updateGrinTransaction calls hit dead v3 endpoints and are
-  // gone.)
+  // Cancellation consults the sealed local phase. Relay expiry cannot release holds.
   const handleCancel = async (item: InboxItem) => {
     assertGrinReady();
     // Don't silently swallow: if we can't cancel this row (backend ownership
@@ -499,18 +486,12 @@ export function InboxRouter({
     // it. Routes over the item's transport: a Nostr item (relayId packs the
     // counterparty) gift-wraps a cancel back to the sender; a backend item hits
     // the relay cancel endpoint.
-    const mnemonic = nostrKeySource(wallet);
-    if (!mnemonic) {
-      window.alert("Couldn't cancel: wallet is locked");
-      return;
-    }
-    const cancelRes = await cancelInboxItem({ relayId: item.relayId, userId, mnemonic,
-      beforeSign: async () => {
+    const cancelRes = await cancelInboxItem({ relayId: item.relayId,
+      beforeCancel: async () => {
         assertGrinReady();
-        await authorizeOperation('sign', wallet, 'Cancel this Grin exchange');
-        assertGrinReady();
+        await authorizeOperation('sign', wallet, 'Cancel this unsigned Grin exchange');
+        assertOperationSession(wallet); assertGrinReady();
       },
-      assertSession: () => { assertOperationSession(wallet); assertGrinReady(); },
     });
     assertGrinReady();
     if (cancelRes.error) {

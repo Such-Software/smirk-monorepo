@@ -30,6 +30,12 @@ export interface ChainProviderRegistry {
   setGrin(provider: GrinChainProvider): void;
 }
 
+const grinGenerations = new WeakMap<object, number>();
+/** Routing epoch includes replacement and A-B-A changes. */
+export function grinProviderGeneration(registry: ChainProviderRegistry): number | undefined {
+  return grinGenerations.get(registry);
+}
+
 const utxoGenerations = new WeakMap<object, Record<UtxoAsset, number>>();
 /** SDK routing epoch only. Unknown registry objects have no admitted generation. */
 export function utxoProviderGeneration(registry: ChainProviderRegistry, asset: UtxoAsset): number | undefined {
@@ -63,10 +69,15 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
       lws[asset] = provider;
     },
     setGrin: (provider) => {
+      if (grin === provider) return;
+      const next = (grinGenerations.get(registry) ?? 0) + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('Grin provider generation exhausted');
+      grinGenerations.set(registry, next);
       grin = provider;
     },
   };
   utxoGenerations.set(registry, generations);
+  grinGenerations.set(registry, 0);
   return registry;
 }
 

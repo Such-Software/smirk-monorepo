@@ -1,3 +1,4 @@
+import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 /**
  * GrinPayInvoiceWizard: payer-side flow for an inbound I1 invoice.
  *
@@ -40,6 +41,8 @@ export function grinPayInvoiceDone(state: WizardState): boolean {
 export interface GrinPayInvoiceFields extends Record<string, unknown> {
   /** I1 slatepack from the receiver. Pasted or pre-seeded by the popup
    *  dispatcher when it parses a clipboard slatepack with sta=I1. */
+  sessionRef?: GrinSessionRef;
+  quoteId?: string;
   armoredIncoming?: string;
   /** Backend relay id when the I1 came from a `pending_to_sign` Inbox
    *  row. The popup posts I2 back via signGrinSlatepack when set. */
@@ -57,6 +60,7 @@ export interface GrinPayInvoiceFields extends Record<string, unknown> {
 
 export interface GrinPayInvoiceSignResult {
   ok: true;
+  sessionRef: GrinSessionRef;
   slate_id: string;
   i2_armored: string;
   amount_atomic: string;
@@ -67,16 +71,20 @@ export type GrinPayInvoiceSignOutcome =
 
 export interface GrinPayInvoiceWizardProps {
   assetId: string;
+  onCancelPrepared?: (ref: GrinSessionRef) => Promise<void>;
+  onResume?: (ref: GrinSessionRef) => Promise<GrinSessionSummary>;
   /** Inspect the pasted I1: return amount/fee/slate id for the
    *  confirm step. Implemented in the shell because slate parsing
    *  needs the wasm bundle. */
-  onInspect: (i1Armored: string) =>
-    | { ok: true; sta: string; amount: number; fee: number; slate_id: string }
-    | { ok: false; error: string };
-  /** Sign the I1: select inputs, lock outputs server-side, build I2,
+  onInspect: (i1Armored: string, relayId?: string) => Promise<
+    | { ok: true; sta: string; amount: number; fee: number; slate_id: string; sessionRef: GrinSessionRef; quoteId: string }
+    | { ok: false; error: string }>;
+  /** Sign the I1 using approved inputs and fee, retain local holds, cache I2,
    *  optionally post I2 back through the relay. */
   onSign: (args: {
-    i1Armored: string;
+    sessionRef: GrinSessionRef;
+    quoteId: string;
+    approvedFee: number;
     relayId?: string;
   }) => Promise<GrinPayInvoiceSignOutcome>;
   onReadClipboard?: () => Promise<string>;
@@ -88,11 +96,28 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
   const wizard = useWizard<GrinPayInvoiceFields>(WIZARD_ID, {});
   const fields = wizard.fields;
 
+  const [loaded, setLoaded] = useState(false);
+  const [resumeError, setResumeError] = useState('');
+  useEffect(() => {
+    let live = true;
+    if (!fields.sessionRef) { setLoaded(true); return; }
+    setLoaded(false);
+    void (async () => {
+      if (!props.onResume) throw new Error();
+      const saved = await props.onResume(fields.sessionRef!);
+      if (!live) return;
+      if (saved.phase === 'reply_committed') await wizard.patchFields({ armoredOutgoing: saved.armored });
+      if (saved.phase === 'responder_prepared' && wizard.step >= 2) await wizard.goToStep(1);
+      if (live) setLoaded(true);
+    })().catch(() => { if (live) setResumeError('Saved Grin state is preserved but could not be opened.'); });
+    return () => { live = false; };
+  }, [fields.sessionRef?.namespace, fields.sessionRef?.slateId]);
   useEffect(() => {
     if (!wizard.active) void wizard.start();
   }, [wizard]);
 
-  if (!wizard.active) {
+  if (resumeError) return <p data-testid="grin-status">{resumeError}</p>;
+  if (!wizard.active || (fields.sessionRef && !loaded)) {
     return <FullPage>Loading…</FullPage>;
   }
 
@@ -118,6 +143,7 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
       <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
         <button
           onClick={async () => {
+            if (fields.sessionRef && !fields.armoredOutgoing) await props.onCancelPrepared?.(fields.sessionRef);
             await wizard.cancel();
             props.onExit();
           }}
@@ -137,7 +163,7 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
           initialValue={fields.armoredIncoming ?? ''}
           {...(props.onReadClipboard ? { onReadClipboard: props.onReadClipboard } : {})}
           onContinue={async (armored) => {
-            const inspected = props.onInspect(armored);
+            const inspected = await props.onInspect(armored, fields.relayId);
             if (!inspected.ok) {
               await wizard.patchFields({ signError: inspected.error });
               return;
@@ -150,6 +176,7 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
             }
             await wizard.patchFields({
               armoredIncoming: armored,
+              sessionRef: inspected.sessionRef, quoteId: inspected.quoteId,
               inspectedAmount: inspected.amount,
               inspectedFee: inspected.fee,
               inspectedSlateId: inspected.slate_id,
@@ -171,6 +198,7 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
             await wizard.next();
           }}
           onCancel={async () => {
+            if (fields.sessionRef) await props.onCancelPrepared?.(fields.sessionRef);
             await wizard.cancel();
             props.onExit();
           }}
@@ -186,11 +214,12 @@ export function GrinPayInvoiceWizard(props: GrinPayInvoiceWizardProps) {
           {...(fields.signError ? { error: fields.signError } : {})}
           onSign={async () => {
             const result = await props.onSign({
-              i1Armored: fields.armoredIncoming!,
+              sessionRef: fields.sessionRef!, quoteId: fields.quoteId!, approvedFee: fields.inspectedFee!,
               ...(fields.relayId ? { relayId: fields.relayId } : {}),
             });
             if (result.ok) {
               await wizard.patchFields({
+                sessionRef: result.sessionRef,
                 armoredOutgoing: result.i2_armored,
                 signError: '',
               });
@@ -265,7 +294,7 @@ function Paste({
         payment.
       </div>
 
-      <textarea
+      <textarea data-testid="grin-incoming"
         value={text}
         onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
         placeholder="BEGINSLATEPACK.&#10;…&#10;ENDSLATEPACK."
@@ -322,7 +351,8 @@ function Confirm({
       <div style={{ fontSize: 12, color: 'var(--smirk-fg-muted)', marginBottom: 14 }}>
         Confirm you want to pay this invoice. After signing, the slatepack
         goes back to the requester to finalize and broadcast. Your funds
-        are locked until they finalize or the relay row expires (~7 days).
+        remain reserved in this wallet while the signed payment is unresolved.
+        Expiry of a relay message does not cancel the payment.
       </div>
 
       <div
@@ -346,7 +376,7 @@ function Confirm({
         <button onClick={onCancel} style={secondaryBtn}>
           Cancel
         </button>
-        <Button onClick={onPay}>Pay 🔓</Button>
+        <Button testid="grin-approve-fee" onClick={onPay}>Pay 🔓</Button>
       </div>
     </div>
   );
@@ -412,8 +442,8 @@ function SignAndReply({
       <div>
         <h2 style={titleStyle}>Signing payment…</h2>
         <FullPage>
-          Selecting inputs, locking outputs, signing your half of the
-          kernel.
+          Preparing the approved payment, retaining input holds, and signing
+          your half of the kernel.
         </FullPage>
       </div>
     );
@@ -477,12 +507,12 @@ function SignAndReply({
         <div
           style={{
             fontSize: 11,
-            color: 'var(--smirk-positive)',
+            color: 'var(--smirk-fg-muted)',
             marginTop: 6,
           }}
         >
-          Reply posted to the Smirk relay — the requester will see it in
-          their "To finalize" inbox.
+          Automatic delivery is not confirmed here. Copy this exact reply
+          to the counterparty if they have not received it.
         </div>
       )}
 
@@ -521,7 +551,7 @@ function Done({
       )}
       {amountAtomic && (
         <div style={{ fontSize: 11, color: 'var(--smirk-fg-muted)', marginBottom: 16 }}>
-          paid: {amountAtomic} nano{ticker.toLowerCase()}
+          approved: {amountAtomic} nano{ticker.toLowerCase()}
         </div>
       )}
       <Button onClick={() => void onClose()}>Back to Inbox</Button>

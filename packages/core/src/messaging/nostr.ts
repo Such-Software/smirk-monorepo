@@ -1,3 +1,4 @@
+import type { BoundedReadOptions } from '../api/client';
 /**
  * Nostr MessagingProvider: the default adapter.
  *
@@ -95,7 +96,7 @@ const wrapWithPow = wrapSealWithPow;
 
 export class NostrMessagingProvider implements MessagingProvider {
   readonly kind = 'nostr';
-  constructor(private pool: Pick<SimplePool, 'publish' | 'querySync' | 'subscribeMany' | 'close'> = new SimplePool()) {}
+  constructor(private pool: Pick<SimplePool, 'publish' | 'querySync' | 'subscribeMany' | 'close'> & Partial<Pick<SimplePool, 'ensureRelay'>> = new SimplePool()) {}
   /** Relays we've touched, so `close()` can release them. */
   private relaysSeen = new Set<string>();
 
@@ -169,8 +170,46 @@ export class NostrMessagingProvider implements MessagingProvider {
     try { return normalizeDmNip05(JSON.parse(latest.content)?.nip05); } catch { return undefined; }
   }
 
-  async publishWrap({ wrap, relays }: { wrap: GiftWrapEvent; relays: string[] }): Promise<void> {
-    await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1]);
+  async publishWrap({ wrap, relays, options }: { wrap: GiftWrapEvent; relays: string[]; options?: BoundedReadOptions }): Promise<void> {
+    if (!options) { await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1]); return; }
+    if (!this.pool.ensureRelay || !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > 10_000)
+      throw new Error('Scoped relay publishing is unavailable');
+    const ensureRelay = this.pool.ensureRelay.bind(this.pool);
+    const attempts = [...new Set(relays)].map(async url => {
+      const cancellation = new AbortController();
+      const abort = () => cancellation.abort();
+      const timer = setTimeout(abort, options.timeoutMs);
+      options.signal.addEventListener('abort', abort, { once: true });
+      const current = () => {
+        options.assertCurrent?.();
+        if (options.signal.aborted || cancellation.signal.aborted) throw new Error('Slatepack publish cancelled or timed out');
+      };
+      let retire!: () => void;
+      const retired = new Promise<never>((_resolve, reject) => {
+        retire = () => reject(new Error('Slatepack publish cancelled or timed out'));
+        cancellation.signal.addEventListener('abort', retire, { once: true });
+      });
+      try {
+        current(); this.relaysSeen.add(url);
+        // The installed pool forwards abort into connection establishment. A late
+        // connection completion is checked again before publishing any envelope.
+        const relay = await Promise.race([ensureRelay(url, { connectionTimeout: options.timeoutMs, abort: cancellation.signal }), retired]);
+        current();
+        if (!relay.connected) throw new Error('Relay is not connected');
+        // Once dispatched, delivery may be uncertain. Retiring this wait does
+        // not retract an envelope already handed to the connected socket.
+        await Promise.race([relay.publish(wrap as unknown as Parameters<SimplePool['publish']>[1]), retired]);
+        current();
+      } finally {
+        clearTimeout(timer);
+        options.signal.removeEventListener('abort', abort);
+        cancellation.signal.removeEventListener('abort', retire);
+      }
+    });
+    const results = await Promise.allSettled(attempts);
+    options.assertCurrent?.();
+    if (options.signal.aborted || !results.some(result => result.status === 'fulfilled'))
+      throw new Error('Scoped relay publication was not acknowledged');
   }
 
   subscribeDms({
