@@ -309,8 +309,8 @@ fn compute(mut w: Workspace, input: SyntheticIntent, g: &Generators) -> Attempt 
             bk[n] = u8::conditional_select(&v0k[n], &uk[n], xi);
         }
         valid &= selected(v0_valid & e1.found & f1.found, uj_valid, xi);
-        hash_j.update(bj.as_ref());
-        hash_k.update(bk.as_ref());
+        hash_j.update(bj.as_slice());
+        hash_k.update(bk.as_slice());
     }
     let jhash: [u8; 32] = hash_j.finalize().into();
     let khash: [u8; 32] = hash_k.finalize().into();

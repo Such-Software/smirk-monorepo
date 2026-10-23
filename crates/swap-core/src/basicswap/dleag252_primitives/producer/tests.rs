@@ -129,9 +129,9 @@ fn dleag_synthetic_reproducibility_and_context_separation() {
     let input = fixture::input(&[42; 32], 0, 0).unwrap();
     let value = expanded(&input, 1, 0, &mut metrics);
     for label in 2..=10 {
-        assert!(value.as_ref() != expanded(&input, label, 0, &mut metrics).as_ref());
+        assert!(value.as_slice() != expanded(&input, label, 0, &mut metrics).as_slice());
     }
-    assert!(value.as_ref() != expanded(&input, 1, 1, &mut metrics).as_ref());
+    assert!(value.as_slice() != expanded(&input, 1, 1, &mut metrics).as_slice());
 }
 #[test]
 fn dleag_synthetic_public_wire_mutations_are_refused() {
@@ -323,8 +323,8 @@ fn dleag_synthetic_prf_matches_independent_hmac_input_encoding() {
         let inner_digest = Zeroizing::new(<[u8; 64]>::from(inner.finalize()));
         let mut outer = Sha512::new();
         outer.update(opad.as_ref());
-        outer.update(inner_digest.as_ref());
+        outer.update(inner_digest.as_slice());
         let expected = Zeroizing::new(<[u8; 64]>::from(outer.finalize()));
-        assert!(expected.as_ref() == expanded(&input, label, index, &mut metrics).as_ref());
+        assert!(expected.as_slice() == expanded(&input, label, index, &mut metrics).as_slice());
     }
 }
