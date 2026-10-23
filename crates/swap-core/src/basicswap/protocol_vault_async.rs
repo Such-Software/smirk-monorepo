@@ -33,6 +33,10 @@ pub(super) mod state_leader;
 pub(super) mod state_refund_bundle;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod state_v2;
+#[cfg(all(feature = "browser-protocol-store", target_arch = "wasm32"))]
+mod browser_store;
+#[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
+mod browser_fixture;
 mod store;
 #[cfg(test)]
 mod tests;

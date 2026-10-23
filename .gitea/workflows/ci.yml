@@ -511,6 +511,21 @@ jobs:
           npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-protocol-storage.ts packages/e2e/fixtures/basicswap-protocol-storage-worker.ts
           npm run test:basicswap-protocol-storage -w @smirk/e2e
 
+      - name: Rust protocol vault browser bridge (synthetic Chromium and Firefox)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          node --input-type=module -e 'import fs from "node:fs"; const m = await WebAssembly.compile(fs.readFileSync("target/basicswap-browser/swap_core_bg.wasm")); if (WebAssembly.Module.exports(m).some(e => /protocol_bridge|protocolvaultbridgefixture/.test(e.name))) throw new Error("Closed browser build exposes bridge fixture");'
+          node --test packages/e2e/scripts/basicswap-protocol-vault-bridge.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-protocol-vault-bridge.ts
+          cargo test --locked -p swap-core --features browser-protocol-store-fixtures --lib protocol_vault_async
+          cargo clippy --locked -p swap-core --features browser-protocol-store-fixtures --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features browser-protocol-store-fixtures,basicswap-native-follower,basicswap-native-leader,basicswap-own-offer --target wasm32-unknown-unknown
+          cargo build --locked --release -p swap-core --features browser-protocol-store-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-protocol-vault-bridge target/wasm32-unknown-unknown/release/swap_core.wasm
+          npm run test:basicswap-protocol-vault-bridge -w @smirk/e2e -- --pkg "$PWD/target/basicswap-protocol-vault-bridge"
+
       - name: BasicSwap browser E2E suite (fundless)
         run: |
           python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'

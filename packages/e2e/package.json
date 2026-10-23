@@ -21,6 +21,7 @@
     "test:basicswap-suite-guards": "node --test scripts/basicswap-suite.test.mjs scripts/basicswap-live-peer.test.mjs fixtures/basicswap-settlement-peer.test.mjs fixtures/basicswap-mainnet-budget.test.mjs",
     "test:basicswap-storage": "node scripts/basicswap-storage.mjs",
     "test:basicswap-protocol-storage": "node scripts/basicswap-protocol-storage.mjs",
+    "test:basicswap-protocol-vault-bridge": "node scripts/basicswap-protocol-vault-bridge.mjs",
     "test:basicswap-wasm": "node scripts/basicswap-wasm.mjs",
     "test:basicswap-runtime": "node scripts/basicswap-runtime.mjs",
     "test:basicswap-live-transport": "node scripts/basicswap-live-transport.mjs",

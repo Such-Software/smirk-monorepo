@@ -908,6 +908,19 @@ They cover cancellation, stale fences, malformed acknowledgements, uncertain
 writes and clock/session changes. They do not qualify filesystem or IndexedDB
 durability, browser suspension, process recovery or packaged wallet custody.
 
+The separate default-off `browser-protocol-store` feature binds that private core
+in the same browser realm to the protocol storage supervisor. Fixed imported
+host functions retain the actual JS grant; Rust imports its committed fence and
+checks exact epoch, namespace, operation ID, digest and owned byte copies. Host
+terminal cleanup outlives a canceled Rust await or outward cleanup timeout. The
+explicit `browser-protocol-store-fixtures` feature exercises real async-v1
+AEAD/CAS/readback with fixed Rust-only synthetic key material and public digests.
+Its headless Chromium/Firefox lane covers abort, unknown commit, cancellation,
+clock/session loss, two contexts and observation after restart. It does not admit
+wallet entropy, approval, production worker isolation, physical durability,
+authoring reopen, backup freshness or funding. Existing worker IPC and codecs are
+unchanged; no application imports this bridge.
+
 ### Closed native follower custody integration
 
 The optional `basicswap-native-follower` feature implements only the ordinary

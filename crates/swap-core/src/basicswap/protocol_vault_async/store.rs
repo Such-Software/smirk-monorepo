@@ -39,6 +39,12 @@ impl LeaseGrant {
         }
         None
     }
+    /// Import the exact committed platform fence after the adapter validates its
+    /// owned host receipt. A fresh Rust token would not identify that fence.
+    #[cfg(feature = "browser-protocol-store")]
+    pub(super) fn from_platform(namespace: Namespace, fence: [u8; 32]) -> Option<Self> {
+        (fence != [0; 32]).then_some(Self { namespace, fence })
+    }
     pub(super) fn namespace(&self) -> Namespace {
         self.namespace
     }

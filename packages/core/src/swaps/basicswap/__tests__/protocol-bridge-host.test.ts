@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { sha256 } from '@noble/hashes/sha256';
+import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
+import { createProtocolBridgeHost, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
+  compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+
+const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
+function make(generation = 1n) {
+  let time = 100; let current = true;
+  const abort = new AbortController();
+  const host = createProtocolBridgeHost(bytes(), bytes(), generation, { signal: abort.signal, validUntil: 1000,
+    now: () => time, assertCurrent() { if (!current) throw new Error('PRIVATE_CANARY'); } });
+  return { host, abort, time(n: number) { time = n; }, stale() { current = false; } };
+}
+function canary(error: unknown): boolean {
+  assert.ok(error instanceof ProtocolStoreError); assert.ok(!error.message.includes('PRIVATE_CANARY')); return true;
+}
+
+/** Unit-only inert backing. Real IDB and Web Locks are exercised by the browser fixture. */
+async function inert(work: (saved: { fence?: Uint8Array; record?: Uint8Array; held: boolean }) => Promise<void>) {
+  const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prototype = ProtocolDatabase.prototype;
+  const original = { open: prototype.open, create: prototype.create, load: prototype.load, replace: prototype.replace,
+    release: prototype.release, drain: prototype.drain, close: prototype.close, revoke: prototype.revoke };
+  const saved: { fence?: Uint8Array; record?: Uint8Array; held: boolean } = { held: false };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
+    async request(_name: string, _options: unknown, callback: (lock: object) => Promise<void>) {
+      saved.held = true;
+      try { await callback({}); } finally { saved.held = false; }
+    },
+  } } });
+  prototype.open = async () => {};
+  prototype.create = async (_op, fence) => { saved.fence = new Uint8Array(fence); };
+  prototype.load = async () => saved.record === undefined ? null : new Uint8Array(saved.record);
+  prototype.replace = async (_op, _fence, _expected, next) => { saved.record = new Uint8Array(next); return sha256(next); };
+  prototype.release = async () => {};
+  prototype.drain = async () => {};
+  prototype.close = () => {};
+  prototype.revoke = () => {};
+  try { await work(saved); }
+  finally {
+    Object.assign(prototype, original);
+    if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator); else Reflect.deleteProperty(globalThis, 'navigator');
+  }
+}
+
+test('only the original host can attach once, and public binding copies cannot mutate it', async () => {
+  const f = make((1n << 64n) - 1n);
+  assert.throws(() => claimHost({ ...f.host }), canary);
+  const binding = claimHost(f.host); binding.epoch.fill(0); binding.namespace.fill(9); binding.session.fill(9);
+  const snapshot = liveSnapshot(f.host);
+  assert.equal(snapshot.generation, (1n << 64n) - 1n);
+  assert.ok(snapshot.epoch.some(Boolean)); assert.deepEqual(snapshot.namespace, bytes()); assert.deepEqual(snapshot.session, bytes());
+  assert.throws(() => claimHost(f.host), canary);
+  assert.throws(() => liveSnapshot(f.host), canary);
+  await quiesceAndRelease(f.host, 0n);
+});
+
+test('host constructor, clock and session errors reveal no arbitrary callback value', async () => {
+  for (const generation of [-1n, 1n << 64n, 1 as unknown as bigint]) {
+    assert.throws(() => make(generation), canary);
+  }
+  assert.throws(() => createProtocolBridgeHost(bytes(), bytes(), 1n, { signal: new AbortController().signal,
+    validUntil: 1000, now() { throw new Error('PRIVATE_CANARY'); }, assertCurrent() {} }), canary);
+  for (const change of ['clock', 'session'] as const) {
+    const f = make(); claimHost(f.host);
+    if (change === 'clock') f.time(99); else f.stale();
+    assert.throws(() => liveSnapshot(f.host), canary);
+    await quiesceAndRelease(f.host, 0n);
+  }
+});
+
+test('exact platform fence and BigInt operation survive the host boundary, with owned ciphertext copies', async () => {
+  await inert(async saved => {
+    const f = make(); const binding = claimHost(f.host); const first = (1n << 53n) + 1n;
+    const grant = await acquireCreate(f.host, first, bytes());
+    assert.equal(grant.tag, 'acquired'); assert.equal(grant.operation, first); assert.ok(grant.fence);
+    assert.deepEqual(grant.fence, saved.fence); assert.deepEqual(grant.epoch, binding.epoch);
+    const fence = new Uint8Array(grant.fence!); grant.fence!.fill(9);
+    assert.equal(checkLive(f.host, bytes(), fence).tag, 'live');
+    const input = new Uint8Array(64).fill(7);
+    const writing = compareReplace(f.host, first + 1n, bytes(), fence, null, input);
+    input.fill(8); const ack = await writing;
+    assert.equal(ack.tag, 'committed'); assert.equal(ack.operation, first + 1n);
+    assert.deepEqual(saved.record, new Uint8Array(64).fill(7));
+    const loaded = await loadUnderGrant(f.host, first + 2n, bytes(), fence);
+    assert.equal(loaded.tag, 'loaded');
+    const readback = await readbackUnderGrant(f.host, first + 3n, bytes(), fence);
+    assert.equal(readback.tag, 'readback');
+    const released = await quiesceAndRelease(f.host, first + 3n);
+    assert.equal(released.tag, 'released'); assert.equal(saved.held, false);
+  });
+});
+
+test('foreign namespace, lossy and stale operation IDs cannot reach storage', async () => {
+  await inert(async saved => {
+    for (const id of [0n, -1n, 1n << 64n, 1 as unknown as bigint]) {
+      const f = make(); claimHost(f.host);
+      const result = await acquireCreate(f.host, id, bytes());
+      assert.equal(result.tag, 'error'); assert.equal(saved.fence, undefined);
+      await quiesceAndRelease(f.host, 0n);
+    }
+    const f = make(); claimHost(f.host);
+    const foreign = await acquireCreate(f.host, 1n, bytes(3));
+    assert.equal(foreign.tag, 'error'); assert.equal(saved.fence, undefined);
+    await quiesceAndRelease(f.host, 1n);
+  });
+});
+
+test('late host work remains owned after revocation until its terminal promise drains', async () => {
+  await inert(async saved => {
+    let release!: () => void;
+    let entered!: () => void;
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    ProtocolDatabase.prototype.replace = async (_op, _fence, _expected, next) => { entered(); await gate; saved.record = new Uint8Array(next); return sha256(next); };
+    const f = make(); claimHost(f.host); const grant = await acquireCreate(f.host, 1n, bytes());
+    const pending = compareReplace(f.host, 2n, bytes(), grant.fence!, null, new Uint8Array(64));
+    await began; revoke(f.host);
+    const outcome = await pending; assert.equal(outcome.tag, 'error');
+    let done = false; const cleanup = quiesceAndRelease(f.host, 2n).then(value => { done = true; return value; });
+    await Promise.resolve(); assert.equal(done, false); assert.equal(saved.held, true);
+    release(); const released = await cleanup;
+    assert.equal(released.tag, 'released'); assert.equal(saved.held, false);
+  });
+});
+
+test('terminal cleanup retires an abandoned host after outward quiescence timed out', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await inert(async saved => {
+    let release!: () => void; let entered!: () => void;
+    const began = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    ProtocolDatabase.prototype.replace = async (op, _fence, _expected, next) => {
+      op.submitted = true; entered(); await gate; saved.record = new Uint8Array(next); return sha256(next);
+    };
+    // Observe this private registry's real add/delete behavior without exposing a product debug API.
+    const originalAdd = Set.prototype.add;
+    let registry: Set<unknown> | undefined; let entry: unknown;
+    Set.prototype.add = function(value: unknown) {
+      if (value && typeof value === 'object' && 'supervisor' in value && 'lastOperation' in value) {
+        registry = this; entry = value;
+      }
+      return originalAdd.call(this, value);
+    };
+    const f = make();
+    try { claimHost(f.host); } finally { Set.prototype.add = originalAdd; }
+    assert.ok(registry?.has(entry));
+    const grant = await acquireCreate(f.host, 1n, bytes());
+    const pending = compareReplace(f.host, 2n, bytes(), grant.fence!, null, new Uint8Array(64));
+    await began;
+    const cleanup = quiesceAndRelease(f.host, 2n);
+    t.mock.timers.tick(10_001);
+    const timed = await cleanup; assert.equal(timed.tag, 'error');
+    assert.equal((await pending).tag, 'error');
+    assert.ok(registry?.has(entry)); assert.equal(saved.held, true);
+    release();
+    for (let turn = 0; turn < 40 && registry?.has(entry); turn++) await Promise.resolve();
+    assert.equal(saved.held, false); assert.equal(registry?.has(entry), false);
+    assert.throws(() => liveSnapshot(f.host), canary);
+  });
+});
+
+test('idle admission abort retires the claimed host without another host call', async () => {
+  await inert(async saved => {
+    const originalAdd = Set.prototype.add;
+    let registry: Set<unknown> | undefined; let entry: unknown;
+    Set.prototype.add = function(value: unknown) {
+      if (value && typeof value === 'object' && 'supervisor' in value && 'lastOperation' in value) {
+        registry = this; entry = value;
+      }
+      return originalAdd.call(this, value);
+    };
+    const f = make();
+    try { claimHost(f.host); } finally { Set.prototype.add = originalAdd; }
+    const grant = await acquireCreate(f.host, 1n, bytes());
+    assert.equal(grant.tag, 'acquired'); assert.ok(registry?.has(entry));
+    f.abort.abort();
+    for (let turn = 0; turn < 40 && registry?.has(entry); turn++) await Promise.resolve();
+    assert.equal(saved.held, false); assert.equal(registry?.has(entry), false);
+  });
+});

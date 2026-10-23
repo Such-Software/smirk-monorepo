@@ -61,6 +61,9 @@ basicswap-native-refund-fixtures = ["basicswap-native-refund", "basicswap-native
 basicswap-settlement-state = ["basicswap-interop"]
 
 browser-interop = ["basicswap-interop", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]
+# Private same-realm storage bridge; no application or real-wallet constructor.
+browser-protocol-store = ["browser-interop", "basicswap-protocol-vault"]
+browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol-vault-async-fixtures"]
 
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }

@@ -80,6 +80,7 @@ export class ProtocolStorageSupervisor {
   private token: Uint8Array | undefined;
   private role: 'new' | 'author' | 'observer' = 'new';
   private cleanup: Promise<void> | undefined;
+  private terminalObservation: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | undefined;
   private port: MessagePort | undefined;
   private workerGrant: ProtocolGrant | undefined;
   private workerHandle: string | undefined;
@@ -240,6 +241,14 @@ export class ProtocolStorageSupervisor {
     return token;
   }
 
+  /** Copy the owned platform fence; the original opaque grant stays with its host. */
+  grantBinding(grant: ProtocolGrant): { epoch: Uint8Array; namespace: Uint8Array; fence: Uint8Array } {
+    try {
+      const token = this.owned(grant);
+      return { epoch: new Uint8Array(this.epoch), namespace: new Uint8Array(this.namespace), fence: new Uint8Array(token) };
+    } catch (error) { this.revoke(); throw error; }
+  }
+
   checkLive(grant: ProtocolGrant): void {
     try { this.owned(grant); }
     catch (error) { this.revoke(); throw error; }
@@ -288,21 +297,35 @@ export class ProtocolStorageSupervisor {
   }
 
   private startCleanup(): Promise<void> {
-    this.cleanup ??= Promise.resolve().then(async () => {
-      // Jobs may be awaiting a blocked open. Rejection never removes that obligation.
-      await Promise.allSettled([...this.jobs]);
-      try { await this.lockReady; } catch { /* No granted lock. */ }
-      await this.database.drain();
-      let failure: unknown;
-      try { await this.database.release({ id: this.lastOperation, submitted: false }, this.token); }
-      catch (error) { failure = error; }
-      await this.database.drain();
-      this.database.close();
-      this.releaseLock?.();
-      await this.lockFinished;
-      if (failure) throw failure;
-    });
+    if (!this.cleanup) {
+      this.cleanup = Promise.resolve().then(async () => {
+        // Jobs may be awaiting a blocked open. Rejection never removes that obligation.
+        await Promise.allSettled([...this.jobs]);
+        try { await this.lockReady; } catch { /* No granted lock. */ }
+        await this.database.drain();
+        let failure: unknown;
+        try { await this.database.release({ id: this.lastOperation, submitted: false }, this.token); }
+        catch (error) { failure = error; }
+        await this.database.drain();
+        this.database.close();
+        this.releaseLock?.();
+        await this.lockFinished;
+        if (failure) throw failure;
+      });
+      void this.cleanup.then(() => this.terminalObservation?.resolve(), error => this.terminalObservation?.reject(error));
+    }
     return this.cleanup;
+  }
+
+  /** Internal non-revoking observation; only actual cleanup can settle this promise. */
+  observeTerminalCleanup(): Promise<void> {
+    if (this.cleanup) return this.cleanup;
+    if (!this.terminalObservation) {
+      let resolve!: () => void; let reject!: (error: unknown) => void;
+      const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+      this.terminalObservation = { promise, resolve, reject };
+    }
+    return this.terminalObservation.promise;
   }
 
   quiesceAndRelease(): Promise<void> {
