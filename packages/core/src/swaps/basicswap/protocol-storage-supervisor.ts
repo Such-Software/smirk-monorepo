@@ -88,7 +88,7 @@ export class ProtocolStorageSupervisor {
   constructor(namespace: Uint8Array, private readonly admission: ProtocolAdmission) {
     this.namespace = copyBytes(namespace, 32);
     this.epoch = randomToken();
-    this.lastClock = admission.now();
+    this.lastClock = this.sampleClock(0n);
     this.database = new ProtocolDatabase(this.namespace, () => this.current(), () => this.revoke());
     this.current();
     admission.signal.addEventListener('abort', this.cancel, { once: true });
@@ -100,15 +100,22 @@ export class ProtocolStorageSupervisor {
     return { epoch: new Uint8Array(this.epoch), namespace: new Uint8Array(this.namespace) };
   }
 
+  private sampleClock(operation: bigint): number {
+    try { return this.admission.now(); }
+    catch { throw new ProtocolStoreError('LeaseLost', operation, 'clock'); }
+  }
+
   private current(): void {
     const id = this.active?.id ?? this.lastOperation;
     if (this.revoked || this.admission.signal.aborted) throw new ProtocolStoreError('LeaseLost', id, 'revoked');
-    const now = this.admission.now();
+    const now = this.sampleClock(id);
     if (!Number.isSafeInteger(now) || !Number.isSafeInteger(this.lastClock) || !Number.isSafeInteger(this.admission.validUntil)
       || now < this.lastClock || now >= this.admission.validUntil) throw new ProtocolStoreError('LeaseLost', id, 'clock');
     this.lastClock = now;
     try { this.admission.assertCurrent(); }
     catch { throw new ProtocolStoreError('LeaseLost', id, 'session'); }
+    // Admission callbacks can synchronously revoke this host while returning normally.
+    if (this.revoked || this.admission.signal.aborted) throw new ProtocolStoreError('LeaseLost', id, 'revoked');
   }
 
   private refuse(cause: StoreCause, operation: bigint): ProtocolStoreError {

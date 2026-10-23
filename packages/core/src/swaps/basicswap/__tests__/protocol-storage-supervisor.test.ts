@@ -138,6 +138,70 @@ test('clock regression on a public binding poisons rather than permitting later 
   await store.quiesceAndRelease();
 });
 
+test('a normally returning admission callback cannot revive a synchronously revoked grant', async (t) => {
+  let revokeDuringCheck = false;
+  let writes = 0;
+  let store!: ProtocolStorageSupervisor;
+  const f = fixture();
+  f.admission.assertCurrent = () => { if (revokeDuringCheck) store.revoke(); };
+  // Controlled platform methods isolate the supervisor's granted-session contract.
+  t.mock.method(ProtocolDatabase.prototype, 'open', async () => {});
+  t.mock.method(ProtocolDatabase.prototype, 'create', async () => { writes++; });
+  t.mock.method(ProtocolDatabase.prototype, 'replace', async () => { writes++; return bytes(); });
+  t.mock.method(ProtocolDatabase.prototype, 'release', async () => {});
+  const restore = installNavigator({ locks: { request(_name: string, _options: object,
+    callback: (lock: unknown) => Promise<void>) { return callback({ name: 'fixture' }); } } });
+  try {
+    store = new ProtocolStorageSupervisor(bytes(), f.admission);
+    const grant = await store.acquireCreate(1n);
+    store.checkLive(grant);
+    revokeDuringCheck = true;
+    assert.throws(() => store.checkLive(grant), refusal(1n, 'revoked'));
+    revokeDuringCheck = false;
+    assert.throws(() => store.checkLive(grant), refusal(1n, 'revoked'));
+    await assert.rejects(store.compareReplace(grant, 2n, null, new Uint8Array(64)), refusal(2n, 'revoked'));
+    await store.quiesceAndRelease();
+    assert.equal(writes, 1, 'Only the admitted initial fence operation may reach storage.');
+  } finally { restore(); }
+});
+
+test('throwing clock callbacks have a typed cause and cannot revive binding or a granted session', async (t) => {
+  const clockError = new Error('PRIVATE_CANARY');
+  const failClock = (): never => { throw clockError; };
+  const denied = (operation: bigint) => (error: unknown): boolean => {
+    assert.notEqual(error, clockError);
+    return refusal(operation, 'clock')(error);
+  };
+  const unopened = fixture(); unopened.admission.now = failClock;
+  assert.throws(() => new ProtocolStorageSupervisor(bytes(), unopened.admission), denied(0n));
+
+  const binding = fixture(); const bound = new ProtocolStorageSupervisor(bytes(), binding.admission);
+  binding.admission.now = failClock;
+  assert.throws(() => bound.binding(), denied(0n));
+  binding.admission.now = () => 101;
+  assert.throws(() => bound.binding(), refusal(0n, 'revoked'));
+  await bound.quiesceAndRelease();
+
+  let writes = 0;
+  t.mock.method(ProtocolDatabase.prototype, 'open', async () => {});
+  t.mock.method(ProtocolDatabase.prototype, 'create', async () => { writes++; });
+  t.mock.method(ProtocolDatabase.prototype, 'replace', async () => { writes++; return bytes(); });
+  t.mock.method(ProtocolDatabase.prototype, 'release', async () => {});
+  const restore = installNavigator({ locks: { request(_name: string, _options: object,
+    callback: (lock: unknown) => Promise<void>) { return callback({ name: 'fixture' }); } } });
+  try {
+    const granted = fixture(); const store = new ProtocolStorageSupervisor(bytes(), granted.admission);
+    const grant = await store.acquireCreate(1n);
+    granted.admission.now = failClock;
+    assert.throws(() => store.checkLive(grant), denied(1n));
+    granted.admission.now = () => 101;
+    assert.throws(() => store.checkLive(grant), refusal(1n, 'revoked'));
+    await assert.rejects(store.compareReplace(grant, 2n, null, new Uint8Array(64)), refusal(2n, 'revoked'));
+    await store.quiesceAndRelease();
+    assert.equal(writes, 1, 'A clock exception must prevent subsequent authoring.');
+  } finally { restore(); }
+});
+
 test('controlled complete callback followed by lost admission reports unknown, not an abort', async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
   let committed = false;

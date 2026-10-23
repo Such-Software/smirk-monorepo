@@ -23,11 +23,13 @@ async function refused(promise: Promise<unknown>, kind?: string): Promise<Protoc
 function owner(value: number) {
   const controller = new AbortController();
   let now = 100;
+  let admissionCheck = (): void => {};
   const supervisor = new ProtocolStorageSupervisor(namespace(value), {
     signal: controller.signal, validUntil: 10_000, now: () => now,
-    assertCurrent() { if (controller.signal.aborted) throw new Error('Synthetic revoked session'); },
+    assertCurrent() { if (controller.signal.aborted) throw new Error('Synthetic revoked session'); admissionCheck(); },
   });
-  return { supervisor, controller, time(value: number) { now = value; } };
+  return { supervisor, controller, time(value: number) { now = value; },
+    onAdmission(check: () => void) { admissionCheck = check; } };
 }
 async function rawDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -46,7 +48,7 @@ async function raw(value: number, action: (tx: IDBTransaction, key: string) => v
     });
   } finally { db.close(); }
 }
-export async function stored(value: number): Promise<{ state: unknown; digest: string | null }> {
+export async function stored(value: number): Promise<{ state: unknown; fence: string | null; digest: string | null }> {
   const db = await rawDatabase();
   try {
     return await new Promise((resolve, reject) => {
@@ -54,6 +56,7 @@ export async function stored(value: number): Promise<{ state: unknown; digest: s
       const key = bytesToHex(namespace(value));
       const fence = tx.objectStore('fences').get(key); const record = tx.objectStore('records').get(key);
       tx.oncomplete = () => resolve({ state: fence.result?.state ?? null,
+        fence: fence.result?.token instanceof Uint8Array ? bytesToHex(fence.result.token) : null,
         digest: record.result instanceof Uint8Array ? bytesToHex(sha256(record.result)) : null });
       tx.onabort = () => reject(new Error('Fixture read aborted.'));
     });
@@ -137,10 +140,15 @@ export async function localChecks(): Promise<string[]> {
   const a = owner(1); const grant = await a.supervisor.acquireCreate(1n);
   check(await a.supervisor.loadUnderGrant(grant, 2n) === null, 'Fresh namespace has a record.');
   const next = ciphertext(2);
+  const binding = a.supervisor.binding();
   const pending = a.supervisor.compareReplace(grant, 3n, null, next); next.fill(99);
   const ack = await pending;
-  check(ack.operation === 3n && bytesToHex(ack.digest) === bytesToHex(sha256(ciphertext(2))), 'Acknowledgment binding differs.');
-  ack.fence.fill(0); ack.namespace.fill(0); ack.digest.fill(0);
+  check(ack.operation === 3n && bytesToHex(ack.digest) === bytesToHex(sha256(ciphertext(2)))
+    && bytesToHex(ack.epoch) === bytesToHex(binding.epoch) && bytesToHex(ack.namespace) === bytesToHex(binding.namespace)
+    && ack.fence.length === 32 && ack.fence.some(Boolean) && bytesToHex(ack.fence) === (await stored(1)).fence,
+  'Acknowledgment binding differs.');
+  ack.fence.fill(0); ack.namespace.fill(0); ack.epoch.fill(0); ack.digest.fill(0);
+  check(bytesToHex(a.supervisor.binding().epoch) === bytesToHex(binding.epoch), 'Acknowledgment alias changed host epoch.');
   check(bytesToHex(await a.supervisor.readbackUnderGrant(grant, 4n)) === bytesToHex(ciphertext(2)), 'Readback differs.');
   await a.supervisor.quiesceAndRelease();
   check((await stored(1)).state === 'released', 'Release did not preserve its marker.');
@@ -230,6 +238,18 @@ export async function localChecks(): Promise<string[]> {
     check((await stored(13)).digest === bytesToHex(sha256(ciphertext(13))), 'Deadline inferred rollback.');
   } finally { timeoutGate.restore(); }
   passed.push('actual operation timeout retains the lock until delayed commit delivery drains');
+
+  const reentrant = owner(14); const rg = await reentrant.supervisor.acquireCreate(1n);
+  reentrant.onAdmission(() => reentrant.supervisor.revoke());
+  let denied = false;
+  try { reentrant.supervisor.checkLive(rg); }
+  catch (error) { check(error instanceof ProtocolStoreError, 'Reentrant callback leaked an error.'); denied = true; }
+  check(denied, 'A callback revoked the host but returned a live grant.');
+  reentrant.onAdmission(() => {});
+  await refused(reentrant.supervisor.compareReplace(rg, 2n, null, ciphertext(14)));
+  await reentrant.supervisor.quiesceAndRelease();
+  check((await stored(14)).digest === null, 'Synchronous revocation allowed later authoring.');
+  passed.push('synchronous admission revocation refuses an existing grant without revival');
   return passed;
 }
 
@@ -266,23 +286,40 @@ export async function workerChecks(): Promise<string[]> {
     check(!messages.some((m) => m.kind === 'reply' && m.operation === 2n), 'Terminated worker received success.');
   } finally { gate.restore(); await blocker.release(); worker.terminate(); }
 
-  // A repeated operation from the bound port poisons the capability, without another write.
-  const second = owner(21); const ports = new MessageChannel(); second.supervisor.bindWorker(ports.port1);
-  const binding = second.supervisor.binding(); const reply = deferred<MessageEvent>();
-  ports.port2.onmessage = (event) => reply.resolve(event); ports.port2.start();
-  ports.port2.postMessage({ schema: 1, ...binding, operation: 1n, kind: 'create' });
-  await reply.promise;
-  ports.port2.postMessage({ schema: 1, ...binding, operation: 1n, kind: 'create' });
-  const deadline = performance.now() + 2000;
-  while (true) {
-    try { second.supervisor.binding(); }
-    catch { break; }
-    check(performance.now() < deadline, 'Duplicate worker request was not processed.');
-    await new Promise((resolve) => setTimeout(resolve, 5));
+  for (const [id, fault] of [[21, 'duplicate'], [22, 'epoch'], [23, 'namespace'], [24, 'handle']] as const) {
+    const second = owner(id); const ports = new MessageChannel(); second.supervisor.bindWorker(ports.port1);
+    const binding = second.supervisor.binding(); const reply = deferred<MessageEvent>();
+    const replies: MessageEvent[] = [];
+    ports.port2.onmessage = (event) => { replies.push(event); reply.resolve(event); }; ports.port2.start();
+    try {
+      ports.port2.postMessage({ schema: 1, ...binding, operation: 1n, kind: 'create' });
+      const created = (await reply.promise).data;
+      check(created.schema === 1 && created.operation === 1n
+        && bytesToHex(created.epoch) === bytesToHex(binding.epoch)
+        && bytesToHex(created.namespace) === bytesToHex(binding.namespace)
+        && /^[a-f0-9]{64}$/.test(created.result?.grant), 'Worker grant response binding differs.');
+      const request = { schema: 1, ...binding, operation: 2n, kind: 'replace', grant: created.result.grant,
+        expected: null, ciphertext: ciphertext(id) };
+      if (fault === 'epoch') request.epoch = namespace(99);
+      if (fault === 'namespace') request.namespace = namespace(99);
+      if (fault === 'handle') request.grant = created.result.grant === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64);
+      const priorReplies = replies.length;
+      ports.port2.postMessage(fault === 'duplicate'
+        ? { schema: 1, ...binding, operation: 1n, kind: 'create' } : request);
+      const deadline = performance.now() + 2000;
+      while (true) {
+        try { second.supervisor.binding(); }
+        catch { break; }
+        check(performance.now() < deadline, 'Invalid worker request was not processed.');
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      await refused(second.supervisor.acquireCreate(3n)); await second.supervisor.quiesceAndRelease();
+      check((await stored(id)).digest === null, 'Refused worker request wrote data.');
+      check(replies.length === priorReplies, 'Refused worker request received a success reply.');
+    } finally { ports.port2.close(); await second.supervisor.quiesceAndRelease(); }
   }
-  check((await stored(21)).digest === null, 'Duplicate worker request wrote data.');
-  await refused(second.supervisor.acquireCreate(2n)); await second.supervisor.quiesceAndRelease(); ports.port2.close();
-  return ['worker termination retains host lock and drains actual queued abort', 'duplicate worker operation refuses without replay'];
+  return ['worker termination retains host lock and drains actual queued abort',
+    'duplicate operation and foreign epoch, namespace and handle refuse over real MessagePorts'];
 }
 
 export async function lateOpen(): Promise<void> {
