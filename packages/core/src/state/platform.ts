@@ -23,7 +23,12 @@
 /** Presence is distinct from a stored null or malformed value. */
 export type StoragePresence = { readonly present: false } | { readonly present: true; readonly value: unknown };
 
-/** Common storage interface every backend implements. */
+/**
+ * Common storage operations, without a cross-context freshness guarantee.
+ * The LTC ledger admits the fixed ChromeLocalStorage application host only.
+ * Its extension/Tauri API must serve shared reads and complete persistent writes;
+ * replacing that trusted same-realm host is outside the adapter boundary.
+ */
 export interface PlatformStorage {
   /** Optional because older/custom adapters cannot prove own-property presence. */
   readPresence?(key: string): Promise<StoragePresence>;
@@ -55,7 +60,8 @@ export interface PlatformStorage {
 
 /**
  * In-memory storage. Survives nothing: useful for tests, fallback
- * when no other backend is available.
+ * when no other backend is available. The LTC ledger permits only coherent
+ * never-enrolled legacy use; this adapter cannot enroll or retain ledger authority.
  */
 export class InMemoryStorage implements PlatformStorage {
   private readonly map = new Map<string, unknown>();
@@ -256,6 +262,10 @@ export class ChromeLocalStorage implements PlatformStorage {
  * Backend backed by `localStorage`. Useful for Tauri (uses webview
  * localStorage), web testbeds, and as a fallback when chrome.storage
  * isn't available.
+ *
+ * This adapter does not guarantee authoritative cross-context absence for the
+ * LTC enrollment latch or a fresh read after another context writes.
+ * The LTC ledger therefore refuses this adapter, including legacy fallback.
  *
  * Cross-context notification works via the `storage` event: fires in
  * other tabs/windows of the same origin when localStorage changes.

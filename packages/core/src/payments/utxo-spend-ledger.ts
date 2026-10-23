@@ -3,7 +3,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { Address, OutScript, Script, Transaction, p2wpkh } from '@scure/btc-signer';
 import { WalletKeystore, type UnlockedWallet, type WalletLtcLedgerCodec } from '../keystore';
-import type { PlatformStorage, StoragePresence } from '../state/platform';
+import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type StoragePresence } from '../state/platform';
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
@@ -461,6 +461,12 @@ interface Latch {
   state: 'Installing' | 'Enrolled';
 }
 const requiredProfiles = new Set<string>();
+/** The fixed app host supplies shared persistent Chrome/Tauri storage. */
+function storageAuthority(storage: PlatformStorage): 'persistent' | 'memory' {
+  if (Object.getPrototypeOf(storage) === ChromeLocalStorage.prototype) return 'persistent';
+  if (Object.getPrototypeOf(storage) === InMemoryStorage.prototype) return 'memory';
+  return fail('storage_authority_required');
+}
 async function presence(storage: PlatformStorage, key: string): Promise<StoragePresence> {
   if (typeof storage.readPresence !== 'function')
     return fail('enrollment_unknown');
@@ -492,6 +498,7 @@ function latch(value: unknown, fingerprint: string, namespace: string): Latch {
 export async function withLtcBookMutation<T>(storage: PlatformStorage, fingerprint: string, work: (enrolled: boolean) => Promise<T>, lease?: LtcSpendLease): Promise<T> {
   if (lease && (leases.get(lease)?.storage !== storage || leases.get(lease)?.wallet.fingerprint !== fingerprint))
     return fail('book_lease_mismatch');
+  const authority = storageAuthority(storage);
   lease?.assertCurrent();
   const profile = lease ? undefined : await lock(PROFILE_LOCK, 'shared', new AbortController().signal, false);
   let book: LockLease | undefined;
@@ -500,6 +507,7 @@ export async function withLtcBookMutation<T>(storage: PlatformStorage, fingerpri
     const required = p.present || requiredProfiles.has(key);
     if (required) {
       requiredProfiles.add(key);
+      if (authority !== 'persistent') return fail('persistent_storage_required');
       if (!p.present || latch(p.value, fingerprint, ltcLedgerNamespace(fingerprint)).state !== 'Enrolled')
         return fail('book_enrollment_unavailable');
       book = await lock(`smirk-ltc-address-book:${ltcLedgerNamespace(fingerprint)}`, 'exclusive', new AbortController().signal, true);
@@ -682,6 +690,7 @@ export function assertLtcBookInstallationPermit(permit: unknown, storage: Platfo
 export class WalletLtcSpendGate {
   constructor(private owner: WalletKeystore, private storage: PlatformStorage) { }
   async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+    const authority = storageAuthority(this.storage);
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet), fingerprint = codec.fingerprint;
     const profile = await lock(PROFILE_LOCK, 'shared', signal, false);
     let walletLock: LockLease | undefined, session: Session | undefined, database: Database | undefined, closed = false, closing: Promise<void> | undefined;
@@ -721,6 +730,7 @@ export class WalletLtcSpendGate {
       const required = p.present || requiredProfiles.has(key);
       if (required) {
         requiredProfiles.add(key);
+        if (authority !== 'persistent') return fail('persistent_storage_required');
         if (!p.present)
           return fail('enrollment_missing');
         const marker = latch(p.value, fingerprint, codec.namespace);
@@ -799,6 +809,7 @@ export class WalletLtcSpendGate {
   async install(wallet: UnlockedWallet): Promise<void> {
     if (!LTC_SPEND_LEDGER_INSTALLATION_ENABLED)
       return fail('installation_closed');
+    if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.mnemonic && !wallet.seed)
       return fail('enrollment_password_unlock_required');
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);

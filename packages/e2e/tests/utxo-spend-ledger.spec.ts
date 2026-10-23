@@ -14,7 +14,8 @@ const ledgerPath = resolve(root, 'packages/core/src/payments/utxo-spend-ledger.t
 const hash = (text: string | Uint8Array) => createHash('sha256').update(text).digest('hex');
 const fixture = String.raw `
 import { generateMnemonicPhrase } from './packages/core/src/hd';
-import { WebLocalStorage } from './packages/core/src/state/platform';
+import { WebLocalStorage, InMemoryStorage } from './packages/core/src/state/platform';
+import { WalletKeystore } from './packages/core/src/keystore';
 import { Transaction } from '@scure/btc-signer';
 import { initialize, bitcoin } from './packages/wasm/src/index';
 import { api } from './packages/core/src/api';
@@ -22,20 +23,90 @@ import { chainProviders } from './packages/core/src/chain/registry';
 import { SmirkUtxoProvider } from './packages/core/src/chain/smirk-backend';
 import { createLtcSpendPlan, ltcLedgerLatchKey, LTC_LEDGER_DB } from './packages/core/src/payments/utxo-spend-ledger';
 import { UtxoAddressBook, prepareLtcBookInstallation } from './packages/core/src/utxo-addressbook';
-const host = new WebLocalStorage(localStorage);
+// This fixture models the shared asynchronous Chrome/Tauri storage host.
+const PLATFORM_DB = 'smirk-ltc-fixture-platform-storage-v1';
+let platformDatabase;
+async function platformDb() {
+ if (!platformDatabase) platformDatabase = new Promise((resolve, reject) => {
+  const request = indexedDB.open(PLATFORM_DB, 1);
+  let refused = false;
+  request.onupgradeneeded = () => { if (refused) request.transaction.abort(); else request.result.createObjectStore('values'); };
+  request.onerror = () => { refused = true; reject(new Error('fixture platform open refused')); };
+  request.onblocked = () => { refused = true; reject(new Error('fixture platform open blocked')); };
+  request.onsuccess = () => { const database = request.result; if (refused) { database.close(); return; } database.onversionchange = () => database.close(); resolve(database); };
+ });
+ return platformDatabase;
+}
+async function platformTransaction(mode, work) {
+ const database = await platformDb();
+ return new Promise((resolve, reject) => {
+  const tx = database.transaction('values', mode);
+  let result, cause;
+  tx.onerror = () => { cause = new Error('fixture platform request refused'); };
+  tx.onabort = () => reject(cause ?? new Error('fixture platform transaction aborted'));
+  tx.oncomplete = () => cause ? reject(cause) : resolve(result?.());
+  try { result = work(tx.objectStore('values')); }
+  catch (error) { cause = error; tx.abort(); }
+ });
+}
 const area = {
- async get(keys) { const names = keys === undefined || keys === null ? Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)) : typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys); const pairs = []; for (const key of names) {
-  const p = await host.readPresence(key);
-  if (p.present)
-   pairs.push([key, p.value]);
-  else if (keys && !Array.isArray(keys) && typeof keys === 'object')
-   pairs.push([key, keys[key]]);
- } return Object.fromEntries(pairs); },
- async set(items) { for (const [key, value] of Object.entries(items))
-  await host.set(key, value); },
- async remove(keys) { for (const key of typeof keys === 'string' ? [keys] : keys)
-  await host.remove(key); }
+ async get(keys) {
+  return platformTransaction('readonly', store => {
+   const values = new Map();
+   const request = store.openCursor();
+   request.onsuccess = () => { const cursor = request.result; if (cursor) { values.set(cursor.key, cursor.value.value); cursor.continue(); } };
+   return () => {
+    const names = keys === undefined || keys === null ? [...values.keys()] : typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+    return Object.fromEntries(names.filter(key => values.has(key) || (keys && !Array.isArray(keys) && typeof keys === 'object'))
+     .map(key => [key, values.has(key) ? values.get(key) : keys[key]]));
+   };
+  });
+ },
+ async set(items) {
+  await platformTransaction('readwrite', store => { for (const [key, value] of Object.entries(items)) store.put({ value }, key); });
+ },
+ async remove(keys) {
+  await platformTransaction('readwrite', store => { for (const key of typeof keys === 'string' ? [keys] : keys) store.delete(key); });
+ }
 };
+async function storageBoundary() {
+ const first = 'public-fixture-storage-null', second = 'public-fixture-storage-undefined';
+ const database = await platformDb(), original = database.transaction.bind(database);
+ let complete = false;
+ database.transaction = (...args) => { const tx = original(...args); tx.addEventListener('complete', () => { complete = true; }); return tx; };
+ try { await area.set({ [first]: null, [second]: undefined }); }
+ finally { database.transaction = original; }
+ const committedBeforeResolve = complete;
+ const own = await area.get([first, second]);
+ const defaults = await area.get({ [first]: 'public-default', 'public-fixture-storage-absent': 'public-default' });
+ const all = await area.get(null);
+ let aborted = false;
+ try { await area.set({ 'public-fixture-abort-first': true, 'public-fixture-abort-second': () => {} }); }
+ catch { aborted = true; }
+ const afterAbort = await area.get(['public-fixture-abort-first', 'public-fixture-abort-second']);
+ await area.remove([first, second]);
+ return { nullPresent: Object.hasOwn(own, first) && own[first] === null,
+  undefinedPresent: Object.hasOwn(own, second) && own[second] === undefined,
+  defaultsPreserved: defaults[first] === null && defaults['public-fixture-storage-absent'] === 'public-default',
+  allOwnKeys: Object.hasOwn(all, first) && Object.hasOwn(all, second),
+  committedBeforeResolve, aborted, atomicAbort: Object.keys(afterAbort).length === 0 };
+}
+async function unsupportedInstallations() {
+ const results = [];
+ for (const adapter of [new InMemoryStorage(), new WebLocalStorage(localStorage)]) {
+  const keystore = new WalletKeystore(adapter);
+  const password = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const currentWallet = await keystore.createWallet({ mnemonic: generateMnemonicPhrase(), password });
+  let writes = 0, refused = false;
+  const set = adapter.set.bind(adapter);
+  adapter.set = (key, value) => { if (key.startsWith('smirk_ltc_spend_required_v1:') || key.startsWith('smirk:utxo-addressbook:v1:')) writes++; return set(key, value); };
+  try { await keystore.installLtcSpendLedger(currentWallet); }
+  catch (error) { refused = error.cause === 'persistent_storage_required' || error.cause === 'storage_authority_required'; }
+  finally { await keystore.lock(); }
+  results.push(refused && writes === 0);
+ }
+ return results.every(Boolean);
+}
 globalThis.chrome = { runtime: { getURL() { return new URL('/wallet.wasm', location.href).href; } }, storage: { local: area, session: area, onChanged: { addListener() { }, removeListener() { } } } };
 const { walletKeystore: owner, storage } = await import('./packages/extension/src/popup/singletons');
 const { ensureSessionSecrets } = await import('./packages/extension/src/popup/session-signing');
@@ -187,7 +258,7 @@ globalThis.ledgerFixture = {
   const oldExports=Object.keys(module).filter(key=>key!=='prepareLtcBookInstallation').every(key=>core[key]===module[key]);
   return {refused,absent,barrelAbsent:!Object.hasOwn(core,'prepareLtcBookInstallation'),oldExports};
  },
- boot, install, spend, tip, reserve, summary, migrate, bookReserve, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
+ boot, install, spend, tip, reserve, summary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
  fault(mode, remaining) { fault = { mode, remaining }; return true; }, counts() { return { posts, observedIntent }; },
  async forgetDisplay() { await storage.remove('smirk_session_v1'); return true; },
  async stale() { const lease = await owner.beginLtcSpend(wallet); api.setBaseUrl('https://other-fixture.invalid'); api.setBaseUrl('https://public-fixture.invalid/api/v1'); try {
@@ -258,6 +329,11 @@ async function load(page: Page, password: string, create: boolean, closed = fals
   await page.waitForFunction(() => Object.hasOwn(window, 'ledgerFixture'));
   expect(await call(page, 'boot', password, create)).toBe(true);
 }
+test('the shared storage host commits atomically and unsupported custodians cannot enroll', async ({ page }) => {
+  await load(page, randomBytes(24).toString('hex'), true);
+  expect(await call(page, 'storageBoundary')).toMatchObject({ nullPresent: true, undefinedPresent: true, defaultsPreserved: true, allOwnKeys: true, committedBeforeResolve: true, aborted: true, atomicAbort: true });
+  expect(await call(page, 'unsupportedInstallations')).toBe(true);
+});
 test('unmodified installer is closed and never-enrolled common sends preserve legacy behavior', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true, true);
   expect(await call(page, 'install')).toBe(false);
@@ -399,7 +475,6 @@ test('actual common legacy send drains before the queued exclusive installer', a
   expect(await call(second, 'installerDone')).toBe(false);
   expect(await call(page, 'releaseScan')).toMatchObject({ ok: true, posts: 1 });
   expect(await call(second, 'finishInstaller')).toBe(true);
-  expect(await second.evaluate(() => Object.keys(localStorage)
-    .filter(key => key.startsWith('smirk_ltc_spend_required_v1:'))
-    .some(key => JSON.parse(localStorage.getItem(key)!).state === 'Enrolled'))).toBe(true);
+  expect(await second.evaluate(async () => Object.entries(await chrome.storage.local.get(null))
+    .some(([key, value]) => key.startsWith('smirk_ltc_spend_required_v1:') && value.state === 'Enrolled'))).toBe(true);
 });

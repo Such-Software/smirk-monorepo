@@ -10,13 +10,13 @@ import { readFile } from 'node:fs/promises';
 import { initialize } from '@smirk/wasm';
 import { ensureSessionSecrets } from '../../../../extension/src/popup/session-signing';
 import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCache } from '../../keystore';
-import { InMemoryStorage } from '../../state/platform';
+import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
 import { UtxoAddressBook } from '../../utxo-addressbook';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
-async function fixture() {
-  const storage = new InMemoryStorage(), owner = new WalletKeystore(storage);
+async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
+  const owner = new WalletKeystore(storage);
   const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') });
   return { storage, owner, wallet };
 }
@@ -74,6 +74,49 @@ test('installation remains closed; genuine never-enrolled lease requires no IDB'
   }
   finally {
     await owner.lock();
+  }
+});
+test('unsupported adapters cannot authorize a negative latch or legacy book mutation', async () => {
+  const values = new Map<string, string>();
+  const web: Storage = {
+    get length() { return values.size; },
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => { values.set(key, value); },
+    removeItem: key => { values.delete(key); },
+    key: index => [...values.keys()][index] ?? null,
+    clear: () => values.clear(),
+  };
+  const chromeArea = (memory: InMemoryStorage) => ({
+    async get(keys: string | string[]) {
+      const pairs: [string, unknown][] = [];
+      for (const key of typeof keys === 'string' ? [keys] : keys) {
+        const p = await memory.readPresence(key);
+        if (p.present) pairs.push([key, p.value]);
+      }
+      return Object.fromEntries(pairs);
+    },
+    async set(items: Record<string, unknown>) { for (const [key, value] of Object.entries(items)) await memory.set(key, value); },
+    async remove(keys: string | string[]) { for (const key of typeof keys === 'string' ? [keys] : keys) await memory.remove(key); },
+  });
+  const events = { addListener() {}, removeListener() {} };
+  class DerivedChromeLocalStorage extends ChromeLocalStorage {}
+  const derived = new DerivedChromeLocalStorage({ storage: { local: chromeArea(new InMemoryStorage()), onChanged: events } });
+  const custom = new InMemoryStorage();
+  const unknown: PlatformStorage = {
+    get: custom.get.bind(custom), set: custom.set.bind(custom), remove: custom.remove.bind(custom),
+    readPresence: custom.readPresence.bind(custom), subscribe: custom.subscribe.bind(custom),
+  };
+  for (const storage of [new WebLocalStorage(web), new ChromeSessionStorage({ storage: { session: chromeArea(new InMemoryStorage()), onChanged: events } }), unknown, derived]) {
+    const { owner, wallet } = await fixture(storage);
+    let reads = 0;
+    const readPresence = storage.readPresence!.bind(storage);
+    storage.readPresence = key => { reads++; return readPresence(key); };
+    try {
+      const refused = (error: unknown) => error instanceof LtcLedgerRefusal && error.cause === 'storage_authority_required';
+      await assert.rejects(owner.beginLtcSpend(wallet), refused);
+      await assert.rejects(new UtxoAddressBook(storage, wallet.fingerprint, 'ltc').reserveChange(), refused);
+      assert.equal(reads, 0);
+    } finally { await owner.lock(); }
   }
 });
 test('unknown, null, undefined, corrupt, Installing and missing enrolled state never become absence', async () => {
