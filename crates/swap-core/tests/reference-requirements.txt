@@ -2,3 +2,7 @@ coincurve==21.0.0
 pycryptodome==3.23.0
 websocket-client==1.8.0
 PySocks==1.7.1
+# Full BasicSwap handler import closure, pinned to upstream v0.19.0.
+pyzmq==27.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.2

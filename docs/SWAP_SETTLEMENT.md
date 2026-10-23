@@ -45,7 +45,7 @@ LTC-for-WOW offer, then complete the other three before wallet activation.
 
 ## Public LTC reconciliation fixtures
 
-`packages/e2e/fixtures/basicswap-ltc-reconciliation.py` provides pure bounded
+`packages/e2e/fixtures/basicswap-ltc-reconciliation-v2.py` provides pure bounded
 legacy/SegWit decoding, transaction identity, input-derived fees, intended P2WPKH
 destination matching and Merkle plus Litecoin scrypt header checks. Callers supply
 the exact reviewed transaction, destination and trade amount. Missing previous
@@ -60,6 +60,9 @@ or live database adapter. Operational wrappers must independently bind their
 source, peer, case and public inputs. Existing admitted wrappers remain immutable;
 this reusable extraction does not replace them during a funded case. Raw decoded
 scripts and witness data stay in memory and never enter the public projection.
+The v2 reader accepts duplicated-right siblings for odd-width Merkle levels.
+The original reader remains byte-identical for historical wrappers that pin it;
+their reviewed dependencies and authority are unchanged.
 
 Portable tests run through `test:basicswap-suite-guards`. The separate
 `basicswap-ltc-reconciliation-reference.py --reference <checkout>` lane is required

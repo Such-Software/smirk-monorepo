@@ -6,7 +6,7 @@ from pathlib import Path
 import socket
 import unittest
 from unittest.mock import patch
-P=Path(__file__).with_name('basicswap-ltc-reconciliation.py')
+P=Path(__file__).with_name('basicswap-ltc-reconciliation-v2.py')
 spec=importlib.util.spec_from_file_location('reconcile',P)
 m=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)

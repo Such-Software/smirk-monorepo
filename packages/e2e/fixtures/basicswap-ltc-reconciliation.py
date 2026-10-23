@@ -184,20 +184,14 @@ def merkle_inclusion(identifier, proof, header_hex, height, tip_height):
     need(isinstance(header_hex, str) and re.fullmatch('[0-9a-fA-F]{160}', header_hex), 'exact_ltc_header_required')
     header = bytes.fromhex(header_hex)
     root = bytes.fromhex(identifier)[::-1]
-    duplicated_right_levels = []
-    for level, sibling in enumerate(branch):
+    for sibling in branch:
         sibling = bytes.fromhex(txid(sibling))[::-1]
-        if sibling == root:
-            # Litecoin duplicates an unpaired rightmost node. A branch alone
-            # cannot distinguish that padding from an explicit duplicate pair.
-            # An equal left sibling cannot be rightmost-node padding.
-            need(not pos & 1, 'duplicate_left_merkle_sibling')
-            duplicated_right_levels.append(level)
+        need(sibling != root, 'mutated_merkle_branch')
         root = dh(sibling + root if pos & 1 else root + sibling)
         pos >>= 1
     need(root == header[36:68], 'merkle_root_mismatch')
     verify_header_pow(header)
-    return {'status': 'merkle_and_scrypt_pow_verified', 'height': height, 'header_sha256d': dh(header)[::-1].hex(), 'confirmations_from_reviewed_server_tip': tip_height - height + 1, 'duplicated_right_levels': duplicated_right_levels, 'merkle_tree_shape_independently_verified': False, 'chainwork_verified': False, 'canonical_chain_independently_verified': False}
+    return {'status': 'merkle_and_scrypt_pow_verified', 'height': height, 'header_sha256d': dh(header)[::-1].hex(), 'confirmations_from_reviewed_server_tip': tip_height - height + 1, 'chainwork_verified': False, 'canonical_chain_independently_verified': False}
 
 def project_ltc(kind, tx, previous, destination, *, trade_amount_atoms, lock_outpoint=None):
     """Project values only; supplied destination binding is the caller's assertion."""

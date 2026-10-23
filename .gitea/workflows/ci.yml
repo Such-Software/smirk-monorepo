@@ -234,6 +234,7 @@ jobs:
             --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \
             --binary target/debug/examples/basicswap_verification_fixture
           ulimit -c 0
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/secret_capsule_reference.py "$RUNNER_TEMP/basicswap-reference" --check-imports
           SMIRK_CAPSULE_REFERENCE_PYTHON="$RUNNER_TEMP/basicswap-fixtures/bin/python" \
             SMIRK_CAPSULE_REFERENCE="$RUNNER_TEMP/basicswap-reference" \
             cargo test --locked -p swap-core --features basicswap-secret-capsule --lib \

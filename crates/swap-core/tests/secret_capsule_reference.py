@@ -30,6 +30,8 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     signal.alarm(30)
     sys.dont_write_bytecode = True
+    require(len(sys.argv) in (2, 3) and (len(sys.argv) == 2 or sys.argv[2] == '--check-imports'))
+    check_imports = len(sys.argv) == 3
     reference = Path(sys.argv[1]).resolve()
     require(subprocess.check_output(['git', '-C', str(reference), 'rev-parse', 'HEAD'], text=True).strip() == REFERENCE)
     require(not subprocess.check_output(['git', '-C', str(reference), 'status', '--porcelain'], text=True))
@@ -49,6 +51,9 @@ def main():
     from basicswap.interface.ltc.ltc import LTCInterface
     from basicswap.messages_npb import XmrBidLockTxSigsMessage
     from basicswap.util.logging import BSXLogger
+    if check_imports:
+        print(json.dumps({'reference_imports_ready': True, 'proof_generated': False, 'stdin_read': False}))
+        return
     data = bytearray(sys.stdin.buffer.read(250001))
     require(32 < len(data) <= 250000)
     entropy = bytes(data[:32])
@@ -140,6 +145,12 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except ModuleNotFoundError as error:
+        # Names are fixed public dependencies, never arbitrary exception values.
+        allowed = {'zmq', 'jinja2', 'markupsafe', 'coincurve', 'Crypto', 'websocket', 'socks'}
+        name = error.name if error.name in allowed else 'other_dependency'
+        print('stock_capsule_reference_dependency_missing:' + name, file=sys.stderr)
+        sys.exit(1)
     except BaseException:
         # No child exception/traceback/stdin/secret or server message is returned.
         print('stock_capsule_reference_refused', file=sys.stderr)

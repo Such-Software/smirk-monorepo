@@ -64,7 +64,7 @@ def run(reference):
     from basicswap.contrib.test_framework.messages import CTransaction, CTxIn, CTxOut, COutPoint, CTxInWitness
     from basicswap.interface.ltc.util import check_header_pow_scrypt
     from basicswap.util.merkle import verify_tx_merkle_proof
-    public = load('ltc_reconciliation', Path(__file__).with_name('basicswap-ltc-reconciliation.py'))
+    public = load('ltc_reconciliation', Path(__file__).with_name('basicswap-ltc-reconciliation-v2.py'))
     tests = load('portable_vectors', Path(__file__).with_name('basicswap-ltc-reconciliation.test.py'))
 
     # Actual upstream constructors produce the bytes; the independent bounded
@@ -127,6 +127,16 @@ def run(reference):
         for identifier, branch, pos in ((left, [right], 0), (right, [left], 1)):
             public.merkle_inclusion(identifier, {'block_height': 1, 'merkle': branch, 'pos': pos}, synthetic.hex(), 1, 2)
     checks.append('upstream_merkle_branch')
+    # Three leaves require duplicating the final right leaf at the first level.
+    # The branch does not prove the complete tree shape or its transaction count.
+    third = '33' * 32
+    paired = public.dh(bytes.fromhex(third)[::-1] * 2)
+    odd_header = bytes(36) + public.dh(root + paired) + bytes(12)
+    odd_branch = [third, root[::-1].hex()]
+    require(verify_tx_merkle_proof(third, odd_header, odd_branch, 2), 'upstream odd-width branch failed')
+    with patch.object(public, 'verify_header_pow'):
+        public.merkle_inclusion(third, {'block_height': 1, 'merkle': odd_branch, 'pos': 2}, odd_header.hex(), 1, 2)
+    checks.append('upstream_odd_width_merkle_branch')
     return {'ok': True, 'reference': REFERENCE, 'checks': checks, 'network': False, 'wallet': False, 'financial_authority': False}
 
 
