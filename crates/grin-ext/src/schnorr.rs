@@ -10,8 +10,10 @@
 
 use k256::elliptic_curve::group::GroupEncoding;
 use k256::elliptic_curve::ops::Reduce;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
-use k256::{FieldElement, NonZeroScalar, ProjectivePoint, PublicKey, Scalar, U256};
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::{NonZeroScalar, ProjectivePoint, PublicKey, Scalar, U256};
+type FieldElement =
+    <k256::Secp256k1 as k256::elliptic_curve::hazmat::FieldArithmetic>::FieldElement;
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroize;
 
@@ -25,7 +27,7 @@ fn pubkey_y_is_qr(compressed: &[u8]) -> bool {
     let Ok(pk) = PublicKey::from_sec1_bytes(compressed) else {
         return false;
     };
-    let encoded = pk.to_encoded_point(false); // uncompressed: 04 || X || Y
+    let encoded = pk.to_sec1_point(false); // uncompressed: 04 || X || Y
     let bytes = encoded.as_bytes();
     if bytes.len() != 65 {
         return false;
@@ -235,7 +237,7 @@ fn challenge_hash(
     let out = hasher.finalize();
     let mut buf = [0u8; 32];
     buf.copy_from_slice(&out);
-    Ok(<Scalar as Reduce<U256>>::reduce_bytes(&buf.into()))
+    Ok(<Scalar as Reduce<U256>>::reduce(&U256::from_be_slice(&buf)))
 }
 
 /// Parse a canonical signature scalar, including zero.

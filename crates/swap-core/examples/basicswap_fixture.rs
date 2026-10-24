@@ -1,5 +1,6 @@
 //! Fundless differential-test adapter. Input stays on stdin; output contains no secrets.
-use k256::{elliptic_curve::rand_core::SeedableRng, PublicKey, SecretKey};
+use k256::{PublicKey, SecretKey};
+use rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde::Deserialize;
 use serde_json::{json, Value};

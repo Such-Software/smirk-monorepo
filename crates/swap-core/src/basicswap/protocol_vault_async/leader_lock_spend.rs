@@ -250,7 +250,7 @@ impl Prepared {
         if id != self.id {
             return Err(Failure::Identity);
         }
-        k256::schnorr::VerifyingKey::from_bytes(&session.leader_route)
+        k256::schnorr::VerifyingKey::from_bytes((&session.leader_route).into())
             .map_err(|_| Failure::Identity)?
             .verify_raw(
                 &digest,

@@ -12,7 +12,7 @@
 //! These helpers do that arithmetic, reusing the `k256` crate that the rest
 //! of the secp256k1 work (Schnorr, BIP32) already depends on.
 
-use k256::elliptic_curve::scalar::FromUintUnchecked;
+use k256::elliptic_curve::ops::Reduce;
 use k256::{Scalar, U256};
 
 /// Convert raw 32 bytes to a secp256k1 scalar.
@@ -22,7 +22,7 @@ use k256::{Scalar, U256};
 /// construction needs: sums of valid blinds may legitimately produce zero
 /// or values >= n that must reduce.
 fn scalar_from_bytes_reduced(bytes: &[u8; 32]) -> Scalar {
-    Scalar::from_uint_unchecked(U256::from_be_slice(bytes))
+    <Scalar as Reduce<U256>>::reduce(&U256::from_be_slice(bytes))
 }
 
 /// Sum N 32-byte scalars modulo the secp256k1 curve order.
@@ -80,6 +80,97 @@ pub fn sender_blind_excess(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Expected residues use independent Python integer arithmetic, not k256.
+    #[test]
+    fn reduction_and_arithmetic_match_integer_boundary_vectors() {
+        fn bytes(value: &str) -> [u8; 32] {
+            hex::decode(value).unwrap().try_into().unwrap()
+        }
+        for (input, expected) in [
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+            ),
+            (
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "000000000000000000000000000000014551231950b75fc4402da1732fc9bebe",
+            ),
+            (
+                "00000000000000000000000000000000ffffffffffffffffffffffffffffffff",
+                "00000000000000000000000000000000ffffffffffffffffffffffffffffffff",
+            ),
+            (
+                "0000000000000000000000000000000100000000000000000000000000000000",
+                "0000000000000000000000000000000100000000000000000000000000000000",
+            ),
+        ] {
+            let input = bytes(input);
+            let expected = bytes(expected);
+            assert_eq!(
+                scalar_from_bytes_reduced(&input).to_bytes().as_slice(),
+                expected
+            );
+            assert_eq!(sum(&[input]), expected);
+        }
+        for (a, b, added, subtracted) in [
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413f",
+            ),
+            (
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                "000000000000000000000000000000028aa24632a16ebf88805b42e65f937d7c",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+            ),
+            (
+                "00000000000000000000000000000000ffffffffffffffffffffffffffffffff",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "0000000000000000000000000000000100000000000000000000000000000000",
+                "00000000000000000000000000000000fffffffffffffffffffffffffffffffe",
+            ),
+            (
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+                "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413f",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+        ] {
+            assert_eq!(add(&bytes(a), &bytes(b)), bytes(added));
+            assert_eq!(sub(&bytes(a), &bytes(b)), bytes(subtracted));
+        }
+    }
 
     fn s(b: u8) -> [u8; 32] {
         let mut out = [0u8; 32];

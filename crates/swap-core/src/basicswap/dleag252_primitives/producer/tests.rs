@@ -262,7 +262,7 @@ fn dleag_synthetic_signatures_cover_both_low_s_branches_and_custom_ed_equation()
         let k = q_lane(&input, 9, 0, &mut metrics);
         let r = q_response(proof[65..97].try_into().unwrap());
         let m: [u8; 32] = Sha256::digest(b"dleag message").into();
-        let scalar_m = <Scalar as Reduce<U256>>::reduce_bytes(&m.into());
+        let scalar_m = <Scalar as Reduce<k256::FieldBytes>>::reduce(&m.into());
         let original =
             Zeroizing::new(k.invert().unwrap() * (scalar_m + *r.value * *input.share.secp));
         if bool::from(original.is_high()) {

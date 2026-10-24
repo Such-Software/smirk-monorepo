@@ -1,4 +1,5 @@
 //! Immutable B2 public statements. No nonce derivation or secret OtVES producer.
+use k256::elliptic_curve::scalar::IsHigh;
 use super::{
     ltc_graph::{Destination, Graph, SuppliedLockTransaction, Terms},
     negotiation::{AuthenticatedNegotiation, Direction, ExpectedContext, NegotiationPayload},
@@ -201,7 +202,7 @@ pub fn bind_statement(
         .strip_suffix(&[1])
         .ok_or(Error("statement refund signature requires SIGHASH_ALL"))?;
     let sig = Signature::from_der(der).map_err(|_| Error("statement refund signature invalid"))?;
-    if sig.to_der().as_bytes() != der || sig.normalize_s().is_some() {
+    if sig.to_der().as_bytes() != der || sig.s().is_high().into() {
         return Err(Error("statement refund signature noncanonical"));
     }
     VerifyingKey::from_sec1_bytes(terms.leader_key())

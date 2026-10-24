@@ -6,7 +6,7 @@ use crate::basicswap::{
     protocol_vault::SignerRole,
     protocol_vault_async::own_offer_admission::{FrozenResponderRoute, MakerApproval},
 };
-use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, RngCore};
+use rand_core::{CryptoRng, Error as RngError, RngCore};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -594,10 +594,10 @@ fn own_offer_record_event_id_ignores_valid_signature_randomness_but_binds_tuple(
     let mut record = o.record.clone();
     let mut event: Event = serde_json::from_slice(&record.event).unwrap();
     let original = event_digest(&event).unwrap();
-    let route = schnorr::SigningKey::from_bytes(o.route.as_ref()).unwrap();
+    let route = schnorr::SigningKey::from_bytes((&*o.route).into()).unwrap();
     event.sig = hex::encode(
         route
-            .sign_prehash_with_aux_rand(&original, &[99; 32])
+            .sign_raw(&original, &[99; 32])
             .unwrap()
             .to_bytes(),
     );

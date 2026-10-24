@@ -1,6 +1,7 @@
 //! Internal async custody with separately gated follower and ordinary leader producers.
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
+use rand_core::CryptoRngCore;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod admission;
 #[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
@@ -75,7 +76,7 @@ use super::{
         ImmutableSession, Observation, OperationSnapshot, OperationState, SessionDescriptor,
     },
 };
-use k256::{ecdsa::SigningKey, elliptic_curve::rand_core::CryptoRngCore};
+use k256::{ecdsa::SigningKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -332,7 +333,7 @@ fn decode(bytes: &[u8], key: &[u8; 32], session: &ImmutableSession) -> Result<St
         return Err(Failure::Identity);
     }
     let signing = SigningKey::from_slice(&state.secret).map_err(|_| Failure::Identity)?;
-    if signing.verifying_key().to_encoded_point(true).as_bytes() != state.public {
+    if signing.verifying_key().to_sec1_point(true).as_bytes() != state.public {
         return Err(Failure::Identity);
     }
     for entry in &state.entries {
@@ -1000,7 +1001,7 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
                 if let Ok(key) = SigningKey::from_slice(secret.as_ref()) {
                     public = Some(
                         key.verifying_key()
-                            .to_encoded_point(true)
+                            .to_sec1_point(true)
                             .as_bytes()
                             .to_vec(),
                     );

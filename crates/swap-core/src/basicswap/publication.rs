@@ -1,10 +1,11 @@
 //! Offline maker advertisements. Publication grants no spending authority.
+use rand_core::CryptoRngCore;
 use super::{
     envelope::sha256d,
     outbound::{encrypt, public, put_varint},
     Advertisement, Error, MessageContext, MessageDraft, Offer, Result, WireMessage,
 };
-use k256::{ecdsa, elliptic_curve::rand_core::CryptoRngCore};
+use k256::{ecdsa};
 use zeroize::Zeroizing;
 
 /// Fixed-size adaptor offer with explicit fee-rate declarations in native units.
@@ -112,8 +113,7 @@ pub fn prepare_revoke(
     let signer = ecdsa::SigningKey::from_bytes(&secret)
         .map_err(|_| Error("invalid revocation signing key"))?;
     let (signature, recovery) = signer
-        .sign_prehash_recoverable(&sha256d(&message))
-        .map_err(|_| Error("revocation signing failed"))?;
+        .sign_prehash_recoverable(&sha256d(&message));
     let mut compact = vec![31 + recovery.to_byte()];
     compact.extend_from_slice(&signature.to_bytes());
     let mut payload = vec![11];

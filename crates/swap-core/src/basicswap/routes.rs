@@ -69,7 +69,7 @@ impl Route {
         now: u64,
     ) -> Result<Self> {
         PendingRoute::from_request(req, offer, now)?;
-        k256::schnorr::VerifyingKey::from_bytes(&local_key)
+        k256::schnorr::VerifyingKey::from_bytes((&local_key).into())
             .map_err(|_| Error("invalid local route key"))?;
         Ok(Self {
             offer_id: req.offer_id,

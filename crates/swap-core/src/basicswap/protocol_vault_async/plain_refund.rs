@@ -1,15 +1,16 @@
 //! Private Started-only plain refund signature, reduced RFC6979 and no low-R grind.
 //! Bounded rejection and exceptional refusals are secret dependent. DRBG state,
 //! scalar copies, compiler spills and JIT memory are not completely erased.
+use k256::elliptic_curve::scalar::IsHigh;
 use super::*;
 use k256::{
     ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey},
-    elliptic_curve::{bigint::U256, ops::Reduce, sec1::ToEncodedPoint, PrimeField},
+    elliptic_curve::{ops::Reduce, sec1::ToSec1Point, PrimeField},
     ProjectivePoint, Scalar,
 };
 use rfc6979::HmacDrbg;
 fn reduce(b: &[u8; 32]) -> Scalar {
-    <Scalar as Reduce<U256>>::reduce_bytes(&(*b).into())
+    <Scalar as Reduce<k256::FieldBytes>>::reduce(&(*b).into())
 }
 fn sample(mut draw: impl FnMut(&mut [u8; 32])) -> Result<Zeroizing<Scalar>> {
     let mut bytes = Zeroizing::new([0; 32]);
@@ -40,7 +41,7 @@ fn compute(key: &[u8; 32], message: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
     let k = nonce(&x, &m)?;
     let point = (ProjectivePoint::GENERATOR * *k)
         .to_affine()
-        .to_encoded_point(false);
+        .to_sec1_point(false);
     let rx: [u8; 32] = point.x().ok_or(Failure::Identity)?[..]
         .try_into()
         .map_err(|_| Failure::Identity)?;
@@ -51,7 +52,7 @@ fn compute(key: &[u8; 32], message: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
         return Err(Failure::Identity);
     }
     let raw = Signature::from_scalars(r.to_bytes(), s.to_bytes()).map_err(|_| Failure::Identity)?;
-    let signature = raw.normalize_s().unwrap_or(raw);
+    let signature = raw.normalize_s();
     let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
     public
         .verifying_key()
@@ -60,7 +61,7 @@ fn compute(key: &[u8; 32], message: &[u8; 32]) -> Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(signature.to_der().as_bytes().to_vec());
     bytes.push(1);
     verify(
-        public.verifying_key().to_encoded_point(true).as_bytes(),
+        public.verifying_key().to_sec1_point(true).as_bytes(),
         message,
         &bytes,
     )?;
@@ -78,7 +79,7 @@ pub(super) fn verify(public: &[u8], message: &[u8; 32], bytes: &[u8]) -> Result<
         return Err(Failure::Identity);
     }
     let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
-    if sig.normalize_s().is_some() || sig.to_der().as_bytes() != &bytes[..bytes.len() - 1] {
+    if sig.s().is_high().into() || sig.to_der().as_bytes() != &bytes[..bytes.len() - 1] {
         return Err(Failure::Identity);
     }
     VerifyingKey::from_sec1_bytes(public)
@@ -132,7 +133,7 @@ fn effective_recovery_nonce(
 ) -> Result<Zeroizing<Scalar>> {
     let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
     verify(
-        public.verifying_key().to_encoded_point(true).as_bytes(),
+        public.verifying_key().to_sec1_point(true).as_bytes(),
         message,
         bytes,
     )?;
@@ -242,7 +243,7 @@ mod tests {
         let pk = SigningKey::from_slice(&key)
             .unwrap()
             .verifying_key()
-            .to_encoded_point(true);
+            .to_sec1_point(true);
         sig.push(0);
         assert!(verify(pk.as_bytes(), &m, &sig).is_err());
         sig.pop();
@@ -257,7 +258,7 @@ type CompactBundle = (Zeroizing<Vec<u8>>, [Zeroizing<Scalar>; 3]);
 #[cfg(feature = "basicswap-native-lock-spend")]
 pub(super) fn verify_compact(public: &[u8], bytes: &[u8]) -> Result<()> {
     let sig = Signature::from_slice(bytes).map_err(|_| Failure::Identity)?;
-    if sig.normalize_s().is_some() {
+    if sig.s().is_high().into() {
         return Err(Failure::Identity);
     }
     VerifyingKey::from_sec1_bytes(public)
@@ -277,7 +278,7 @@ pub(super) fn validate_lock_spend_nonces(
     let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
     let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
     verify_compact(
-        public.verifying_key().to_encoded_point(true).as_bytes(),
+        public.verifying_key().to_sec1_point(true).as_bytes(),
         compact,
     )?;
     let sig = Signature::from_slice(compact).map_err(|_| Failure::Identity)?;

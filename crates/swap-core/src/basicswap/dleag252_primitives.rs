@@ -9,10 +9,9 @@ use curve25519_dalek::{
 };
 use k256::{
     elliptic_curve::{
-        bigint::U512,
         group::Group,
         ops::Reduce,
-        sec1::ToEncodedPoint,
+        sec1::ToSec1Point,
         subtle::{Choice, ConditionallySelectable, ConstantTimeEq},
         PrimeField,
     },
@@ -40,7 +39,7 @@ struct Generators {
 }
 fn secp_public(bytes: &[u8; 33]) -> Result<ProjectivePoint> {
     let p = PublicKey::from_sec1_bytes(bytes).map_err(|_| Error("secp point invalid"))?;
-    if p.to_encoded_point(true).as_bytes() != bytes {
+    if p.to_sec1_point(true).as_bytes() != bytes {
         return Err(Error("secp point noncanonical"));
     }
     Ok(ProjectivePoint::from(*p.as_affine()))
@@ -71,7 +70,7 @@ fn generators() -> Result<Generators> {
 fn secp_encode(p: &ProjectivePoint) -> ([u8; 33], Choice) {
     let valid = !p.is_identity();
     let safe = ProjectivePoint::conditional_select(&ProjectivePoint::GENERATOR, p, valid);
-    let encoded = safe.to_affine().to_encoded_point(true);
+    let encoded = safe.to_affine().to_sec1_point(true);
     let mut bytes = [0; 33];
     bytes.copy_from_slice(encoded.as_bytes());
     (bytes, valid)
@@ -114,7 +113,7 @@ fn share_range(bytes: &[u8; 32]) -> Choice {
     (bytes[0] & 0xf0).ct_eq(&0) & !bytes[..30].ct_eq(&[0; 30])
 }
 fn q_wide(bytes: &[u8; 64]) -> Zeroizing<Scalar> {
-    Zeroizing::new(<Scalar as Reduce<U512>>::reduce_bytes(&(*bytes).into()))
+    Zeroizing::new(<Scalar as Reduce<k256::WideBytes>>::reduce(&(*bytes).into()))
 }
 fn ed_wide(bytes: &[u8; 64]) -> Zeroizing<EdScalar> {
     let mut little = Zeroizing::new(*bytes);

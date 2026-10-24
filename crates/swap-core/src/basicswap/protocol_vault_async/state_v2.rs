@@ -5,7 +5,7 @@ use admission::AdmittedPreBid;
 use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar as EdScalar};
 use k256::{
     elliptic_curve::{
-        sec1::ToEncodedPoint,
+        sec1::ToSec1Point,
         subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeLess},
         PrimeField,
     },
@@ -177,7 +177,7 @@ pub(super) fn create(v: &mut V2Engine, now: u64, rng: &mut impl CryptoRngCore) -
         rng.try_fill_bytes(signing.as_mut())
             .map_err(|_| Failure::Entropy)?;
         if let Ok(k) = SigningKey::from_slice(signing.as_ref()) {
-            public = Some(k.verifying_key().to_encoded_point(true).as_bytes().to_vec());
+            public = Some(k.verifying_key().to_sec1_point(true).as_bytes().to_vec());
             break;
         }
     }
@@ -197,7 +197,7 @@ pub(super) fn create(v: &mut V2Engine, now: u64, rng: &mut impl CryptoRngCore) -
     let (x, xe) = scalars(spend.as_ref())?;
     let p = (ProjectivePoint::GENERATOR * x)
         .to_affine()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .to_vec();
     let q = (ED25519_BASEPOINT_POINT * xe).compress().to_bytes();
@@ -313,10 +313,10 @@ pub(super) fn validate_observed(
     }
     let k = SigningKey::from_slice(&s.signing).map_err(|_| Failure::Identity)?;
     let (x, xe) = scalars(&s.spend)?;
-    if k.verifying_key().to_encoded_point(true).as_bytes() != s.public
+    if k.verifying_key().to_sec1_point(true).as_bytes() != s.public
         || (ProjectivePoint::GENERATOR * x)
             .to_affine()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             != s.p
         || (ED25519_BASEPOINT_POINT * xe).compress().to_bytes() != s.q
@@ -460,7 +460,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k256::elliptic_curve::rand_core::{CryptoRng, RngCore};
+    use rand_core::{CryptoRng, RngCore};
     struct Script {
         values: std::collections::VecDeque<[u8; 32]>,
         calls: usize,
@@ -479,7 +479,7 @@ mod tests {
         fn try_fill_bytes(
             &mut self,
             b: &mut [u8],
-        ) -> std::result::Result<(), k256::elliptic_curve::rand_core::Error> {
+        ) -> std::result::Result<(), rand_core::Error> {
             self.calls += 1;
             b.copy_from_slice(&self.values.pop_front().expect("no extra entropy"));
             Ok(())

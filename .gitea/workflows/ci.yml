@@ -86,6 +86,13 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Admit shipping crypto graph inputs and refusal guards
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_shipping_crypto_closure.py
+          python3 scripts/check-shipping-crypto-closure.py --inputs-only
+
       - name: Check package transaction lock
         run: node --test scripts/__tests__/ci-apt-lock.test.mjs
 
@@ -116,6 +123,22 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+
+      # Fetch immutable public package data first. The closure observer itself is
+      # locked/offline and refuses incomplete caches instead of using the network.
+      - name: Fetch locked shipping and fixture dependency metadata
+        timeout-minutes: 10
+        run: |
+          cargo +1.97.1 fetch --locked
+          cargo +1.97.1 fetch --locked --manifest-path packages/desktop/src-tauri/Cargo.toml
+          for manifest in crates/swap-core/tests/wasm-*/Cargo.toml; do
+            cargo +1.97.1 fetch --locked --manifest-path "$manifest"
+          done
+
+      - name: Check exact shipping crypto dependency closures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/check-shipping-crypto-closure.py
 
       - name: cargo check
         run: cargo check --workspace --all-targets

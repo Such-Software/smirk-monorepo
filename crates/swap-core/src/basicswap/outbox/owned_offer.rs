@@ -238,7 +238,7 @@ fn verify_record(r: &Record, route: [u8; 32], deadline: u64) -> Result<()> {
     }
     let s = schnorr::Signature::try_from(super::super::hex_array::<64>(&e.sig)?.as_slice())
         .map_err(|_| Error("owned event signature invalid"))?;
-    schnorr::VerifyingKey::from_bytes(&route)
+    schnorr::VerifyingKey::from_bytes((&route).into())
         .map_err(|_| Error("owned route key invalid"))?
         .verify_raw(&d, &s)
         .map_err(|_| Error("owned event signature refused"))?;

@@ -1,4 +1,5 @@
 //! One live owned journal, one offer exposure and one retained responder handoff.
+use rand_core::CryptoRngCore;
 use super::own_offer_admission::{FrozenResponderRoute, MakerApproval};
 use crate::basicswap::{
     envelope::Event,
@@ -8,7 +9,7 @@ use crate::basicswap::{
     },
     Error, MAX_EVENT_BYTES,
 };
-use k256::{elliptic_curve::rand_core::CryptoRngCore, PublicKey};
+use k256::{PublicKey};
 use std::{
     cell::{Cell, RefCell},
     future::Future,

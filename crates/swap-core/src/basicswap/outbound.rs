@@ -1,4 +1,5 @@
 //! Offline encrypted messages. Preparation never publishes or authorizes funds.
+use rand_core::CryptoRngCore;
 use super::{
     envelope::{encryption_keys, event_digest, hash160, sha256d, Event},
     Advertisement, Connect, Error, Result, MAX_EVENT_BYTES, MAX_OFFER_SECONDS,
@@ -8,7 +9,7 @@ use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
 use k256::{
     ecdsa,
-    elliptic_curve::{rand_core::CryptoRngCore, sec1::ToEncodedPoint},
+    elliptic_curve::{sec1::ToSec1Point},
     schnorr, PublicKey, SecretKey,
 };
 use ripemd::Ripemd160;
@@ -97,7 +98,7 @@ impl PreparedEnvelope {
 pub(super) fn public(secret: &SecretKey) -> [u8; 33] {
     secret
         .public_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .expect("compressed key")
@@ -147,7 +148,7 @@ pub fn prepare_request(
     context: &MessageContext<'_>,
     rng: &mut impl CryptoRngCore,
 ) -> Result<ConnectionDraft> {
-    if context.recipient.to_encoded_point(true).as_bytes() != offer.sender
+    if context.recipient.to_sec1_point(true).as_bytes() != offer.sender
         || context.sent >= offer.expires
     {
         return Err(Error("request recipient or lifetime differs from offer"));
@@ -180,7 +181,7 @@ pub fn prepare_ack(
 ) -> Result<ConnectionDraft> {
     if request.requested_key.is_some()
         || public(context.sender) != request.recipient
-        || context.recipient.to_encoded_point(true).as_bytes() != request.sender
+        || context.recipient.to_sec1_point(true).as_bytes() != request.sender
         || context.sent >= request.expires
     {
         return Err(Error("ACK parties or lifetime differ from request"));
@@ -270,8 +271,7 @@ fn encrypt_bounded(
     let signing = ecdsa::SigningKey::from_bytes(&secret_bytes)
         .map_err(|_| Error("invalid messaging signing key"))?;
     let (signature, recovery) = signing
-        .sign_prehash_recoverable(&sha256d(payload))
-        .map_err(|_| Error("message signing failed"))?;
+        .sign_prehash_recoverable(&sha256d(payload));
     let mut plaintext = Zeroizing::new(vec![249, 0]);
     plaintext.extend_from_slice(&hash160(&public(context.sender)));
     plaintext.push(31 + recovery.to_byte());
@@ -389,7 +389,7 @@ impl MessageDraft {
         rng.try_fill_bytes(auxiliary.as_mut())
             .map_err(|_| Error("messaging entropy unavailable"))?;
         let sig = key
-            .sign_prehash_with_aux_rand(&event_id, &auxiliary)
+            .sign_raw(&event_id, &auxiliary)
             .map_err(|_| Error("event signing failed"))?;
         event.id = hex::encode(event_id);
         event.sig = hex::encode(sig.to_bytes());
@@ -435,7 +435,7 @@ pub(super) fn encrypt_lock_spend(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, RngCore, SeedableRng};
+    use rand_core::{CryptoRng, Error as RngError, RngCore, SeedableRng};
     use rand_chacha::ChaCha20Rng;
 
     fn rng() -> ChaCha20Rng {

@@ -2,7 +2,7 @@ use super::{hex_array, Error, Result, WireMessage, MAX_EVENT_BYTES, MAX_OFFER_SE
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
-use k256::{ecdsa, elliptic_curve::sec1::ToEncodedPoint, schnorr, PublicKey, SecretKey};
+use k256::{ecdsa, elliptic_curve::sec1::ToSec1Point, schnorr, PublicKey, SecretKey};
 use ripemd::Ripemd160;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -87,7 +87,7 @@ pub(crate) fn recover(hash: &[u8; 32], signature: &[u8]) -> Result<[u8; 33]> {
         .map_err(|_| Error("invalid ECDSA signature"))?;
     let key = ecdsa::VerifyingKey::recover_from_prehash(hash, &sig, id)
         .map_err(|_| Error("sender signature recovery failed"))?;
-    key.to_encoded_point(true)
+    key.to_sec1_point(true)
         .as_bytes()
         .try_into()
         .map_err(|_| Error("invalid sender key"))
@@ -96,7 +96,7 @@ pub(crate) fn recover(hash: &[u8; 32], signature: &[u8]) -> Result<[u8; 33]> {
 pub(super) fn encryption_keys(public: &PublicKey, secret: &SecretKey) -> Zeroizing<[u8; 64]> {
     // libsecp256k1's ECDH default hashes the compressed shared point, including parity.
     let shared = (public.to_projective() * secret.to_nonzero_scalar().as_ref()).to_affine();
-    let encoded = Zeroizing::new(shared.to_encoded_point(true).as_bytes().to_vec());
+    let encoded = Zeroizing::new(shared.to_sec1_point(true).as_bytes().to_vec());
     let shared_hash = Zeroizing::new(<[u8; 32]>::from(Sha256::digest(encoded.as_slice())));
     Zeroizing::new(<[u8; 64]>::from(Sha512::digest(shared_hash.as_slice())))
 }
@@ -177,7 +177,7 @@ pub(super) fn receive_with<T>(
     }
     let route_signer = hex_array(&event.pubkey)?;
     let key =
-        schnorr::VerifyingKey::from_bytes(&route_signer).map_err(|_| Error("invalid event key"))?;
+        schnorr::VerifyingKey::from_bytes((&route_signer).into()).map_err(|_| Error("invalid event key"))?;
     let signature_bytes = hex_array::<64>(&event.sig)?;
     let signature = schnorr::Signature::try_from(signature_bytes.as_slice())
         .map_err(|_| Error("invalid event signature"))?;
@@ -252,7 +252,7 @@ pub(super) fn receive_with<T>(
             route_signer,
             recipient: recipient
                 .public_key()
-                .to_encoded_point(true)
+                .to_sec1_point(true)
                 .as_bytes()
                 .try_into()
                 .expect("compressed key"),

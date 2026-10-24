@@ -1,8 +1,9 @@
+use crate::basicswap::tests::random_secret;
 use super::*;
 use crate::basicswap::{
     prepare_ack, prepare_request, receive, Advertisement, MessageContext, Offer, WorkProgress,
 };
-use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, OsRng, RngCore};
+use rand_core::{CryptoRng, Error as RngError, OsRng, RngCore};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]
@@ -56,8 +57,8 @@ impl Fixture {
         let mut storage_key = Zeroizing::new([0; 32]);
         OsRng.try_fill_bytes(storage_key.as_mut()).unwrap();
         let keys = || SessionKeys {
-            messaging: SecretKey::random(&mut OsRng),
-            route: SecretKey::random(&mut OsRng),
+            messaging: random_secret(),
+            route: random_secret(),
         };
         let maker = keys();
         let taker = keys();
@@ -450,7 +451,7 @@ fn capacity_and_expiration_never_evict_live_sessions() {
         let store = MemoryStore::default();
         let mut outbox = f.create(store).await;
         for _ in 0..MAX_SESSIONS {
-            f.taker.route = SecretKey::random(&mut OsRng);
+            f.taker.route = random_secret();
             let request = f.request();
             outbox
                 .enqueue(&request, &f.taker, 1000, &mut OsRng)
@@ -460,7 +461,7 @@ fn capacity_and_expiration_never_evict_live_sessions() {
         let ids = outbox.session_ids().unwrap();
         outbox.prune_expired(1001, &mut OsRng).await.unwrap();
         assert!(ids.iter().all(|id| outbox.session_keys(id).is_ok()));
-        f.taker.route = SecretKey::random(&mut OsRng);
+        f.taker.route = random_secret();
         let request = f.request();
         assert!(outbox
             .enqueue(&request, &f.taker, 1001, &mut OsRng)
@@ -638,7 +639,7 @@ fn legacy_and_shared_checkpoint_codecs_are_bidirectionally_compatible() {
         aead::{Aead, KeyInit, Payload},
         XChaCha20Poly1305, XNonce,
     };
-    use k256::elliptic_curve::rand_core::SeedableRng;
+    use rand_core::SeedableRng;
     use rand_chacha::ChaCha20Rng;
     futures::executor::block_on(async {
         let fixture = Fixture::new();

@@ -6,7 +6,7 @@
 use super::super::verification::verify_dleag;
 use super::*;
 use hmac::{Hmac, Mac};
-use k256::elliptic_curve::{bigint::U256, scalar::IsHigh};
+use k256::elliptic_curve::{scalar::IsHigh};
 use sha2::Sha512;
 use zeroize::Zeroize;
 
@@ -171,11 +171,11 @@ fn signature_bytes(
     metrics: &mut Metrics,
 ) -> Choice {
     let message: [u8; 32] = Sha256::digest(b"dleag message").into();
-    let m = <Scalar as Reduce<U256>>::reduce_bytes(&message.into());
+    let m = <Scalar as Reduce<k256::FieldBytes>>::reduce(&message.into());
     let k = q_lane(input, 9, 0, metrics);
     let t = e_lane(input, 10, 0, metrics);
     let (rpoint, point_valid) = secp_encode(&(g.g * *k));
-    let r = Zeroizing::new(<Scalar as Reduce<U256>>::reduce_bytes(
+    let r = Zeroizing::new(<Scalar as Reduce<k256::FieldBytes>>::reduce(
         &(*<&[u8; 32]>::try_from(&rpoint[1..]).expect("fixed coordinate")).into(),
     ));
     #[cfg(test)]

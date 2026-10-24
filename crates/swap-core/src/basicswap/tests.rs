@@ -1,10 +1,10 @@
 use super::*;
-use k256::{elliptic_curve::sec1::ToEncodedPoint, ProjectivePoint, Scalar};
+use k256::{elliptic_curve::sec1::ToSec1Point, ProjectivePoint, Scalar};
 
 fn public(n: u32) -> [u8; 33] {
     (ProjectivePoint::GENERATOR * Scalar::from(n))
         .to_affine()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .unwrap()
@@ -142,11 +142,12 @@ fn unknown_pairs_and_protocols_remain_closed() {
 
 #[test]
 fn request_work_cannot_outlive_the_offer() {
-    use k256::{elliptic_curve::rand_core::OsRng, PublicKey, SecretKey};
+    use k256::PublicKey;
+    use rand_core::OsRng;
     let offer = offer();
     let recipient = PublicKey::from_sec1_bytes(offer.sender()).unwrap();
-    let sender = SecretKey::random(&mut OsRng);
-    let signer = SecretKey::random(&mut OsRng);
+    let sender = random_secret();
+    let signer = random_secret();
     let context = MessageContext {
         sender: &sender,
         recipient: &recipient,
@@ -158,4 +159,17 @@ fn request_work_cannot_outlive_the_offer() {
     let mut draft = prepare_request(&offer, &context, &mut OsRng).unwrap();
     while draft.advance_work(4096).unwrap() != WorkProgress::Ready {}
     assert!(draft.finish(&signer, offer.expires(), &mut OsRng).is_err());
+}
+
+/// Keep disposable test keys on the caller's existing rand_core 0.6 source.
+pub(super) fn random_secret() -> k256::SecretKey {
+    use rand_core::{OsRng, RngCore};
+    let mut bytes = zeroize::Zeroizing::new([0; 32]);
+    for _ in 0..1024 {
+        OsRng.try_fill_bytes(bytes.as_mut()).expect("test entropy unavailable");
+        if let Ok(key) = k256::SecretKey::from_slice(bytes.as_ref()) {
+            return key;
+        }
+    }
+    panic!("test scalar sampling exhausted");
 }

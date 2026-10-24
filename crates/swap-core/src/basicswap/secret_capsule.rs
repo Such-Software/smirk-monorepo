@@ -4,6 +4,7 @@
 //! chain admission or funding authority. The caller supplies fresh session entropy
 //! and retains the pre-bid association. Recreating entropy/context can recreate a
 //! key; this is not a durable nonce ledger or restart-authoring API.
+use k256::elliptic_curve::scalar::IsHigh;
 use super::{
     ltc_graph::{Graph, SuppliedLockTransaction, Terms},
     negotiation::{AuthenticatedNegotiation, Direction, ExpectedContext, NegotiationPayload},
@@ -57,7 +58,7 @@ impl FollowerContext {
         for key in [self.leader_messaging_key, self.follower_messaging_key] {
             PublicKey::from_sec1_bytes(&key).map_err(|_| Error("invalid session messaging key"))?;
         }
-        k256::schnorr::VerifyingKey::from_bytes(&self.route_signer)
+        k256::schnorr::VerifyingKey::from_bytes((&self.route_signer).into())
             .map_err(|_| Error("invalid session route signer"))?;
         Ok(())
     }
@@ -106,8 +107,8 @@ impl PreparedFollower {
             mac.update(&context.route_signer);
             mac.update(&context.deadline.to_be_bytes());
             mac.update(&counter.to_be_bytes());
-            let bytes = Zeroizing::new(mac.finalize().into_bytes());
-            if let Ok(signing) = SigningKey::from_bytes(&bytes) {
+            let bytes = Zeroizing::new(<[u8; 32]>::from(mac.finalize().into_bytes()));
+            if let Ok(signing) = SigningKey::from_slice(bytes.as_ref()) {
                 drop(entropy);
                 return Ok(Self {
                     context,
@@ -121,7 +122,7 @@ impl PreparedFollower {
     pub fn signing_public_key(&self) -> [u8; 33] {
         self.signing
             .verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .try_into()
             .expect("compressed key")
@@ -198,7 +199,7 @@ fn check_signature(bytes: &[u8], public: &[u8; 33], digest: &[u8; 32]) -> Result
         .strip_suffix(&[1])
         .ok_or(Error("refund signature requires SIGHASH_ALL"))?;
     let sig = Signature::from_der(der).map_err(|_| Error("invalid refund DER signature"))?;
-    if sig.to_der().as_bytes() != der || sig.normalize_s().is_some() {
+    if sig.to_der().as_bytes() != der || sig.s().is_high().into() {
         return Err(Error("refund signature is noncanonical or high S"));
     }
     VerifyingKey::from_sec1_bytes(public)
@@ -253,7 +254,7 @@ impl RefundCapsule {
             bid_id: self.bid_id,
             signing_key: signing
                 .verifying_key()
-                .to_encoded_point(true)
+                .to_sec1_point(true)
                 .as_bytes()
                 .try_into()
                 .expect("compressed key"),

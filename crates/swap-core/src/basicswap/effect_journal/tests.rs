@@ -1,5 +1,5 @@
 use super::*;
-use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, OsRng, RngCore};
+use rand_core::{CryptoRng, Error as RngError, OsRng, RngCore};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Default)]

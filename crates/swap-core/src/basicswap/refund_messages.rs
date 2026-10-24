@@ -1,5 +1,6 @@
 //! Private canonical MSG3 codec, no caller-selected protobuf fields.
 #![allow(dead_code)] // Closed typed receiver; no application caller.
+use k256::elliptic_curve::scalar::IsHigh;
 use super::{Error, Result};
 use zeroize::Zeroizing;
 pub(super) struct RefundMessage {
@@ -37,7 +38,7 @@ fn shape(plain: &[u8]) -> Result<()> {
     }
     let der = &plain[..plain.len() - 1];
     let sig = Signature::from_der(der).map_err(|_| Error("MSG3 DER invalid"))?;
-    if sig.normalize_s().is_some() || sig.to_der().as_bytes() != der {
+    if sig.s().is_high().into() || sig.to_der().as_bytes() != der {
         return Err(Error("MSG3 DER noncanonical"));
     }
     Ok(())

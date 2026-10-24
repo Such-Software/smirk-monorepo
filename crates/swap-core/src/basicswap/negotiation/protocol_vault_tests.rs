@@ -1,4 +1,5 @@
 //! Actual authenticated envelope + verified stock public DLEAG constructor tests.
+use crate::basicswap::tests::random_secret;
 use super::*;
 use crate::basicswap::{
     ltc_graph::{CsvDelay, Destination, FeeRate, Graph, SuppliedLockTransaction, Terms},
@@ -67,7 +68,7 @@ fn case(direction: Direction, role: SignerRole) -> Case {
     let l = Fixture {
         sender: f.recipient.clone(),
         recipient: f.sender.clone(),
-        route: SecretKey::random(&mut OsRng),
+        route: random_secret(),
     };
     let session = ImmutableSession::new(
         [8; 32],
@@ -83,7 +84,7 @@ fn case(direction: Direction, role: SignerRole) -> Case {
         3000,
     )
     .unwrap();
-    use k256::elliptic_curve::rand_core::SeedableRng;
+    use rand_core::SeedableRng;
     #[cfg(feature = "basicswap-otves-arithmetic")]
     use k256::elliptic_curve::PrimeField;
     let mut key_rng = rand_chacha::ChaCha20Rng::from_entropy();
@@ -111,10 +112,10 @@ fn case(direction: Direction, role: SignerRole) -> Case {
     )
     .unwrap();
     let descriptor = vault.descriptor().unwrap();
-    let external = SigningKey::random(&mut OsRng);
+    let external = SigningKey::from_bytes(&random_secret().to_bytes()).unwrap();
     let pk: [u8; 33] = external
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .unwrap();

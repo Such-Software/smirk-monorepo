@@ -1,4 +1,6 @@
 //! Reuse real encrypted envelopes and the exact public DLEAG verification path.
+use crate::basicswap::tests::random_secret;
+use k256::elliptic_curve::scalar::IsHigh;
 use super::*;
 use crate::basicswap::{
     ltc_graph::{CsvDelay, Destination, FeeRate, Graph, SuppliedLockTransaction, Terms},
@@ -123,10 +125,10 @@ struct Case {
 fn case() -> Case {
     let f = Fixture::new();
     let p = PreparedFollower::new(entropy(), context(&f), 1000).unwrap();
-    let k = SigningKey::random(&mut OsRng);
+    let k = SigningKey::from_bytes(&random_secret().to_bytes()).unwrap();
     let leader = k
         .verifying_key()
-        .to_encoded_point(true)
+        .to_sec1_point(true)
         .as_bytes()
         .try_into()
         .unwrap();
@@ -161,7 +163,7 @@ fn prepared_key_is_pre_bid_domain_bound_and_zero_entropy_refuses() {
             1 => c.offer_id[0] ^= 1,
             2 => c.deadline += 1,
             3 => std::mem::swap(&mut c.leader_messaging_key, &mut c.follower_messaging_key),
-            _ => c.route_signer = xonly(&SecretKey::random(&mut OsRng)),
+            _ => c.route_signer = xonly(&random_secret()),
         };
         assert_ne!(
             a.signing_public_key(),
@@ -185,7 +187,7 @@ fn authentic_accept_yields_one_canonical_signature_and_no_product_adaptor() {
     let bytes = signed.signature();
     assert_eq!(bytes.last(), Some(&1));
     let sig = Signature::from_der(&bytes[..bytes.len() - 1]).unwrap();
-    assert!(sig.normalize_s().is_none());
+    assert!(!bool::from(sig.s().is_high()));
     VerifyingKey::from_sec1_bytes(&follower)
         .unwrap()
         .verify_prehash(&hashes[0], &sig)

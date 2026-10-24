@@ -2,7 +2,7 @@ use super::*;
 use k256::ecdsa::{signature::hazmat::PrehashSigner, SigningKey};
 
 fn entropy() -> [u8; 32] {
-    use k256::elliptic_curve::rand_core::{OsRng, RngCore};
+    use rand_core::{OsRng, RngCore};
     let mut b = [0; 32];
     OsRng.fill_bytes(&mut b);
     b
@@ -124,7 +124,7 @@ fn high_and_low_s_preserve_observation_and_extract_same_share() {
     assert_eq!(observed, original);
 }
 #[test]
-fn message_reduction_and_plain_signer_seed_are_distinct_at_order_boundary() {
+fn message_reduction_preserves_plain_equivalence_and_otves_nonce_domain() {
     let (i, _) = fixture::input(&entropy()).unwrap();
     let q: [u8; 32] =
         hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")
@@ -140,7 +140,11 @@ fn message_reduction_and_plain_signer_seed_are_distinct_at_order_boundary() {
     let key = SigningKey::from_bytes(&i.x.to_bytes()).unwrap();
     let a: Signature = key.sign_prehash(&qp).unwrap();
     let b: Signature = key.sign_prehash(&Scalar::ONE.to_bytes()).unwrap();
-    assert!(a != b);
+    assert!(a == b);
+    key.verifying_key().verify_prehash(&qp, &a).unwrap();
+    key.verifying_key()
+        .verify_prehash(&Scalar::ONE.to_bytes(), &a)
+        .unwrap();
     let recover = |s: Signature| {
         let n = (Scalar::ONE + *s.r() * *i.x) * Option::<Scalar>::from(s.s().invert()).unwrap();
         assert_eq!(
@@ -151,10 +155,12 @@ fn message_reduction_and_plain_signer_seed_are_distinct_at_order_boundary() {
     };
     let na = recover(a);
     let nb = recover(b);
-    assert!(collision(&na, &nb).is_ok());
+    assert!(bool::from(na.ct_eq(&nb)));
+    assert!(collision(&na, &nb).is_err());
     let ka = nonce(&i.x, &reduce(&qp), K_TAG, &i.binding()).unwrap();
     let kb = nonce(&i.x, &Scalar::ONE, K_TAG, &i.binding()).unwrap();
     assert!(bool::from(ka.ct_eq(&kb)));
+    assert!(collision(&ka, &na).is_ok());
 }
 #[test]
 fn every_b2_field_changes_the_nonce_commitment() {

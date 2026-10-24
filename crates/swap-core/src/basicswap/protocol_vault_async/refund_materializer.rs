@@ -246,7 +246,7 @@ pub(super) fn validate_stored(
     {
         return Err(Failure::Identity);
     }
-    let key = k256::schnorr::VerifyingKey::from_bytes(&session.follower_route)
+    let key = k256::schnorr::VerifyingKey::from_bytes((&session.follower_route).into())
         .map_err(|_| Failure::Identity)?;
     let signature = super::super::hex_array::<64>(&event.sig).map_err(Failure::Protocol)?;
     key.verify_raw(

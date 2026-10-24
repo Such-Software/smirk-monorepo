@@ -10,10 +10,9 @@ use super::{verification::verify_ecdsa_otves, Error, Result};
 use k256::{
     ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey},
     elliptic_curve::{
-        bigint::U256,
         ops::Reduce,
         scalar::IsHigh,
-        sec1::ToEncodedPoint,
+        sec1::ToSec1Point,
         subtle::{Choice, ConditionallySelectable, ConstantTimeEq},
         PrimeField,
     },
@@ -65,7 +64,7 @@ impl Input {
     }
 }
 fn reduce(bytes: &[u8; 32]) -> Scalar {
-    <Scalar as Reduce<U256>>::reduce_bytes(&(*bytes).into())
+    <Scalar as Reduce<k256::FieldBytes>>::reduce(&(*bytes).into())
 }
 fn canonical(bytes: &[u8]) -> Result<Scalar> {
     let bytes: [u8; 32] = bytes
@@ -90,14 +89,14 @@ fn point(bytes: &[u8]) -> Result<ProjectivePoint> {
         return Err(Error("point length invalid"));
     }
     let key = PublicKey::from_sec1_bytes(bytes).map_err(|_| Error("point invalid"))?;
-    if key.to_encoded_point(true).as_bytes() != bytes {
+    if key.to_sec1_point(true).as_bytes() != bytes {
         return Err(Error("point noncanonical"));
     }
     Ok(ProjectivePoint::from(*key.as_affine()))
 }
 fn encode(p: ProjectivePoint) -> Result<[u8; 33]> {
     let a = AffinePoint::from(p);
-    let bytes = a.to_encoded_point(true);
+    let bytes = a.to_sec1_point(true);
     bytes
         .as_bytes()
         .try_into()
@@ -263,7 +262,7 @@ fn signature(observed: &[u8], x: &[u8; 33], message: &[u8; 32], rho: Scalar) -> 
         return Err(Error("signature rho or encoding differs"));
     }
     // Normalize only a verification copy, preserving the observed bytes.
-    let normal = sig.normalize_s().unwrap_or(sig);
+    let normal = sig.normalize_s();
     VerifyingKey::from_sec1_bytes(x)
         .map_err(|_| Error("signature signer invalid"))?
         .verify_prehash(message, &normal)

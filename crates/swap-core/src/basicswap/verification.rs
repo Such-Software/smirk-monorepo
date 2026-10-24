@@ -10,7 +10,7 @@ use super::{
     },
     Error, Result,
 };
-use k256::{elliptic_curve::sec1::ToEncodedPoint, PublicKey};
+use k256::{elliptic_curve::sec1::ToSec1Point, PublicKey};
 use sha2::{Digest, Sha256};
 
 pub const DLEAG_PROOF_BYTES: usize = 48_893;
@@ -268,7 +268,7 @@ pub fn verify_negotiated_dleag(
     }
     let signing = PublicKey::from_sec1_bytes(&signing_public_key)
         .map_err(|_| Error("invalid negotiated signing public key"))?;
-    if signing.to_encoded_point(true).as_bytes() != signing_public_key {
+    if signing.to_sec1_point(true).as_bytes() != signing_public_key {
         return Err(Error("noncanonical negotiated signing public key"));
     }
     let proof = verify_dleag(completed.as_bytes(), &prefix[..33], &prefix[33..65])?;

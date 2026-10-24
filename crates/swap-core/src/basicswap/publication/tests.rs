@@ -1,6 +1,7 @@
+use rand_core::OsRng;
+use crate::basicswap::tests::random_secret;
 use super::*;
 use crate::basicswap::{receive, Admission, OfferBook, Revoke, WorkProgress};
-use k256::{elliptic_curve::rand_core::OsRng, SecretKey};
 
 fn terms() -> Offer {
     Offer {
@@ -24,9 +25,9 @@ fn ready(mut draft: MessageDraft) -> MessageDraft {
 
 #[test]
 fn publication_preserves_fees_and_revocation_binds_the_maker() {
-    let maker = SecretKey::random(&mut OsRng);
-    let route = SecretKey::random(&mut OsRng);
-    let discovery = SecretKey::random(&mut OsRng);
+    let maker = random_secret();
+    let route = random_secret();
+    let discovery = random_secret();
     let recipient = discovery.public_key();
     let context = MessageContext {
         sender: &maker,
@@ -82,9 +83,9 @@ fn publication_preserves_fees_and_revocation_binds_the_maker() {
 
 #[test]
 fn publication_refuses_unsupported_terms_before_work() {
-    let maker = SecretKey::random(&mut OsRng);
-    let route = SecretKey::random(&mut OsRng);
-    let recipient = SecretKey::random(&mut OsRng).public_key();
+    let maker = random_secret();
+    let route = random_secret();
+    let recipient = random_secret().public_key();
     let context = MessageContext {
         sender: &maker,
         event_signer: &route,
@@ -143,9 +144,9 @@ fn publication_refuses_unsupported_terms_before_work() {
 
 #[test]
 fn work_cannot_extend_offer_or_revocation_validity() {
-    let maker = SecretKey::random(&mut OsRng);
-    let route = SecretKey::random(&mut OsRng);
-    let recipient = SecretKey::random(&mut OsRng).public_key();
+    let maker = random_secret();
+    let route = random_secret();
+    let recipient = random_secret().public_key();
     let context = MessageContext {
         sender: &maker,
         event_signer: &route,

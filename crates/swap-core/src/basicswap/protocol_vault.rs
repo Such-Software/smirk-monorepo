@@ -3,13 +3,14 @@
 //! AEAD and CAS do not detect authentic older backups or cloned stores. Every
 //! reopen is observation-only and funding readiness is always false. No signing,
 //! proof production, wallet import, network or financial dispatch exists here.
+use rand_core::CryptoRngCore;
 use super::{
     checkpoint,
     negotiation::Direction,
     otves_statement::{BoundStatement, Purpose, PROFILE_VERSION},
     Error, Result,
 };
-use k256::{ecdsa::SigningKey, elliptic_curve::rand_core::CryptoRngCore, PublicKey};
+use k256::{ecdsa::SigningKey, PublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -73,13 +74,13 @@ impl ImmutableSession {
         for bytes in [leader_messaging, follower_messaging] {
             let key = PublicKey::from_sec1_bytes(&bytes)
                 .map_err(|_| Error("vault messaging key invalid"))?;
-            use k256::elliptic_curve::sec1::ToEncodedPoint;
-            if key.to_encoded_point(true).as_bytes() != bytes {
+            use k256::elliptic_curve::sec1::ToSec1Point;
+            if key.to_sec1_point(true).as_bytes() != bytes {
                 return Err(Error("vault messaging key noncanonical"));
             }
         }
         for route in [leader_route, follower_route] {
-            k256::schnorr::VerifyingKey::from_bytes(&route)
+            k256::schnorr::VerifyingKey::from_bytes((&route).into())
                 .map_err(|_| Error("vault route invalid"))?;
         }
         Ok(Self {
@@ -313,7 +314,7 @@ fn decode(bytes: &[u8], p: &Protector, s: &ImmutableSession) -> Result<(State, S
     }
     let signing = SigningKey::from_slice(&state.secret)
         .map_err(|_| Error("vault checkpoint role key invalid"))?;
-    if signing.verifying_key().to_encoded_point(true).as_bytes() != state.public {
+    if signing.verifying_key().to_sec1_point(true).as_bytes() != state.public {
         return Err(Error("vault checkpoint public key differs"));
     }
     if state.entries.len() > 1 {
@@ -396,7 +397,7 @@ impl<S: StoreAdapter, L: WriterLease> ProtocolVault<S, L> {
         let signing = signing.ok_or(Error("vault key generation exhausted"))?;
         let public = signing
             .verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .to_vec();
         let session_id = session.digest();

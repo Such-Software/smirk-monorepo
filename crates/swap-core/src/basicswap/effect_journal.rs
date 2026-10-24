@@ -1,6 +1,6 @@
 //! Inert encrypted effect records. No operation grants dispatch or spending authority.
 use super::{checkpoint, outbox::CheckpointStore, Error, Result};
-use k256::elliptic_curve::rand_core::CryptoRngCore;
+use rand_core::CryptoRngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;

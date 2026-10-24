@@ -1,6 +1,7 @@
 //! Disposable memory store tests prove ordering/contracts, not disk durability.
+use crate::basicswap::tests::random_secret;
 use super::*;
-use k256::elliptic_curve::rand_core::OsRng;
+use rand_core::OsRng;
 use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Backend {
@@ -96,8 +97,8 @@ fn protector() -> Protector {
     Protector::new(Zeroizing::new([91; 32]))
 }
 fn session(role: SignerRole, direction: Direction) -> ImmutableSession {
-    let a = SigningKey::random(&mut OsRng);
-    let b = SigningKey::random(&mut OsRng);
+    let a = SigningKey::from_bytes(&random_secret().to_bytes()).unwrap();
+    let b = SigningKey::from_bytes(&random_secret().to_bytes()).unwrap();
     ImmutableSession::new(
         [1; 32],
         [2; 32],
@@ -106,19 +107,19 @@ fn session(role: SignerRole, direction: Direction) -> ImmutableSession {
         role,
         [3; 28],
         a.verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .try_into()
             .unwrap(),
         b.verifying_key()
-            .to_encoded_point(true)
+            .to_sec1_point(true)
             .as_bytes()
             .try_into()
             .unwrap(),
-        a.verifying_key().to_encoded_point(true).as_bytes()[1..]
+        a.verifying_key().to_sec1_point(true).as_bytes()[1..]
             .try_into()
             .unwrap(),
-        b.verifying_key().to_encoded_point(true).as_bytes()[1..]
+        b.verifying_key().to_sec1_point(true).as_bytes()[1..]
             .try_into()
             .unwrap(),
         1000,
@@ -486,7 +487,7 @@ fn two_creates_racing_one_revision_expose_only_the_committed_key() {
 #[test]
 fn entropy_exhaustion_and_foreign_checkpoint_domain_refuse_without_authority() {
     struct ZeroRng;
-    impl k256::elliptic_curve::rand_core::RngCore for ZeroRng {
+    impl rand_core::RngCore for ZeroRng {
         fn next_u32(&mut self) -> u32 {
             0
         }
@@ -499,12 +500,12 @@ fn entropy_exhaustion_and_foreign_checkpoint_domain_refuse_without_authority() {
         fn try_fill_bytes(
             &mut self,
             out: &mut [u8],
-        ) -> std::result::Result<(), k256::elliptic_curve::rand_core::Error> {
+        ) -> std::result::Result<(), rand_core::Error> {
             self.fill_bytes(out);
             Ok(())
         }
     }
-    impl k256::elliptic_curve::rand_core::CryptoRng for ZeroRng {}
+    impl rand_core::CryptoRng for ZeroRng {}
     let s = store();
     let ctx = session(SignerRole::Follower, Direction::LtcForWow);
     assert!(ProtocolVault::create(

@@ -46,7 +46,7 @@ fn dleag_generators_match_pinned_c_affine_and_edwards_constants() {
         ),
     ] {
         let xy = c_array(source, name);
-        assert_eq!(&p.to_affine().to_encoded_point(false).as_bytes()[1..], xy);
+        assert_eq!(&p.to_affine().to_sec1_point(false).as_bytes()[1..], xy);
         assert_eq!(secp_encode(&p).0, hex_array::<33>(sec1).unwrap());
         let encoded = hex_array::<33>(generator).unwrap();
         assert_eq!(&encoded[1..], &xy[..32]);

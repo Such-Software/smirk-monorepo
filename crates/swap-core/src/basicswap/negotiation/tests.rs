@@ -1,3 +1,5 @@
+use rand_core::{OsRng, RngCore};
+use crate::basicswap::tests::random_secret;
 use super::*;
 use crate::basicswap::{
     envelope::{encryption_keys, event_digest, hash160, sha256d, Event},
@@ -6,11 +8,7 @@ use crate::basicswap::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
-use k256::{
-    ecdsa,
-    elliptic_curve::rand_core::{OsRng, RngCore},
-    schnorr,
-};
+use k256::{ecdsa, schnorr};
 use sha2::Sha256;
 
 // This fixed marker is public and invalid as an Edwards scalar in either byte
@@ -79,9 +77,9 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Self {
-            sender: SecretKey::random(&mut OsRng),
-            recipient: SecretKey::random(&mut OsRng),
-            route: SecretKey::random(&mut OsRng),
+            sender: random_secret(),
+            recipient: random_secret(),
+            route: random_secret(),
         }
     }
     fn context(&self, parent: &AuthenticatedNegotiation, direction: Direction) -> ExpectedContext {
@@ -118,11 +116,11 @@ impl Fixture {
         self.envelope_with_signature(payload, sent, ttl, true)
     }
     fn envelope_with_signature(&self, payload: &[u8], sent: u64, ttl: u32, valid: bool) -> Vec<u8> {
-        let ephemeral = SecretKey::random(&mut OsRng);
+        let ephemeral = random_secret();
         let keys = encryption_keys(&self.recipient.public_key(), &ephemeral);
         let signing =
             ecdsa::SigningKey::from_bytes(&Zeroizing::new(self.sender.to_bytes())).unwrap();
-        let (signature, recovery) = signing.sign_prehash_recoverable(&sha256d(payload)).unwrap();
+        let (signature, recovery) = signing.sign_prehash_recoverable(&sha256d(payload));
         let mut plaintext = Zeroizing::new(Vec::with_capacity(payload.len() + 91));
         plaintext.extend_from_slice(&[249, 0]);
         plaintext.extend_from_slice(&hash160(&public(&self.sender)));
@@ -175,7 +173,7 @@ impl Fixture {
         event.id = hex::encode(digest);
         event.sig = hex::encode(
             signer
-                .sign_prehash_with_aux_rand(&digest, &aux)
+                .sign_raw(&digest, &aux)
                 .unwrap()
                 .to_bytes(),
         );
@@ -452,7 +450,7 @@ fn receiver_really_authenticates_nostr_smsg_and_recipient() {
     }
     let invalid_sender = f.envelope_with_signature(&bytes, 1000, 3600, false);
     assert!(receive_negotiation(&invalid_sender, &f.recipient, 1000).is_err());
-    let other = SecretKey::random(&mut OsRng);
+    let other = random_secret();
     assert!(receive_negotiation(&original, &other, 1000).is_err());
     assert!(receive_negotiation(&original, &f.recipient, 4600).is_err());
     assert!(receive_negotiation(&f.envelope(&bytes, 1601, 3600), &f.recipient, 1000).is_err());

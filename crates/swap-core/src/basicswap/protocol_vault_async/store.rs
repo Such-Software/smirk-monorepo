@@ -1,7 +1,7 @@
 //! One owned capability binds coordination and record operations. No adapter is
 //! supplied here; the deterministic fixture proves contracts, not durability.
 use super::super::checkpoint::MAX_CHECKPOINT_BYTES;
-use k256::elliptic_curve::rand_core::CryptoRngCore;
+use rand_core::CryptoRngCore;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

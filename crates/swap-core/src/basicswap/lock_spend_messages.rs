@@ -1,4 +1,5 @@
 //! Private canonical kind-9 MSG4. No delivery or producer export API.
+use k256::elliptic_curve::scalar::IsHigh;
 use super::{Error, Result};
 use zeroize::Zeroizing;
 pub(super) struct LockSpendMessage {
@@ -47,7 +48,7 @@ impl LockSpendMessage {
         }
         let sig = k256::ecdsa::Signature::from_slice(&self.compact)
             .map_err(|_| Error("MSG4 compact invalid"))?;
-        if sig.normalize_s().is_some() {
+        if sig.s().is_high().into() {
             return Err(Error("MSG4 compact high S"));
         }
         let mut out = Zeroizing::new(Vec::with_capacity(self.claim.len() + 101));

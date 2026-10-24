@@ -1,4 +1,5 @@
 //! Revocable browser bindings for unfunded regtest connections.
+use rand_core::{OsRng, RngCore};
 use crate::basicswap::{
     self,
     outbox::{CheckpointStore, Outbox, SessionKeys, MAX_CHECKPOINT_BYTES},
@@ -9,8 +10,7 @@ use futures::future::{AbortHandle, Abortable, LocalBoxFuture};
 use js_sys::{Function, Promise, Reflect, Uint8Array};
 use k256::{
     elliptic_curve::{
-        rand_core::{OsRng, RngCore},
-        sec1::ToEncodedPoint,
+        sec1::ToSec1Point,
     },
     PublicKey, SecretKey,
 };
@@ -312,7 +312,7 @@ impl BrowserOutbox {
                     engine
                         .messaging
                         .public_key()
-                        .to_encoded_point(true)
+                        .to_sec1_point(true)
                         .as_bytes(),
                 )
                 .into())

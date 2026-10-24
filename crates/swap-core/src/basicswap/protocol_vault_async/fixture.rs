@@ -5,7 +5,7 @@ use crate::basicswap::{
     negotiation::Direction,
     protocol_vault::{Network, SignerRole},
 };
-use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, RngCore};
+use rand_core::{CryptoRng, Error as RngError, RngCore};
 use std::{collections::VecDeque, task::Waker};
 use store::{CommitAck, NotWritten, StoreResult};
 
@@ -467,7 +467,7 @@ impl Harness {
                 SigningKey::from_slice(&[n; 32])
                     .expect("synthetic scalar")
                     .verifying_key()
-                    .to_encoded_point(true)
+                    .to_sec1_point(true)
                     .as_bytes(),
             )
             .expect("compressed")

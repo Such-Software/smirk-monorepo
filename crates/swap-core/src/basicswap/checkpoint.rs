@@ -3,7 +3,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use k256::elliptic_curve::rand_core::CryptoRngCore;
+use rand_core::CryptoRngCore;
 use serde::{de::DeserializeOwned, Serialize};
 use zeroize::Zeroizing;
 

@@ -9,7 +9,7 @@ use crate::basicswap::{
 };
 use futures::future::{AbortHandle, Abortable};
 use js_sys::{BigInt, Promise, Reflect};
-use k256::elliptic_curve::rand_core::{CryptoRng, Error as RngError, RngCore};
+use rand_core::{CryptoRng, Error as RngError, RngCore};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
@@ -55,7 +55,7 @@ fn session(variant: u32) -> Result<ImmutableSession> {
             SigningKey::from_slice(&[n; 32])
                 .expect("synthetic scalar")
                 .verifying_key()
-                .to_encoded_point(true)
+                .to_sec1_point(true)
                 .as_bytes(),
         )
         .expect("compressed")

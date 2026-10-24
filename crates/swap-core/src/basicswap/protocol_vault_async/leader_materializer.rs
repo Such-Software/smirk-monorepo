@@ -56,8 +56,8 @@ pub(in crate::basicswap) trait LeaderProtocolMessaging:
     ) -> super::super::Result<PreparedEnvelope>;
 }
 pub(in crate::basicswap) struct BorrowedRng<'a>(pub &'a mut dyn CryptoRngCore);
-impl k256::elliptic_curve::rand_core::CryptoRng for BorrowedRng<'_> {}
-impl k256::elliptic_curve::rand_core::RngCore for BorrowedRng<'_> {
+impl rand_core::CryptoRng for BorrowedRng<'_> {}
+impl rand_core::RngCore for BorrowedRng<'_> {
     fn next_u32(&mut self) -> u32 {
         self.0.next_u32()
     }
@@ -70,7 +70,7 @@ impl k256::elliptic_curve::rand_core::RngCore for BorrowedRng<'_> {
     fn try_fill_bytes(
         &mut self,
         b: &mut [u8],
-    ) -> std::result::Result<(), k256::elliptic_curve::rand_core::Error> {
+    ) -> std::result::Result<(), rand_core::Error> {
         self.0.try_fill_bytes(b)
     }
 }
@@ -373,7 +373,7 @@ pub(super) fn validate_stored(
         {
             return Err(Failure::Identity);
         }
-        let key = k256::schnorr::VerifyingKey::from_bytes(&session.leader_route)
+        let key = k256::schnorr::VerifyingKey::from_bytes((&session.leader_route).into())
             .map_err(|_| Failure::Identity)?;
         let signature = super::super::hex_array::<64>(&event.sig).map_err(Failure::Protocol)?;
         let sig = k256::schnorr::Signature::try_from(signature.as_slice())

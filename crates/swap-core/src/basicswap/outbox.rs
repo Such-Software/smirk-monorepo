@@ -1,9 +1,10 @@
 //! Encrypted, bounded persistence for unfunded request/ACK exchanges.
+use rand_core::CryptoRngCore;
 use super::{
     outbound::{public, xonly, Binding},
     Connect, Error, PreparedEnvelope, Result, MAX_EVENT_BYTES,
 };
-use k256::{elliptic_curve::rand_core::CryptoRngCore, SecretKey};
+use k256::{SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::future::Future;

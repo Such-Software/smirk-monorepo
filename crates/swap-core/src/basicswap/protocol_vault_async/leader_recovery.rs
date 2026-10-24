@@ -198,7 +198,7 @@ impl Binding {
             return Err(Failure::Identity);
         }
         use k256::schnorr::{Signature, VerifyingKey};
-        VerifyingKey::from_bytes(&self.route)
+        VerifyingKey::from_bytes((&self.route).into())
             .map_err(|_| Failure::Identity)?
             .verify_raw(
                 &digest,
