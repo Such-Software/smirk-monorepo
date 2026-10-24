@@ -370,6 +370,7 @@ jobs:
         run: |
           ulimit -c 0
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib funded_original_owner
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_candidate
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
           node scripts/basicswap-funded-leader-wasm.mjs --codec-vector
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings

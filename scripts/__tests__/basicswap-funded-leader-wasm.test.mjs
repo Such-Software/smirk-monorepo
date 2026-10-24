@@ -13,7 +13,8 @@ const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
   'platformleadersettlement_registerWowWatch','platformleadersettlement_releaseCachedMsg5',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
-  'platformownedjournal_previewFundedLeader'];
+  'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
+  'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery'];
 const fixture=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
 const uint=value=>{const bytes=[];do{let part=value&127;value=Math.floor(value/128);if(value)part|=128;bytes.push(part);}while(value);return bytes;};
 const section=(kind,body)=>[kind,...uint(body.length),...body];
@@ -73,4 +74,11 @@ test('public non-signature MSG5 vector matches stock framing and rejects changed
   const result=validateCodecVector(bytes);assert.equal(result.externalSignatureVerification,false);assert.equal(result.fullStockSettlement,false);
   const changed=bytes.slice();changed[0]=9;assert.throws(()=>validateCodecVector(changed),FundedGuardRefusal);
   assert.throws(()=>validateCodecVector(bytes.slice(1)),FundedGuardRefusal);
+});
+
+test('candidate inspection cannot expose an unreviewed decrypt or key method',async t=>{
+  for(const name of ['platformownedjournal_inspectPrivateKey','platformownedjournal_inspectArbitraryPayload']){
+    await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
+    await assert.rejects(inspectArtifact('fixture',await artifact(t,[...funded,...fixture,name])),FundedGuardRefusal);
+  }
 });

@@ -20,7 +20,8 @@ const FUNDED=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
   'platformleadersettlement_registerWowWatch','platformleadersettlement_releaseCachedMsg5',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
-  'platformownedjournal_previewFundedLeader'];
+  'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
+  'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery'];
 const FIXTURE=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence',
   'owned_leader_funded_peer_claim'];
 export class FundedGuardRefusal extends Error {}
@@ -46,7 +47,7 @@ export function validateExports(mode,names){
   for(const name of FUNDED)requireThat(has(name)===(mode!=='prior-product'),'Funded API differs from the selected boundary');
   for(const name of FIXTURE)requireThat(has(name)===(mode==='fixture'),'Fixture API differs from the selected boundary');
   const allowed=new Set(mode==='prior-product'?[]:mode==='product'?FUNDED:[...FUNDED,...FIXTURE]);
-  const governed=name=>/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_.*funded/i.test(name)||/^owned_leader_funded_/i.test(name);
+  const governed=name=>/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
   requireThat(!names.some(name=>governed(name)&&!allowed.has(name)),'Artifact exposes an unadmitted funded entry');
   // Legacy public fixture constructors must also stay out of a funded product build.
   if(mode==='product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')),'Product exposes a legacy fixture constructor');

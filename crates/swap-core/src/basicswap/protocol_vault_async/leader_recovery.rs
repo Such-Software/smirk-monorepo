@@ -7,6 +7,30 @@ use bitcoin::{
     ScriptBuf, Transaction, Witness,
 };
 
+/// Validate MSG3 against the committed graph without admitting a recovery operation.
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+pub(super) fn inspect_candidate(
+    original: &mut state_leader::V3Engine,
+    source: [u8; 32],
+    frame: &[u8],
+    now: u64,
+) -> Result<CandidateInspection> {
+    if frame.is_empty() || frame.len() > super::super::MAX_EVENT_BYTES {
+        return Err(Failure::Identity);
+    }
+    let receipt = original.messaging
+        .receive_recovery(original.admission.session.digest(), frame)
+        .map_err(Failure::Protocol)?;
+    let binding = Binding::new(original, source, receipt, frame.to_vec(), now)?;
+    let accept = original.state.as_ref().and_then(|state| state.envelopes.first())
+        .ok_or(Failure::NotInitialized)?;
+    let valid_until = binding.deadline.min(accept.valid_until).min(accept.expires);
+    if now >= valid_until { return Err(Failure::Clock); }
+    let inspected = CandidateInspection { digest: hash(frame), valid_until };
+    drop(binding);
+    Ok(inspected)
+}
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {

@@ -299,10 +299,19 @@ function manage(actor:Actor,s:Session) {
   if(s.controller.signal.aborted)abort();
   return {close};
 }
+export interface NativePeerCandidate {
+  readonly schema:1;
+  readonly kind:'connect'|'bid'|'msg3';
+  readonly digest32:string;
+  readonly validUntil:number;
+}
 export interface OwnedJournalHandle extends PublicResult {
   close():Promise<void>;
   prepareOfferOnce?(recipient:string):Promise<OwnedMessagingFrame>;
   answerConnectOnce?(wire:Uint8Array):Promise<OwnedMessagingFrame>;
+  inspectConnect?(wire:Uint8Array):NativePeerCandidate;
+  inspectFollowerCandidate?(bid:Uint8Array,splits:readonly Uint8Array[]):NativePeerCandidate;
+  inspectLeaderRecovery?(wire:Uint8Array):NativePeerCandidate;
   prepareLeaderOnce?(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>;
   adoptReservedUnsigned?():Promise<ProtocolUnsignedReceipt>;
   materializeLeader?():Promise<OwnedLeaderMessages>;
@@ -403,6 +412,35 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
   let retainedLeader:{operation?:LtcSpendOperation;reference?:ProtocolUnsignedRef;preview:OwnedLeaderFundingPreview}|undefined;
   const current=()=>{foreground();const now=s.check();if(!s.trade && until && now>=until){s.dispose();return fail('clock');}return now;};
   const expose=(result:OwnedMessagingFrame)=>{const now=current();if(now>=result.validUntil||now>=result.semanticDeadline||now>=result.transportExpiresAt){s.dispose();return fail('clock');}return result;};
+  const inspectPeer=(kind:NativePeerCandidate['kind'],input:Uint8Array,splits?:readonly Uint8Array[],internal=false):NativePeerCandidate=>{
+    if(busy&&!internal)return fail('busy');foreground();s.checkOwner();
+    if(!(input instanceof Uint8Array)||input.length===0||input.length>72*1024)return fail('arguments');
+    const owned=new Uint8Array(input);
+    let parts:Uint8Array[]|undefined;
+    if(kind==='bid'){
+      if(!Array.isArray(splits)||splits.length!==4||splits.some(part=>!(part instanceof Uint8Array)||part.length===0||part.length>72*1024))return fail('arguments');
+      parts=splits.map(part=>new Uint8Array(part));
+    }
+    let raw:unknown;
+    try{
+      const text=kind==='connect'?actor.inspectConnect?.(owned):kind==='bid'?actor.inspectFollowerCandidate?.(owned,parts!):actor.inspectLeaderRecovery?.(owned);
+      if(typeof text!=='string'||text.length>512)return fail('artifact');raw=JSON.parse(text);
+    }catch(error){
+      const typed=refusal(error);s.checkOwner();
+      if(typed.storage?.cause==='messaging peer rejected')return fail('peer');
+      throw typed;
+    }
+    s.checkOwner();const value=plain(raw,['schema','kind','digest32','validUntil']);
+    const expected=kind==='bid'?bytesToHex(sha256(concatBytes(d('Smirk/native-maker/follower-candidate/v1'),sha256(owned),...parts!.map(part=>sha256(part))))):bytesToHex(sha256(owned));
+    if(value.schema!==1||value.kind!==kind||value.digest32!==expected||typeof value.validUntil!=='number'
+      ||!Number.isSafeInteger(value.validUntil)||value.validUntil<=s.checkOwner()||value.validUntil>s.deadline)return fail('storage');
+    return Object.freeze({schema:1,kind,digest32:expected,validUntil:value.validUntil});
+  };
+  const candidateMethods={
+    ...(typeof actor.inspectConnect==='function'?{inspectConnect:(wire:Uint8Array)=>inspectPeer('connect',wire)}:{}),
+    ...(typeof actor.inspectFollowerCandidate==='function'?{inspectFollowerCandidate:(bid:Uint8Array,splits:readonly Uint8Array[])=>inspectPeer('bid',bid,splits)}:{}),
+    ...(typeof actor.inspectLeaderRecovery==='function'?{inspectLeaderRecovery:(wire:Uint8Array)=>inspectPeer('msg3',wire)}:{}),
+  };
   const prepareOfferOnce=(recipient:string):Promise<OwnedMessagingFrame>=>{
     if(busy)return Promise.reject(new ProtocolOwnerRefusal('busy'));
     if(prepared)return Promise.reject(new ProtocolOwnerRefusal('capability'));
@@ -429,6 +467,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       try {
         current();let owned:Uint8Array;
         try{owned=wire instanceof Uint8Array&&wire.length>0&&wire.length<=72*1024?new Uint8Array(wire):new Uint8Array();}catch{owned=new Uint8Array();}
+        if(typeof actor.inspectConnect==='function')inspectPeer('connect',owned,undefined,true);
         if(s.trade){
           if(owned.length===0)return fail('arguments');
           await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.');current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
@@ -444,7 +483,9 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
   };
   const leaderMethods=typeof actor.prepareLeaderOnce==='function'&&typeof actor.observeLeaderPreparation==='function'?{
     prepareLeaderOnce:async(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>=>{
-      if(busy)return fail('busy');if(!answered||leaderUsed)return fail('capability');busy=true;
+      if(busy)return fail('busy');if(!answered||leaderUsed)return fail('capability');
+      if(typeof actor.inspectFollowerCandidate==='function')inspectPeer('bid',bid,splits);
+      busy=true;
       let lease:LtcSpendLease|undefined;let stageSucceeded=false;let exposureUntil:number|undefined;let creationBinding:string|undefined;
       const capability=Object.freeze({type:'foreground-leader-preparation'});
       try {
@@ -525,6 +566,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
     // Bound and own an untrusted peer input before hashing, consent or native work.
     if(frame!==undefined&&(!(frame instanceof Uint8Array)||frame.length===0||frame.length>72*1024))return fail('arguments');
     const owned=frame===undefined?undefined:new Uint8Array(frame);
+    if(owned&&typeof actor.inspectLeaderRecovery==='function')inspectPeer('msg3',owned);
     busy=true;
     try{
       foreground();s.checkOwner();
@@ -596,7 +638,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
     materializeLeader:()=>continueLeader() as Promise<OwnedLeaderMessages>,
     prepareLeaderRecovery:(frame:Uint8Array)=>continueLeader(frame) as Promise<OwnedLeaderRecovery>,
   }:{};
-  return {prepareOfferOnce,answerConnectOnce,...leaderMethods,...continuation};
+  return {...candidateMethods,prepareOfferOnce,answerConnectOnce,...leaderMethods,...continuation};
 }
 
 export interface OwnedLeaderEnvelope {

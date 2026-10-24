@@ -194,6 +194,12 @@ struct Authority<S, C, R> {
     status: Cell<Status>,
     sequence: Cell<u64>,
 }
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CandidateInspection {
+    digest: [u8; 32],
+    valid_until: u64,
+}
 struct AsyncVault<S: AsyncFencedStore, C, R>(Rc<Authority<S, C, R>>);
 impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     fn drop(&mut self) {
@@ -603,6 +609,49 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
             status: Cell::new(Status::Idle),
             sequence: Cell::new(0),
         }))
+    }
+    /// Peer inspection excludes concurrent operations without creating an operation or lease.
+    #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+    fn inspect_leader_recovery(&self, frame: &[u8]) -> Result<CandidateInspection> {
+        match self.0.status.get() {
+            Status::Reserved => return Err(Failure::Busy),
+            Status::Poisoned => return Err(Failure::Poisoned),
+            Status::Revoked => return Err(Failure::Revoked),
+            Status::Idle => {}
+        }
+        // Temporarily retain the same engine locally so an imported cancellation
+        // can revoke the authority without reentering a live RefCell borrow.
+        let mut engine = self.0.engine.try_borrow_mut().map_err(|_| Failure::Busy)?
+            .take().ok_or(Failure::Busy)?;
+        self.0.status.set(Status::Reserved);
+        let mut authority_failed = false;
+        let result = (|| {
+            let now = self.0.guard(&mut engine).inspect_err(|_| {
+                authority_failed = true;
+            })?;
+            let checked = match &mut engine.flavor {
+                StateEngine::LeaderV3(original) => match engine.revision {
+                    Some(source) => leader_recovery::inspect_candidate(original, source, frame, now),
+                    None => Err(Failure::NotInitialized),
+                },
+                _ => Err(Failure::NotInitialized),
+            };
+            let final_now = self.0.guard(&mut engine).inspect_err(|_| {
+                authority_failed = true;
+            })?;
+            let inspected = checked?;
+            if final_now >= inspected.valid_until { return Err(Failure::Clock); }
+            Ok(inspected)
+        })();
+        if authority_failed {
+            self.0.status.set(Status::Revoked);
+            self.0.store.revoke();
+        }
+        if self.0.status.get() == Status::Reserved {
+            self.0.engine.replace(Some(engine));
+            self.0.status.set(Status::Idle);
+        }
+        result
     }
     fn begin(&self, request: Request) -> Result<Operation<S, C, R>> {
         match self.0.status.get() {

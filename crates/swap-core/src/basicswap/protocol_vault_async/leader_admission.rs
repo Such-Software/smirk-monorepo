@@ -293,6 +293,84 @@ pub(in crate::basicswap) struct AdmittedLeaderBid {
     pub(in crate::basicswap) public: LeaderPublicContext,
     pub(super) peer_view: Zeroizing<[u8; 32]>,
 }
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+pub(in crate::basicswap) fn inspect_peer_candidate_for_preview(
+    route: &FrozenResponderRoute,
+    maker: &MakerApproval,
+    parent: &AuthenticatedNegotiation,
+    proof: &VerifiedNegotiatedDleag,
+    now: u64,
+) -> crate::basicswap::Result<([u8; 20], u64)> {
+    inspect_peer_candidate(route, maker, parent, proof, now)
+        .map_err(|_| crate::basicswap::Error("follower candidate differs from the approved offer"))
+}
+
+/// Shared non-producing peer checks for preview and the final consuming admission.
+fn inspect_peer_candidate(
+    route: &FrozenResponderRoute,
+    maker: &MakerApproval,
+    parent: &AuthenticatedNegotiation,
+    proof: &VerifiedNegotiatedDleag,
+    now: u64,
+) -> Result<([u8; 20], u64)> {
+    let NegotiationPayload::Bid(b) = parent.payload() else {
+        return Err(Failure::Identity);
+    };
+    let expected = ExpectedContext {
+        scope: route.transcript,
+        direction: Direction::LtcForWow,
+        offer_id: route.offer_id,
+        bid_id: *parent.id(),
+        expected_sender: route.taker,
+        expected_recipient: route.maker,
+        expected_route_signer: route.taker_route,
+        deadline: route.deadline,
+    };
+    parent
+        .check_binding(&expected, now)
+        .map_err(Failure::Protocol)?;
+    peer_view_scalar(b.kbvf.expose_view_share())?;
+    let binding = proof.binding();
+    let terms = maker.terms();
+    let destination: [u8; 20] = b
+        .dest_af
+        .as_slice()
+        .try_into()
+        .map_err(|_| Failure::Identity)?;
+    if route.approval != maker.commitment()
+        || now < route.checked_at
+        || now < proof.checked_at()
+        || now < parent.sent()
+        || binding.context != expected
+        || binding.parent_id != *parent.id()
+        || binding.subtype != 1
+        || proof.role() != NegotiatedProofRole::Follower
+        || proof.signing_public_key() != &b.pkaf
+        || b.protocol_version != 7
+        || b.amount != terms.amount_from
+        || b.amount_to != terms.amount_to
+        || b.offer_id != route.offer_id
+        || b.message_nets != "nostr"
+        || destination == [0; 20]
+    {
+        return Err(Failure::Identity);
+    }
+    let deadline = route
+        .deadline
+        .min(proof.valid_until())
+        .min(parent.expires())
+        .min(
+            parent
+                .sent()
+                .checked_add(b.time_valid)
+                .ok_or(Failure::Clock)?,
+        );
+    if now >= deadline {
+        return Err(Failure::Clock);
+    }
+    Ok((destination, deadline))
+}
+
 impl AdmittedLeaderBid {
     // Consume the authenticated parent and its verified receipt as one admission.
     #[allow(clippy::needless_pass_by_value)]
@@ -321,63 +399,10 @@ impl AdmittedLeaderBid {
     fn new_policy(route: &FrozenResponderRoute, maker: MakerApproval, template: LeaderTemplateApproval,
         parent: AuthenticatedNegotiation, proof: VerifiedNegotiatedDleag, now: u64, cutoff: Option<u64>) -> Result<Self> {
         template.validate(&maker)?;
-        let NegotiationPayload::Bid(b) = parent.payload() else {
-            return Err(Failure::Identity);
-        };
-        let expected = ExpectedContext {
-            scope: route.transcript,
-            direction: Direction::LtcForWow,
-            offer_id: route.offer_id,
-            bid_id: *parent.id(),
-            expected_sender: route.taker,
-            expected_recipient: route.maker,
-            expected_route_signer: route.taker_route,
-            deadline: route.deadline,
-        };
-        parent
-            .check_binding(&expected, now)
-            .map_err(Failure::Protocol)?;
-        peer_view_scalar(b.kbvf.expose_view_share())?;
-        let binding = proof.binding();
-        let terms = maker.terms();
-        let destination: [u8; 20] = b
-            .dest_af
-            .as_slice()
-            .try_into()
-            .map_err(|_| Failure::Identity)?;
-        if route.approval != maker.commitment()
-            || now < route.checked_at
-            || now < proof.checked_at()
-            || now < parent.sent()
-            || now >= template.deadline
-            || binding.context != expected
-            || binding.parent_id != *parent.id()
-            || binding.subtype != 1
-            || proof.role() != NegotiatedProofRole::Follower
-            || proof.signing_public_key() != &b.pkaf
-            || b.protocol_version != 7
-            || b.amount != terms.amount_from
-            || b.amount_to != terms.amount_to
-            || b.offer_id != route.offer_id
-            || b.message_nets != "nostr"
-            || destination == [0; 20]
-        {
-            return Err(Failure::Identity);
-        }
-        let deadline = route
-            .deadline
-            .min(template.deadline)
-            .min(proof.valid_until())
-            .min(parent.expires())
-            .min(
-                parent
-                    .sent()
-                    .checked_add(b.time_valid)
-                    .ok_or(Failure::Clock)?,
-            );
-        if now >= deadline {
-            return Err(Failure::Clock);
-        }
+        let (destination, peer_deadline) = inspect_peer_candidate(route, &maker, &parent, &proof, now)?;
+        let deadline = peer_deadline.min(template.deadline);
+        if now >= deadline { return Err(Failure::Clock); }
+        let NegotiationPayload::Bid(b) = parent.payload() else { return Err(Failure::Identity); };
         let mut scope = Sha256::new();
         scope.update(b"Smirk/native-leader/session-scope/v1\0");
         scope.update(route.transcript);

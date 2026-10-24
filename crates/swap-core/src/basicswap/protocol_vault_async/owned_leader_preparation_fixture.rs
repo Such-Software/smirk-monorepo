@@ -32,9 +32,19 @@ struct Lifetime {
     plan: Cell<[u8; 32]>,
     live: Cell<bool>,
     initialized: Cell<bool>,
+    observations: Cell<usize>,
+    messaging_deadline: Cell<u64>,
+    observe_hook: RefCell<Option<(usize, Box<dyn FnOnce()>)>>,
 }
 impl OwnerContext for Lifetime {
     fn observe(&self) -> b::Result<OwnerObservation> {
+        let observed = self.observations.get() + 1;
+        self.observations.set(observed);
+        let callback = {
+            let mut hook = self.observe_hook.borrow_mut();
+            if hook.as_ref().is_some_and(|(at, _)| *at == observed) { hook.take().map(|(_, callback)| callback) } else { None }
+        };
+        if let Some(callback) = callback { callback(); }
         let now = self.now.get();
         if !self.live.get()
             || now < self.last.get()
@@ -61,7 +71,7 @@ impl MessagingContext for Lifetime {
         self.store.revoke();
     }
     fn deadline(&self) -> u64 {
-        130
+        self.messaging_deadline.get()
     }
 }
 impl leader_admission::LeaderHostContext for Lifetime {
@@ -139,6 +149,9 @@ fn request_frame(offer: &[u8], now: u64) -> b::Result<b::PreparedEnvelope> {
     finish(draft, &signer, now, &mut rng)
 }
 fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
+    bid_frames_with(offer, ack, now, &route(), |_| {})
+}
+fn bid_frames_with(offer: &[u8], ack: &[u8], now: u64, signer: &SecretKey, change: impl FnOnce(&mut Bid)) -> b::Result<Vec<Vec<u8>>> {
     let received = b::receive(offer, &discovery(), now)?;
     let checked = CheckedOffer::from_received(&received, now)?;
     let received_ack = b::receive(ack, &taker(), now)?;
@@ -149,7 +162,6 @@ fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
         return Err(b::Error("fixed leader peer ACK differs"));
     }
     let sender = taker();
-    let signer = route();
     let recipient = PublicKey::from_sec1_bytes(&checked.advertisement.sender)
         .map_err(|_| b::Error("fixed leader peer recipient"))?;
     let mut rng = Rng::new(Rc::new(Cell::new(0)));
@@ -158,7 +170,7 @@ fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
     ))
     .to_bytes();
     view.reverse();
-    let bid = NegotiationPayload::Bid(Bid {
+    let mut bid = Bid {
         protocol_version: 7,
         offer_id: checked.advertisement.id,
         time_valid: 3600,
@@ -173,18 +185,20 @@ fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
             hash(b"Smirk/fixed-leader-preparation/destination/v1")[..20].to_vec(),
         ),
         message_nets: "nostr".into(),
-    });
+    };
+    change(&mut bid);
+    let bid = NegotiationPayload::Bid(bid);
     let context = b::MessageContext {
         sender: &sender,
         recipient: &recipient,
-        event_signer: &signer,
+        event_signer: signer,
         address_prefix: 118,
         sent: now,
         ttl_seconds: 3600,
     };
     let draft =
         b::outbound::encrypt_leader_preparation_fixture(&bid.encode()?, &context, &mut rng)?;
-    let parent = finish(draft, &signer, now, &mut rng)?;
+    let parent = finish(draft, signer, now, &mut rng)?;
     let parent_id = *parent.id();
     let mut frames = vec![parent.as_bytes().to_vec()];
     let mut offset = PREFIX_BYTES;
@@ -198,7 +212,7 @@ fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
         });
         let draft =
             b::outbound::encrypt_leader_preparation_fixture(&split.encode()?, &context, &mut rng)?;
-        frames.push(finish(draft, &signer, now, &mut rng)?.as_bytes().to_vec());
+        frames.push(finish(draft, signer, now, &mut rng)?.as_bytes().to_vec());
         offset += length;
     }
     if offset != PROOF_BYTES {
@@ -228,7 +242,8 @@ type Setup = (
     Zeroizing<[u8; 32]>,
 );
 fn setup() -> Setup { setup_policy(false) }
-fn setup_policy(trade: bool) -> Setup {
+fn setup_policy(trade: bool) -> Setup { setup_counted(trade).0 }
+fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) {
     let binding = if trade {
         #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
             claim["mode"] = "create-trade".into(); OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
@@ -244,9 +259,13 @@ fn setup_policy(trade: bool) -> Setup {
         plan: Cell::new([0; 32]),
         live: Cell::new(true),
         initialized: Cell::new(false),
+        observations: Cell::new(0),
+        messaging_deadline: Cell::new(130),
+        observe_hook: RefCell::new(None),
     });
     let maker: MakerApproval = life.binding.approval().unwrap().clone();
-    let mut rng = Rng::new(Rc::new(Cell::new(0)));
+    let calls = Rc::new(Cell::new(0));
+    let mut rng = Rng::new(calls.clone());
     let mut root = Zeroizing::new([0; 32]);
     rng.fill_bytes(root.as_mut());
     let sibling = life.binding.protocol_sibling(&root);
@@ -263,20 +282,21 @@ fn setup_policy(trade: bool) -> Setup {
     )
     .expect("fixed original create");
     life.initialized.set(true);
-    (
+    ((
         Bridge::new(journal, maker, life.clone(), rng),
         life,
         backend,
         sibling,
-    )
+    ), calls)
 }
-fn template() -> TemplateClaim {
+fn template() -> TemplateClaim { template_deadline(130) }
+fn template_deadline(deadline: u64) -> TemplateClaim {
     let txid = hex::encode(std::array::from_fn::<_, 32, _>(|i| {
         u8::try_from(i).expect("bounded public vector")
     }));
     serde_json::from_value(serde_json::json!({"approvalId32":hex::encode(hash(b"fixed-leader-template")),"destination20":hex::encode(&hash(b"fixed-leader-destination")[..20]),
         "inputs":[{"txid":txid,"vout":300,"sequence":4294967293u32,"value":"151500"}],
-        "change":{"value":"50000","script":hex::encode([&[0u8,20][..],&hash(b"fixed-leader-change")[..20]].concat())},"maxFee":"500","deadline":"130"})).expect("fixed typed template")
+        "change":{"value":"50000","script":hex::encode([&[0u8,20][..],&hash(b"fixed-leader-change")[..20]].concat())},"maxFee":"500","deadline":deadline.to_string()})).expect("fixed typed template")
 }
 type LeaderActor = AsyncVault<FakeStore, leader_admission::LeaderLiveContext<Lifetime>, Rng>;
 type ActorSetup = (
@@ -336,6 +356,244 @@ fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "basicswap-funded-leader")]
+    fn expired_candidate(bytes: &[u8], signer: &SecretKey) -> Vec<u8> {
+        let mut event: b::envelope::Event = serde_json::from_slice(bytes).unwrap();
+        event.tags.iter_mut().find(|tag| tag.first().is_some_and(|v| v == "expiration")).unwrap()[1] = "99".into();
+        let digest = b::envelope::event_digest(&event).unwrap();
+        let key = k256::schnorr::SigningKey::from_bytes(&signer.to_bytes()).unwrap();
+        let mut auxiliary = Zeroizing::new([0u8; 32]); Rng::new(Rc::new(Cell::new(0))).fill_bytes(auxiliary.as_mut());
+        event.id = hex::encode(digest); event.sig = hex::encode(key.sign_raw(&digest, &auxiliary).unwrap().to_bytes());
+        serde_json::to_vec(&event).unwrap()
+    }
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_connect_and_bid_rejections_preserve_original_one_use_and_entropy() {
+        let ((bridge, life, outbox, _), draws) = setup_counted(true);
+        life.messaging_deadline.set(5000);
+        let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+        let incoming = request(&offer.wire, 100).unwrap();
+        assert!(bridge.inspect_follower_candidate(&[], &[]).is_err());
+        assert!(life.observe().is_ok());
+        let mut altered: serde_json::Value = serde_json::from_slice(&incoming).unwrap();
+        altered["kind"] = 1.into();
+        let before_draws = draws.get();
+        let before_writes = outbox.borrow().writes.len();
+        let before_record = outbox.borrow().record.clone();
+        for malformed in [Vec::new(), vec![0], serde_json::to_vec(&altered).unwrap(), expired_candidate(&incoming, &route())] {
+            assert!(bridge.inspect_connect(&malformed).is_err());
+            assert!(life.observe().is_ok());
+        }
+        let nested_busy = Rc::new(Cell::new(false));
+        let seen = nested_busy.clone(); let weak = Rc::downgrade(&bridge); let nested = incoming.clone();
+        life.observe_hook.replace(Some((life.observations.get() + 2, Box::new(move || {
+            seen.set(matches!(weak.upgrade().unwrap().inspect_connect(&nested), Err(crate::basicswap::protocol_vault_async::owned_messaging::Failure::Busy)));
+        }))));
+        let digest = bridge.inspect_connect(&incoming).unwrap();
+        assert!(nested_busy.get());
+        assert_eq!(bridge.inspect_connect(&incoming).unwrap(), digest);
+        let event: b::envelope::Event = serde_json::from_slice(&incoming).unwrap();
+        let expiry: u64 = event.tags.iter().find(|tag| tag.first().is_some_and(|v| v == "expiration")).unwrap()[1].parse().unwrap();
+        assert!(digest.valid_until <= expiry && digest.valid_until < life.deadline());
+        assert_eq!(draws.get(), before_draws);
+        assert_eq!(outbox.borrow().writes.len(), before_writes);
+        assert_eq!(outbox.borrow().record, before_record);
+        let ack = run(&outbox, bridge.answer(incoming.clone())).unwrap();
+        assert!(bridge.retained());
+        assert!(bridge.inspect_connect(&incoming).is_err());
+        assert!(life.observe().is_ok());
+        let valid = bid_frames(&offer.wire, &ack.wire, 100).unwrap();
+        let wrong_route = bid_frames_with(&offer.wire, &ack.wire, 100, &peer(b"fixed-candidate-wrong-route"), |_| {}).unwrap();
+        let wrong_bid = bid_frames_with(&offer.wire, &ack.wire, 100, &route(), |bid| bid.offer_id[0] ^= 1).unwrap();
+        let wrong_proof = bid_frames_with(&offer.wire, &ack.wire, 100, &route(), |bid| bid.kbsf_dleag[100] ^= 1).unwrap();
+        let mut expired = valid.clone(); expired[0] = expired_candidate(&expired[0], &route());
+        let mut reordered = valid.clone(); reordered.swap(1, 2);
+        let mut duplicate_missing = valid.clone(); duplicate_missing[2] = duplicate_missing[1].clone();
+        let mut incomplete = valid.clone(); incomplete.pop();
+        let before_draws = draws.get();
+        let before_writes = outbox.borrow().writes.len();
+        let before_record = outbox.borrow().record.clone();
+        for (label, malformed) in [("route", wrong_route), ("offer binding", wrong_bid), ("proof", wrong_proof), ("duplicate and missing split", duplicate_missing), ("incomplete", incomplete), ("expired transport", expired), ("malformed", vec![vec![0]])] {
+            assert!(bridge.inspect_follower_candidate(&malformed[0], &malformed[1..]).is_err(), "{label}");
+            assert!(bridge.retained());
+            assert!(life.observe().is_ok());
+        }
+        let nested_busy = Rc::new(Cell::new(false));
+        let seen = nested_busy.clone(); let weak = Rc::downgrade(&bridge); let nested = valid.clone();
+        life.observe_hook.replace(Some((life.observations.get() + 2, Box::new(move || {
+            seen.set(matches!(weak.upgrade().unwrap().inspect_follower_candidate(&nested[0], &nested[1..]), Err(crate::basicswap::protocol_vault_async::owned_messaging::Failure::Busy)));
+        }))));
+        let digest = bridge.inspect_follower_candidate(&valid[0], &valid[1..]).unwrap();
+        assert!(nested_busy.get());
+        assert_eq!(bridge.inspect_follower_candidate(&valid[0], &valid[1..]).unwrap(), digest);
+        let expiry = valid.iter().map(|bytes| { let event: b::envelope::Event = serde_json::from_slice(bytes).unwrap(); event.tags.iter().find(|tag| tag.first().is_some_and(|v| v == "expiration")).unwrap()[1].parse::<u64>().unwrap() }).min().unwrap();
+        assert!(digest.valid_until <= expiry && digest.valid_until < life.deadline());
+        // Stock assembly accepts authenticated chunks in transport delivery order.
+        let reordered_digest = bridge.inspect_follower_candidate(&reordered[0], &reordered[1..]).unwrap();
+        assert_ne!(reordered_digest, digest);
+        assert_eq!(bridge.inspect_follower_candidate(&reordered[0], &reordered[1..]).unwrap(), reordered_digest);
+        assert_eq!(draws.get(), before_draws);
+        assert_eq!(outbox.borrow().writes.len(), before_writes);
+        assert_eq!(outbox.borrow().record, before_record);
+        let (owner, maker, _) = bridge.take_retained_for_leader().unwrap();
+        let template = template().approval(&maker).unwrap(); life.plan.set(template.commitment());
+        assert!(preparation::admit(owner, maker, template, &valid[0], &valid[1..], life.as_ref()).is_ok());
+        assert!(bridge.take_retained_for_leader().is_err());
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
+
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_lost_original_authority_is_not_treated_as_a_recoverable_peer_rejection() {
+        for retained in [false, true] {
+            let ((bridge, life, outbox, _), draws) = setup_counted(true);
+            let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+            let incoming = request(&offer.wire, 100).unwrap();
+            let frames = if retained {
+                let ack = run(&outbox, bridge.answer(incoming.clone())).unwrap();
+                Some(bid_frames(&offer.wire, &ack.wire, 100).unwrap())
+            } else { None };
+            let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len();
+            outbox.borrow_mut().fence = Some(hash(b"fixed-candidate-foreign-fence"));
+            if let Some(frames) = frames { assert!(bridge.inspect_follower_candidate(&frames[0], &frames[1..]).is_err()); }
+            else { assert!(bridge.inspect_connect(&incoming).is_err()); }
+            assert!(life.observe().is_err());
+            assert!(bridge.take_retained_for_leader().is_err());
+            assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes);
+            run(&outbox, life.store.close()).unwrap();
+        }
+    }
+
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_msg3_rejections_and_repeated_preview_preserve_original_created_actor() {
+        let (actor, life, backend, outbox) = actor_with_peer(true, true);
+        run(&backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
+        let PublicResult::LeaderCommitted(messages) = run(&backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("committed"); };
+        let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
+        let valid = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
+        let mut altered: serde_json::Value = serde_json::from_slice(&valid).unwrap(); altered["kind"] = 1.into();
+        let rng_calls = actor.0.engine.borrow().as_ref().unwrap().rng.calls.clone();
+        let before_draws = rng_calls.get(); let before_writes = backend.borrow().writes.len(); let before_record = backend.borrow().record.clone();
+        for malformed in [Vec::new(), vec![0], serde_json::to_vec(&altered).unwrap()] {
+            assert!(actor.inspect_leader_recovery(&malformed).is_err());
+            assert!(life.observe().is_ok());
+        }
+        let digest = actor.inspect_leader_recovery(&valid).unwrap();
+        assert_eq!(actor.inspect_leader_recovery(&valid).unwrap(), digest);
+        assert_eq!(rng_calls.get(), before_draws); assert_eq!(backend.borrow().writes.len(), before_writes); assert_eq!(backend.borrow().record, before_record);
+        run(&backend, actor.begin(Request::AdmitLeaderRecovery { frame: valid }).unwrap()).unwrap();
+        assert!(matches!(run(&backend, actor.begin(Request::MaterializeLeaderRecovery).unwrap()).unwrap(), PublicResult::LeaderRecoveryPrepared(_)));
+        life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
+    }
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_bridge_observer_close_before_and_after_parse_never_traps_or_restores_owner() {
+        for follower in [false, true] {
+            for after_parse in [false, true] {
+                let ((bridge, life, outbox, _), draws) = setup_counted(true);
+                let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+                let incoming = request(&offer.wire, 100).unwrap();
+                let frames = if follower {
+                    let ack = run(&outbox, bridge.answer(incoming.clone())).unwrap();
+                    Some(bid_frames(&offer.wire, &ack.wire, 100).unwrap())
+                } else { None };
+                let inspect = || match &frames {
+                    Some(frames) => bridge.inspect_follower_candidate(&frames[0], &frames[1..]),
+                    None => bridge.inspect_connect(&incoming),
+                };
+                let observed = life.observations.get(); inspect().unwrap();
+                let samples = life.observations.get() - observed;
+                assert!(samples > 2, "candidate must guard the imported parsing interval");
+                let close_at = life.observations.get() + if after_parse { samples } else { 2 };
+                let weak = Rc::downgrade(&bridge);
+                life.observe_hook.replace(Some((close_at, Box::new(move || weak.upgrade().unwrap().close()))));
+                let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len(); let before_record = outbox.borrow().record.clone();
+                assert!(inspect().is_err());
+                assert!(life.observe_hook.borrow().is_none(), "actual imported observer invoked close");
+                assert!(life.observe().is_err()); assert!(!bridge.retained());
+                assert!(bridge.take_retained_for_leader().is_err()); assert!(inspect().is_err());
+                assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+                run(&outbox, life.store.close()).unwrap();
+            }
+        }
+    }
+
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_msg3_expired_or_lost_original_authority_revokes_without_entropy_or_checkpoint() {
+        for expired in [false, true] {
+            let (actor, life, backend, outbox) = actor_with_peer(true, true);
+            run(&backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
+            let PublicResult::LeaderCommitted(messages) = run(&backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("committed"); };
+            let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
+            let valid = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
+            let draws = actor.0.engine.borrow().as_ref().unwrap().rng.calls.clone();
+            let before_draws = draws.get(); let before_writes = backend.borrow().writes.len(); let before_record = backend.borrow().record.clone();
+            if expired { life.now.set(130); } else { outbox.borrow_mut().fence = Some(hash(b"fixed-msg3-candidate-foreign-fence")); }
+            assert!(actor.inspect_leader_recovery(&valid).is_err());
+            assert!(actor.inspect_leader_recovery(&valid).is_err());
+            assert!(actor.begin(Request::LeaderPreview).is_err());
+            assert_eq!(draws.get(), before_draws); assert_eq!(backend.borrow().writes.len(), before_writes); assert_eq!(backend.borrow().record, before_record);
+            run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
+        }
+    }
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_shorter_offer_bounds_later_longer_connect_without_consuming_original() {
+        let ((bridge, life, outbox, _), draws) = setup_counted(true);
+        life.messaging_deadline.set(5000);
+        let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+        let incoming = request(&offer.wire, 110).unwrap();
+        life.now.set(110);
+        let event: b::envelope::Event = serde_json::from_slice(&incoming).unwrap();
+        let request_expiry: u64 = event.tags.iter().find(|tag| tag.first().is_some_and(|v| v == "expiration")).unwrap()[1].parse().unwrap();
+        assert!(offer.semantic_deadline < request_expiry && request_expiry < life.deadline(), "actual later CONNECT outlives its original offer and both precede owner cutoff");
+        let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len(); let before_record = outbox.borrow().record.clone();
+        let inspected = bridge.inspect_connect(&incoming).unwrap();
+        assert_eq!(inspected.valid_until, offer.semantic_deadline);
+        assert_eq!(bridge.inspect_connect(&incoming).unwrap(), inspected);
+        assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+        run(&outbox, bridge.answer(incoming)).unwrap(); assert!(bridge.retained());
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_candidate_semantic_bid_rejections_preserve_same_original_for_actual_admission() {
+        let ((bridge, life, outbox, _), draws) = setup_counted(true);
+        life.messaging_deadline.set(5000);
+        let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+        let ack = run(&outbox, bridge.answer(request(&offer.wire, 100).unwrap())).unwrap();
+        let valid = bid_frames(&offer.wire, &ack.wire, 100).unwrap();
+        let changes: [(&str, fn(&mut Bid)); 5] = [
+            ("amount", |bid| bid.amount -= 1),
+            ("amount_to", |bid| bid.amount_to += 1),
+            ("noncanonical private view", |bid| bid.kbvf = ViewShare::from_bytes(Zeroizing::new([0xff; 32]))),
+            ("zero destination", |bid| bid.dest_af = Zeroizing::new(vec![0; 20])),
+            ("message network", |bid| bid.message_nets = "invalid".into()),
+        ];
+        let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len(); let before_record = outbox.borrow().record.clone();
+        for (label, change) in changes {
+            let candidate = bid_frames_with(&offer.wire, &ack.wire, 100, &route(), change).unwrap();
+            assert!(bridge.inspect_follower_candidate(&candidate[0], &candidate[1..]).is_err(), "{label}");
+            assert!(bridge.retained()); assert!(life.observe().is_ok());
+            assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+        }
+        let shorter = bid_frames_with(&offer.wire, &ack.wire, 100, &route(), |bid| bid.time_valid = 600).unwrap();
+        let shorter_inspected = bridge.inspect_follower_candidate(&shorter[0], &shorter[1..]).unwrap();
+        assert_eq!(shorter_inspected.valid_until, 700);
+        life.now.set(701);
+        assert!(bridge.inspect_follower_candidate(&shorter[0], &shorter[1..]).is_err());
+        assert!(bridge.retained()); assert!(life.observe().is_ok());
+        let inspected = bridge.inspect_follower_candidate(&valid[0], &valid[1..]).unwrap();
+        assert_eq!(bridge.inspect_follower_candidate(&valid[0], &valid[1..]).unwrap(), inspected);
+        assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+        let (owner, maker, _) = bridge.take_retained_for_leader().unwrap();
+        let template = template_deadline(1000).approval(&maker).unwrap(); life.plan.set(template.commitment());
+        assert!(preparation::admit(owner, maker, template, &valid[0], &valid[1..], life.as_ref()).is_ok());
+        assert!(bridge.take_retained_for_leader().is_err());
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     #[test]
     fn owned_continuation_same_original_owner_and_peer_reach_prepared_without_reconstruction() {

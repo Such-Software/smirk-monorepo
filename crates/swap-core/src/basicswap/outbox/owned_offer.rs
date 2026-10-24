@@ -760,6 +760,44 @@ mod leader_owner {
             self.guard()?;
             result
         }
+        /// Authenticate a complete candidate without consuming retained follower state.
+        #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+        pub(in crate::basicswap) fn inspect_follower_candidate(
+            &mut self,
+            bid: &[u8],
+            splits: &[Vec<u8>],
+        ) -> Result<Option<u64>> {
+            self.guard()?;
+            let result = (|| {
+                if self.received || self.parent.is_some() || self.assembly.is_some()
+                    || self.verified.is_some() || bid.is_empty() || bid.len() > MAX_EVENT_BYTES
+                    || splits.len() != 4
+                    || splits.iter().any(|part| part.is_empty() || part.len() > MAX_EVENT_BYTES)
+                {
+                    return Err(Error("follower candidate bounds or phase differ"));
+                }
+                let parent = self.receive(bid)?;
+                let now = self.guard()?;
+                let expected = self.context(*parent.id());
+                parent.check_binding(&expected, now)?;
+                if !matches!(parent.payload(), negotiation::NegotiationPayload::Bid(_)) {
+                    return Err(Error("ordinary follower Bid required"));
+                }
+                let mut assembly = ProofAssembly::new(expected, &parent, now)?;
+                for part in splits {
+                    let received = self.receive(part)?;
+                    assembly.push(&received, self.guard()?)?;
+                }
+                let proof = verification::verify_negotiated_dleag(&mut assembly, &parent, self.guard()?)?;
+                let now = self.guard()?;
+                let (_, valid_until) = crate::basicswap::protocol_vault_async::leader_admission::inspect_peer_candidate_for_preview(
+                    &self.route, &self.owner.owned()?.approval, &parent, &proof, now,
+                )?;
+                Ok(valid_until)
+            })();
+            let now = self.guard()?;
+            Ok(result.ok().filter(|until| *until > now))
+        }
         pub(in crate::basicswap) fn receive_follower_bid(&mut self, bytes: &[u8]) -> Result<()> {
             let received = self.receive(bytes)?;
             let now = self.guard()?;

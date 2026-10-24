@@ -20,6 +20,24 @@ function memoryChrome(){
  Object.assign(globalThis,{chrome:{runtime:{getURL:()=>new URL('/smirk_wasm_bg.wasm',location.href).href},storage:{local,session,onChanged:{addListener:(fn:never)=>listeners.add(fn),removeListener:(fn:never)=>listeners.delete(fn)}}}});
 }
 
+/** Instrument actual IDB entry points only during synchronous, authority-free inspection. */
+function inspectCandidateWithoutEffects(kind:'connect'|'bid'|'msg3',wires:readonly Uint8Array[],inspect:()=>import('../../extension/src/popup/protocol-owner').NativePeerCandidate,rejects:readonly (()=>unknown)[]):void {
+ const prototype=IDBObjectStore.prototype;
+ const descriptors=['put','add','delete','clear'].map(name=>{
+  const descriptor=Object.getOwnPropertyDescriptor(prototype,name);if(!descriptor||typeof descriptor.value!=='function')throw new Error('candidate_idb_instrumentation');return{name,descriptor};
+ });
+ let writes=0;const signed=walletSigns;
+ try{
+  for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,{...descriptor,value:function(this:IDBObjectStore,...args:unknown[]){writes++;return Reflect.apply(descriptor.value,this,args);}});
+  for(const reject of rejects){let refused=false;try{reject();}catch{refused=true;}check(refused,'candidate_bad_accepted');}
+  const first=inspect(),second=inspect();
+  check(first.schema===1&&first.kind===kind&&/^[0-9a-f]{64}$/.test(first.digest32)&&JSON.stringify(first)===JSON.stringify(second),'candidate_repeat_changed');
+  const expiry=Math.min(...wires.map(wire=>{const event=JSON.parse(new TextDecoder().decode(wire)) as {tags:string[][]};const tags=event.tags.filter(tag=>tag[0]==='expiration');check(tags.length===1&&tags[0]!.length===2,'candidate_expiry_source');const value=Number(tags[0]![1]);check(Number.isSafeInteger(value),'candidate_expiry_source');return value;}));
+  check(Number.isSafeInteger(first.validUntil)&&first.validUntil>Math.floor(Date.now()/1000)&&first.validUntil<=expiry,'candidate_expiry_widened');
+ }finally{for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,descriptor);}
+ check(writes===0&&walletSigns===signed,'candidate_side_effect');
+}
+
 let phase='initialize',walletSigns=0,nativeCloses=0,nativeFrees=0;let nativeAcquired=false;let lateAcquisition=false;let acquiredPublic:{session32:string;graphDigest32:string;capsuleDigest32:string}|undefined;
 export const currentPhase=()=>phase;
 interface PublicCase {schema:1;mode:'ready-only'|'funding-unknown'|'watch-missing-ltc'|'watch-false-wow'|'watch-ltc-404'|'complete-sweep'|'late-funding-headers'|'late-funding-body'|'late-acquisition'|'late-wrapper-expiry'|'stale-preflight-funding';id:string;session32:string;graphDigest32:string;capsuleDigest32:string;properties:string[]}
@@ -78,12 +96,31 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  try{
  phase='original_owner';journal=await approved(owner.createTradeOwnedJournal(proposal()),input.password,'protocol-owner-confirm');
  phase='offer';const offer=await approved(journal.prepareOfferOnce!(native.owned_messaging_discovery()),input.password,'protocol-messaging-confirm');
- phase='connect';const connect=native.owned_leader_continuation_connect(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ack=await approved(journal.answerConnectOnce!(connect),input.password);
- phase='created';const bid=native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000)));const preview=await approved(journal.prepareLeaderOnce!(bid[0]!,bid.slice(1)),input.password,'protocol-leader-confirm');
+ phase='connect';const connect=native.owned_leader_continuation_connect(offer.wire,BigInt(Math.floor(Date.now()/1000)));
+ if(input.mode==='ready-only'){
+  phase='candidate_connect';
+  check(typeof journal.inspectConnect==='function','candidate_connect_api_absent');
+  inspectCandidateWithoutEffects('connect',[connect],()=>journal!.inspectConnect!(connect),[()=>journal!.inspectConnect!(new Uint8Array([0]))]);
+ }
+ const ack=await approved(journal.answerConnectOnce!(connect),input.password);
+ phase='created';const bid=native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000)));
+ if(input.mode==='ready-only'){
+  phase='candidate_bid';
+  check(typeof journal.inspectFollowerCandidate==='function','candidate_bid_api_absent');
+  const duplicate=bid.slice(1).map(part=>new Uint8Array(part));duplicate[1]=new Uint8Array(duplicate[0]!);
+  inspectCandidateWithoutEffects('bid',bid,()=>journal!.inspectFollowerCandidate!(bid[0]!,bid.slice(1)),[
+   ()=>journal!.inspectFollowerCandidate!(new Uint8Array([0]),bid.slice(1)),()=>journal!.inspectFollowerCandidate!(bid[0]!,duplicate)]);
+ }
+ const preview=await approved(journal.prepareLeaderOnce!(bid[0]!,bid.slice(1)),input.password,'protocol-leader-confirm');
  phase='catalog';await approved(journal.enrollRecoveryCatalog!(),input.password);
  phase='materialize';const messages=await approved(journal.materializeLeader!(),input.password);
  const {Address,OutScript}=await import('@scure/btc-signer');const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
  const msg3=native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)));
+ if(input.mode==='ready-only'){
+  phase='candidate_msg3';
+  check(typeof journal.inspectLeaderRecovery==='function','candidate_msg3_api_absent');
+  inspectCandidateWithoutEffects('msg3',[msg3],()=>journal!.inspectLeaderRecovery!(msg3),[()=>journal!.inspectLeaderRecovery!(new Uint8Array([0]))]);
+ }
  phase='ready_v5';const prepared=await approved(journal.prepareLeaderRecovery!(msg3),input.password);check(prepared.fundingReady===false,'ready_authority_widened');
  phase='settlement_enroll';await approved(journal.enrollSettlementStore!(),input.password);
  const policy=JSON.stringify({schema:1,wowDestination:wallet.addresses.wow,wowMaxFee:'1000000000',wowFeePerWeight:'1',wowFeeMask:'1',wowRestoreOrigin:'10',fundingValidUntil:String(Math.floor(Date.now()/1000)+600),wowMinConfirmations:10,ltcLockMinConfirmations:6,ltcReleaseMarginSeconds:3600,refundSpendMinConfirmations:6});
@@ -118,6 +155,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  }
  phase='watch';await approved(settlement.registerWowWatch(),input.password,'settlement-approve');
  const properties=['actual WalletKeystore, ChromeLocalStorage, IndexedDB and original native Ready V5 produce the sealed settlement capsule','separate genuine foreground password approval registers only the joint swap watch before funding'];
+ if(input.mode==='ready-only')properties.push('genuine public CONNECT/BID+splits/MSG3 inspection rejects bad traffic then repeats the valid SAME-owner digest with bounded peer expiry, no actual IDB write entry points or wallet funding signatures; original authority then reaches Ready capsule and watch');
  if(input.mode.startsWith('late-funding-')){
    const ids=await owner.listNativeSettlements(),metadata=JSON.parse(settlement.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};check(ids.length===1,'case_discovery');
    await installPreflightSource();const delayed=delayedFundingDelivery(input.mode==='late-funding-headers'?'headers':'body');let operation:Promise<unknown>|undefined;

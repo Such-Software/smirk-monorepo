@@ -491,6 +491,63 @@ impl PlatformOwnedJournal {
         let work = owner.answer(bytes);
         c.run_messaging(work)
     }
+    #[cfg(feature = "browser-funded-leader")]
+    #[wasm_bindgen(js_name = inspectConnect)]
+    pub fn inspect_connect(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
+        let c = &self.control;
+        if c.abort.borrow().is_some() { return Err(refused("messaging busy", None)); }
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        let bytes = leader_bytes(input).map_err(|_| refused("messaging peer rejected", None))?;
+        let owner = c.messaging.borrow().clone().ok_or_else(|| refused("messaging phase", None))?;
+        let inspected = owner.inspect_connect(&bytes);
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        match inspected {
+            Ok(inspected) => Ok(serde_json::json!({"schema":1,"kind":"connect","digest32":hex::encode(inspected.digest),"validUntil":inspected.valid_until.min(c.deadline.get())}).to_string()),
+            Err(super::owned_messaging::Failure::PeerRejected | super::owned_messaging::Failure::FrameExpired) => Err(refused("messaging peer rejected", None)),
+            Err(error @ (super::owned_messaging::Failure::Busy | super::owned_messaging::Failure::Repeated)) => Err(messaging_failure(error)),
+            Err(error) => { c.stop(); Err(messaging_failure(error)) }
+        }
+    }
+    #[cfg(feature = "browser-funded-leader")]
+    #[wasm_bindgen(js_name = inspectFollowerCandidate)]
+    pub fn inspect_follower_candidate(&self, bid: &JsValue, splits: &JsValue) -> std::result::Result<String, JsValue> {
+        let c = &self.control;
+        if c.abort.borrow().is_some() { return Err(refused("leader busy", None)); }
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        let bid = leader_bytes(bid).map_err(|_| refused("messaging peer rejected", None))?;
+        let parts = splits.dyn_ref::<js_sys::Array>().filter(|parts| parts.length() == 4)
+            .ok_or_else(|| refused("messaging peer rejected", None))?;
+        let parts = parts.iter().map(|part| leader_bytes(&part)).collect::<Result<Vec<_>>>()
+            .map_err(|_| refused("messaging peer rejected", None))?;
+        let owner = c.messaging.borrow().clone().ok_or_else(|| refused("messaging phase", None))?;
+        let inspected = owner.inspect_follower_candidate(&bid, &parts);
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        match inspected {
+            Ok(inspected) => Ok(serde_json::json!({"schema":1,"kind":"bid","digest32":hex::encode(inspected.digest),"validUntil":inspected.valid_until.min(c.deadline.get())}).to_string()),
+            Err(super::owned_messaging::Failure::PeerRejected | super::owned_messaging::Failure::FrameExpired) => Err(refused("messaging peer rejected", None)),
+            Err(error @ (super::owned_messaging::Failure::Busy | super::owned_messaging::Failure::Repeated)) => Err(messaging_failure(error)),
+            Err(error) => { c.stop(); Err(messaging_failure(error)) }
+        }
+    }
+    #[cfg(feature = "browser-funded-leader")]
+    #[wasm_bindgen(js_name = inspectLeaderRecovery)]
+    pub fn inspect_leader_recovery(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
+        let c = &self.control;
+        if c.abort.borrow().is_some() { return Err(refused("leader busy", None)); }
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        let bytes = leader_bytes(input).map_err(|_| refused("messaging peer rejected", None))?;
+        let actor = c.leader.borrow().clone().ok_or_else(|| refused("leader phase", None))?;
+        let inspected = actor.inspect_leader_recovery(&bytes);
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        match inspected {
+            Ok(inspected) => Ok(serde_json::json!({"schema":1,"kind":"msg3","digest32":hex::encode(inspected.digest),"validUntil":inspected.valid_until.min(c.deadline.get())}).to_string()),
+            Err(error @ (super::Failure::Revoked | super::Failure::Poisoned)) => { c.stop(); Err(leader_failure(error)) }
+            Err(error) if actor.0.status.get() == super::Status::Revoked => { c.stop(); Err(leader_failure(error)) }
+            Err(super::Failure::Busy) => Err(refused("leader busy", None)),
+            Err(super::Failure::NotInitialized | super::Failure::AlreadyInitialized) => Err(refused("leader phase", None)),
+            Err(_) => Err(refused("messaging peer rejected", None)),
+        }
+    }
     #[cfg(feature = "browser-owned-leader-preparation")]
     #[wasm_bindgen(js_name = prepareLeaderOnce)]
     pub fn prepare_leader_once(&self, capability: &JsValue, bid: &JsValue, splits: &JsValue) -> Promise {
@@ -742,6 +799,18 @@ struct LeaderPreparation {
     descriptor: String,
     template_commitment32: String,
     template: super::owned_leader_preparation::TemplateClaim,
+}
+#[cfg(feature = "browser-funded-leader")]
+fn messaging_failure(error: super::owned_messaging::Failure) -> JsValue {
+    use super::owned_messaging::Failure;
+    match error {
+        Failure::Protocol(error) => refused(error.0, None),
+        Failure::Busy => refused("messaging busy", None),
+        Failure::Repeated => refused("messaging phase", None),
+        Failure::PeerRejected => refused("messaging peer rejected", None),
+        Failure::FrameExpired => refused("messaging frame expired", None),
+        Failure::Revoked => refused("owner revoked", None),
+    }
 }
 #[cfg(feature = "browser-owned-leader-preparation")]
 fn leader_failure(error: super::Failure) -> JsValue {

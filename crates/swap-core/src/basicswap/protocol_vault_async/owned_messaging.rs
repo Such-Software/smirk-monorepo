@@ -179,6 +179,73 @@ impl<S: CheckpointStore, C: MessagingContext, R: CryptoRngCore> Bridge<S, C, R> 
         }
         Ok(())
     }
+    /// Parsing peer traffic grants no message, storage or transaction authority.
+    #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+    pub(super) fn inspect_connect(&self, bytes: &[u8]) -> Result<super::CandidateInspection, Failure> {
+        self.current()?;
+        let mut retained = {
+            let mut state = self.state.try_borrow_mut().map_err(|_| Failure::Busy)?;
+            if !matches!(*state, State::Offered(_, _)) {
+                return Err(if matches!(*state, State::Busy) { Failure::Busy } else { Failure::Repeated });
+            }
+            std::mem::replace(&mut *state, State::Busy)
+        };
+        let probe = ReceiveProbe {
+            context: self.context.as_ref(),
+            authority_failed: Cell::new(false),
+        };
+        let State::Offered(journal, offer) = &mut retained else { unreachable!() };
+        let offer_deadline = offer.view().deadline;
+        let received = if bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
+            Err(Error("messaging peer bounds"))
+        } else {
+            journal.receive_owned_request(bytes, &probe)
+        };
+        let current = self.current();
+        if current.is_err() || probe.authority_failed.get() {
+            self.close();
+            return Err(Failure::Revoked);
+        }
+        // An imported observer may synchronously close this bridge. Never restore
+        // locally retained authoring over that terminal state.
+        if !matches!(*self.state.borrow(), State::Busy) { return Err(Failure::Revoked); }
+        self.state.replace(retained);
+        let received = received.map_err(|_| Failure::PeerRejected)?;
+        let valid_until = received.connection.expires.min(offer_deadline).min(self.context.deadline()).min(self.approval.deadline);
+        if self.current()? >= valid_until { return Err(Failure::FrameExpired); }
+        Ok(super::CandidateInspection { digest: super::hash(bytes), valid_until })
+    }
+    #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+    pub(super) fn inspect_follower_candidate(
+        &self,
+        bid: &[u8],
+        splits: &[Vec<u8>],
+    ) -> Result<super::CandidateInspection, Failure> {
+        self.current()?;
+        let mut retained = {
+            let mut state = self.state.try_borrow_mut().map_err(|_| Failure::Busy)?;
+            if !matches!(*state, State::Retained(_)) {
+                return Err(if matches!(*state, State::Busy) { Failure::Busy } else { Failure::Repeated });
+            }
+            std::mem::replace(&mut *state, State::Busy)
+        };
+        let State::Retained(owner) = &mut retained else { unreachable!() };
+        let checked = owner.inspect_follower_candidate(bid, splits);
+        let current = self.current();
+        if current.is_err() || checked.is_err() {
+            self.close();
+            return Err(Failure::Revoked);
+        }
+        if !matches!(*self.state.borrow(), State::Busy) { return Err(Failure::Revoked); }
+        self.state.replace(retained);
+        let valid_until = checked.map_err(Failure::Protocol)?.ok_or(Failure::PeerRejected)?
+            .min(self.context.deadline()).min(self.approval.deadline);
+        if self.current()? >= valid_until { return Err(Failure::FrameExpired); }
+        let mut statement = b"Smirk/native-maker/follower-candidate/v1\0".to_vec();
+        statement.extend_from_slice(&super::hash(bid));
+        for part in splits { statement.extend_from_slice(&super::hash(part)); }
+        Ok(super::CandidateInspection { digest: super::hash(&statement), valid_until })
+    }
     #[cfg(feature = "basicswap-owned-leader-preparation")]
     pub(super) fn take_retained_for_leader(&self) -> Result<(OwnedResponderMessaging<S, C>, MakerApproval, R), Failure> {
         self.current()?;
