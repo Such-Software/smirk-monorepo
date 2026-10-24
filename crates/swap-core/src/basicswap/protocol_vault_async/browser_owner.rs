@@ -45,6 +45,9 @@ extern "C" {
 extern "C" {
     #[wasm_bindgen(catch,js_name=completeLeaderCreated)]
     fn complete_leader_created(host: &JsValue, preview: &JsValue) -> std::result::Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    #[wasm_bindgen(catch,js_name=completeLeaderInitialAdmission)]
+    fn complete_leader_initial_admission(host: &JsValue, reference: &JsValue) -> std::result::Result<JsValue, JsValue>;
 }
 type Store = FencedOutboxStore<BrowserFencedStore>;
 #[cfg(feature = "browser-owned-leader-preparation")]
@@ -142,6 +145,25 @@ struct Lifetime {
     #[cfg(feature = "browser-owned-messaging")]
     initialized: Cell<bool>,
 }
+#[cfg(feature = "browser-owned-leader-continuation")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InitialCompletion {
+    schema: u8, owner_scope: String, maker_approval: String, session: String,
+    graph: String, template: String, namespace: String, checkpoint: String,
+    checkpoint_revision: String, operation_id: String, plan_digest: String,
+    authority_history: String, fence: String, now: u64,
+}
+#[cfg(feature = "browser-owned-leader-continuation")]
+impl InitialCompletion {
+    fn action_binding(&self) -> String {
+        let mut h = super::Sha256::new();
+        use sha2::Digest;
+        h.update(b"Smirk/owned-leader/continuation/v1\0");
+        h.update(self.session.as_bytes()); h.update(self.graph.as_bytes()); h.update(self.operation_id.as_bytes());
+        hex::encode(h.finalize())
+    }
+}
 struct Control {
     lifetime: Rc<Lifetime>,
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
@@ -151,6 +173,12 @@ struct Control {
     created_host: RefCell<Option<JsValue>>,
     #[cfg(feature = "browser-owned-leader-preparation")]
     leader: RefCell<Option<Rc<LeaderActor>>>,
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    initial_host: RefCell<Option<JsValue>>,
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    completion: RefCell<Option<InitialCompletion>>,
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    recovery_input: Cell<Option<[u8; 32]>>,
     journal: RefCell<Option<Outbox<Store>>>,
     started: Cell<bool>,
     abort: RefCell<Option<AbortHandle>>,
@@ -371,6 +399,12 @@ impl PlatformOwnedJournal {
                 created_host: RefCell::new(None),
                 #[cfg(feature = "browser-owned-leader-preparation")]
                 leader: RefCell::new(None),
+                #[cfg(feature = "browser-owned-leader-continuation")]
+                initial_host: RefCell::new(None),
+                #[cfg(feature = "browser-owned-leader-continuation")]
+                completion: RefCell::new(None),
+                #[cfg(feature = "browser-owned-leader-continuation")]
+                recovery_input: Cell::new(None),
                 journal: RefCell::new(None),
                 started: Cell::new(false),
                 abort: RefCell::new(None),
@@ -428,6 +462,24 @@ impl PlatformOwnedJournal {
     #[cfg(feature = "browser-owned-leader-preparation")]
     #[wasm_bindgen(js_name = observeLeaderPreparation)]
     pub fn observe_leader_preparation(&self) -> Promise { self.control.observe_leader_preparation() }
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    #[wasm_bindgen(js_name = completeInitialLeader)]
+    pub fn complete_initial_leader(&self, reference: &JsValue) -> std::result::Result<(), JsValue> {
+        self.control.complete_initial_leader(reference).map_err(|error| {
+            self.control.stop(); leader_failure(error)
+        })
+    }
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    #[wasm_bindgen(js_name = materializeLeader)]
+    pub fn materialize_leader(&self) -> Promise { self.control.continue_leader(None) }
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    #[wasm_bindgen(js_name = prepareLeaderRecovery)]
+    pub fn prepare_leader_recovery(&self, frame: &JsValue) -> Promise {
+        match leader_bytes(frame) {
+            Ok(frame) => self.control.continue_leader(Some(frame)),
+            Err(error) => Promise::reject(&refused(error.0, None)),
+        }
+    }
     pub fn close(&self) -> Promise {
         self.control.stop();
         let c = Rc::clone(&self.control);
@@ -688,7 +740,11 @@ impl Control {
             let namespace = super::state_leader::namespace(session);
             let host = claim_leader_sibling(capability, &hex::encode(session.digest()), &hex::encode(namespace.0),
                 &hex::encode(template_commitment), &session.deadline.to_string()).map_err(|_| super::Failure::Identity)?;
-            if self.binding.is_initial_trade() { self.created_host.replace(Some(host.clone())); }
+            if self.binding.is_initial_trade() {
+                self.created_host.replace(Some(host.clone()));
+                #[cfg(feature = "browser-owned-leader-continuation")]
+                self.initial_host.replace(Some(host.clone()));
+            }
             let store = BrowserFencedStore::claim_leader(host, session, self.binding.generation()).map_err(super::Failure::Storage)?;
             let sibling = self.protocol_sibling.borrow_mut().take().ok_or(super::Failure::AlreadyInitialized)?;
             let protector = self.binding.protocol_protector(sibling, session);
@@ -752,6 +808,141 @@ impl Control {
             match finish {
                 Ok(value) => { control.stage_deadline.set(None);Ok(value) },
                 Err(error) => { control.stop(); Err(leader_failure(error)) }
+            }
+        })
+    }
+}
+
+#[cfg(feature = "browser-owned-leader-continuation")]
+impl Control {
+    fn complete_initial_leader(&self, reference: &JsValue) -> super::Result<()> {
+        if !self.binding.is_initial_trade() || self.completion.borrow().is_some() || self.abort.borrow().is_some() {
+            return Err(super::Failure::Identity);
+        }
+        self.observe().map_err(super::Failure::Protocol)?;
+        let host = self.initial_host.borrow_mut().take().ok_or(super::Failure::Identity)?;
+        let text = complete_leader_initial_admission(&host, reference).map_err(|_| super::Failure::Identity)?
+            .as_string().ok_or(super::Failure::Identity)?;
+        if text.len() > 4096 { return Err(super::Failure::Identity); }
+        let receipt: InitialCompletion = serde_json::from_str(&text).map_err(|_| super::Failure::Identity)?;
+        let actor = self.leader.borrow().clone().ok_or(super::Failure::NotInitialized)?;
+        let mut engine = actor.0.engine.borrow_mut();
+        let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+        let now = actor.0.guard(engine)?;
+        let super::StateEngine::LeaderV3(v) = &engine.flavor else { return Err(super::Failure::Identity); };
+        let state = v.state.as_ref().ok_or(super::Failure::NotInitialized)?;
+        let association_matches = receipt.schema == 1 && receipt.now <= now
+            && state.stage == super::state_leader::Stage::Created && state.context.bounds.is_some()
+            && receipt.session == hex::encode(engine.session.digest())
+            && receipt.owner_scope == hex::encode(state.context.owner_scope)
+            && receipt.maker_approval == hex::encode(state.context.maker.commitment())
+            && receipt.template == hex::encode(state.context.template.commitment())
+            && receipt.graph == hex::encode(state.graph.digest)
+            && receipt.namespace == hex::encode(engine.namespace().0)
+            && receipt.checkpoint == hex::encode(engine.revision.ok_or(super::Failure::NotInitialized)?)
+            && receipt.checkpoint_revision == state.revision.to_string()
+            && receipt.fence == hex::encode(engine.grant.as_ref().ok_or(super::Failure::NotInitialized)?.fence())
+            && now < state.context.admission_valid_until.ok_or(super::Failure::Identity)?;
+        for value in [&receipt.operation_id, &receipt.plan_digest, &receipt.authority_history] {
+            if value.len() != 64 || hex::decode(value).map_or(true, |bytes| bytes.len() != 32 || bytes.iter().all(|b| *b == 0)) {
+                return Err(super::Failure::Identity);
+            }
+        }
+        if !association_matches { return Err(super::Failure::Identity); }
+        self.completion.replace(Some(receipt));
+        Ok(())
+    }
+    fn continue_leader(self: &Rc<Self>, frame: Option<Vec<u8>>) -> Promise {
+        if self.abort.borrow().is_some() { return Promise::reject(&refused("leader busy", None)); }
+        let prepared = (|| {
+            self.observe().map_err(super::Failure::Protocol)?;
+            let completion = self.completion.borrow();
+            let completion = completion.as_ref().ok_or(super::Failure::Identity)?;
+            let base = completion.action_binding();
+            let (action, binding) = if let Some(frame) = &frame {
+                let digest = super::hash(frame);
+                if self.recovery_input.get().is_some_and(|prior| prior != digest) { return Err(super::Failure::Identity); }
+                ("prepare-v5", format!("{base}{}", hex::encode(digest)))
+            } else { ("materialize-leader", base) };
+            self.lifetime.consume_stage(action, &binding).map_err(super::Failure::Protocol)?;
+            let actor = self.leader.borrow().clone().ok_or(super::Failure::NotInitialized)?;
+            if let Some(frame) = &frame { self.recovery_input.set(Some(super::hash(frame))); }
+            Ok(actor)
+        })();
+        let actor = match prepared {
+            Ok(actor) => actor,
+            Err(error) => { self.stop(); return Promise::reject(&leader_failure(error)); }
+        };
+        let (abort, registration) = AbortHandle::new_pair();
+        self.abort.replace(Some(abort));
+        let control = Rc::clone(self);
+        future_to_promise(async move {
+            let work = async {
+                if let Some(frame) = frame {
+                    let cached = actor.0.engine.borrow().as_ref().is_some_and(|e| matches!(&e.flavor,
+                        super::StateEngine::LeaderRecoveryV5(v) if v.state.stage == super::state_leader_recovery::Stage::Prepared));
+                    if cached { actor.begin(super::Request::ObserveLeaderPrepared)?.await }
+                    else {
+                        match actor.begin(super::Request::AdmitLeaderRecovery { frame })?.await? {
+                            super::PublicResult::LeaderRecoveryReserved => {},
+                            _ => return Err(super::Failure::Identity),
+                        }
+                        actor.begin(super::Request::MaterializeLeaderRecovery)?.await
+                    }
+                } else {
+                    let cached = actor.0.engine.borrow().as_ref().is_some_and(|e| match &e.flavor {
+                        super::StateEngine::LeaderV3(v) => v.state.as_ref().is_some_and(|s| s.stage == super::state_leader::Stage::Committed),
+                        super::StateEngine::LeaderRecoveryV5(_) => true,
+                        _ => false,
+                    });
+                    actor.begin(if cached { super::Request::ObserveLeaderCommitted } else { super::Request::MaterializeLeader })?.await
+                }
+            };
+            let result = Abortable::new(work, registration).await;
+            control.abort.borrow_mut().take();
+            let finish = (|| {
+                let result = result.map_err(|_| super::Failure::Revoked)??;
+                control.observe().map_err(super::Failure::Protocol)?;
+                let mut engine = actor.0.engine.borrow_mut();
+                let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                let now = actor.0.guard(engine)?;
+                let (public, valid_until) = match result {
+                    super::PublicResult::LeaderCommitted(value) => {
+                        let deadline = value.envelopes.iter().map(|v| v.valid_until.min(v.expires)).min().ok_or(super::Failure::Identity)?;
+                        let frames: Vec<_> = value.envelopes.iter().map(|v| serde_json::json!({
+                            "wire":v.bytes,"id":hex::encode(v.id),"eventId":hex::encode(v.event_id),
+                            "sent":v.sent,"expires":v.expires,"validUntil":v.valid_until,
+                        })).collect();
+                        (serde_json::json!({"tag":"leader-committed","envelopes":frames,
+                            "proofDigest32":hex::encode(value.proof_digest),"graphDigest32":hex::encode(value.graph_digest)}), deadline)
+                    },
+                    super::PublicResult::LeaderRecoveryPrepared(value) => {
+                        let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
+                        (serde_json::json!({"tag":"leader-recovery-prepared","operation32":hex::encode(value.operation),
+                            "preparedDigest32":hex::encode(value.prepared),"graphDigest32":hex::encode(value.graph)}), v.state.binding.deadline)
+                    },
+                    _ => return Err(super::Failure::Identity),
+                };
+                let initial_until = match &engine.flavor {
+                    super::StateEngine::LeaderV3(v) => v.admission.public.admission_valid_until,
+                    super::StateEngine::LeaderRecoveryV5(v) => v.original.admission.public.admission_valid_until,
+                    _ => None,
+                }.ok_or(super::Failure::Identity)?;
+                let valid_until = valid_until.min(initial_until);
+                let mut public = public;
+                public["schema"] = 1.into(); public["fundingReady"] = false.into();
+                public["session32"] = hex::encode(engine.session.digest()).into();
+                public["storeNamespace32"] = hex::encode(engine.namespace().0).into();
+                public["checkpointDigest32"] = hex::encode(engine.revision.ok_or(super::Failure::NotInitialized)?).into();
+                public["validUntil"] = valid_until.into();
+                let value = js(&public);
+                let latest = actor.0.guard(engine)?;
+                if latest < now || latest >= valid_until { return Err(super::Failure::Clock); }
+                Ok(value)
+            })();
+            match finish {
+                Ok(value) => { control.stage_deadline.set(None); Ok(value) },
+                Err(error) => { control.stop(); Err(leader_failure(error)) },
             }
         })
     }

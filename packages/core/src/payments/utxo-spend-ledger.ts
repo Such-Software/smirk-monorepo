@@ -597,10 +597,23 @@ interface UnsignedIdentity {
   history: string | null;
   uncertain: boolean;
   busy: boolean;
+  initialCompletion: boolean;
   assertOwner(): void;
   assertAction(): void;
 }
 const unsignedReferences = new WeakMap<ProtocolUnsignedRef, UnsignedIdentity>();
+/** Relative fixed bridge consumer only; no package export or spend authority. */
+export function consumeProtocolUnsignedCompletion(reference: ProtocolUnsignedRef, wallet: UnlockedWallet,
+  association: ProtocolReservationAssociation): Readonly<{ operationId: string; planDigest: string; authorityHistory: string }> {
+  const identity = unsignedReferences.get(reference);
+  if (!identity || identity.gate !== WalletKeystore.ltcSpendGateFor(wallet) || identity.fingerprint !== wallet.fingerprint
+    || digest(encode(identity.association)) !== digest(encode(association))) return fail('protocol_reference_required');
+  identity.assertOwner(); identity.assertAction();
+  if (identity.uncertain || identity.busy || identity.history === null || identity.initialCompletion)
+    return fail('reservation_unresolved');
+  identity.initialCompletion = true;
+  return Object.freeze({ operationId: identity.id, planDigest: identity.planDigest, authorityHistory: identity.history });
+}
 export interface LtcSpendLease {
   readonly mode: 'legacy' | 'ledger';
   readonly walletFingerprint: string;
@@ -678,7 +691,7 @@ class Session {
     const id = randomID(), planDigest = digest(encode(plan));
     const reference: ProtocolUnsignedRef = Object.freeze({ operationId: id, planDigest });
     const identity: UnsignedIdentity = { gate, fingerprint: lease.walletFingerprint, association, plan, id, planDigest,
-      history: null, uncertain: false, busy: true, assertOwner: created.assertOwner, assertAction: created.assertAction };
+      history: null, uncertain: false, busy: true, initialCompletion: false, assertOwner: created.assertOwner, assertAction: created.assertAction };
     unsignedReferences.set(reference, identity);
     // The returned identity is available before CAS. Failure never creates a replacement ID.
     const committed = this.mutate(s => {

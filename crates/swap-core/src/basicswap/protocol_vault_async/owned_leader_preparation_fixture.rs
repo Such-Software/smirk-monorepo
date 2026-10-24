@@ -114,6 +114,9 @@ fn finish(
     Err(b::Error("fixed leader peer work bound"))
 }
 fn request(offer: &[u8], now: u64) -> b::Result<Vec<u8>> {
+    Ok(request_frame(offer, now)?.as_bytes().to_vec())
+}
+fn request_frame(offer: &[u8], now: u64) -> b::Result<b::PreparedEnvelope> {
     let received = b::receive(offer, &discovery(), now)?;
     let checked = CheckedOffer::from_received(&received, now)?;
     let recipient = PublicKey::from_sec1_bytes(&checked.advertisement.sender)
@@ -133,7 +136,7 @@ fn request(offer: &[u8], now: u64) -> b::Result<Vec<u8>> {
         },
         &mut rng,
     )?;
-    Ok(finish(draft, &signer, now, &mut rng)?.as_bytes().to_vec())
+    finish(draft, &signer, now, &mut rng)
 }
 fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
     let received = b::receive(offer, &discovery(), now)?;
@@ -283,10 +286,16 @@ type ActorSetup = (
     Rc<RefCell<Backend>>,
 );
 fn actor() -> ActorSetup { actor_policy(false) }
-fn actor_policy(trade: bool) -> ActorSetup {
+fn actor_policy(trade: bool) -> ActorSetup { actor_with_peer(trade, false) }
+fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup {
+    #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+    if live_peer { continuation::reset_independent_test(); }
     let (bridge, life, outbox, sibling) = if trade { setup_policy(true) } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
-    let request = request(&offer.wire, 100).expect("authenticated CONNECT");
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    let request = if live_peer { continuation::connect(&offer.wire, 100).unwrap() } else { request(&offer.wire, 100).unwrap() };
+    #[cfg(not(feature = "basicswap-owned-leader-continuation"))]
+    let request = { let _ = live_peer; request(&offer.wire, 100).unwrap() };
     let ack = run(&outbox, bridge.answer(request)).expect("original ACK");
     assert!(bridge.retained());
     let (owner, maker, rng) = bridge
@@ -296,6 +305,9 @@ fn actor_policy(trade: bool) -> ActorSetup {
     assert!(bridge.take_retained_for_leader().is_err());
     let template = template().approval(&maker).expect("typed template");
     life.plan.set(template.commitment());
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    let frames = if live_peer { continuation::bid(&ack.wire, 100).unwrap() } else { bid_frames(&offer.wire, &ack.wire, 100).unwrap() };
+    #[cfg(not(feature = "basicswap-owned-leader-continuation"))]
     let frames = bid_frames(&offer.wire, &ack.wire, 100).expect("authenticated Bid and splits");
     let admitted = preparation::admit(
         owner,
@@ -324,6 +336,75 @@ fn actor_policy(trade: bool) -> ActorSetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    #[test]
+    fn owned_continuation_same_original_owner_and_peer_reach_prepared_without_reconstruction() {
+        let started = std::time::Instant::now();
+        let (actor, life, backend, outbox) = actor_with_peer(true, true);
+        run(&backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
+        let PublicResult::LeaderPreview(before) = run(&backend, actor.begin(Request::LeaderPreview).unwrap()).unwrap() else { panic!("preview"); };
+        let PublicResult::LeaderCommitted(messages) = run(&backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("committed"); };
+        let writes = backend.borrow().writes.len();
+        let PublicResult::LeaderCommitted(cached) = run(&backend, actor.begin(Request::ObserveLeaderCommitted).unwrap()).unwrap() else { panic!("cached"); };
+        assert_eq!(cached.envelopes.iter().map(|v| &v.bytes).collect::<Vec<_>>(), messages.envelopes.iter().map(|v| &v.bytes).collect::<Vec<_>>());
+        assert_eq!(backend.borrow().writes.len(), writes);
+        let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
+        let frame = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
+        run(&backend, actor.begin(Request::AdmitLeaderRecovery { frame }).unwrap()).unwrap();
+        let PublicResult::LeaderRecoveryPrepared(prepared) = run(&backend, actor.begin(Request::MaterializeLeaderRecovery).unwrap()).unwrap() else { panic!("prepared"); };
+        let writes = backend.borrow().writes.len();
+        let PublicResult::LeaderRecoveryPrepared(cached) = run(&backend, actor.begin(Request::ObserveLeaderPrepared).unwrap()).unwrap() else { panic!("cached prepared"); };
+        assert_eq!(cached.prepared, prepared.prepared); assert_eq!(backend.borrow().writes.len(), writes);
+        let borrowed = actor.0.engine.borrow(); let engine = borrowed.as_ref().unwrap();
+        let StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { panic!("retained V5"); };
+        assert_eq!(before.kal, v.state.own.public); assert_eq!(before.graph_digest32, hex::encode(v.state.own.graph.digest));
+        assert_eq!(before.session32, hex::encode(engine.session.digest())); assert_eq!(before.store_namespace32, hex::encode(engine.namespace().0));
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "actual native producer elapsed budget");
+        drop(borrowed); life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
+    }
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    fn recovery_ready() -> (ActorSetup, Vec<u8>) {
+        let setup = actor_with_peer(true, true);
+        let (actor, _, backend, _) = &setup;
+        run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
+        let PublicResult::LeaderCommitted(messages) = run(backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("messages"); };
+        let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
+        let frame = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
+        run(backend, actor.begin(Request::AdmitLeaderRecovery { frame: frame.clone() }).unwrap()).unwrap();
+        (setup, frame)
+    }
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    #[test]
+    fn owned_continuation_started_drop_and_prepared_readback_failure_never_restart() {
+        for fail_readback in [false, true] {
+            let ((actor, life, backend, outbox), _) = recovery_ready();
+            let prior_writes = backend.borrow().writes.len();
+            let mut work = Box::pin(actor.begin(Request::MaterializeLeaderRecovery).unwrap());
+            let target_writes = prior_writes + if fail_readback { 2 } else { 1 };
+            let mut seam = false;
+            for _ in 0..16384 {
+                assert!(poll(work.as_mut()).is_pending());
+                if backend.borrow().writes.len() == target_writes && backend.borrow().jobs.iter().any(|job| job.command.kind == Kind::Commit && job.phase == Phase::Applied) {
+                    seam = true; break;
+                }
+                backend.borrow_mut().advance();
+            }
+            assert!(seam, "genuine applied Started or Prepared commit reached");
+            let retained = backend.borrow().record.clone();
+            if fail_readback {
+                backend.borrow_mut().fault = Fault::TamperReadback;
+                assert!(run(&backend, work).is_err());
+            } else { drop(work); }
+            assert!(actor.begin(Request::MaterializeLeaderRecovery).is_err());
+            assert!(actor.begin(Request::ObserveLeaderPrepared).is_err());
+            assert_eq!(backend.borrow().record, retained);
+            let mut cleanup = Box::pin(actor.quiesce_and_release());
+            if backend.borrow().unterminal() { assert!(poll(cleanup.as_mut()).is_pending()); }
+            while backend.borrow().unterminal() { assert!(backend.borrow_mut().advance()); }
+            assert!(matches!(poll(cleanup.as_mut()), Poll::Ready(Ok(()))));
+            life.revoke(); run(&outbox, life.store.close()).unwrap();
+        }
+    }
     #[test]
     fn initial_trade_constructs_once_with_separate_authenticated_admission_cutoff() {
         let (actor, life, backend, outbox) = actor_policy(true);
@@ -479,5 +560,194 @@ mod browser {
             .iter()
             .map(|v| JsValue::from(js_sys::Uint8Array::from(v.as_slice())))
             .collect())
+    }
+}
+
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+mod continuation {
+    use super::*;
+    use crate::basicswap::{outbox::{CheckpointStore, SessionKeys}, protocol_vault::SignerRole,
+        negotiation::Direction};
+    use super::super::super::admission::{AdmittedPreBid, FrozenProtocolRoute, LocalTradeIntent};
+    use super::super::super::refund_admission::{CheckedOfferFeePolicy, FollowerRefundApproval,
+        RefundHostContext, RefundHostSnapshot};
+
+    struct MemoryCheckpoint(Option<Vec<u8>>);
+    impl CheckpointStore for MemoryCheckpoint {
+        async fn load(&mut self) -> b::Result<Option<Vec<u8>>> { Ok(self.0.clone()) }
+        async fn replace(&mut self, expected: Option<[u8; 32]>, bytes: &[u8]) -> b::Result<()> {
+            if self.0.as_deref().map(hash) != expected { return Err(b::Error("fixed peer checkpoint differs")); }
+            self.0 = Some(bytes.to_vec()); Ok(())
+        }
+    }
+    struct Handshake { offer: b::ReceivedMessage, request: b::PreparedEnvelope }
+    struct Peer {
+        vault: AsyncVault<FakeStore, Rc<Live>, Rng>, backend: Rc<RefCell<Backend>>,
+        live: Rc<Live>, offer: b::ReceivedMessage,
+    }
+    struct RefundHost(RefundHostSnapshot);
+    impl RefundHostContext for RefundHost {
+        fn observe_refund(&self) -> Result<RefundHostSnapshot> { Ok(self.0) }
+    }
+    thread_local! {
+        static HANDSHAKE: RefCell<Option<Handshake>> = const { RefCell::new(None) };
+        static PEER: RefCell<Option<Peer>> = const { RefCell::new(None) };
+        static PUBLIC_VERIFICATION: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+    #[cfg(test)]
+    pub(super) fn reset_independent_test() {
+        HANDSHAKE.with(|slot| { slot.borrow_mut().take(); });
+        PEER.with(|slot| { slot.borrow_mut().take(); });
+        PUBLIC_VERIFICATION.with(|slot| { slot.borrow_mut().take(); });
+    }
+    pub(super) fn connect(offer: &[u8], now: u64) -> b::Result<Vec<u8>> {
+        if offer.is_empty() || offer.len() > b::MAX_EVENT_BYTES { return Err(b::Error("fixed peer offer bounds")); }
+        HANDSHAKE.with(|slot| {
+            if slot.borrow().is_some() || PEER.with(|peer| peer.borrow().is_some()) {
+                return Err(b::Error("fixed peer already retained"));
+            }
+            PUBLIC_VERIFICATION.with(|slot| { slot.borrow_mut().take(); });
+            let received = b::receive(offer, &discovery(), now)?;
+            let request = request_frame(offer, now)?;
+            let wire = request.as_bytes().to_vec();
+            slot.replace(Some(Handshake { offer: received, request })); Ok(wire)
+        })
+    }
+    pub(super) fn bid(ack: &[u8], now: u64) -> Result<Vec<Vec<u8>>> {
+        if ack.is_empty() || ack.len() > b::MAX_EVENT_BYTES { return Err(Failure::Identity); }
+        let hand = HANDSHAKE.with(|slot| slot.borrow_mut().take()).ok_or(Failure::Identity)?;
+        let checked = CheckedOffer::from_received(&hand.offer, now).map_err(Failure::Protocol)?;
+        let received = b::receive(ack, &taker(), now).map_err(Failure::Protocol)?;
+        let ack = CheckedConnect::from_received(&received, 118, now).map_err(Failure::Protocol)?;
+        let mut rng = Rng::new(Rc::new(Cell::new(0))); rng.counter = 900;
+        let mut outbox = run(&Rc::new(RefCell::new(Backend::new())), Outbox::create(
+            MemoryCheckpoint(None), Zeroizing::new(hash(b"fixed-continuation-peer-outbox-key")),
+            hash(b"fixed-continuation-peer-outbox-scope"), now, &mut rng)).map_err(Failure::Protocol)?;
+        let connection = run(&Rc::new(RefCell::new(Backend::new())), outbox.enqueue_checked_connection(
+            &hand.request, SessionKeys { messaging: taker(), route: route() }, &checked, now, &mut rng)).map_err(Failure::Protocol)?;
+        run(&Rc::new(RefCell::new(Backend::new())), outbox.next_delivery(now, &mut rng)).map_err(Failure::Protocol)?;
+        run(&Rc::new(RefCell::new(Backend::new())), outbox.accept_ack(&connection.event_id, &ack.connection, now, &mut rng)).map_err(Failure::Protocol)?;
+        let intent = LocalTradeIntent::new(hash(b"fixed-continuation-peer-wallet"), hash(b"fixed-continuation-peer-intent"),
+            checked.advertisement.terms.clone(), hash(b"fixed-continuation-peer-destination")[..20].try_into().map_err(|_| Failure::Identity)?,
+            now.checked_add(3600).ok_or(Failure::Clock)?, SignerRole::Follower, Direction::LtcForWow).map_err(Failure::Protocol)?;
+        let route = FrozenProtocolRoute::from_requester(&checked, &connection, &ack, &intent, now).map_err(Failure::Protocol)?;
+        let admitted = AdmittedPreBid::new(checked, route, intent, now).map_err(Failure::Protocol)?;
+        let messaging = run(&Rc::new(RefCell::new(Backend::new())), outbox.pin_protocol_connection(&connection, &admitted, now)).map_err(Failure::Protocol)?;
+        let backend = Rc::new(RefCell::new(Backend::new()));
+        let live = Rc::new(Live { tick: Cell::new(0), value: Cell::new(LiveObservation {
+            session: admitted.session.digest(), generation: 1, now }), reads: Cell::new(0),
+            callback: RefCell::new(None), callback_after: Cell::new(0) });
+        let mut rng = Rng::new(Rc::new(Cell::new(0))); rng.counter = 1900;
+        let vault = AsyncVault::new_follower(FakeStore(backend.clone()), live.clone(), admitted, Box::new(messaging),
+            1, Zeroizing::new(hash(b"fixed-continuation-peer-protector")), rng);
+        run(&backend, vault.begin(Request::CreateV2)?)?;
+        run(&backend, vault.begin(Request::ReserveDleag)?)?;
+        let PublicResult::FollowerCommitted(bid) = run(&backend, vault.begin(Request::MaterializeFollower)?)? else { return Err(Failure::Identity); };
+        let frames = bid.envelopes.iter().map(|frame| frame.bytes.clone()).collect();
+        PEER.with(|slot| slot.replace(Some(Peer { vault, backend, live, offer: hand.offer })));
+        Ok(frames)
+    }
+    pub(super) fn msg3(frames: Vec<Vec<u8>>, graph: [u8; 32], destination: [u8; 20], now: u64) -> Result<Vec<u8>> {
+        if frames.len() != 5 || frames.iter().any(|v| v.is_empty() || v.len() > b::MAX_EVENT_BYTES) { return Err(Failure::Identity); }
+        PEER.with(|slot| {
+            let mut peer = slot.borrow_mut(); let peer = peer.as_mut().ok_or(Failure::Identity)?;
+            let mut value = peer.live.value.get(); value.now = now; peer.live.value.set(value);
+            let (session, scope, connection) = {
+                let borrowed = peer.vault.0.engine.borrow(); let engine = borrowed.as_ref().ok_or(Failure::Identity)?;
+                let StateEngine::ProtocolV2(v) = &engine.flavor else { return Err(Failure::Identity); };
+                (engine.session.digest(), v.admission.route.scope, v.admission.route.connection)
+            };
+            let fees = CheckedOfferFeePolicy::from_received(&peer.offer, now)?;
+            let approval = FollowerRefundApproval::new(fees, session, hash(b"fixed-continuation-peer-refund"), destination,
+                graph, now.checked_add(1800).ok_or(Failure::Clock)?)?;
+            let host = Rc::new(RefundHost(RefundHostSnapshot { session, outbox_scope: scope, connection,
+                approval: approval.commitment(), generation: 1, now, active: true }));
+            run(&peer.backend, peer.vault.begin(Request::AdmitFollowerRefund { approval: Box::new(approval), host, frames })?)?;
+            let PublicResult::RefundCommitted(msg) = run(&peer.backend, peer.vault.begin(Request::MaterializeFollowerRefund)?)? else { return Err(Failure::Identity); };
+            // The external reference receives no cosigner signatures or adaptor.
+            // Unsigned graph validation happens before any public serialization.
+            use bitcoin::hashes::Hash;
+            let borrowed = peer.vault.0.engine.borrow(); let engine = borrowed.as_ref().ok_or(Failure::Identity)?;
+            let StateEngine::FollowerRefundV4(v) = &engine.flavor else { return Err(Failure::Identity); };
+            let mut packet = serde_json::Map::new(); let mut proof = Vec::new(); let mut accept_expires = u64::MAX;
+            let mut transactions = Vec::new(); let mut scripts = Vec::new();
+            for encrypted in &v.state.bound.encrypted_accept {
+                let received = b::negotiation::receive_negotiation(encrypted, &taker(), now).map_err(Failure::Protocol)?;
+                accept_expires = accept_expires.min(received.expires());
+                match received.payload() {
+                    NegotiationPayload::Accept(a) => {
+                        proof.extend_from_slice(&a.kbsl_dleag);
+                        packet.insert("leader".into(),hex::encode(a.pkal).into());
+                        for (index, (name, bytes)) in [("lock",a.lock_tx.as_slice()),("refund",a.refund_tx.as_slice()),
+                            ("refund_spend",a.refund_spend_tx.as_slice())].into_iter().enumerate() {
+                            let tx: bitcoin::Transaction = bitcoin::consensus::deserialize(bytes).map_err(|_|Failure::Identity)?;
+                            if tx.version != bitcoin::transaction::Version::TWO || tx.lock_time != bitcoin::absolute::LockTime::ZERO
+                                || tx.input.is_empty() || tx.input.len()>256
+                                || tx.input.iter().any(|input|!input.script_sig.is_empty()||!input.witness.is_empty())
+                                || (index==0 && !(1..=2).contains(&tx.output.len()))
+                                || (index>0 && (tx.input.len()!=1||tx.output.len()!=1)) {
+                                return Err(Failure::Identity);
+                            }
+                            transactions.push(tx); packet.insert(name.into(),hex::encode(bytes).into());
+                        }
+                        for (name,bytes) in [("lock_script",a.lock_script.as_slice()),("refund_script",a.refund_script.as_slice())] {
+                            scripts.push(bitcoin::ScriptBuf::from(bytes.to_vec()));packet.insert(name.into(),hex::encode(bytes).into());
+                        }
+                    },
+                    NegotiationPayload::Split(part) => proof.extend_from_slice(&part.dleag),
+                    _ => return Err(Failure::Identity),
+                }
+            }
+            if proof.len()!=PROOF_BYTES || transactions.len()!=3 || scripts.len()!=2
+                || proof[..33]!=v.state.bound.y || v.state.bound.graph!=graph { return Err(Failure::Identity); }
+            let amount = v.original.admission.terms.amount_from;
+            let refund_hash = bitcoin::sighash::SighashCache::new(&transactions[1]).p2wsh_signature_hash(0,&scripts[0],
+                bitcoin::Amount::from_sat(amount),bitcoin::sighash::EcdsaSighashType::All).map_err(|_|Failure::Identity)?.to_byte_array();
+            let spend_hash = bitcoin::sighash::SighashCache::new(&transactions[2]).p2wsh_signature_hash(0,&scripts[1],
+                transactions[1].output[0].value,bitcoin::sighash::EcdsaSighashType::All).map_err(|_|Failure::Identity)?.to_byte_array();
+            if refund_hash!=v.state.bound.sighash || spend_hash!=v.state.bound.adaptor_sighash { return Err(Failure::Identity); }
+            let delay=b::ltc_graph::CsvDelay::seconds(u32::try_from(v.original.admission.terms.lock_value).map_err(|_|Failure::Identity)?)
+                .map_err(Failure::Protocol)?.sequence();
+            let fields = serde_json::json!({"schema":1,"kind":"owned_leader_continuation_public_graph",
+                "proof":hex::encode(proof),"follower":hex::encode(&v.state.own.public),"encryption":hex::encode(&v.state.bound.y),
+                "refund_sighash":hex::encode(refund_hash),"spend_sighash":hex::encode(spend_hash),
+                "graph_digest":hex::encode(v.state.bound.graph),"amount":amount,"fee_rate":v.state.bound.fee_from,"delay":delay,"now":now,"accept_expires":accept_expires,
+                "msg3_sent":msg.envelope.sent,"msg3_expires":msg.envelope.expires,"funding_ready":false});
+            for (key,value) in fields.as_object().ok_or(Failure::Identity)? { packet.insert(key.clone(),value.clone()); }
+            PUBLIC_VERIFICATION.with(|slot|slot.replace(Some(serde_json::Value::Object(packet).to_string())));
+            Ok(msg.envelope.bytes)
+        })
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "browser-owned-leader-continuation-fixtures"))]
+    mod browser {
+        use super::*;
+        use wasm_bindgen::prelude::*;
+        /// Public proof and verified witness-free graph only; no signatures or adaptor.
+        #[wasm_bindgen]
+        pub fn owned_leader_continuation_public() -> std::result::Result<String, JsValue> {
+            PUBLIC_VERIFICATION.with(|slot|slot.borrow_mut().take()).ok_or_else(||JsValue::from_str("fixed public verification unavailable"))
+        }
+        #[wasm_bindgen]
+        pub fn owned_leader_continuation_connect(offer: &[u8], now: u64) -> std::result::Result<Vec<u8>, JsValue> {
+            connect(offer, now).map_err(|_| JsValue::from_str("fixed continuation CONNECT refused"))
+        }
+        #[wasm_bindgen]
+        pub fn owned_leader_continuation_bid(ack: &[u8], now: u64) -> std::result::Result<js_sys::Array, JsValue> {
+            bid(ack, now).map(|frames| frames.iter().map(|v| JsValue::from(js_sys::Uint8Array::from(v.as_slice()))).collect())
+                .map_err(|_| JsValue::from_str("fixed continuation Bid refused"))
+        }
+        #[wasm_bindgen]
+        pub fn owned_leader_continuation_msg3(frames: &js_sys::Array, graph: &[u8], destination: &[u8], now: u64) -> std::result::Result<Vec<u8>, JsValue> {
+            if frames.length() != 5 { return Err("fixed continuation frames refused".into()); }
+            let mut owned = Vec::new();
+            for frame in frames.iter() {
+                let frame = frame.dyn_into::<js_sys::Uint8Array>().map_err(|_| JsValue::from_str("fixed continuation frame refused"))?;
+                if frame.length() == 0 || frame.length() as usize > b::MAX_EVENT_BYTES { return Err("fixed continuation frame bounds".into()); }
+                owned.push(frame.to_vec());
+            }
+            msg3(owned, graph.try_into().map_err(|_| JsValue::from_str("fixed graph refused"))?,
+                destination.try_into().map_err(|_| JsValue::from_str("fixed destination refused"))?, now)
+                .map_err(|_| JsValue::from_str("fixed continuation MSG3 refused"))
+        }
     }
 }

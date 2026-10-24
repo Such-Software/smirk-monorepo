@@ -303,15 +303,33 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
     s.stage = state_leader::Stage::Committed;
     persist(a, e).await?;
     a.guard(e)?;
-    let s = e.v3_mut()?.state.as_ref().ok_or(Failure::NotInitialized)?;
+    let now = a.guard(e)?;
+    committed_result(e, now)
+}
+fn committed_result<R>(e: &mut Engine<R>, now: u64) -> Result<PublicResult> {
+    let session = e.session.digest();
+    let s = match &e.flavor {
+        StateEngine::LeaderV3(v) => v.state.as_ref().ok_or(Failure::NotInitialized)?,
+        #[cfg(feature = "basicswap-native-leader-recovery")]
+        StateEngine::LeaderRecoveryV5(v) => &v.state.own,
+        _ => return Err(Failure::Identity),
+    };
+    if s.stage != state_leader::Stage::Committed || s.envelopes.len() != 5
+        || s.envelopes.iter().any(|frame| now < frame.sent || now >= frame.valid_until || now >= frame.expires) {
+        return Err(Failure::Clock);
+    }
     Ok(PublicResult::LeaderCommitted(CommittedLeaderAccept {
-        envelopes: s.envelopes.clone(),
-        proof_digest: hash(&s.proof),
-        graph_digest: s.graph.digest,
-        session: session.digest(),
-        operation: s.refund_operation,
-        public: s.public.clone(),
+        envelopes: s.envelopes.clone(), proof_digest: hash(&s.proof), graph_digest: s.graph.digest,
+        session, operation: s.refund_operation, public: s.public.clone(),
     }))
+}
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+pub(super) async fn committed<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>, e: &mut Engine<R>,
+) -> Result<PublicResult> {
+    load_current(a, e).await?;
+    let now = a.guard(e)?;
+    committed_result(e, now)
 }
 pub(super) fn validate_stored(
     envelopes: &[StoredLeaderEnvelope],

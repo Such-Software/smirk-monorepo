@@ -223,7 +223,11 @@ test.beforeAll(async () => {
   const activated = source.slice(0, initializer.getStart(tree)) + 'true' + source.slice(initializer.end);
   const pins = [];
   for (const [name, input] of [['closed', source], ['synthetic-activated', activated]] as const) {
-    const result = await build({ stdin: { contents: fixture, resolveDir: root, loader: 'ts' }, write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', alias: Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser'].map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])), plugins: [{ name: 'fixed-installation-fixture', setup(builder) { builder.onLoad({ filter: /utxo-spend-ledger\.ts$/ }, async (args) => { if (resolve(args.path) !== ledgerPath)
+    const result = await build({ stdin: { contents: fixture, resolveDir: root, loader: 'ts' }, write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', alias: {
+      '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
+      ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
+        .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
+    }, plugins: [{ name: 'fixed-installation-fixture', setup(builder) { builder.onLoad({ filter: /utxo-spend-ledger\.ts$/ }, async (args) => { if (resolve(args.path) !== ledgerPath)
             throw new Error('Unexpected ledger input'); return { contents: input, loader: 'ts' }; }); } }] });
     const code = result.outputFiles[0]!.text;
     bundles.set(`/${name}.js`, code);

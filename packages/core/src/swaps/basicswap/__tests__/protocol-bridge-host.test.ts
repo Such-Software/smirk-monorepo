@@ -3,7 +3,7 @@ import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
-  completeLeaderCreated, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+  completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
 function make(generation = 1n) {
@@ -212,6 +212,8 @@ test('raw Created labels and genuine nontrade hosts cannot mint a reservation bi
  const f=make();claimHost(f.host);
  assert.throws(()=>completeLeaderCreated({...f.host},{graphDigest32:'11'.repeat(32)}));
  assert.throws(()=>completeLeaderCreated(f.host,{schema:1,tag:'leader-prepared'}));
+ assert.throws(()=>completeLeaderInitialAdmission(f.host,{operationId:'11'.repeat(32),planDigest:'22'.repeat(32)}));
+ assert.throws(()=>completeLeaderInitialAdmission({...f.host},{operationId:'11'.repeat(32),planDigest:'22'.repeat(32)}));
  assert.throws(()=>consumeCreatedLeaderBinding({type:'committed-created-leader'},{} as never));
  await quiesceAndRelease(f.host,0n);
 });

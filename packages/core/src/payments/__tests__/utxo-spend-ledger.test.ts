@@ -13,7 +13,7 @@ import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCac
 import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
 import { UtxoAddressBook } from '../../utxo-addressbook';
-import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
@@ -207,7 +207,10 @@ test('protocol adoption rejects raw reference and Created labels even under actu
  const {owner,wallet}=await fixture();const lease=await owner.beginLtcSpend(wallet);
  try{
   assert.throws(()=>lease.reserveProtocolUnsigned({type:'committed-created-leader'}));
-  await assert.rejects(lease.adoptProtocolUnsigned({operationId:'11'.repeat(32),planDigest:'22'.repeat(32)}));
+  const forged={operationId:'11'.repeat(32),planDigest:'22'.repeat(32)};
+  await assert.rejects(lease.adoptProtocolUnsigned(forged));
+  const association={ownerScope:'33'.repeat(32),makerApproval:'44'.repeat(32),session:'55'.repeat(32),graph:'66'.repeat(32),template:'77'.repeat(32),namespace:'88'.repeat(32),checkpoint:'99'.repeat(32),checkpointRevision:'1'};
+  assert.throws(()=>consumeProtocolUnsignedCompletion(forged,wallet,association));
  }finally{await lease.close();await owner.lock();}
 });
 test('authenticated unsigned protocol associations preserve original authority and validate bounded monotonic history',()=>{

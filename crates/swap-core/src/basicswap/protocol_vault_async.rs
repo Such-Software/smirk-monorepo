@@ -196,6 +196,10 @@ impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     }
 }
 enum Request {
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    ObserveLeaderCommitted,
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    ObserveLeaderPrepared,
     #[cfg(feature = "basicswap-native-leader-recovery")]
     AdmitLeaderRecovery {
         frame: Vec<u8>,
@@ -870,6 +874,10 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<PublicResult> {
     a.guard(e)?;
     match request {
+        #[cfg(feature = "basicswap-owned-leader-continuation")]
+        Request::ObserveLeaderCommitted => leader_materializer::committed(a, e).await,
+        #[cfg(feature = "basicswap-owned-leader-continuation")]
+        Request::ObserveLeaderPrepared => leader_recovery::prepared(a, e).await,
         #[cfg(feature = "basicswap-native-leader-recovery")]
         Request::AdmitLeaderRecovery { frame } => leader_recovery::admit(a, e, frame).await,
         #[cfg(feature = "basicswap-native-leader-recovery")]

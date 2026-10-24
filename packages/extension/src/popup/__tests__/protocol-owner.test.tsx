@@ -67,7 +67,7 @@ test('new trade cutoff cannot exceed the actual finite wallet custody lifetime',
  finally{if(before===undefined)delete wallet.sessionExpiresAtMs;else wallet.sessionExpiresAtMs=before;}
 });
 test('raw named stage labels cannot mint or revive a trade grant',()=>{
- assert.throws(()=>claimTradeStage('11'.repeat(32),'adopt-unsigned'),check('capability'));
+ for(const action of ['adopt-unsigned','materialize-leader','prepare-v5'])assert.throws(()=>claimTradeStage('11'.repeat(32),action,'22'.repeat(32)),check('capability'));
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;

@@ -121,3 +121,50 @@ test('trade lifetime runner requires its closed explicit mode and preserves old 
  assert.ok(!admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-preparation'],{}).tradeLifetime);
  assert.throws(()=>admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--trade-lifetime','--fund'],{}));
 });
+
+test('continuation requires its explicit selector and cannot leak through an older owner artifact',async()=>{
+ const {admitOwnerExports}=await import('./basicswap-protocol-owner.mjs');
+ const args=['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-continuation'];
+ assert.equal(admit(args,{}).continuation,true);
+ assert.equal('continuation' in admit(args.slice(0,4),{}),false);
+ assert.throws(()=>admit([...args,'--override'],{}),safe);
+ const exports=new Set(['owned_messaging_discovery','owned_messaging_peer_request','owned_messaging_peer_ack','owned_messaging_fixed_digest','owned_leader_peer_bid',
+  'platformownedjournal_completeInitialLeader','platformownedjournal_materializeLeader','platformownedjournal_prepareLeaderRecovery',
+  'owned_leader_continuation_connect','owned_leader_continuation_bid','owned_leader_continuation_msg3','owned_leader_continuation_public']);
+ admitOwnerExports(exports,{leaderPreparation:true,continuation:true});
+ assert.throws(()=>admitOwnerExports(exports,{leaderPreparation:true}),safe);
+ exports.delete('platformownedjournal_completeInitialLeader');
+ assert.throws(()=>admitOwnerExports(exports,{leaderPreparation:true,continuation:true}),safe);
+});
+
+test('public peer verifier bounds input and rejects signature fields before loading a reference',()=>{
+ const helper=fileURLToPath(new URL('../../../crates/swap-core/tests/owned_leader_continuation_reference.py',import.meta.url));
+ const invoke=input=>{
+  const result=spawnSync('python3',[helper,'--reference','/public/nonexistent-reference'],{input,encoding:'utf8',timeout:5000,env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1'}});
+  assert.equal(result.error,undefined);assert.equal(result.status,1);assert.equal(result.stderr,'');
+  assert.ok(!result.stdout.includes(canary));const value=JSON.parse(result.stdout);assert.equal(value.ok,false);assert.ok(typeof value.cause==='string');return value.cause;
+ };
+ const complete={schema:1,kind:'owned_leader_continuation_public_graph',funding_ready:false,
+  proof:'00'.repeat(48893),leader:'02'+'00'.repeat(32),follower:'02'+'00'.repeat(32),encryption:'02'+'00'.repeat(32),
+  graph_digest:'00'.repeat(32),lock:'00'.repeat(10),refund:'00'.repeat(10),refund_spend:'00'.repeat(10),
+  lock_script:'00',refund_script:'00',refund_sighash:'00'.repeat(32),spend_sighash:'00'.repeat(32),
+  amount:101000,fee_rate:1000,delay:4194319,now:100,accept_expires:200,msg3_sent:100,msg3_expires:200};
+ const oversized=invoke(' '.repeat(128*1024+1)),referenceFailure=invoke(JSON.stringify(complete));
+ for(const field of ['leader_signature','follower_signature','adaptor']){
+  const forbidden=invoke(JSON.stringify({...complete,[field]:canary}));
+  assert.notEqual(forbidden,referenceFailure,'extra signature/adaptor fields refuse before reference access');
+  assert.notEqual(forbidden,oversized,'input bounds precede schema validation');
+ }
+ const args=['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-continuation','--python','/public/python','--reference','/public/reference'];
+ assert.equal(admit(args,{}).reference,'/public/reference');
+ for(const invalid of [args.slice(0,-1),[...args.slice(0,8),'relative']])assert.throws(()=>admit(invalid,{}),safe);
+});
+
+test('public oracle retains only its closed metadata and explicitly limits expiry and graph claims',async()=>{
+ const {admitContinuationOracleResult}=await import('./basicswap-protocol-owner.mjs');
+ const value={ok:true,stock_commit:'277b46b0278f1cc76199f7e847988647a1b36e38',loaded_library_sha256:'11'.repeat(32),
+  packet_sha256:'22'.repeat(32),graph_digest:'33'.repeat(32),proof_sha256:'44'.repeat(32),leader_sha256:'55'.repeat(32),follower_sha256:'66'.repeat(32),
+  dleag_verified:true,graph_verified:true,witness_free:true,expiry_verified:true,external_signature_verification:false,completed_recovery:false,funding_ready:false,network:false};
+ const retained=admitContinuationOracleResult(value,value.packet_sha256);assert.equal(retained.external_signature_verification,false);assert.ok(retained.expiryScope&&retained.graphDigestScope);
+ for(const changed of [{...value,unexpected:canary},{...value,network:true},{...value,graph_digest:canary}])assert.throws(()=>admitContinuationOracleResult(changed,value.packet_sha256),safe);
+});

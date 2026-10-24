@@ -3,7 +3,7 @@ import { bytesToHex, concatBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
-import { assertLtcSpendLease, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation } from '../../payments/utxo-spend-ledger';
+import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
 import type { UnlockedWallet } from '../../keystore';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
 
@@ -23,6 +23,9 @@ interface State {
   committedDigest?: Uint8Array;
   readbackDigest?: Uint8Array;
   createdCompleted?: boolean;
+  createdAssociation?: ProtocolReservationAssociation;
+  createdValidUntil?: number;
+  initialCompletion?: boolean;
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
   readonly session: Uint8Array;
@@ -46,6 +49,7 @@ export interface CreatedLeaderTerms {
   readonly feeRate: number;
   assertOwner(): void;
   assertAction(): number;
+  assertInitialAction?(): number;
 }
 export interface CreatedLeaderBinding { readonly type: 'committed-created-leader' }
 interface CreatedBindingState {
@@ -328,8 +332,25 @@ export function completeLeaderCreated(host: ProtocolBridgeHost, value: unknown):
     checkpoint: hash('checkpointDigest32'), checkpointRevision: p.checkpointRevision });
   terms.assertOwner(); terms.assertAction(); terms.lease.assertCurrent();
   state.createdCompleted = true;
+  state.createdAssociation = association;
+  state.createdValidUntil = p.validUntil;
   const binding: CreatedLeaderBinding = Object.freeze({ type: 'committed-created-leader' });
   createdBindings.set(binding, { lease: terms.lease, plan, association, assertOwner: terms.assertOwner,
     assertAction: () => { terms.assertAction(); } });
   return binding;
+}
+
+/** Fixed native import at the original first-preview completion boundary. */
+export function completeLeaderInitialAdmission(host: ProtocolBridgeHost, reference: ProtocolUnsignedRef): string {
+  const state = owner(host), linked = state.leader, terms = linked?.trade, association = state.createdAssociation;
+  if (!linked || !terms?.assertInitialAction || !association || !state.createdCompleted || state.initialCompletion
+    || !state.grant || !state.fence || !state.readbackDigest || !state.committedDigest
+    || !sameBytes(state.readbackDigest, state.committedDigest)
+    || association.checkpoint !== bytesToHex(state.readbackDigest)) throw refused();
+  terms.assertOwner(); terms.assertInitialAction(); leaderSnapshot(host);
+  const reservation = consumeProtocolUnsignedCompletion(reference, terms.wallet, association);
+  const now = terms.assertInitialAction(); terms.assertOwner(); leaderSnapshot(host);
+  if(state.createdValidUntil===undefined||now>=state.createdValidUntil)throw refused();
+  state.initialCompletion = true;
+  return JSON.stringify({ schema: 1, ...association, ...reservation, fence: bytesToHex(state.fence), now });
 }

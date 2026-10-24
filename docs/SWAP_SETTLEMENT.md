@@ -1156,3 +1156,27 @@ This slice provides no LTC publication evidence, deliverable MSG4, MSG5 key
 release, WOW deposit admission, funding or broadcast capability. Storage guarantees
 remain those of the reviewed store contract; synthetic tests do not establish
 platform durability or freshness after restoring an old backup.
+
+### Same-owner preparation, disabled
+
+The optional `browser-owned-leader-continuation` selector retains the original
+wallet actor, messaging owner, immutable session, keys, graph, namespace and
+unsigned reservation. Its private completion handoff requires the terminal
+Created checkpoint, exact reservation CAS/readback, original consumed creation
+grant and final lease cleanup and preview checks. An uncertain reservation cannot
+authorize continuation.
+
+Fresh, consumed action consent guards Accept/proof materialization and authenticated
+MSG3 recovery preparation for at most 30 seconds through final readback and public
+exposure. The original aggregate admission bound and all Bid, template, proof and
+current wire constraints remain live. Completing initial setup does not extend any
+peer deadline. Cached encrypted messages and Prepared metadata require exact
+committed readback and do not invoke producers again.
+
+Public results contain encrypted protocol frames or copied metadata and digests,
+with `fundingReady: false`. Internal protocol signatures are necessary to prepare
+these checkpoints; no ordinary-wallet signing, transaction dispatch, relay dial,
+input release or raw recovery pair is exposed. Durable authenticated discovery and
+producer-disabled Prepared recovery remain a separate prerequisite before funding.
+The new selector and its fixture selector are absent from default and prior feature
+closures. This is source-only, fundless preparation, not packaged or funded assurance.

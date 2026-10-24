@@ -105,7 +105,7 @@ interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
   readonly trade: boolean;
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number;
-  beginStage(action:string, binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
+  beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
 async function capture(deadline: number | undefined, trade=false): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
@@ -170,6 +170,10 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       consumeStage(action,binding){
         if(!stage||stageConsumed||stage.action!==action||(binding!==undefined&&stage.binding!==binding))return fail('capability');
         check();stageConsumed=true;return stage.until;
+      },
+      assertStage(action,binding){
+        if(!stage||!stageConsumed||stage.action!==action||stage.binding!==binding)return fail('capability');
+        return check();
       },
       requireStage(){if(!trade||!stage)return fail('capability');return check();},
       endStage(){if(stageTimer!==undefined)clearTimeout(stageTimer);stage=undefined;stageConsumed=false;}, releaseLedger,
@@ -291,6 +295,8 @@ export interface OwnedJournalHandle extends PublicResult {
   answerConnectOnce?(wire:Uint8Array):Promise<OwnedMessagingFrame>;
   prepareLeaderOnce?(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>;
   adoptReservedUnsigned?():Promise<ProtocolUnsignedReceipt>;
+  materializeLeader?():Promise<OwnedLeaderMessages>;
+  prepareLeaderRecovery?(frame:Uint8Array):Promise<OwnedLeaderRecovery>;
 }
 export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,false); }
 /** New initial policy only. Existing narrowed owners cannot be upgraded. */
@@ -372,6 +378,7 @@ function messagingFrame(value:unknown,tag:'offer'|'ack',s:Session,until:number):
 }
 function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string,parent:ProtocolBridgeHost) {
   let busy=false,prepared=false,answered=false,until=0,leaderUsed=false;
+  let continuationReady=false;
   let retainedLeader:{operation?:LtcSpendOperation;reference?:ProtocolUnsignedRef;preview:OwnedLeaderFundingPreview}|undefined;
   const current=()=>{foreground();const now=s.check();if(!s.trade && until && now>=until){s.dispose();return fail('clock');}return now;};
   const expose=(result:OwnedMessagingFrame)=>{const now=current();if(now>=result.validUntil||now>=result.semanticDeadline||now>=result.transportExpiresAt){s.dispose();return fail('clock');}return result;};
@@ -417,7 +424,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
   const leaderMethods=typeof actor.prepareLeaderOnce==='function'&&typeof actor.observeLeaderPreparation==='function'?{
     prepareLeaderOnce:async(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>=>{
       if(busy)return fail('busy');if(!answered||leaderUsed)return fail('capability');busy=true;
-      let lease:LtcSpendLease|undefined;let stageSucceeded=false;let exposureUntil:number|undefined;
+      let lease:LtcSpendLease|undefined;let stageSucceeded=false;let exposureUntil:number|undefined;let creationBinding:string|undefined;
       const capability=Object.freeze({type:'foreground-leader-preparation'});
       try {
         current();
@@ -428,7 +435,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         const selection=await selectLeaderTemplate(s,p,lease);current();lease.assertCurrent();
         await confirmLeaderTemplate(selection.template,p,s);current();lease.assertCurrent();
         try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.');}catch{return fail('password');}
-        current();lease.assertCurrent();if(s.trade)s.beginStage('create-v3',templateCommitment(desc.approvalCommitment32,selection.template));leaderUsed=true;
+        current();lease.assertCurrent();creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
         const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,address:selection.address,feeRate:selection.feeRate,amount:p.amount_from};
         leaderPreparations.set(capability,state);
         const raw=await actor.prepareLeaderOnce!(capability,ownedBid,ownedSplits);current();lease.assertCurrent();
@@ -457,7 +464,19 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         try{
           if(s.trade){
             try{await s.releaseLedger();}catch(error){if(stageSucceeded){s.dispose();throw refusal(error);}}
-            if(stageSucceeded){const latest=s.requireStage();if(exposureUntil===undefined||latest>=exposureUntil){s.dispose();return fail('clock');}}
+            if(stageSucceeded){
+              const latest=s.assertStage('create-v3',creationBinding??fail('capability'));
+              if(exposureUntil===undefined||latest>=exposureUntil){s.dispose();return fail('clock');}
+              if(typeof actor.completeInitialLeader==='function'){
+                try{
+                  actor.completeInitialLeader(retainedLeader?.reference??fail('capability'));
+                  const exposedAt=s.assertStage('create-v3',creationBinding??fail('capability'));
+                  if(exposedAt>=exposureUntil){s.dispose();return fail('clock');}
+                  continuationReady=true;
+                }
+                catch(error){s.dispose();throw refusal(error);}
+              }
+            }
           }
         }finally{if(s.trade)s.endStage();busy=false;}
       }
@@ -475,7 +494,73 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       }catch(error){s.dispose();throw refusal(error);}finally{try{try{await s.releaseLedger();}catch(error){if(stageSucceeded){s.dispose();throw refusal(error);}}if(stageSucceeded)s.requireStage();}finally{s.endStage();busy=false;}}
     }}:{}),
   }:{};
-  return {prepareOfferOnce,answerConnectOnce,...leaderMethods};
+  const continuationBinding=()=>{
+    const preview=retainedLeader?.preview??fail('capability');
+    return bytesToHex(sha256(concatBytes(d('Smirk/owned-leader/continuation/v1'),
+      encoder.encode(preview.session32),encoder.encode(preview.graphDigest32),encoder.encode(preview.reservation.operationId))));
+  };
+  const continueLeader=async(frame?:Uint8Array):Promise<OwnedLeaderMessages|OwnedLeaderRecovery>=>{
+    if(busy)return fail('busy');if(!continuationReady||!retainedLeader?.reference)return fail('capability');
+    // Bound and own an untrusted peer input before hashing, consent or native work.
+    if(frame!==undefined&&(!(frame instanceof Uint8Array)||frame.length===0||frame.length>72*1024))return fail('arguments');
+    const owned=frame===undefined?undefined:new Uint8Array(frame);
+    busy=true;
+    try{
+      foreground();s.checkOwner();
+      const binding=continuationBinding()+(owned?bytesToHex(sha256(owned)):'');
+      await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s);s.checkOwner();
+      await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.');s.checkOwner();
+      const action=owned?'prepare-v5':'materialize-leader';
+      s.beginStage(action,binding);
+      const raw=owned?await actor.prepareLeaderRecovery!(owned):await actor.materializeLeader!();
+      const result=continuationResult(raw,retainedLeader.preview,s.assertStage(action,binding),owned!==undefined);
+      const exposedAt=s.assertStage(action,binding);
+      if(exposedAt>=result.validUntil||exposedAt>=retainedLeader.preview.validUntil
+        ||('envelopes' in result&&result.envelopes.some(frame=>exposedAt>=frame.validUntil||exposedAt>=frame.expires)))return fail('clock');
+      return result;
+    }catch(error){s.dispose();throw refusal(error);}
+    finally{s.endStage();busy=false;}
+  };
+  const continuation=s.trade&&typeof actor.completeInitialLeader==='function'&&typeof actor.materializeLeader==='function'&&typeof actor.prepareLeaderRecovery==='function'?{
+    materializeLeader:()=>continueLeader() as Promise<OwnedLeaderMessages>,
+    prepareLeaderRecovery:(frame:Uint8Array)=>continueLeader(frame) as Promise<OwnedLeaderRecovery>,
+  }:{};
+  return {prepareOfferOnce,answerConnectOnce,...leaderMethods,...continuation};
+}
+
+export interface OwnedLeaderEnvelope {
+  readonly wire:Uint8Array; readonly id:string; readonly eventId:string;
+  readonly sent:number; readonly expires:number; readonly validUntil:number;
+}
+interface LeaderContinuationMetadata {
+  readonly schema:1; readonly graphDigest32:string; readonly session32:string;
+  readonly storeNamespace32:string; readonly checkpointDigest32:string; readonly validUntil:number;
+  readonly fundingReady:false;
+}
+export interface OwnedLeaderMessages extends LeaderContinuationMetadata {
+  readonly tag:'leader-committed'; readonly envelopes:readonly OwnedLeaderEnvelope[]; readonly proofDigest32:string;
+}
+export interface OwnedLeaderRecovery extends LeaderContinuationMetadata {
+  readonly tag:'leader-recovery-prepared'; readonly operation32:string; readonly preparedDigest32:string;
+}
+function continuationResult(value:unknown,preview:OwnedLeaderFundingPreview,now:number,recovery:boolean):OwnedLeaderMessages|OwnedLeaderRecovery {
+  const common=['schema','tag','graphDigest32','session32','storeNamespace32','checkpointDigest32','validUntil','fundingReady'];
+  const v=plain(value,[...common,...(recovery?['operation32','preparedDigest32']:['envelopes','proofDigest32'])]);
+  if(v.schema!==1||v.fundingReady!==false||v.tag!==(recovery?'leader-recovery-prepared':'leader-committed')
+    ||v.graphDigest32!==preview.graphDigest32||v.session32!==preview.session32||v.storeNamespace32!==preview.storeNamespace32
+    ||typeof v.validUntil!=='number'||!Number.isSafeInteger(v.validUntil)||now>=v.validUntil||now>=preview.validUntil)return fail('clock');
+  h32(v.checkpointDigest32);
+  if(recovery){h32(v.operation32);h32(v.preparedDigest32);return Object.freeze({...v}) as unknown as OwnedLeaderRecovery;}
+  h32(v.proofDigest32);
+  if(!Array.isArray(v.envelopes)||v.envelopes.length!==5)return fail('storage');
+  const envelopes=v.envelopes.map(raw=>{
+    const frame=plain(raw,['wire','id','eventId','sent','expires','validUntil']);
+    if(typeof frame.id!=='string'||!/^[0-9a-f]{56}$/.test(frame.id))return fail('storage');h32(frame.eventId);
+    for(const key of ['sent','expires','validUntil'])if(typeof frame[key]!=='number'||!Number.isSafeInteger(frame[key]))return fail('storage');
+    if(Number(frame.sent)>now||now>=Number(frame.expires)||now>=Number(frame.validUntil))return fail('clock');
+    return Object.freeze({...frame,wire:publicBytes(frame.wire,1,72*1024)}) as unknown as OwnedLeaderEnvelope;
+  });
+  return Object.freeze({...v,envelopes:Object.freeze(envelopes)}) as unknown as OwnedLeaderMessages;
 }
 
 interface LeaderInput { readonly txid:string; readonly vout:number; readonly sequence:number; readonly value:string }
@@ -526,6 +611,7 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
     change:state.template.change?{script:state.template.change.script,valueAtoms:state.template.change.value}:null,
     maxFeeAtoms:state.template.maxFee,feeRate:state.feeRate,
     assertOwner:()=>{original.checkOwner();},assertAction:()=>original.requireStage(),
+    assertInitialAction:()=>original.assertStage('create-v3',state.commitment),
   }:undefined);
   state.sibling=sibling;state.session.check();state.lease.assertCurrent();return sibling;
 }

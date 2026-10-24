@@ -81,6 +81,10 @@ browser-owned-messaging-fixtures = ["browser-owned-messaging", "browser-protocol
 basicswap-owned-leader-preparation = ["basicswap-owned-messaging"]
 browser-owned-leader-preparation = ["browser-owned-messaging", "basicswap-owned-leader-preparation"]
 browser-owned-leader-preparation-fixtures = ["browser-owned-leader-preparation", "browser-owned-messaging-fixtures", "basicswap-native-leader-fixtures"]
+# Same original live owner only. Recovery reopen and funding remain unavailable.
+basicswap-owned-leader-continuation = ["basicswap-owned-leader-preparation", "basicswap-native-leader-recovery"]
+browser-owned-leader-continuation = ["browser-owned-leader-preparation", "basicswap-owned-leader-continuation"]
+browser-owned-leader-continuation-fixtures = ["browser-owned-leader-continuation", "browser-owned-leader-preparation-fixtures", "basicswap-native-leader-recovery-fixtures"]
 
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }

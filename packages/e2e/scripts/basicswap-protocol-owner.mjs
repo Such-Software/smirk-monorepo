@@ -16,17 +16,19 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();
 let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','complete']);
+const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','continuation_wait','continuation_materialize','continuation_msg3','continuation_prepare','complete']);
 
 export function admit(args, env = process.env) {
   storageAdmission([], env);
-  const tradeLifetime=args.length===5&&args[4]==='--trade-lifetime';
+  const continuation=(args.length===5||args.length===9)&&args[4]==='--leader-continuation';
+  const peerReference=continuation&&args.length===9&&args[5]==='--python'&&args[7]==='--reference'&&[args[6],args[8]].every(isAbsolute);
+  const tradeLifetime=continuation||(args.length===5&&args[4]==='--trade-lifetime');
   const leaderPreparation=tradeLifetime||(args.length===5&&args[4]==='--leader-preparation');
   const messaging=args.length===11 && args[4]==='--owned-messaging' && args[5]==='--python' && args[7]==='--reference' && args[9]==='--native-test-binary' && [args[6],args[8],args[10]].every(isAbsolute);
-  if ((!messaging && !leaderPreparation && args.length !== 4) || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
+  if ((!messaging && !leaderPreparation && args.length !== 4) || (continuation&&args.length===9&&!peerReference) || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
-  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
+  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 export function allowedRequest(url, origin) {
   try {
@@ -82,6 +84,9 @@ export function activateLedgerFixture(source,path) {
 export function admitOwnerExports(names,options) {
   const messaging=['owned_messaging_discovery','owned_messaging_peer_request','owned_messaging_peer_ack','owned_messaging_fixed_digest'];
   const leader=['owned_leader_peer_bid'];
+  const continuation=['platformownedjournal_completeInitialLeader','platformownedjournal_materializeLeader','platformownedjournal_prepareLeaderRecovery','owned_leader_continuation_connect','owned_leader_continuation_bid','owned_leader_continuation_msg3','owned_leader_continuation_public'];
+  if(options.continuation){for(const name of continuation)if(!names.has(name))throw new Error('Continuation fixture exports absent.');}
+  else if(continuation.some(name=>names.has(name)))throw new Error('Old owner artifact exposes continuation.');
   if(options.messaging||options.leaderPreparation){for(const name of messaging)if(!names.has(name))throw new Error('Messaging fixture exports absent.');}
   else if([...names].some(name=>name.includes('owned_messaging_')||name.includes('prepareOfferOnce')||name.includes('answerConnectOnce')))throw new Error('Old owner artifact exposes messaging.');
   if(options.leaderPreparation){for(const name of leader)if(!names.has(name))throw new Error('Leader preparation fixture exports absent.');}
@@ -91,7 +96,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=`import {${options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase};`;
+  const source=`import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase${options.continuation?',peer':''}};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
@@ -186,6 +191,52 @@ export async function stockPacket(options) {
     ||packet.connect.some(n=>!Number.isInteger(n)||n<0||n>255))throw new Error('Fixed stock oracle bounds refused.');
   return packet;
 }
+/** Fixed pinned verifier. No protocol packet is written to a file or command line. */
+export async function verifyContinuationPublic(packet,options) {
+  if(typeof packet!=='string'||Buffer.byteLength(packet)>128*1024||!packet.length
+    ||!isAbsolute(options.python??'')||!isAbsolute(options.reference??''))throw new Error('Continuation public oracle arguments refused.');
+  const helper=join(root,'crates/swap-core/tests/owned_leader_continuation_reference.py');
+  const helperSha256=sha256(await bytes(helper,64*1024));
+  const output=await new Promise((resolve,reject)=>{
+    const child=spawn(options.python,[helper,'--reference',options.reference],{stdio:['pipe','pipe','pipe'],env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1'}});
+    const chunks=[];let size=0,stderr=0,overflow=false;
+    const timer=setTimeout(()=>child.kill('SIGKILL'),35000);
+    child.stdout.on('data',value=>{size+=value.length;if(size>4096){overflow=true;child.kill('SIGKILL');}else chunks.push(value);});
+    child.stderr.on('data',value=>{stderr+=value.length;if(stderr>4096){overflow=true;child.kill('SIGKILL');}});
+    child.stdin.on('error',()=>{});child.on('error',error=>{clearTimeout(timer);reject(new Error('Continuation public oracle startup '+(['ENOENT','EACCES'].includes(error.code)?error.code:'refused')));});
+    child.on('close',(code,signal)=>{
+      clearTimeout(timer);
+      if(overflow||stderr){reject(new Error('Continuation public oracle '+(overflow?'output bound':'unexpected stderr')));return;}
+      const value=Buffer.concat(chunks);
+      if(code!==0){
+        const causes=new Set(['public_input_bound','duplicate_public_field','public_json_encoding','public_schema','public_scope','public_integer','public_terms','public_encoding','peer_expired','reference_source_differs','reference_source_dirty','reference_library_version','reference_library_provenance','stock_dleag_refused','graph_not_unsigned','graph_shape','stock_sighash_differs','network_forbidden','wallet_or_daemon_forbidden','reference_deadline','reference_arguments','reference_verification_refused','OSError','FileNotFoundError','PermissionError','TimeoutError','SubprocessError','CalledProcessError','TimeoutExpired','ModuleNotFoundError','ImportError','ValueError']);
+        let cause;try{const failure=JSON.parse(value.toString('utf8'));if(failure.ok===false&&causes.has(failure.cause))cause=failure.cause;}catch{}
+        reject(new Error('Continuation public oracle '+(cause??(signal==='SIGKILL'?'deadline':'exit '+code))));return;
+      }
+      resolve(value);
+    });
+    child.stdin.end(packet);
+  });
+  let result;try{result=JSON.parse(output.toString('utf8'));}catch{throw new Error('Continuation public oracle encoding refused.');}
+  return {...admitContinuationOracleResult(result,sha256(Buffer.from(packet))),helperSha256};
+}
+/** Closed metadata only. No unexpected field can enter retained runner output. */
+export function admitContinuationOracleResult(result,packetDigest) {
+  const fields=['ok','stock_commit','loaded_library_sha256','packet_sha256','graph_digest','proof_sha256','leader_sha256','follower_sha256',
+    'dleag_verified','graph_verified','witness_free','expiry_verified','external_signature_verification','completed_recovery','funding_ready','network'];
+  if(!result||typeof result!=='object'||Array.isArray(result)||Object.getPrototypeOf(result)!==Object.prototype)throw new Error('Continuation public oracle metadata refused.');
+  const descriptors=Object.getOwnPropertyDescriptors(result);
+  if(Reflect.ownKeys(result).length!==fields.length||fields.some(key=>!descriptors[key]||!('value' in descriptors[key])))throw new Error('Continuation public oracle metadata fields differ.');
+  for(const key of ['loaded_library_sha256','packet_sha256','graph_digest','proof_sha256','leader_sha256','follower_sha256'])
+    if(typeof result[key]!=='string'||!/^[0-9a-f]{64}$/.test(result[key]))throw new Error('Continuation public oracle metadata encoding refused.');
+  if(result.ok!==true||result.stock_commit!=='277b46b0278f1cc76199f7e847988647a1b36e38'||result.packet_sha256!==packetDigest
+    ||result.dleag_verified!==true||result.graph_verified!==true||result.witness_free!==true||result.expiry_verified!==true
+    ||result.external_signature_verification!==false||result.completed_recovery!==false||result.funding_ready!==false||result.network!==false)throw new Error('Continuation public oracle scope differs.');
+  return Object.freeze({...result,expiryScope:'Accept and MSG3 transport expiration only',
+    graphDigestScope:'echoed actor linkage; stock verifies the unsigned lock/refund/refund-spend graph, not the full graph/v1 digest'});
+}
+
+export const continuationScenarios=Object.freeze(['complete','completion-expiry','result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion']);
 export async function main(args=process.argv.slice(2)) {
   const options=admit(args);
   if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
@@ -196,19 +247,21 @@ export async function main(args=process.argv.slice(2)) {
   const {script,inputs,syntheticActivation}=await bundle(options.pkg,options.walletPkg,admitted,options);
   const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
   try {
-    for(const name of options.browsers) {
+    for(const name of options.browsers) for(const scenario of (options.continuation?continuationScenarios:[undefined])) {
       let result;
       await withProfile(engine(name),async context=>{
         const {page,blocked}=await pageAt(context,origin);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
         let properties;
-        try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),oracle),`${name} actual owner properties`,120000);}
+        try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),`${name} actual owner properties`,options.continuation?240000:120000);}
         catch {
           let phase='unknown';try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
           console.error(JSON.stringify({engine:name,phase,result:'failed'}));throw new Error('Actual owner browser property failed; bounded phase retained.');
         }
+        const peerVerification=options.continuation&&scenario==='complete'&&options.python
+          ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
         assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
-        result={engine:name,version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:true,physicalDurabilityQualified:false,
+        result={engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:true,physicalDurabilityQualified:false,
           automaticDescriptorDiscovery:false,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
       });
       results.push(result);console.log(JSON.stringify(result));
@@ -228,7 +281,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     try {
       admit(args); await artifacts(resolve(args[1]),resolve(args[3]));
       await runCheck({ id: 'native-platform-owned-journal', command: process.execPath,
-        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: 360_000 });
+        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: args.includes('--leader-continuation')?720_000:360_000 });
     } catch (error) { console.error(error instanceof Error ? error.message : 'Owner runner refused.'); process.exitCode = 1; }
   }
 }

@@ -48,6 +48,7 @@ impl Binding {
         let s = original.state.as_ref().ok_or(Failure::NotInitialized)?;
         let session = &original.admission.session;
         let accept = s.envelopes.first().ok_or(Failure::Identity)?;
+        if now >= accept.valid_until || now >= accept.expires { return Err(Failure::Clock); }
         let value = Self {
             session: session.digest(),
             source_v3: source,
@@ -401,5 +402,20 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
         operation: v.state.operation,
         graph: v.state.binding.graph,
         prepared: v.state.prepared.as_ref().ok_or(Failure::Identity)?.digest(),
+    }))
+}
+
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+pub(super) async fn prepared<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>, e: &mut Engine<R>,
+) -> Result<PublicResult> {
+    load_current(a, e).await?;
+    a.guard(e)?;
+    let v = e.v5_mut()?;
+    if v.state.stage != state_leader_recovery::Stage::Prepared { return Err(Failure::Reserved); }
+    let prepared = v.state.prepared.as_ref().ok_or(Failure::Identity)?;
+    prepared.validate(&v.state.own, &v.state.binding)?;
+    Ok(PublicResult::LeaderRecoveryPrepared(RecoveryMetadata {
+        operation: v.state.operation, graph: v.state.binding.graph, prepared: prepared.digest(),
     }))
 }

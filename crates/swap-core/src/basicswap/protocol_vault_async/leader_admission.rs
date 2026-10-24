@@ -255,6 +255,16 @@ pub(super) struct ResolvedGraph {
     pub(super) digest: [u8; 32],
     pub(super) sighash: [u8; 32],
 }
+/// Original authenticated bounds remain live, including after initial completion.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AdmissionBounds {
+    route: u64,
+    template: u64,
+    proof: u64,
+    bid_transport: u64,
+    bid_semantic: u64,
+}
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct LeaderPublicContext {
@@ -275,6 +285,8 @@ pub(in crate::basicswap) struct LeaderPublicContext {
     pub(in crate::basicswap) deadline: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::basicswap) admission_valid_until: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) bounds: Option<AdmissionBounds>,
 }
 pub(in crate::basicswap) struct AdmittedLeaderBid {
     pub(in crate::basicswap) session: ImmutableSession,
@@ -388,6 +400,11 @@ impl AdmittedLeaderBid {
             deadline,
         )
         .map_err(Failure::Protocol)?;
+        let bounds = if cfg!(feature = "basicswap-owned-leader-continuation") && cutoff.is_some() {
+            Some(AdmissionBounds { route: route.deadline, template: template.deadline,
+                proof: proof.valid_until(), bid_transport: parent.expires(),
+                bid_semantic: parent.sent().checked_add(b.time_valid).ok_or(Failure::Clock)? })
+        } else { None };
         let public = LeaderPublicContext {
             maker,
             template,
@@ -405,6 +422,7 @@ impl AdmittedLeaderBid {
             checked_at: now,
             deadline,
             admission_valid_until,
+            bounds,
         };
         let admitted = Self {
             session,
