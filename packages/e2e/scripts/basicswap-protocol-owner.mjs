@@ -18,6 +18,32 @@ let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','continuation_wait','continuation_materialize','continuation_msg3','continuation_prepare','complete']);
 
+/** Fixed metadata only. Error payloads, messages and stacks never cross the fixture boundary. */
+export function boundedOwnerRefusal(value, elapsed) {
+  const kinds = new Set(['Refused', 'Conflict', 'LeaseLost', 'ConfirmedNotWritten', 'OutcomeUnknown']);
+  const causes = new Set(['arguments', 'wallet', 'backend', 'clock', 'foreground', 'canceled', 'password', 'entropy',
+    'capability', 'artifact', 'storage', 'peer', 'busy', 'revoked', 'deadline', 'database', 'schema', 'durability',
+    'fence', 'orphan', 'revision', 'quota', 'aborted', 'message', 'operation', 'worker',
+    'leader preparation expired', 'leader admission differs', 'leader busy', 'leader storage refused',
+    'leader entropy unavailable', 'leader preparation refused', 'owner deadline differs', 'owner operation refused',
+    'owned ACK expired', 'owned offer expired', 'owned offer live authority changed', 'owned state scope or lifetime differs',
+    'owner live context refused', 'owner live context differs', 'leader live context differs', 'trade stage refused']);
+  const result = { kind: 'Unknown', cause: 'unknown', notWritten: null,
+    elapsedMs: Number.isFinite(elapsed) ? Math.min(240000, Math.max(0, Math.floor(elapsed))) : null };
+  try {
+    if (!value || typeof value !== 'object') return result;
+    const own = (object, name) => Object.getOwnPropertyDescriptor(object, name)?.value;
+    const nested = own(value, 'storage');
+    const record = own(value, 'cause') === 'storage' && nested && typeof nested === 'object' ? nested : value;
+    const field = name => own(record, name);
+    const kind = field('kind'), cause = field('cause'), notWritten = field('notWritten');
+    if (kinds.has(kind)) result.kind = kind;
+    if (causes.has(cause)) result.cause = cause;
+    if (kind === 'ConfirmedNotWritten' && ['NotSubmitted', 'TerminalAbort'].includes(notWritten)) result.notWritten = notWritten;
+  } catch { /* A getter or proxy cannot supply diagnostic authority. */ }
+  return result;
+}
+
 export function admit(args, env = process.env) {
   storageAdmission([], env);
   const continuation=(args.length===5||args.length===9)&&args[4]==='--leader-continuation';
@@ -96,7 +122,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=`import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; globalThis.protocolOwnerFixture={run,phase:currentPhase${options.continuation?',peer':''}};`;
+  const source=`import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()}; let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure${options.continuation?',peer':''}};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
@@ -256,7 +282,9 @@ export async function main(args=process.argv.slice(2)) {
         try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),`${name} actual owner properties`,options.continuation?240000:120000);}
         catch {
           let phase='unknown';try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
-          console.error(JSON.stringify({engine:name,phase,result:'failed'}));throw new Error('Actual owner browser property failed; bounded phase retained.');
+          let refusal=boundedOwnerRefusal(undefined,undefined);
+          try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.failure()),'owner refusal',2000);refusal=boundedOwnerRefusal(value,value?.elapsedMs);}catch{}
+          console.error(JSON.stringify({engine:name,phase,result:'failed',refusal}));throw new Error('Actual owner browser property failed; bounded refusal retained.');
         }
         const peerVerification=options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;

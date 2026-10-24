@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { admit, allowedRequest, artifacts, stockPacket } from './basicswap-protocol-owner.mjs';
+import { admit, allowedRequest, artifacts, stockPacket, boundedOwnerRefusal } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -167,4 +167,26 @@ test('public oracle retains only its closed metadata and explicitly limits expir
   dleag_verified:true,graph_verified:true,witness_free:true,expiry_verified:true,external_signature_verification:false,completed_recovery:false,funding_ready:false,network:false};
  const retained=admitContinuationOracleResult(value,value.packet_sha256);assert.equal(retained.external_signature_verification,false);assert.ok(retained.expiryScope&&retained.graphDigestScope);
  for(const changed of [{...value,unexpected:canary},{...value,network:true},{...value,graph_digest:canary}])assert.throws(()=>admitContinuationOracleResult(changed,value.packet_sha256),safe);
+});
+
+
+test('native refusal diagnostics retain fixed causes without reading or returning arbitrary payloads', () => {
+  const canary = 'private-diagnostic-canary';
+  assert.deepEqual(boundedOwnerRefusal({kind:'Refused',cause:'leader preparation expired',payload:canary},31000.7),
+    {kind:'Refused',cause:'leader preparation expired',notWritten:null,elapsedMs:31000});
+  const controller = Object.assign(new Error(canary), {cause:'storage',storage:{kind:'Refused',cause:'owner live context refused',notWritten:null,payload:canary}});
+  const expected = {kind:'Refused',cause:'owner live context refused',notWritten:null,elapsedMs:31001};
+  assert.deepEqual(boundedOwnerRefusal(controller,31001),expected);
+  const serialized = Function('return (' + boundedOwnerRefusal.toString() + ')')();
+  assert.deepEqual(serialized(controller,31001),expected, 'the actual serialized browser helper retains no module closure');
+  assert.deepEqual(boundedOwnerRefusal({kind:'ConfirmedNotWritten',cause:'storage',notWritten:'TerminalAbort'},11),
+    {kind:'ConfirmedNotWritten',cause:'storage',notWritten:'TerminalAbort',elapsedMs:11});
+  for(const value of [canary,new Error(canary),{kind:canary,cause:canary,notWritten:canary},
+    Object.defineProperty({},'cause',{get(){throw new Error(canary);}})]) {
+    const result=boundedOwnerRefusal(value,Infinity);
+    assert.deepEqual(result,{kind:'Unknown',cause:'unknown',notWritten:null,elapsedMs:null});
+    assert.ok(!JSON.stringify(result).includes(canary));
+  }
+  assert.equal(boundedOwnerRefusal({kind:'Refused',cause:'clock',notWritten:'TerminalAbort'},999999).notWritten,null);
+  assert.equal(boundedOwnerRefusal(null,999999).elapsedMs,240000);
 });
