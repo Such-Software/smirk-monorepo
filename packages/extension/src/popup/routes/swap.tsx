@@ -23,7 +23,7 @@ import { confirmThorchainSwap, thorchainGatewayHost, thorchainOffered, thorchain
 import { nonlogsOffered, nonlogsSwap, ownAddressesOnly } from '../nonlogs';
 import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
-import { fetchTrocadorSwapStatus, SWAP_TRACKED_AT } from '../swap-status';
+import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } from '../swap-status';
 
 /**
  * SwapRouter: wires the @smirk/ui SwapTab to the TrocadorSwap library
@@ -488,7 +488,12 @@ export function SwapRouter({
             state: { state: 'pending', reason: 'awaiting_deposit' },
           };
           if (w) {
-            w.fields = { ...w.fields, inFlight, step: 3, [SWAP_TRACKED_AT]: trackedAt };
+            const retained = (w.fields.retainedViews ?? []) as Record<string, unknown>[];
+            const prior = w.fields.inFlight as SwapInFlight | undefined;
+            w.startedAt = Math.max(Date.now(), w.startedAt + 1);
+            w.fields = { ...w.fields, inFlight, step: 3, viewDismissed: false,
+              retainedViews: [...retained.filter(view => (view.inFlight as SwapInFlight | undefined)?.id !== inFlight.id),
+                ...(prior && prior.id !== inFlight.id ? [{ ...w.fields, retainedViews: undefined }] : [])], [SWAP_TRACKED_AT]: trackedAt };
           } else {
             s.wizards[TROCADOR_WIZARD_ID] = {
               step: 0,
@@ -522,7 +527,7 @@ export function SwapRouter({
         };
         return sum;
       }}
-      onTrocadorConfirm={async ({ quote, toAddress, refundAddress }) => {
+      onTrocadorConfirm={async ({ quote, toAddress, refundAddress, viewStartedAt }) => {
         requirePair(quote);
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
         if (!quote.tradeId || !quote.provider) {
@@ -553,6 +558,8 @@ export function SwapRouter({
             amountToDecimal: atomicToText(quote.toAmountEstimateAtomic, toAsset.id),
           },
         };
+        const trackedAt = api.getBaseUrl();
+        const sw = await startRetainedTrocadorTrade(store, TROCADOR_WIZARD_ID, trackedAt, viewStartedAt, async () => {
         const started = await trocador.start({
           quote: rebuiltQuote,
           toAddress,
@@ -565,15 +572,7 @@ export function SwapRouter({
           passthrough: webhookToken,
         });
 
-        // Build the SwapInFlight up front so we can persist it to
-        // the trocador wizard BEFORE awaiting backend createSwap.
-        // Trocador's /new_trade is non-idempotent network state:
-        // an MV3 popup-close between /new_trade success and the
-        // wizard write strands the trade with no recovery
-        // affordance. Writing inFlight first means the user always
-        // has the deposit address + trade_id locally even if
-        // backend createSwap fails or the popup closes mid-handler.
-        const sw: SwapInFlight = {
+        return {
           id: started.id,
           fromAsset: quote.fromAsset,
           toAsset: quote.toAsset,
@@ -582,14 +581,6 @@ export function SwapRouter({
           depositAddress: started.depositAddress,
           state: { state: 'pending', reason: 'awaiting_deposit' },
         };
-        // The backend this trade is recorded at: the only one later asked
-        // about it (see swap-status.ts).
-        const trackedAt = api.getBaseUrl();
-        await store.update((s) => {
-          const w = s.wizards[TROCADOR_WIZARD_ID];
-          if (w) {
-            w.fields = { ...w.fields, inFlight: sw, step: 2, [SWAP_TRACKED_AT]: trackedAt };
-          }
         });
 
         // Persist to backend so the webhook receiver knows the token.
@@ -604,11 +595,11 @@ export function SwapRouter({
             throw new Error('the backend changed before the swap could be recorded');
           }
           const res = await api.createSwap({
-            trade_id: started.id,
+            trade_id: sw.id,
             from_asset: quote.fromAsset,
             to_asset: quote.toAsset,
             amount_from_atomic: quote.fromAmountAtomic,
-            deposit_address: started.depositAddress,
+            deposit_address: sw.depositAddress,
             recipient_address: toAddress,
             refund_address: refundAddress,
             provider: quote.provider,

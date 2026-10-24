@@ -11,7 +11,7 @@
  * Elsewhere, and for a trade recorded before this was kept, the status comes
  * from Trocador directly, which is the source of truth for state anyway.
  */
-import type { SmirkApi } from '@smirk/core';
+import type { SmirkApi, SessionStateStore } from '@smirk/core';
 import type { SwapInFlight } from '@smirk/ui';
 
 /** Wizard field naming the backend that recorded the in-flight trade. */
@@ -187,4 +187,33 @@ export function mapBackendStatus(
         reason: `Unknown provider status: ${status || '(empty)'}`,
       };
   }
+}
+
+/** Keep a newly created provider trade even if its initiating view was left meanwhile. */
+export async function startRetainedTrocadorTrade(
+  store: SessionStateStore, wizardId: string, trackedAt: string, expectedStartedAt: number | undefined,
+  start: () => Promise<SwapInFlight>,
+): Promise<SwapInFlight> {
+  const original = (await store.load()).wizards[wizardId];
+  if (!original || expectedStartedAt === undefined || original.startedAt !== expectedStartedAt || original.fields.viewDismissed === true) throw new Error('The swap view is no longer active.');
+  const trade = await start();
+  await store.update(state => {
+    const current = state.wizards[wizardId];
+    const { retainedViews: _history, ...context } = original.fields;
+    const view = { ...context, inFlight: trade, step: 2, [SWAP_TRACKED_AT]: trackedAt };
+    if (current && current.startedAt === original.startedAt && current.fields.viewDismissed !== true) {
+      current.fields = { ...current.fields, ...view };
+    } else {
+      // A provider response cannot restore navigation or replace a newer form.
+      // Keep its complete original context independently for explicit recovery.
+      const history = (current?.fields.retainedViews ?? []) as Record<string, unknown>[];
+      const retainedViews = [...history, view];
+      if (current) current.fields = { ...current.fields, retainedViews };
+      else state.wizards[wizardId] = {
+        step: 0, startedAt: Math.max(Date.now(), original.startedAt + 1),
+        fields: { step: 0, viewDismissed: true, retainedViews },
+      };
+    }
+  });
+  return trade;
 }

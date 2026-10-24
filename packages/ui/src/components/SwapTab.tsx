@@ -185,6 +185,7 @@ export interface SwapTabProps {
     quote: SwapQuoteSummary;
     toAddress: string;
     refundAddress: string;
+    viewStartedAt?: number | undefined;
   }) => Promise<SwapInFlight>;
   /** Open the wallet's SendWizard pre-filled with the deposit address
    *  + amount. Consumer routes. Return (or resolve) `false` when Send did
@@ -504,6 +505,8 @@ interface TrocadorFields extends Record<string, unknown> {
   refundAddressAutoFilledFor?: string | undefined;
   /** Set after step 1 advances to step 2 (trade created on Trocador). */
   inFlight?: SwapInFlight;
+  viewDismissed?: boolean;
+  retainedViews?: TrocadorFields[];
 }
 
 /**
@@ -514,8 +517,24 @@ interface TrocadorFields extends Record<string, unknown> {
  * with its trade id and support contacts.
  */
 export function swapSettled(state: WizardState): boolean {
-  const outcome = (state.fields as Partial<TrocadorFields>).inFlight?.state?.state;
+  const fields = state.fields as Partial<TrocadorFields>;
+  // Other trades may still need recovery even when the displayed one settled.
+  if (fields.retainedViews?.length) return false;
+  const outcome = fields.inFlight?.state?.state;
   return outcome === 'completed' || outcome === 'refunded';
+}
+
+function retainedSwapView(fields: Partial<TrocadorFields>): TrocadorFields {
+  const { retainedViews: _history, ...view } = fields;
+  return { ...view, step: view.step ?? 0 };
+}
+
+/** A fresh form keeps every previous trade available without resuming it automatically. */
+function freshSwapView(current: WizardState): WizardState {
+  const fields = current.fields as Partial<TrocadorFields>;
+  return { step: 0, startedAt: Math.max(Date.now(), current.startedAt + 1), fields: {
+    step: 0, retainedViews: [...(fields.retainedViews ?? []), ...(fields.inFlight ? [retainedSwapView(fields)] : [])],
+  } };
 }
 
 // ============================================================================
@@ -540,7 +559,7 @@ export function SwapTab(props: SwapTabProps) {
   // A THORChain wizard restored from an earlier session is the user's own
   // choice of provider, so it may ask THORChain, once per mount (a failed
   // check must not loop); the provider list never does.
-  const thorNeedsCheck = thorchain.active && !!thor?.onCheck && !liveProvider(thor);
+  const thorNeedsCheck = thorchain.active && !thorchain.fields.viewDismissed && !!thor?.onCheck && !liveProvider(thor);
   const thorAutoChecked = useRef(false);
   useEffect(() => {
     if (!thorNeedsCheck || thorAutoChecked.current) return;
@@ -554,10 +573,23 @@ export function SwapTab(props: SwapTabProps) {
 
   // Provider list when no active wizard; otherwise the active
   // provider's wizard takes the whole tab.
-  if (!trocador.active && !thorchain.active && !nonlogsWizard.active) {
+  if ((!trocador.active || trocador.fields.viewDismissed) && (!thorchain.active || thorchain.fields.viewDismissed) && (!nonlogsWizard.active || nonlogsWizard.fields.viewDismissed)) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SwapHeader />
+        {[trocador, thorchain, nonlogsWizard].flatMap((saved, providerIndex) => {
+          const trades = [...(saved.fields.retainedViews ?? []), ...(saved.fields.inFlight ? [retainedSwapView(saved.fields)] : [])];
+          return trades.map((view, index) => <button data-testid={`swap-retained-${providerIndex}-${index}`} onClick={() => void saved.start(current => {
+            const fields = current.fields as Partial<TrocadorFields>;
+            const latest = [...(fields.retainedViews ?? []), ...(fields.inFlight ? [retainedSwapView(fields)] : [])];
+            const selected = latest.find(item => item.inFlight?.id === view.inFlight?.id && item.trackedAt === view.trackedAt);
+            if (!selected) return current;
+            return { ...current, startedAt: Math.max(Date.now(), current.startedAt + 1), fields: {
+              ...selected, step: 3, viewDismissed: false,
+              retainedViews: latest.filter(item => item !== selected),
+            } };
+          })}>Return to swap {view.inFlight!.id}</button>);
+        })}
         {/* Recent swaps surface: surfaces any swap whose wizard
             state was destroyed but whose backend row is still
             non-terminal (or recently completed). The user can
@@ -581,11 +613,11 @@ export function SwapTab(props: SwapTabProps) {
                 : p.id === 'p2p_nostr' && props.localSwaps
                   ? () => setLocalOpen(true)
                 : p.id === 'trocador'
-                  ? () => void trocador.start()
+                  ? () => void trocador.start(current => freshSwapView(current))
                   : p.id === 'thorchain'
-                    ? () => void thorchain.start()
+                    ? () => void thorchain.start(current => freshSwapView(current))
                     : p.id === 'nonlogs'
-                      ? () => void nonlogsWizard.start()
+                      ? () => void nonlogsWizard.start(current => freshSwapView(current))
                       : null;
             return (
               <ProviderRow
@@ -601,39 +633,17 @@ export function SwapTab(props: SwapTabProps) {
     );
   }
 
-  const usingThor = thorchain.active && !!thor;
-  const usingNonlogs = !usingThor && nonlogsWizard.active && !!nl;
+  const usingThor = thorchain.active && !thorchain.fields.viewDismissed && !!thor;
+  const usingNonlogs = !usingThor && nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed && !!nl;
   const wizard = usingThor ? thorchain : usingNonlogs ? nonlogsWizard : trocador;
   const card = cards.find((p) => p.id === (usingThor ? 'thorchain' : usingNonlogs ? 'nonlogs' : 'trocador'))!;
-  // Step-aware cancel. When the wizard already holds a real Trocador
-  // trade (step ≥ 2 and a non-terminal inFlight), destroying the
-  // wizard state strands the user: no recovery surface for the
-  // trade_id, no breadcrumb back to the deposit address. Confirm
-  // before deleting, and tell the user the swap still continues at
-  // the provider. The Recent-swaps surface (when wired) will
-  // resurface non-terminal swaps for re-entry.
   const stepFromFields = (wizard.fields.step ?? 0) as 0 | 1 | 2 | 3;
-  const inFlight = wizard.fields.inFlight;
-  const inFlightNonTerminal =
-    inFlight !== undefined &&
-    (inFlight.state.state === 'pending' || inFlight.state.state === 'failed' /* keep recoverable */);
-  const cancel = () => {
-    if (stepFromFields >= 2 && inFlight && inFlightNonTerminal) {
-      // window.confirm in a popup is jank but it's available and
-      // blocks the click: adequate for v0.3.0 ship. A future fix
-      // can drop in an in-tree modal that matches the wallet's
-      // visual language.
-      const ok = window.confirm(
-        usingThor
-          ? 'Close this view? If you already sent the deposit, THORChain still completes the swap. Follow it from the Activity row.'
-          : usingNonlogs
-            ? 'Close this view? If you already sent the deposit, NonLogs still completes the swap. Follow it from the Activity row.'
-            : `Close this view? Your swap (${inFlight.id}) continues at the provider — recover it from "Recent swaps" or the Activity row.`,
-      );
-      if (!ok) return;
-    }
-    void wizard.cancel();
-  };
+  // Closing a view never cancels a trade or discards its recovery details.
+  // In particular, failed may mean an unresolved refund, not absence of funds.
+  const cancel = () => void wizard.start(current => ({
+    ...current, startedAt: Math.max(Date.now(), current.startedAt + 1),
+    fields: { ...current.fields, viewDismissed: true },
+  }));
   const live2 = usingThor ? thor : usingNonlogs ? nl : undefined;
   const handlers = live2
     ? {
@@ -655,14 +665,30 @@ export function SwapTab(props: SwapTabProps) {
       provider={card}
       fields={wizard.fields}
       step={stepFromFields}
-      patchFields={wizard.patchFields}
+      patchFields={(patch) => wizard.patchFields(patch, wizard.startedAt)}
       cancel={cancel}
       fromAssets={handlers.fromAssets}
       toAssets={handlers.toAssets}
       resolveBalance={props.resolveBalance}
       parseAmount={props.parseAmount}
       onQuote={handlers.onQuote}
-      onConfirm={handlers.onConfirm}
+      onConfirm={async args => {
+        const original = retainedSwapView(wizard.fields);
+        const generation = wizard.startedAt;
+        const trade = await handlers.onConfirm({ ...args, viewStartedAt: generation });
+        await wizard.start(current => {
+          const fields = current.fields as Partial<TrocadorFields>;
+          if (current.startedAt === generation && !fields.viewDismissed) {
+            return { ...current, fields: { ...current.fields, inFlight: trade, step: 2 } };
+          }
+          // Trocador's route may already have retained the same late result.
+          if (fields.inFlight?.id === trade.id || fields.retainedViews?.some(view => view.inFlight?.id === trade.id)) return current;
+          return { ...current, fields: { ...current.fields, retainedViews: [
+            ...(fields.retainedViews ?? []), { ...original, step: 2, inFlight: trade },
+          ] } };
+        });
+        return trade;
+      }}
       onOpenSend={props.onOpenSend}
       {...(handlers.onFetchStatus ? { onFetchStatus: handlers.onFetchStatus } : {})}
       {...(props.resolveAddress ? { resolveAddress: props.resolveAddress } : {})}
@@ -900,6 +926,7 @@ interface TrocadorWizardProps {
     quote: SwapQuoteSummary;
     toAddress: string;
     refundAddress: string;
+    viewStartedAt?: number | undefined;
   }) => Promise<SwapInFlight>;
   onOpenSend: OpenSendHandler;
   onFetchStatus?: (id: string) => Promise<SwapInFlight>;
@@ -958,8 +985,8 @@ function TrocadorWizard(props: TrocadorWizardProps) {
         </span>
         <button
           onClick={props.cancel}
-          aria-label="Cancel swap"
-          title="Cancel swap"
+          aria-label="Close swap view"
+          title="Close swap view"
           data-testid="swap-wizard-cancel"
           style={iconHeaderBtn()}
         >
@@ -1289,6 +1316,7 @@ export function QuoteStep({
     quote: SwapQuoteSummary;
     toAddress: string;
     refundAddress: string;
+    viewStartedAt?: number | undefined;
   }) => Promise<void>;
 }) {
   const from = mustGetAsset(quote.fromAsset);

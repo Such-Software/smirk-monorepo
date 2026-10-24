@@ -171,6 +171,7 @@ export function useRoute(): UseRouteApi {
 export interface UseWizardApi<TFields extends Record<string, unknown>> {
   /** True iff this wizard has any active state. */
   active: boolean;
+  startedAt: number | undefined;
   /** Current step (0 if inactive; check `active` first). */
   step: number;
   /** Collected fields so far. Empty object if inactive. */
@@ -182,7 +183,7 @@ export interface UseWizardApi<TFields extends Record<string, unknown>> {
   back: () => Promise<void>;
   goToStep: (step: number) => Promise<void>;
   setField: <K extends keyof TFields>(name: K, value: TFields[K]) => Promise<void>;
-  patchFields: (patch: Partial<TFields>) => Promise<void>;
+  patchFields: (patch: Partial<TFields>, expectedStartedAt?: number) => Promise<void>;
 }
 
 /**
@@ -212,6 +213,7 @@ export function useWizard<TFields extends Record<string, unknown>>(
   return useMemo<UseWizardApi<TFields>>(
     () => ({
       active: w !== undefined,
+      startedAt: w?.startedAt,
       step: w?.step ?? 0,
       fields: (w?.fields as Partial<TFields>) ?? {},
       start: (prepare) => wizard.start(prepare).then(() => undefined),
@@ -220,7 +222,7 @@ export function useWizard<TFields extends Record<string, unknown>>(
       back: () => wizard.back().then(() => undefined),
       goToStep: (step) => wizard.goToStep(step),
       setField: (name, value) => wizard.setField(name, value),
-      patchFields: (patch) => wizard.patchFields(patch),
+      patchFields: (patch, expectedStartedAt) => wizard.patchFields(patch, expectedStartedAt),
     }),
     [w, wizard],
   );

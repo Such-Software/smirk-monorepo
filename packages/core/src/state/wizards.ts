@@ -136,10 +136,10 @@ export class Wizard<TFields extends Record<string, unknown>> {
     });
   }
 
-  async patchFields(patch: Partial<TFields>): Promise<void> {
+  async patchFields(patch: Partial<TFields>, expectedStartedAt?: number): Promise<void> {
     await this.store.update((s) => {
       const w = s.wizards[this.id];
-      if (!w) return;
+      if (!w || (expectedStartedAt !== undefined && w.startedAt !== expectedStartedAt)) return;
       w.fields = { ...w.fields, ...(patch as Record<string, unknown>) };
     });
   }

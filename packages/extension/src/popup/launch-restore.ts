@@ -13,7 +13,7 @@
  * so they mark their own route with `router.markFinished` instead.
  */
 
-import type { FinishedFlowRule, RouteController } from '@smirk/core';
+import type { FinishedFlowRule, RouteController, WizardState } from '@smirk/core';
 import {
   GRIN_PASTE_INCOMING_WIZARD_ID,
   GRIN_PAY_INVOICE_WIZARD_ID,
@@ -29,15 +29,21 @@ import {
   swapSettled,
 } from '@smirk/ui';
 
+/** Failed is unresolved recovery, but its old status screen need not own launch. */
+function leaveSwapViewOnLaunch(state: WizardState): boolean {
+  const fields = state.fields as { viewDismissed?: boolean; step?: number; inFlight?: { state?: { state?: string } } };
+  return fields.viewDismissed === true || (fields.step === 3 && fields.inFlight?.state?.state === 'failed');
+}
+
 export const FINISHED_FLOW_RULES: readonly FinishedFlowRule[] = [
   { wizardId: SEND_WIZARD_ID, routes: ['home/send'], finished: sendShowsReceipt },
   { wizardId: GRIN_REQUEST_WIZARD_ID, routes: ['home/receive/grin-request'], finished: grinRequestDone },
   { wizardId: GRIN_PASTE_INCOMING_WIZARD_ID, routes: ['home/receive/grin-incoming'], finished: grinPasteIncomingDone },
   { wizardId: GRIN_PAY_INVOICE_WIZARD_ID, routes: ['home/inbox/pay-invoice'], finished: grinPayInvoiceDone },
   // The Swap tab shows whichever provider's wizard is active.
-  { wizardId: THORCHAIN_WIZARD_ID, routes: ['swap'], finished: swapSettled },
-  { wizardId: NONLOGS_WIZARD_ID, routes: ['swap'], finished: swapSettled },
-  { wizardId: TROCADOR_WIZARD_ID, routes: ['swap'], finished: swapSettled },
+  { wizardId: THORCHAIN_WIZARD_ID, routes: ['swap'], finished: swapSettled, leaveOnLaunch: leaveSwapViewOnLaunch },
+  { wizardId: NONLOGS_WIZARD_ID, routes: ['swap'], finished: swapSettled, leaveOnLaunch: leaveSwapViewOnLaunch },
+  { wizardId: TROCADOR_WIZARD_ID, routes: ['swap'], finished: swapSettled, leaveOnLaunch: leaveSwapViewOnLaunch },
 ];
 
 /**
