@@ -25,3 +25,17 @@ export type { NativeRecoveryCatalogAccess } from '../swaps/basicswap/protocol-br
 export type { NativeRecoveryPage, NativeRecoveryPageCursor } from '../swaps/basicswap/protocol-recovery-catalog';
 export { NativeRecoveryRefusal, validateRecoveryDescriptor, nativeRecoveryLocatorId } from '../swaps/basicswap/protocol-recovery';
 export type { NativeRecoveryLocator, NativeRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
+export { SettlementStore } from '../swaps/basicswap/settlement-store';
+export { validateSettlementPolicy, validateSettlementDescriptor, SettlementRefusal } from '../swaps/basicswap/settlement-record';
+export { createSettlementActionCapability, claimSettlementAction, observeSettlementAction,
+  openLeaderSettlement, observeLeaderSettlement, revokeLeaderSettlement, closeLeaderSettlement,
+  loadLeaderSettlement, readbackLeaderSettlement, compareReplaceLeaderSettlement, completeLeaderSettlement,
+} from '../swaps/basicswap/protocol-bridge-host';
+export type { NativeSettlementHost, SettlementAction, SettlementActionCapability, SettlementActionGrant,
+  NativePreparedFundingBinding } from '../swaps/basicswap/protocol-bridge-host';
+export { openHistoricalLeaderSettlement, registerSettlementWowWatch, observeSettlementLtc,
+  readSettlementWowEvidence, dispatchSettlementEffect } from '../swaps/basicswap/protocol-bridge-host';
+export { previewLeaderFunding } from '../swaps/basicswap/protocol-bridge-host';
+
+export {completeExactFundingRetry,settlementFundingIdentity} from '../swaps/basicswap/protocol-bridge-host';
+export type {NativeExactFundingRetryBinding} from '../swaps/basicswap/protocol-bridge-host';

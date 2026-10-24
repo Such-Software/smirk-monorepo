@@ -138,6 +138,8 @@ export class SmirkApi
   submitLwsTx: WalletLwsMethods['submitLwsTx'];
   getLwsHistory: WalletLwsMethods['getLwsHistory'];
   registerLws: WalletLwsMethods['registerLws'];
+  registerWowSwapWatch: WalletLwsMethods['registerWowSwapWatch'];
+  getWowEvidence: WalletLwsMethods['getWowEvidence'];
   deactivateLws: WalletLwsMethods['deactivateLws'];
   provisionSubaddrs: WalletLwsMethods['provisionSubaddrs'];
 
@@ -225,6 +227,8 @@ export class SmirkApi
     this.submitLwsTx = lws.submitLwsTx;
     this.getLwsHistory = lws.getLwsHistory;
     this.registerLws = lws.registerLws;
+    this.registerWowSwapWatch = lws.registerWowSwapWatch;
+    this.getWowEvidence = lws.getWowEvidence;
     this.deactivateLws = lws.deactivateLws;
     this.provisionSubaddrs = lws.provisionSubaddrs;
 

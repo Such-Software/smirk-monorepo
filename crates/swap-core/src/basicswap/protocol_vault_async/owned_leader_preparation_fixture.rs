@@ -643,6 +643,8 @@ mod continuation {
     struct Peer {
         vault: AsyncVault<FakeStore, Rc<Live>, Rng>, backend: Rc<RefCell<Backend>>,
         live: Rc<Live>, offer: b::ReceivedMessage,
+        #[cfg(feature="basicswap-funded-leader")]
+        claim:Option<([u8;32],[u8;32],Zeroizing<Vec<u8>>)>,
     }
     struct RefundHost(RefundHostSnapshot);
     impl RefundHostContext for RefundHost {
@@ -709,7 +711,7 @@ mod continuation {
             Failure::Clock => Failure::Protocol(b::Error("synthetic follower Materialize clock")), other => other,
         })? else { return Err(Failure::Identity); };
         let frames = bid.envelopes.iter().map(|frame| frame.bytes.clone()).collect();
-        PEER.with(|slot| slot.replace(Some(Peer { vault, backend, live, offer: hand.offer })));
+        PEER.with(|slot| slot.replace(Some(Peer { vault, backend, live, offer: hand.offer,#[cfg(feature="basicswap-funded-leader")] claim:None })));
         Ok(frames)
     }
     pub(super) fn msg3(frames: Vec<Vec<u8>>, graph: [u8; 32], destination: [u8; 20], now: u64) -> Result<Vec<u8>> {
@@ -783,10 +785,48 @@ mod continuation {
             Ok(msg.envelope.bytes)
         })
     }
+    #[cfg(any(all(test,feature="basicswap-funded-leader"),feature="browser-funded-leader-fixtures"))]
+    pub(super) fn funded_claim(msg4:&[u8],msg5:&[u8],now:u64)->Result<Vec<u8>>{
+        use b::ltc_graph::{SuppliedLockTransaction,Terms,Graph,CsvDelay,FeeRate,Destination};
+        PEER.with(|slot|{
+            let mut slot=slot.borrow_mut();let peer=slot.as_mut().ok_or(Failure::Identity)?;
+            let mut clock=peer.live.value.get();clock.now=now;peer.live.value.set(clock);
+            if let Some((first,second,claim))=&peer.claim{
+                if *first!=hash(msg4)||*second!=hash(msg5){return Err(Failure::Identity);}return Ok(claim.to_vec());
+            }
+            let borrowed=peer.vault.0.engine.borrow();let engine=borrowed.as_ref().ok_or(Failure::Identity)?;
+            let StateEngine::FollowerRefundV4(v)=&engine.flavor else{return Err(Failure::Identity);};
+            let release=b::envelope::receive_with(msg5,&taker(),now,b::release_messages::LockReleaseMessage::decode).map_err(Failure::Protocol)?;
+            let spend=b::envelope::receive_with(msg4,&taker(),now,b::lock_spend_messages::LockSpendMessage::decode).map_err(Failure::Protocol)?;
+            let session=&v.original.admission.session;
+            for metadata in [release.metadata,spend.metadata]{
+                if metadata.sender!=session.leader_messaging||metadata.recipient!=session.follower_messaging||metadata.route_signer!=session.leader_route
+                    ||metadata.sent>now||now>=metadata.expires{return Err(Failure::Identity);}
+            }
+            let accept=b::negotiation::receive_negotiation(&v.state.bound.encrypted_accept[0],&taker(),now).map_err(Failure::Protocol)?;
+            let NegotiationPayload::Accept(a)=accept.payload() else{return Err(Failure::Identity);};
+            let lock=SuppliedLockTransaction::decode(&a.lock_tx).map_err(Failure::Protocol)?;
+            let refund_spend:bitcoin::Transaction=bitcoin::consensus::deserialize(&a.refund_spend_tx).map_err(|_|Failure::Identity)?;
+            let destination=refund_spend.output.first().ok_or(Failure::Identity)?.script_pubkey.as_bytes();
+            if destination.len()!=22||destination[..2]!=[0,20]{return Err(Failure::Identity);}
+            let delay=CsvDelay::seconds(u32::try_from(v.original.admission.terms.lock_value).map_err(|_|Failure::Identity)?).map_err(Failure::Protocol)?;
+            let terms=Terms::new(v.state.bound.kal.as_slice().try_into().map_err(|_|Failure::Identity)?,v.state.own.public.as_slice().try_into().map_err(|_|Failure::Identity)?,v.original.admission.terms.amount_from,
+                delay,delay,FeeRate::sat_per_kvb(v.state.bound.fee_from).map_err(Failure::Protocol)?,Destination::p2wpkh(destination[2..].try_into().map_err(|_|Failure::Identity)?),Destination::p2wpkh(v.original.admission.destination)).map_err(Failure::Protocol)?;
+            let graph=Graph::build(&lock,&terms).map_err(Failure::Protocol)?;
+            let claim=v.state.own.fixed_funded_claim(&v.state.bound,&lock,&terms,&graph,&spend.payload,&release.payload)?;
+            drop(borrowed);peer.claim=Some((hash(msg4),hash(msg5),Zeroizing::new(claim.clone())));Ok(claim)
+        })
+    }
     #[cfg(all(target_arch = "wasm32", feature = "browser-owned-leader-continuation-fixtures"))]
     mod browser {
         use super::*;
         use wasm_bindgen::prelude::*;
+        /// Public synthetic claim transaction only; retained peer secrets stay inside this harness.
+        #[cfg(feature="browser-funded-leader-fixtures")]
+        #[wasm_bindgen]
+        pub fn owned_leader_funded_peer_claim(msg4:&[u8],msg5:&[u8],now:u64)->std::result::Result<Vec<u8>,JsValue>{
+            funded_claim(msg4,msg5,now).map_err(|_|JsValue::from_str("fixed funded peer claim refused"))
+        }
         /// Public proof and verified witness-free graph only; no signatures or adaptor.
         #[wasm_bindgen]
         pub fn owned_leader_continuation_public() -> std::result::Result<String, JsValue> {
@@ -825,5 +865,474 @@ mod continuation {
                 destination.try_into().map_err(|_| JsValue::from_str("fixed destination refused"))?, now)
                 .map_err(|_| JsValue::from_str("fixed continuation MSG3 refused"))
         }
+    }
+}
+
+#[cfg(all(test, feature = "basicswap-funded-leader"))]
+mod funded_tests {
+    use super::super::{leader_settlement as settlement, state_leader_settlement as sealed};
+    use super::*;
+    use sealed::SettlementStore;
+    struct Store {
+        revision: Cell<u64>,
+        bytes: RefCell<Option<Vec<u8>>>,
+        active: Cell<bool>,
+        unknown: Cell<bool>,
+        bad_read: Cell<bool>,
+    }
+    impl Store {
+        fn new() -> Self {
+            Self {
+                revision: Cell::new(1),
+                bytes: RefCell::new(None),
+                active: Cell::new(true),
+                unknown: Cell::new(false),
+                bad_read: Cell::new(false),
+            }
+        }
+    }
+    impl sealed::sealed::Sealed for Store {}
+    impl SettlementStore for Store {
+        fn check_live(&self) -> Result<()> {
+            if self.active.get() {
+                Ok(())
+            } else {
+                Err(Failure::Revoked)
+            }
+        }
+        fn revoke(&self) {
+            self.active.set(false);
+        }
+        async fn load(&self) -> Result<sealed::Snapshot> {
+            self.readback().await
+        }
+        async fn compare_replace(
+            &self,
+            revision: u64,
+            digest: Option<[u8; 32]>,
+            next: u64,
+            bytes: &[u8],
+        ) -> Result<()> {
+            self.check_live()?;
+            if self.revision.get() != revision || self.bytes.borrow().as_deref().map(hash) != digest
+            {
+                return Err(Failure::Storage(StoreError::Conflict));
+            }
+            self.bytes.replace(Some(bytes.to_vec()));
+            self.revision.set(next);
+            if self.unknown.replace(false) {
+                return Err(Failure::Storage(StoreError::OutcomeUnknown(OperationId(1))));
+            }
+            Ok(())
+        }
+        async fn readback(&self) -> Result<sealed::Snapshot> {
+            self.check_live()?;
+            if self.bad_read.replace(false) {
+                return Err(Failure::Readback);
+            }
+            let bytes = self.bytes.borrow().clone();
+            Ok(sealed::Snapshot {
+                phase: if bytes.is_some() {
+                    sealed::Phase::Ready
+                } else {
+                    sealed::Phase::Pending
+                },
+                revision: self.revision.get(),
+                digest: bytes.as_deref().map(hash),
+                ciphertext: bytes,
+            })
+        }
+        async fn close(&self) -> Result<()> {
+            self.revoke();
+            Ok(())
+        }
+    }
+    fn flow() -> (
+        ActorSetup,
+        settlement::Association,
+        Zeroizing<[u8; 32]>,
+        String,
+    ) {
+        let setup = actor_with_peer(true, true);
+        let (actor, life, backend, _) = &setup;
+        run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
+        let created = {
+            let engine = actor.0.engine.borrow();
+            let e = engine.as_ref().unwrap();
+            let StateEngine::LeaderV3(v) = &e.flavor else {
+                panic!("V3")
+            };
+            (e.revision.unwrap(), v.state.as_ref().unwrap().revision)
+        };
+        let PublicResult::LeaderCommitted(messages) =
+            run(backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap()
+        else {
+            panic!("messages")
+        };
+        let frame = continuation::msg3(
+            messages.envelopes.iter().map(|v| v.bytes.clone()).collect(),
+            messages.graph_digest,
+            hash(b"fixed-leader-destination")[..20].try_into().unwrap(),
+            100,
+        )
+        .unwrap();
+        let descriptor = {
+            let engine = actor.0.engine.borrow();
+            let e = engine.as_ref().unwrap();
+            let StateEngine::LeaderV3(v) = &e.flavor else {
+                panic!("V3")
+            };
+            owned_leader_recovery::Descriptor::issue(
+                life.binding.descriptor(),
+                v,
+                e.revision.unwrap(),
+                created.0,
+                created.1,
+                owned_leader_recovery::Reservation {
+                    operation_id: hex::encode(hash(b"owned-settlement-operation")),
+                    plan_digest: hex::encode(hash(b"owned-settlement-plan")),
+                    authority_history: hex::encode(hash(b"owned-settlement-history")),
+                },
+                &frame,
+            )
+            .unwrap()
+        };
+        run(
+            backend,
+            actor.begin(Request::AdmitLeaderRecovery { frame }).unwrap(),
+        )
+        .unwrap();
+        run(
+            backend,
+            actor.begin(Request::MaterializeLeaderRecovery).unwrap(),
+        )
+        .unwrap();
+        let (association, key) = {
+            let engine = actor.0.engine.borrow();
+            let e = engine.as_ref().unwrap();
+            let StateEngine::LeaderRecoveryV5(v) = &e.flavor else {
+                panic!("V5")
+            };
+            let ack = owned_leader_recovery::PreparedAcknowledgement::issue(
+                &descriptor,
+                &v.state,
+                e.revision.unwrap(),
+            )
+            .unwrap();
+            let text = ack.json().unwrap();
+            let (source_v5, ready_prepared) = ack.settlement_source(&descriptor, &v.state).unwrap();
+            let a = settlement::Association {
+                wallet: v.original.admission.public.maker.wallet,
+                protocol_namespace: e.namespace().0,
+                session: e.session.digest(),
+                graph: v.state.own.graph.digest,
+                reservation: hash(b"owned-settlement-operation"),
+                plan: hash(b"owned-settlement-plan"),
+                history: hash(b"owned-settlement-history"),
+                source_v5,
+                ready_prepared,
+                ready_ack: hash(text.as_bytes()),
+                recovery_descriptor: descriptor.json().unwrap(),
+                recovery_acknowledgement: text,
+            };
+            let key = a.protector(&e.protector);
+            (a, key)
+        };
+        // A public fixed destination is derived from independently sampled disposable fixture entropy.
+        let mut entropy = Zeroizing::new([0u8; 64]);
+        rand_core::OsRng.fill_bytes(entropy.as_mut());
+        let mut address = vec![0xb2, 0x20];
+        for half in entropy.chunks_exact(32) {
+            let s =
+                curve25519_dalek::scalar::Scalar::from_bytes_mod_order(half.try_into().unwrap());
+            address.extend(
+                (curve25519_dalek::constants::ED25519_BASEPOINT_POINT * s)
+                    .compress()
+                    .to_bytes(),
+            );
+        }
+        let policy=format!("{{\"schema\":1,\"wowDestination\":\"{}\",\"wowMaxFee\":\"100000000\",\"wowFeePerWeight\":\"1\",\"wowFeeMask\":\"1\",\"wowRestoreOrigin\":\"10\",\"fundingValidUntil\":\"1000\",\"wowMinConfirmations\":10,\"ltcLockMinConfirmations\":6,\"ltcReleaseMarginSeconds\":3600,\"refundSpendMinConfirmations\":6}}",monero_base58::encode_check(address));
+        (setup, association, key, policy)
+    }
+    #[test]
+    fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
+        let ((actor, life, backend, outbox), association, key, policy) = flow();
+        let store = Store::new();
+        let pending = run(
+            &backend,
+            sealed::acknowledge_pending(
+                &store,
+                association.copy().unwrap(),
+                hash(b"actual-terminal-pending-descriptor"),
+            ),
+        )
+        .unwrap();
+        run(&backend, actor.begin(Request::AdmitLockSpend).unwrap()).unwrap();
+        run(
+            &backend,
+            actor.begin(Request::MaterializeLockSpend).unwrap(),
+        )
+        .unwrap();
+        run(
+            &backend,
+            actor
+                .begin(Request::PrepareSettlementMessages { pending:Box::new(pending) })
+                .unwrap(),
+        )
+        .unwrap();
+        let capsule = {
+            let engine = actor.0.engine.borrow();
+            let e = engine.as_ref().unwrap();
+            let StateEngine::LeaderLockSpendV6(v) = &e.flavor else {
+                panic!("V6")
+            };
+            settlement::SettlementCapsule::from_retained(
+                v,
+                association.copy().unwrap(),
+                e.revision.unwrap(),
+                settlement::FundingPolicy::parse(&policy).unwrap(),
+                settlement::cached_release(v).unwrap(),
+                100,
+            )
+            .unwrap()
+        };
+        let claim = continuation::funded_claim(
+            capsule.frame(false, 100).unwrap(),
+            capsule.frame(true, 100).unwrap(),
+            100,
+        )
+        .unwrap();
+        capsule.claim(&claim).unwrap();
+        let mut bad = claim.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        assert!(capsule.claim(&bad).is_err());
+        let record = sealed::Record::new(capsule).unwrap();
+        let digest = run(
+            &backend,
+            sealed::persist(
+                &store,
+                &record,
+                &key,
+                1,
+                None,
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            ),
+        )
+        .unwrap();
+        let protocol_before = backend.borrow().record.clone();
+        life.revoke();
+        run(&backend, actor.quiesce_and_release()).unwrap();
+        run(&outbox, life.store.close()).unwrap();
+        drop(actor);
+        let (mut reopened, actual) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert_eq!(digest, actual);
+        assert_eq!(backend.borrow().record, protocol_before);
+        assert!(reopened.capsule.frame(false, 1500).is_ok());
+        assert!(reopened.capsule.frame(true, 1500).is_ok());
+        assert!(reopened.capsule.check_funding_window(1500).is_err());
+        let (address, _, origin) = reopened.capsule.watch_request().unwrap();
+        let receipt=serde_json::json!({"schema":1,"preparationDigest32":hex::encode(reopened.capsule.preparation_digest()),"address":address,"restoreOrigin":origin.to_string(),"startHeight":origin.to_string(),"scannedHeight":origin.to_string(),"tipHash":hex::encode(hash(b"synthetic-watch-tip"))}).to_string();
+        let mut receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+        receipt["startHeight"] = (origin + 1).to_string().into();
+        assert!(reopened
+            .capsule
+            .retain_watch(receipt.to_string().into_bytes())
+            .is_err());
+        receipt["startHeight"] = (origin - 1).to_string().into();
+        reopened
+            .capsule
+            .retain_watch(receipt.to_string().into_bytes())
+            .expect("actual earlier covering watch");
+        let origin_digest = reopened.capsule.digest();
+        reopened.capsule.claim(&claim).unwrap();
+        reopened.next_revision().unwrap();
+        let next = run(
+            &backend,
+            sealed::persist(
+                &store,
+                &reopened,
+                &key,
+                2,
+                Some(digest),
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            ),
+        )
+        .unwrap();
+        assert_ne!(next, digest);
+        assert_eq!(origin_digest, reopened.capsule.digest());
+        let pending_store = Store::new();
+        assert!(run(
+            &backend,
+            sealed::open_ready(&pending_store, &key, &association)
+        )
+        .is_err());
+        let (mut source_case, _) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+
+        assert!(source_case.funding_acknowledgement(next,100,1000).is_err());
+        let mut unknown:serde_json::Value=serde_json::from_slice(&source_case.fixture_ltc_source(105,false,None)).unwrap();
+        unknown["lock"]=serde_json::Value::Null;unknown["unspent"]["lock"]["rows"]=serde_json::json!([]);
+        source_case.preflight_funding_source(&serde_json::to_vec(&unknown).unwrap(),100,1000).expect("positive source/tip with unknown unpublished lock");
+        let info:serde_json::Value=serde_json::from_str(&source_case.metadata(next).unwrap()).unwrap();assert_eq!(info["fundingObserved"],false);
+        source_case.funding_acknowledgement(next,101,1001).unwrap();
+        assert!(source_case.funding_acknowledgement(next,130,1001).is_err());assert!(source_case.funding_acknowledgement(next,101,31000).is_err());
+        let positive = source_case.fixture_ltc_source(105, false, None);
+        source_case
+            .authorize_frame(false, &positive, None, 1500)
+            .expect("raw exact lock publication");
+        let mut corrupted: serde_json::Value =
+            serde_json::from_slice(&source_case.fixture_ltc_source(105, false, None)).unwrap();
+        corrupted["lock"]["inclusion"]["position"] = "1".into();
+        assert!(source_case
+            .authorize_frame(false, &serde_json::to_vec(&corrupted).unwrap(), None, 1500)
+            .is_err());
+        let near = source_case.fixture_ltc_source(150, false, None);
+        assert!(matches!(
+            source_case.authorize_frame(true, &near, None, 1500),
+            Err(Failure::Clock)
+        ));
+        let (mut refund_case, _) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let early = refund_case.fixture_ltc_source(105, false, None);
+        assert!(matches!(
+            refund_case.authorize_refund(false, &early),
+            Err(Failure::Clock)
+        ));
+        let mature = refund_case.fixture_ltc_source(160, false, None);
+        refund_case
+            .authorize_refund(false, &mature)
+            .expect("actual lock CSV MTP maturity");
+        let (mut spend_case, _) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let early = spend_case.fixture_ltc_source(164, true, None);
+        assert!(matches!(
+            spend_case.authorize_refund(true, &early),
+            Err(Failure::Clock)
+        ));
+        let mature = spend_case.fixture_ltc_source(165, true, None);
+        spend_case
+            .authorize_refund(true, &mature)
+            .expect("confirmed refund plus one-block CSV");
+
+        store.unknown.set(true);
+        reopened.next_revision().unwrap();
+        assert!(matches!(
+            run(
+                &backend,
+                sealed::persist(
+                    &store,
+                    &reopened,
+                    &key,
+                    3,
+                    Some(next),
+                    &mut Rng::new(Rc::new(Cell::new(0)))
+                )
+            ),
+            Err(Failure::Storage(StoreError::OutcomeUnknown(_)))
+        ));
+        let fresh = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert_eq!(fresh.0.revision, 4);
+        let (mut fresh, previous) = fresh;
+        let mut entropy = Zeroizing::new([0u8; 64]);
+        rand_core::OsRng.fill_bytes(entropy.as_mut());
+
+        let first=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&first).unwrap();
+        let old_anchor=fresh.wow_prior_height().unwrap();
+        let changed=fresh.capsule.changed_prior_evidence();assert!(fresh.retain_deposit(&changed).is_err());
+        let advanced=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&advanced).expect("actual advancing WOW tip retains prior anchor");
+        assert!(fresh.wow_prior_height().unwrap()>old_anchor);
+        fresh
+            .fixture_claim_and_prepare(&claim, entropy)
+            .expect("real raw capsule sweep preparation");
+        fresh.next_revision().unwrap();
+        let prepared_digest = run(
+            &backend,
+            sealed::persist(
+                &store,
+                &fresh,
+                &key,
+                4,
+                Some(previous),
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            ),
+        )
+        .unwrap();
+        let (mut replay, _) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        fresh.sign_retained_sweep(5).unwrap();
+        // Simulate interruption after the signer but before its result checkpoint.
+        replay.sign_retained_sweep(5).unwrap();
+        assert!(fresh.same_sweep(&replay));
+        assert!(replay.sign_retained_sweep(5).is_err());
+        fresh.next_revision().unwrap();
+        store.unknown.set(true);
+        assert!(matches!(
+            run(
+                &backend,
+                sealed::persist(
+                    &store,
+                    &fresh,
+                    &key,
+                    5,
+                    Some(prepared_digest),
+                    &mut Rng::new(Rc::new(Cell::new(0)))
+                )
+            ),
+            Err(Failure::Storage(StoreError::OutcomeUnknown(_)))
+        ));
+        let (mut cached, cached_digest) =
+            run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert!(cached.same_sweep(&replay));
+        cached.refuse_authenticated_inconsistent_cache(&key).expect("authenticated cross-effect and sweep cache mutations refuse");
+        assert!(cached.sign_retained_sweep(6).is_err());
+        let (wire, local) = cached.begin_exact(sealed::EffectKind::WowSweep).unwrap();
+        cached.next_revision().unwrap();
+        let intent = run(
+            &backend,
+            sealed::persist(
+                &store,
+                &cached,
+                &key,
+                6,
+                Some(cached_digest),
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            ),
+        )
+        .unwrap();
+        let retained = hash(
+            cached
+                .exact_wire(sealed::EffectKind::WowSweep, wire)
+                .unwrap(),
+        );
+        assert_eq!(wire, retained);
+        cached
+            .mark_transport_unknown(sealed::EffectKind::WowSweep)
+            .unwrap();
+        cached.next_revision().unwrap();
+        let _ = run(
+            &backend,
+            sealed::persist(
+                &store,
+                &cached,
+                &key,
+                7,
+                Some(intent),
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            ),
+        )
+        .unwrap();
+        let (mut retry, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let exact = retry.retry_exact(sealed::EffectKind::WowSweep).unwrap();
+        assert_eq!(exact, (wire, local));
+        assert_eq!(
+            hash(
+                retry
+                    .exact_wire(sealed::EffectKind::WowSweep, wire)
+                    .unwrap()
+            ),
+            retained
+        );
     }
 }

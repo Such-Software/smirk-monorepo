@@ -432,6 +432,16 @@ pub(super) fn encrypt_lock_spend(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
+#[cfg(feature = "basicswap-funded-leader")]
+pub(super) fn encrypt_release(
+    payload: &super::protocol_vault_async::leader_settlement::ReservedReleaseEnvelope<'_>,
+    context: &MessageContext<'_>,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    let plaintext = payload.encode()?;
+    encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

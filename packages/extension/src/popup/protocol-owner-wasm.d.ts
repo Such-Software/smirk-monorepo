@@ -13,8 +13,26 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     materializeLeader?():Promise<unknown>;
     prepareLeaderRecovery?(frame:Uint8Array):Promise<unknown>;
     recoveryCatalogSupported?():boolean;
+    previewFundedLeader?(policyJson:string):string;
+    prepareFundedLeader?(capability:object):Promise<PlatformLeaderSettlement>;
     close(): Promise<unknown>;
     free(): void;
+  }
+  export class PlatformLeaderSettlement {
+    static open(capability:object):Promise<PlatformLeaderSettlement>;
+    assertFundingWindow():string;
+    previewExactFundingRetry():string;
+    metadata():string;
+    previewAction(action:string,input32?:string):string;
+    takeFundingBinding():object;
+    registerWowWatch(capability:object):Promise<string>;
+    admitObservedWowDeposit(capability:object,transaction:string):Promise<string>;
+    publishCachedMsg4(capability:object,retry?:boolean):Promise<string>;
+    releaseCachedMsg5(capability:object,retry?:boolean):Promise<string>;
+    observeClaimAndPrepareWowSweep(capability:object):Promise<string>;
+    dispatchPreparedRecovery(capability:object,kind:string,retry?:boolean):Promise<string>;
+    close():Promise<unknown>;
+    free():void;
   }
   export class PlatformHistoricalPrepared {
     static open(capability:object):Promise<PlatformHistoricalPrepared>;

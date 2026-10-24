@@ -83,6 +83,10 @@ import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, grinAuthority
 import { NativeRecoveryRefusal, nativeRecoveryNamespace, nativeRecoveryAad, validateRecoveryRecord, validateRecoveryEnvelope,
   type NativeRecoveryCatalogCodec, type NativeRecoveryRecord, type NativeRecoveryEnvelope } from './swaps/basicswap/protocol-recovery';
 const nativeRecoveryCodecs = new WeakMap<NativeRecoveryCatalogCodec, UnlockedWallet>();
+import { SettlementRefusal, settlementNamespace, settlementAad, validateSettlementRecord, validateSettlementEnvelope,
+  type SettlementCodec, type SettlementRecord, type SettlementEnvelope } from './swaps/basicswap/settlement-record';
+const settlementCodecs = new WeakMap<SettlementCodec, UnlockedWallet>();
+import { readBackendConfig, BACKEND_CONFIG_KEY } from './api/backend-config';
 
 export interface WalletLtcLedgerCodec {
   readonly fingerprint:string; readonly namespace:string;
@@ -677,6 +681,79 @@ export class WalletKeystore {
 
   static assertNativeRecoveryCatalogCodec(codec: NativeRecoveryCatalogCodec, wallet: UnlockedWallet): void {
     if (nativeRecoveryCodecs.get(codec) !== wallet) throw new NativeRecoveryRefusal('wallet_identity');
+    codec.assertCurrent();
+  }
+
+  /** Fixed settlement-store purpose; neither the derived key nor native capsule plaintext escapes. */
+  async captureSettlementCodec(wallet: UnlockedWallet): Promise<SettlementCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, namespace = settlementNamespace(fingerprint);
+    const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet), originalExpiry = wallet.sessionExpiresAtMs;
+    const check = () => {
+      try { this.assertUnlockedWallet(wallet); } catch { throw new SettlementRefusal('wallet_changed'); }
+      if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
+        || wallet.fingerprint !== fingerprint || (originalExpiry !== undefined
+          && (!Number.isSafeInteger(originalExpiry) || Date.now() >= originalExpiry))) throw new SettlementRefusal('wallet_changed');
+    };
+    const stored = await this.loadKeystore(); check();
+    if (!stored || stored.fingerprint !== fingerprint) throw new SettlementRefusal('wallet_identity');
+    if (wallet.seed instanceof Uint8Array) {
+      if (wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint)
+        throw new SettlementRefusal('wallet_identity');
+    } else if (wallet.mnemonic) {
+      const seed = mnemonicToSeed(wallet.mnemonic);
+      try { if (bytesToHex(sha256(sha256(seed))) !== fingerprint) throw new SettlementRefusal('wallet_identity'); }
+      finally { seed.fill(0); }
+    } else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint) throw new SettlementRefusal('wallet_identity');
+    const use = <T>(operation: (key: Uint8Array) => T): T => {
+      check();
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-settlement/v1', 'BasicSwap/LTC-WOW/mainnet');
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace),
+          new TextEncoder().encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/settlement-store-key/v1\0'), 32);
+        const result = operation(key); check(); return result;
+      } finally { key?.fill(0); app.privateKey.fill(0); }
+    };
+    const codec: SettlementCodec = Object.freeze({ fingerprint, namespace, signal, generation, assertCurrent: check,
+      readBackendSelection: async () => { check(); const config = await readBackendConfig(this.storage); check(); return config; },
+      subscribeBackendSelection: (listener: () => void) => { check(); return this.storage.subscribe(key => { if (key === BACKEND_CONFIG_KEY) listener(); }); },
+      seal: (input: SettlementRecord) => use(key => {
+        const value = validateSettlementRecord(input, namespace);
+        const header = { schema: value.schema, kind: value.kind, namespace, genesis: value.genesis, id: value.id, revision: value.revision };
+        const bytes = new TextEncoder().encode(JSON.stringify(value));
+        try { return { ...header, ciphertext: encryptWithAad(bytes, key, settlementAad(header)) }; }
+        finally { bytes.fill(0); }
+      }),
+      open: (input: SettlementEnvelope) => use(key => {
+        const envelope = validateSettlementEnvelope(input, namespace);
+        let bytes: Uint8Array;
+        try { bytes = decryptWithAad(envelope.ciphertext, key, settlementAad(envelope)); }
+        catch { throw new SettlementRefusal('authentication'); }
+        try {
+          let raw: unknown;
+          try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+          catch { throw new SettlementRefusal('encoding'); }
+          const value = validateSettlementRecord(raw, namespace);
+          if (value.kind !== envelope.kind || value.genesis !== envelope.genesis || value.id !== envelope.id || value.revision !== envelope.revision)
+            throw new SettlementRefusal('header');
+          return value;
+        } finally { bytes.fill(0); }
+      }),
+    });
+    settlementCodecs.set(codec, wallet);
+    return codec;
+  }
+
+  static async settlementCodecFor(wallet: UnlockedWallet): Promise<SettlementCodec> {
+    const owner = ltcWalletOwners.get(wallet);
+    if (!owner) throw new SettlementRefusal('wallet_identity');
+    owner.assertUnlockedWallet(wallet);
+    return owner.captureSettlementCodec(wallet);
+  }
+
+  static assertSettlementCodec(codec: SettlementCodec, wallet: UnlockedWallet): void {
+    if (settlementCodecs.get(codec) !== wallet) throw new SettlementRefusal('wallet_identity');
     codec.assertCurrent();
   }
 

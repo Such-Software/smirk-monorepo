@@ -110,6 +110,8 @@ impl Descriptor {
         if value.len() > MAX_DESCRIPTOR { return Err(Failure::Encoding); }
         Ok(value)
     }
+    #[cfg(feature = "basicswap-funded-leader")]
+    pub(super) fn settlement_public(&self,wallet:[u8;32])->Result<(ImmutableSession,leader_admission::LeaderPublicContext)>{self.validate(wallet)}
     pub(super) fn namespace(&self) -> Result<Namespace> { Ok(Namespace(decode_hex(&self.protocol_namespace32)?)) }
     pub(super) fn session_digest(&self) -> Result<[u8;32]> { decode_hex(&self.session32) }
     pub(super) fn locator(&self) -> Result<[u8;32]> {
@@ -147,6 +149,12 @@ impl PreparedAcknowledgement {
             operation32: hex::encode(state.operation), intent32: hex::encode(state.intent), prepared_digest32: hex::encode(prepared.digest()),
             checkpoint_revision: state.revision.to_string(), checkpoint_digest32: hex::encode(checkpoint) })
     }
+    #[cfg(feature = "basicswap-funded-leader")]
+    pub(super) fn settlement_source(&self,descriptor:&Descriptor,state:&state_leader_recovery::State)->Result<([u8;32],[u8;32])>{
+        let checkpoint=decode_hex::<32>(&self.checkpoint_digest32)?;
+        if Self::issue(descriptor,state,checkpoint)?.json()?!=self.json()?{return Err(Failure::Identity);}
+        Ok((checkpoint,decode_hex(&self.prepared_digest32)?))
+    }
     pub(super) fn parse(text: &str) -> Result<Self> {
         if text.len() > 4096 { return Err(Failure::Encoding); }
         serde_json::from_str(text).map_err(|_| Failure::Encoding)
@@ -183,5 +191,48 @@ impl HistoricalPrepared {
     pub(super) fn metadata(&self) -> Result<String> {
         if hex::encode(self.prepared.digest()) != self.metadata.prepared_digest32 { return Err(Failure::Identity); }
         serde_json::to_string(&self.metadata).map_err(|_| Failure::Encoding)
+    }
+}
+
+#[cfg(feature = "basicswap-funded-leader")]
+impl Descriptor {
+    pub(super) fn settlement_association(&self, a: &leader_settlement::Association) -> Result<()> {
+        if self.graph_digest32 != hex::encode(a.graph)
+            || self.protocol_namespace32 != hex::encode(a.protocol_namespace)
+            || self.session32 != hex::encode(a.session)
+            || self.reservation.operation_id != hex::encode(a.reservation)
+            || self.reservation.plan_digest != hex::encode(a.plan)
+            || self.reservation.authority_history != hex::encode(a.history)
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "basicswap-funded-leader")]
+impl PreparedAcknowledgement {
+    pub(super) fn settlement_association(
+        &self,
+        d: &Descriptor,
+        a: &leader_settlement::Association,
+    ) -> Result<()> {
+        if self.schema != 1
+            || self.locator_id != hex::encode(d.locator()?)
+            || self.descriptor_digest32 != hex::encode(hash(d.json()?.as_bytes()))
+            || self.session32 != hex::encode(a.session)
+            || self.protocol_namespace32 != hex::encode(a.protocol_namespace)
+            || self.graph_digest32 != hex::encode(a.graph)
+            || self.msg3_digest32 != d.msg3_digest32
+            || self.source_v3_digest32 != d.source_v3_digest32
+            || self.prepared_digest32 != hex::encode(a.ready_prepared)
+            || self.checkpoint_digest32 != hex::encode(a.source_v5)
+            || decode_hex::<32>(&self.operation32)? == [0; 32]
+            || decode_hex::<32>(&self.intent32)? == [0; 32]
+            || number(&self.checkpoint_revision)? <= number(&d.source_v3_revision)?
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(())
     }
 }

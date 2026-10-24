@@ -2,6 +2,10 @@
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 use rand_core::CryptoRngCore;
+#[cfg(feature = "basicswap-funded-leader")]
+pub(super) use state_leader::leader_settlement;
+#[cfg(feature = "basicswap-funded-leader")]
+mod state_leader_settlement;
 #[cfg(feature = "basicswap-native-follower")]
 pub(super) mod admission;
 #[cfg(all(feature = "browser-protocol-store-fixtures", target_arch = "wasm32"))]
@@ -211,6 +215,8 @@ enum Request {
     MaterializeLeaderRecovery,
     #[cfg(feature = "basicswap-native-lock-spend")]
     AdmitLockSpend,
+    #[cfg(feature = "basicswap-funded-leader")]
+    PrepareSettlementMessages { pending: Box<state_leader_settlement::PendingRegistration> },
     #[cfg(feature = "basicswap-native-lock-spend")]
     MaterializeLockSpend,
     #[cfg(feature = "basicswap-native-lock-spend")]
@@ -259,6 +265,8 @@ enum PublicResult {
     LeaderPreview(owned_leader_preparation::FundingPreview),
     #[cfg(feature = "basicswap-native-lock-spend")]
     LockSpendReserved,
+    #[cfg(feature = "basicswap-funded-leader")]
+    SettlementMessagesPrepared,
     #[cfg(feature = "basicswap-native-lock-spend")]
     LockSpendPrepared(leader_lock_spend::Metadata),
     #[cfg(feature = "basicswap-native-lock-spend")]
@@ -887,6 +895,8 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         Request::MaterializeLeaderRecovery => leader_recovery::materialize(a, e).await,
         #[cfg(feature = "basicswap-native-lock-spend")]
         Request::AdmitLockSpend => leader_lock_spend::admit(a, e).await,
+        #[cfg(feature = "basicswap-funded-leader")]
+        Request::PrepareSettlementMessages { pending } => leader_settlement::prepare_messages(a,e,*pending).await,
         #[cfg(feature = "basicswap-native-lock-spend")]
         Request::MaterializeLockSpend => leader_lock_spend::materialize(a, e).await,
         #[cfg(feature = "basicswap-native-lock-spend")]

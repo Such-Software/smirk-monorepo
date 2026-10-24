@@ -18,6 +18,9 @@ pub(super) struct State {
     pub(super) intent: [u8; 32],
     pub(super) stage: Stage,
     pub(super) prepared: Option<leader_lock_spend::Prepared>,
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub(super) settlement_release: Option<super::leader_settlement::ReleaseStarted>,
 }
 pub(super) struct V6Engine {
     pub(super) original: Box<state_leader::V3Engine>,
@@ -106,6 +109,8 @@ pub(super) fn upgrade(
         intent: [0; 32],
         stage: Stage::Reserved,
         prepared: None,
+        #[cfg(feature = "basicswap-funded-leader")]
+        settlement_release: None,
     };
     s.operation = operation(&s);
     s.intent = intent(&s);
@@ -152,6 +157,8 @@ pub(super) fn decode(
         (Stage::Reserved | Stage::Started, None) => (),
         _ => return Err(Failure::Identity),
     }
+    #[cfg(feature = "basicswap-funded-leader")]
+    if let Some(release) = &s.settlement_release { release.validate(&s, &a.session)?; }
     Ok(s)
 }
 pub(super) async fn open_observation<S: AsyncFencedStore>(

@@ -90,6 +90,11 @@ basicswap-owned-leader-recovery = ["basicswap-owned-leader-continuation"]
 browser-owned-leader-recovery = ["browser-owned-leader-continuation", "basicswap-owned-leader-recovery"]
 browser-owned-leader-recovery-fixtures = ["browser-owned-leader-recovery", "browser-owned-leader-continuation-fixtures"]
 
+# Fixed first leader settlement cell. No default or old selector enables it.
+basicswap-funded-leader = ["basicswap-owned-leader-recovery", "basicswap-native-lock-spend", "dep:monero-wallet", "dep:monero-base58", "dep:rand_chacha"]
+browser-funded-leader = ["browser-owned-leader-recovery", "basicswap-funded-leader"]
+browser-funded-leader-fixtures = ["browser-funded-leader", "browser-owned-leader-recovery-fixtures", "basicswap-native-lock-spend-fixtures"]
+
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }
 wasm-bindgen-futures = { version = "=0.4.71", optional = true }
@@ -97,6 +102,10 @@ js-sys = { version = "=0.3.98", optional = true }
 getrandom = { version = "0.2", optional = true, features = ["js"] }
 rand_core = { version = "0.6", optional = true, default-features = false }
 futures = { version = "0.3", optional = true, default-features = false, features = ["std", "async-await"] }
+
+monero-wallet = { package = "wownero-wallet", path = "../monero-oxide/monero-oxide/wallet", optional = true, default-features = false }
+monero-base58 = { package = "wownero-base58", path = "../monero-oxide/monero-oxide/wallet/base58", optional = true, default-features = false }
+rand_chacha = { version = "0.3", optional = true, default-features = false }
 
 bitcoin = { version = "0.32", optional = true, default-features = false, features = ["std"] }
 aes = { version = "0.8", optional = true, features = ["zeroize"] }

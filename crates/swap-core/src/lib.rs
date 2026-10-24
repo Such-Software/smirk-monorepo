@@ -1,7 +1,7 @@
 //! Experimental peer-to-peer swap protocols.
 //!
-//! The optional BasicSwap module prepares and validates messages.
-//! Browser bindings are separately gated. Settlement is unavailable.
+//! BasicSwap messages and LTC/WOW leader settlement use separate optional features.
+//! Funded settlement and browser bindings remain disabled by default.
 
 #[cfg(feature = "basicswap-interop")]
 pub mod basicswap;

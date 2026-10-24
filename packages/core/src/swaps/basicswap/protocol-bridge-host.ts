@@ -1,5 +1,5 @@
 import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, concatBytes } from '@noble/hashes/utils';
+import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
@@ -8,6 +8,13 @@ import { WalletKeystore, type UnlockedWallet } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
+import { SettlementStore } from './settlement-store';
+import { SettlementRuntime } from './settlement-runtime';
+import { readSettlementLtcEvidence as transportLtc, registerSettlementWowWatch as transportWatch,
+  readSettlementWowEvidence as transportWow, sampleSettlementWowRingIndices, dispatchSettlementWire,
+  type SettlementTransportScope, type LtcEvidenceRequest, type SettlementDispatchKind,
+} from './settlement-transport';
+import { MAX_SETTLEMENT_CAPSULE, settlementDigest, settlementHash, settlementObject, validateSettlementDescriptor, validateSettlementPolicy, type SettlementDescriptor } from './settlement-record';
 
 /** The shell can enroll or observe. Only the fixed native handoffs can mutate locator facts. */
 export interface NativeRecoveryCatalogAccess {
@@ -45,11 +52,15 @@ interface State {
   readbackDigest?: Uint8Array;
   createdCompleted?: boolean;
   createdAssociation?: ProtocolReservationAssociation;
+  createdPlan?: LtcSpendPlan;
+  createdLockTxid?: string;
+  settlementOpened?: boolean;
   createdValidUntil?: number;
   initialCompletion?: boolean;
   reservation?: Readonly<{ operationId:string; planDigest:string; authorityHistory:string }>;
   recoveryDescriptor?: string;
   recoveryReady?: NativePreparedAcknowledgement;
+  recoveryReadyAcknowledged?: boolean;
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
   readonly session: Uint8Array;
@@ -75,6 +86,11 @@ export interface CreatedLeaderTerms {
   assertAction(): number;
   assertInitialAction?(): number;
   readonly recoveryCatalog?: NativeRecoveryCatalogAccess;
+  readonly settlementStore?: SettlementStore;
+  captureSettlementRelays?():readonly string[];
+  onSettlementOpened?(host: NativeSettlementHost): void;
+  assertSettlementAction?(binding: string): number;
+  assertFundingAction?(binding: string): number;
   assertRecoveryAction?(binding:string): number;
 }
 export interface CreatedLeaderBinding { readonly type: 'committed-created-leader' }
@@ -359,6 +375,8 @@ export function completeLeaderCreated(host: ProtocolBridgeHost, value: unknown):
   terms.assertOwner(); terms.assertAction(); terms.lease.assertCurrent();
   state.createdCompleted = true;
   state.createdAssociation = association;
+  state.createdPlan = plan;
+  state.createdLockTxid = bytesToHex(sha256(sha256(wire)).reverse());
   state.createdValidUntil = p.validUntil;
   const binding: CreatedLeaderBinding = Object.freeze({ type: 'committed-created-leader' });
   createdBindings.set(binding, { lease: terms.lease, plan, association, assertOwner: terms.assertOwner,
@@ -429,5 +447,435 @@ export async function completeLeaderRecovery(host: ProtocolBridgeHost, text: str
   const row = await recoveryStore(terms.recoveryCatalog,terms.wallet).completeReady(acknowledgement.locatorId, acknowledgement);
   recoveryAction(state, acknowledgement.msg3Digest32);
   if (row.phase !== 'Ready' || row.descriptor !== descriptor || !row.prepared || Object.keys(acknowledgement).some(key=>row.prepared![key as keyof NativePreparedAcknowledgement]!==acknowledgement[key as keyof NativePreparedAcknowledgement])) throw refused();
+  state.recoveryReadyAcknowledged = true;
   return row.id;
+}
+
+/** Opaque native storage owner. Public fields carry no storage or spending authority. */
+export interface NativeSettlementHost { readonly type: 'native-leader-settlement-host' }
+export interface NativePreparedFundingBinding { readonly type: 'native-prepared-funding' }
+export interface NativeExactFundingRetryBinding {readonly type:'native-exact-funding-retry'}
+export interface NativeSettlementAcknowledgement {
+  readonly schema: 1; readonly tag: 'leader-settlement-prepared';
+  readonly session32: string; readonly graphDigest32: string;
+  readonly reservationOperation32: string; readonly planDigest32: string; readonly authorityHistory32: string;
+  readonly sourceV5Digest32: string; readonly readyPreparedDigest32: string; readonly v6PreparedDigest32: string;
+  readonly preparationDigest32: string; readonly originWatchReceiptDigest32: string;
+  readonly capsuleDigest32: string; readonly checkpointDigest32: string; readonly checkpointRevision: string;
+  readonly unsignedLockTxid: string; readonly watchReceiptDigest32: string; readonly ltcPreflightDigest32: string;
+}
+interface SettlementHostState {
+  readonly original?: State;
+  readonly runtime: SettlementRuntime;
+  readonly wallet32: string;
+  readonly relayUrls: readonly string[];
+  readonly wallet: UnlockedWallet;
+  readonly store: SettlementStore;
+  readonly id: string;
+  readonly descriptorJson: string;
+  readonly descriptor: SettlementDescriptor;
+  closed: boolean;
+  committed?: string;
+  readback?: string;
+  revision?: number;
+  watchReceiptDigest32?: string;
+  preparationDigest32?: string;
+  originWatchReceiptDigest32?: string;
+  watchCurrent?: () => void;
+  capabilitiesCurrent?: () => void;
+  ltcPreflightCurrent?: () => void;
+  ltcPreflightDigest32?: string;
+  completed: boolean;
+  fundingBinding?: NativePreparedFundingBinding;
+}
+const settlementHosts = new WeakMap<NativeSettlementHost, SettlementHostState>();
+const fundingBindings = new WeakMap<NativePreparedFundingBinding, {
+  state: SettlementHostState; acknowledgement: NativeSettlementAcknowledgement;
+}>();
+function settlementOwner(host: NativeSettlementHost): SettlementHostState {
+  const state = host && typeof host === 'object' ? settlementHosts.get(host) : undefined;
+  if (!state || state.closed) throw refused();
+  WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
+  return state;
+}
+function settlementStageBinding(descriptor: SettlementDescriptor): string {
+  return bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-leader/funded-preparation/v1\0'),
+    hexToBytes(descriptor.session32), hexToBytes(descriptor.readyAcknowledgementDigest32),
+    hexToBytes(descriptor.policyDigest32), hexToBytes(descriptor.reservationOperation32))));
+}
+/** Fixed native entry. Pending is acknowledged before the native V6 or release producer runs. */
+export async function openLeaderSettlement(host: ProtocolBridgeHost, descriptorJson: string): Promise<NativeSettlementHost> {
+  const original = owner(host), terms = original.leader?.trade, ready = original.recoveryReady;
+  const association = original.createdAssociation, reservation = original.reservation;
+  if (!terms?.settlementStore || !terms.assertSettlementAction || !terms.captureSettlementRelays || !ready || !original.recoveryReadyAcknowledged
+    || !original.recoveryDescriptor || !association || !reservation || !original.createdPlan || !original.createdLockTxid
+    || original.settlementOpened || original.stopped) throw refused();
+  const descriptor = validateSettlementDescriptor(descriptorJson), policy = validateSettlementPolicy(descriptor.policyJson);
+  const recovery = validateRecoveryDescriptor(original.recoveryDescriptor);
+  const ownerDescriptor = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string; walletScope32: string };
+  const readyDigest = settlementDigest(new TextEncoder().encode(JSON.stringify(ready)));
+  if (descriptor.recoveryDescriptorJson !== original.recoveryDescriptor || descriptor.session32 !== association.session
+    || descriptor.graphDigest32 !== association.graph || descriptor.sourceV5Digest32 !== ready.checkpointDigest32
+    || descriptor.readyPreparedDigest32 !== ready.preparedDigest32 || descriptor.readyLocatorId !== ready.locatorId
+    || descriptor.readyAcknowledgementDigest32 !== readyDigest || descriptor.reservationOperation32 !== reservation.operationId
+    || descriptor.planDigest32 !== reservation.planDigest || descriptor.authorityHistory32 !== reservation.authorityHistory
+    || descriptor.backendIdentity32 !== ownerDescriptor.backendIdentity32 || descriptor.unsignedLockTxid !== original.createdLockTxid
+    || policy.wowDestination !== terms.wallet.addresses.wow) throw refused();
+  terms.assertOwner(); terms.assertSettlementAction(settlementStageBinding(descriptor));
+  const relayUrls=settlementRelaySnapshot(terms.captureSettlementRelays());
+  // A failed or uncertain first registration cannot allocate another live producer owner.
+  original.settlementOpened = true;
+  const runtime = await SettlementRuntime.capture(terms.settlementStore, descriptor.backendIdentity32);
+  let record: Awaited<ReturnType<SettlementStore['registerPending']>>;
+  try { record = await terms.settlementStore.registerPending(descriptorJson); }
+  catch (error) { await runtime.close(); throw error; }
+  try {
+    terms.assertOwner(); terms.assertSettlementAction(settlementStageBinding(descriptor));
+    if (record.phase !== 'Pending' || record.capsule !== null || record.descriptor !== descriptorJson || record.revision !== 1) throw refused();
+    const opaque: NativeSettlementHost = Object.freeze({ type: 'native-leader-settlement-host' });
+    settlementHosts.set(opaque, { original, runtime, wallet32: settlementHash(ownerDescriptor.walletScope32),
+      relayUrls, wallet: terms.wallet, store: terms.settlementStore, id: record.id,
+      descriptorJson, descriptor, closed: false, revision: record.revision, completed: false });
+    terms.onSettlementOpened?.(opaque);
+    return opaque;
+  } catch (error) { await runtime.close(); throw error; }
+}
+export interface NativeSettlementSnapshot {
+  readonly phase: 'Pending' | 'Ready'; readonly revision: string;
+  readonly ciphertext: Uint8Array | null; readonly digest32: string | null;
+}
+async function settlementSnapshot(host: NativeSettlementHost, readback: boolean): Promise<NativeSettlementSnapshot> {
+  const state = settlementOwner(host), record = await state.store.readCase(state.id);
+  settlementOwner(host);
+  if (record.descriptor !== state.descriptorJson) throw refused();
+  state.revision = record.revision;
+  if (readback) { if (record.capsule) state.readback = record.capsule.digest32; else delete state.readback; }
+  return Object.freeze({ phase: record.phase, revision: String(record.revision),
+    ciphertext: record.capsule ? hexToBytes(record.capsule.ciphertextHex) : null,
+    digest32: record.capsule?.digest32 ?? null });
+}
+export function loadLeaderSettlement(host: NativeSettlementHost): Promise<NativeSettlementSnapshot> {
+  return settlementSnapshot(host, false);
+}
+export function readbackLeaderSettlement(host: NativeSettlementHost): Promise<NativeSettlementSnapshot> {
+  return settlementSnapshot(host, true);
+}
+function settlementSafeRevision(value: unknown): number {
+  if (typeof value !== 'string' || !/^[1-9][0-9]{0,15}$/.test(value)) throw refused();
+  const result = Number(value); if (!Number.isSafeInteger(result)) throw refused(); return result;
+}
+/** Fixed native CAS. The wallet index and encrypted case update in one strict native transaction. */
+export async function compareReplaceLeaderSettlement(host: NativeSettlementHost, expectedRevision: string,
+  expectedDigest32: string | null, nextRevision: string, ciphertext: Uint8Array): Promise<void> {
+  const state = settlementOwner(host), expected = settlementSafeRevision(expectedRevision), next = settlementSafeRevision(nextRevision);
+  if (next !== expected + 1 || state.revision !== expected) throw refused();
+  if (expectedDigest32 !== null) settlementHash(expectedDigest32);
+  const owned = copyBytes(ciphertext, 40, MAX_SETTLEMENT_CAPSULE);
+  let record: Awaited<ReturnType<SettlementStore['compareReplace']>>;
+  try { record = await state.store.compareReplace(state.id, expected, expectedDigest32, owned); }
+  catch (error) { state.closed = true; throw error; }
+  settlementOwner(host);
+  if (record.phase !== 'Ready' || record.revision !== next || !record.capsule
+    || record.capsule.digest32 !== settlementDigest(owned) || record.descriptor !== state.descriptorJson) throw refused();
+  state.committed = record.capsule.digest32;
+  delete state.readback;
+  state.revision = record.revision;
+}
+/** Native completion alone never replaces the fixed positive watch-transport receipt. */
+async function checkedSettlementAcknowledgement(host: NativeSettlementHost, text: string): Promise<NativeSettlementAcknowledgement> {
+  const state = settlementOwner(host);
+  if ( !state.watchReceiptDigest32 || !state.watchCurrent || !state.capabilitiesCurrent || !state.ltcPreflightCurrent
+    || !state.committed || state.readback !== state.committed || text.length > 8192) throw refused();
+  let parsed: unknown; try { parsed = JSON.parse(text); } catch { throw refused(); }
+  const value = settlementObject(parsed, ['schema', 'tag', 'session32', 'graphDigest32', 'reservationOperation32', 'planDigest32',
+    'authorityHistory32', 'sourceV5Digest32', 'readyPreparedDigest32', 'v6PreparedDigest32', 'preparationDigest32', 'originWatchReceiptDigest32', 'capsuleDigest32',
+    'checkpointDigest32', 'checkpointRevision', 'unsignedLockTxid', 'watchReceiptDigest32', 'ltcPreflightDigest32']);
+  if (value.schema !== 1 || value.tag !== 'leader-settlement-prepared') throw refused();
+  for (const key of Object.keys(value)) if (key.endsWith('32') || key === 'unsignedLockTxid') settlementHash(value[key]);
+  const descriptor = state.descriptor;
+  for (const key of ['session32', 'graphDigest32', 'reservationOperation32', 'planDigest32', 'authorityHistory32',
+    'sourceV5Digest32', 'readyPreparedDigest32', 'unsignedLockTxid'] as const) if (value[key] !== descriptor[key]) throw refused();
+  const origin = bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-leader/funding-origin/v1\0'),
+    hexToBytes(settlementHash(value.preparationDigest32)), hexToBytes(settlementHash(value.originWatchReceiptDigest32)))));
+  if (value.preparationDigest32 !== state.preparationDigest32 || (state.original && value.originWatchReceiptDigest32 !== state.originWatchReceiptDigest32)
+    || value.capsuleDigest32 !== origin) throw refused();
+  if (value.ltcPreflightDigest32 !== state.ltcPreflightDigest32 || value.checkpointDigest32 !== state.readback || value.watchReceiptDigest32 !== state.watchReceiptDigest32
+    || settlementSafeRevision(value.checkpointRevision) !== state.revision) throw refused();
+  state.watchCurrent(); state.capabilitiesCurrent(); state.ltcPreflightCurrent();
+  const record = await state.store.readCase(state.id); settlementOwner(host); state.watchCurrent(); state.capabilitiesCurrent(); state.ltcPreflightCurrent();
+  if (record.phase !== 'Ready' || record.capsule?.digest32 !== state.readback || record.revision !== state.revision) throw refused();
+  return Object.freeze({ ...value }) as unknown as NativeSettlementAcknowledgement;
+}
+export async function completeLeaderSettlement(host:NativeSettlementHost,text:string):Promise<NativePreparedFundingBinding> {
+  const state=settlementOwner(host);
+  if(!state.original?.leader?.trade?.assertFundingAction)throw refused();
+  const acknowledgement=await checkedSettlementAcknowledgement(host,text);settlementOwner(host);
+  const binding: NativePreparedFundingBinding = Object.freeze({ type: 'native-prepared-funding' });
+  if(state.fundingBinding)fundingBindings.delete(state.fundingBinding);
+  fundingBindings.set(binding, { state, acknowledgement }); state.fundingBinding=binding; state.completed = true;
+  return binding;
+}
+/** Fixed ledger consumer only. The private native binding does not bypass fresh funding consent. */
+export function consumeNativeFundingBinding(binding: NativePreparedFundingBinding, lease: LtcSpendLease): Readonly<{
+  operationId: string; planDigest: string; authorityHistory: string; association: ProtocolReservationAssociation;
+  plan: LtcSpendPlan; unsignedLockTxid: string; capsuleDigest32: string; assertCurrent(): void;
+}> {
+  const saved = binding && typeof binding === 'object' ? fundingBindings.get(binding) : undefined;
+  if (!saved) throw refused();
+  const { state, acknowledgement } = saved, terms = state.original?.leader?.trade;
+  const plan = state.original?.createdPlan, association = state.original?.createdAssociation;
+  if (!terms?.assertFundingAction || !plan || !association || !state.watchCurrent) throw refused();
+  const assertCurrent = () => {
+    settlementOwnerFromState(state);
+    assertLtcSpendLease(lease, state.wallet); if (lease.mode !== 'ledger') throw refused();
+    const now = terms.assertFundingAction!(acknowledgement.capsuleDigest32);
+    if (!Number.isSafeInteger(now) || now < 0 || BigInt(now) >= BigInt(validateSettlementPolicy(state.descriptor.policyJson).fundingValidUntil)) throw refused();
+    state.watchCurrent!(); state.capabilitiesCurrent?.();
+    if(!state.ltcPreflightCurrent)throw refused();state.ltcPreflightCurrent();
+  };
+  assertCurrent(); fundingBindings.delete(binding);
+  return Object.freeze({ operationId: acknowledgement.reservationOperation32, planDigest: acknowledgement.planDigest32,
+    authorityHistory: acknowledgement.authorityHistory32, association, plan,
+    unsignedLockTxid: acknowledgement.unsignedLockTxid, capsuleDigest32: acknowledgement.capsuleDigest32, assertCurrent });
+}
+function settlementOwnerFromState(state: SettlementHostState): void {
+  if (state.closed) throw refused();
+  WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
+}
+export async function closeLeaderSettlement(host: NativeSettlementHost): Promise<void> {
+  const state = settlementHosts.get(host); if (!state) throw refused();
+  state.closed = true; state.runtime.revoke();
+  await Promise.all([state.runtime.close(), state.store.close()]);
+}
+
+export type SettlementAction = 'register-wow-watch' | 'fund-lock' | 'publish-msg4' | 'observe-wow'
+  | 'release-msg5' | 'observe-claim' | 'prepare-wow-sweep' | 'publish-wow-sweep' | 'publish-refund' | 'publish-refund-spend';
+const settlementActions = new Set<SettlementAction>(['register-wow-watch', 'fund-lock', 'publish-msg4', 'observe-wow',
+  'release-msg5', 'observe-claim', 'prepare-wow-sweep', 'publish-wow-sweep', 'publish-refund', 'publish-refund-spend']);
+interface ActionConsent {
+  state: SettlementHostState; action: SettlementAction; binding: string; deadline: bigint; monotonicDeadline: bigint;
+  assertConsent(): void;
+  signal: AbortSignal;
+}
+export interface SettlementActionCapability { readonly type: 'native-settlement-action-capability' }
+export interface SettlementActionGrant { readonly type: 'native-settlement-action-grant' }
+const actionConsents = new WeakMap<SettlementActionCapability, ActionConsent>();
+const actionGrants = new WeakMap<SettlementActionGrant, ActionConsent>();
+/** Wallet-shell internal only, after foreground confirmation and password authorization. */
+export function createSettlementActionCapability(host: NativeSettlementHost, action: SettlementAction, bindingDigest32: string,
+  assertConsent: () => void, signal: AbortSignal): SettlementActionCapability {
+  const state = settlementOwner(host); settlementHash(bindingDigest32);
+  if (!settlementActions.has(action) || !(signal instanceof AbortSignal) || signal.aborted || state.runtime.hasPendingIo()) throw refused();
+  assertConsent(); const observed = state.runtime.observe(); assertConsent();
+  const capability: SettlementActionCapability = Object.freeze({ type: 'native-settlement-action-capability' });
+  actionConsents.set(capability, { state, action, binding: bindingDigest32, deadline: observed.now + 30n,
+    monotonicDeadline: observed.monotonicMs + 30_000n, assertConsent, signal });
+  return capability;
+}
+/** Native fixed import. Structurally similar objects never carry consent. */
+export function claimSettlementAction(host: NativeSettlementHost, capability: SettlementActionCapability,
+  action: string, bindingDigest32: string): SettlementActionGrant {
+  const state = settlementOwner(host), consent = capability && typeof capability === 'object' ? actionConsents.get(capability) : undefined;
+  if (!consent || consent.state !== state || consent.action !== action || consent.binding !== bindingDigest32) throw refused();
+  actionConsents.delete(capability); checkSettlementConsent(consent);
+  const grant: SettlementActionGrant = Object.freeze({ type: 'native-settlement-action-grant' });
+  actionGrants.set(grant, consent); return grant;
+}
+function checkSettlementConsent(consent: ActionConsent) {
+  settlementOwnerFromState(consent.state); if (consent.signal.aborted) throw refused(); consent.assertConsent();
+  const value = consent.state.runtime.observe();
+  if (value.now >= consent.deadline || value.monotonicMs >= consent.monotonicDeadline) throw refused();
+  consent.assertConsent(); return value;
+}
+function settlementGrant(host: NativeSettlementHost, grant: SettlementActionGrant, allowed: readonly SettlementAction[]): ActionConsent {
+  const state = settlementOwner(host), consent = grant && typeof grant === 'object' ? actionGrants.get(grant) : undefined;
+  if (!consent || consent.state !== state || !allowed.includes(consent.action)) throw refused();
+  checkSettlementConsent(consent); return consent;
+}
+export function observeSettlementAction(grant: SettlementActionGrant) {
+  const consent = grant && typeof grant === 'object' ? actionGrants.get(grant) : undefined;
+  if (!consent) throw refused(); const now = checkSettlementConsent(consent), state = consent.state;
+  return Object.freeze({ ...now, generation: BigInt(state.store.generation), wallet32: state.wallet32,
+    session32: state.descriptor.session32, backend32: state.descriptor.backendIdentity32, deadline: consent.deadline });
+}
+export function observeLeaderSettlement(host: NativeSettlementHost) {
+  const state = settlementOwner(host);
+  return Object.freeze({ ...state.runtime.observe(), generation: BigInt(state.store.generation), wallet32: state.wallet32,
+    session32: state.descriptor.session32, backend32: state.descriptor.backendIdentity32, active: true });
+}
+export function revokeLeaderSettlement(host: NativeSettlementHost): void {
+  const state = settlementHosts.get(host); if (!state) throw refused();
+  state.closed = true; state.runtime.revoke();
+}
+
+function settlementTransport(host: NativeSettlementHost, grant: SettlementActionGrant, actions: readonly SettlementAction[]): SettlementTransportScope {
+  const consent = settlementGrant(host, grant, actions), runtime = consent.state.runtime;
+  return Object.freeze({ client: runtime.client, signal: AbortSignal.any([runtime.signal, consent.signal]),
+    assertCurrent: () => { settlementGrant(host, grant, actions); },
+    trackTerminal: (terminal: Promise<void>) => runtime.trackTerminal(terminal) });
+}
+/** The joint view credential is used only for the selected operator's fixed watch route. */
+export async function registerSettlementWowWatch(host: NativeSettlementHost, grant: SettlementActionGrant, address: string,
+  view: Uint8Array, origin: string, preparationDigest32: string): Promise<string> {
+  const state = settlementOwner(host), scope = settlementTransport(host, grant, ['register-wow-watch']);
+  const policy = validateSettlementPolicy(state.descriptor.policyJson);
+  await requireSettlementCapabilities(state,scope);scope.assertCurrent();
+  if (origin !== policy.wowRestoreOrigin || !Number.isSafeInteger(Number(origin)) || !address || address.length > 256
+    || !(view instanceof Uint8Array) || view.length !== 32) throw refused();
+  settlementHash(preparationDigest32);
+  if (state.preparationDigest32 && state.preparationDigest32 !== preparationDigest32) throw refused();
+  const result = await transportWatch(scope, { preparation_digest: preparationDigest32, address,
+    joint_view_key: new Uint8Array(view), restore_origin: Number(origin) });
+  scope.assertCurrent(); const receipt = result.data;
+  if (result.error || !receipt || receipt.start_height > Number(origin) || receipt.scanned_height < Number(origin)) throw refused();
+  const text = JSON.stringify({ schema: 1, preparationDigest32, address, restoreOrigin: origin,
+    startHeight: String(receipt.start_height), scannedHeight: String(receipt.scanned_height), tipHash: receipt.tip_hash });
+  const digest = settlementDigest(new TextEncoder().encode(text));
+  state.preparationDigest32 = preparationDigest32;
+  state.originWatchReceiptDigest32 ??= digest;
+  state.watchReceiptDigest32 = digest;
+  const acknowledged = state.runtime.observe();
+  state.watchCurrent = () => {
+    settlementOwnerFromState(state);
+    const current = state.runtime.observe();
+    if (current.now - acknowledged.now >= 120n || current.monotonicMs - acknowledged.monotonicMs >= 120_000n) throw refused();
+  };
+  state.watchCurrent(); return text;
+}
+export async function observeSettlementLtc(host: NativeSettlementHost, grant: SettlementActionGrant, requestJson: string): Promise<string> {
+  const scope = settlementTransport(host, grant, ['register-wow-watch', 'fund-lock', 'publish-msg4', 'release-msg5', 'observe-claim', 'prepare-wow-sweep', 'publish-refund', 'publish-refund-spend']);
+  if (typeof requestJson !== 'string' || requestJson.length > 4096) throw refused();
+  let request: unknown; try { request = JSON.parse(requestJson); } catch { throw refused(); }
+  if (!request || typeof request !== 'object' || Array.isArray(request)) throw refused();
+  const response = await transportLtc(scope, request as LtcEvidenceRequest); scope.assertCurrent();
+  if (response.error || !response.data) throw refused();
+  const text=JSON.stringify(response.data),consent=settlementGrant(host,grant,['register-wow-watch','fund-lock','publish-msg4','release-msg5','observe-claim','prepare-wow-sweep','publish-refund','publish-refund-spend']);
+  if(consent.action==='register-wow-watch'||consent.action==='fund-lock'){
+    const state=consent.state;state.ltcPreflightDigest32=settlementDigest(new TextEncoder().encode(text));
+    state.ltcPreflightCurrent=freshSettlementReceipt(state,30n);
+  }
+  return text;
+}
+/** Ring sampling uses the selected operator's existing weighted sampler only before durable native preparation. */
+export async function readSettlementWowEvidence(host: NativeSettlementHost, grant: SettlementActionGrant,
+  transaction: string, realIndex: string | null, priorHeight: string | null): Promise<string> {
+  settlementHash(transaction);
+  const scope = settlementTransport(host, grant, realIndex === null ? ['observe-wow', 'release-msg5'] : ['prepare-wow-sweep']);
+  let ring: number[] | undefined;
+  if(priorHeight!==null&&(typeof priorHeight!=='string'||!/^[1-9][0-9]{0,15}$/.test(priorHeight)||!Number.isSafeInteger(Number(priorHeight))))throw refused();
+  if (realIndex !== null) {
+    if (typeof realIndex !== 'string' || !/^(0|[1-9][0-9]{0,15})$/.test(realIndex) || !Number.isSafeInteger(Number(realIndex))) throw refused();
+    const sampled = await sampleSettlementWowRingIndices(scope, Number(realIndex)); scope.assertCurrent();
+    if (sampled.error || !sampled.data) throw refused(); ring = sampled.data.ring_indices;
+  }
+  const response = await transportWow(scope, { transaction, ...(priorHeight===null?{}:{prior_tip_height:Number(priorHeight)}), ...(ring ? { ring_indices: ring } : {}) }); scope.assertCurrent();
+  if (response.error || !response.data) throw refused(); return JSON.stringify(response.data);
+}
+export async function dispatchSettlementEffect(host: NativeSettlementHost, grant: SettlementActionGrant, kind: string,
+  wire: Uint8Array, localId: string) {
+  const actions: Record<SettlementDispatchKind, SettlementAction> = { msg4: 'publish-msg4', msg5: 'release-msg5',
+    refund: 'publish-refund', 'refund-spend': 'publish-refund-spend', 'wow-sweep': 'publish-wow-sweep' };
+  if (!Object.hasOwn(actions, kind)) throw refused();
+  const state = settlementOwner(host), selected = kind as SettlementDispatchKind;
+  const scope = settlementTransport(host, grant, [actions[selected]]);
+  return dispatchSettlementWire(scope, selected, wire, localId, state.relayUrls);
+}
+
+/** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */
+export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, store: SettlementStore, id: string,
+  relayUrls: readonly string[]): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
+  WalletKeystore.ltcSpendGateFor(wallet); store.assertCurrent(); settlementHash(id);
+  const record = await store.readCase(id); store.assertCurrent();
+  if (record.phase !== 'Ready' || !record.capsule) throw refused();
+  const descriptor = validateSettlementDescriptor(record.descriptor), recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const owner = JSON.parse(recovery.ownerDescriptorJson) as { walletScope32: string; backendIdentity32: string };
+  const wallet32 = settlementDigest(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),
+    hexToBytes(wallet.fingerprint), new Uint8Array([1])));
+  if (owner.walletScope32 !== wallet32 || descriptor.session32 !== recovery.session32 || descriptor.graphDigest32 !== recovery.graphDigest32
+    || descriptor.backendIdentity32 !== owner.backendIdentity32) throw refused();
+  const runtime = await SettlementRuntime.capture(store, descriptor.backendIdentity32);
+  try {
+    const readback = await store.readCase(id); runtime.assertCurrent();
+    if (readback.descriptor !== record.descriptor || readback.phase !== 'Ready' || readback.revision !== record.revision
+      || readback.capsule?.digest32 !== record.capsule.digest32) throw refused();
+    const host: NativeSettlementHost = Object.freeze({ type: 'native-leader-settlement-host' });
+    settlementHosts.set(host, { runtime, wallet32, wallet, store, id, descriptorJson: record.descriptor, descriptor,
+      relayUrls: Object.freeze([...relayUrls]), closed: false, revision: record.revision,
+      committed: record.capsule.digest32, readback: record.capsule.digest32, completed: false });
+    return Object.freeze({host, descriptor: record.descriptor, wallet32});
+  } catch (error) { await runtime.close(); throw error; }
+}
+
+/** Public confirmation details are derived from the retained original plan, never supplied labels. */
+export function previewLeaderFunding(host: NativeSettlementHost) {
+  const state=settlementOwner(host), plan=state.original?.createdPlan;
+  if(!plan||state.original?.createdLockTxid!==state.descriptor.unsignedLockTxid)throw refused();
+  const checked=validateLtcSpendPlan(plan);
+  return Object.freeze({amountAtoms:checked.amountAtoms,feeAtoms:checked.feeAtoms,
+    changeAtoms:checked.outputs[1]?.valueAtoms??'0',lockTxid:state.descriptor.unsignedLockTxid,
+    validUntil:validateSettlementPolicy(state.descriptor.policyJson).fundingValidUntil});
+}
+
+function freshSettlementReceipt(state:SettlementHostState,seconds:bigint):()=>void {
+  const start=state.runtime.observe();
+  return ()=>{
+    settlementOwnerFromState(state);const now=state.runtime.observe();
+    if(now.now-start.now>=seconds||now.monotonicMs-start.monotonicMs>=seconds*1000n)throw refused();
+  };
+}
+async function requireSettlementCapabilities(state:SettlementHostState,scope:SettlementTransportScope):Promise<void> {
+  const result=await scope.client.request<unknown>('/capabilities',{method:'GET',redirect:'error',cache:'no-store',
+    boundedRead:{signal:scope.signal,timeoutMs:10000,maxResponseBytes:65536,assertCurrent:()=>scope.assertCurrent(),
+      trackTerminal:terminal=>scope.trackTerminal(terminal)}});
+  scope.assertCurrent();
+  const data=result.data as {features?:{native_wow_evidence?:unknown;native_ltc_evidence?:unknown}}|undefined;
+  if(result.error||data?.features?.native_wow_evidence!==true||data.features.native_ltc_evidence!==true)throw refused();
+  state.capabilitiesCurrent=freshSettlementReceipt(state,30n);
+}
+
+const exactFundingRetries=new WeakMap<NativeExactFundingRetryBinding,{state:SettlementHostState;consent:ActionConsent;acknowledgement:NativeSettlementAcknowledgement}>();
+/** An authenticated capsule plus fresh consent can request only an already signed ledger intent. */
+export async function completeExactFundingRetry(host:NativeSettlementHost,grant:SettlementActionGrant,text:string):Promise<NativeExactFundingRetryBinding> {
+  const consent=settlementGrant(host,grant,['fund-lock']);
+  const acknowledgement=await checkedSettlementAcknowledgement(host,text);
+  checkSettlementConsent(consent);
+  if(consent.binding!==acknowledgement.capsuleDigest32)throw refused();
+  const binding:NativeExactFundingRetryBinding=Object.freeze({type:'native-exact-funding-retry'});
+  exactFundingRetries.set(binding,{state:consent.state,consent,acknowledgement});return binding;
+}
+/** Fixed ledger consumer; no created plan, unsigned reservation upgrade, or signer is restored. */
+export function consumeExactFundingRetry(binding:NativeExactFundingRetryBinding,lease:LtcSpendLease) {
+  const saved=binding&&typeof binding==='object'?exactFundingRetries.get(binding):undefined;
+  if(!saved)throw refused();exactFundingRetries.delete(binding);
+  const {state,acknowledgement:ack,consent}=saved;
+  const recovery=validateRecoveryDescriptor(state.descriptor.recoveryDescriptorJson);
+  const owner=JSON.parse(recovery.ownerDescriptorJson) as {storeNamespace32:string;approvalCommitment32:string};
+  const association:ProtocolReservationAssociation=Object.freeze({ownerScope:owner.storeNamespace32,makerApproval:owner.approvalCommitment32,
+    session:recovery.session32,graph:recovery.graphDigest32,template:recovery.templateCommitment32,namespace:recovery.protocolNamespace32,
+    checkpoint:recovery.createdCheckpointDigest32,checkpointRevision:recovery.createdCheckpointRevision});
+  const assertCurrent=()=>{
+    const now=checkSettlementConsent(consent);assertLtcSpendLease(lease,state.wallet);
+    if(lease.mode!=='ledger'||now.now>=BigInt(validateSettlementPolicy(state.descriptor.policyJson).fundingValidUntil)
+      ||state.readback!==ack.checkpointDigest32||String(state.revision)!==ack.checkpointRevision
+      ||state.ltcPreflightDigest32!==ack.ltcPreflightDigest32||!state.watchCurrent||!state.capabilitiesCurrent||!state.ltcPreflightCurrent)throw refused();
+    state.watchCurrent();state.capabilitiesCurrent();state.ltcPreflightCurrent();
+  };
+  assertCurrent();
+  return Object.freeze({operationId:ack.reservationOperation32,planDigest:ack.planDigest32,authorityHistory:ack.authorityHistory32,
+    association,unsignedLockTxid:ack.unsignedLockTxid,capsuleDigest32:ack.capsuleDigest32,assertCurrent});
+}
+export function settlementFundingIdentity(host:NativeSettlementHost):Readonly<{unsignedLockTxid:string}> {
+  return Object.freeze({unsignedLockTxid:settlementOwner(host).descriptor.unsignedLockTxid});
+}
+
+function settlementRelaySnapshot(input:readonly string[]):readonly string[] {
+  if(!Array.isArray(input)||input.length<1||input.length>3)throw refused();
+  const result=input.map(text=>{
+    if(typeof text!=='string'||text.length>2048)throw refused();
+    let url:URL;try{url=new URL(text);}catch{throw refused();}
+    if(url.username||url.password||url.search||url.hash||!['wss:','ws:'].includes(url.protocol)
+      ||(url.protocol==='ws:'&&!['127.0.0.1','[::1]'].includes(url.hostname)))throw refused();
+    return url.href;
+  });
+  if(new Set(result).size!==result.length)throw refused();return Object.freeze(result);
 }

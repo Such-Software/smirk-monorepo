@@ -579,3 +579,27 @@ fn native_lock_spend_all_adaptor_plain_nonce_pairs() {
         assert!(lock_bundle_collisions(&k, &w, &values).is_err());
     }
 }
+
+
+/// Fixed settlement custody handoff; the input constructor remains capsule-private.
+#[cfg(feature = "basicswap-funded-leader")]
+pub(super) fn extract_settlement_claim(
+    statement: super::protocol_vault_async::leader_settlement::ClaimExtraction,
+) -> Result<super::protocol_vault_async::leader_settlement::VerifiedClaim> {
+    let (ct, x, y, message, observed) = statement.parts();
+    let share = extract(ct, x, y, message, observed)?;
+    let scalar = Zeroizing::new(<[u8; 32]>::from(share.0.to_bytes()));
+    statement.accept(scalar)
+}
+
+#[cfg(any(
+    all(test, feature = "basicswap-funded-leader"),
+    feature = "browser-funded-leader-fixtures"
+))]
+pub(super) fn complete_funded_fixture_claim(
+    input: super::protocol_vault_async::state_v2::FixedFundedClaim,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let (share, ct, x, y, message) = input.parts();
+    let scalar = Zeroizing::new(canonical(&share[..])?);
+    decrypt(&ct, &x, &y, &message, &Share(scalar)).map(Zeroizing::new)
+}

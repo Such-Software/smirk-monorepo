@@ -54,6 +54,7 @@ export interface WalletUtxoMethods {
   broadcastTx(
     asset: 'btc' | 'ltc',
     txHex: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<ApiResponse<{ asset: string; txid: string }>>;
 
   getHistory(
@@ -263,12 +264,11 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       });
     },
 
-    async broadcastTx(asset, txHex) {
-      // POST, no retry. Broadcasting twice could double-spend in theory
-      // (the server dedupes by txid, but better safe).
+    async broadcastTx(asset, txHex, readOptions) {
+      // Exact-intent dispatch can retain actual response/body cleanup through the bounded path.
       return client.request(utxoPath(client, 'broadcast'), {
-        method: 'POST',
-        body: JSON.stringify({ asset, tx_hex: txHex }),
+        method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }),
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions, redirect: 'error', cache: 'no-store' }),
       });
     },
 

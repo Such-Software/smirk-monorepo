@@ -1,11 +1,11 @@
 //! Private Started-only plain refund signature, reduced RFC6979 and no low-R grind.
-//! Bounded rejection and exceptional refusals are secret dependent. DRBG state,
+//! Sampling consumes a fixed candidate budget. Exceptional refusals remain secret dependent. DRBG state,
 //! scalar copies, compiler spills and JIT memory are not completely erased.
 use k256::elliptic_curve::scalar::IsHigh;
 use super::*;
 use k256::{
     ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey},
-    elliptic_curve::{ops::Reduce, sec1::ToSec1Point, PrimeField},
+    elliptic_curve::{ops::Reduce, sec1::ToSec1Point, subtle::{Choice, ConditionallySelectable}, PrimeField},
     ProjectivePoint, Scalar,
 };
 use rfc6979::HmacDrbg;
@@ -14,16 +14,25 @@ fn reduce(b: &[u8; 32]) -> Scalar {
 }
 fn sample(mut draw: impl FnMut(&mut [u8; 32])) -> Result<Zeroizing<Scalar>> {
     let mut bytes = Zeroizing::new([0; 32]);
+    let mut selected = Zeroizing::new(Scalar::ZERO);
+    let mut found = Choice::from(0);
+    // The private per-nonce DRBG consumes every candidate, including after selection.
     for _ in 0..1024 {
         draw(&mut bytes);
-        if let Some(k) = Option::<Scalar>::from(Scalar::from_repr((*bytes).into())) {
-            if !bool::from(k.is_zero()) {
-                return Ok(Zeroizing::new(k));
-            }
-        }
+        let parsed = Scalar::from_repr((*bytes).into());
+        let candidate = Zeroizing::new(parsed.unwrap_or(Scalar::ZERO));
+        let take = parsed.is_some() & !candidate.is_zero() & !found;
+        *selected = Scalar::conditional_select(&selected, &candidate, take);
+        found |= take;
     }
-    Err(Failure::Entropy)
+    // Only aggregate exhaustion is declassified after the full schedule.
+    if bool::from(found) {
+        Ok(selected)
+    } else {
+        Err(Failure::Entropy)
+    }
 }
+
 fn nonce(x: &Scalar, m: &Scalar) -> Result<Zeroizing<Scalar>> {
     let xb = Zeroizing::new(x.to_bytes());
     let mb = Zeroizing::new(m.to_bytes());
@@ -214,25 +223,28 @@ mod tests {
     }
     #[test]
     fn native_leader_plain_refund_sampler_bounded_first_valid() {
-        let mut draws = 0;
-        let k = sample(|b| {
-            draws += 1;
-            b.fill(0);
-            if draws == 3 {
-                b[31] = 1;
-            }
-        })
-        .unwrap();
-        assert_eq!(draws, 3);
-        assert_eq!(*k, Scalar::ONE);
-        let mut draws = 0;
-        assert!(sample(|b| {
-            draws += 1;
-            b.fill(255)
-        })
-        .is_err());
-        assert_eq!(draws, 1024);
+        for first in [0, 1, 17, 1023] {
+            let mut draws = 0;
+            let k = sample(|bytes| {
+                if draws == first {
+                    bytes.copy_from_slice(&Scalar::ONE.to_bytes());
+                } else if draws > first {
+                    bytes.copy_from_slice(&Scalar::from(19u32).to_bytes());
+                } else {
+                    bytes.fill(if draws % 2 == 0 { 0 } else { 255 });
+                }
+                draws += 1;
+            }).unwrap();
+            assert_eq!(draws, 1024);
+            assert_eq!(*k, Scalar::ONE);
+        }
+        for invalid in [0, 255] {
+            let mut draws = 0;
+            assert!(sample(|bytes| { draws += 1; bytes.fill(invalid); }).is_err());
+            assert_eq!(draws, 1024);
+        }
     }
+
     #[test]
     fn native_leader_plain_refund_strict_der_and_sighash_marker() {
         let mut key = [0; 32];
@@ -365,4 +377,15 @@ fn native_lock_spend_all_plain_effective_nonce_pairs() {
         force_lock_plain_collision(case);
         assert!(validate_lock_spend_nonces(&key, &m1, &first, &m2, &second, &compact).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plain_sampling_does_not_hide_late_rng_unwind_after_selection(){
+    let mut calls=0usize;
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||sample(|bytes|{
+        calls+=1;if calls==1024{panic!("synthetic late draw failure");}
+        *bytes=[0;32];bytes[31]=1;
+    })));
+    assert!(result.is_err());assert_eq!(calls,1024);
 }

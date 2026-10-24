@@ -25,7 +25,7 @@ def synthetic_root(root):
     write(root / "Cargo.lock", 'version=4\n[[package]]\nname="crypto-bigint"\nversion="0.5.5"\n[[package]]\nname="modular-frost"\nversion="0.11.1"\n')
     for path, name, features in (
         ("crates/smirk-wasm", "smirk-wasm", []),
-        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery"]),
+        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader"]),
         ("packages/desktop/src-tauri", "smirk-desktop", ["local-swap-operator"]),
     ):
         write(root / path / "Cargo.toml", '[package]\nname="' + name + '"\nversion="0.1.0"\n[features]\n' + ''.join('"' + value + '"=[]\n' for value in features))
@@ -73,6 +73,23 @@ class ShippingClosureTests(unittest.TestCase):
                 self.assertTrue(all(not feature.endswith("-fixtures") for feature in case.features))
         for directory in guard.FIXTURES:
             self.assertTrue(any(case.name == "fixture-" + directory and case.fixture_feature for case in self.cases))
+
+    def test_funded_graphs_cover_native_and_wasm_without_fixture_or_frost_waivers(self):
+        native = {case.target for case in self.cases if case.name.endswith("-native-union")}
+        for target in native:
+            case = next(case for case in self.cases if case.name == "swap-" + target + "-funded")
+            selector = "browser-funded-leader" if target == guard.WASM else "basicswap-funded-leader"
+            self.assertIn(selector, case.features)
+            self.assertTrue(guard.CURVES | {"wownero-wallet"} <= case.required)
+            raw = graph(case, self.root)
+            guard.inspect_graph(raw, case, self.root)
+            without_wallet = b''.join(line for line in raw.splitlines(keepends=True) if b"1wownero-wallet " not in line)
+            with self.assertRaises(guard.Refusal):
+                guard.inspect_graph(without_wallet, case, self.root)
+            with self.assertRaises(guard.Refusal):
+                guard.inspect_graph(raw + b"1modular-frost v0.11.1|\n", case, self.root)
+            with self.assertRaises(guard.Refusal):
+                guard.inspect_graph(raw.replace(selector.encode(), (selector + "-fixtures").encode()), case, self.root)
 
     def test_root_and_required_closure_are_positive_even_without_bigint(self):
         for case in self.cases:

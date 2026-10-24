@@ -175,6 +175,8 @@ impl InitialCompletion {
         hex::encode(h.finalize())
     }
 }
+#[cfg(feature="browser-funded-leader")]
+type SettlementAcquisition=futures::future::Shared<futures::future::LocalBoxFuture<'static,super::Result<Rc<funded::Store>>>>;
 struct Control {
     lifetime: Rc<Lifetime>,
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
@@ -196,6 +198,10 @@ struct Control {
     recovery_descriptor: RefCell<Option<String>>,
     #[cfg(feature = "browser-owned-leader-recovery")]
     recovery_ready: Cell<bool>,
+    #[cfg(feature = "browser-funded-leader")]
+    recovery_acknowledgement: RefCell<Option<String>>,
+    #[cfg(feature="browser-funded-leader")]
+    settlement_acquisition:RefCell<Option<SettlementAcquisition>>,
     #[cfg(feature = "browser-owned-leader-recovery")]
     catalog_failure: RefCell<Option<JsValue>>,
     journal: RefCell<Option<Outbox<Store>>>,
@@ -430,6 +436,10 @@ impl PlatformOwnedJournal {
                 recovery_descriptor: RefCell::new(None),
                 #[cfg(feature = "browser-owned-leader-recovery")]
                 recovery_ready: Cell::new(false),
+                #[cfg(feature = "browser-funded-leader")]
+                recovery_acknowledgement: RefCell::new(None),
+                #[cfg(feature="browser-funded-leader")]
+                settlement_acquisition:RefCell::new(None),
                 #[cfg(feature = "browser-owned-leader-recovery")]
                 catalog_failure: RefCell::new(None),
                 journal: RefCell::new(None),
@@ -499,6 +509,14 @@ impl PlatformOwnedJournal {
     #[cfg(feature = "browser-owned-leader-continuation")]
     #[wasm_bindgen(js_name = materializeLeader)]
     pub fn materialize_leader(&self) -> Promise { self.control.continue_leader(None) }
+    #[cfg(feature = "browser-funded-leader")]
+    #[wasm_bindgen(js_name = previewFundedLeader)]
+    pub fn preview_funded_leader(&self,policy_json:&str)->std::result::Result<String,JsValue>{
+        self.control.funded_preview(policy_json).map_err(leader_failure)
+    }
+    #[cfg(feature="browser-funded-leader")]
+    #[wasm_bindgen(js_name=prepareFundedLeader)]
+    pub fn prepare_funded_leader(&self,capability:&JsValue)->Promise {self.control.prepare_funded(capability)}
     #[cfg(feature = "browser-owned-leader-recovery")]
     #[wasm_bindgen(js_name = recoveryCatalogSupported)]
     #[allow(clippy::unused_self)] // Preserve the optional instance ABI; this flag grants no authority.
@@ -520,7 +538,15 @@ impl PlatformOwnedJournal {
                 let actor = c.leader.borrow().clone();
                 match actor { Some(actor) => actor.quiesce_and_release().await.map_err(leader_failure), None => Ok(()) }
             };
+            #[cfg(feature="browser-funded-leader")]
+            let settlement_result={
+                use super::state_leader_settlement::SettlementStore;
+                let pending=c.settlement_acquisition.borrow().clone();
+                match pending{Some(pending)=>match pending.await{Ok(store)=>store.close().await.map_err(leader_failure),Err(_)=>Ok(())},None=>Ok(())}
+            };
             let outbox_result = c.store.close().await.map_err(|e| refused("terminal cleanup", Some(e)));
+            #[cfg(feature="browser-funded-leader")]
+            settlement_result?;
             #[cfg(feature = "browser-owned-leader-preparation")]
             leader_result?;
             outbox_result?;
@@ -977,6 +1003,8 @@ impl Control {
                     let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
                     let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet)?;
                     if result.as_string() != Some(hex::encode(descriptor.locator()?)) { return Err(super::Failure::Identity); }
+                    #[cfg(feature = "browser-funded-leader")]
+                    control.recovery_acknowledgement.replace(Some(text));
                     control.recovery_ready.set(true);
                 }
                 Ok(result)
@@ -1115,4 +1143,319 @@ async fn catalog_ack(control: &Control, call: std::result::Result<Promise, JsVal
         control.catalog_failure.replace(Some(receipt));
         super::Failure::Readback
     })
+}
+
+#[cfg(feature = "browser-funded-leader")]
+impl Control {
+    fn funded_preview(&self, policy_json: &str) -> super::Result<String> {
+        self.observe().map_err(super::Failure::Protocol)?;
+        if self.abort.borrow().is_some() || !self.recovery_ready.get() {
+            return Err(super::Failure::Reserved);
+        }
+        let actor = self
+            .leader
+            .borrow()
+            .clone()
+            .ok_or(super::Failure::NotInitialized)?;
+        let mut engine = actor.0.engine.borrow_mut();
+        let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+        let now = actor.0.guard(engine)?;
+        let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else {
+            return Err(super::Failure::Identity);
+        };
+        if v.state.stage != super::state_leader_recovery::Stage::Prepared {
+            return Err(super::Failure::Reserved);
+        }
+        let policy = super::leader_settlement::FundingPolicy::parse(policy_json)?;
+        policy.assert_preview(now, v.state.own.context.maker.terms().amount_to)?;
+        let ready = self.recovery_acknowledgement.borrow();
+        let ready = ready.as_ref().ok_or(super::Failure::Identity)?;
+        let completion = self.completion.borrow();
+        let completion = completion.as_ref().ok_or(super::Failure::Identity)?;
+        let mut h = super::Sha256::new();
+        use sha2::Digest;
+        let session = engine.session.digest();
+        let ready_digest = super::hash(ready.as_bytes());
+        let policy_digest = policy.digest()?;
+        h.update(b"Smirk/native-leader/funded-preparation/v1\0");
+        h.update(session);
+        h.update(ready_digest);
+        h.update(policy_digest);
+        h.update(
+            super::owner_keys::hex32(&completion.operation_id).map_err(super::Failure::Protocol)?,
+        );
+        let binding: [u8; 32] = h.finalize().into();
+        let result=serde_json::to_string(&serde_json::json!({"schema":1,"session32":hex::encode(session),"readyAcknowledgementDigest32":hex::encode(ready_digest),"policyDigest32":hex::encode(policy_digest),"stageBinding32":hex::encode(binding)})).map_err(|_|super::Failure::Encoding)?;
+        actor.0.guard(engine)?;
+        Ok(result)
+    }
+}
+
+#[cfg(feature = "browser-funded-leader")]
+#[path = "browser_settlement.rs"]
+mod funded;
+
+#[cfg(feature = "browser-funded-leader")]
+impl Control {
+    fn prepare_funded(self: &Rc<Self>, capability: &JsValue) -> Promise {
+        let prepared = (|| {
+            if self.abort.borrow().is_some() {
+                return Err(super::Failure::Busy);
+            }
+            self.observe().map_err(super::Failure::Protocol)?;
+            let claim =
+                funded::claim_preparation(capability).map_err(|_| super::Failure::Identity)?;
+            let policy = field(&claim, "policyJson")
+                .map_err(|_| super::Failure::Encoding)?
+                .as_string()
+                .ok_or(super::Failure::Encoding)?;
+            let expected = self.funded_preview(&policy)?;
+            let expected: serde_json::Value =
+                serde_json::from_str(&expected).map_err(|_| super::Failure::Encoding)?;
+            for name in [
+                "session32",
+                "readyAcknowledgementDigest32",
+                "policyDigest32",
+                "stageBinding32",
+            ] {
+                if field(&claim, name)
+                    .map_err(|_| super::Failure::Identity)?
+                    .as_string()
+                    .as_deref()
+                    != expected[name].as_str()
+                {
+                    return Err(super::Failure::Identity);
+                }
+            }
+            if field(&claim, "schema")
+                .map_err(|_| super::Failure::Identity)?
+                .as_f64()
+                != Some(1.0)
+            {
+                return Err(super::Failure::Identity);
+            }
+            self.lifetime
+                .consume_stage(
+                    "prepare-funded-leader",
+                    expected["stageBinding32"]
+                        .as_str()
+                        .ok_or(super::Failure::Identity)?,
+                )
+                .map_err(super::Failure::Protocol)?;
+            let actor = self
+                .leader
+                .borrow()
+                .clone()
+                .ok_or(super::Failure::NotInitialized)?;
+            let (association, key, descriptor) = {
+                let mut engine = actor.0.engine.borrow_mut();
+                let e = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                actor.0.guard(e)?;
+                let super::StateEngine::LeaderRecoveryV5(v) = &e.flavor else {
+                    return Err(super::Failure::Identity);
+                };
+                let wallet = v.original.admission.public.maker.wallet;
+                let text = self
+                    .recovery_descriptor
+                    .borrow()
+                    .clone()
+                    .ok_or(super::Failure::Identity)?;
+                let descriptor = super::owned_leader_recovery::Descriptor::parse(&text, wallet)?;
+                let ack_text = self
+                    .recovery_acknowledgement
+                    .borrow()
+                    .clone()
+                    .ok_or(super::Failure::Identity)?;
+                let ack = super::owned_leader_recovery::PreparedAcknowledgement::parse(&ack_text)?;
+                let (source_v5, ready_prepared) = ack.settlement_source(&descriptor, &v.state)?;
+                if e.revision != Some(source_v5) {
+                    return Err(super::Failure::Identity);
+                }
+                let completion = self.completion.borrow();
+                let c = completion.as_ref().ok_or(super::Failure::Identity)?;
+                let a = super::leader_settlement::Association {
+                    wallet,
+                    protocol_namespace: e.namespace().0,
+                    session: e.session.digest(),
+                    graph: v.state.own.graph.digest,
+                    reservation: super::owner_keys::hex32(&c.operation_id)
+                        .map_err(super::Failure::Protocol)?,
+                    plan: super::owner_keys::hex32(&c.plan_digest)
+                        .map_err(super::Failure::Protocol)?,
+                    history: super::owner_keys::hex32(&c.authority_history)
+                        .map_err(super::Failure::Protocol)?,
+                    source_v5,
+                    ready_prepared,
+                    ready_ack: super::hash(ack_text.as_bytes()),
+                    recovery_descriptor: text,
+                    recovery_acknowledgement: ack_text,
+                };
+                let p = super::leader_settlement::FundingPolicy::parse(&policy)?;
+                let public = a.pending_descriptor(
+                    &p,
+                    self.binding.descriptor().backend_identity(),
+                    &v.state.own.graph.lock,
+                )?;
+                let key = a.protector(&e.protector);
+                (a, key, public)
+            };
+            let host = self
+                .recovery_host
+                .borrow()
+                .clone()
+                .ok_or(super::Failure::Identity)?;
+            Ok((actor, association, key, descriptor, policy, host))
+        })();
+        let (actor, association, key, descriptor, policy, host) = match prepared {
+            Ok(v) => v,
+            Err(e) => {
+                self.stop();
+                return Promise::reject(&leader_failure(e));
+            }
+        };
+        let (abort, registration) = AbortHandle::new_pair();
+        self.abort.replace(Some(abort));
+        let control = Rc::clone(self);
+        future_to_promise(async move {
+            use futures::FutureExt;
+            let opening_association = association.copy().map_err(leader_failure)?;
+            let backend = control.binding.descriptor().backend_identity();
+            let public_descriptor = descriptor.clone();
+            // Register acquisition before awaiting; cleanup drives a late result to terminal.
+            let admission = Rc::clone(&control);
+            let acquisition = async move {
+                admission.observe().map_err(super::Failure::Protocol)?;
+                let value = funded::call(funded::open(&host, &public_descriptor)).await?;
+                match funded::Store::new(value.clone(), &opening_association, backend) {
+                    Ok(store) => Ok(Rc::new(store)),
+                    Err(error) => {
+                        funded::close_unclaimed(value).await;
+                        Err(error)
+                    }
+                }
+            }
+            .boxed_local()
+            .shared();
+            control
+                .settlement_acquisition
+                .replace(Some(acquisition.clone()));
+            let opening = acquisition.clone();
+            let work = async {
+                let store = opening.await?;
+                control.observe().map_err(super::Failure::Protocol)?;
+                let result = async {
+                    let pending = super::state_leader_settlement::acknowledge_pending(
+                        store.as_ref(),
+                        association.copy()?,
+                        super::hash(descriptor.as_bytes()),
+                    )
+                    .await?;
+                    control.observe().map_err(super::Failure::Protocol)?;
+                    match actor.begin(super::Request::AdmitLockSpend)?.await? {
+                        super::PublicResult::LockSpendReserved => {}
+                        _ => return Err(super::Failure::Identity),
+                    };
+                    match actor.begin(super::Request::MaterializeLockSpend)?.await? {
+                        super::PublicResult::LockSpendPrepared(_) => {}
+                        _ => return Err(super::Failure::Identity),
+                    };
+                    match actor
+                        .begin(super::Request::PrepareSettlementMessages {
+                            pending: Box::new(pending),
+                        })?
+                        .await?
+                    {
+                        super::PublicResult::SettlementMessagesPrepared => {}
+                        _ => return Err(super::Failure::Identity),
+                    };
+                    let capsule = {
+                        let mut engine = actor.0.engine.borrow_mut();
+                        let e = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                        let now = actor.0.guard(e)?;
+                        let super::StateEngine::LeaderLockSpendV6(v) = &e.flavor else {
+                            return Err(super::Failure::Identity);
+                        };
+                        super::leader_settlement::SettlementCapsule::from_retained(
+                            v,
+                            association,
+                            e.revision.ok_or(super::Failure::Identity)?,
+                            super::leader_settlement::FundingPolicy::parse(&policy)?,
+                            super::leader_settlement::cached_release(v)?,
+                            now,
+                        )?
+                    };
+                    let record = super::state_leader_settlement::Record::new(capsule)?;
+                    let checkpoint = super::state_leader_settlement::persist(
+                        store.as_ref(),
+                        &record,
+                        &key,
+                        1,
+                        None,
+                        &mut OsRng,
+                    )
+                    .await?;
+                    control.observe().map_err(super::Failure::Protocol)?;
+                    actor.quiesce_and_release().await?;
+                    control.observe().map_err(super::Failure::Protocol)?;
+                    control.leader.borrow_mut().take();
+                    Ok((record, checkpoint))
+                }
+                .await;
+                match result {
+                    Ok((record, checkpoint)) => {
+                        Ok(funded::Actor::new(store, key, record, checkpoint, true))
+                    }
+                    Err(e) => {
+                        use super::state_leader_settlement::SettlementStore;
+                        store.revoke();
+                        let _ = store.close().await;
+                        Err(e)
+                    }
+                }
+            };
+            let result = Abortable::new(work, registration).await;
+            control.abort.borrow_mut().take();
+            let final_result = match result {
+                Ok(Ok(settlement)) => {
+                    let store = Rc::clone(&settlement.store);
+                    let (value, retained) = funded::handle(settlement);
+                    let final_check = control
+                        .observe()
+                        .map_err(super::Failure::Protocol)
+                        .and_then(|_| {
+                            use super::state_leader_settlement::SettlementStore;
+                            store.check_live()
+                        });
+                    match final_check {
+                        Ok(()) => Ok(value),
+                        Err(e) => {
+                            use super::state_leader_settlement::SettlementStore;
+                            retained.stop();
+                            let _ = store.close().await;
+                            Err(e)
+                        }
+                    }
+                }
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(super::Failure::Revoked),
+            };
+            if final_result.is_err() {
+                if let Ok(store) = acquisition.await {
+                    use super::state_leader_settlement::SettlementStore;
+                    let _ = store.close().await;
+                }
+            }
+            control.settlement_acquisition.borrow_mut().take();
+            match final_result {
+                Ok(value) => {
+                    control.stage_deadline.set(None);
+                    Ok(value)
+                }
+                Err(error) => {
+                    control.stop();
+                    Err(leader_failure(error))
+                }
+            }
+        })
+    }
 }

@@ -725,3 +725,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "basicswap-funded-leader")]
+#[path = "leader_settlement.rs"]
+pub(in crate::basicswap) mod leader_settlement;

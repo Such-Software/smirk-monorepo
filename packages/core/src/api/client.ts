@@ -42,13 +42,15 @@ export interface ApiResponse<T> {
   code?: string;
 }
 
-/** Explicit opt-in limits for public reads. No automatic retry is added. */
+/** Explicit response limits with caller cancellation. No automatic retry is added. */
 export interface BoundedReadOptions {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly maxResponseBytes: number;
   /** Captured operation authority, checked before dispatch and after each await. */
   readonly assertCurrent?: () => void;
+  /** Registers actual fetch/body retirement; callers retain authority locks until it settles. */
+  readonly trackTerminal?: (terminal: Promise<void>) => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -263,9 +265,22 @@ export class ApiClient {
     const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
     // Keep the rejection handled even when cancellation precedes the first await.
     void aborted.catch(() => {});
+    let retire!: () => void;
+    const terminal = new Promise<void>(resolve => { retire = resolve; });
+    const cleanup = new Set<Promise<unknown>>();
+    let finishing = false, cancellation: Promise<unknown> | undefined;
+    const retired = () => { if (finishing && cleanup.size === 0) retire(); };
+    const own = (job: Promise<unknown>) => {
+      cleanup.add(job);
+      void job.then(() => { cleanup.delete(job); retired(); }, () => { cleanup.delete(job); retired(); });
+    };
     const cancelReader = () => {
-      if (reader) void reader.cancel().catch(() => {});
-      else if (responseBody) void responseBody.cancel().catch(() => {});
+      if (cancellation) return;
+      try {
+        if (reader) cancellation = reader.cancel();
+        else if (responseBody) cancellation = responseBody.cancel();
+        if (cancellation) own(cancellation);
+      } catch { /* The caller's AbortController remains the transport cancellation authority. */ }
     };
     const onInternalAbort = () => { cancelReader(); rejectAbort(new Error(failure)); };
     const onCallerAbort = () => { failure = 'BOUNDED_ABORTED'; controller.abort(); };
@@ -282,13 +297,16 @@ export class ApiClient {
       if (controller.signal.aborted) throw new Error(failure);
     };
     try {
+      read.trackTerminal?.(terminal);
       if (read.signal.aborted) onCallerAbort();
       check();
       const pending = fetch(`${this.baseUrl}${endpoint}`, { ...options, headers, signal: controller.signal });
       // A fetch implementation may settle after cancellation. Its body is cleanup only.
-      void pending.then((response) => {
-        if (controller.signal.aborted && response.body) void response.body.cancel().catch(() => {});
-      }, () => {});
+      own(pending.then((response) => {
+        if (controller.signal.aborted && response.body) {
+          try { own(response.body.cancel()); } catch { /* An already closed body has no reader to retain. */ }
+        }
+      }, () => {}));
       const response = await Promise.race([pending, aborted]);
       responseBody = response.body;
       check();
@@ -329,8 +347,10 @@ export class ApiClient {
       read.signal.removeEventListener('abort', onCallerAbort);
       controller.signal.removeEventListener('abort', onInternalAbort);
       cancelReader();
-      // Release synchronously when possible; cancellation may settle pending reads later.
-      try { reader?.releaseLock(); } catch { /* pending read retains its cleanup handler */ }
+      finishing = true; retired();
+      const release = () => { try { reader?.releaseLock(); } catch { /* A pending reader remains owned by its cancellation job. */ } };
+      if (read.trackTerminal) void terminal.then(release);
+      else release();
     }
   }
 

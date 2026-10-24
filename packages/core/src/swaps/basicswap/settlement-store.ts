@@ -1,0 +1,263 @@
+/** Fixed-purpose IndexedDB storage for encrypted native settlement capsules. */
+import { WalletKeystore, type UnlockedWallet } from '../../keystore';
+import { bytesToHex } from '@noble/hashes/utils';
+import {
+  SETTLEMENT_DB, MAX_SETTLEMENT_CASES, MAX_SETTLEMENT_CAPSULE,
+  SettlementRefusal, settlementFail, settlementHash, settlementRevision,
+  settlementDigest, settlementCaseId, settlementNamespace, settlementEnvelopeDigest,
+  validateSettlementDescriptor, validateSettlementEnvelope,
+  type SettlementCodec, type SettlementEnvelope, type SettlementAnchor,
+  type SettlementIndex, type SettlementCase,
+} from './settlement-record';
+
+const AUTHORITY = 'authority', CASES = 'cases';
+const MAX_WALLET_BYTES = 32 * 1024 * 1024;
+type Snapshot = { anchor: SettlementAnchor; index: SettlementIndex; indexEnvelope: SettlementEnvelope;
+  record: SettlementCase | null; envelope: SettlementEnvelope | null };
+const equal = (a: SettlementEnvelope, b: SettlementEnvelope) => settlementEnvelopeDigest(a) === settlementEnvelopeDigest(b);
+const increment = (n: number) => settlementRevision(n + 1);
+
+/** Internal shell consumer only. The genuine wallet codec is required even for inspection. */
+export class SettlementStore {
+  private closed = false;
+  private closing: Promise<void> | undefined;
+  private readonly transactions = new Set<IDBTransaction>();
+  private readonly connections = new Set<IDBDatabase>();
+  private readonly jobs = new Set<Promise<unknown>>();
+  private readonly revoked = () => { void this.close(); };
+
+  constructor(wallet: UnlockedWallet, private readonly codec: SettlementCodec) {
+    WalletKeystore.assertSettlementCodec(codec, wallet);
+    if (settlementNamespace(codec.fingerprint) !== codec.namespace) settlementFail('wallet_identity');
+    this.current(); codec.signal.addEventListener('abort', this.revoked, { once: true });
+  }
+  private current(): void {
+    if (this.closed || this.codec.signal.aborted) settlementFail('closed');
+    try { this.codec.assertCurrent(); } catch { settlementFail('wallet_changed'); }
+    if (this.closed || this.codec.signal.aborted) settlementFail('closed');
+  }
+  assertCurrent(): void { this.current(); }
+  get signal(): AbortSignal { return this.codec.signal; }
+  get generation(): number { return this.codec.generation; }
+  readBackendSelection() { this.current(); return this.codec.readBackendSelection(); }
+  subscribeBackendSelection(listener: () => void): () => void {
+    this.current(); return this.codec.subscribeBackendSelection(listener);
+  }
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closed = true; this.codec.signal.removeEventListener('abort', this.revoked);
+    for (const tx of this.transactions) { try { tx.abort(); } catch { /* Actual native completion owns retirement. */ } }
+    for (const db of this.connections) db.close();
+    this.closing = Promise.allSettled([...this.jobs]).then(() => undefined);
+    return this.closing;
+  }
+  private open(create: boolean): Promise<IDBDatabase> {
+    this.current();
+    return new Promise((resolve, reject) => {
+      let request: IDBOpenDBRequest;
+      try { request = indexedDB.open(SETTLEMENT_DB, 1); }
+      catch { reject(new SettlementRefusal('database', 'ConfirmedNotWritten', 'NotSubmitted')); return; }
+      let failure: unknown, terminal: Promise<void> = Promise.resolve();
+      request.onupgradeneeded = () => {
+        const tx = request.transaction;
+        if (!tx) { failure = new SettlementRefusal('schema'); return; }
+        this.transactions.add(tx);
+        terminal = new Promise(done => {
+          const retire = () => { this.transactions.delete(tx); done(); };
+          tx.addEventListener('complete', retire, { once: true }); tx.addEventListener('abort', retire, { once: true });
+        });
+        try {
+          this.current(); const db = request.result;
+          if (!create || db.objectStoreNames.length !== 0) settlementFail('unavailable');
+          db.createObjectStore(AUTHORITY); db.createObjectStore(CASES);
+        } catch (error) { failure = error; try { tx.abort(); } catch { /* Keep the native upgrade tracked. */ } }
+      };
+      request.onblocked = () => { /* A blocked native open remains owned until its terminal event. */ };
+      request.onerror = () => { void terminal.then(() => reject(failure ?? new SettlementRefusal('database', 'ConfirmedNotWritten', 'NotSubmitted'))); };
+      request.onsuccess = () => { const db = request.result; void terminal.then(() => {
+        try {
+          this.current();
+          if (db.version !== 1 || db.objectStoreNames.length !== 2 || !db.objectStoreNames.contains(AUTHORITY)
+            || !db.objectStoreNames.contains(CASES)) settlementFail('schema');
+          this.connections.add(db); db.onversionchange = () => { void this.close(); };
+          db.onclose = () => { this.connections.delete(db); void this.close(); }; resolve(db);
+        } catch (error) { db.close(); reject(error); }
+      }); };
+    });
+  }
+  private async locked<T>(create: boolean, body: (db: IDBDatabase) => Promise<T>, committed = () => false): Promise<T> {
+    this.current();
+    if (typeof indexedDB === 'undefined' || typeof navigator === 'undefined' || !navigator.locks
+      || typeof navigator.locks.request !== 'function' || typeof IDBKeyRange === 'undefined') settlementFail('unsupported');
+    const task = navigator.locks.request(`${SETTLEMENT_DB}:${this.codec.namespace}`, { mode: 'exclusive', ifAvailable: true }, async lock => {
+      if (!lock) return settlementFail('busy');
+      this.current(); const db = await this.open(create);
+      try { const value = await body(db); this.current(); return value; }
+      finally { this.connections.delete(db); db.close(); }
+    });
+    this.jobs.add(task);
+    try { const value = await task; this.current(); return value; }
+    catch (error) {
+      if (committed()) throw new SettlementRefusal(error instanceof SettlementRefusal ? error.cause : 'readback', 'OutcomeUnknown');
+      if (error instanceof SettlementRefusal) throw error;
+      throw new SettlementRefusal('database', 'ConfirmedNotWritten', 'NotSubmitted');
+    } finally { this.jobs.delete(task); }
+  }
+  private transaction<T>(db: IDBDatabase, mode: IDBTransactionMode,
+    body: (tx: IDBTransaction, done: (value: T) => void, guard: (action: () => void) => () => void) => void,
+    committed = () => undefined): Promise<T> {
+    this.current();
+    return new Promise((resolve, reject) => {
+      let tx: IDBTransaction;
+      try { tx = db.transaction([AUTHORITY, CASES], mode, { durability: 'strict' }); }
+      catch { reject(new SettlementRefusal('database', 'ConfirmedNotWritten', 'NotSubmitted')); return; }
+      this.transactions.add(tx);
+      let result!: T, ready = false, failure: SettlementRefusal | undefined;
+      const abort = (error: unknown) => {
+        failure ??= error instanceof SettlementRefusal ? error : new SettlementRefusal('database');
+        try { tx.abort(); } catch { /* Invocation does not retire the native transaction. */ }
+      };
+      tx.onerror = () => { failure ??= new SettlementRefusal(tx.error?.name === 'QuotaExceededError' ? 'quota' : 'database'); };
+      tx.onabort = () => {
+        this.transactions.delete(tx);
+        reject(new SettlementRefusal(failure?.cause ?? 'aborted', failure?.outcome === 'Conflict' ? 'Conflict' : 'ConfirmedNotWritten',
+          failure?.outcome === 'Conflict' ? undefined : 'TerminalAbort'));
+      };
+      tx.oncomplete = () => {
+        this.transactions.delete(tx); if (mode === 'readwrite') committed();
+        try {
+          this.current();
+          if (failure || !ready) throw new SettlementRefusal(failure?.cause ?? 'result', mode === 'readwrite' ? 'OutcomeUnknown' : 'Refused');
+          resolve(result);
+        } catch (error) { reject(error); }
+      };
+      try {
+        if (mode === 'readwrite' && tx.durability !== 'strict') settlementFail('durability');
+        for (const name of [AUTHORITY, CASES]) {
+          const store = tx.objectStore(name);
+          if (store.keyPath !== null || store.autoIncrement || store.indexNames.length !== 0) settlementFail('schema');
+        }
+        const guard = (action: () => void) => () => { try { this.current(); action(); } catch (error) { abort(error); } };
+        body(tx, value => { result = value; ready = true; }, guard);
+      } catch (error) { abort(error); }
+    });
+  }
+  private read(tx: IDBTransaction, done: (value: Snapshot | null) => void, guard: (action: () => void) => () => void,
+    id?: string, enrollment = false): void {
+    const ns = this.codec.namespace, store = tx.objectStore(AUTHORITY);
+    const anchor = store.get(`${ns}:anchor`), index = store.get(`${ns}:index`);
+    const keys = tx.objectStore(CASES).getAllKeys(IDBKeyRange.bound(`${ns}:`, `${ns};`, false, true), MAX_SETTLEMENT_CASES + 1);
+    const record = id ? tx.objectStore(CASES).get(`${ns}:${id}`) : null;
+    let pending = record ? 4 : 3;
+    const complete = guard(() => {
+      if (--pending !== 0) return;
+      if (anchor.result === undefined && index.result === undefined && enrollment && keys.result.length === 0) { done(null); return; }
+      if (anchor.result === undefined || index.result === undefined) settlementFail('authority_missing');
+      const aEnvelope = validateSettlementEnvelope(anchor.result, ns), iEnvelope = validateSettlementEnvelope(index.result, ns);
+      const a = this.codec.open(aEnvelope), i = this.codec.open(iEnvelope);
+      if (a.kind !== 'anchor' || i.kind !== 'index' || a.genesis !== i.genesis || a.fingerprint !== this.codec.fingerprint)
+        settlementFail('authority');
+      const expectedKeys = i.entries.map(entry => `${ns}:${entry.id}`);
+      if (keys.result.length !== expectedKeys.length || keys.result.some((key, n) => key !== expectedKeys[n])) settlementFail('index_presence');
+      if (i.entries.reduce((sum, entry) => sum + entry.byteLength, 0) > MAX_WALLET_BYTES) settlementFail('capacity');
+      let value: SettlementCase | null = null, envelope: SettlementEnvelope | null = null;
+      if (id) {
+        const entry = i.entries.find(entry => entry.id === id);
+        if (!!entry !== (record!.result !== undefined)) settlementFail('index_presence');
+        if (entry) {
+          envelope = validateSettlementEnvelope(record!.result, ns);
+          if (envelope.ciphertext.length !== entry.byteLength || settlementEnvelopeDigest(envelope) !== entry.envelopeDigest32)
+            settlementFail('index_digest');
+          const decoded = this.codec.open(envelope);
+          if (decoded.kind !== 'case' || decoded.id !== id || decoded.genesis !== a.genesis) settlementFail('case_identity');
+          value = decoded;
+        }
+      }
+      done({ anchor: a, index: i, indexEnvelope: iEnvelope, record: value, envelope });
+    });
+    anchor.onsuccess = complete; index.onsuccess = complete; keys.onsuccess = complete;
+    if (record) record.onsuccess = complete;
+  }
+  private readSnapshot(db: IDBDatabase, id?: string): Promise<Snapshot> {
+    return this.transaction<Snapshot>(db, 'readonly', (tx, done, guard) => {
+      this.read(tx, value => { if (!value) settlementFail('authority_missing'); done(value); }, guard, id);
+    });
+  }
+  /** Explicit creation only. No observation path creates authority or repairs missing rows. */
+  async enroll(): Promise<void> {
+    let committed = false;
+    await this.locked(true, async db => {
+      const expected = await this.transaction<{ anchor: SettlementEnvelope; index: SettlementEnvelope }>(db, 'readwrite', (tx, done, guard) => {
+        this.read(tx, current => {
+          if (current) settlementFail('already_enrolled');
+          const genesis = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+          const header = { schema: 1 as const, namespace: this.codec.namespace, genesis, revision: 1 };
+          const anchor = this.codec.seal({ ...header, kind: 'anchor', id: 'anchor', fingerprint: this.codec.fingerprint });
+          const index = this.codec.seal({ ...header, kind: 'index', id: 'index', entries: [] });
+          const store = tx.objectStore(AUTHORITY);
+          store.add(anchor, `${this.codec.namespace}:anchor`); store.add(index, `${this.codec.namespace}:index`); done({ anchor, index });
+        }, guard, undefined, true);
+      }, () => { committed = true; });
+      const snapshot = await this.readSnapshot(db);
+      if (snapshot.anchor.genesis !== expected.anchor.genesis || !equal(snapshot.indexEnvelope, expected.index)) settlementFail('readback');
+    }, () => committed);
+  }
+  private async mutate(id: string, change: (snapshot: Snapshot) => SettlementCase): Promise<SettlementCase> {
+    let committed = false;
+    return this.locked(false, async db => {
+      const expected = await this.transaction<SettlementEnvelope>(db, 'readwrite', (tx, done, guard) => {
+        this.read(tx, snapshot => {
+          if (!snapshot) settlementFail('authority_missing');
+          const record = change(snapshot), envelope = this.codec.seal(record);
+          const entries = [...snapshot.index.entries.filter(entry => entry.id !== id),
+            { id, envelopeDigest32: settlementEnvelopeDigest(envelope), byteLength: envelope.ciphertext.length }].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+          if (entries.length > MAX_SETTLEMENT_CASES || entries.reduce((sum, entry) => sum + entry.byteLength, 0) > MAX_WALLET_BYTES)
+            settlementFail('capacity');
+          const index = this.codec.seal({ ...snapshot.index, revision: increment(snapshot.index.revision), entries });
+          tx.objectStore(CASES).put(envelope, `${this.codec.namespace}:${id}`);
+          tx.objectStore(AUTHORITY).put(index, `${this.codec.namespace}:index`); done(envelope);
+        }, guard, id);
+      }, () => { committed = true; });
+      const readback = await this.readSnapshot(db, id);
+      if (!readback.record || !readback.envelope || !equal(readback.envelope, expected)) settlementFail('readback');
+      return readback.record;
+    }, () => committed);
+  }
+  async registerPending(descriptor: string): Promise<SettlementCase> {
+    this.current(); validateSettlementDescriptor(descriptor);
+    const id = settlementCaseId(this.codec.namespace, descriptor);
+    return this.mutate(id, snapshot => {
+      if (snapshot.record) throw new SettlementRefusal('case_exists', 'Conflict');
+      return { schema: 1, kind: 'case', namespace: this.codec.namespace, genesis: snapshot.anchor.genesis,
+        id, revision: 1, descriptor, phase: 'Pending', capsule: null };
+    });
+  }
+  async compareReplace(id: string, expectedRevision: number, expectedCiphertextDigest32: string | null, ciphertext: Uint8Array): Promise<SettlementCase> {
+    this.current(); settlementHash(id); settlementRevision(expectedRevision);
+    if (expectedCiphertextDigest32 !== null) settlementHash(expectedCiphertextDigest32);
+    if (!(ciphertext instanceof Uint8Array) || ciphertext.length < 40 || ciphertext.length > MAX_SETTLEMENT_CAPSULE)
+      return Promise.reject(new SettlementRefusal('capsule_bounds'));
+    const retained = new Uint8Array(ciphertext), next = { ciphertextHex: bytesToHex(retained), digest32: settlementDigest(retained) };
+    return this.mutate(id, snapshot => {
+      const current = snapshot.record;
+      if (!current || current.revision !== expectedRevision || (current.capsule?.digest32 ?? null) !== expectedCiphertextDigest32)
+        throw new SettlementRefusal('revision', 'Conflict');
+      return { ...current, revision: increment(current.revision), phase: 'Ready', capsule: next };
+    });
+  }
+  async readCase(id: string): Promise<SettlementCase> {
+    this.current(); settlementHash(id);
+    const record = await this.observeCase(id);
+    if (!record) settlementFail('case_missing');
+    return record;
+  }
+  /** Null means a positively absent index entry and key under authenticated authority. */
+  async observeCase(id: string): Promise<SettlementCase | null> {
+    this.current(); settlementHash(id);
+    return this.locked(false, async db => (await this.readSnapshot(db, id)).record);
+  }
+  /** Discovery returns retained identities only; native decoding supplies trusted progress. */
+  async list(): Promise<readonly string[]> {
+    this.current(); return this.locked(false, async db => Object.freeze((await this.readSnapshot(db)).index.entries.map(entry => entry.id)));
+  }
+}

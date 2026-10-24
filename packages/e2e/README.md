@@ -294,6 +294,28 @@ service startup, automatic wallet offer discovery and settlement are outside the
 implemented suite. The precise adapter boundaries are owned by
 [swap-core](../../docs/swap-core.md#live-upstream-transport-qualification).
 
+### Native settlement controller regression
+
+The separate `basicswap-native-settlement-wallet.mjs` runner exercises the actual
+wallet keystore, IndexedDB, foreground password approval and Rust/WASM settlement
+controller. Build `swap-core` with `browser-funded-leader-fixtures` and the wallet
+WASM package, then run:
+
+```sh
+node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs \
+  --pkg /absolute/path/to/funded-fixture \
+  --wallet-pkg /absolute/path/to/wallet-wasm \
+  --out /absolute/path/to/new-results-directory --browser chromium
+```
+
+Required source CI runs both Chromium and Firefox. The eleven cases cover sealed
+capsule creation, funding and exact retries after restart, physical MSG4/MSG5
+relay delivery, deposit and claim validation, WOW sweep, fixed refunds, missing
+service capabilities, delayed I/O cleanup and expired operation approval. Each
+case uses a fresh browser profile and loopback sources. The retained peer produces
+a real cryptographic claim; chain observations remain synthetic. A passing result
+qualifies source integration, not a packaged wallet or funded mainnet trade.
+
 ### Required before native swaps are enabled
 
 The following release scenarios are planned and are not implemented by the

@@ -40,6 +40,14 @@ pub(in crate::basicswap) trait LeaderProtocolMessaging:
         payload: &super::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
         rng: &mut dyn CryptoRngCore,
     ) -> super::super::Result<MessageDraft>;
+    #[cfg(feature = "basicswap-funded-leader")]
+    fn prepare_release(
+        &mut self,
+        _payload: &super::leader_settlement::ReservedReleaseEnvelope<'_>,
+        _rng: &mut dyn CryptoRngCore,
+    ) -> super::super::Result<MessageDraft> {
+        Err(super::super::Error("fixed release owner unavailable"))
+    }
     fn guard(&mut self, session: [u8; 32]) -> super::super::Result<u64>;
     fn prepare(
         &mut self,

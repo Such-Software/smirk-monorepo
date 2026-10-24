@@ -140,6 +140,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 scripts/check-shipping-crypto-closure.py
 
+      - name: Funded leader feature boundaries (fundless)
+        run: node scripts/basicswap-funded-leader-wasm.mjs --check-features
+
       - name: cargo check
         run: cargo check --workspace --all-targets
 
@@ -362,6 +365,15 @@ jobs:
           export AR_wasm32_unknown_unknown
           RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-lock-spend/Cargo.toml
           node scripts/basicswap-native-lock-spend-wasm.mjs crates/swap-core/tests/wasm-native-lock-spend/target/wasm32-unknown-unknown/release/basicswap_native_lock_spend_wasm_fixture.wasm target/release/examples/basicswap_native_lock_spend
+
+      - name: Closed funded leader engine and fixed recovery (fundless)
+        run: |
+          ulimit -c 0
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib funded_original_owner
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
+          node scripts/basicswap-funded-leader-wasm.mjs --codec-vector
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
 
       - name: BasicSwap reference compatibility (fundless)
         env:
@@ -694,6 +706,22 @@ jobs:
           node --input-type=module -e 'const root=process.cwd();const {artifacts,bundle}=await import("file://"+root+"/packages/e2e/scripts/basicswap-protocol-owner.mjs");const pkg=root+"/target/basicswap-historical-fixture",wallet=root+"/crates/smirk-wasm/pkg";process.chdir(root+"/packages/e2e");await bundle(pkg,wallet,await artifacts(pkg,wallet),{recovery:true,continuation:true,leaderPreparation:true});'
           # One Chromium case waits for the genuine original cutoff. Other restarts test immediate fault boundaries.
           node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-historical-fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --prepared-recovery
+
+      - name: Native settlement controller (fundless Chromium and Firefox)
+        timeout-minutes: 20
+        run: |
+          ulimit -c 0
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          cargo +1.97.1 build --locked --release -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-funded-product target/wasm32-unknown-unknown/release/swap_core.wasm
+          node scripts/basicswap-funded-leader-wasm.mjs --prior-product target/basicswap-historical-product/swap_core_bg.wasm --product target/basicswap-funded-product/swap_core_bg.wasm
+          cargo +1.97.1 build --locked --release -p swap-core --no-default-features --features browser-funded-leader-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-funded-fixture target/wasm32-unknown-unknown/release/swap_core.wasm
+          node scripts/basicswap-funded-leader-wasm.mjs --prior-product target/basicswap-historical-product/swap_core_bg.wasm --product target/basicswap-funded-product/swap_core_bg.wasm --fixture target/basicswap-funded-fixture/swap_core_bg.wasm --output "$RUNNER_TEMP/basicswap-funded-wasm-artifacts.json"
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$PWD/target/basicswap-funded-fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-chromium" --browser chromium
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$PWD/target/basicswap-funded-fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-firefox" --browser firefox
 
       - name: BasicSwap browser E2E suite (fundless)
         run: |

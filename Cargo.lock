@@ -4527,6 +4527,8 @@ dependencies = [
  "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wownero-base58",
+ "wownero-wallet",
  "zeroize",
 ]
 

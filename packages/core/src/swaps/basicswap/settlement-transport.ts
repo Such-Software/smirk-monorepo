@@ -1,0 +1,254 @@
+/** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
+import type { SmirkApi } from '../../api/index';
+import type { ApiResponse, BoundedReadOptions } from '../../api/client';
+
+export interface SettlementTransportScope {
+  readonly client: SmirkApi;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  trackTerminal(terminal: Promise<void>): void;
+}
+interface TrackedRead extends BoundedReadOptions { readonly trackTerminal: (terminal: Promise<void>) => void; wasTracked(): boolean }
+export interface LtcEvidenceRequest {
+  lock_txid: string; lock_script_pubkey: string; refund_txid: string;
+  refund_script_pubkey: string; claim_txid: string;
+  prior_tip_height?: string; prior_tip_hash?: string;
+}
+export interface LtcHeaderSample { height: string; hex: string }
+interface LtcInclusion { height: string; header: string; block_hash: string; position: string; merkle: string[] }
+export interface LtcTransactionEvidence { transaction: string; raw: string; inclusion: LtcInclusion | null; birth_previous_headers: LtcHeaderSample[] }
+interface LtcUnspent { script_pubkey: string; rows: Array<{ transaction: string; index: string; value: string; height: string }> }
+export interface LtcChainEvidence {
+  schema_version: 1; source_id: string;
+  tip: { height: string; hash: string; headers: LtcHeaderSample[] };
+  prior_anchor: { height: string; hash: string; hex: string } | null;
+  lock: LtcTransactionEvidence | null; refund: LtcTransactionEvidence | null; claim: LtcTransactionEvidence | null;
+  unspent: { lock: LtcUnspent; refund: LtcUnspent };
+}
+export interface WowEvidenceRequest { transaction: string; prior_tip_height?: number; ring_indices?: number[] }
+export interface WowChainEvidence {
+  schema_version: 1; transaction: string; transaction_blob: string; inclusion_height: number;
+  output_indices: number[]; tip_height: number; tip_hash: string;
+  blocks: Array<{ height: number; hash: string; blob: string }>;
+  outputs: Array<{ global_index: number; key: string; commitment: string; transaction: string; height: number; unlocked_report: boolean }>;
+  ring: WowChainEvidence['outputs'];
+}
+export interface WowSwapWatchAcknowledgement {
+  preparation_digest: string; address: string; restore_origin: number; start_height: number;
+  scanned_height: number; tip_height: number; tip_hash: string; registration_id?: string;
+}
+export interface SettlementWowWatchRequest {
+  preparation_digest: string; address: string; joint_view_key: Uint8Array;
+  restore_origin: number; restore_pow_nonce?: number;
+}
+interface WowApi {
+  registerWowSwapWatch(request: Omit<SettlementWowWatchRequest, 'joint_view_key'> & { joint_view_key: string }, read: TrackedRead): Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
+  getWowEvidence(request: WowEvidenceRequest, read: TrackedRead): Promise<ApiResponse<WowChainEvidence>>;
+}
+export type SettlementDispatchKind = 'msg4' | 'msg5' | 'refund' | 'refund-spend' | 'wow-sweep';
+export interface SettlementDispatchResult { schema: 1; kind: SettlementDispatchKind; localId: string; outcome: 'submitted' | 'unknown' }
+const MAX_SOURCE = 8 * 1024 * 1024;
+const MAX_EVENT = 72 * 1024;
+const wallClock = Date.now.bind(Date);
+function frameLive(expiration: bigint): boolean { const now=wallClock(); return Number.isSafeInteger(now)&&now>=0&&BigInt(Math.floor(now/1000))<expiration; }
+const failure = <T>(): ApiResponse<T> => ({ error: 'Settlement transport unavailable', code: 'SETTLEMENT_UNKNOWN' });
+const hex = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max * 2 && v.length % 2 === 0 && /^[0-9a-f]+$/.test(v);
+const hash = (v: unknown): v is string => typeof v === 'string' && v.length === 64 && hex(v, 32);
+const decimal = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(v) && BigInt(v) <= 18446744073709551615n;
+const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+function object(v: unknown, keys: readonly string[]): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k)) && keys.every(k => Object.hasOwn(v, k));
+}
+function check(scope: SettlementTransportScope): void {
+  scope.assertCurrent();
+  if (scope.signal.aborted || scope.client.getWalletApiStyle() !== 'namespaced') throw new Error('Settlement scope unavailable');
+}
+function limits(scope: SettlementTransportScope, maxResponseBytes: number): TrackedRead {
+  let tracked = false, release!: () => void;
+  // If a stale SDK silently ignores terminal tracking, quiescence stays unknown.
+  scope.trackTerminal(new Promise<void>(resolve => { release = resolve; }));
+  return { signal: scope.signal, timeoutMs: 10_000, maxResponseBytes,
+    assertCurrent: () => check(scope), wasTracked: () => tracked,
+    trackTerminal: terminal => { tracked = true; scope.trackTerminal(terminal); void terminal.then(release, release); } };
+}
+function toHex(bytes: Uint8Array): string { return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); }
+async function post<T>(scope: SettlementTransportScope, path: string, body: object, cap: number): Promise<ApiResponse<T>> {
+  try {
+    check(scope);
+    const read = limits(scope, cap);
+    const response = await scope.client.request<T>(path, { method: 'POST', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify(body), boundedRead: read });
+    check(scope);
+    return response.error || !read.wasTracked() ? failure() : response;
+  } catch { return failure(); }
+}
+function samples(v: unknown, count: number): v is LtcHeaderSample[] {
+  return Array.isArray(v) && v.length === count && v.every(r => object(r, ['height', 'hex']) && decimal(r.height) && typeof r.hex === 'string' && r.hex.length === 160 && hex(r.hex, 80));
+}
+function tx(v: unknown, expected: string, birth: boolean): boolean {
+  if (v === null) return true;
+  if (!object(v, ['transaction', 'raw', 'inclusion', 'birth_previous_headers']) || v.transaction !== expected || !hex(v.raw, 100_000)) return false;
+  if (v.inclusion === null) return samples(v.birth_previous_headers, 0);
+  const i = v.inclusion;
+  return object(i, ['height', 'header', 'block_hash', 'position', 'merkle']) && decimal(i.height) &&
+    typeof i.header === 'string' && i.header.length === 160 && hex(i.header, 80) && hash(i.block_hash) && decimal(i.position) &&
+    Array.isArray(i.merkle) && i.merkle.length <= 32 && i.merkle.every(hash) && samples(v.birth_previous_headers, birth ? 11 : 0);
+}
+function unspent(v: unknown, script: string): boolean {
+  return object(v, ['script_pubkey', 'rows']) && v.script_pubkey === script && Array.isArray(v.rows) && v.rows.length <= 256 &&
+    v.rows.every(row => object(row, ['transaction', 'index', 'value', 'height']) && hash(row.transaction) && decimal(row.index) && decimal(row.value) && decimal(row.height));
+}
+function ltcResponse(v: unknown, request: LtcEvidenceRequest): v is LtcChainEvidence {
+  if (!object(v, ['schema_version', 'source_id', 'tip', 'prior_anchor', 'lock', 'refund', 'claim', 'unspent']) || v.schema_version !== 1 || !hash(v.source_id)) return false;
+  const tip = v.tip, anchor = v.prior_anchor;
+  return object(tip, ['height', 'hash', 'headers']) && decimal(tip.height) && hash(tip.hash) && samples(tip.headers, 11) &&
+    (request.prior_tip_height === undefined ? anchor === null : object(anchor, ['height', 'hash', 'hex']) && anchor.height === request.prior_tip_height && anchor.hash === request.prior_tip_hash && typeof anchor.hex === 'string' && anchor.hex.length === 160 && hex(anchor.hex, 80)) &&
+    tx(v.lock, request.lock_txid, true) && tx(v.refund, request.refund_txid, true) && tx(v.claim, request.claim_txid, false) &&
+    object(v.unspent, ['lock', 'refund']) && unspent(v.unspent.lock, request.lock_script_pubkey) && unspent(v.unspent.refund, request.refund_script_pubkey);
+}
+export async function readSettlementLtcEvidence(scope: SettlementTransportScope, request: LtcEvidenceRequest): Promise<ApiResponse<LtcChainEvidence>> {
+  const r = { lock_txid: request.lock_txid, lock_script_pubkey: request.lock_script_pubkey, refund_txid: request.refund_txid,
+    refund_script_pubkey: request.refund_script_pubkey, claim_txid: request.claim_txid,
+    ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
+    ...(request.prior_tip_hash === undefined ? {} : { prior_tip_hash: request.prior_tip_hash }) };
+  if (![r.lock_txid, r.refund_txid, r.claim_txid].every(hash) || new Set([r.lock_txid, r.refund_txid, r.claim_txid]).size !== 3 ||
+      ![r.lock_script_pubkey, r.refund_script_pubkey].every(s => typeof s === 'string' && s.length === 68 && s.startsWith('0020') && hex(s, 34)) ||
+      r.lock_script_pubkey === r.refund_script_pubkey || (r.prior_tip_height === undefined) !== (r.prior_tip_hash === undefined) ||
+      (r.prior_tip_height !== undefined && !decimal(r.prior_tip_height)) || (r.prior_tip_hash !== undefined && !hash(r.prior_tip_hash))) return failure();
+  const response = await post<unknown>(scope, '/wallet/utxo/ltc_evidence', r, MAX_SOURCE);
+  try { check(scope); return ltcResponse(response.data, r) ? { data: response.data } : failure(); } catch { return failure(); }
+}
+export async function registerSettlementWowWatch(scope: SettlementTransportScope, request: SettlementWowWatchRequest): Promise<ApiResponse<WowSwapWatchAcknowledgement>> {
+  try {
+    check(scope);
+    if (!(request.joint_view_key instanceof Uint8Array) || request.joint_view_key.length !== 32) return failure();
+    const r = { preparation_digest: request.preparation_digest, address: request.address,
+      joint_view_key: toHex(request.joint_view_key), restore_origin: request.restore_origin,
+      ...(request.restore_pow_nonce === undefined ? {} : { restore_pow_nonce: request.restore_pow_nonce }) };
+    const api = scope.client as unknown as WowApi;
+    if (typeof api.registerWowSwapWatch !== 'function') return failure();
+    const read = limits(scope, 4096);
+    const response = await api.registerWowSwapWatch(r, read);
+    check(scope);
+    const a = response.data;
+    if (!read.wasTracked() || response.error || !a || a.preparation_digest !== r.preparation_digest || a.address !== r.address || a.restore_origin !== r.restore_origin ||
+        !integer(a.start_height) || !integer(a.scanned_height) || !integer(a.tip_height) || a.start_height > r.restore_origin ||
+        a.scanned_height < r.restore_origin || a.scanned_height > a.tip_height || !hash(a.tip_hash)) return failure();
+    return response;
+  } catch { return failure(); }
+  finally { if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
+}
+export async function readSettlementWowEvidence(scope: SettlementTransportScope, request: WowEvidenceRequest): Promise<ApiResponse<WowChainEvidence>> {
+  try {
+    check(scope); const api = scope.client as unknown as WowApi;
+    if (typeof api.getWowEvidence !== 'function') return failure();
+    const r = { transaction: request.transaction, ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
+      ...(request.ring_indices === undefined ? {} : { ring_indices: request.ring_indices.slice() }) };
+    const read = limits(scope, MAX_SOURCE);
+    const result = await api.getWowEvidence(r, read); check(scope);
+    return !read.wasTracked() || result.error || result.data?.transaction !== r.transaction ? failure() : result;
+  } catch { return failure(); }
+}
+/** Existing weighted LWS sampling, only before native durable sweep preparation. */
+export async function sampleSettlementWowRingIndices(scope: SettlementTransportScope, realGlobalIndex: number): Promise<ApiResponse<{ ring_indices: number[] }>> {
+  if (!integer(realGlobalIndex)) return failure();
+  const response = await post<{ asset: string; amount_outs: Array<{ amount: string; outputs: Array<{ global_index: number }> }> }>(
+    scope, '/wallet/lws/random_outs', { asset: 'wow', count: 21, amounts: ['0'] }, 64 * 1024);
+  try {
+    check(scope);
+    const data = response.data;
+    if (!data || data.asset !== 'wow' || !Array.isArray(data.amount_outs) || data.amount_outs.length !== 1) return failure();
+    const group = data.amount_outs[0];
+    if (!group || group.amount !== '0' || !Array.isArray(group.outputs) || group.outputs.length !== 21 ||
+        !group.outputs.every(row => row !== null && typeof row === 'object' && integer(row.global_index) && row.global_index !== realGlobalIndex)) return failure();
+    const indices = group.outputs.map(row => row.global_index);
+    if (new Set(indices).size !== indices.length) return failure();
+    indices.push(realGlobalIndex); indices.sort((a, b) => a - b);
+    return { data: { ring_indices: indices } };
+  } catch { return failure(); }
+}
+export async function broadcastSettlementLtc(scope: SettlementTransportScope, wire: Uint8Array, localId: string): Promise<ApiResponse<{ txid: string }>> {
+  if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > 100_000 || !hash(localId)) return failure();
+  const result = await post<{ txid: string }>(scope, '/wallet/utxo/broadcast', { asset: 'ltc', tx_hex: toHex(wire) }, 4096);
+  return result.data?.txid === localId ? result : failure();
+}
+export async function broadcastSettlementWow(scope: SettlementTransportScope, wire: Uint8Array): Promise<ApiResponse<{ ok: true }>> {
+  if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > 1_000_000) return failure();
+  const result = await post<{ ok: true }>(scope, '/wallet/lws/submit_tx', { asset: 'wow', tx_hex: toHex(wire) }, 4096);
+  return result.data?.ok === true ? result : failure();
+}
+function relayUrl(value: string): boolean {
+  try {
+    if (value.length > 2048) return false;
+    const url = new URL(value);
+    if (url.username || url.password || url.hash || url.search) return false;
+    return url.protocol === 'wss:' || (url.protocol === 'ws:' &&
+      (url.hostname === '127.0.0.1' && /^ws:\/\/127\.0\.0\.1(?=[:/]|$)/.test(value) || url.hostname === '[::1]' && value.startsWith('ws://[::1]')));
+  } catch { return false; }
+}
+function publishOne(scope: SettlementTransportScope, url: string, frame: string, eventId: string, expiration: bigint): Promise<boolean> {
+  let terminalResolve!: () => void;
+  const terminal = new Promise<void>(resolve => { terminalResolve = resolve; });
+  scope.trackTerminal(terminal);
+  return new Promise(resolve => {
+    let socket: WebSocket | undefined, finished = false;
+    const timer = setTimeout(() => finish(false), 10_000);
+    const revoke = () => finish(false);
+    const finish = (submitted: boolean) => {
+      if (finished) return; finished = true; clearTimeout(timer);
+      scope.signal.removeEventListener('abort', revoke);
+      try { socket?.close(); } catch { /* A missing close event remains nonterminal. */ }
+      if (!socket) terminalResolve();
+      resolve(submitted);
+    };
+    try {
+      check(scope); scope.signal.addEventListener('abort', revoke, { once: true });
+      socket = new WebSocket(url);
+      socket.addEventListener('close', () => { terminalResolve(); finish(false); });
+      socket.addEventListener('error', () => finish(false));
+      socket.addEventListener('open', () => {
+        try { check(scope); if (!frameLive(expiration)) { finish(false); return; } if (!finished) socket!.send(frame); } catch { finish(false); }
+      });
+      socket.addEventListener('message', event => {
+        if (finished) return;
+        try {
+          check(scope);
+          if (typeof event.data !== 'string' || event.data.length > 4096) { finish(false); return; }
+          const response: unknown = JSON.parse(event.data);
+          if (Array.isArray(response) && response[0] === 'OK' && response[1] === eventId && response[2] === true) finish(true);
+          else if (Array.isArray(response) && response[0] === 'OK' && response[1] === eventId) finish(false);
+        } catch { finish(false); }
+      });
+    } catch { finish(false); }
+  });
+}
+export async function dispatchSettlementWire(scope: SettlementTransportScope, kind: SettlementDispatchKind, wire: Uint8Array, localId: string,
+  relayUrls: readonly string[] = []): Promise<SettlementDispatchResult> {
+  const result: SettlementDispatchResult = { schema: 1, kind, localId, outcome: 'unknown' };
+  try {
+    check(scope);
+    if (!hash(localId)) return result;
+    if (kind === 'refund' || kind === 'refund-spend') {
+      if ((await broadcastSettlementLtc(scope, wire, localId)).data) result.outcome = 'submitted';
+    } else if (kind === 'wow-sweep') {
+      if ((await broadcastSettlementWow(scope, wire)).data) result.outcome = 'submitted';
+    } else if (kind === 'msg4' || kind === 'msg5') {
+      if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > MAX_EVENT || relayUrls.length < 1 || relayUrls.length > 3 ||
+          !relayUrls.every(relayUrl) || new Set(relayUrls.map(v => new URL(v).href)).size !== relayUrls.length) return result;
+      const eventJson = new TextDecoder('utf-8', { fatal: true }).decode(wire);
+      const event: unknown = JSON.parse(eventJson);
+      if (!event || typeof event !== 'object' || Array.isArray(event)) return result;
+      const e = event as Record<string, unknown>;
+      if (e.id !== localId || !hash(e.pubkey) || !hex(e.sig, 64) || e.sig.length !== 128 || e.kind !== 4859 ||
+          !integer(e.created_at) || typeof e.content !== 'string' || !Array.isArray(e.tags) ||
+          !e.tags.some(tag => Array.isArray(tag) && tag[0] === 't' && tag[1] === 'bsx')) return result;
+      const expirations=e.tags.filter(tag=>Array.isArray(tag)&&tag[0]==='expiration');
+      if(expirations.length!==1||!Array.isArray(expirations[0])||expirations[0].length!==2||!decimal(expirations[0][1]))return result;
+      const expiration=BigInt(expirations[0][1]);if(!frameLive(expiration))return result;
+      const frame = '["EVENT",' + eventJson + ']';
+      const replies = await Promise.all(relayUrls.map(url => publishOne(scope, url, frame, localId, expiration)));
+      if (replies.some(Boolean)) result.outcome = 'submitted';
+    }
+    check(scope); return result;
+  } catch { return { ...result, outcome: 'unknown' }; }
+}

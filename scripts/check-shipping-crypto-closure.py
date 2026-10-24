@@ -181,6 +181,9 @@ def selections(root: Path) -> tuple[Selection, ...]:
         for suffix, features in (("native-union", ("basicswap-native-lock-spend", "browser-owned-leader-continuation")),
                                  ("recovery-union", ("basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery"))):
             member("swap-" + target + "-" + suffix, "swap-core", "crates/swap-core/Cargo.toml", target, features, CURVES)
+        funded = "browser-funded-leader" if target == WASM else "basicswap-funded-leader"
+        member("swap-" + target + "-funded", "swap-core", "crates/swap-core/Cargo.toml", target,
+               (funded,), CURVES | {"wownero-wallet"})
     actual = {path.parent.name for path in (root / "crates/swap-core/tests").glob("wasm-*/Cargo.toml")}
     if actual != set(FIXTURES):
         raise Refusal("standalone WASM fixture inventory is missing or unadmitted")

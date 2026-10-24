@@ -1,5 +1,6 @@
 /** Wallet-wide LTC holds and exact, single-attempt signed intents. Installation is closed. */
 import { sha256 } from '@noble/hashes/sha256';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { Address, OutScript, Script, Transaction, p2wpkh } from '@scure/btc-signer';
 import { WalletKeystore, type UnlockedWallet, type WalletLtcLedgerCodec } from '../keystore';
@@ -7,7 +8,8 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type Storage
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
-import { consumeCreatedLeaderBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
+import type { BoundedReadOptions } from '../api/client';
+import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;
@@ -169,6 +171,26 @@ export function validateSignedLtcPlan(plan: LtcSpendPlan, wire: string): {
     return fail('invalid_signed_wire');
   }
 }
+/** Verify each actual SIGHASH_ALL witness as well as the immutable native funding target. */
+export function validateSignedProtocolLtcPlan(plan: LtcSpendPlan, wire: string, unsignedLockTxid: string): { txid: string; wireDigest: string } {
+  const actual = validateSignedLtcPlan(plan, wire);
+  if (!HEX32.test(unsignedLockTxid) || actual.txid !== unsignedLockTxid) return fail('protocol_funding_txid');
+  try {
+    const tx = Transaction.fromRaw(hexToBytes(wire), { allowUnknownOutputs: true });
+    for (let n = 0; n < plan.inputs.length; n++) {
+      const expected = plan.inputs[n]!, witness = tx.getInput(n).finalScriptWitness!;
+      const signature = witness[0]!, publicKey = witness[1]!;
+      if (signature.length < 9 || signature.length > 73 || signature[signature.length - 1] !== 1
+        || publicKey.length !== 33) return fail('protocol_funding_signature');
+      const scriptCode = Script.encode(['DUP', 'HASH160', hexToBytes(expected.ownerScript).subarray(2), 'EQUALVERIFY', 'CHECKSIG']);
+      const sighash = tx.preimageWitnessV0(n, scriptCode, 1, BigInt(expected.valueAtoms));
+      if (!secp256k1.verify(signature.subarray(0, -1), sighash, publicKey, { format: 'der', lowS: true, prehash: false }))
+        return fail('protocol_funding_signature');
+    }
+    return actual;
+  } catch (error) { if (error instanceof LtcLedgerRefusal) throw error; return fail('protocol_funding_signature'); }
+}
+
 export type LedgerOperationState = 'ReservedUnsigned' | 'ExactBroadcastIntent' | 'Submitted' | 'Unknown' | 'Consumed' | 'ReleasedBeforeIntent';
 interface RoutingAuthority {
   session: string;
@@ -198,6 +220,7 @@ interface StoredProtocolReservation {
 interface StoredOperation {
   authority: RoutingAuthority;
   protocol?: StoredProtocolReservation;
+  funding?: Readonly<{ capsuleDigest32: string; authorityHistory32: string; unsignedLockTxid: string }>;
   id: string;
   state: LedgerOperationState;
   plan: LtcSpendPlan;
@@ -272,6 +295,20 @@ export function validateLtcLedgerSnapshot(value: unknown, namespace: string): Wa
       if (actual.txid !== o.txid || actual.wireDigest !== o.wireDigest)
         return fail('invalid_record');
     }
+    // Match the existing operation encoding exactly; adoption rows retain their own established encoding.
+    const retainedAuthority: RoutingAuthority = { session: a.session, generation: a.generation,
+      providerGeneration: a.providerGeneration, clientGeneration: a.clientGeneration, url: a.url, dialect: a.dialect,
+      fence: a.fence, reservationRevision: a.reservationRevision, validUntil: a.validUntil };
+    let funding: StoredOperation['funding'];
+    if (Object.hasOwn(o, 'funding')) {
+      const f = plain(o.funding);
+      if (Object.keys(f).length !== 3 || !HEX32.test(String(f.capsuleDigest32)) || !HEX32.test(String(f.authorityHistory32))
+        || !HEX32.test(String(f.unsignedLockTxid)) || !protocol || !intent || f.unsignedLockTxid !== o.txid
+        || !protocolAuthorityIncludes({authority:retainedAuthority,protocol},String(f.authorityHistory32))) return fail('protocol_funding_association');
+      validateSignedProtocolLtcPlan(plan, o.wire as string, f.unsignedLockTxid as string);
+      funding = Object.freeze({ capsuleDigest32: f.capsuleDigest32 as string, authorityHistory32: f.authorityHistory32 as string,
+        unsignedLockTxid: f.unsignedLockTxid as string });
+    } else if (protocol && intent) return fail('protocol_funding_association');
     if (o.state !== 'ReleasedBeforeIntent')
       for (const input of plan.inputs) {
         const id = `${input.txid}:${input.vout}`;
@@ -280,9 +317,7 @@ export function validateLtcLedgerSnapshot(value: unknown, namespace: string): Wa
         holds.add(id);
       }
     return {
-      authority: {
-        session: a.session as string, generation: a.generation as number, providerGeneration: a.providerGeneration as number, clientGeneration: a.clientGeneration as number, url: a.url as string, dialect: a.dialect as RoutingAuthority['dialect'], fence: a.fence as string, reservationRevision: a.reservationRevision as number, validUntil: a.validUntil as number
-      }, ...(protocol ? { protocol } : {}), id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
+      authority: retainedAuthority, ...(protocol ? { protocol } : {}), ...(funding ? { funding } : {}), id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
     };
   });
   const result: WalletLtcLedgerSnapshot = {
@@ -575,6 +610,14 @@ export interface LtcSpendOperation {
   }>;
   releaseBeforeIntent(): Promise<void>;
 }
+export interface ProtocolFundingOperation {
+  readonly id: string; readonly planDigest: string; readonly unsignedLockTxid: string;
+  signAndSubmit(sign: (plan: LtcSpendPlan) => string): Promise<{ ok: boolean; txid: string; error?: string }>;
+}
+export interface ProtocolFundingRetryOperation {
+  readonly id:string;readonly planDigest:string;readonly unsignedLockTxid:string;
+  submitExact():Promise<{ok:boolean;txid:string;error?:string}>;
+}
 export interface ProtocolUnsignedRef {
   readonly operationId: string;
   readonly planDigest: string;
@@ -622,6 +665,8 @@ export interface LtcSpendLease {
   excludedInputs(): ReadonlySet<string>;
   reserve(plan: LtcSpendPlan): Promise<LtcSpendOperation>;
   reserveProtocolUnsigned(binding: CreatedLeaderBinding): ProtocolUnsignedReservation;
+  reserveProtocolFunding(binding: NativePreparedFundingBinding): ProtocolFundingOperation;
+  reserveProtocolFundingRetry(binding:NativeExactFundingRetryBinding):ProtocolFundingRetryOperation;
   adoptProtocolUnsigned(reference: ProtocolUnsignedRef): Promise<ProtocolUnsignedReceipt>;
   close(): Promise<void>;
 }
@@ -659,7 +704,16 @@ async function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
 }
 class Session {
   private tail: Promise<unknown> = Promise.resolve();
-  constructor(readonly codec: WalletLtcLedgerCodec, readonly database: Database, private record: WalletLtcLedgerEnvelope, private state: WalletLtcLedgerSnapshot, private current: () => void) { }
+  private readonly fundingAbort = new AbortController();
+  private readonly fundingIo = new Set<Promise<void>>();
+  private readonly stopFunding = () => this.fundingAbort.abort();
+  constructor(readonly codec: WalletLtcLedgerCodec, readonly database: Database, private record: WalletLtcLedgerEnvelope,
+    private state: WalletLtcLedgerSnapshot, private current: () => void,
+    private readonly fundingRoute: { url: string; dialect: 'flat' | 'namespaced'; signal: AbortSignal;
+      broadcast: (wire: string, read: BoundedReadOptions) => ReturnType<LtcSpendLease['provider']['broadcast']> }) {
+    fundingRoute.signal.addEventListener('abort', this.stopFunding, { once: true });
+    if (fundingRoute.signal.aborted) this.stopFunding();
+  }
   excluded(): Set<string> { return new Set(this.state.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
   private mutate(change: (s: WalletLtcLedgerSnapshot) => void): Promise<void> {
     const work = this.tail.then(async () => {
@@ -738,6 +792,94 @@ class Session {
     } catch (error) { identity.uncertain = true; throw error; }
     finally { identity.busy = false; }
   }
+  reserveProtocolFunding(binding: NativePreparedFundingBinding, lease: LtcSpendLease): ProtocolFundingOperation {
+    this.current();
+    return this.protocolFunding(consumeNativeFundingBinding(binding,lease),true);
+  }
+  reserveProtocolFundingRetry(binding:NativeExactFundingRetryBinding,lease:LtcSpendLease):ProtocolFundingRetryOperation {
+    this.current();const retry=consumeExactFundingRetry(binding,lease);
+    const retained=this.state.operations.find(row=>row.id===retry.operationId);
+    if(!retained?.funding||!retained.attempted||!retained.wire||!['ExactBroadcastIntent','Submitted','Unknown'].includes(retained.state))return fail('exact_intent_required');
+    const operation=this.protocolFunding(Object.freeze({...retry,plan:validateLtcSpendPlan(retained.plan)}),false);
+    return Object.freeze({id:operation.id,planDigest:operation.planDigest,unsignedLockTxid:operation.unsignedLockTxid,
+      submitExact:()=>operation.signAndSubmit(()=>fail('funding_retry_cannot_sign'))});
+  }
+  private protocolFunding(native:ReturnType<typeof consumeNativeFundingBinding>,allowSignature:boolean):ProtocolFundingOperation {
+    const check = () => { this.current(); native.assertCurrent(); };
+    const operation = () => {
+      check();
+      const op = this.state.operations.find(row => row.id === native.operationId);
+      if (!op || !op.protocol || op.state === 'ReleasedBeforeIntent' || op.state === 'Consumed'
+        || op.planDigest !== native.planDigest || digest(encode(op.plan)) !== native.planDigest
+        || digest(encode(op.plan)) !== digest(encode(native.plan))
+        || digest(encode(op.protocol.association)) !== digest(encode(native.association))
+        || !protocolAuthorityIncludes(op,native.authorityHistory))
+        return fail('protocol_funding_association');
+      if (op.funding && (op.funding.capsuleDigest32 !== native.capsuleDigest32
+        || op.funding.authorityHistory32 !== native.authorityHistory || op.funding.unsignedLockTxid !== native.unsignedLockTxid))
+        return fail('protocol_funding_association');
+      if (op.authority.url !== this.fundingRoute.url || op.authority.dialect !== this.fundingRoute.dialect)
+        return fail('routing_changed');
+      return op;
+    };
+    const admitted = operation(), plan = validateLtcSpendPlan(admitted.plan);
+    let used = false;
+    return Object.freeze({ id: admitted.id, planDigest: admitted.planDigest, unsignedLockTxid: native.unsignedLockTxid,
+      signAndSubmit: async (sign: (plan: LtcSpendPlan) => string) => {
+        check(); if (used) return fail('submission_already_reserved'); used = true;
+        let op = operation();
+        let wire: string;
+        if (op.attempted) {
+          if (!op.wire || !op.funding || !['ExactBroadcastIntent', 'Submitted', 'Unknown'].includes(op.state))
+            return fail('intent_retained');
+          wire = op.wire;
+        } else {
+          if (!allowSignature || op.state !== 'ReservedUnsigned' || op.funding || typeof sign !== 'function') return fail('intent_retained');
+          // The fixed caller signs only this frozen plan. No transaction leaves before exact readback.
+          wire = sign(plan); check();
+          const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
+          if (actual.txid !== native.unsignedLockTxid) return fail('protocol_funding_txid');
+          await this.mutate(snapshot => {
+            check(); const retained = snapshot.operations.find(row => row.id === native.operationId);
+            if (!retained || !retained.protocol || retained.state !== 'ReservedUnsigned' || retained.attempted || retained.funding
+              || retained.planDigest !== native.planDigest
+              || !protocolAuthorityIncludes(retained,native.authorityHistory))
+              return fail('intent_retained');
+            Object.assign(retained, { state: 'ExactBroadcastIntent', attempted: true, wire,
+              txid: actual.txid, wireDigest: actual.wireDigest,
+              funding: { capsuleDigest32: native.capsuleDigest32, authorityHistory32: native.authorityHistory,
+                unsignedLockTxid: native.unsignedLockTxid } });
+          });
+          check(); op = operation();
+        }
+        const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
+        if (actual.txid !== native.unsignedLockTxid || actual.txid !== op.txid || actual.wireDigest !== op.wireDigest
+          || wire !== op.wire) return fail('intent_retained');
+        check(); let submitted = false;
+        try {
+          const response = await this.fundingRoute.broadcast(wire, {
+            signal: this.fundingAbort.signal, timeoutMs: 10000, maxResponseBytes: 4096, assertCurrent: check,
+            trackTerminal: terminal => {
+              this.fundingIo.add(terminal);
+              void terminal.then(() => this.fundingIo.delete(terminal), () => this.fundingIo.delete(terminal));
+            },
+          });
+          check(); submitted = !response.error && response.data?.txid === actual.txid;
+        } catch { /* Every uncertain submission retains the identical signed intent and all inputs. */ }
+        try {
+          await bounded(this.mutate(snapshot => {
+            check(); const retained = snapshot.operations.find(row => row.id === native.operationId);
+            if (!retained?.funding || !retained.attempted || retained.wire !== wire || retained.txid !== actual.txid
+              || retained.wireDigest !== actual.wireDigest || retained.funding.capsuleDigest32 !== native.capsuleDigest32)
+              return fail('intent_retained');
+            retained.state = submitted ? 'Submitted' : 'Unknown';
+          }), 10000);
+        } catch { return { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' }; }
+        return submitted ? { ok: true, txid: actual.txid }
+          : { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' };
+      },
+    });
+  }
   async reserve(input: LtcSpendPlan, broadcast: (wire: string) => ReturnType<LtcSpendLease['provider']['broadcast']>, authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): Promise<LtcSpendOperation> {
     const plan = validateLtcSpendPlan(input), id = randomID(), planDigest = digest(encode(plan));
     await this.mutate(s => {
@@ -808,7 +950,13 @@ class Session {
       },
     });
   }
-  async close(): Promise<void> { await this.tail.catch(() => { }); await this.database.close(); }
+  async close(): Promise<void> {
+    this.stopFunding();
+    await this.tail.catch(() => { });
+    while (this.fundingIo.size > 0) await Promise.allSettled([...this.fundingIo]);
+    this.fundingRoute.signal.removeEventListener('abort', this.stopFunding);
+    await this.database.close();
+  }
 }
 interface BookInstallationGrant {
   readonly storage: PlatformStorage;
@@ -836,6 +984,7 @@ export class WalletLtcSpendGate {
     try {
       const provider = chainProviders.utxo('ltc'), epoch = utxoProviderGeneration(chainProviders, 'ltc'), binding = smirkBackendBinding(provider);
       const broadcastMethod = provider.broadcast;
+      const fundingMethod = binding?.client.broadcastTx;
       const broadcast = (wire: string) => broadcastMethod.call(provider, wire);
       const sessionId = randomID(), generation = this.owner.captureSessionGeneration();
       const client = binding?.client, url = client?.getBaseUrl(), dialect = client?.getWalletApiStyle(), clientEpoch = client?.getBackendGeneration();
@@ -855,7 +1004,7 @@ export class WalletLtcSpendGate {
             return fail('spend_expired');
           last = now;
           lastMono = nowMono;
-          if (provider.asset !== 'ltc' || smirkBackendBinding(provider) !== binding || provider.broadcast !== broadcastMethod || chainProviders.utxo('ltc') !== provider || utxoProviderGeneration(chainProviders, 'ltc') !== epoch || (client && (client.getBaseUrl() !== url || client.getWalletApiStyle() !== dialect || client.getBackendGeneration() !== clientEpoch || smirkBackendBinding(provider)?.client !== client)))
+          if (provider.asset !== 'ltc' || smirkBackendBinding(provider) !== binding || provider.broadcast !== broadcastMethod || chainProviders.utxo('ltc') !== provider || utxoProviderGeneration(chainProviders, 'ltc') !== epoch || (client && (client.getBaseUrl() !== url || client.getWalletApiStyle() !== dialect || client.getBackendGeneration() !== clientEpoch || client.broadcastTx !== fundingMethod || smirkBackendBinding(provider)?.client !== client)))
             return fail('routing_changed');
         }
         catch (error) {
@@ -897,7 +1046,8 @@ export class WalletLtcSpendGate {
         current();
         if (!readback || envelopeDigest(readback) !== envelopeDigest(next))
           return fail('exact_readback_required');
-        session = new Session(codec, database, readback, codec.open(readback), current);
+        session = new Session(codec, database, readback, codec.open(readback), current, { url: url!, dialect: dialect!, signal,
+          broadcast: (wire, read) => fundingMethod!.call(client!, 'ltc', wire, read) });
       }
       const lease: LtcSpendLease = Object.freeze({
         mode: required ? 'ledger' : 'legacy', walletFingerprint: fingerprint, provider, assertCurrent: current,
@@ -915,6 +1065,13 @@ export class WalletLtcSpendGate {
           return session.reserveProtocol(binding, lease, this, { session: sessionId, generation,
             providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
             validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
+        },
+        reserveProtocolFunding: (binding: NativePreparedFundingBinding) => {
+          current(); if (!session) return fail('ledger_not_enrolled');
+          return session.reserveProtocolFunding(binding, lease);
+        },
+        reserveProtocolFundingRetry:(binding:NativeExactFundingRetryBinding)=>{
+          current();if(!session)return fail('ledger_not_enrolled');return session.reserveProtocolFundingRetry(binding,lease);
         },
         adoptProtocolUnsigned: async (reference: ProtocolUnsignedRef) => {
           current(); if (!session) return fail('ledger_not_enrolled');
@@ -1019,4 +1176,13 @@ export class WalletLtcSpendGate {
       await transition.close();
     }
   }
+}
+
+function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protocol?:StoredProtocolReservation},expected:string):boolean {
+  if(!operation.protocol||!HEX32.test(expected))return false;
+  const protocol=operation.protocol;
+  for(let length=0;length<=protocol.adoptions.length;length++){
+    if(digest(encode({authority:operation.authority,protocol:{association:protocol.association,adoptions:protocol.adoptions.slice(0,length)}}))===expected)return true;
+  }
+  return false;
 }

@@ -159,6 +159,8 @@ impl Descriptor {
     pub(super) fn json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|_| Error("owner descriptor encoding refused"))
     }
+    #[cfg(feature="basicswap-funded-leader")]
+    pub(super) fn backend_identity(&self)->[u8;32] {hex32(&self.backend_identity32).expect("validated backend identity")}
     pub(super) fn namespace(&self) -> [u8; 32] {
         hex32(&self.store_namespace32).expect("validated descriptor")
     }

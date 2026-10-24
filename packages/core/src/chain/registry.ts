@@ -36,6 +36,12 @@ export function grinProviderGeneration(registry: ChainProviderRegistry): number 
   return grinGenerations.get(registry);
 }
 
+const lwsGenerations = new WeakMap<object, Record<LwsAsset, number>>();
+/** Includes replacement and A-B-A changes for fixed settlement routing. */
+export function lwsProviderGeneration(registry: ChainProviderRegistry, asset: LwsAsset): number | undefined {
+  return lwsGenerations.get(registry)?.[asset];
+}
+
 const utxoGenerations = new WeakMap<object, Record<UtxoAsset, number>>();
 /** SDK routing epoch only. Unknown registry objects have no admitted generation. */
 export function utxoProviderGeneration(registry: ChainProviderRegistry, asset: UtxoAsset): number | undefined {
@@ -54,6 +60,7 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
   let grin: GrinChainProvider = new SmirkGrinProvider(client);
 
   const generations: Record<UtxoAsset, number> = { btc: 0, ltc: 0 };
+  const lwsEpochs: Record<LwsAsset, number> = { xmr: 0, wow: 0 };
   const registry: ChainProviderRegistry = {
     utxo: (asset) => utxo[asset],
     lws: (asset) => lws[asset],
@@ -66,6 +73,10 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
       utxo[asset] = provider;
     },
     setLws: (asset, provider) => {
+      if (lws[asset] === provider) return;
+      const next = lwsEpochs[asset] + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('LWS provider generation exhausted');
+      lwsEpochs[asset] = next;
       lws[asset] = provider;
     },
     setGrin: (provider) => {
@@ -77,6 +88,7 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
     },
   };
   utxoGenerations.set(registry, generations);
+  lwsGenerations.set(registry, lwsEpochs);
   grinGenerations.set(registry, 0);
   return registry;
 }

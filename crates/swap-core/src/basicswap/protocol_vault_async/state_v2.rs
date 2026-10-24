@@ -570,3 +570,106 @@ mod tests {
         }
     }
 }
+
+/// Synthetic retained V4 peer only, absent from every product selector.
+#[cfg(any(
+    all(test, feature = "basicswap-funded-leader"),
+    feature = "browser-funded-leader-fixtures"
+))]
+pub(in crate::basicswap) struct FixedFundedClaim {
+    share: Zeroizing<[u8; 32]>,
+    adaptor: Zeroizing<Vec<u8>>,
+    leader: [u8; 33],
+    peer: [u8; 33],
+    message: [u8; 32],
+}
+#[cfg(any(
+    all(test, feature = "basicswap-funded-leader"),
+    feature = "browser-funded-leader-fixtures"
+))]
+impl FixedFundedClaim {
+    pub(in crate::basicswap) fn parts(
+        self,
+    ) -> (
+        Zeroizing<[u8; 32]>,
+        Zeroizing<Vec<u8>>,
+        [u8; 33],
+        [u8; 33],
+        [u8; 32],
+    ) {
+        (
+            self.share,
+            self.adaptor,
+            self.leader,
+            self.peer,
+            self.message,
+        )
+    }
+}
+#[cfg(any(
+    all(test, feature = "basicswap-funded-leader"),
+    feature = "browser-funded-leader-fixtures"
+))]
+impl State {
+    pub(super) fn fixed_funded_claim(
+        &self,
+        bound: &refund_admission::BoundRefund,
+        lock: &crate::basicswap::ltc_graph::SuppliedLockTransaction,
+        terms: &crate::basicswap::ltc_graph::Terms,
+        graph: &crate::basicswap::ltc_graph::Graph,
+        msg4: &crate::basicswap::lock_spend_messages::LockSpendMessage,
+        msg5: &crate::basicswap::release_messages::LockReleaseMessage,
+    ) -> Result<Vec<u8>> {
+        use k256::ecdsa::{signature::hazmat::PrehashSigner, Signature};
+        if self.stage != Stage::Committed
+            || msg4.bid != bound.bid
+            || msg5.bid != bound.bid
+            || self.public != terms.follower_key().as_slice()
+            || bound.kal != terms.leader_key().as_slice()
+            || crate::basicswap::otves_statement::graph_digest(lock, terms, graph)
+                .map_err(Failure::Protocol)?
+                != bound.graph
+            || bitcoin::consensus::serialize(&graph.claim) != msg4.claim
+        {
+            return Err(Failure::Identity);
+        }
+        plain_refund::verify_compact(&bound.kal, &msg4.compact)?;
+        let message = graph.sighashes(lock, terms).map_err(Failure::Protocol)?[3];
+        let token = FixedFundedClaim {
+            share: Zeroizing::new(
+                self.spend
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| Failure::Identity)?,
+            ),
+            adaptor: Zeroizing::new(msg5.adaptor.to_vec()),
+            leader: bound
+                .kal
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            peer: self
+                .p
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            message,
+        };
+        let leader = crate::basicswap::otves_arithmetic::complete_funded_fixture_claim(token)
+            .map_err(Failure::Protocol)?;
+        let key = SigningKey::from_slice(&self.signing).map_err(|_| Failure::Identity)?;
+        let signature: Signature = key.sign_prehash(&message).map_err(|_| Failure::Identity)?;
+        let signature = signature.normalize_s();
+        let mut follower = signature.to_der().as_bytes().to_vec();
+        follower.push(1);
+        plain_refund::verify(&self.public, &message, &follower)?;
+        let mut tx = graph.claim.clone();
+        tx.input[0].witness = bitcoin::Witness::from_slice(&[
+            &[][..],
+            leader.as_slice(),
+            &follower,
+            terms.lock_script().as_bytes(),
+        ]);
+        Ok(bitcoin::consensus::serialize(&tx))
+    }
+}
