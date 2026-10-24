@@ -190,3 +190,21 @@ test('native refusal diagnostics retain fixed causes without reading or returnin
   assert.equal(boundedOwnerRefusal({kind:'Refused',cause:'clock',notWritten:'TerminalAbort'},999999).notWritten,null);
   assert.equal(boundedOwnerRefusal(null,999999).elapsedMs,240000);
 });
+
+
+test('historical recovery runner is explicitly selected and accepts only closed public linkage',async()=>{
+ const {admitRecoveryPublic,recoveryRegistrationProperties,admitOwnerExports}=await import('./basicswap-protocol-owner.mjs');
+ const options=admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--prepared-recovery'],{});assert.equal(options.recovery,true);
+ const value={locatorId:'11'.repeat(32),session32:'22'.repeat(32),graphDigest32:'33'.repeat(32),checkpointDigest32:'44'.repeat(32),
+  preparedDigest32:'55'.repeat(32),ledgerDigest:'66'.repeat(32),inputId:'77'.repeat(32)+':300',originalDeadline:1000,expectedReady:true,expiredRequired:false,
+  records:[['88'.repeat(32),'99'.repeat(32)]],properties:[...recoveryRegistrationProperties]};
+ assert.equal(admitRecoveryPublic(value),value);
+ for(const invalid of [{...value,witness:canary},{...value,checkpointDigest32:canary},{...value,records:[[canary,value.locatorId]]},
+   {...value,properties:[canary.repeat(300)]},{...value,expectedReady:false}])assert.throws(()=>admitRecoveryPublic(invalid),safe);
+ const ownerExports=new Set(['owned_messaging_discovery','owned_messaging_peer_request','owned_messaging_peer_ack','owned_messaging_fixed_digest','owned_leader_peer_bid',
+  'platformownedjournal_completeInitialLeader','platformownedjournal_materializeLeader','platformownedjournal_prepareLeaderRecovery',
+  'owned_leader_continuation_connect','owned_leader_continuation_bid','owned_leader_continuation_msg3','owned_leader_continuation_public',
+  'platformhistoricalprepared_open','platformhistoricalprepared_metadata','platformhistoricalprepared_close','platformownedjournal_recoveryCatalogSupported']);
+ admitOwnerExports(ownerExports,{leaderPreparation:true,continuation:true,recovery:true});
+ assert.throws(()=>admitOwnerExports(ownerExports,{leaderPreparation:true,continuation:true}),safe);
+});

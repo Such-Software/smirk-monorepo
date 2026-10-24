@@ -155,9 +155,10 @@ export function takeContinuationPublicVerification():string {
  const packet=continuationVerification;continuationVerification=undefined;
  if(!packet||new TextEncoder().encode(packet).length>128*1024)throw new Error('Public verification packet unavailable.');return packet;
 }
-type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend';
+type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
 export function runLeaderContinuation(mode:ContinuationCase='complete'):Promise<string[]> { return runLeaderPreparation(true,true,mode); }
-export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete'):Promise<string[]> {
+export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete',fixturePassword?:string):Promise<string[]> {
+ const recovery=mode.startsWith('recovery-');
  const wall=Date.now.bind(Date),mono=performance.now.bind(performance);let offset=0,monoOffset=0;let frozen:number|undefined;
  if(trade){Date.now=()=>(frozen??wall())+offset;Object.defineProperty(performance,'now',{configurable:true,value:()=>mono()+offset+monoOffset});}
  memoryChrome();const properties:string[]=[];
@@ -201,7 +202,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
  const {LTC_LEDGER_DB}=await import('../../core/src/payments/utxo-spend-ledger');
  const {bitcoin}=await import('../../wasm/src/index');
  const owner=await import('../../extension/src/popup/protocol-owner');
- const secret=crypto.getRandomValues(new Uint8Array(32));let password=bytesToHex(secret);secret.fill(0);
+ const secret=crypto.getRandomValues(new Uint8Array(32));let password=fixturePassword??bytesToHex(secret);secret.fill(0);
  let handle:Awaited<ReturnType<typeof owner.createOwnedJournal>>|undefined,signs=0,posts=0;
  const sign=bitcoin.signPsbt;const originalLedgerGet=IDBObjectStore.prototype.get,originalLedgerPut=IDBObjectStore.prototype.put;let reservationApplied=false,reservationReadAborted=false;
  bitcoin.signPsbt=((...args:Parameters<typeof sign>)=>{signs++;return sign(...args);}) as typeof sign;
@@ -218,7 +219,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   provider.listOutputs=async address=>({data:{asset:'ltc',address,utxos:[{txid:inputTxid,vout:300,value:200000,height:1},...(trade?[{txid:inputTxid,vout:301,value:200000,height:1},{txid:inputTxid,vout:302,value:200000,height:1}]:[])]}});
   provider.broadcast=async()=>{posts++;throw new Error('Fundless fixture refuses broadcast.');};chainProviders.setUtxo('ltc',provider);
   await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
-  phase='leader_initialize';const initializing=(trade?owner.createTradeOwnedJournal:owner.createOwnedJournal)(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
+  phase='leader_initialize';const selectedProposal=recovery?{...proposal(),time_valid:'630',deadline:String(Math.floor(Date.now()/1000)+660)}:proposal();const initializing=(trade?owner.createTradeOwnedJournal:owner.createOwnedJournal)(selectedProposal);await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
   check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
   phase='leader_offer';const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
   if(trade&&!continuation){await rejected(handle.answerConnectOnce!(new Uint8Array(72*1024+1)),owner,'peer');check(!document.querySelector('[data-testid="protocol-stage-confirm"]'),'Oversized peer input reached consent.');offset+=31000;}
@@ -271,6 +272,10 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   check(signs===0&&posts===0,'Fundless preparation signed or broadcast.');
   await rejected(handle.prepareLeaderOnce!(frames[0]!,frames.slice(1)),owner,'capability');
   if(continuation){
+   if(recovery){
+    check(typeof handle.enrollRecoveryCatalog==='function','Recovery catalog feature absent.');
+    const enrolling=handle.enrollRecoveryCatalog!();await button('protocol-stage-confirm');await approvePassword();await enrolling;
+   }
    check(typeof handle.materializeLeader==='function'&&typeof handle.prepareLeaderRecovery==='function','Closed continuation facade absent.');
    if(mode==='late-completion'){
     let refused=false;try{nativeComplete!.call(completionReceiver!,completionReference!);}catch{refused=true;}
@@ -320,6 +325,55 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
     &&packet.lock===bytesToHex(preview.unsignedLock)&&bytesToHex(sha256(hexToBytes(packet.proof)))===messages.proofDigest32,'Public verification packet belongs to another actor.');
    let stalePacket=false;try{native.owned_leader_continuation_public();stalePacket=true;}catch{}
    check(!stalePacket,'Public peer packet was replayable.');
+   if(recovery){
+    const {NATIVE_RECOVERY_DB}=await import('../../core/src/swaps/basicswap/protocol-recovery');
+    const recoveryCodec=await walletKeystore.captureNativeRecoveryCatalogCodec(wallet);
+    const {NativeRecoveryCatalog}=await import('../../core/src/swaps/basicswap/protocol-recovery-catalog');
+    const originalReady=NativeRecoveryCatalog.prototype.completeReady;let preparedAcknowledged=false;
+    if(mode==='recovery-before-ready')NativeRecoveryCatalog.prototype.completeReady=async function(...args){preparedAcknowledged=true;await walletKeystore.lock();return originalReady.apply(this,args);};
+    let pendingApplied=false,readyApplied=false,preparedApplied=false,readAborted=false,preparedProtocolWrites=0;
+    IDBObjectStore.prototype.put=function(...args:Parameters<typeof originalLedgerPut>){
+     if(this.transaction.db.name===NATIVE_RECOVERY_DB&&this.name==='locators'){
+      const row=recoveryCodec.open(args[0]);if(row.kind==='locator'){pendingApplied||=row.phase==='Pending';readyApplied||=row.phase==='Ready';}
+     }
+     if(this.transaction.db.name===PROTOCOL_DB&&this.name==='records'&&pendingApplied){preparedProtocolWrites++;if(preparedProtocolWrites===3)preparedApplied=true;}
+     return originalLedgerPut.apply(this,args);
+    };
+    IDBObjectStore.prototype.get=function(...args:Parameters<typeof originalLedgerGet>){
+     const request=originalLedgerGet.apply(this,args);
+     const abortCatalog=this.transaction.db.name===NATIVE_RECOVERY_DB&&this.transaction.mode==='readonly'
+      &&((mode==='recovery-pending-readback'&&pendingApplied)||(mode==='recovery-ready-readback'&&readyApplied));
+     const abortPrepared=mode==='recovery-prepared-readback'&&preparedApplied&&this.transaction.db.name===PROTOCOL_DB&&this.transaction.mode==='readonly';
+     if(!readAborted&&(abortCatalog||abortPrepared)){readAborted=true;this.transaction.abort();}
+     return request;
+    };
+    phase='recovery_prepare';let successful=false;
+    const preparing=handle.prepareLeaderRecovery!(msg3);
+    const finalizing=preparing.then(value=>{successful=true;return value;},error=>{check(mode!=='recovery-ready'&&mode!=='recovery-ready-immediate','Prepared unexpectedly refused.');if(mode==='recovery-prepared-readback'){if(!(error instanceof owner.ProtocolOwnerRefusal&&error.storage?.kind==='ConfirmedNotWritten'&&error.storage.notWritten==='TerminalAbort'&&error.storage.cause==='leader storage refused'))throw error;}else if(mode==='recovery-before-ready'){check(preparedAcknowledged&&error instanceof owner.ProtocolOwnerRefusal,'Custody loss before Ready did not retire the original actor.');}else if(!(error instanceof owner.ProtocolOwnerRefusal&&error.storage?.kind==='OutcomeUnknown'))throw error;return undefined;});
+    await button('protocol-stage-confirm');await approvePassword();let prepared;try{prepared=await finalizing;}finally{NativeRecoveryCatalog.prototype.completeReady=originalReady;}
+    IDBObjectStore.prototype.get=originalLedgerGet;IDBObjectStore.prototype.put=originalLedgerPut;
+    check(mode==='recovery-ready'||mode==='recovery-ready-immediate'?successful:!successful&&(mode==='recovery-before-ready'?preparedAcknowledged:readAborted),'Recovery fault did not suppress original success.');
+    if(mode==='recovery-pending-readback')check(preparedProtocolWrites===0,'Unknown Pending registration reached V5 admission.');
+    if(mode==='recovery-before-ready')check(preparedProtocolWrites===3&&!readyApplied,'Custody loss crossed Ready catalog CAS.');
+    await handle.close();handle=undefined;
+    const inspectionWallet=mode==='recovery-before-ready'?await walletKeystore.unlock(password):wallet;
+    const discovered=await owner.listNativeRecoveryLocators();check(discovered.entries.length===1&&!discovered.next,'Bounded original locator missing.');
+    const row=discovered.entries[0]!,descriptor=JSON.parse(row.descriptor) as {session:{deadline:string}};
+    const expectedReady=mode==='recovery-ready'||mode==='recovery-ready-immediate'||mode==='recovery-ready-readback';
+    check(row.phase===(expectedReady?'Ready':'Pending'),'Unexpected durable recovery phase.');
+    check(!prepared||row.prepared?.preparedDigest32===prepared.preparedDigest32,'Prepared acknowledgement differs.');
+    const protocol=await records(),ledgerAfter=await recoveryLedgerDigest(inspectionWallet);
+    check(ledgerAfter===bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(ledger)))),'Recovery preparation changed exact unsigned reservation.');
+    const retainedLease=await walletKeystore.beginLtcSpend(inspectionWallet);try{check(retainedLease.excludedInputs().has(`${inputTxid}:300`),'Recovery registration lost the original hold.');}finally{await retainedLease.close();}
+    recoveryPublic={locatorId:row.id,session32:preview.session32,graphDigest32:preview.graphDigest32,
+      checkpointDigest32:row.prepared?.checkpointDigest32??null,preparedDigest32:row.prepared?.preparedDigest32??null,
+      ledgerDigest:await recoveryLedgerDigest(inspectionWallet),inputId:`${inputTxid}:300`,originalDeadline:Number(descriptor.session.deadline),expectedReady,expiredRequired:mode==='recovery-ready',records:Array.from(protocol),
+      properties:['Pending registration is terminal and read back before any V5 admission or producer',
+       'Ready requires original Prepared terminal/readback plus catalog terminal/readback; an unknown original call exposes no success',
+       'original owner and exact unsigned reservation remain retained with zero ordinary-wallet signing or network dispatch']};
+    check(signs===0&&posts===0,'Recovery registration reached ordinary-wallet signing or POST.');
+    await walletKeystore.lock();phase='complete';return recoveryPublic.properties;
+   }
    phase='continuation_prepare';const preparing=handle.prepareLeaderRecovery!(msg3);await button('protocol-stage-confirm');await approvePassword();const prepared=await preparing;
    check(prepared.graphDigest32===preview.graphDigest32&&prepared.session32===preview.session32&&!prepared.fundingReady,'Prepared owner association differs.');
    const beforePreparedCache=await records();const replaying=handle.prepareLeaderRecovery!(msg3);await button('protocol-stage-confirm');await approvePassword();const replay=await replaying;
@@ -513,4 +567,147 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   }
   phase='complete';return properties;
  } finally {IDBObjectStore.prototype.get=originalLedgerGet;IDBObjectStore.prototype.put=originalLedgerPut;if(continuation){if(nativeComplete)native.PlatformOwnedJournal.prototype.completeInitialLeader=nativeComplete;if(nativeMaterialize)native.PlatformOwnedJournal.prototype.materializeLeader=nativeMaterialize;}native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';if(trade){Date.now=wall;Object.defineProperty(performance,'now',{configurable:true,value:mono});}}
+}
+
+interface RecoveryPublic {
+ locatorId:string;session32:string;graphDigest32:string;checkpointDigest32:string|null;preparedDigest32:string|null;
+ originalDeadline:number;expectedReady:boolean;expiredRequired:boolean;ledgerDigest:string;inputId:string;records:Array<[string,string]>;properties:string[];
+}
+let recoveryPublic:RecoveryPublic|undefined;
+/** Only a random in-memory harness password survives the owned process restart. */
+export async function runRecoveryCreate(password:string,mode:ContinuationCase):Promise<RecoveryPublic>{
+ if(typeof password!=='string'||password.length!==64||!mode.startsWith('recovery-'))throw new Error('Recovery fixture arguments refused.');
+ recoveryPublic=undefined;await runLeaderPreparation(true,true,mode,password);
+ if(!recoveryPublic)throw new Error('Recovery fixture metadata missing.');return recoveryPublic;
+}
+export async function runRecoveryReopen(password:string,expected:RecoveryPublic):Promise<string[]>{
+ memoryChrome();phase='recovery_unlock';
+ const bytes=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(bytes.ok,'Wallet WASM unavailable.');await initialize(await bytes.arrayBuffer());
+ const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
+ const owner=await import('../../extension/src/popup/protocol-owner');
+ await walletKeystore.unlock(password);
+ const custody=walletKeystore.getUnlocked();
+ // A different current selection cannot retarget a zero-network historical read.
+ api.setBaseUrl('https://different-history-fixture.invalid/api/v1');
+ await writeBackendConfig(storage,{url:api.getBaseUrl(),apiStyle:'flat',chosenAt:Date.now()});
+ let posts=0;const fetcher=globalThis.fetch;globalThis.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
+  const address=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+  if(address.startsWith('http')&&!address.startsWith(location.origin)){posts++;throw new Error('Historical fixture refuses network.');}
+  return fetcher(input,init);
+ }) as typeof fetch;
+ const before=await records(),ledgerBefore=await recoveryLedgerDigest(custody);
+ phase='recovery_ledger_restart';check(ledgerBefore===expected.ledgerDigest,'Restart changed the exact unsigned reservation.');
+ const begin=walletKeystore.beginLtcSpend;let ledgerAcquisitions=0;walletKeystore.beginLtcSpend=function(...args){ledgerAcquisitions++;return begin.apply(this,args);};
+ try{
+  phase='recovery_discovery';const page=await owner.listNativeRecoveryLocators();check(page.entries.length===1&&page.entries[0]!.id===expected.locatorId,'Fresh wallet discovery differs.');
+  await recoveryCatalogIntegrity(custody,expected.locatorId,owner,expected.expectedReady&&!expected.expiredRequired);
+
+  if(!expected.expectedReady){
+   let refused=false;try{await owner.openHistoricalPrepared(expected.locatorId);}catch(error){refused=error instanceof Error;}
+   check(refused&&!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Cold Pending exposed a usable handle or consent.');
+  }else{
+   if(expected.expiredRequired)check(Date.now()>expected.originalDeadline*1000,'Original authoring deadline is still live.');
+   phase='recovery_open';
+   const canceled=owner.openHistoricalPrepared(expected.locatorId);
+   const observedCancel=canceled.then(()=>false,()=>true);await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Historical prompt unavailable.');
+   await walletKeystore.lock();check(await observedCancel,'Wallet lock did not retire idle historical consent.');
+   check(!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Wallet lock left historical consent open.');
+   await walletKeystore.unlock(password);
+   if(!expected.expiredRequired){
+    const original=walletKeystore.getUnlocked();original.sessionExpiresAtMs=Date.now()+2000;
+    const expiring=owner.openHistoricalPrepared(expected.locatorId),observedExpiry=expiring.then(()=>false,()=>true);
+    await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Finite-custody historical prompt unavailable.');
+    delete original.sessionExpiresAtMs;
+    check(await observedExpiry,'Removing the mutable deadline revived an expired observation.');
+    check(!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Original custody expiry left a prompt latched.');
+   }
+   const opening=owner.openHistoricalPrepared(expected.locatorId);await button('protocol-owner-confirm');
+   await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Historical password unavailable.');
+   const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');
+   const historical=await opening;
+   check(historical.session32===expected.session32&&historical.graphDigest32===expected.graphDigest32
+    &&historical.preparedDigest32===expected.preparedDigest32&&historical.checkpointDigest32===expected.checkpointDigest32
+    &&historical.fundingReady===false,'Historical Prepared association differs.');
+   for(const key of ['sign','submit','release','materializeLeader','prepareLeaderRecovery','prepared','witness','seed','root'])check(!Object.hasOwn(historical,key),'Historical handle exposed authoring or material.');
+   const wasm=await import('@smirk/internal/protocol-owner-wasm');
+   const prototype=wasm.PlatformHistoricalPrepared.prototype,originalClose=prototype.close,originalFree=prototype.free;
+   let closes=0,frees=0;
+   prototype.close=async function(){closes++;await originalClose.call(this);if(!expected.expiredRequired)throw new Error('Injected post-drain refusal.');};prototype.free=function(){frees++;originalFree.call(this);};
+   try{await walletKeystore.lock();const terminal=await historical.close().then(()=>true,()=>false);check(terminal===expected.expiredRequired,'Controlled native drain refusal was not retained.');check(closes===1&&frees===1,'Historical abort and explicit close did not share one terminal drain.');}
+   finally{prototype.close=originalClose;prototype.free=originalFree;}
+  }
+  check(posts===0&&ledgerAcquisitions===0&&JSON.stringify(Array.from(before))===JSON.stringify(Array.from(await records())),'Historical observation mutated protocol state, acquired a ledger lease or dispatched.');
+  let observed:import('../../core/src/keystore').UnlockedWallet;try{observed=walletKeystore.getUnlocked();}catch{observed=await walletKeystore.unlock(password);}
+  check(await recoveryLedgerDigest(observed)===ledgerBefore,'Historical observation changed the ledger.');
+  check(JSON.stringify(Array.from(before))===JSON.stringify(expected.records),'Restart changed original checkpoint.');
+  phase='complete';return ['actual owned browser process restart plus fresh full wallet unlock discovers the original wallet-wide locator',
+   expected.expectedReady?(expected.expiredRequired?'expired original authoring deadlines are historical; fresh custody opens only the exact acknowledged Prepared metadata':'a new acknowledged Ready read after earlier unknown catalog acknowledgement opens only exact historical Prepared metadata'):'cold Pending remains diagnostic even when protocol storage contains later state; no promotion or handle',
+   'no protocol/ledger write, orphan healing, producer, signing, messaging, dispatch or funding surface is available'];
+ }finally{walletKeystore.beginLtcSpend=begin;globalThis.fetch=fetcher;await walletKeystore.lock();password='';}
+}
+
+/** Actual IDB integrity, capacity and named-read checks. Extra history is synthetic Pending data only. */
+async function recoveryCatalogIntegrity(wallet:import('../../core/src/keystore').UnlockedWallet,id:string,owner:Owner,capacity:boolean):Promise<void>{
+ const {walletKeystore}=await import('../../extension/src/popup/singletons');
+ const {NativeRecoveryCatalog}=await import('../../core/src/swaps/basicswap/protocol-recovery-catalog');
+ const {NATIVE_RECOVERY_DB,nativeRecoveryLocatorId,nativeRecoveryEnvelopeDigest,recoveryDigest}=await import('../../core/src/swaps/basicswap/protocol-recovery');
+ const codec=await walletKeystore.captureNativeRecoveryCatalogCodec(wallet),store=new NativeRecoveryCatalog(wallet,codec);
+ const database=await new Promise<IDBDatabase>((yes,no)=>{const r=indexedDB.open(NATIVE_RECOVERY_DB,1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(new Error('Catalog fixture open refused.'));});
+ const write=(work:(tx:IDBTransaction)=>void)=>new Promise<void>((yes,no)=>{const tx=database.transaction(['authority','locators'],'readwrite',{durability:'strict'});tx.oncomplete=()=>yes();tx.onabort=()=>no(new Error('Catalog fixture write aborted.'));work(tx);});
+ const key=(value:string)=>[codec.namespace,value];
+ try{
+  phase='recovery_catalog_orphan';
+  for(const malformed of [[codec.namespace],[codec.namespace,1],[codec.namespace,[]],[codec.namespace,'index','extra']]){
+   await write(tx=>{tx.objectStore('locators').add(null,malformed);});
+   let refused=false;try{await owner.listNativeRecoveryLocators();}catch{refused=true;}check(refused,'Malformed same-namespace orphan was omitted.');
+   await write(tx=>{tx.objectStore('locators').delete(malformed);});
+  }
+  const originals=await new Promise<{anchor:unknown;index:unknown;locator:unknown}>((yes,no)=>{
+   const tx=database.transaction(['authority','locators']);const anchor=tx.objectStore('authority').get(key('anchor')),index=tx.objectStore('authority').get(key('index')),locator=tx.objectStore('locators').get(key(id));
+   tx.oncomplete=()=>yes({anchor:anchor.result,index:index.result,locator:locator.result});tx.onabort=()=>no(new Error('Catalog fixture read aborted.'));
+  });
+  phase='recovery_catalog_missing';
+  await write(tx=>{tx.objectStore('authority').delete(key('anchor'));});
+  let unavailable=false,recreated=false;try{await store.read(id);}catch{unavailable=true;}try{await store.enroll();}catch{recreated=true;}
+  check(unavailable&&recreated,'Missing authority was treated as empty or recreated.');
+  await write(tx=>{tx.objectStore('authority').put(originals.anchor,key('anchor'));});
+  if(capacity){
+   phase='recovery_catalog_capacity';
+   const original=codec.open(originals.locator as Parameters<typeof codec.open>[0]),index=codec.open(originals.index as Parameters<typeof codec.open>[0]);
+   check(original.kind==='locator'&&index.kind==='index','Catalog fixture original schema differs.');
+   if(original.kind!=='locator'||index.kind!=='index')throw new Error('Catalog fixture original absent.');
+   const entries=[...index.entries],rows:Array<{id:string;envelope:ReturnType<typeof codec.seal>}>=[];
+   for(let n=0;n<255;n++){
+    const descriptor=JSON.parse(original.descriptor) as {reservation:{operationId:string}};
+    descriptor.reservation.operationId=bytesToHex(sha256(new TextEncoder().encode(`synthetic pending history ${n}`)));
+    const text=JSON.stringify(descriptor),rowId=nativeRecoveryLocatorId(text);
+    const envelope=codec.seal({...original,id:rowId,descriptor:text,descriptorDigest32:recoveryDigest(new TextEncoder().encode(text)),phase:'Pending',revision:1,prepared:null});
+    rows.push({id:rowId,envelope});entries.push({id:rowId,descriptorDigest32:recoveryDigest(new TextEncoder().encode(text)),revision:1,envelopeDigest32:nativeRecoveryEnvelopeDigest(envelope)});
+   }
+   entries.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+   const next=codec.seal({...index,revision:index.revision+1,entries});
+   await write(tx=>{for(const row of rows)tx.objectStore('locators').put(row.envelope,key(row.id));tx.objectStore('authority').put(next,key('index'));});
+   phase='recovery_catalog_named';
+   check((await store.read(id)).phase==='Ready','Capacity blocked the genuine named Ready read.');
+   phase='recovery_catalog_pages';
+   let count=0,cursor=null as import('../../core/src/swaps/basicswap/protocol-recovery-catalog').NativeRecoveryPageCursor|null;
+   do{const page=await store.list(cursor,32);check(page.entries.length<=32,'Discovery page exceeded its bound.');count+=page.entries.length;cursor=page.next;}while(cursor);
+   check(count===256,'Bounded history enumeration omitted a locator.');
+   const descriptor=JSON.parse(original.descriptor) as {reservation:{operationId:string}};descriptor.reservation.operationId=bytesToHex(sha256(new TextEncoder().encode('synthetic capacity overflow')));
+   phase='recovery_catalog_overflow';
+   let beforeWrite=false;try{await store.registerPending(JSON.stringify(descriptor));}catch(error){beforeWrite=!!error&&typeof error==='object'&&'cause' in error&&error.cause==='capacity'&&'outcome' in error&&error.outcome==='ConfirmedNotWritten';}
+   check(beforeWrite,'History overflow did not refuse before committing a replacement.');
+  }
+  phase='recovery_unlock';
+ }finally{await store.close();database.close();}
+}
+
+async function recoveryLedgerDigest(wallet:import('../../core/src/keystore').UnlockedWallet):Promise<string>{
+ const {walletKeystore}=await import('../../extension/src/popup/singletons');
+ const {LTC_LEDGER_DB}=await import('../../core/src/payments/utxo-spend-ledger');
+ const codec=await walletKeystore.captureLtcLedgerCodec(wallet);
+ const db=await new Promise<IDBDatabase>((yes,no)=>{const r=indexedDB.open(LTC_LEDGER_DB,1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(new Error('Recovery ledger read unavailable.'));});
+ try{return await new Promise<string>((yes,no)=>{const tx=db.transaction('wallets'),request=tx.objectStore('wallets').get(codec.namespace);
+  tx.oncomplete=()=>{try{codec.open(request.result);yes(bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(request.result)))));}catch{no(new Error('Recovery ledger authentication refused.'));}};
+  tx.onabort=()=>no(new Error('Recovery ledger read aborted.'));});}finally{db.close();}
 }

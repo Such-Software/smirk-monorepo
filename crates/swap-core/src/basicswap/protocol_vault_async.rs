@@ -56,6 +56,8 @@ mod fenced_outbox;
 mod owned_messaging;
 #[cfg(feature = "basicswap-owned-leader-preparation")]
 mod owned_leader_preparation;
+#[cfg(feature = "basicswap-owned-leader-recovery")]
+mod owned_leader_recovery;
 #[cfg(all(feature = "browser-protocol-owner", target_arch = "wasm32"))]
 mod browser_owner;
 #[cfg(all(feature = "browser-protocol-owner-fixtures", target_arch = "wasm32"))]

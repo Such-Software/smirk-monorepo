@@ -19,3 +19,9 @@ export { ltcLedgerNamespace } from '../payments/utxo-spend-ledger';
 
 export type { CreatedLeaderBinding, CreatedLeaderTerms } from '../swaps/basicswap/protocol-bridge-host';
 export type { ProtocolUnsignedRef, ProtocolUnsignedReceipt } from '../payments/utxo-spend-ledger';
+
+export { captureNativeRecoveryCatalog } from '../swaps/basicswap/protocol-bridge-host';
+export type { NativeRecoveryCatalogAccess } from '../swaps/basicswap/protocol-bridge-host';
+export type { NativeRecoveryPage, NativeRecoveryPageCursor } from '../swaps/basicswap/protocol-recovery-catalog';
+export { NativeRecoveryRefusal, validateRecoveryDescriptor, nativeRecoveryLocatorId } from '../swaps/basicswap/protocol-recovery';
+export type { NativeRecoveryLocator, NativeRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
-  completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+  registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
 function make(generation = 1n) {
@@ -216,4 +216,16 @@ test('raw Created labels and genuine nontrade hosts cannot mint a reservation bi
  assert.throws(()=>completeLeaderInitialAdmission({...f.host},{operationId:'11'.repeat(32),planDigest:'22'.repeat(32)}));
  assert.throws(()=>consumeCreatedLeaderBinding({type:'committed-created-leader'},{} as never));
  await quiesceAndRelease(f.host,0n);
+});
+
+
+test('copied recovery hosts and nontrade owners cannot register or acknowledge catalog facts',async()=>{
+ const f=make();claimHost(f.host);
+ try{
+  for(const host of [{...f.host},f.host]){
+   await assert.rejects(registerLeaderRecovery(host,'{}'),canary);
+   await assert.rejects(completeLeaderRecovery(host,'{}'),canary);
+  }
+  await assert.rejects(captureNativeRecoveryCatalog({fingerprint:'11'.repeat(32)} as never));
+ }finally{await quiesceAndRelease(f.host,0n);}
 });

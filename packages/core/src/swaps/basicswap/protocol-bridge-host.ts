@@ -4,8 +4,29 @@ import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
 import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
-import type { UnlockedWallet } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet } from '../../keystore';
+import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
+import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
+
+/** The shell can enroll or observe. Only the fixed native handoffs can mutate locator facts. */
+export interface NativeRecoveryCatalogAccess {
+  enroll():Promise<void>;
+  read(id:string):Promise<NativeRecoveryLocator>;
+  list(cursor?:NativeRecoveryPageCursor|null,limit?:number):Promise<NativeRecoveryPage>;
+  close():Promise<void>;
+}
+const recoveryCatalogs = new WeakMap<NativeRecoveryCatalogAccess, {wallet:UnlockedWallet;store:NativeRecoveryCatalog}>();
+export async function captureNativeRecoveryCatalog(wallet:UnlockedWallet):Promise<NativeRecoveryCatalogAccess> {
+  const codec=await WalletKeystore.nativeRecoveryCatalogCodecFor(wallet);
+  const store=new NativeRecoveryCatalog(wallet,codec);
+  const access=Object.freeze({enroll:()=>store.enroll(),read:(id:string)=>store.read(id),
+    list:(cursor:NativeRecoveryPageCursor|null=null,limit=32)=>store.list(cursor,limit),close:()=>store.close()});
+  recoveryCatalogs.set(access,{wallet,store});return access;
+}
+function recoveryStore(access:NativeRecoveryCatalogAccess,wallet:UnlockedWallet):NativeRecoveryCatalog {
+  const value=recoveryCatalogs.get(access);if(!value||value.wallet!==wallet)throw refused();return value.store;
+}
 
 const MAX_U64 = (1n << 64n) - 1n;
 const causes = new Set<StoreCause>(['arguments', 'busy', 'revoked', 'clock', 'session', 'unsupported',
@@ -26,6 +47,9 @@ interface State {
   createdAssociation?: ProtocolReservationAssociation;
   createdValidUntil?: number;
   initialCompletion?: boolean;
+  reservation?: Readonly<{ operationId:string; planDigest:string; authorityHistory:string }>;
+  recoveryDescriptor?: string;
+  recoveryReady?: NativePreparedAcknowledgement;
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
   readonly session: Uint8Array;
@@ -50,6 +74,8 @@ export interface CreatedLeaderTerms {
   assertOwner(): void;
   assertAction(): number;
   assertInitialAction?(): number;
+  readonly recoveryCatalog?: NativeRecoveryCatalogAccess;
+  assertRecoveryAction?(binding:string): number;
 }
 export interface CreatedLeaderBinding { readonly type: 'committed-created-leader' }
 interface CreatedBindingState {
@@ -352,5 +378,56 @@ export function completeLeaderInitialAdmission(host: ProtocolBridgeHost, referen
   const now = terms.assertInitialAction(); terms.assertOwner(); leaderSnapshot(host);
   if(state.createdValidUntil===undefined||now>=state.createdValidUntil)throw refused();
   state.initialCompletion = true;
+  state.reservation = Object.freeze({ ...reservation });
   return JSON.stringify({ schema: 1, ...association, ...reservation, fence: bytesToHex(state.fence), now });
+}
+
+function recoveryAction(state: State, msg3: string): void {
+  const terms = state.leader?.trade, association = state.createdAssociation, reservation = state.reservation;
+  if (!terms?.assertRecoveryAction || !terms.recoveryCatalog || !association || !reservation || !state.initialCompletion
+    || !state.grant || !state.fence || state.stopped) throw refused();
+  const base = bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/owned-leader/continuation/v1\0'),
+    new TextEncoder().encode(association.session), new TextEncoder().encode(association.graph), new TextEncoder().encode(reservation.operationId))));
+  terms.assertOwner(); terms.assertRecoveryAction(base + msg3); leaderSnapshot(stateHost(state));
+}
+// State objects never leave this module. Reverse lookup is used only by fixed native completions.
+const recoveryHosts = new WeakMap<State, ProtocolBridgeHost>();
+function stateHost(state: State): ProtocolBridgeHost { const host = recoveryHosts.get(state); if (!host) throw refused(); return host; }
+
+/** Fixed native pre-V5 handoff. Metadata alone cannot select an unrelated owner or reservation. */
+export async function registerLeaderRecovery(host: ProtocolBridgeHost, text: string): Promise<string> {
+  const state = owner(host), terms = state.leader?.trade, association = state.createdAssociation, reservation = state.reservation;
+  recoveryHosts.set(state, host);
+  if (!terms?.recoveryCatalog || !association || !reservation || state.recoveryDescriptor || !state.readbackDigest
+    || !state.committedDigest || !sameBytes(state.readbackDigest, state.committedDigest)) throw refused();
+  const d = validateRecoveryDescriptor(text), original = JSON.parse(d.ownerDescriptorJson) as Record<string, unknown>;
+  const walletScope = bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),
+    Uint8Array.from(terms.wallet.fingerprint.match(/../g)!.map(v=>parseInt(v,16))), new Uint8Array([1]))));
+  if (d.session.walletScope32 !== walletScope || original.storeNamespace32 !== association.ownerScope
+    || original.approvalCommitment32 !== association.makerApproval || d.session32 !== association.session
+    || d.protocolNamespace32 !== association.namespace || d.graphDigest32 !== association.graph
+    || d.templateCommitment32 !== association.template || d.createdCheckpointDigest32 !== association.checkpoint
+    || d.createdCheckpointRevision !== association.checkpointRevision || d.sourceV3Digest32 !== bytesToHex(state.readbackDigest)
+    || Object.keys(reservation).some(key=>d.reservation[key as keyof typeof reservation]!==reservation[key as keyof typeof reservation])) throw refused();
+  recoveryAction(state, d.msg3Digest32);
+  // Retain the exact association before scheduling CAS. Unknown registration cannot allocate a replacement.
+  state.recoveryDescriptor = text;
+  const row = await recoveryStore(terms.recoveryCatalog,terms.wallet).registerPending(text);
+  recoveryAction(state, d.msg3Digest32);
+  if (row.phase !== 'Pending' || row.descriptor !== text || row.id !== nativeRecoveryLocatorId(text)) throw refused();
+  return row.id;
+}
+/** Fixed native Prepared completion after exact protocol terminal readback. */
+export async function completeLeaderRecovery(host: ProtocolBridgeHost, text: string): Promise<string> {
+  const state = owner(host), terms = state.leader?.trade, descriptor = state.recoveryDescriptor;
+  if (!terms?.recoveryCatalog || !descriptor || state.recoveryReady || !state.readbackDigest || !state.committedDigest
+    || !sameBytes(state.readbackDigest, state.committedDigest) || text.length > 4096) throw refused();
+  const acknowledgement = validatePreparedAcknowledgement(JSON.parse(text), descriptor);
+  recoveryAction(state, acknowledgement.msg3Digest32);
+  if (acknowledgement.checkpointDigest32 !== bytesToHex(state.readbackDigest)) throw refused();
+  state.recoveryReady = acknowledgement;
+  const row = await recoveryStore(terms.recoveryCatalog,terms.wallet).completeReady(acknowledgement.locatorId, acknowledgement);
+  recoveryAction(state, acknowledgement.msg3Digest32);
+  if (row.phase !== 'Ready' || row.descriptor !== descriptor || !row.prepared || Object.keys(acknowledgement).some(key=>row.prepared![key as keyof NativePreparedAcknowledgement]!==acknowledgement[key as keyof NativePreparedAcknowledgement])) throw refused();
+  return row.id;
 }

@@ -80,6 +80,10 @@ import { WalletLtcSpendGate, LtcLedgerRefusal, ltcLedgerNamespace, ltcLedgerAad,
 
 import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, grinAuthorityAad, validateGrinAuthority, validateGrinAuthorityEnvelope, type GrinReservationAuthority, type GrinAuthorityEnvelope, validateGrinSessionRecord, validateGrinSessionEnvelope, type GrinSessionCodec, type GrinSessionRecord, type GrinSessionEnvelope } from './payments/grin-session';
 
+import { NativeRecoveryRefusal, nativeRecoveryNamespace, nativeRecoveryAad, validateRecoveryRecord, validateRecoveryEnvelope,
+  type NativeRecoveryCatalogCodec, type NativeRecoveryRecord, type NativeRecoveryEnvelope } from './swaps/basicswap/protocol-recovery';
+const nativeRecoveryCodecs = new WeakMap<NativeRecoveryCatalogCodec, UnlockedWallet>();
+
 export interface WalletLtcLedgerCodec {
   readonly fingerprint:string; readonly namespace:string;
   assertCurrent():void;
@@ -602,6 +606,78 @@ export class WalletKeystore {
         }
       }),
     });
+  }
+
+  /** Fixed catalog purpose. Native protocol roots and producer material are not returned. */
+  async captureNativeRecoveryCatalogCodec(wallet: UnlockedWallet): Promise<NativeRecoveryCatalogCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, namespace = nativeRecoveryNamespace(fingerprint);
+    const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet), originalExpiry = wallet.sessionExpiresAtMs;
+    const check = () => {
+      this.assertUnlockedWallet(wallet);
+      if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
+        || wallet.fingerprint !== fingerprint || (originalExpiry !== undefined
+          && (!Number.isSafeInteger(originalExpiry) || Date.now() >= originalExpiry))) throw new NativeRecoveryRefusal('wallet_changed');
+    };
+    const stored = await this.loadKeystore(); check();
+    if (!stored || stored.fingerprint !== fingerprint) throw new NativeRecoveryRefusal('wallet_identity');
+    if (wallet.seed instanceof Uint8Array) {
+      if (wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint)
+        throw new NativeRecoveryRefusal('wallet_identity');
+    } else if (wallet.mnemonic) {
+      const seed = mnemonicToSeed(wallet.mnemonic);
+      try { if (bytesToHex(sha256(sha256(seed))) !== fingerprint) throw new NativeRecoveryRefusal('wallet_identity'); }
+      finally { seed.fill(0); }
+    } else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint) throw new NativeRecoveryRefusal('wallet_identity');
+    const use = <T>(operation: (key: Uint8Array) => T): T => {
+      check();
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-recovery-catalog/v1', 'BasicSwap/LTC-WOW/mainnet');
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace),
+          new TextEncoder().encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/recovery-catalog-key/v1\0'), 32);
+        const result = operation(key); check(); return result;
+      } finally { key?.fill(0); app.privateKey.fill(0); }
+    };
+    const codec: NativeRecoveryCatalogCodec = Object.freeze({ fingerprint, namespace, signal, assertCurrent: check,
+      seal: (input: NativeRecoveryRecord) => use(key => {
+        const state = validateRecoveryRecord(input, namespace);
+        const header = { schema: state.schema, kind: state.kind, namespace, genesis: state.genesis, id: state.id, revision: state.revision };
+        const bytes = new TextEncoder().encode(JSON.stringify(state));
+        try { return { ...header, ciphertext: encryptWithAad(bytes, key, nativeRecoveryAad(header)) }; }
+        finally { bytes.fill(0); }
+      }),
+      open: (input: NativeRecoveryEnvelope) => use(key => {
+        const envelope = validateRecoveryEnvelope(input, namespace);
+        let bytes: Uint8Array;
+        try { bytes = decryptWithAad(envelope.ciphertext, key, nativeRecoveryAad(envelope)); }
+        catch { throw new NativeRecoveryRefusal('authentication'); }
+        try {
+          let raw: unknown;
+          try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+          catch { throw new NativeRecoveryRefusal('encoding'); }
+          const state = validateRecoveryRecord(raw, namespace);
+          if (state.kind !== envelope.kind || state.genesis !== envelope.genesis || state.id !== envelope.id || state.revision !== envelope.revision)
+            throw new NativeRecoveryRefusal('catalog_header');
+          return state;
+        } finally { bytes.fill(0); }
+      }),
+    });
+    nativeRecoveryCodecs.set(codec, wallet);
+    return codec;
+  }
+
+  /** Fixed actual-wallet catalog capture for the internal native bridge. */
+  static async nativeRecoveryCatalogCodecFor(wallet: UnlockedWallet): Promise<NativeRecoveryCatalogCodec> {
+    const owner = ltcWalletOwners.get(wallet);
+    if (!owner) throw new NativeRecoveryRefusal('wallet_identity');
+    owner.assertUnlockedWallet(wallet);
+    return owner.captureNativeRecoveryCatalogCodec(wallet);
+  }
+
+  static assertNativeRecoveryCatalogCodec(codec: NativeRecoveryCatalogCodec, wallet: UnlockedWallet): void {
+    if (nativeRecoveryCodecs.get(codec) !== wallet) throw new NativeRecoveryRefusal('wallet_identity');
+    codec.assertCurrent();
   }
 
   /** Fixed Grin exchange purpose. Signing material stays in sealed session records. */

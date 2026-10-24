@@ -166,6 +166,23 @@ impl Descriptor {
         hex32(&self.approval_commitment32).expect("validated descriptor")
     }
 }
+#[cfg(feature = "basicswap-owned-leader-preparation")]
+impl Descriptor {
+    pub(super) fn protocol_sibling(&self, root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+        let mut info = b"Smirk/native-leader-protocol-sibling/v1\0".to_vec();
+        info.extend_from_slice(&self.namespace());
+        hkdf(root, &hex32(&self.wallet_scope32).expect("validated scope"), &info)
+    }
+    pub(super) fn protocol_protector(&self, sibling: Zeroizing<[u8; 32]>, session: &super::ImmutableSession) -> Zeroizing<[u8; 32]> {
+        let mut info = b"Smirk/native-leader-protocol-protector/v1\0".to_vec();
+        info.extend_from_slice(&self.namespace());
+        info.extend_from_slice(&session.digest());
+        info.extend_from_slice(&super::state_leader::namespace(session).0);
+        let protector = hkdf(sibling.as_ref(), &hex32(&self.wallet_scope32).expect("validated scope"), &info);
+        drop(sibling);
+        protector
+    }
+}
 /// This is input from the fixed private controller registry, not an authoring capability.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -285,19 +302,11 @@ impl OwnedStoreBinding {
     }
     #[cfg(feature = "basicswap-owned-leader-preparation")]
     pub(super) fn protocol_sibling(&self, root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
-        let mut info = b"Smirk/native-leader-protocol-sibling/v1\0".to_vec();
-        info.extend_from_slice(&self.namespace());
-        hkdf(root, &hex32(&self.descriptor.wallet_scope32).expect("validated scope"), &info)
+        self.descriptor.protocol_sibling(root)
     }
     #[cfg(feature = "basicswap-owned-leader-preparation")]
     pub(super) fn protocol_protector(&self, sibling: Zeroizing<[u8; 32]>, session: &super::ImmutableSession) -> Zeroizing<[u8; 32]> {
-        let mut info = b"Smirk/native-leader-protocol-protector/v1\0".to_vec();
-        info.extend_from_slice(&self.namespace());
-        info.extend_from_slice(&session.digest());
-        info.extend_from_slice(&super::state_leader::namespace(session).0);
-        let protector = hkdf(sibling.as_ref(), &hex32(&self.descriptor.wallet_scope32).expect("validated scope"), &info);
-        drop(sibling);
-        protector
+        self.descriptor.protocol_protector(sibling, session)
     }
     pub(super) fn protector(&self, root: &[u8; 32]) -> Zeroizing<[u8; 32]> {
         let mut info = b"Smirk/native-outbox-protector/v1\0".to_vec();

@@ -34,6 +34,9 @@ extern "C" {
     #[cfg(feature = "browser-owned-leader-preparation")]
     #[wasm_bindgen(catch,js_name=claimLeaderSibling)]
     fn claim_leader_sibling(capability: &JsValue, session: &str, namespace: &str, template: &str, deadline: &str) -> std::result::Result<JsValue, JsValue>;
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    #[wasm_bindgen(catch,js_name=claimHistoricalPrepared)]
+    fn claim_historical_prepared(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=claimTradeStage)]
     fn claim_trade_stage(session: &str, action: &str, binding: &str) -> std::result::Result<JsValue, JsValue>;
     #[cfg(feature = "browser-owned-messaging")]
@@ -43,12 +46,20 @@ extern "C" {
 #[cfg(feature = "browser-owned-leader-preparation")]
 #[wasm_bindgen(raw_module = "@smirk/internal/protocol-bridge-host")]
 extern "C" {
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    #[wasm_bindgen(catch,js_name=registerLeaderRecovery)]
+    fn register_leader_recovery(host: &JsValue, descriptor: &str) -> std::result::Result<Promise, JsValue>;
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    #[wasm_bindgen(catch,js_name=completeLeaderRecovery)]
+    fn complete_leader_recovery(host: &JsValue, acknowledgement: &str) -> std::result::Result<Promise, JsValue>;
     #[wasm_bindgen(catch,js_name=completeLeaderCreated)]
     fn complete_leader_created(host: &JsValue, preview: &JsValue) -> std::result::Result<JsValue, JsValue>;
     #[cfg(feature = "browser-owned-leader-continuation")]
     #[wasm_bindgen(catch,js_name=completeLeaderInitialAdmission)]
     fn complete_leader_initial_admission(host: &JsValue, reference: &JsValue) -> std::result::Result<JsValue, JsValue>;
 }
+#[cfg(feature = "browser-owned-leader-recovery")]
+use super::store::AsyncFencedStore;
 type Store = FencedOutboxStore<BrowserFencedStore>;
 #[cfg(feature = "browser-owned-leader-preparation")]
 type LeaderActor = super::AsyncVault<BrowserFencedStore, super::leader_admission::LeaderLiveContext<LeaderLifetime>, OsRng>;
@@ -179,6 +190,14 @@ struct Control {
     completion: RefCell<Option<InitialCompletion>>,
     #[cfg(feature = "browser-owned-leader-continuation")]
     recovery_input: Cell<Option<[u8; 32]>>,
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    recovery_host: RefCell<Option<JsValue>>,
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    recovery_descriptor: RefCell<Option<String>>,
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    recovery_ready: Cell<bool>,
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    catalog_failure: RefCell<Option<JsValue>>,
     journal: RefCell<Option<Outbox<Store>>>,
     started: Cell<bool>,
     abort: RefCell<Option<AbortHandle>>,
@@ -405,6 +424,14 @@ impl PlatformOwnedJournal {
                 completion: RefCell::new(None),
                 #[cfg(feature = "browser-owned-leader-continuation")]
                 recovery_input: Cell::new(None),
+                #[cfg(feature = "browser-owned-leader-recovery")]
+                recovery_host: RefCell::new(None),
+                #[cfg(feature = "browser-owned-leader-recovery")]
+                recovery_descriptor: RefCell::new(None),
+                #[cfg(feature = "browser-owned-leader-recovery")]
+                recovery_ready: Cell::new(false),
+                #[cfg(feature = "browser-owned-leader-recovery")]
+                catalog_failure: RefCell::new(None),
                 journal: RefCell::new(None),
                 started: Cell::new(false),
                 abort: RefCell::new(None),
@@ -472,6 +499,10 @@ impl PlatformOwnedJournal {
     #[cfg(feature = "browser-owned-leader-continuation")]
     #[wasm_bindgen(js_name = materializeLeader)]
     pub fn materialize_leader(&self) -> Promise { self.control.continue_leader(None) }
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    #[wasm_bindgen(js_name = recoveryCatalogSupported)]
+    #[allow(clippy::unused_self)] // Preserve the optional instance ABI; this flag grants no authority.
+    pub fn recovery_catalog_supported(&self) -> bool { true }
     #[cfg(feature = "browser-owned-leader-continuation")]
     #[wasm_bindgen(js_name = prepareLeaderRecovery)]
     pub fn prepare_leader_recovery(&self, frame: &JsValue) -> Promise {
@@ -849,6 +880,8 @@ impl Control {
             }
         }
         if !association_matches { return Err(super::Failure::Identity); }
+        #[cfg(feature = "browser-owned-leader-recovery")]
+        self.recovery_host.replace(Some(host));
         self.completion.replace(Some(receipt));
         Ok(())
     }
@@ -883,6 +916,30 @@ impl Control {
                         super::StateEngine::LeaderRecoveryV5(v) if v.state.stage == super::state_leader_recovery::Stage::Prepared));
                     if cached { actor.begin(super::Request::ObserveLeaderPrepared)?.await }
                     else {
+                        #[cfg(feature = "browser-owned-leader-recovery")]
+                        {
+                            let descriptor = {
+                                let mut engine = actor.0.engine.borrow_mut();
+                                let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                                actor.0.guard(engine)?;
+                                let super::StateEngine::LeaderV3(v) = &engine.flavor else { return Err(super::Failure::Identity); };
+                                let completion = control.completion.borrow();
+                                let completion = completion.as_ref().ok_or(super::Failure::Identity)?;
+                                super::owned_leader_recovery::Descriptor::issue(control.binding.descriptor(), v,
+                                    engine.revision.ok_or(super::Failure::NotInitialized)?,
+                                    super::owner_keys::hex32(&completion.checkpoint).map_err(super::Failure::Protocol)?,
+                                    completion.checkpoint_revision.parse().map_err(|_| super::Failure::Revision)?,
+                                    super::owned_leader_recovery::Reservation { operation_id: completion.operation_id.clone(),
+                                        plan_digest: completion.plan_digest.clone(), authority_history: completion.authority_history.clone() }, &frame)?
+                            };
+                            let text = descriptor.json()?;
+                            if control.recovery_descriptor.borrow().is_some() { return Err(super::Failure::Identity); }
+                            control.recovery_descriptor.replace(Some(text.clone()));
+                            let host = control.recovery_host.borrow().clone().ok_or(super::Failure::Identity)?;
+                            let result = catalog_ack(&control, register_leader_recovery(&host, &text)).await?;
+                            control.observe().map_err(super::Failure::Protocol)?;
+                            if result.as_string() != Some(hex::encode(descriptor.locator()?)) { return Err(super::Failure::Identity); }
+                        }
                         match actor.begin(super::Request::AdmitLeaderRecovery { frame })?.await? {
                             super::PublicResult::LeaderRecoveryReserved => {},
                             _ => return Err(super::Failure::Identity),
@@ -897,6 +954,32 @@ impl Control {
                     });
                     actor.begin(if cached { super::Request::ObserveLeaderCommitted } else { super::Request::MaterializeLeader })?.await
                 }
+            };
+            let work = async {
+                let result = work.await?;
+                #[cfg(feature = "browser-owned-leader-recovery")]
+                if matches!(&result, super::PublicResult::LeaderRecoveryPrepared(_)) && !control.recovery_ready.get() {
+                    let text = {
+                        let mut engine = actor.0.engine.borrow_mut();
+                        let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                        actor.0.guard(engine)?;
+                        let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
+                        let descriptor = control.recovery_descriptor.borrow();
+                        let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet)?;
+                        super::owned_leader_recovery::PreparedAcknowledgement::issue(&descriptor, &v.state,
+                            engine.revision.ok_or(super::Failure::NotInitialized)?)?.json()?
+                    };
+                    let host = control.recovery_host.borrow().clone().ok_or(super::Failure::Identity)?;
+                    let result = catalog_ack(&control, complete_leader_recovery(&host, &text)).await?;
+                    let descriptor = control.recovery_descriptor.borrow();
+                    let mut engine = actor.0.engine.borrow_mut(); let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
+                    actor.0.guard(engine)?;
+                    let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
+                    let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet)?;
+                    if result.as_string() != Some(hex::encode(descriptor.locator()?)) { return Err(super::Failure::Identity); }
+                    control.recovery_ready.set(true);
+                }
+                Ok(result)
             };
             let result = Abortable::new(work, registration).await;
             control.abort.borrow_mut().take();
@@ -942,8 +1025,94 @@ impl Control {
             })();
             match finish {
                 Ok(value) => { control.stage_deadline.set(None); Ok(value) },
-                Err(error) => { control.stop(); Err(leader_failure(error)) },
+                Err(error) => {
+                    control.stop();
+                    #[cfg(feature = "browser-owned-leader-recovery")]
+                    if let Some(failure) = control.catalog_failure.borrow_mut().take() { return Err(failure); }
+                    Err(leader_failure(error))
+                },
             }
         })
     }
+}
+
+#[cfg(feature = "browser-owned-leader-recovery")]
+#[wasm_bindgen]
+pub struct PlatformHistoricalPrepared {
+    state: RefCell<Option<super::owned_leader_recovery::HistoricalPrepared>>,
+    store: BrowserFencedStore,
+}
+#[cfg(feature = "browser-owned-leader-recovery")]
+#[wasm_bindgen]
+impl PlatformHistoricalPrepared {
+    /// Only the fixed fresh-custody observation registry can supply this import.
+    #[wasm_bindgen(js_name = open)]
+    pub fn open(capability: &JsValue) -> Promise {
+        let prepared = (|| {
+            let input = claim_historical_prepared(capability)?;
+            let root = scoped_root(field(&input, "root")?)?;
+            let text = field(&input, "descriptor")?.as_string().ok_or_else(|| refused("historical descriptor", None))?;
+            let wallet = field(&input, "walletScope32")?.as_string().ok_or_else(|| refused("historical wallet", None))?;
+            let wallet = super::owner_keys::hex32(&wallet).map_err(|_| refused("historical wallet", None))?;
+            let descriptor = super::owned_leader_recovery::Descriptor::parse(&text, wallet).map_err(leader_failure)?;
+            let acknowledgement = field(&input, "acknowledgement")?.as_string().ok_or_else(|| refused("historical acknowledgement", None))?;
+            let acknowledgement = super::owned_leader_recovery::PreparedAcknowledgement::parse(&acknowledgement).map_err(leader_failure)?;
+            let deadline = field(&input, "deadline")?.as_string().and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| refused("historical clock", None))?;
+            let generation = field(&input, "generation")?.as_string().and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| refused("historical generation", None))?;
+            let store = BrowserFencedStore::claim_historical(field(&input, "host")?, descriptor.namespace().map_err(leader_failure)?,
+                descriptor.session_digest().map_err(leader_failure)?, deadline, generation).map_err(|e| refused("historical host", Some(e)))?;
+            Ok((descriptor, acknowledgement, wallet, root, store))
+        })();
+        let (descriptor, acknowledgement, wallet, root, store) = match prepared { Ok(v) => v, Err(error) => return Promise::reject(&error) };
+        future_to_promise(async move {
+            let result = async {
+                let raw = super::AsyncFencedStore::open_observation(&store, descriptor.namespace()?, super::OperationId(1)).await.map_err(super::Failure::Storage)?;
+                let state = super::owned_leader_recovery::HistoricalPrepared::open(&descriptor, &acknowledgement, &raw, &root, wallet)?;
+                drop(root);
+                store.context().observe()?;
+                Ok(state)
+            }.await;
+            match result {
+                Ok(state) => Ok(PlatformHistoricalPrepared { state: RefCell::new(Some(state)), store }.into()),
+                Err(error) => { store.revoke(); let _ = store.quiesce_and_release().await; Err(leader_failure(error)) }
+            }
+        })
+    }
+    pub fn metadata(&self) -> std::result::Result<String, JsValue> {
+        self.store.context().observe().map_err(leader_failure)?;
+        let text = self.state.borrow().as_ref().ok_or_else(|| refused("historical closed", None))?.metadata().map_err(leader_failure)?;
+        self.store.context().observe().map_err(leader_failure)?;
+        Ok(text)
+    }
+    pub fn close(&self) -> Promise {
+        self.state.borrow_mut().take(); self.store.revoke(); let store = self.store.clone();
+        future_to_promise(async move { store.quiesce_and_release().await.map_err(|e| refused("terminal cleanup", Some(e)))?; Ok(JsValue::UNDEFINED) })
+    }
+}
+#[cfg(feature = "browser-owned-leader-recovery")]
+impl Drop for PlatformHistoricalPrepared {
+    fn drop(&mut self) { self.state.get_mut().take(); self.store.revoke(); }
+}
+
+#[cfg(feature = "browser-owned-leader-recovery")]
+async fn catalog_ack(control: &Control, call: std::result::Result<Promise, JsValue>) -> super::Result<JsValue> {
+    let result = match call {
+        Ok(promise) => wasm_bindgen_futures::JsFuture::from(promise).await,
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| {
+        let cause = Reflect::get(&error, &"cause".into()).ok().and_then(|v| v.as_string());
+        let cause = cause.as_deref().filter(|v| ["capacity", "unavailable", "schema", "authority", "association", "index", "identity", "encoding", "bounds", "revision", "phase", "duplicate", "readback", "result", "randomness", "enrollment_exists", "durability", "quota", "database", "aborted", "unsupported", "lock", "busy", "closed", "wallet_changed", "wallet_identity", "page", "page_changed", "authentication", "catalog_header"].contains(v)).unwrap_or("unknown");
+        let outcome = Reflect::get(&error, &"outcome".into()).ok().and_then(|v| v.as_string());
+        let kind = match outcome.as_deref() { Some("Refused") => "Refused", Some("Conflict") => "Conflict", Some("ConfirmedNotWritten") => "ConfirmedNotWritten", _ => "OutcomeUnknown" };
+        let not_written = if kind == "ConfirmedNotWritten" {
+            match Reflect::get(&error, &"notWritten".into()).ok().and_then(|v| v.as_string()).as_deref() {
+                Some("TerminalAbort") => Some("TerminalAbort"), _ => Some("NotSubmitted"),
+            }
+        } else { None };
+        let receipt = js(&serde_json::json!({"schema":1,"kind":kind,"cause":format!("catalog {cause}"),"notWritten":not_written}));
+        let _ = Reflect::set(&receipt, &"operation".into(), &BigInt::from(0u64).into());
+        control.catalog_failure.replace(Some(receipt));
+        super::Failure::Readback
+    })
 }

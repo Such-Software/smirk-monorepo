@@ -530,6 +530,10 @@ impl State {
     pub(super) fn recovery_public(&self) -> &[u8] {
         &self.p
     }
+    #[cfg(feature = "basicswap-owned-leader-recovery")]
+    pub(super) fn recovery_peer_commitment(&self, session: &ImmutableSession, context: &str) -> [u8; 32] {
+        super::owned_leader_recovery::peer_commitment(session, context, &self.peer_view)
+    }
     pub(super) fn recovery_peer_matches(&self, peer: &[u8; 32]) -> bool {
         self.peer_view.as_slice() == peer
     }

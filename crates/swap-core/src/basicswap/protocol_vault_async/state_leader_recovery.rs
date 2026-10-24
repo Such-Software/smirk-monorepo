@@ -167,23 +167,32 @@ pub(super) fn validate_observed(
     s: &State,
     original: &leader_admission::AdmittedLeaderBid,
 ) -> Result<()> {
-    state_leader::validate_observed(&s.own, &original.session, &original.public)?;
-    if !s.own.recovery_peer_matches(&original.peer_view)
-        || s.version != 5
-        || s.session != original.session.digest()
+    if !s.own.recovery_peer_matches(&original.peer_view) { return Err(Failure::Identity); }
+    validate_historical(s, &original.session, &original.public)
+}
+pub(super) fn validate_historical(s: &State, session: &ImmutableSession, public: &leader_admission::LeaderPublicContext) -> Result<()> {
+    state_leader::validate_observed(&s.own, session, public)?;
+    if s.version != 5
+        || s.session != session.digest()
         || s.revision <= s.own.revision
         || s.operation != operation(s)
         || s.intent != intent(s)
     {
         return Err(Failure::Identity);
     }
-    s.binding.validate(&s.own, &original.session)?;
+    s.binding.validate(&s.own, session)?;
     match (&s.stage, &s.prepared) {
         (Stage::Prepared, Some(p)) => p.validate(&s.own, &s.binding)?,
         (Stage::Reserved | Stage::Started, None) => (),
         _ => return Err(Failure::Identity),
     }
     Ok(())
+}
+#[cfg(feature = "basicswap-owned-leader-recovery")]
+pub(super) fn decode_historical(raw: &[u8], protector: &[u8; 32], session: &ImmutableSession, public: &leader_admission::LeaderPublicContext) -> Result<State> {
+    let state = checkpoint::decode(raw, protector, &aad(session)).map_err(|_| Failure::Encoding)?;
+    validate_historical(&state, session, public)?;
+    Ok(state)
 }
 pub(super) async fn open_observation_v5<S: AsyncFencedStore>(
     store: &S,

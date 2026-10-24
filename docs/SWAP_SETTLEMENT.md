@@ -1,6 +1,6 @@
 # Native swap settlement
 
-> Status: draft · Updated 2026-10-22 · Applies to: Smirk native P2P settlement and qualification
+> Status: draft · Updated 2026-10-24 · Applies to: Smirk native P2P settlement and qualification
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
@@ -1180,3 +1180,32 @@ input release or raw recovery pair is exposed. Durable authenticated discovery a
 producer-disabled Prepared recovery remain a separate prerequisite before funding.
 The new selector and its fixture selector are absent from default and prior feature
 closures. This is source-only, fundless preparation, not packaged or funded assurance.
+
+
+### Historical Prepared locator, disabled
+
+The separate `smirk-native-recovery-catalog-v1` database binds a wallet-wide sealed
+index to immutable original session, owner, graph and unsigned reservation facts.
+Explicit enrollment is create-only. Missing or corrupt authority is unavailable,
+not an empty history. Discovery is bounded to 256 retained entries and pages of 32;
+named reads remain available at capacity. No history pruning is implemented.
+
+The original actor registers and reads back Pending before V5 admission or any
+recovery producer. Ready requires terminal Prepared readback and an atomic catalog
+update with exact readback. The stores are separate: an interrupted Pending remains
+diagnostic even if a Prepared checkpoint exists. An unknown original Ready write
+never yields success to that caller. A later fresh authenticated Ready read is a new
+observation and can validate the exact saved checkpoint without rewriting that result.
+
+Historical reopening requires fresh full wallet custody and a short read-only
+observation grant. It validates the original session, complete state, graph, proof,
+message provenance and retained signatures. Original deadlines are historical;
+current custody and both clocks remain live. The loader keeps only private zeroizing
+Prepared material and copied metadata, then drops producer keys and the protector.
+It has no authoring, messaging, signing, dispatch, input-release or raw-pair surface.
+The original backend remains an immutable historical association; a different current
+selection cannot retarget a read-only observation into a future dispatch permission.
+
+The native and browser recovery features remain separate disabled selectors. Source
+fixtures exercise disposable custody and storage, not installed apps, physical crash
+durability, profile rollback, backup freshness, funded settlement or production recovery.

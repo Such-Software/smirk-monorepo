@@ -257,6 +257,10 @@ impl BrowserFencedStore {
             plan: super::leader_admission::PlanObservation { commitment: plan, generation: self.0.binding.generation, now, active: true },
         })
     }
+    #[cfg(feature = "browser-owned-leader-recovery")]
+    pub(super) fn claim_historical(host: JsValue, namespace: Namespace, session: [u8;32], deadline: u64, generation: u64) -> StoreResult<Self> {
+        Self::claim_bound(host, namespace, session, deadline, Some(generation))
+    }
     fn claim_bound(
         host: JsValue,
         namespace: Namespace,

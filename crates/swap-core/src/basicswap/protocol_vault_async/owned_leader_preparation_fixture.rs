@@ -343,6 +343,10 @@ mod tests {
         let (actor, life, backend, outbox) = actor_with_peer(true, true);
         run(&backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let PublicResult::LeaderPreview(before) = run(&backend, actor.begin(Request::LeaderPreview).unwrap()).unwrap() else { panic!("preview"); };
+        #[cfg(feature = "basicswap-owned-leader-recovery")]
+        let created = { let engine = actor.0.engine.borrow(); let engine = engine.as_ref().unwrap();
+            let StateEngine::LeaderV3(v) = &engine.flavor else { panic!("original V3"); };
+            (engine.revision.unwrap(), v.state.as_ref().unwrap().revision) };
         let PublicResult::LeaderCommitted(messages) = run(&backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("committed"); };
         let writes = backend.borrow().writes.len();
         let PublicResult::LeaderCommitted(cached) = run(&backend, actor.begin(Request::ObserveLeaderCommitted).unwrap()).unwrap() else { panic!("cached"); };
@@ -350,7 +354,17 @@ mod tests {
         assert_eq!(backend.borrow().writes.len(), writes);
         let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
         let frame = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
+        #[cfg(feature = "basicswap-owned-leader-recovery")]
+        let descriptor = {
+            let engine = actor.0.engine.borrow(); let engine = engine.as_ref().unwrap();
+            let StateEngine::LeaderV3(v) = &engine.flavor else { panic!("original V3"); };
+            owned_leader_recovery::Descriptor::issue(life.binding.descriptor(), v, engine.revision.unwrap(), created.0, created.1,
+                owned_leader_recovery::Reservation { operation_id: hex::encode(hash(b"owned-recovery-operation")),
+                    plan_digest: hex::encode(hash(b"owned-recovery-plan")), authority_history: hex::encode(hash(b"owned-recovery-history")) }, &frame).unwrap()
+        };
         run(&backend, actor.begin(Request::AdmitLeaderRecovery { frame }).unwrap()).unwrap();
+        #[cfg(feature = "basicswap-owned-leader-recovery")]
+        let reserved = backend.borrow().record.clone().unwrap();
         let PublicResult::LeaderRecoveryPrepared(prepared) = run(&backend, actor.begin(Request::MaterializeLeaderRecovery).unwrap()).unwrap() else { panic!("prepared"); };
         let writes = backend.borrow().writes.len();
         let PublicResult::LeaderRecoveryPrepared(cached) = run(&backend, actor.begin(Request::ObserveLeaderPrepared).unwrap()).unwrap() else { panic!("cached prepared"); };
@@ -359,6 +373,51 @@ mod tests {
         let StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { panic!("retained V5"); };
         assert_eq!(before.kal, v.state.own.public); assert_eq!(before.graph_digest32, hex::encode(v.state.own.graph.digest));
         assert_eq!(before.session32, hex::encode(engine.session.digest())); assert_eq!(before.store_namespace32, hex::encode(engine.namespace().0));
+        #[cfg(feature = "basicswap-owned-leader-recovery")]
+        {
+            let raw = backend.borrow().record.clone().unwrap();
+            let acknowledgement = owned_leader_recovery::PreparedAcknowledgement::issue(&descriptor, &v.state, hash(&raw)).unwrap();
+            let mut root = Zeroizing::new([0u8;32]); Rng::new(Rc::new(Cell::new(0))).fill_bytes(root.as_mut());
+            let wallet = v.original.admission.public.maker.wallet;
+            let text = descriptor.json().unwrap();
+            let descriptor = owned_leader_recovery::Descriptor::parse(&text, wallet).unwrap();
+            let historical = owned_leader_recovery::HistoricalPrepared::open(&descriptor, &acknowledgement, &raw, &root, wallet).unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(&historical.metadata().unwrap()).unwrap();
+            assert_eq!(metadata["preparedDigest32"], hex::encode(prepared.prepared));
+            assert_eq!(metadata["fundingReady"], false);
+            let mut reserved_ack: serde_json::Value = serde_json::from_str(&acknowledgement.json().unwrap()).unwrap();
+            reserved_ack["checkpointDigest32"] = hex::encode(hash(&reserved)).into();
+            let reserved_ack = owned_leader_recovery::PreparedAcknowledgement::parse(&reserved_ack.to_string()).unwrap();
+            assert!(owned_leader_recovery::HistoricalPrepared::open(&descriptor, &reserved_ack, &reserved, &root, wallet).is_err());
+            let mut saw_started = false;
+            for retained in &backend.borrow().writes {
+                if let Ok(observed) = state_leader_recovery::decode_historical(retained, &engine.protector, &engine.session, &v.original.admission.public) {
+                    if observed.stage == state_leader_recovery::Stage::Started {
+                        saw_started = true;
+                        let mut started_ack: serde_json::Value = serde_json::from_str(&acknowledgement.json().unwrap()).unwrap();
+                        started_ack["checkpointDigest32"] = hex::encode(hash(retained)).into();
+                        let started_ack = owned_leader_recovery::PreparedAcknowledgement::parse(&started_ack.to_string()).unwrap();
+                        assert!(owned_leader_recovery::HistoricalPrepared::open(&descriptor, &started_ack, retained, &root, wallet).is_err());
+                    }
+                }
+            }
+            assert!(saw_started, "actual producer Started checkpoint retained");
+            let wrong_root = Zeroizing::new(hash(b"different-disposable-recovery-root"));
+            assert!(owned_leader_recovery::HistoricalPrepared::open(&descriptor, &acknowledgement, &raw, &wrong_root, wallet).is_err());
+            assert!(owned_leader_recovery::Descriptor::parse(&text, hash(b"other-wallet-scope")).is_err());
+            for key in ["peerViewCommitment32", "createdCheckpointDigest32", "sourceV3Digest32", "msg3Digest32", "graphDigest32"] {
+                let mut changed: serde_json::Value = serde_json::from_str(&text).unwrap(); changed[key] = hex::encode(hash(key.as_bytes())).into();
+                let altered: owned_leader_recovery::Descriptor = serde_json::from_value(changed).unwrap();
+                let altered = owned_leader_recovery::Descriptor::parse(&altered.json().unwrap(), wallet).unwrap();
+                assert!(owned_leader_recovery::HistoricalPrepared::open(&altered, &acknowledgement, &raw, &root, wallet).is_err());
+            }
+            for key in ["checkpointDigest32", "preparedDigest32", "operation32", "intent32"] {
+                let mut changed: serde_json::Value = serde_json::from_str(&acknowledgement.json().unwrap()).unwrap(); changed[key] = hex::encode(hash(key.as_bytes())).into();
+                let altered = owned_leader_recovery::PreparedAcknowledgement::parse(&changed.to_string()).unwrap();
+                assert!(owned_leader_recovery::HistoricalPrepared::open(&descriptor, &altered, &raw, &root, wallet).is_err());
+            }
+        }
+
         assert!(started.elapsed() < std::time::Duration::from_secs(30), "actual native producer elapsed budget");
         drop(borrowed); life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
     }
@@ -640,9 +699,15 @@ mod continuation {
         let mut rng = Rng::new(Rc::new(Cell::new(0))); rng.counter = 1900;
         let vault = AsyncVault::new_follower(FakeStore(backend.clone()), live.clone(), admitted, Box::new(messaging),
             1, Zeroizing::new(hash(b"fixed-continuation-peer-protector")), rng);
-        run(&backend, vault.begin(Request::CreateV2)?)?;
-        run(&backend, vault.begin(Request::ReserveDleag)?)?;
-        let PublicResult::FollowerCommitted(bid) = run(&backend, vault.begin(Request::MaterializeFollower)?)? else { return Err(Failure::Identity); };
+        vault.begin(Request::CreateV2).and_then(|work| run(&backend, work)).map_err(|error| match error {
+            Failure::Clock => Failure::Protocol(b::Error("synthetic follower CreateV2 clock")), other => other,
+        })?;
+        vault.begin(Request::ReserveDleag).and_then(|work| run(&backend, work)).map_err(|error| match error {
+            Failure::Clock => Failure::Protocol(b::Error("synthetic follower ReserveDleag clock")), other => other,
+        })?;
+        let PublicResult::FollowerCommitted(bid) = vault.begin(Request::MaterializeFollower).and_then(|work| run(&backend, work)).map_err(|error| match error {
+            Failure::Clock => Failure::Protocol(b::Error("synthetic follower Materialize clock")), other => other,
+        })? else { return Err(Failure::Identity); };
         let frames = bid.envelopes.iter().map(|frame| frame.bytes.clone()).collect();
         PEER.with(|slot| slot.replace(Some(Peer { vault, backend, live, offer: hand.offer })));
         Ok(frames)
@@ -734,7 +799,18 @@ mod continuation {
         #[wasm_bindgen]
         pub fn owned_leader_continuation_bid(ack: &[u8], now: u64) -> std::result::Result<js_sys::Array, JsValue> {
             bid(ack, now).map(|frames| frames.iter().map(|v| JsValue::from(js_sys::Uint8Array::from(v.as_slice()))).collect())
-                .map_err(|_| JsValue::from_str("fixed continuation Bid refused"))
+                .map_err(|error| {
+                    let cause = match error {
+                        Failure::Protocol(cause) => cause.0,
+                        Failure::Clock => "leader preparation expired",
+                        Failure::Identity => "leader admission differs",
+                        Failure::Entropy => "leader entropy unavailable",
+                        _ => "leader preparation refused",
+                    };
+                    let receipt = js_sys::JSON::parse(&serde_json::json!({"schema":1,"kind":"Refused","cause":cause,"notWritten":null}).to_string()).expect("fixed fixture refusal");
+                    js_sys::Reflect::set(&receipt, &"operation".into(), &js_sys::BigInt::from(0u64).into()).expect("fixed fixture operation");
+                    receipt
+                })
         }
         #[wasm_bindgen]
         pub fn owned_leader_continuation_msg3(frames: &js_sys::Array, graph: &[u8], destination: &[u8], now: u64) -> std::result::Result<Vec<u8>, JsValue> {

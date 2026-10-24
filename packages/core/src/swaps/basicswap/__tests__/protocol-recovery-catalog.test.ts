@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { generateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { WalletKeystore } from '../../../keystore';
+import { InMemoryStorage } from '../../../state/platform';
+import { NativeRecoveryCatalog } from '../protocol-recovery-catalog';
+import { NativeRecoveryRefusal, type NativeRecoveryCatalogCodec } from '../protocol-recovery';
+
+const id = '1'.repeat(64);
+async function walletFixture() {
+  const keystore = new WalletKeystore(new InMemoryStorage());
+  const wallet = await keystore.createWallet({ mnemonic: generateMnemonic(wordlist), password: crypto.randomUUID(), iterations: 1000 });
+  const codec = await keystore.captureNativeRecoveryCatalogCodec(wallet);
+  return { keystore, wallet, codec };
+}
+function refused(error: unknown): boolean {
+  assert.ok(error instanceof NativeRecoveryRefusal);
+  assert.ok(!error.message.includes('PRIVATE_CANARY'));
+  return true;
+}
+function install(name: string, value: unknown): () => void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+  return () => { if (previous) Object.defineProperty(globalThis, name, previous); else Reflect.deleteProperty(globalThis, name); };
+}
+const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+/** Unit-only native-event model. These tests do not claim actual IndexedDB durability or Web Locks execution. */
+function nativeEvents() {
+  let held = false, closes = 0, aborts = 0;
+  let opened!: () => void;
+  const openStarted = new Promise<void>(resolve => { opened = resolve; });
+  const request = { result: undefined as unknown, error: undefined as unknown,
+    onsuccess: null as (() => void) | null, onerror: null as (() => void) | null };
+  const tx = { durability: 'strict', error: null,
+    onabort: null as (() => void) | null, oncomplete: null as (() => void) | null, onerror: null as (() => void) | null,
+    abort() { aborts++; },
+    objectStore() { return { keyPath: null, autoIncrement: false, indexNames: { length: 0 },
+      get() { return {}; }, openCursor() { return {}; } }; },
+  };
+  const db = { version: 1, objectStoreNames: { length: 2, contains: (name: string) => ['authority', 'locators'].includes(name) },
+    transaction() { return tx; }, close() { closes++; }, onversionchange: null, onclose: null };
+  const restore = [install('indexedDB', { open() { opened(); return request; } }),
+    install('IDBKeyRange', { bound() { return {}; } }),
+    install('navigator', { locks: { async request(_name: string, _options: unknown, body: (lock: object) => Promise<unknown>) {
+      held = true; try { return await body({}); } finally { held = false; }
+    } } })];
+  return { request, tx, db, openStarted, held: () => held, closes: () => closes, aborts: () => aborts,
+    restore: () => { for (const reset of restore.reverse()) reset(); } };
+}
+
+test('catalog requires the original actual-wallet codec, not copied capability labels', async () => {
+  const f = await walletFixture();
+  try {
+    assert.throws(() => new NativeRecoveryCatalog(f.wallet, { ...f.codec }), refused);
+    assert.throws(() => new NativeRecoveryCatalog({ ...f.wallet }, f.codec), refused);
+    const catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+    await catalog.close();
+    await assert.rejects(catalog.read(id), refused);
+  } finally { await f.keystore.lock(); }
+});
+
+test('unsupported storage refuses enrollment and discovery without calling a storage replacement', async () => {
+  const f = await walletFixture(), restore = install('indexedDB', undefined);
+  const catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    await assert.rejects(catalog.enroll(), refused);
+    await assert.rejects(catalog.list(), refused);
+    await assert.rejects(catalog.read(id), refused);
+    await assert.rejects(catalog.assertCapacity(), refused);
+  } finally { await catalog.close(); restore(); await f.keystore.lock(); }
+});
+
+test('pagination bounds and accessor-bearing cursors refuse before storage or user getters', async () => {
+  const f = await walletFixture(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    for (const limit of [0, -1, 33, NaN, Infinity, 1.5]) await assert.rejects(catalog.list(null, limit), refused);
+    let touched = false;
+    const cursor = { revision: 1, indexDigest32: id, get after(): string { touched = true; throw new Error('PRIVATE_CANARY'); } };
+    await assert.rejects(catalog.list(cursor), refused);
+    assert.equal(touched, false);
+  } finally { await catalog.close(); await f.keystore.lock(); }
+});
+
+test('closed Prepared acknowledgement metadata rejects getters before asynchronous storage', async () => {
+  const f = await walletFixture(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    let touched = false;
+    const ack = { get schema() { touched = true; throw new Error('PRIVATE_CANARY'); } };
+    await assert.rejects(catalog.completeReady(id, ack as never), refused);
+    assert.equal(touched, false);
+  } finally { await catalog.close(); await f.keystore.lock(); }
+});
+
+test('close keeps a blocked open and its Web Lock owned until the actual late open retires', async () => {
+  const f = await walletFixture(), events = nativeEvents(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    const reading = assert.rejects(catalog.read(id), refused);
+    await events.openStarted;
+    let drained = false;
+    const closing = catalog.close().then(() => { drained = true; });
+    await turn(); assert.equal(drained, false); assert.equal(events.held(), true);
+    events.request.result = events.db; events.request.onsuccess!();
+    await reading; await closing;
+    assert.equal(events.held(), false); assert.equal(drained, true);
+    assert.ok(events.closes() > 0, 'late native connection is closed before drain');
+  } finally { events.restore(); await f.keystore.lock(); }
+});
+
+test('a request error and abort invocation do not retire a native transaction or release its lock', async () => {
+  const f = await walletFixture(), events = nativeEvents(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    const reading = assert.rejects(catalog.read(id), refused);
+    await events.openStarted;
+    events.request.result = events.db; events.request.onsuccess!(); await turn();
+    assert.ok(events.tx.onerror);
+    events.tx.onerror!();
+    let drained = false;
+    const closing = catalog.close().then(() => { drained = true; });
+    await turn(); assert.ok(events.aborts() > 0); assert.equal(events.held(), true); assert.equal(drained, false);
+    events.tx.onabort!(); await reading; await closing;
+    assert.equal(events.held(), false); assert.equal(drained, true);
+  } finally { events.restore(); await f.keystore.lock(); }
+});
+
+test('a fresh wallet lock revokes catalog access and copied labels cannot restore it', async () => {
+  const f = await walletFixture(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  await f.keystore.lock();
+  await catalog.close();
+  await assert.rejects(catalog.read(id), refused);
+  assert.throws(() => new NativeRecoveryCatalog(f.wallet, f.codec), refused);
+  assert.throws(() => new NativeRecoveryCatalog(f.wallet, {} as NativeRecoveryCatalogCodec), refused);
+});

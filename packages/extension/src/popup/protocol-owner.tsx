@@ -9,7 +9,7 @@ import { Address, OutScript, Transaction } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { backendScope } from './backend-generation';
 import { authorizeOperation } from './operation-auth';
-import { smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
+import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy';
 export class ProtocolOwnerRefusal extends Error {
@@ -29,6 +29,7 @@ function refusal(error: unknown): ProtocolOwnerRefusal {
       'owner proposal missing','owner deadline differs','owner descriptor missing','owner observation identity differs','owner operation refused','owner descriptor bounds refused','owner descriptor schema refused','owner descriptor scope refused','owner descriptor binding refused',
       'MSG3 retained leader route or Bid differs','bound leader messaging expired or differs','fixed MSG4 fixture expired','fixed MSG4 fixture time differs','fixed original Bid differs','follower assembly missing','follower parent already retained','follower parent missing','leader owner admission differs','leader reserved timestamp differs','ordinary follower Bid required','owned ACK associations differ','owned ACK expired','owned ACK missing','owned SMSG identity differs','owned checkpoint missing','owned discovery key invalid','owned discovery length','owned event canonical identity differs','owned event content invalid','owned event decoding failed','owned event expiration differs','owned event signature invalid','owned event signature refused','owned messaging route alias','owned offer TTL overflow','owned offer approval changed or already used','owned offer authoring poisoned','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer creation context differs','owned offer entropy unavailable','owned offer exact readback differs','owned offer exceeds approval deadline','owned offer expired','owned offer key roles differ','owned offer lifetime overflow','owned offer live authority changed','owned offer missing','owned offer readback missing','owned offer record bounds differ','owned offer scalar draw exhausted','owned offer state required','owned offer stored key invalid','owned request does not match offer','owned request sender invalid','owned responder request differs','owned responder route alias','owned route key invalid','owned state scope or lifetime differs','owned taker key invalid','owned taker length','private MSG4 expired','private MSG4 time differs','responder checkpoint changed','responder checkpoint missing','responder owner poisoned','responder pin associations differ','verified follower missing','verified follower receipt differs','verified follower receipt missing','outbox encoding failed or checkpoint exceeds size limit','outbox length overflow','outbox entropy unavailable','outbox encryption failed','invalid outbox checkpoint length','outbox authentication failed','invalid outbox checkpoint',
       'owned state scope or lifetime differs','owned offer creation context differs','owned offer checkpoint already exists','owned offer checkpoint changed','owned offer readback missing','owned offer exact readback differs','owned offer live authority changed','owned offer expired','owned offer authoring poisoned','owned checkpoint missing']);
+    for(const cause of ['capacity','unavailable','schema','authority','association','index','identity','encoding','bounds','revision','phase','duplicate','readback','result','randomness','enrollment_exists','durability','quota','database','aborted','unsupported','lock','busy','closed','wallet_changed','wallet_identity','page','page_changed','authentication','catalog_header','unknown'])causes.add(`catalog ${cause}`);
     if(v.schema!==1 || typeof v.kind!=='string' || !kinds.includes(v.kind) || typeof v.cause!=='string' || !causes.has(v.cause)
       || typeof v.operation!=='bigint' || v.operation<0n || v.operation>MAX_U64
       || (v.kind==='ConfirmedNotWritten' ? !['NotSubmitted','TerminalAbort'].includes(v.notWritten as string) : v.notWritten!==null)) return new ProtocolOwnerRefusal('storage');
@@ -104,6 +105,8 @@ const issued=new Set<string>();
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
   readonly trade: boolean;
+  catalog?:NativeRecoveryCatalogAccess;
+  catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number;
   beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
@@ -282,7 +285,7 @@ function manage(actor:Actor,s:Session) {
     s.controller.signal.removeEventListener('abort',abort);
     s.dispose();
     let terminal:Promise<unknown>;try{terminal=Promise.resolve(actor.close());}catch(error){terminal=Promise.reject(error);}
-    void Promise.allSettled([terminal,s.drain()]).then(results=>{const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')reject(refusal(failure.reason));else resolve();}).finally(()=>actor.free());
+    void Promise.allSettled([terminal,s.drain(),s.catalogCapture?s.catalogCapture.then(value=>value.close(),()=>undefined):s.catalog?.close()]).then(results=>{const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')reject(refusal(failure.reason));else resolve();}).finally(()=>actor.free());
     return closing;
   }
   s.controller.signal.addEventListener('abort',abort,{once:true});
@@ -297,6 +300,7 @@ export interface OwnedJournalHandle extends PublicResult {
   adoptReservedUnsigned?():Promise<ProtocolUnsignedReceipt>;
   materializeLeader?():Promise<OwnedLeaderMessages>;
   prepareLeaderRecovery?(frame:Uint8Array):Promise<OwnedLeaderRecovery>;
+  enrollRecoveryCatalog?():Promise<void>;
 }
 export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,false); }
 /** New initial policy only. Existing narrowed owners cannot be upgraded. */
@@ -311,6 +315,10 @@ async function createJournal(input:unknown,trade:boolean):Promise<OwnedJournalHa
     const capability=mint(s,p,undefined);let actor:Actor;
     try{actor=new wasm.PlatformOwnedJournal(capability.handle);}finally{capability.wipe();}
     life=manage(actor,s);
+    if(trade && actor.recoveryCatalogSupported?.()) {
+      s.catalogCapture=captureNativeRecoveryCatalog(s.wallet);
+      s.catalog=await s.catalogCapture;s.check();
+    }
     const raw=await actor.initialize();s.check();const publicResult=result(raw,capability.descriptor,'initialized');s.check();
     s.endStage();
     const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
@@ -522,6 +530,16 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
     finally{s.endStage();busy=false;}
   };
   const continuation=s.trade&&typeof actor.completeInitialLeader==='function'&&typeof actor.materializeLeader==='function'&&typeof actor.prepareLeaderRecovery==='function'?{
+    ...(s.catalog?{enrollRecoveryCatalog:async()=>{
+      if(busy)return fail('busy');busy=true;
+      try {
+        foreground();s.checkOwner();await confirmTradeStage('Enroll local swap recovery storage',s);s.checkOwner();
+        await authorizeOperation('send',s.wallet,'Create the local encrypted recovery catalog. This does not enable funding.');s.checkOwner();
+        const binding=continuationBinding();s.beginStage('enroll-recovery',binding);s.consumeStage('enroll-recovery',binding);
+        await s.catalog!.enroll();s.assertStage('enroll-recovery',binding);
+      }catch(error){s.dispose();throw error instanceof NativeRecoveryRefusal?error:refusal(error);}
+      finally{s.endStage();busy=false;}
+    }}:{}),
     materializeLeader:()=>continueLeader() as Promise<OwnedLeaderMessages>,
     prepareLeaderRecovery:(frame:Uint8Array)=>continueLeader(frame) as Promise<OwnedLeaderRecovery>,
   }:{};
@@ -605,6 +623,7 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
     assertCurrent:()=>{original.check();if(!original.trade)lease.assertCurrent();},
   },original.trade?{
     wallet:original.wallet,lease,
+    ...(original.catalog?{recoveryCatalog:original.catalog,assertRecoveryAction:(binding:string)=>original.assertStage('prepare-v5',binding)}:{}),
     inputs:state.template.inputs.map(input=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,
       ownerScript:bytesToHex(OutScript.encode(Address(LTC).decode(state.address)))})),
     amountAtoms:state.amount,
@@ -720,4 +739,130 @@ export function claimTradeStage(session:string,action:string,binding?:string):st
   const owner=tradeOwners.get(session);if(!owner)return fail('capability');
   const deadline=owner.consumeStage(action,binding||undefined);
   return JSON.stringify({session,generation:String(owner.generation),action,deadline:String(deadline)});
+}
+
+interface HistoricalClaim {
+  readonly wallet:UnlockedWallet; readonly descriptor:string; readonly acknowledgement:string;
+  readonly root:Uint8Array; readonly walletScope32:string; readonly host:ProtocolBridgeHost;
+  readonly deadline:number; readonly generation:bigint; check():number;
+}
+const historicalClaims=new WeakMap<object,HistoricalClaim>();
+/** Fixed native import, consumed once. The root transfer is wiped on all exits. */
+export function claimHistoricalPrepared(capability:unknown) {
+  if(!capability||typeof capability!=='object')return fail('capability');
+  const value=historicalClaims.get(capability);
+  if(!value)return fail('capability');historicalClaims.delete(capability);value.check();
+  const root=new Uint8Array(value.root);value.root.fill(0);
+  try{value.check();return {host:value.host,root,descriptor:value.descriptor,acknowledgement:value.acknowledgement,
+    walletScope32:value.walletScope32,deadline:String(value.deadline),generation:String(value.generation)};}
+  catch(error){root.fill(0);throw error;}
+}
+export interface HistoricalPreparedMetadata {
+  readonly schema:1; readonly locatorId:string; readonly session32:string; readonly graphDigest32:string;
+  readonly operation32:string; readonly preparedDigest32:string; readonly checkpointRevision:string;
+  readonly checkpointDigest32:string; readonly fundingReady:false;
+}
+export interface HistoricalPreparedHandle extends HistoricalPreparedMetadata { close():Promise<void> }
+/** Fresh full custody and clocks only. Original backend identity remains a historical fact. */
+async function recoveryObservation() {
+  const wallet=walletKeystore.getUnlocked();walletKeystore.assertUnlockedWallet(wallet);
+  const signal=walletKeystore.captureSessionSignal(wallet),generation=walletKeystore.captureSessionGeneration();
+  const apiGeneration=api.getBackendGeneration(),controller=new AbortController();
+  const originalExpiry=wallet.sessionExpiresAtMs;
+  if(originalExpiry!==undefined&&!Number.isSafeInteger(originalExpiry))return fail('clock');
+  const until=Math.min(clock()+30000,originalExpiry??Infinity),startMono=performance.now();let last=-1,lastMono=-1;
+  const abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});
+  const timer=setTimeout(abort,Math.max(0,until-clock()));
+  let closed=false;let catalog:NativeRecoveryCatalogAccess|undefined;
+  const retireCatalog=()=>{void catalog?.close().catch(()=>{});};
+  controller.signal.addEventListener('abort',retireCatalog,{once:true});
+  const check=()=>{
+    const now=clock(),mono=performance.now();
+    if(closed||controller.signal.aborted||signal.aborted||!Number.isSafeInteger(now)||now<last||now>=until
+      ||!Number.isFinite(mono)||mono<lastMono||mono<startMono||mono-startMono>=30000)return fail('clock');
+    last=now;lastMono=mono;
+    walletKeystore.assertUnlockedWallet(wallet);
+    if(walletKeystore.captureSessionSignal(wallet)!==signal||walletKeystore.captureSessionGeneration()!==generation)return fail('wallet');
+    if(api.getBackendGeneration()!==apiGeneration)return fail('backend');
+    return Math.floor(now/1000);
+  };
+  const close=()=>{closed=true;clearTimeout(timer);signal.removeEventListener('abort',abort);controller.abort();};
+  try{check();catalog=await captureNativeRecoveryCatalog(wallet);check();
+    return {wallet,signal:controller.signal,generation,deadline:Math.floor(until/1000),check,close,catalog};
+  }catch(error){close();await catalog?.close();throw error;}
+}
+/** Bounded wallet-wide observation. Missing enrollment is unavailable, never an empty list. */
+export async function listNativeRecoveryLocators(cursor:NativeRecoveryPageCursor|null=null,limit=32):Promise<NativeRecoveryPage> {
+  const observation=await recoveryObservation();
+  try{foreground();observation.check();const result=await observation.catalog.list(cursor,limit);observation.check();return result;}
+  finally{observation.close();await observation.catalog.close();}
+}
+/** Named Ready-only read. No authoring actor, new admission, ledger lease or transport is created. */
+export async function openHistoricalPrepared(locatorId:string):Promise<HistoricalPreparedHandle> {
+  h32(locatorId);const observation=await recoveryObservation();let native:InstanceType<Awaited<ReturnType<typeof artifact>>['PlatformHistoricalPrepared']>|undefined;
+  let host:ProtocolBridgeHost|undefined,capability:object|undefined,closing:Promise<void>|undefined;
+  const close=()=>{
+    if(closing)return closing;
+    let resolve!:()=>void,reject!:(error:unknown)=>void;
+    closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+    observation.close();
+    const terminal=Promise.resolve().then(()=>native?.close()).finally(()=>native?.free());
+    void Promise.allSettled([terminal,observation.catalog.close()]).then(results=>{
+      const failed=results.find(v=>v.status==='rejected');if(failed?.status==='rejected')reject(failed.reason);else resolve();
+    });
+    return closing;
+  };
+  try{
+    foreground();observation.check();
+    if(!(observation.wallet.seed instanceof Uint8Array)||observation.wallet.seed.length!==64)return fail('wallet');
+    const row=await observation.catalog.read(locatorId);observation.check();
+    if(row.phase!=='Ready'||!row.prepared)throw new NativeRecoveryRefusal('pending');
+    const descriptor=validateRecoveryDescriptor(row.descriptor);
+    await confirmRecoveryRead(observation.check,observation.signal);observation.check();
+    await authorizeOperation('send',observation.wallet,'Inspect the saved prepared swap. This cannot fund, sign or submit a transaction.');observation.check();
+    const wasm=await artifact();observation.check();
+    if(typeof wasm.PlatformHistoricalPrepared?.open!=='function')return fail('artifact');
+    const walletScope=sha256(concatBytes(d('Smirk/native-wallet-scope/v1'),h32(observation.wallet.fingerprint),new Uint8Array([1])));
+    if(descriptor.session.walletScope32!==bytesToHex(walletScope))return fail('wallet');
+    const seed=observation.wallet.seed;
+    if(bytesToHex(sha256(sha256(seed)))!==observation.wallet.fingerprint)return fail('wallet');
+    const root=hkdf(sha256,seed,walletScope,concatBytes(d('Smirk/native-wallet-root/v1'),walletScope),32);
+    try{
+      host=createProtocolBridgeHost(h32(descriptor.protocolNamespace32),h32(descriptor.session32),BigInt(observation.generation),{
+        signal:observation.signal,validUntil:observation.deadline,now:observation.check,assertCurrent:()=>{observation.check();},
+      });
+      capability=Object.freeze({type:'historical-prepared-observation'});
+      historicalClaims.set(capability,{wallet:observation.wallet,descriptor:row.descriptor,acknowledgement:JSON.stringify(row.prepared),root,
+        walletScope32:bytesToHex(walletScope),host,deadline:observation.deadline,generation:BigInt(observation.generation),check:observation.check});
+      const pending=wasm.PlatformHistoricalPrepared.open(capability);
+      // Root import is synchronous; custody revocation still owns the eventual read result and drain.
+      native=await pending;observation.check();
+    }finally{root.fill(0);if(capability)historicalClaims.delete(capability);}
+    const current=await observation.catalog.read(locatorId);observation.check();
+    if(current.phase!=='Ready'||current.descriptor!==row.descriptor||JSON.stringify(current.prepared)!==JSON.stringify(row.prepared))throw new NativeRecoveryRefusal('association');
+    const metadata=historicalMetadata(JSON.parse(native.metadata()),current);observation.check();
+    const revoke=()=>{void close().catch(()=>{});};observation.signal.addEventListener('abort',revoke,{once:true});
+    const result=Object.freeze({...metadata,close:async()=>{observation.signal.removeEventListener('abort',revoke);await close();}});
+    observation.check();return result;
+  }catch(error){await close();throw error instanceof NativeRecoveryRefusal?error:refusal(error);}
+}
+function historicalMetadata(value:unknown,row:NativeRecoveryLocator):HistoricalPreparedMetadata {
+  const v=plain(value,['schema','locatorId','session32','graphDigest32','operation32','preparedDigest32','checkpointRevision','checkpointDigest32','fundingReady']);
+  const ack=row.prepared;if(!ack||v.schema!==1||v.fundingReady!==false||v.locatorId!==row.id)return fail('storage');
+  for(const key of ['session32','graphDigest32','operation32','preparedDigest32','checkpointDigest32'])if(v[key]!==ack[key as keyof typeof ack])return fail('storage');
+  if(v.checkpointRevision!==ack.checkpointRevision)return fail('storage');
+  return Object.freeze({...v}) as unknown as HistoricalPreparedMetadata;
+}
+async function confirmRecoveryRead(check:()=>number,signal:AbortSignal):Promise<void>{
+  check();if(promptOpen)return fail('busy');promptOpen=true;
+  const host=document.createElement('div');document.body.appendChild(host);
+  try{await new Promise<void>((resolve,reject)=>{
+    const abort=()=>finish(false);
+    let finished=false;
+    const finish=(allow:boolean)=>{if(finished)return;finished=true;signal.removeEventListener('abort',abort);render(null,host);try{check();allow?resolve():reject(new ProtocolOwnerRefusal('canceled'));}catch(error){reject(error);}};
+    signal.addEventListener('abort',abort,{once:true});if(signal.aborted){finish(false);return;}
+    render(<div role="dialog" aria-label="Inspect saved swap"><p>Inspect the retained prepared checkpoint. Funding remains disabled.</p>
+      <button data-testid="protocol-owner-cancel" onClick={()=>finish(false)}>Cancel</button>
+      <button data-testid="protocol-owner-confirm" onClick={()=>finish(true)}>Inspect saved swap</button></div>,host);
+  });}finally{promptOpen=false;render(null,host);host.remove();}
 }

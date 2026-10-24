@@ -12,7 +12,14 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     completeInitialLeader?(reference:object):void;
     materializeLeader?():Promise<unknown>;
     prepareLeaderRecovery?(frame:Uint8Array):Promise<unknown>;
+    recoveryCatalogSupported?():boolean;
     close(): Promise<unknown>;
     free(): void;
+  }
+  export class PlatformHistoricalPrepared {
+    static open(capability:object):Promise<PlatformHistoricalPrepared>;
+    metadata():string;
+    close():Promise<unknown>;
+    free():void;
   }
 }

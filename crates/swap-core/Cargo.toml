@@ -85,6 +85,10 @@ browser-owned-leader-preparation-fixtures = ["browser-owned-leader-preparation",
 basicswap-owned-leader-continuation = ["basicswap-owned-leader-preparation", "basicswap-native-leader-recovery"]
 browser-owned-leader-continuation = ["browser-owned-leader-preparation", "basicswap-owned-leader-continuation"]
 browser-owned-leader-continuation-fixtures = ["browser-owned-leader-continuation", "browser-owned-leader-preparation-fixtures", "basicswap-native-leader-recovery-fixtures"]
+# Historical Prepared observation never enables an authoring reopen.
+basicswap-owned-leader-recovery = ["basicswap-owned-leader-continuation"]
+browser-owned-leader-recovery = ["browser-owned-leader-continuation", "basicswap-owned-leader-recovery"]
+browser-owned-leader-recovery-fixtures = ["browser-owned-leader-recovery", "browser-owned-leader-continuation-fixtures"]
 
 [dependencies]
 wasm-bindgen = { version = "=0.2.121", optional = true }

@@ -11,12 +11,13 @@
  * accidentally re-introduce the plaintext mnemonic.
  */
 
-import { sessionCacheFixture, sessionSecretsFixture } from './session-fixture';
+import { sessionCacheFixture, sessionSecretsFixture, SESSION_TEST_MNEMONIC } from './session-fixture';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
   AUTO_LOCK_MAX_MINUTES,
+  WalletKeystore,
   clampAutoLockMinutes,
   deriveAddresses,
   parseSessionCache,
@@ -298,5 +299,121 @@ test('deriveAllKeys().nostr matches deriveNostrIdentity(mnemonic, 0) across all 
       `v${version} nostr privkey must equal deriveNostrIdentity`,
     );
     assert.equal(toHex(fromAll.publicKey), identity.pubkeyHex, `v${version} nostr pubkey`);
+  }
+});
+
+// Fixed catalog codec, with runtime-only existing session fixture material.
+// These public descriptors exercise codec structure, not native producer admission.
+import { InMemoryStorage } from '../state/platform';
+import { nativeRecoveryLocatorId, recoveryDigest, NativeRecoveryRefusal,
+  type NativeRecoveryCatalogCodec, type NativeRecoveryLocator } from '../swaps/basicswap/protocol-recovery';
+
+function catalogReadyFixture(codec: NativeRecoveryCatalogCodec): NativeRecoveryLocator {
+  const hash = (n: number) => n.toString(16).repeat(64);
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const session32 = hash(2), walletScope32 = hash(3);
+  const descriptor = JSON.stringify({ schema: 1,
+    ownerDescriptorJson: JSON.stringify({ schema: 1, kdfVersion: 1, codec: 'owned-offer-v2', network: 'mainnet',
+      role: 'leader', direction: 'ltc-for-wow', walletScope32, approvalID32: hash(4), approvalCommitment32: hash(5),
+      backendIdentity32: hash(6), storeNamespace32: hash(7) }),
+    session: { walletScope32, scope32: hash(8), offerId28: 'a'.repeat(56), leaderMessaging33: 'b'.repeat(66),
+      followerMessaging33: 'c'.repeat(66), leaderRoute32: hash(9), followerRoute32: hash(10), deadline: '100' },
+    publicContextJson: '{}', session32,
+    protocolNamespace32: recoveryDigest(new Uint8Array([...encode('Smirk/protocol-vault/async-namespace/v3\0'),
+      ...new Uint8Array(32).fill(0x22)])), graphDigest32: hash(11), templateCommitment32: hash(12), peerViewCommitment32: hash(13),
+    createdCheckpointDigest32: hash(14), createdCheckpointRevision: '1', sourceV3Digest32: hash(15), sourceV3Revision: '2',
+    msg3Digest32: hash(1), reservation: { operationId: hash(2), planDigest: hash(3), authorityHistory: hash(4) } });
+  const d = JSON.parse(descriptor), id = nativeRecoveryLocatorId(descriptor), descriptorDigest32 = recoveryDigest(encode(descriptor));
+  return Object.freeze({ schema: 1, kind: 'locator', namespace: codec.namespace, genesis: hash(5), id, revision: 2,
+    phase: 'Ready', descriptor, descriptorDigest32,
+    prepared: Object.freeze({ schema: 1, locatorId: id, descriptorDigest32, session32,
+      protocolNamespace32: d.protocolNamespace32, graphDigest32: d.graphDigest32, msg3Digest32: d.msg3Digest32,
+      sourceV3Digest32: d.sourceV3Digest32, operation32: hash(6), intent32: hash(7), preparedDigest32: hash(8),
+      checkpointRevision: '3', checkpointDigest32: hash(9) }) });
+}
+async function catalogCodecFixture() {
+  const keystore = new WalletKeystore(new InMemoryStorage()), password = crypto.randomUUID();
+  const wallet = await keystore.createWallet({ mnemonic: SESSION_TEST_MNEMONIC, password, iterations: 1000 });
+  const codec = await keystore.captureNativeRecoveryCatalogCodec(wallet);
+  return { keystore, wallet, codec, password };
+}
+
+test('native recovery codec opens frozen Ready records across fresh full and scoped custody of the same wallet', async () => {
+  const f = await catalogCodecFixture();
+  try {
+    const ready = catalogReadyFixture(f.codec), envelope = f.codec.seal(ready);
+    assert.deepEqual(f.codec.open(envelope), ready);
+    assert.ok(Object.isFrozen(ready)); assert.ok(Object.isFrozen(ready.prepared));
+    const cache = sessionCacheFixture(f.wallet.fingerprint);
+    await f.keystore.lock();
+    assert.equal(f.codec.signal.aborted, true);
+    assert.throws(() => f.codec.open(envelope));
+    const scoped = restoreUnlockedFromCache({ keys: cache.keys, addresses: cache.addresses, fingerprint: cache.fingerprint,
+      sessionSecrets: cache.sessionSecrets, sessionExpiresAtMs: Date.now() + 60000 });
+    assert.equal(scoped.seed, undefined); assert.equal(scoped.mnemonic, undefined);
+    assert.equal(f.keystore.admitRestoredSession(scoped, f.keystore.captureSessionGeneration(), scoped.fingerprint, true), scoped);
+    const scopedCodec = await f.keystore.captureNativeRecoveryCatalogCodec(scoped);
+    assert.deepEqual(scopedCodec.open(envelope), ready);
+    const resealed = scopedCodec.seal(ready);
+    await f.keystore.lock();
+    const full = await f.keystore.unlock(f.password), fullCodec = await f.keystore.captureNativeRecoveryCatalogCodec(full);
+    assert.deepEqual(fullCodec.open(resealed), ready);
+    assert.throws(() => f.codec.open(resealed), 'old generation never revives after fresh unlock');
+    assert.throws(() => scopedCodec.open(resealed), 'scoped generation remains revoked');
+  } finally { await f.keystore.lock(); }
+});
+
+test('native recovery codec refuses substituted headers, ciphertext, wrong-wallet and copied codec identities', async () => {
+  const f = await catalogCodecFixture(), otherStore = new WalletKeystore(new InMemoryStorage());
+  try {
+    const ready = catalogReadyFixture(f.codec), envelope = f.codec.seal(ready);
+    for (const modified of [{ ...envelope, revision: 3 }, { ...envelope, genesis: '6'.repeat(64) },
+      { ...envelope, id: '7'.repeat(64) }, { ...envelope, namespace: '8'.repeat(64) }]) {
+      assert.throws(() => f.codec.open(modified), NativeRecoveryRefusal);
+    }
+    const ciphertext = new Uint8Array(envelope.ciphertext); ciphertext[0] = ciphertext[0]! ^ 1;
+    assert.throws(() => f.codec.open({ ...envelope, ciphertext }), NativeRecoveryRefusal);
+    // A distinct runtime-derived account, with no material printed or persisted outside its disposable store.
+    const other = await otherStore.createWallet({ mnemonic: (await import('../hd')).generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1000 });
+    const otherCodec = await otherStore.captureNativeRecoveryCatalogCodec(other);
+    assert.notEqual(otherCodec.namespace, f.codec.namespace);
+    assert.throws(() => otherCodec.open(envelope), NativeRecoveryRefusal);
+    assert.throws(() => otherCodec.open({ ...envelope, namespace: otherCodec.namespace }), NativeRecoveryRefusal);
+    assert.throws(() => WalletKeystore.assertNativeRecoveryCatalogCodec({ ...f.codec }, f.wallet), NativeRecoveryRefusal);
+    assert.throws(() => WalletKeystore.assertNativeRecoveryCatalogCodec(f.codec, other), NativeRecoveryRefusal);
+  } finally { await f.keystore.lock(); await otherStore.lock(); }
+});
+
+test('native recovery scoped codec keeps the original finite session deadline', async () => {
+  const f = await catalogCodecFixture();
+  try {
+    const cache = sessionCacheFixture(f.wallet.fingerprint);
+    await f.keystore.lock();
+    const scoped = restoreUnlockedFromCache({ keys: cache.keys, addresses: cache.addresses, fingerprint: cache.fingerprint,
+      sessionSecrets: cache.sessionSecrets, sessionExpiresAtMs: Date.now() + 60000 });
+    assert.ok(f.keystore.admitRestoredSession(scoped, f.keystore.captureSessionGeneration(), scoped.fingerprint, true));
+    const codec = await f.keystore.captureNativeRecoveryCatalogCodec(scoped), record = catalogReadyFixture(codec);
+    const envelope = codec.seal(record);
+    scoped.sessionExpiresAtMs = Date.now() - 1;
+    assert.throws(() => codec.open(envelope)); assert.throws(() => codec.seal(record));
+    assert.equal(codec.signal.aborted, true);
+  } finally { await f.keystore.lock(); }
+});
+
+
+test('native recovery codec cannot outlive captured finite custody after settings extend or remove its deadline', async context => {
+  for (const mode of ['extend', 'remove']) {
+    const f = await catalogCodecFixture();
+    try {
+      const now = Date.now(), originalExpiry = now + 60000;
+      f.wallet.sessionExpiresAtMs = originalExpiry;
+      const codec = await f.keystore.captureNativeRecoveryCatalogCodec(f.wallet), record = catalogReadyFixture(codec), envelope = codec.seal(record);
+      if (mode === 'extend') f.wallet.sessionExpiresAtMs = originalExpiry + 60000;
+      else delete f.wallet.sessionExpiresAtMs;
+      context.mock.method(Date, 'now', () => originalExpiry + 1);
+      assert.throws(() => codec.assertCurrent(), NativeRecoveryRefusal);
+      assert.throws(() => codec.open(envelope), NativeRecoveryRefusal);
+      assert.throws(() => codec.seal(record), NativeRecoveryRefusal);
+    } finally { context.mock.restoreAll(); await f.keystore.lock(); }
   }
 });
