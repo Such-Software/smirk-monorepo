@@ -5,7 +5,7 @@ import {
   SETTLEMENT_DB, MAX_SETTLEMENT_CASES, MAX_SETTLEMENT_CAPSULE,
   SettlementRefusal, settlementFail, settlementHash, settlementRevision,
   settlementDigest, settlementCaseId, settlementNamespace, settlementEnvelopeDigest,
-  validateSettlementDescriptor, validateSettlementEnvelope,
+  validateSettlementDescriptor, validateSettlementEnvelope, validateSettlementPolicy,
   type SettlementCodec, type SettlementEnvelope, type SettlementAnchor,
   type SettlementIndex, type SettlementCase,
 } from './settlement-record';
@@ -16,6 +16,18 @@ type Snapshot = { anchor: SettlementAnchor; index: SettlementIndex; indexEnvelop
   record: SettlementCase | null; envelope: SettlementEnvelope | null };
 const equal = (a: SettlementEnvelope, b: SettlementEnvelope) => settlementEnvelopeDigest(a) === settlementEnvelopeDigest(b);
 const increment = (n: number) => settlementRevision(n + 1);
+
+/** Authenticated local metadata only. Ready does not establish funding or settlement. */
+export interface SettlementRecoverySummary {
+  readonly id: string;
+  readonly phase: 'Pending' | 'Ready';
+  readonly backendIdentity32: string;
+  readonly unsignedLockTxid: string;
+  readonly fundingValidUntil: string;
+}
+export type SettlementRecoverySummaryResult =
+  | Readonly<{ state: 'ready'; summaries: readonly Readonly<SettlementRecoverySummary>[] }>
+  | Readonly<{ state: 'unknown'; reason: 'unavailable' | 'conflict' | 'corrupt' | 'locked' }>;
 
 /** Internal shell consumer only. The genuine wallet codec is required even for inspection. */
 export class SettlementStore {
@@ -255,6 +267,46 @@ export class SettlementStore {
   async observeCase(id: string): Promise<SettlementCase | null> {
     this.current(); settlementHash(id);
     return this.locked(false, async db => (await this.readSnapshot(db, id)).record);
+  }
+  /** One authenticated readonly snapshot. No capsule or execution authority leaves this method. */
+  async readRecoverySummaries(): Promise<SettlementRecoverySummaryResult> {
+    try {
+      this.current();
+      const summaries = await this.locked(false, db => this.transaction<readonly Readonly<SettlementRecoverySummary>[]>(db, 'readonly', (tx, done, guard) => {
+        this.read(tx, snapshot => {
+          if (!snapshot) settlementFail('authority_missing');
+          const entries = snapshot.index.entries, rows: Readonly<SettlementRecoverySummary>[] = [];
+          const cursor = tx.objectStore(CASES).openCursor(IDBKeyRange.bound(`${this.codec.namespace}:`, `${this.codec.namespace};`, false, true));
+          cursor.onsuccess = guard(() => {
+            const row = cursor.result;
+            if (!row) {
+              if (rows.length !== entries.length) settlementFail('index_presence');
+              done(Object.freeze(rows)); return;
+            }
+            const expected = entries[rows.length];
+            if (!expected || row.key !== `${this.codec.namespace}:${expected.id}`) settlementFail('index_presence');
+            const envelope = validateSettlementEnvelope(row.value, this.codec.namespace);
+            if (envelope.ciphertext.length !== expected.byteLength || settlementEnvelopeDigest(envelope) !== expected.envelopeDigest32)
+              settlementFail('index_digest');
+            const record = this.codec.open(envelope);
+            if (record.kind !== 'case' || record.id !== expected.id || record.genesis !== snapshot.anchor.genesis)
+              settlementFail('case_identity');
+            const descriptor = validateSettlementDescriptor(record.descriptor), policy = validateSettlementPolicy(descriptor.policyJson);
+            rows.push(Object.freeze({ id: record.id, phase: record.phase, backendIdentity32: descriptor.backendIdentity32,
+              unsignedLockTxid: descriptor.unsignedLockTxid, fundingValidUntil: policy.fundingValidUntil }));
+            row.continue();
+          });
+        }, guard);
+      }));
+      this.current(); return Object.freeze({ state: 'ready', summaries });
+    } catch (error) {
+      // Inspection has no write outcome. A failed read must never become an empty catalog.
+      const cause = error instanceof SettlementRefusal ? error.cause : 'database';
+      const reason = this.closed || this.codec.signal.aborted || ['closed', 'wallet_changed'].includes(cause) ? 'locked'
+        : error instanceof SettlementRefusal && (error.outcome === 'Conflict' || cause === 'busy') ? 'conflict'
+        : ['unsupported', 'unavailable', 'authority_missing', 'database', 'aborted', 'quota'].includes(cause) ? 'unavailable' : 'corrupt';
+      return Object.freeze({ state: 'unknown', reason });
+    }
   }
   /** Discovery returns retained identities only; native decoding supplies trusted progress. */
   async list(): Promise<readonly string[]> {

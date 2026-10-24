@@ -5,7 +5,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { WalletKeystore } from '../../../keystore';
 import { InMemoryStorage } from '../../../state/platform';
 import { SettlementStore } from '../settlement-store';
-import { SettlementRefusal, settlementNamespace, settlementCaseId, settlementDigest,
+import { SettlementRefusal, settlementNamespace, settlementCaseId, settlementDigest, settlementEnvelopeDigest,
   validateSettlementRecord, validateSettlementDescriptor, validateSettlementPolicy, type SettlementCodec, type SettlementCase } from '../settlement-record';
 
 const hash = (n: number) => n.toString(16).padStart(64, '0');
@@ -110,6 +110,7 @@ test('missing platform support cannot be mistaken for an empty funded history', 
   try {
     await assert.rejects(store.enroll(), refused); await assert.rejects(store.list(), refused);
     await assert.rejects(store.observeCase(hash(1)), refused);
+    assert.deepEqual(await store.readRecoverySummaries(), { state: 'unknown', reason: 'unavailable' });
   } finally { await store.close(); restore(); f.keystore.lock(); }
 });
 
@@ -141,4 +142,74 @@ test('first-cell policy cannot lower confirmations or margins, add flags or rewr
   assert.throws(() => validateSettlementPolicy(' ' + policy), refused);
   const changed = JSON.stringify({ ...JSON.parse(descriptor), policyJson: policy.replace('2000000000', '2000000001') });
   assert.throws(() => validateSettlementDescriptor(changed), refused);
+});
+
+/** Inert IDB transport only. Authentication uses the genuine wallet codec above. */
+function summaryDatabase(codec: SettlementCodec, records: readonly SettlementCase[], options: { missing?: boolean; corrupt?: boolean; busy?: boolean; lockAtCursor?: () => void } = {}) {
+  const genesis = hash(14), rows = records.map(record => [ `${codec.namespace}:${record.id}`, codec.seal(record) ] as const).sort((a, b) => a[0].localeCompare(b[0]));
+  const index = codec.seal({ schema: 1, kind: 'index', namespace: codec.namespace, genesis, id: 'index', revision: 1,
+    entries: rows.map(([key, envelope]) => ({ id: key.slice(-64), envelopeDigest32: settlementEnvelopeDigest(envelope), byteLength: envelope.ciphertext.length })) });
+  const anchor = codec.seal({ schema: 1, kind: 'anchor', namespace: codec.namespace, genesis, id: 'anchor', revision: 1, fingerprint: codec.fingerprint });
+  if (options.corrupt && rows.at(-1)) rows.at(-1)![1].ciphertext[40] ^= 1;
+  const modes: string[] = []; let cursors = 0, opened = 0, writes = 0;
+  const db = { version: 1, objectStoreNames: { length: 2, contains: (name: string) => ['authority', 'cases'].includes(name) }, close() {},
+    transaction(_stores: unknown, mode: string) {
+      modes.push(mode); assert.equal(mode, 'readonly'); let pending = 0, ended = false;
+      const tx = { durability: 'strict', error: null, onerror: null, onabort: null as (() => void) | null, oncomplete: null as (() => void) | null,
+        abort() { if (!ended) { ended = true; queueMicrotask(() => tx.onabort?.()); } },
+        objectStore(name: string) {
+          const request = (value: unknown) => { const req = { result: value, onsuccess: null as (() => void) | null }; pending++;
+            queueMicrotask(() => { if (!ended) req.onsuccess?.(); pending--; queueMicrotask(() => { if (!ended && pending === 0) { ended = true; tx.oncomplete?.(); } }); }); return req; };
+          return { keyPath: null, autoIncrement: false, indexNames: { length: 0 },
+            get(key: string) { return request(options.missing ? undefined : key.endsWith(':anchor') ? anchor : index); },
+            getAllKeys() { return request(rows.map(([key]) => key)); },
+            openCursor() { cursors++; options.lockAtCursor?.(); let at = 0; const req = request(null) as ReturnType<typeof request>;
+              const advance = () => { const row = rows[at++]; req.result = row ? { key: row[0], value: row[1], continue: () => { pending++; queueMicrotask(() => { if (!ended) { advance(); req.onsuccess?.(); } pending--; queueMicrotask(() => { if (!ended && pending === 0) { ended = true; tx.oncomplete?.(); } }); }); } } : null; };
+              advance(); return req;
+            },
+            put() { writes++; throw new Error('readonly test transport'); }, add() { writes++; throw new Error('readonly test transport'); },
+          };
+        },
+      }; return tx;
+    },
+  };
+  const resets = [install('indexedDB', { open() { opened++; const req = { result: db, onsuccess: null as (() => void) | null }; queueMicrotask(() => req.onsuccess?.()); return req; } }),
+    install('IDBKeyRange', { bound: (...values: unknown[]) => values }), install('navigator', { locks: { request: async (_name: string, _opts: unknown, body: (value: object | null) => unknown) => body(options.busy ? null : {}) } })];
+  return { modes, stats: () => ({ cursors, opened, writes }), restore: () => { for (const reset of resets.reverse()) reset(); } };
+}
+function walletCase(codec: SettlementCodec, operation: number, phase: 'Pending' | 'Ready'): SettlementCase {
+  const text = JSON.stringify({ ...JSON.parse(descriptor), reservationOperation32: hash(operation) });
+  const bytes = new Uint8Array(40).fill(23);
+  return { ...pending(), namespace: codec.namespace, id: settlementCaseId(codec.namespace, text), descriptor: text, phase,
+    capsule: phase === 'Ready' ? { ciphertextHex: Array.from(bytes, n => n.toString(16).padStart(2, '0')).join(''), digest32: settlementDigest(bytes) } : null };
+}
+
+test('summary inspection serially authenticates all rows in one readonly snapshot without exposing retained payloads', async () => {
+  const f = await fixture(), records = [walletCase(f.codec, 30, 'Pending'), walletCase(f.codec, 31, 'Ready')], db = summaryDatabase(f.codec, records), store = new SettlementStore(f.wallet, f.codec);
+  try {
+    const first = await store.readRecoverySummaries(), second = await store.readRecoverySummaries();
+    assert.deepEqual(first, second); assert.equal(first.state, 'ready');
+    if (first.state !== 'ready') return;
+    assert.deepEqual(first.summaries.map(row => row.phase).sort(), ['Pending', 'Ready']);
+    for (const row of first.summaries) {
+      assert.deepEqual(Object.keys(row).sort(), ['backendIdentity32', 'fundingValidUntil', 'id', 'phase', 'unsignedLockTxid'].sort());
+      assert.equal(row.backendIdentity32, hash(11)); assert.equal(row.fundingValidUntil, '2000000000'); assert.ok(Object.isFrozen(row));
+    }
+    assert.ok(Object.isFrozen(first.summaries)); assert.equal(db.stats().writes, 0); assert.equal(db.stats().cursors, 2);
+    assert.deepEqual(db.modes, ['readonly', 'readonly']);
+  } finally { await store.close(); db.restore(); f.keystore.lock(); }
+});
+
+test('only an authenticated empty catalog reports no records; unavailable, busy, corrupt and locked reads remain distinct unknowns', async () => {
+  for (const expected of ['empty', 'unavailable', 'conflict', 'corrupt', 'locked'] as const) {
+    const f = await fixture(); const records = expected === 'empty' ? [] : [walletCase(f.codec, 30, 'Pending'), walletCase(f.codec, 31, 'Ready')];
+    const db = summaryDatabase(f.codec, records, { missing: expected === 'unavailable', busy: expected === 'conflict', corrupt: expected === 'corrupt', lockAtCursor: expected === 'locked' ? () => f.keystore.lock() : undefined });
+    const store = new SettlementStore(f.wallet, f.codec);
+    try {
+      const result = await store.readRecoverySummaries();
+      assert.deepEqual(result, expected === 'empty' ? { state: 'ready', summaries: [] } : { state: 'unknown', reason: expected });
+      assert.equal(db.stats().writes, 0);
+      if (expected === 'locked') assert.deepEqual(await store.readRecoverySummaries(), { state: 'unknown', reason: 'locked' });
+    } finally { await store.close(); db.restore(); f.keystore.lock(); }
+  }
 });
