@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { admit, allowedRequest, artifacts, stockPacket, boundedOwnerRefusal } from './basicswap-protocol-owner.mjs';
+import { admit, allowedRequest, artifacts, stockPacket, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -207,4 +207,32 @@ test('historical recovery runner is explicitly selected and accepts only closed 
   'platformhistoricalprepared_open','platformhistoricalprepared_metadata','platformhistoricalprepared_close','platformownedjournal_recoveryCatalogSupported']);
  admitOwnerExports(ownerExports,{leaderPreparation:true,continuation:true,recovery:true});
  assert.throws(()=>admitOwnerExports(ownerExports,{leaderPreparation:true,continuation:true}),safe);
+});
+
+
+test('Node retains only bounded fixed checkpoints with its own elapsed clock', () => {
+  let now=100; const tracker=createOwnerPhaseTracker(()=>now);
+  assert.equal(tracker.snapshot().phase,'not_started');
+  now=125;tracker.record('leader_bid');now=150;
+  assert.deepEqual(tracker.snapshot(),{phase:'leader_bid',elapsedMs:50,phaseElapsedMs:25,phaseCount:1});
+  const poison=Object.defineProperty({},'toString',{get(){throw new Error(canary);}});
+  for(const value of [poison,canary,'leader_bid'+canary,null,23])assert.throws(()=>tracker.record(value),safe);
+  assert.equal(tracker.snapshot().phase,'leader_bid');
+  let refused=false;for(let i=0;i<1000;i++){try{tracker.record('leader_create');}catch(error){safe(error);refused=true;break;}}
+  assert.ok(refused,'unbounded diagnostic emissions must refuse');
+  now=Number.MAX_SAFE_INTEGER;assert.ok(tracker.snapshot().elapsedMs<=1200000);
+});
+
+test('acknowledged phase survives an unresolved browser evaluation without another page query', async () => {
+  const frame={},events=[];let binding,evaluations=0;
+  const page={mainFrame:()=>frame,async exposeBinding(name,callback){assert.equal(name,'__smirkOwnerPhase');binding=callback;},evaluate(){evaluations++;return new Promise(()=>{});}};
+  const tracker=await installOwnerPhaseSink(page,'firefox',value=>events.push(value));
+  await binding({frame},'leader_late_handoff');
+  await assert.rejects(bounded(page.evaluate(),'synthetic browser deadline',10),/deadline exceeded/);
+  assert.equal(tracker.snapshot().phase,'leader_late_handoff');assert.equal(evaluations,1);
+  assert.throws(()=>binding({frame:{}},'leader_create'),safe);
+  assert.throws(()=>binding({frame},canary),safe);
+  assert.equal(events[0].engine,'firefox');assert.equal(events[0].result,'checkpoint');
+  assert.ok(!JSON.stringify(events).includes(canary));
+  await assert.rejects(installOwnerPhaseSink(page,canary),safe);
 });

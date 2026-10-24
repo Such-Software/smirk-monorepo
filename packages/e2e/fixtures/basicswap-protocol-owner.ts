@@ -41,6 +41,9 @@ function terminal(mode:IDBTransactionMode,nth:number){
 }
 let phase='not_started';
 export const currentPhase=()=>phase;
+let phaseReporter:((next:string)=>Promise<void>)|undefined;
+export function setPhaseReporter(report:(next:string)=>Promise<void>):void {phaseReporter=report;}
+async function checkpoint(next:string):Promise<void> {phase=next;await phaseReporter?.(next);}
 interface StockPacket {schema:1;digest:string;connect:number[]}
 export async function run(stock?:StockPacket):Promise<string[]>{
  memoryChrome();const props:string[]=[];
@@ -158,6 +161,7 @@ export function takeContinuationPublicVerification():string {
 type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
 export function runLeaderContinuation(mode:ContinuationCase='complete'):Promise<string[]> { return runLeaderPreparation(true,true,mode); }
 export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete',fixturePassword?:string):Promise<string[]> {
+ await checkpoint('leader_artifacts');
  const recovery=mode.startsWith('recovery-');
  const wall=Date.now.bind(Date),mono=performance.now.bind(performance);let offset=0,monoOffset=0;let frozen:number|undefined;
  if(trade){Date.now=()=>(frozen??wall())+offset;Object.defineProperty(performance,'now',{configurable:true,value:()=>mono()+offset+monoOffset});}
@@ -193,8 +197,8 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   };
  }
  const nativePrepare=native.PlatformOwnedJournal.prototype.prepareLeaderOnce!,nativeObserve=native.PlatformOwnedJournal.prototype.observeLeaderPreparation!;
- native.PlatformOwnedJournal.prototype.prepareLeaderOnce=async function(...args){nativePreparations++;try{const result=await nativePrepare.apply(this,args);phase='leader_native_committed';return result;}catch(error){phase='leader_native_refusal';throw error;}};
- native.PlatformOwnedJournal.prototype.observeLeaderPreparation=async function(){const result=await nativeObserve.call(this);phase='leader_native_reobserved';return result;};
+ native.PlatformOwnedJournal.prototype.prepareLeaderOnce=async function(...args){nativePreparations++;await checkpoint('leader_native_started');try{const result=await nativePrepare.apply(this,args);await checkpoint('leader_native_committed');return result;}catch(error){await checkpoint('leader_native_refusal');throw error;}};
+ native.PlatformOwnedJournal.prototype.observeLeaderPreparation=async function(){const result=await nativeObserve.call(this);await checkpoint('leader_native_reobserved');return result;};
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
  const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
  const {chainProviders}=await import('../../core/src/chain/registry');
@@ -212,21 +216,22 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,0));await button('operation-password-confirm');
  }
  try {
-  phase='leader_wallet';const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password});await ensureSessionSecrets(wallet);
+  await checkpoint('leader_wallet');const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password});await ensureSessionSecrets(wallet);
   const config={url:'https://public-fixture.invalid/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
   await walletKeystore.installLtcSpendLedger(wallet);
   const provider=new SmirkUtxoProvider('ltc',api),inputTxid=bytesToHex(Uint8Array.from({length:32},(_,index)=>index));
   provider.listOutputs=async address=>({data:{asset:'ltc',address,utxos:[{txid:inputTxid,vout:300,value:200000,height:1},...(trade?[{txid:inputTxid,vout:301,value:200000,height:1},{txid:inputTxid,vout:302,value:200000,height:1}]:[])]}});
   provider.broadcast=async()=>{posts++;throw new Error('Fundless fixture refuses broadcast.');};chainProviders.setUtxo('ltc',provider);
   await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
-  phase='leader_initialize';const selectedProposal=recovery?{...proposal(),time_valid:'630',deadline:String(Math.floor(Date.now()/1000)+660)}:proposal();const initializing=(trade?owner.createTradeOwnedJournal:owner.createOwnedJournal)(selectedProposal);await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
+  await checkpoint('leader_initialize');const selectedProposal=recovery?{...proposal(),time_valid:'630',deadline:String(Math.floor(Date.now()/1000)+660)}:proposal();const initializing=(trade?owner.createTradeOwnedJournal:owner.createOwnedJournal)(selectedProposal);await button('protocol-owner-confirm');await approvePassword();handle=await initializing;
   check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
-  phase='leader_offer';const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
+  await checkpoint('leader_offer');const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
   if(trade&&!continuation){await rejected(handle.answerConnectOnce!(new Uint8Array(72*1024+1)),owner,'peer');check(!document.querySelector('[data-testid="protocol-stage-confirm"]'),'Oversized peer input reached consent.');offset+=31000;}
-  phase='leader_connect';const connect=(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
+  await checkpoint('leader_connect');const connect=(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
   check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
   if(trade&&!continuation)offset+=31000;
-  phase='leader_bid';const frames=continuation?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):native.owned_leader_peer_bid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_bid');const frames=continuation?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):native.owned_leader_peer_bid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_bid_ready');
   check(frames.length===5,'Authenticated Bid split count differs.');
   if(continuation&&mode==='reservation-unknown'){
    const codec=await walletKeystore.captureLtcLedgerCodec(wallet);
@@ -240,7 +245,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
     return request;
    };
   }
-  phase='leader_create';const building=handle.prepareLeaderOnce!(frames[0]!,frames.slice(1));
+  await checkpoint('leader_create');const building=handle.prepareLeaderOnce!(frames[0]!,frames.slice(1));
   const completionRefusal=continuation&&(mode==='completion-expiry'||mode==='reservation-unknown'||mode==='forged-completion')?rejected(building,owner,mode==='completion-expiry'?'clock':undefined):undefined;
   await button('protocol-leader-confirm');await approvePassword();
   if(completionRefusal){
@@ -253,7 +258,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    else check(nativeCompletions===1,'Completion seam was not reached.');
    const lease=await walletKeystore.beginLtcSpend(wallet);try{check(lease.excludedInputs().has(`${inputTxid}:300`),'Expired preview lost its input hold.');}finally{await lease.close();}
    check(signs===0&&posts===0,'Expiry dispatched an ordinary spend.');
-   properties.push(mode==='reservation-unknown'?'actual applied reservation with aborted readback cannot mint initial completion or producer authority; exact inputs remain held':mode==='forged-completion'?'copied public reservation labels cannot mint original native completion; exact inputs remain held':'clock expiry during genuine synchronous completion suppresses preview and continuation while retaining exact reserved inputs');phase='complete';return properties;
+   properties.push(mode==='reservation-unknown'?'actual applied reservation with aborted readback cannot mint initial completion or producer authority; exact inputs remain held':mode==='forged-completion'?'copied public reservation labels cannot mint original native completion; exact inputs remain held':'clock expiry during genuine synchronous completion suppresses preview and continuation while retaining exact reserved inputs');await checkpoint('complete');return properties;
   }
   const preview=await building;
   check(preview.tag==='leader-prepared'&&!preview.fundingReady&&preview.validUntil<=(trade?ack.semanticDeadline:ack.validUntil)&&preview.validUntil>Math.floor(Date.now()/1000),'Original preparation lifetime differs.');
@@ -280,7 +285,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    if(mode==='late-completion'){
     let refused=false;try{nativeComplete!.call(completionReceiver!,completionReference!);}catch{refused=true;}
     check(refused&&nativeCompletions===0,'Completion survived the original consumed creation stage.');
-    properties.push('genuine Created and acknowledged reservation cannot mint completion after the original consumed creation grant ends');phase='complete';return properties;
+    properties.push('genuine Created and acknowledged reservation cannot mint completion after the original consumed creation grant ends');await checkpoint('complete');return properties;
    }
    if(mode==='provider'||mode==='wallet-lock'||mode==='backend'){
     if(mode==='provider'){chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setUtxo('ltc',provider);}
@@ -289,33 +294,33 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
     await rejected(handle.materializeLeader!(),owner,mode==='wallet-lock'?'wallet':'backend');
     check(!document.querySelector('[data-testid="protocol-stage-confirm"]')&&nativeMaterializations===0,'Revoked original owner reached consent or a producer.');
     if(mode==='wallet-lock'){await walletKeystore.unlock(password);await rejected(handle.materializeLeader!(),owner,'wallet');}
-    properties.push(mode==='provider'?'actual provider A-B-A cannot revive original continuation authority':mode==='backend'?'actual backend A-B-A cannot revive original continuation authority':'actual custody lock revokes the original continuation before consent');phase='complete';return properties;
+    properties.push(mode==='provider'?'actual provider A-B-A cannot revive original continuation authority':mode==='backend'?'actual backend A-B-A cannot revive original continuation authority':'actual custody lock revokes the original continuation before consent');await checkpoint('complete');return properties;
    }
    if(mode==='expired-peer'){
     const retained=await records();offset=(preview.validUntil*1000-wall())+1000;
     const expired=handle.materializeLeader!();const refused=rejected(expired,owner);await button('protocol-stage-confirm');await approvePassword();await refused;
     check(JSON.stringify(Array.from(await records()))===JSON.stringify(Array.from(retained)),'Expired peer bounds reached a secret Started checkpoint.');
-    properties.push('expired original Bid/proof/template admission cannot be renewed by fresh local consent');phase='complete';return properties;
+    properties.push('expired original Bid/proof/template admission cannot be renewed by fresh local consent');await checkpoint('complete');return properties;
    }
-   phase='continuation_wait';const startedWall=wall(),startedMono=mono();
+   await checkpoint('continuation_wait');const startedWall=wall(),startedMono=mono();
    // The original stage and selection lease expire by actual elapsed time.
    if(mode==='complete')await new Promise(resolve=>setTimeout(resolve,91000));
    if(mode==='complete')check(wall()-startedWall>=90000&&mono()-startedMono>=90000,'Real lease lifetime did not elapse.');
    check(offset===0&&monoOffset===0&&frozen===undefined,'Continuation clocks were modified.');
    const lockState=await navigator.locks.query();check(!lockState.held?.some(v=>v.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Old selection lease remains held.');
-   phase='continuation_materialize';const materializing=handle.materializeLeader!();const resultRefusal=mode==='result-expiry'?rejected(materializing,owner,'clock'):undefined;
+   await checkpoint('continuation_materialize');const materializing=handle.materializeLeader!();const resultRefusal=mode==='result-expiry'?rejected(materializing,owner,'clock'):undefined;
    await button('protocol-stage-confirm');await approvePassword();
    if(resultRefusal){
     await resultRefusal;check(nativeMaterializations===1,'Result-copy seam did not reach a committed producer.');
     const lease=await walletKeystore.beginLtcSpend(wallet);try{check(lease.excludedInputs().has(`${inputTxid}:300`),'Expired messages lost their input hold.');}finally{await lease.close();}
-    properties.push('monotonic expiry during committed frame copying suppresses all public frames and retains durable inputs');phase='complete';return properties;
+    properties.push('monotonic expiry during committed frame copying suppresses all public frames and retains durable inputs');await checkpoint('complete');return properties;
    }
    const messages=await materializing;
    check(messages.envelopes.length===5&&messages.graphDigest32===preview.graphDigest32&&messages.session32===preview.session32&&!messages.fundingReady,'Same committed graph differs.');
    const beforeCache=await records();const caching=handle.materializeLeader!();await button('protocol-stage-confirm');await approvePassword();const cached=await caching;
    check(JSON.stringify(cached)===JSON.stringify(messages),'Committed encrypted message cache changed.');
    check(JSON.stringify(Array.from(await records()))===JSON.stringify(Array.from(beforeCache)),'Committed message replay wrote another checkpoint.');
-   phase='continuation_msg3';
+   await checkpoint('continuation_msg3');
    const {Address,OutScript}=await import('@scure/btc-signer');
    const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
    const msg3=native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)));
@@ -347,7 +352,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
      if(!readAborted&&(abortCatalog||abortPrepared)){readAborted=true;this.transaction.abort();}
      return request;
     };
-    phase='recovery_prepare';let successful=false;
+    await checkpoint('recovery_prepare');let successful=false;
     const preparing=handle.prepareLeaderRecovery!(msg3);
     const finalizing=preparing.then(value=>{successful=true;return value;},error=>{check(mode!=='recovery-ready'&&mode!=='recovery-ready-immediate','Prepared unexpectedly refused.');if(mode==='recovery-prepared-readback'){if(!(error instanceof owner.ProtocolOwnerRefusal&&error.storage?.kind==='ConfirmedNotWritten'&&error.storage.notWritten==='TerminalAbort'&&error.storage.cause==='leader storage refused'))throw error;}else if(mode==='recovery-before-ready'){check(preparedAcknowledged&&error instanceof owner.ProtocolOwnerRefusal,'Custody loss before Ready did not retire the original actor.');}else if(!(error instanceof owner.ProtocolOwnerRefusal&&error.storage?.kind==='OutcomeUnknown'))throw error;return undefined;});
     await button('protocol-stage-confirm');await approvePassword();let prepared;try{prepared=await finalizing;}finally{NativeRecoveryCatalog.prototype.completeReady=originalReady;}
@@ -372,9 +377,9 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
        'Ready requires original Prepared terminal/readback plus catalog terminal/readback; an unknown original call exposes no success',
        'original owner and exact unsigned reservation remain retained with zero ordinary-wallet signing or network dispatch']};
     check(signs===0&&posts===0,'Recovery registration reached ordinary-wallet signing or POST.');
-    await walletKeystore.lock();phase='complete';return recoveryPublic.properties;
+    await walletKeystore.lock();await checkpoint('complete');return recoveryPublic.properties;
    }
-   phase='continuation_prepare';const preparing=handle.prepareLeaderRecovery!(msg3);await button('protocol-stage-confirm');await approvePassword();const prepared=await preparing;
+   await checkpoint('continuation_prepare');const preparing=handle.prepareLeaderRecovery!(msg3);await button('protocol-stage-confirm');await approvePassword();const prepared=await preparing;
    check(prepared.graphDigest32===preview.graphDigest32&&prepared.session32===preview.session32&&!prepared.fundingReady,'Prepared owner association differs.');
    const beforePreparedCache=await records();const replaying=handle.prepareLeaderRecovery!(msg3);await button('protocol-stage-confirm');await approvePassword();const replay=await replaying;
    check(JSON.stringify(replay)===JSON.stringify(prepared),'Prepared metadata cache changed.');
@@ -392,7 +397,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    properties.push('no Create reconstruction, input release, ordinary-wallet signing API, transaction POST, relay request or funding readiness');
    let repeated=false;try{nativeComplete!.call(completionReceiver!,completionReference!);}catch{repeated=true;}
    check(repeated,'Initial completion was reusable.');
-   phase='complete';return properties;
+   await checkpoint('complete');return properties;
   }
   if(trade)properties.push('fresh ACK and CreateV3 grants work after each prior 30-second handoff stage expired, while original wire admission remains live');
   properties.push('genuine initialized wallet retains the original OFFER/ACK responder through authenticated Bid and four public-proof splits into CreateV3');
@@ -400,7 +405,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   properties.push(trade?'original wire admission bounds the initial graph projection; a longer immutable cutoff does not refresh prior evidence':'original preparation deadline bounds public graph and independent actor grant; repeated preparation cannot mint authority');
   properties.push('public graph digest '+preview.graphDigest32);
   if(trade){
-   phase='trade_adoption';
+   await checkpoint('trade_adoption');
    const originalId=operation!.id,originalPlan=operation!.planDigest,originalAuthority=JSON.stringify(operation!.authority),originalGraph=preview.graphDigest32;
    const held=await navigator.locks.query();check(!held.held?.some(value=>value.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Reservation retained the selection lease.');
    offset+=(Math.max(offer.semanticDeadline,offer.transportExpiresAt,ack.semanticDeadline,ack.transportExpiresAt)*1000-Date.now())+2000;
@@ -418,7 +423,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    check(signs===0&&posts===0,'Adoption signed or broadcast.');
    properties.push('fresh named consent after original OFFER/ACK/stage and 90-second lease expiry adopts identical unsigned ID, graph, inputs and original authority with appended history');
    properties.push('concurrent unsigned adoption refuses busy; no submit, release, signing or dispatch capability escapes');
-   phase='trade_unknown';
+   await checkpoint('trade_unknown');
    const put=IDBObjectStore.prototype.put,get=IDBObjectStore.prototype.get;let adoptedWrite=false,abortedReadback=false;
    IDBObjectStore.prototype.put=function(value:unknown,...args:Parameters<typeof put> extends [unknown,...infer R]?R:never){
     const request=put.call(this,value,...args);
@@ -439,18 +444,18 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    check(uncertainState.operations.length===adoptedState.operations.length&&retained?.planDigest===originalPlan&&retained.state==='ReservedUnsigned'
     &&retained.wire===null&&!retained.attempted&&retained.protocol?.adoptions.length===2,'Unknown adoption replaced or released original holds.');
    properties.push('actual applied adoption followed by aborted readback exposes no grant, retains the exact original record and refuses replacement or automatic retry');
-   phase='trade_backend';
+   await checkpoint('trade_backend');
    let opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
-   phase='trade_backend_initialized';api.setBaseUrl(config.url+'/other');api.setBaseUrl(config.url);
-   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'backend');phase='trade_backend_revoked';await handle.close();handle=undefined;
+   await checkpoint('trade_backend_initialized');api.setBaseUrl(config.url+'/other');api.setBaseUrl(config.url);
+   await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'backend');await checkpoint('trade_backend_revoked');await handle.close();handle=undefined;
    properties.push('actual backend A-B-A generation change cannot revive an initialized original trade owner');
-   phase='trade_provider';
+   await checkpoint('trade_provider');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setUtxo('ltc',provider);
    await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'backend');check(!document.querySelector('[data-testid="protocol-messaging-confirm"]'),'Replaced provider reached consent.');
    await handle.close();handle=undefined;
    properties.push('genuine provider A-B-A replacement restoring the same object and URL cannot revive the captured registry epoch');
-   phase='trade_close_expiry';
+   await checkpoint('trade_close_expiry');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const closeOfferWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const closeOffer=await closeOfferWork;
    const closeAckWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(closeOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const closeAck=await closeAckWork;
@@ -476,7 +481,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    const afterClose=codec.open(heldAfterClose),heldPlan=afterClose.operations.find(value=>value.plan.inputs.some(input=>input.vout===301));
    check(heldPlan?.state==='ReservedUnsigned'&&!heldPlan.attempted&&heldPlan.wire===null&&heldPlan.protocol?.adoptions.length===0,'Post-close refusal released the committed reservation.');
    properties.push('admission crossing during genuine Web Lock lease-close suppresses the first preview after acknowledged reservation while preserving exact unsigned holds');
-   phase='trade_admission';
+   await checkpoint('trade_admission');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const offerWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const expiringOffer=await offerWork;
    const ackWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(expiringOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const expiringAck=await ackWork;
@@ -503,7 +508,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    }finally{terminalDelivery.resolve();IDBObjectStore.prototype.put=putRecord;IDBObjectStore.prototype.get=getRecord;Object.defineProperty(IDBTransaction.prototype,'oncomplete',complete);if(expiry)await expiry.catch(()=>undefined);}
    await handle.close();handle=undefined;frozen=undefined;
    properties.push('actual Created readback terminal delivery after original wire admission expiry suppresses preview while the fresh 30-second stage and immutable trade cutoff still permit time');
-   phase='trade_monotonic';
+   await checkpoint('trade_monotonic');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const monotonicGate=terminal('readwrite',1);let unexpectedOffer=false;
    try{
@@ -514,30 +519,32 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    await handle.close();const expiredStageOwner=handle;handle=undefined;monoOffset-=31000;
    await rejected(expiredStageOwner.answerConnectOnce!(new Uint8Array([1])),owner);
    properties.push('actual applied offer I/O with only monotonic stage expiry exposes no frame and clock restoration cannot revive the consumed owner');
-   phase='trade_rollback';
+   await checkpoint('trade_rollback');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    offset-=1000;monoOffset+=1000;
    await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner,'clock');
    offset+=1000;monoOffset-=1000;
    await rejected(handle.prepareOfferOnce!(native.owned_messaging_discovery()),owner);await handle.close();handle=undefined;
    properties.push('wall rollback with monotonic time preserved revokes the original actor before consent and restoration cannot revive it');
-   phase='trade_lock';
+   await checkpoint('trade_lock');
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const locked=handle;await walletKeystore.lock();await locked.close();handle=undefined;
    const unlocked=await walletKeystore.unlock(password);check(unlocked!==wallet&&unlocked.fingerprint===wallet.fingerprint,'Actual wallet did not reopen.');
    await rejected(locked.prepareOfferOnce!(native.owned_messaging_discovery()),owner);
    properties.push('actual custody lock and fresh unlock cannot revive any old trade authoring handle');
   }
-  phase='leader_close';if(handle)await handle.close();handle=undefined;
+  await checkpoint('leader_close');if(handle)await handle.close();handle=undefined;
   check(await available(preview.ownerScope32)&&await available(preview.storeNamespace32),'Terminal close retained an original or actor grant.');
   const lockState=await navigator.locks.query();check(!lockState.held?.some(value=>value.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Terminal close retained wallet selection lease.');
   properties.push('terminal close drains original outbox, sibling actor and enrolled wallet lease; unsigned reservation remains durable');
   if(!trade){
-  phase='leader_late_initialize';
+  await checkpoint('leader_late_initialize');
   const initializingLate=owner.createOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await initializingLate;
   const offerLateWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offerLate=await offerLateWork;
   const ackLate=await handle.answerConnectOnce!(native.owned_messaging_peer_request(offerLate.wire,BigInt(Math.floor(Date.now()/1000))));
+  await checkpoint('leader_late_bid');
   const lateFrames=native.owned_leader_peer_bid(offerLate.wire,ackLate.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_late_bid_ready');
   const beforeKeys=await records(),beforePreparations=nativePreparations,acquired=deferred(),handoff=deferred();
   const begin=walletKeystore.beginLtcSpend;
   let lateLease:Awaited<ReturnType<typeof begin>>|undefined,preparation:Promise<boolean>|undefined;
@@ -545,16 +552,18 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    lateLease=await begin.call(this,currentWallet);acquired.resolve();await handoff.promise;return lateLease;
   };
   try {
-   phase='leader_late_handoff';
+   await checkpoint('leader_late_handoff');
    preparation=handle.prepareLeaderOnce!(lateFrames[0]!,lateFrames.slice(1)).then(()=>false,error=>error instanceof owner.ProtocolOwnerRefusal);
-   await acquired.promise;
+   await acquired.promise;await checkpoint('leader_late_acquired');
    check(lateLease?.mode==='ledger','Delayed acquisition did not retain a genuine enrolled lease.');
+   await checkpoint('leader_late_closing');
    let closed=false;const closing=handle.close().then(()=>{closed=true;});
    // Observe Rust owner retirement before checking the remaining ledger handoff.
    await navigator.locks.request(`${PROTOCOL_DB}:${handle.descriptor.storeNamespace32}`,{mode:'exclusive'},()=>true);
+   await checkpoint('leader_late_native_drained');
    await new Promise(resolve=>setTimeout(resolve,0));
    check(!closed,'Owner close resolved before ledger handoff retired.');
-   handoff.resolve();check(await preparation,'Closed owner accepted late ledger acquisition.');await closing;
+   handoff.resolve();await checkpoint('leader_late_handoff_released');check(await preparation,'Closed owner accepted late ledger acquisition.');await closing;await checkpoint('leader_late_closed');
    check(nativePreparations===beforePreparations&&signs===0&&posts===0,'Late ledger handoff reached a producer or broadcast.');
    const afterKeys=await records();check(beforeKeys.size===afterKeys.size&&[...beforeKeys.keys()].every(key=>afterKeys.has(key)),'Late ledger handoff created a sibling record.');
    const probe=await begin.call(walletKeystore,wallet);try{check(probe.mode==='ledger','Terminal close retained the genuine ledger owner gate.');}finally{await probe.close();}
@@ -565,7 +574,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   }finally{handoff.resolve();walletKeystore.beginLtcSpend=begin;if(preparation)await preparation;await lateLease?.close();}
 
   }
-  phase='complete';return properties;
+  await checkpoint('complete');return properties;
  } finally {IDBObjectStore.prototype.get=originalLedgerGet;IDBObjectStore.prototype.put=originalLedgerPut;if(continuation){if(nativeComplete)native.PlatformOwnedJournal.prototype.completeInitialLeader=nativeComplete;if(nativeMaterialize)native.PlatformOwnedJournal.prototype.materializeLeader=nativeMaterialize;}native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';if(trade){Date.now=wall;Object.defineProperty(performance,'now',{configurable:true,value:mono});}}
 }
 

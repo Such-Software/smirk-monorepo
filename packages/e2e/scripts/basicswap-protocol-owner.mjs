@@ -16,7 +16,31 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();
 let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_late_initialize','leader_late_handoff','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_create','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','continuation_wait','continuation_materialize','continuation_msg3','continuation_prepare','recovery_prepare','recovery_unlock','recovery_ledger_restart','recovery_discovery','recovery_catalog_orphan','recovery_catalog_missing','recovery_catalog_capacity','recovery_catalog_named','recovery_catalog_pages','recovery_catalog_overflow','recovery_open','complete']);
+const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_artifacts','leader_late_initialize','leader_late_bid','leader_late_bid_ready','leader_late_handoff','leader_late_acquired','leader_late_closing','leader_late_native_drained','leader_late_handoff_released','leader_late_closed','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_bid_ready','leader_create','leader_native_started','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_backend_initialized','trade_backend_revoked','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','continuation_wait','continuation_materialize','continuation_msg3','continuation_prepare','recovery_prepare','recovery_unlock','recovery_ledger_restart','recovery_discovery','recovery_catalog_orphan','recovery_catalog_missing','recovery_catalog_capacity','recovery_catalog_named','recovery_catalog_pages','recovery_catalog_overflow','recovery_open','complete']);
+
+/** Node owns elapsed time and the last acknowledged, fixed fixture checkpoint. */
+export function createOwnerPhaseTracker(now = () => performance.now()) {
+  const start = now(); let phase = 'not_started', phaseAt = 0, count = 0;
+  const elapsed = () => { const value = now() - start; return Number.isFinite(value) ? Math.min(1200000, Math.max(0, Math.floor(value))) : 0; };
+  const snapshot = () => { const elapsedMs = elapsed(); return {phase, elapsedMs, phaseElapsedMs: Math.max(0, elapsedMs - phaseAt), phaseCount: count}; };
+  return Object.freeze({
+    record(value) {
+      if (typeof value !== 'string' || !phases.has(value) || count >= 128) throw new Error('Owner checkpoint metadata refused.');
+      phase = value; phaseAt = elapsed(); count++; return snapshot();
+    },
+    snapshot,
+  });
+}
+
+export async function installOwnerPhaseSink(page, engineName, emit = value => console.log(JSON.stringify(value))) {
+  if (!['chromium','firefox'].includes(engineName)) throw new Error('Owner checkpoint engine refused.');
+  const tracker = createOwnerPhaseTracker();
+  await page.exposeBinding('__smirkOwnerPhase', ({frame}, value) => {
+    if (frame !== page.mainFrame()) throw new Error('Owner checkpoint frame refused.');
+    emit({engine: engineName, result: 'checkpoint', ...tracker.record(value)});
+  });
+  return tracker;
+}
 
 /** Fixed metadata only. Error payloads, messages and stacks never cross the fixture boundary. */
 export function boundedOwnerRefusal(value, elapsed) {
@@ -127,7 +151,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure};` : `import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()}; let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure${options.continuation?',peer':''}};`;
+  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase,setPhaseReporter} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase));let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure};` : `import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase,setPhaseReporter} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase)); let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure${options.continuation?',peer':''}};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
@@ -171,12 +195,12 @@ async function serve(script, wasm, walletWasm) {
   await bounded(new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes); }), 'bridge fixture listen');
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
-async function pageAt(context,origin) {
+async function pageAt(context,origin,engineName) {
   let blocked=0;
   await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
-  const page=await context.newPage();await page.goto(origin);await page.bringToFront();
+  const page=await context.newPage();const phaseTracker=await installOwnerPhaseSink(page,engineName);await page.goto(origin);await page.bringToFront();
   await bounded(page.waitForFunction(()=>!!globalThis.protocolOwnerFixture),'owner module ready');
-  return {page,blocked:()=>blocked};
+  return {page,blocked:()=>blocked,phaseTracker};
 }
 function engine(name) {
   return { async launchPersistentContext(...args) {
@@ -301,33 +325,33 @@ export async function main(args=process.argv.slice(2)) {
     for(const name of options.browsers) for(const scenario of (options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined])) {
       let result;
       await withProfile(engine(name),async(context,restart)=>{
-        const {page,blocked}=await pageAt(context,origin);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
+        const {page,blocked,phaseTracker}=await pageAt(context,origin,name);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
         let properties;
         if(options.recovery){
-          let activePage=page;let password=randomBytes(32).toString('hex');
+          let activePage=page,activeTracker=phaseTracker;let password=randomBytes(32).toString('hex');
           try{
             const expected=admitRecoveryPublic(await bounded(page.evaluate(input=>protocolOwnerFixture.run(input),{password,mode:name==='firefox'&&scenario==='recovery-ready'?'recovery-ready-immediate':scenario}),`${name} recovery registration`,150000));
             const delay=expected.expiredRequired?Math.max(0,expected.originalDeadline*1000-Date.now()+1000):0;
             if(delay>670000)throw new Error('Recovery expiry wait exceeds bound.');
             if(delay)await bounded(new Promise(resolve=>setTimeout(resolve,delay)),'real original recovery expiry',671000);
-            const fresh=await restart(),loaded=await pageAt(fresh,origin);activePage=loaded.page;
+            const fresh=await restart(),loaded=await pageAt(fresh,origin,name);activePage=loaded.page;activeTracker=loaded.phaseTracker;
             const reopened=await bounded(loaded.page.evaluate(input=>protocolOwnerFixture.reopen(input),{password,expected}),`${name} historical recovery`,45000);
             assert.equal(loaded.blocked(),0,'Historical recovery attempted an unadmitted request.');
             if(!Array.isArray(reopened)||reopened.some(v=>typeof v!=='string'||v.length>240))throw new Error('Historical property metadata refused.');
             properties=[...expected.properties,'owned process restart and fresh full synthetic-wallet custody validated exact historical metadata','historical read remains producer-disabled, without network, funding or current-backend selection authority'];
           }catch{
-            let phase='unknown',failure;
+            const checkpoint=activeTracker.snapshot();let phase=checkpoint.phase,failure;
             try{const value=await bounded(activePage.evaluate(()=>({phase:protocolOwnerFixture.phase(),failure:protocolOwnerFixture.failure()})),'recovery refusal metadata',2000);if(phases.has(value.phase))phase=value.phase;failure=boundedOwnerRefusal(value.failure,value.failure?.elapsedMs);}catch{}
-            console.error(JSON.stringify({engine:name,phase,result:'failed',...(failure?{refusal:failure}:{})}));
+            console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',...(failure?{refusal:failure}:{})}));
             throw new Error('Historical recovery browser property failed; bounded phase retained.');
           }finally{password='';}
         }else try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),`${name} actual owner properties`,options.continuation?240000:120000);}
         catch {
-          let phase='unknown';try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
+          const checkpoint=phaseTracker.snapshot();let phase=checkpoint.phase;if(phase==='not_started')try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
           let refusal=boundedOwnerRefusal(undefined,undefined);
           try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.failure()),'owner refusal',2000);refusal=boundedOwnerRefusal(value,value?.elapsedMs);}catch{}
-          console.error(JSON.stringify({engine:name,phase,result:'failed',refusal}));throw new Error('Actual owner browser property failed; bounded refusal retained.');
+          console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',refusal}));throw new Error('Actual owner browser property failed; bounded refusal retained.');
         }
         const peerVerification=!options.recovery&&options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
