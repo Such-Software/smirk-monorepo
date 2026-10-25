@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
-const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure }
+const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose }
   = await tsImport(pathToFileURL(resolve('packages/extension/scripts/build-native-settlement-recovery.ts')).href, import.meta.url);
 const hash = value => createHash('sha256').update(value).digest('hex');
 function fixture(t) {
@@ -88,4 +88,22 @@ test('build diagnostics are nonthrowing and retain only public owned causes or e
     assert.ok(!JSON.stringify(cause).includes('PRIVATE_CANARY'));
   }
   assert.equal(nativeRecoveryBuildFailure(Object.assign(new Error('PRIVATE_CANARY'), { code: 'ENOENT' })).errno, 'ENOENT');
+});
+
+test('ready archive is the sole additive literal purpose while smoke stays default', t => {
+  const f=fixture(t),normal=admitNativeRecoveryBuild(f.args,{}),ready=admitNativeRecoveryBuild([...f.args,'--purpose','ready-archive'],{});
+  assert.equal(normal.purpose,'storage-smoke');assert.equal(ready.purpose,'ready-archive');
+  const smoke=nativeRecoveryBuildPurpose(normal.purpose),archive=nativeRecoveryBuildPurpose(ready.purpose);
+  assert.notEqual(smoke.entry,archive.entry);assert.notEqual(smoke.kind,archive.kind);
+  for(const value of ['arbitrary','storage-smoke','../entry.ts'])assert.throws(()=>admitNativeRecoveryBuild([...f.args,'--purpose',value],{}));
+  assert.throws(()=>admitNativeRecoveryBuild([...f.args,'--purpose','ready-archive','--purpose','ready-archive'],{}));
+  assert.throws(()=>nativeRecoveryBuildPurpose('arbitrary'));assert.equal(fs.existsSync(f.out),false);
+});
+test('ready archive requires the actual singleton and complete owning compiled authority',()=>{
+  const root='/owned/recovery',names=['packages/core/dist/state/platform.js','packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js',
+    'packages/core/dist/swaps/basicswap/protocol-bridge-host.js','packages/core/dist/swaps/basicswap/settlement-restore.js','packages/wasm/dist/index.js',
+    'packages/extension/src/popup/singletons.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/recovery/native-settlement-restore.ts'];
+  const modules=new Set(names.map(name=>join(root,name)));admitNativeRecoveryCoreIdentity(modules,root,'ready-archive');
+  for(const name of names){const missing=new Set(modules);missing.delete(join(root,name));assert.throws(()=>admitNativeRecoveryCoreIdentity(missing,root,'ready-archive'));}
+  assert.throws(()=>admitNativeRecoveryCoreIdentity(new Set([...modules,'/foreign/packages/core/dist/keystore.js']),root,'ready-archive'));
 });

@@ -38,7 +38,7 @@ export function nativeRecoveryBuildFailure(error: unknown): Readonly<{ kind: str
       cause: typeof message === 'string' && PUBLIC_NATIVE_CAUSES.has(message) ? message : errno ?? 'diagnostic payload withheld', ...(errno ? { errno } : {}) });
   } catch { return Object.freeze({ kind: 'unknown', cause: 'diagnostic payload withheld' }); }
 }
-interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string }
+interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string; readonly purpose: 'storage-smoke' | 'ready-archive' }
 function canonicalPath(path: string): boolean {
   return typeof path === 'string' && isAbsolute(path) && resolve(path) === path && dirname(path) !== path
     && path.length <= 4096 && !path.includes('\0');
@@ -62,8 +62,8 @@ function read(path: string, maximum: number): Buffer {
 }
 export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Options {
   const flags = ['--admission', '--admission-sha256', '--wallet-pkg', '--out'];
-  need(Array.isArray(args) && args.length === 8 && flags.every((flag, i) => args[i * 2] === flag), 'exact four build options required');
-  const value = { admission: args[1]!, admissionSha256: args[3]!, walletPkg: args[5]!, out: args[7]! };
+  need(Array.isArray(args) && (args.length === 8 || args.length === 10 && args[8] === '--purpose' && args[9] === 'ready-archive') && flags.every((flag, i) => args[i * 2] === flag), 'exact four build options required');
+  const value = { admission: args[1]!, admissionSha256: args[3]!, walletPkg: args[5]!, out: args[7]!, purpose: args.length === 10 ? 'ready-archive' as const : 'storage-smoke' as const };
   need(/^[0-9a-f]{64}$/.test(value.admissionSha256), 'admission digest required');
   for (const path of [value.admission, value.walletPkg, value.out]) need(canonicalPath(path), 'canonical absolute paths required');
   need(!Object.entries(env).some(([name, value]) => value && (name.startsWith('VITE_')
@@ -79,8 +79,16 @@ export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.Pr
   read(join(value.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
   const result = Object.freeze(value); admitted.add(result); return result;
 }
+export function nativeRecoveryBuildPurpose(purpose: string): Readonly<{entry:string;kind:string;scope:string}> {
+  need(purpose === 'storage-smoke' || purpose === 'ready-archive', 'fixed build purpose required');
+  return Object.freeze(purpose === 'ready-archive'
+    ? { entry:'packages/extension/src/recovery/native-settlement-restore.ts',kind:'native-settlement-ready-archive-build',
+      scope:'Dedicated quarantine import and cold readonly historical verification entry. No runtime, completed recovery, funding or release claim.' }
+    : { entry:'packages/extension/src/recovery/native-settlement-recovery.ts',kind:'native-settlement-recovery-smoke-build',
+      scope:'Code initialization and inert storage smoke only; no archive, wallet or native actor.' });
+}
 /** Every consumed Core module must resolve to this worktree's compiled authority. */
-export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, root = ROOT): void {
+export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, root = ROOT, purpose = 'storage-smoke'): void {
   const prefix = join(root, 'packages/core/dist') + '/';
   const core = [...modules].filter(id => /\/packages\/core\/(src|dist)\//.test(id));
   need(core.includes(join(prefix, 'state/platform.js')) && core.every(id => id.startsWith(prefix)), 'one own compiled Core required');
@@ -88,6 +96,14 @@ export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, ro
   const wrappers = [...modules].filter(id => /\/packages\/wasm\/(src|dist)\//.test(id));
   need(wrappers.includes(join(wrapperPrefix, 'index.js')) && wrappers.every(id => id.startsWith(wrapperPrefix)),
     'one own compiled wallet wrapper required');
+  nativeRecoveryBuildPurpose(purpose);
+  if (purpose === 'ready-archive') {
+    for (const path of ['packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js',
+      'packages/core/dist/swaps/basicswap/protocol-bridge-host.js','packages/core/dist/swaps/basicswap/settlement-restore.js',
+      'packages/extension/src/popup/singletons.ts','packages/extension/src/popup/protocol-owner.tsx',
+      'packages/extension/src/recovery/native-settlement-restore.ts']) need(modules.has(join(root,path)), 'ready archive owning module missing');
+  }
+
 }
 export interface RecoveryInventoryFile { readonly path: string; readonly bytes: number; readonly sha256: string }
 export function nativeRecoveryInventoryDigest(files: readonly RecoveryInventoryFile[]): string {
@@ -112,6 +128,7 @@ export function nativeRecoveryInventoryDigest(files: readonly RecoveryInventoryF
 export async function buildNativeSettlementRecovery(options: Options): Promise<void> {
   need(admitted.has(options), 'original build admission required'); admitted.delete(options);
   need(!existing(options.out), 'output already exists'); privateDirectory(dirname(options.out));
+  const selection = nativeRecoveryBuildPurpose(options.purpose);
   const native = readNativeProductAdmission(options.admission, options.admissionSha256);
   const walletJs = read(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024);
   const walletWasm = read(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
@@ -121,7 +138,7 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   const inputs = new Map<string, string>(), expectedFiles = new Set<string>();
   for (const path of nativeCompileInputs(ROOT)) inputs.set(join(ROOT, path), hash(read(join(ROOT, path), 16 * 1024 * 1024)));
   for (const path of ['packages/extension/src/recovery/native-settlement-recovery.html',
-    'packages/extension/scripts/build-native-settlement-recovery.ts', 'scripts/lib/native-settlement-recovery-browser.mjs']) {
+    'packages/extension/scripts/build-native-settlement-recovery.ts', selection.entry, 'scripts/lib/native-settlement-recovery-browser.mjs']) {
     const full = join(ROOT, path); inputs.set(full, hash(read(full, 4 * 1024 * 1024)));
   }
   mkdirSync(options.out, { mode: 0o700 });
@@ -145,13 +162,13 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
         buildStart() { this.emitFile({ type: 'asset', fileName: 'wasm/smirk_wasm_bg.wasm', source: walletWasm }); },
       }],
       build: { outDir: extension, emptyOutDir: false, minify: false, sourcemap: false,
-        rollupOptions: { input: join(ROOT, 'packages/extension/src/recovery/native-settlement-recovery.ts'),
+        rollupOptions: { input: join(ROOT, selection.entry),
           preserveEntrySignatures: 'strict', output: { entryFileNames: 'recovery.js' } } } });
     if (!Array.isArray(result) && !('output' in result)) throw new BuildRefusal('unexpected watched build');
     const output = Array.isArray(result) ? result.flatMap(item => item.output) : result.output;
     for (const file of output) expectedFiles.add(file.fileName);
     const modules = new Set(output.filter(value => value.type === 'chunk').flatMap(value => Object.keys(value.modules)));
-    admitNativeRecoveryCoreIdentity(modules);
+    admitNativeRecoveryCoreIdentity(modules, ROOT, options.purpose);
   } finally {
     for (const [name, value] of [['SMIRK_NATIVE_SWAP_ADMISSION', previousPath], ['SMIRK_NATIVE_SWAP_ADMISSION_SHA256', previousDigest]]) {
       if (value === undefined) delete process.env[name!]; else process.env[name!] = value;
@@ -180,13 +197,13 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   }; walk('');
   need(files.length === expectedFiles.size && files.every(row => expectedFiles.has(row.path)), 'generated output missing');
   files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-  const metadata = { schema: 1, kind: 'native-settlement-recovery-smoke-build',
+  const metadata = { schema: 1, kind: selection.kind, ...(options.purpose === 'ready-archive' ? {purpose: options.purpose} : {}),
     sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
     extensionDirectory: extension, artifactDigest32: nativeRecoveryInventoryDigest(files), files,
     nativeAdmission: { path: options.admission, sha256: options.admissionSha256 }, product: native.metadata,
     wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, tools,
     inputs: [...inputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, sha256]) => ({ path, sha256 })),
-    scope: 'Code initialization and inert storage smoke only; no archive, wallet or native actor.' };
+    scope: selection.scope };
   writeFileSync(join(options.out, 'build.json'), JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
