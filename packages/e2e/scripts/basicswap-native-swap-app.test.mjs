@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installPublicAmountObserver, PUBLIC_AMOUNT_EXPECTATIONS } from '../fixtures/native-public-amount-observer.mjs';
-import { expectedPublicAmountReview, admit, allowedAppRequest, admitCoreIdentity, appPublicFieldsMatch, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
+import { expectedPublicAmountReview, admit, allowedAppRequest, admitCoreIdentity, appPublicFieldsMatch, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appUnlockRefusalSettled, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
 const input = () => ['--admission','/private/tmp/admission.json','--admission-sha','a'.repeat(64),'--wallet-pkg','/private/tmp/wallet-pkg','--out','/private/tmp/new-app-output','--browser','chromium'];
 test('actual-App driver requires explicit admitted inputs and no unqualified browser or override',()=>{
  assert.equal(admit(input(),{}).browser,'chromium');
@@ -122,4 +122,21 @@ test('public setter observer preserves the original setter error and never clobb
  const primary=new Error('Synthetic native setter refusal');class Input{getAttribute(){return'native-draft-sendLtc';}get value(){return'';}set value(_value){throw primary;}}
  const doc={querySelector:()=>null,addEventListener(){},removeEventListener(){}};const observer=installPublicAmountObserver({Input,document:doc,readEpoch:()=>1,now:()=>0}),node=new Input();assert.throws(()=>{node.value='public';},error=>error===primary);
  const replacement=()=>{};Object.defineProperty(Input.prototype,'value',{get:()=>'',set:replacement,configurable:true});observer.restore();assert.equal(Object.getOwnPropertyDescriptor(Input.prototype,'value').set,replacement);
+});
+
+
+test('failed unlock retirement has an editable cleared password and disabled submit without another action', async () => {
+ const state = { visible: true, editable: true, value: '', disabled: true }; let evaluations = 0;
+ const page = { getByTestId(id) {
+  if (id === 'lockscreen-error') return { isVisible: async () => state.visible };
+  if (id === 'lockscreen-password-input') return { isEditable: async () => state.editable,
+   evaluate: async read => { const result = read({ value: state.value }); evaluations++; assert.equal(typeof result, 'boolean'); return result; } };
+  if (id === 'lockscreen-unlock-btn') return { isDisabled: async () => state.disabled };
+  throw Error('Unexpected unlock observation');
+ } };
+ assert.equal(await appUnlockRefusalSettled(page), true); assert.ok(evaluations > 0);
+ for (const [key, value] of [['visible', false], ['editable', false], ['value', randomUUID()], ['disabled', false]]) {
+  const original = state[key]; state[key] = value; assert.equal(await appUnlockRefusalSettled(page), false); state[key] = original;
+ }
+ assert.equal(await appUnlockRefusalSettled(page), true);
 });

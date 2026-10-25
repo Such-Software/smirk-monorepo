@@ -163,6 +163,13 @@ export async function confirmAppApproval(page, password, action) {
  }
  await button.click(); return true;
 }
+/** Observe retirement without returning a password value or performing another unlock. */
+export async function appUnlockRefusalSettled(page) {
+ const input = page.getByTestId('lockscreen-password-input');
+ return await page.getByTestId('lockscreen-error').isVisible() && await input.isEditable()
+  && await input.evaluate(element => element.value === '')
+  && await page.getByTestId('lockscreen-unlock-btn').isDisabled();
+}
 async function approve(page, password, expected, action) {
  const end = performance.now() + 20000; appApprovalFor(action);
  while (!(await expected())) {
@@ -316,7 +323,7 @@ async function runAppMode(prepared, configuration, options, password) {
    controls.arm('key'); await app(target, 'holdKeystoreRead', true); const keyBefore = keyRequests;
    phase = 'app_handoff_target_pending_unlock'; await fill(target, 'lockscreen-password-input', password); await target.getByTestId('lockscreen-unlock-btn').click();
    await until(() => keyRequests > keyBefore, 'app_target_keystore_read_not_held'); await app(target, 'contextAba'); release('key'); phase = 'app_handoff_target_aba_refusal';
-   await target.getByTestId('lockscreen-error').waitFor(); await until(() => target.getByTestId('lockscreen-unlock-btn').isEnabled(), 'app_target_refusal_not_settled');
+   await target.getByTestId('lockscreen-error').waitFor(); await until(() => appUnlockRefusalSettled(target), 'app_target_refusal_not_settled');
    const targetNegative = await app(target, 'stats'); assert.equal(targetNegative.fullCustody, false); assert.equal(targetNegative.initializations, 0);
    pageStats.push({ ...targetNegative, publicIntentPresentAfterRefusal: new URL(target.url()).searchParams.has('nativeIntent') });
    properties.push('A separate fresh public target refuses real API A-B-A during its held encrypted-keystore read, retains no full custody or native actor, and does not retry or restore its public intent.');
