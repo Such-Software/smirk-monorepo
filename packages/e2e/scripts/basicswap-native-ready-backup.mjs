@@ -2,23 +2,29 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { constants } from 'node:os';
+import { constants as fsConstants } from 'node:fs';
 import { createRequire } from 'node:module';
-import { readFile, writeFile, mkdir, lstat, realpath } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, lstat, realpath, open } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { admitCoreIdentity } from './basicswap-native-swap-app.mjs';
-import { withChromiumNativeFocus } from './basicswap-native-maker-session.mjs';
+import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBackupSavedFileRetirement } from './basicswap-native-maker-session.mjs';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const admitted = new WeakSet(), preparations = new WeakSet();
+const savedFileFailureProjections = new WeakMap();
+function savedFileFailure(primaryCaught, primary, cleanup, message) {
+  const failure=new AggregateError([...(primaryCaught?[primary]:[]),...cleanup],message);
+  savedFileFailureProjections.set(failure,Object.freeze({...cause(primaryCaught?primary:cleanup[0])}));return failure;
+}
 export const READY_BACKUP_RUN_SCOPE = Object.freeze({archiveAuthenticationClaim:false, description:'Attempt to authenticate a synthetic original-product prefunding archive in browser RAM. Authentication is credited only by the separately validated result. No privileged Chrome storage, archive transfer/file, R0/R1a restore, funding, mainnet or release claim.'});
-const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'export-request', 'export-returned', 'archive-open', 'archive-association', 'archive-source', 'archive-final', 'archive-handoff', 'complete']);
+const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'export-request', 'export-returned', 'archive-open', 'archive-association', 'archive-source', 'archive-final', 'archive-handoff', 'saved-file-prepare', 'saved-file-save-ready', 'saved-file-save', 'saved-file-reopen-ready', 'saved-file-reopen', 'saved-file-resume-ready', 'saved-file-resume', 'saved-file-final', 'complete']);
 const backupRefusalLabels = ["address_book", "association", "authentication", "bounds", "capacity", "capture", "catalog_association", "catalog_index", "changed_between_passes", "ciphertext", "digest", "effects", "encoding", "encrypted_keystore", "envelope", "header", "integer", "key_order", "keystore_missing", "keystore_presence", "keystore_undefined", "latch", "ledger", "metadata", "released_child", "retirement", "schema", "settlement_association", "settlement_index", "source", "u64", "wallet_changed", "wallet_identity"];
 const backupRefusalCauses = new Set(backupRefusalLabels.map(label => 'backup-record:'+label));
-const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable"];
+const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable", "saved-file-control", "saved-file-phase", "saved-file-trust", "saved-file-blur", "saved-file-verification", "saved-file-funding-refusal"];
 const fixtureGuardCauses = new Set(fixtureGuardLabels.map(label => 'fixture-guard:'+label));
 const errno = new Set(Object.keys(constants.errno));
 class Refusal extends Error { constructor(cause) { super('Ready backup producer refused: ' + cause + '.'); this.cause = cause; } }
@@ -27,12 +33,13 @@ const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const absolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0') && isAbsolute(value) && resolve(value) === value && dirname(value) !== value;
 export function admitReadyBackup(args, env = process.env) {
   const flags = ['--admission', '--admission-sha', '--peer-pkg', '--wallet-pkg', '--out', '--browser'];
-  need(Array.isArray(args) && args.length === 12 && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
+  need(Array.isArray(args) && (args.length === 12 || args.length === 13 && args[12] === '--saved-file') && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
   const value = { admission: args[1], admissionSha: args[3], peerPkg: args[5], walletPkg: args[7], out: args[9], browser: args[11] };
   need(hex(value.admissionSha) && value.browser === 'chromium' && [value.admission, value.peerPkg, value.walletPkg, value.out].every(absolute), 'paths-digest-browser');
   for (const [name, value] of Object.entries(env)) if (value && (name.startsWith('VITE_') || ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH', 'SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].includes(name))) throw new Refusal('execution-override');
   const dirs = [value.peerPkg, value.walletPkg, value.out];
   need(dirs.every((a, i) => dirs.every((b, j) => i === j || a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/'))) && !value.admission.startsWith(value.out + '/'), 'overlapping-paths');
+  if (args.length === 13) value.savedFile = true;
   const result = Object.freeze(value); admitted.add(result); return result;
 }
 export function admitReadyBackupRealms(modules, root = ROOT) {
@@ -63,6 +70,124 @@ export function validateReadyBackupSummary(input, expected) {
   need(value.observedWalletFundingSigns === 0 && value.forbiddenFinancialRequests === 0 && value.privilegedChromeStorage === false
     && value.productWasmDigest32 === expected.productWasmDigest32 && value.walletWasmDigest32 === expected.walletWasmDigest32, 'result-authority-or-artifact');
   return Object.freeze(value);
+}
+export function validateReadyBackupSavedFileSummary(input, expected) {
+  const value = closed(input, ['schema','kind','state','platform','metadataDigest32','descriptorDigest32','productWasmDigest32','walletWasmDigest32',
+    'originalProduct','originalHandle','firstWatchAcknowledged','fileFlowVerified','unsignedReservation','trustedBlurObserved','pendingFileObserved','sameMakerResumed',
+    'canonicalFundingRefused','observedWalletFundingSigns','forbiddenFinancialRequests','privilegedChromeStorage']);
+  need(value.schema === 1 && value.kind === 'synthetic-ready-backup-saved-file' && value.state === 'authenticated-prefunding-saved-file' && value.platform === 'browser', 'saved-file-result-state');
+  for (const field of ['metadataDigest32','descriptorDigest32','productWasmDigest32','walletWasmDigest32']) need(hex(value[field]), 'saved-file-result-digest');
+  for (const field of ['originalProduct','originalHandle','firstWatchAcknowledged','fileFlowVerified','unsignedReservation','trustedBlurObserved','pendingFileObserved','sameMakerResumed','canonicalFundingRefused']) need(value[field] === true, 'saved-file-result-observation');
+  need(value.observedWalletFundingSigns === 0 && value.forbiddenFinancialRequests === 0 && value.privilegedChromeStorage === false
+    && value.productWasmDigest32 === expected.productWasmDigest32 && value.walletWasmDigest32 === expected.walletWasmDigest32, 'saved-file-result-authority-or-artifact');
+  return Object.freeze(value);
+}
+/** copyFile may choose a different mode. Normalize only the checked owned destination fd. */
+async function normalizeReadySavedFile(path) {
+  const before=await lstat(path,{bigint:true});
+  const valid=row=>row.isFile()&&!row.isSymbolicLink()&&row.nlink===1n&&row.uid===BigInt(process.getuid())&&row.size>0n&&row.size<=BigInt(MAX_NATIVE_SETTLEMENT_BACKUP_BYTES);
+  need(valid(before),'saved-file-bounds');let file,caught=false,primary;const cleanup=[];
+  try {
+    file=await open(path,fsConstants.O_RDONLY|fsConstants.O_NOFOLLOW);const actual=await file.stat({bigint:true});
+    const identity=(left,right)=>['dev','ino','birthtimeNs','size','mtimeNs'].every(key=>left[key]===right[key]);
+    need(valid(actual)&&identity(before,actual)&&actual.ctimeNs===before.ctimeNs,'saved-file-identity');
+    await file.chmod(0o600);
+    const normalized=await file.stat({bigint:true}), current=await lstat(path,{bigint:true});
+    need(valid(normalized)&&valid(current)&&identity(actual,normalized)&&identity(normalized,current)
+      &&normalized.ctimeNs===current.ctimeNs&&(normalized.mode&0o7777n)===0o600n&&(current.mode&0o7777n)===0o600n,'saved-file-mode');
+  }catch(error){caught=true;primary=error;}
+  try{await file?.close();}catch(error){cleanup.push(error);}
+  if(caught||cleanup.length)throw savedFileFailure(caught,primary,cleanup,'Saved ciphertext mode normalization refused.');
+}
+/** Hash only the fresh case-owned regular ciphertext file. No file bytes escape this owner. */
+async function inspectReadySavedFile(path) {
+  const initial = await lstat(path, {bigint:true});
+  const valid = row => row.isFile() && !row.isSymbolicLink() && row.nlink === 1n && row.uid === BigInt(process.getuid())
+    && (row.mode & 0o7777n) === 0o600n && row.size > 0n && row.size <= BigInt(MAX_NATIVE_SETTLEMENT_BACKUP_BYTES);
+  need(valid(initial), 'saved-file-bounds');
+  let file, bytes, caught = false, primary, result; const errors = [];
+  try {
+    file = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const actual = await file.stat({bigint:true}); need(valid(actual) && actual.dev === initial.dev && actual.ino === initial.ino && actual.birthtimeNs === initial.birthtimeNs, 'saved-file-identity');
+    bytes = Buffer.alloc(Number(actual.size)); let offset = 0;
+    while (offset < bytes.length) { const row = await file.read(bytes, offset, bytes.length - offset, offset); need(row.bytesRead > 0, 'saved-file-short-read'); offset += row.bytesRead; }
+    const extra = Buffer.alloc(1); try { need((await file.read(extra, 0, 1, offset)).bytesRead === 0, 'saved-file-grew'); } finally { extra.fill(0); }
+    for (const current of [await file.stat({bigint:true}), await lstat(path, {bigint:true})]) need(valid(current)
+      && ['dev','ino','birthtimeNs','mtimeNs','ctimeNs','size'].every(key => current[key] === actual[key]), 'saved-file-changed');
+    result = Object.freeze({bytes:bytes.length,digest32:hash(bytes),pathDigest32:hash(path)});
+  } catch (error) { caught = true; primary = error; }
+  try { bytes?.fill(0); } catch (error) { errors.push(error); }
+  try { await file?.close(); } catch (error) { errors.push(error); }
+  if (caught || errors.length) throw savedFileFailure(caught,primary,errors,'Saved ciphertext observation refused.');
+  return result;
+}
+/** Fixed trusted page interaction. Resources are registered before any click. */
+function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal) {
+  const controller = new AbortController(), tasks = new Set(), cleanup = [], waiters = new Set();
+  let closed = false, failed = false, finished = false, action = 'waiting', first, auxiliary, chooserHandle, download, downloadCount = 0, chooserCount = 0, result, running, closing;
+  const own = work => { const task = Promise.resolve().then(work); tasks.add(task); void task.then(() => tasks.delete(task), () => tasks.delete(task)); return task; };
+  const fail = error => { if (!failed) { failed = true; first = error; } controller.abort(); };
+  const check = () => { if (failed) throw first; need(!closed && !controller.signal.aborted && page.context() === context && page.mainFrame().url() === origin + '/' && page.url() === origin + '/', 'saved-file-page-owner'); };
+  const ownerAbort=()=>fail(new Refusal('saved-file-owner-revoked'));
+  if(ownerSignal){need(ownerSignal instanceof AbortSignal,'saved-file-owner-signal');ownerSignal.addEventListener('abort',ownerAbort,{once:true});if(ownerSignal.aborted)ownerAbort();}
+  const stopWaiters = () => { for (const stop of [...waiters]) stop(); };
+  controller.signal.addEventListener('abort', stopWaiters, {once:true});
+  const event = name => {
+    let yes, no, used = false;
+    const promise = new Promise((resolve,reject) => {yes=resolve;no=reject;});
+    const listener = value => { try { check(); need(!used, 'saved-file-duplicate-event'); used = true; yes(value); } catch(error) {fail(error);no(error);} };
+    const stop = () => { page.off(name,listener); waiters.delete(stop); no(failed ? first : new Refusal('saved-file-canceled')); };
+    page.on(name,listener); waiters.add(stop); void promise.catch(() => {}); return promise;
+  };
+  const poll = async (predicate, milliseconds = 20000) => {
+    const end = performance.now() + milliseconds;
+    for (;;) { check(); if (await own(predicate)) { check(); return; } need(performance.now() < end, 'saved-file-control-deadline');
+      await new Promise((resolve,reject) => { const abort = () => { clearTimeout(timer); controller.signal.removeEventListener('abort',abort); reject(failed ? first : new Refusal('saved-file-canceled')); };
+        const timer = setTimeout(() => {controller.signal.removeEventListener('abort',abort);resolve();},25);controller.signal.addEventListener('abort',abort,{once:true});if(controller.signal.aborted)abort(); });
+    }
+  };
+  const click = async name => { await poll(() => page.getByTestId('ready-backup-file-'+name).isVisible(), name === 'save' ? 420000 : 20000); check(); action=name; await own(() => page.getByTestId('ready-backup-file-'+name).click({timeout:10000}));check(); };
+  const guardDownload = value => { downloadCount++; if (downloadCount !== 1 || action !== 'save' || value.page() !== page) fail(new Refusal('saved-file-download-owner')); };
+  const guardChooser = value => { chooserCount++; if (chooserCount !== 1 || action !== 'reopen' || value.page() !== page) fail(new Refusal('saved-file-chooser-owner')); };
+  page.on('download',guardDownload); page.on('filechooser',guardChooser);
+  return Object.freeze({
+    run() {
+      if (running) throw new Refusal('saved-file-once');
+      running = (async () => {
+        const started=performance.now();let savedAt,downloadedAt,reopenedAt;
+        const downloaded = event('download'); await click('save');savedAt=performance.now(); download = await downloaded; check();
+        need(download.page() === page && await own(() => download.failure()) === null, 'saved-file-download'); check();
+        const path = join(directory,'saved-recovery.smkr');
+        // This reserves a path; saveAs is not assumed to preserve its inode.
+        const reserved = await own(() => open(path,'wx',0o600)); await own(() => reserved.close()); check();
+        await own(() => download.saveAs(path));check();await own(()=>normalizeReadySavedFile(path)); check(); result = await own(() => inspectReadySavedFile(path));downloadedAt=performance.now();check();
+        const chosen = event('filechooser'); await click('reopen'); const chooser = await chosen;check();
+        need(chooser.page() === page && !chooser.isMultiple(), 'saved-file-chooser'); chooserHandle = chooser.element();
+        need(await own(() => chooserHandle.evaluate(input => input instanceof HTMLInputElement && input.isConnected && input.type === 'file' && !input.multiple && input.files?.length === 0)), 'saved-file-input');check();
+        auxiliary = await own(async () => { const acquired=await context.newPage();if(closed){await acquired.close();throw new Refusal('saved-file-late-page');}return acquired; });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
+        await own(() => auxiliary.bringToFront());
+        await poll(async () => (await page.getByTestId('ready-backup-file-state').getAttribute('data-pending')) === 'true'
+          && (await page.getByTestId('ready-backup-file-state').getAttribute('data-blur')) === 'true');
+        check(); await own(() => chooser.setFiles(path,{timeout:10000}));check();
+        await poll(() => page.getByTestId('ready-backup-file-resume').isVisible());
+        const retiredInput=chooserHandle;chooserHandle=undefined;await own(() => retiredInput.dispose());
+        const retiredAuxiliary=auxiliary;auxiliary=undefined;await own(() => retiredAuxiliary.close());check();await own(() => page.bringToFront());
+        reopenedAt=performance.now();await click('resume');check();const after=await own(() => inspectReadySavedFile(path));need(JSON.stringify(after) === JSON.stringify(result),'saved-file-changed-after-verification');return Object.freeze({file:result,timingsMs:Object.freeze({waitingForSave:savedAt-started,download:downloadedAt-savedAt,reopenAndBlur:reopenedAt-downloadedAt,resumeDispatch:performance.now()-reopenedAt})});
+      })();
+      void running.then(()=>{finished=true;},fail); return running;
+    },
+    close() {
+      if (closing) return closing;
+      let yes,no;closing=new Promise((resolve,reject)=>{yes=resolve;no=reject;});closed=true;controller.abort();
+      void (async()=>{
+        for (const work of [()=>page.off('download',guardDownload),()=>page.off('filechooser',guardChooser),()=>controller.signal.removeEventListener('abort',stopWaiters),()=>ownerSignal?.removeEventListener('abort',ownerAbort),
+          ()=>{const actual=chooserHandle;chooserHandle=undefined;return actual?.dispose();},()=>{const actual=auxiliary;auxiliary=undefined;return actual?.close();},()=>!finished?download?.cancel():undefined])try{await own(work);}catch(error){cleanup.push(error);}
+        if(running)await running.catch(()=>{});
+        while(tasks.size)await Promise.allSettled([...tasks]);
+        if(failed||cleanup.length)throw savedFileFailure(failed,first,cleanup,'Saved-file interaction or retirement refused.');
+      })().then(yes,no);return closing;
+    },
+  });
 }
 function recoveryExpected(input, origin, prepared) {
   const value = closed(input, ['caseId','descriptorDigest32','source','metadataDigest32','backendUrl','apiStyle']);
@@ -241,13 +366,13 @@ export async function prepareReadyBackup(options) {
   preparations.add(value); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
 }
 function cause(error) {
-  try { if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  try { const projection=error&&typeof error==='object'?savedFileFailureProjections.get(error):undefined;if(projection)return projection; if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
     return { kind: 'unknown', cause: typeof code === 'string' && errno.has(code) ? code : 'underlying-payload-withheld' }; } catch { return { kind: 'unknown', cause: 'unreadable-diagnostic' }; }
 }
 async function runPrepared(options, prepared, recovery) {
   need(preparations.has(prepared), 'original-preparation'); preparations.delete(prepared);
   const require = createRequire(import.meta.url), { chromium } = require('@playwright/test'), { WebSocketServer } = require('ws');
-  const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, browserReceipt, lastPhase = 'launch', fixtureCause = 'none', fixtureCauseDigest32 = null;
+  const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, savedFileReceipt, browserReceipt, lastPhase = 'launch', fixtureCause = 'none', fixtureCauseDigest32 = null;
   const sourceFailures = []; const recordSourceFailure = error => { sourceRefusals++; if (sourceFailures.length < 32) sourceFailures.push(cause(error)); };
   const state = { watchPosts: 0, heightsReads: 0, feeReads: 0, ltcReads: 0 }; const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const handle = async (req, res) => {
@@ -290,27 +415,34 @@ async function runPrepared(options, prepared, recovery) {
   try {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const origin = 'http://127.0.0.1:' + server.address().port;
     let denied = 0;
-    await withChromiumNativeFocus(chromium, context => withReadyBackupPage(context, async context => {
+    const focus = options.savedFile ? (browser,work,observe) => withReadyBackupSavedFileFocus(browser,options.out,work,observe) : withChromiumNativeFocus;
+    await focus(chromium, (context,_artifacts,ownerSignal) => withReadyBackupPage(context, async context => {
       await context.route('**/*', route => { const req = route.request(); if (allowedReadyBackupRequest(req.url(), origin, new Set(prepared.files.keys()), req.method())) return route.continue(); denied++; return route.abort(); });
       const selectedRelay = origin.replace('http:', 'ws:') + '/relay';
       await context.routeWebSocket(url => url.href !== selectedRelay, route => { denied++; route.close(); });
     }, async page => {
       if (recovery) { recovery.handoff = createReadyBackupHandoff(page, context, origin, prepared); await recovery.handoff.install(); }
       await page.goto(origin); await page.bringToFront(); const passwordBytes = recovery?.passwordBytes ?? randomBytes(32); let password = passwordBytes.toString('hex'); if (!recovery) passwordBytes.fill(0);
-      try { const evaluation = page.evaluate(async input => { const fixture = await import('/backup-fixture.js'); return input.recovery ? fixture.runReadyBackupRecovery(input.value) : fixture.runReadyBackup(input.value); }, { recovery: !!recovery, value: { password, relay: origin.replace('http:', 'ws:') + '/relay', backend: origin + '/api/v1' } });
+      let interaction, interactionTask, evaluationCaught=false, evaluationPrimary;const caseStarted=performance.now();
+      try {
+        if(options.savedFile){interaction=createReadySavedFileInteraction(page,context,origin,options.out,ownerSignal);interactionTask=interaction.run();void interactionTask.catch(()=>{});}
+        const evaluation = page.evaluate(async input => { const fixture = await import('/backup-fixture.js'); return input.savedFile ? fixture.runReadyBackupSavedFile(input.value) : input.recovery ? fixture.runReadyBackupRecovery(input.value) : fixture.runReadyBackup(input.value); }, { recovery: !!recovery, savedFile:!!options.savedFile, value: { password, relay: origin.replace('http:', 'ws:') + '/relay', backend: origin + '/api/v1' } });
         evaluations.add(evaluation); void evaluation.then(() => evaluations.delete(evaluation), () => evaluations.delete(evaluation));
-        const raw = await deadline(evaluation, 120000);
-        result = validateReadyBackupSummary(raw, { productWasmDigest32: prepared.native.metadata.wasmSha256, walletWasmDigest32: hash(prepared.walletWasm) }); lastPhase = 'complete'; }
+        const raw = options.savedFile ? (await deadline(Promise.all([evaluation,interactionTask]),420000))[0] : await deadline(evaluation, 120000);
+        if(options.savedFile)savedFileReceipt=Object.freeze({...await interactionTask,caseElapsedMs:performance.now()-caseStarted});
+        result = (options.savedFile ? validateReadyBackupSavedFileSummary : validateReadyBackupSummary)(raw, { productWasmDigest32: prepared.native.metadata.wasmSha256, walletWasmDigest32: hash(prepared.walletWasm) }); lastPhase = 'complete'; }
       catch (error) {
+        evaluationCaught=true;evaluationPrimary=error;
         try { const diagnostic = page.evaluate(async () => (await import('/backup-fixture.js')).diagnostic());
           evaluations.add(diagnostic); void diagnostic.then(() => evaluations.delete(diagnostic), () => evaluations.delete(diagnostic));
           const detail = validateReadyBackupDiagnostic(await deadline(diagnostic, 1000));
           lastPhase = detail.phase; fixtureCause = detail.cause; fixtureCauseDigest32 = detail.causeDigest32; } catch {}
         throw error;
       }
-      finally { password = ''; }
+      finally { password = ''; if(interaction){try{const terminal=interaction.close();trackReadyBackupSavedFileRetirement(ownerSignal,terminal);await deadline(terminal,5000);}catch(error){throw savedFileFailure(evaluationCaught,evaluationPrimary,[error],'Saved-file case or retirement refused.');}} }
       need(denied === 0 && financial === 0 && sourceRefusals === 0 && state.watchPosts === 1 && state.heightsReads >= 2 && state.feeReads === 1 && state.ltcReads >= 1 && events.length === 7, 'actual-source-observations');
     }), receipt => { browserReceipt = receipt; });
+    if(options.savedFile)need(JSON.stringify(await inspectReadySavedFile(join(options.out,'saved-recovery.smkr')))===JSON.stringify(savedFileReceipt?.file),'saved-file-changed-after-cleanup');
     prepared.native.check(); for (const row of prepared.source) need(hash(await readFile(row.path)) === row.sha256, 'source-changed-during-run');
   } catch (error) { primaryCaught = true; primary = error; }
   finally {
@@ -321,16 +453,16 @@ async function runPrepared(options, prepared, recovery) {
       async () => { await deadline(Promise.allSettled([...evaluations]), 5000); }]); } catch (error) { cleanupCaught = true; cleanup = error; }
   }
   if (!primaryCaught && !result) { primaryCaught = true; primary = new Refusal('validated-result-missing'); }
-  const report = { schema: 1, kind: 'synthetic-ready-backup-run', status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, fixtureCauseDigest32, cause: primaryCaught ? cause(primary) : null,
+  const report = { schema: 1, kind: options.savedFile ? 'synthetic-ready-backup-saved-file-run' : 'synthetic-ready-backup-run', ...(options.savedFile?{savedFile:savedFileReceipt??null}:{}), status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, fixtureCauseDigest32, cause: primaryCaught ? cause(primary) : null,
     retirementFailure: cleanupCaught ? cause(cleanup) : null, browserReceipt: browserReceipt ?? null, sourceObservations: { ...state, forbiddenFinancialRequests: financial, sourceRefusals, sourceFailures, sourceFailuresOverflow: sourceRefusals > sourceFailures.length, publishedFrames: events.length, requestJobsTerminal: requests.size === 0, browserEvaluationsTerminal: evaluations.size === 0 },
-    scope: recovery ? { ...READY_BACKUP_RUN_SCOPE, description: 'Synthetic authenticated export and fixed private RAM handoff only; target recovery and original-host funding completion remain separate.' } : READY_BACKUP_RUN_SCOPE };
+    scope: options.savedFile ? {archiveAuthenticationClaim:false,description:'Attempt genuine original-host saved ciphertext download, trusted pathname reopen and fresh file authentication. No power-loss durability, packaged extension, Desktop picker, cold restart, funding or release claim.'} : recovery ? { ...READY_BACKUP_RUN_SCOPE, description: 'Synthetic authenticated export and fixed private RAM handoff only; target recovery and original-host funding completion remain separate.' } : READY_BACKUP_RUN_SCOPE };
   return finalizeReadyBackupReport(report, [...(primaryCaught ? [{ stage: 'primary', error: primary }] : []), ...(cleanupCaught ? [{ stage: 'retirement', error: cleanup }] : [])],
     value => writeFile(join(options.out, 'result.json'), JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }));
 }
 /** Only the fixed source-owned orchestrator consumes this synthetic in-process payload. */
 export async function withReadyBackupRecovery(args, consume, env = process.env) {
   need(typeof consume === 'function', 'fixed-recovery-consumer');
-  const options = admitReadyBackup(args, env);
+  const options = admitReadyBackup(args, env); need(!options.savedFile,'saved-file-not-ram-recovery');
   const prepared = await prepareReadyBackup(options);
   const recovery = { passwordBytes: randomBytes(32), handoff: undefined };
   const check = async () => {

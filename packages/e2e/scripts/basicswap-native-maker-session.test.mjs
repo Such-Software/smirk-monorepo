@@ -200,3 +200,71 @@ test('actual owner settlement preserves caught falsy primary values through clea
   assert.equal(caught, true);
  }
 });
+
+async function savedDownloadPolicy(browser) {
+ const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createReadySavedFileDownloadPolicy');assert.ok(node);
+ return new Function(node.getText(source)+';return createReadySavedFileDownloadPolicy;')()(browser,'/owned/private-case/browser-downloads');
+}
+test('saved-file CDP owner sets only its fixed policy and detaches exactly once',async()=>{
+ const commands=[];let detached=0;
+ const owner=await savedDownloadPolicy({async newBrowserCDPSession(){return{async send(...args){commands.push(args);},async detach(){detached++;}};}});
+ await owner.ready;const closing=owner.close();assert.equal(owner.close(),closing);await closing;
+ assert.deepEqual(commands,[['Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:'/owned/private-case/browser-downloads',eventsEnabled:true}]]);assert.equal(detached,1);assert.equal(owner.retired(),true);
+});
+test('late CDP acquisition stays owned through detach and cannot install download policy',async()=>{
+ let resolve,detaches=0,sends=0;const owner=await savedDownloadPolicy({newBrowserCDPSession:()=>new Promise(done=>{resolve=done;})});
+ const ready=owner.ready;void ready.catch(()=>{});let finished=false;const closing=owner.close();void closing.then(()=>{finished=true;});await Promise.resolve();assert.equal(finished,false);assert.equal(owner.retired(),false);
+ resolve({send:async()=>{sends++;},detach:async()=>{detaches++;}});await assert.rejects(ready);await closing;assert.equal(detaches,1);assert.equal(sends,0);assert.equal(owner.retired(),true);
+});
+test('download policy detach refusal is sticky even for a falsy rejection',async()=>{
+ const owner=await savedDownloadPolicy({newBrowserCDPSession:async()=>({send:async()=>{},detach:async()=>{throw undefined;}})});await owner.ready;
+ let caught=false;try{await owner.close();}catch(error){caught=true;assert.equal(error,undefined);}assert.equal(caught,true);assert.equal(owner.retired(),false);await assert.rejects(owner.close());
+});
+test('saved-file helper requires its own fresh private artifact leaf and preserves failed case data',async()=>{
+ const {withReadyBackupSavedFileFocus}=await import('./basicswap-native-maker-session.mjs');const {realpath}=await import('node:fs/promises');const out=await mkdtemp(join(await realpath(tmpdir()),'saved-focus-'));const failure=new Error('Inert installed executable refusal');let called=false;
+ try{
+  await assert.rejects(withReadyBackupSavedFileFocus({executablePath(){throw failure;}},out,()=>{called=true;}),error=>error===failure);assert.equal(called,false);assert.ok((await readdir(out)).includes('browser-downloads'));
+  await assert.rejects(withReadyBackupSavedFileFocus({executablePath(){throw Error('must not run');}},out,()=>{}),error=>error.code==='EEXIST');
+  await assert.rejects(withChromiumNativeFocus({},()=>{},undefined,{}));
+ }finally{await rm(out,{recursive:true,force:true});}
+});
+
+test('actual connect call gives only the saved-file owner its artifact directory',async()=>{
+ const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let call;
+ const visit=node=>{if(ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='connectOverCDP')call=node;ts.forEachChild(node,visit);};visit(source);assert.ok(call);
+ const actual=new Function('chromium','endpoint','savedFile','return '+call.getText(source));
+ const seen=[];const chromium={connectOverCDP:(...args)=>seen.push(args)};
+ actual(chromium,'ws://127.0.0.1:3000/devtools/browser/owned',undefined);actual(chromium,'ws://127.0.0.1:3000/devtools/browser/owned',{directory:'/owned/new-case/browser-downloads'});
+ assert.deepEqual(seen[0][1],{noDefaults:true,timeout:10000});assert.deepEqual(seen[1][1],{noDefaults:true,timeout:10000,artifactsDir:'/owned/new-case/browser-downloads'});
+});
+
+async function savedWorkRetirementModel({joinTimeout=false,profileAbsent=false}={}) {
+ const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const own=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ownReadySavedFileWork');assert.ok(own);let retirement;
+ const visit=node=>{if(ts.isPropertyAssignment(node)&&node.name.getText(source)==='retireProfile')retirement=node.initializer;ts.forEachChild(node,visit);};visit(source);assert.ok(retirement);
+ const saved={retirements:new Set(),retirementFailures:[],controller:new AbortController(),finished:false};
+ const registry=new WeakMap([[saved.controller.signal,saved]]);const tracking=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&['forgetReadySavedFileSignal','trackReadyBackupSavedFileRetirement'].includes(node.name?.text)).map(node=>node.getText(source).replace(/^export /,'' )).join('\n');
+ const track=new Function('readySavedFileSignalOwners',tracking+';return trackReadyBackupSavedFileRetirement;')(registry);
+ const register=terminal=>track(saved.controller.signal,terminal);
+ const retained=new Set(),factory=new Function('retainedReadySavedFileWork',own.getText(source)+';return ownReadySavedFileWork;')(retained);let release;const work=factory(()=>new Promise(resolve=>{release=resolve;}));const order=[];
+ const original={directory:true,symbolicLink:false,device:'1',inode:'2',birthNs:'3'};let present=!profileAbsent;
+ const retire=new Function('savedFile','downloadPolicy','savedFileWork','deadline','identity','lstat','profile','original','sameOwnedChromiumProfile','rm','chromiumCleanupCause','return '+retirement.getText(source))(saved,undefined,work,async fn=>{order.push('join');if(joinTimeout)throw Error('Inert join timeout');return fn();},()=>original,async()=>{if(!present)throw Object.assign(new Error('Absent'),{code:'ENOENT'});return{};},'/owned/new-profile',original,sameOwnedChromiumProfile,async()=>{order.push('remove');present=false;},chromiumCleanupCause);
+ return{work,retained,retire,release,order,saved,register};
+}
+test('saved-only callback survives its race and must join after browser retirement before profile removal',async()=>{
+ const model=await savedWorkRetirementModel();assert.equal(model.retained.size,1);model.order.push('browser-retired');let completed=false;const retirement=model.retire(true).then(value=>{completed=true;return value;});await Promise.resolve();assert.equal(completed,false);assert.deepEqual(model.order,['browser-retired','join']);model.release();const result=await retirement;assert.equal(result.state,'absent');assert.deepEqual(model.order,['browser-retired','join','remove']);assert.equal(model.work.terminal,true);assert.equal(model.retained.size,0);
+});
+test('unknown saved callback terminal retains profile and cannot report successful retirement',async()=>{
+ const model=await savedWorkRetirementModel({joinTimeout:true,profileAbsent:true});const result=await model.retire(true);assert.equal(result.state,'saved-file-terminal-unknown');assert.equal(result.removalAttempted,false);assert.equal(model.retained.size,1);assert.equal(model.work.terminal,false);model.release();await model.work.task;assert.equal(model.retained.size,0);
+});
+
+test('a raced interaction close remains registered after the callback ends and blocks profile retirement',async()=>{
+ const model=await savedWorkRetirementModel();let finish;const closing=new Promise(resolve=>{finish=resolve;});assert.equal(model.register(closing),closing);model.release();await model.work.task;assert.equal(model.work.terminal,true);
+ model.order.push('browser-retired');let done=false;const retirement=model.retire(true).then(value=>{done=true;return value;});await Promise.resolve();assert.equal(done,false);assert.equal(model.saved.retirements.size,1);assert.equal(model.order.includes('remove'),false);finish();assert.equal((await retirement).state,'absent');assert.equal(model.saved.retirements.size,0);
+});
+test('late never-terminal close or its rejection prevents success even with a completed callback',async()=>{
+ const model=await savedWorkRetirementModel({joinTimeout:true});model.release();await model.work.task;let fail;const terminal=new Promise((_,reject)=>{fail=reject;});model.register(terminal);
+ const result=await model.retire(true);assert.equal(result.state,'saved-file-terminal-unknown');assert.equal(result.removalAttempted,false);fail(undefined);await terminal.catch(()=>{});assert.deepEqual(model.saved.retirementFailures,[undefined]);assert.equal((await model.retire(true)).state,'saved-file-terminal-unknown');
+ const {trackReadyBackupSavedFileRetirement}=await import('./basicswap-native-maker-session.mjs');assert.throws(()=>trackReadyBackupSavedFileRetirement(new AbortController().signal,Promise.resolve()));
+});

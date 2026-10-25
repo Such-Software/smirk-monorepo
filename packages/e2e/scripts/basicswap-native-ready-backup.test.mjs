@@ -363,3 +363,158 @@ test('actual fixture transfer helper wipes its owned serialization after a rejec
  try{let caught=false;try{await handoff(archive,hash(archive),{});}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert(serialized.every(byte=>byte===0));assert.equal(archive.toString(),'public inert encrypted bytes');}
  finally{archive.fill(0);if(old)Object.defineProperty(globalThis,'__smirkReadyBackupRecovery',old);else delete globalThis.__smirkReadyBackupRecovery;}
 });
+
+// These extract the actual private owner bodies into inert boundaries; they do not qualify a browser or Core host.
+async function savedFileOwners(bindings = {}) {
+  const ts = (await import('typescript')).default;
+  const source = ts.createSourceFile('owner.mjs', await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  const names=['createReadySavedFileInteraction','normalizeReadySavedFile','inspectReadySavedFile','savedFileFailure','cause'];
+  const refusal=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Refusal');assert.ok(refusal);
+  const bodies=refusal.getText(source)+'\n'+names.map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.ok(node);return node.getText(source);}).join('\n');
+  const defaults={savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
+  const values={...defaults,...bindings};return new Function(...Object.keys(values),bodies+'\nreturn {createReadySavedFileInteraction,normalizeReadySavedFile,inspectReadySavedFile,savedFileFailure,cause};')(...Object.values(values));
+}
+function savedSummary(){return {schema:1,kind:'synthetic-ready-backup-saved-file',state:'authenticated-prefunding-saved-file',platform:'browser',metadataDigest32:hash('metadata'),descriptorDigest32:hash('descriptor'),...expected,
+  originalProduct:true,originalHandle:true,firstWatchAcknowledged:true,fileFlowVerified:true,unsignedReservation:true,trustedBlurObserved:true,pendingFileObserved:true,sameMakerResumed:true,canonicalFundingRefused:true,
+  observedWalletFundingSigns:0,forbiddenFinancialRequests:0,privilegedChromeStorage:false};}
+test('saved-file mode is one fixed terminal option and cannot alter legacy result authority',async()=>{
+  const {validateReadyBackupSavedFileSummary}=await import('./basicswap-native-ready-backup.mjs');
+  const legacy=admitReadyBackup(args(root+'/fresh'),{});assert.equal(Object.hasOwn(legacy,'savedFile'),false);
+  assert.equal(admitReadyBackup([...args(root+'/fresh'),'--saved-file'],{}).savedFile,true);
+  for(const suffix of [['--saved-file','true'],['--saved-file','--saved-file'],['--file'],['--saved-file=1']])assert.throws(()=>admitReadyBackup([...args(root+'/fresh'),...suffix],{}));
+  assert.ok(Object.isFrozen(validateReadyBackupSavedFileSummary(savedSummary(),expected)));
+  for(const value of [result(),{...savedSummary(),archive:new Uint8Array(1)},{...savedSummary(),fileFlowVerified:false},{...savedSummary(),trustedBlurObserved:false},{...savedSummary(),canonicalFundingRefused:false},{...savedSummary(),observedWalletFundingSigns:1},{...savedSummary(),productWasmDigest32:hash('foreign')}])assert.throws(()=>validateReadyBackupSavedFileSummary(value,expected));
+  let invoked=false;const value=savedSummary();Object.defineProperty(value,'sameMakerResumed',{get(){invoked=true;return true;}});assert.throws(()=>validateReadyBackupSavedFileSummary(value,expected));assert.equal(invoked,false);
+});
+async function savedInteractionModel({failure,foreign=false,hold=false,ownerSignal}={}){
+  const {EventEmitter}=await import('node:events');const events=new EventEmitter(),order=[],origin='http://127.0.0.1:9001';let selected,phase='ready-to-save',auxiliary,closed=0,resume=0,release;
+  const bytes=Buffer.from('Public inert ciphertext representation');const identity={isFile:()=>true,isSymbolicLink:()=>false,nlink:1n,uid:BigInt(process.getuid()),mode:0o600n,size:BigInt(bytes.length),dev:1n,ino:2n,birthtimeNs:3n,mtimeNs:4n,ctimeNs:5n};
+  const file={chmod:async mode=>{identity.mode=BigInt(mode);order.push('chmod');},stat:async()=>identity,read:async(buffer,offset,length,position)=>{const count=Math.min(length,Math.max(0,bytes.length-position));bytes.copy(buffer,offset,position,position+count);return{bytesRead:count};},close:async()=>{order.push('file-close');}};
+  const bindings={lstat:async()=>identity,open:async(path,flags)=>{order.push(flags==='wx'?'reserve':'read');return file;},fsConstants:{O_RDONLY:0,O_NOFOLLOW:1}};
+  const ownerApi=await savedFileOwners(bindings);const {createReadySavedFileInteraction}=ownerApi;
+  const handle={evaluate:async()=>true,dispose:async()=>{closed++;order.push('dispose-input');}};
+  const download={page:()=>foreign?{}:page,failure:async()=>null,saveAs:async path=>{assert.equal(typeof path,'string');order.push('saveAs');phase='needs-reopen';if(failure==='save')throw undefined;},cancel:async()=>{order.push('cancel-download');}};
+  const chooser={page:()=>page,isMultiple:()=>false,element:()=>handle,setFiles:async path=>{selected=path;assert.equal(typeof path,'string');order.push('setFiles');phase='pending-verification';if(hold)await new Promise(resolve=>{release=resolve;});}};
+  const page={on:(name,listener)=>events.on(name,listener),off:(name,listener)=>events.off(name,listener),context:()=>context,mainFrame:()=>({url:()=>origin+'/'}),url:()=>origin+'/',bringToFront:async()=>{order.push('producer-front');},
+    getByTestId(id){return{isVisible:async()=>id.endsWith('save')?phase==='ready-to-save':id.endsWith('reopen')?phase==='needs-reopen':phase==='pending-verification',getAttribute:async name=>name==='data-phase'?phase:'true',click:async()=>{
+      order.push('click:'+id);if(id.endsWith('save')){assert.ok(events.listenerCount('download')>1);events.emit('download',download);}else if(id.endsWith('reopen')){assert.ok(events.listenerCount('filechooser')>1);events.emit('filechooser',chooser);}else{resume++;phase='verified';}
+    }};}};
+  const context={pages:()=>auxiliary?[page,auxiliary]:[page],newPage:async()=>{order.push('newPage');auxiliary={url:()=>'about:blank',bringToFront:async()=>{order.push('blur');},close:async()=>{order.push('aux-close');}};return auxiliary;}};
+  const owner=createReadySavedFileInteraction(page,context,origin,'/owned/new-case',ownerSignal);return{owner,events,page,order,diagnose:ownerApi.cause,wrap:ownerApi.savedFileFailure,get selected(){return selected;},get closed(){return closed;},get resumed(){return resume;},release:()=>release?.()};
+}
+test('actual saved-file owner registers events before clicks and chooses only the saved pathname',async()=>{
+  const model=await savedInteractionModel();const receipt=await model.owner.run();await model.owner.close();assert.equal(receipt.file.digest32,hash('Public inert ciphertext representation'));assert.equal(model.selected,'/owned/new-case/saved-recovery.smkr');assert.equal(model.resumed,1);
+  assert.ok(model.order.indexOf('saveAs')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('blur')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('aux-close')<model.order.indexOf('click:ready-backup-file-resume'));assert.equal(model.closed,1);assert.equal(model.events.eventNames().length,0);
+});
+test('actual saved-file owner retains falsy failures and refuses wrong-page events',async()=>{
+  for(const options of [{failure:'save'},{foreign:true}]){const model=await savedInteractionModel(options);await assert.rejects(model.owner.run(),error=>options.foreign?error.cause==='saved-file-download-owner':error===undefined);await assert.rejects(model.owner.close());assert.equal(model.resumed,0);assert.equal(model.selected,undefined);assert.equal(model.events.eventNames().length,0);}
+});
+test('close joins a held path selection and forbids late resume',async()=>{
+  const model=await savedInteractionModel({hold:true});const operation=model.owner.run();void operation.catch(()=>{});
+  while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));let terminal=false;const closing=model.owner.close();void closing.then(()=>{terminal=true;},()=>{terminal=true;});await new Promise(resolve=>setTimeout(resolve,2));assert.equal(terminal,false);model.release();await assert.rejects(operation);await assert.rejects(closing);assert.equal(model.resumed,0);assert.equal(model.closed,1);
+});
+test('idle duplicate download cannot qualify a successful saved-file interaction',async()=>{
+  const model=await savedInteractionModel();await model.owner.run();model.events.emit('download',{page:()=>model.page});await assert.rejects(model.owner.close());assert.equal(model.events.eventNames().length,0);
+});
+async function actualSavedFlowModel(){
+  const ts=(await import('typescript')).default;const source=ts.createSourceFile('fixture.ts',await readFile(new URL('../fixtures/native-ready-backup.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const functions=['readyBackupSavedFileFlow','savedFileFixtureFailure','projectReadyBackupRefusal'];
+  const variables=['check','fixtureGuardLabels','fixtureGuardCauses','fixtureFailures','savedFileRefusals','ownerCauses','backupRefusalLabels','backupRefusalCauses'];
+  const selected=source.statements.filter(node=>ts.isFunctionDeclaration(node)?functions.includes(node.name?.text):ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&variables.includes(item.name.text)));
+  const compiled=ts.transpileModule(selected.map(node=>node.getText(source).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  const buttons=new Map(),listeners=new Map();const document={body:{append(node){if(node.dataset.testid?.startsWith('ready-backup-file-'))buttons.set(node.dataset.testid,node);}},createElement(){const handlers=new Map();return{dataset:{},addEventListener:(name,fn)=>handlers.set(name,fn),removeEventListener:(name)=>handlers.delete(name),remove(){buttons.delete(this.dataset.testid);},dispatch(value){handlers.get('click')?.({...value,currentTarget:this});}};}};
+  const window={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
+  const {tsImport}=await import('tsx/esm/api');const {NativeSettlementBackupRefusal}=await tsImport(new URL('../../core/src/swaps/basicswap/settlement-backup.ts',import.meta.url).href,import.meta.url);
+  const api=new Function('document','window','approveSavedFileVerification','NativeSettlementBackupRefusal','let phase;'+compiled+';return {flow:readyBackupSavedFileFlow,project:projectReadyBackupRefusal,wrap:savedFileFixtureFailure};')(document,window,work=>work,NativeSettlementBackupRefusal);
+  return{...api,buttons,listeners};
+}
+test('actual private controls invoke fixed methods on the click stack and join the same suspension before resume',async()=>{
+  const model=await actualSavedFlowModel(),pending=new Set();let phase='ready-to-save',suspended=false,clicking=false,releaseRead,releasePause,verified=0;
+  const settlement={readyBackupFileView:()=>({phase,platform:'browser'}),saveReadyBackupFile:()=>{assert.equal(clicking,true);assert.ok(pending.size>0);phase='needs-reopen';return Promise.resolve();},reopenReadyBackupFile:()=>{assert.equal(clicking,true);assert.ok(pending.size>0);return new Promise(resolve=>{releaseRead=()=>{phase='pending-verification';resolve();};});},verifyReadyBackupFile:async()=>{verified++;phase='verified';}};
+  const maker={view:()=>({foregroundSuspended:suspended}),suspendForeground:()=>{suspended=true;return new Promise(resolve=>{releasePause=resolve;});},resumeForeground:()=>{assert.equal(suspended,true);suspended=false;}};
+  const work=model.flow(settlement,maker,'',new AbortController().signal,pending,()=>{});
+  const button=async kind=>{for(let i=0;i<20;i++){const item=model.buttons.get('ready-backup-file-'+kind);if(item)return item;await new Promise(resolve=>setTimeout(resolve,0));}throw Error('Inert control absent');};
+  clicking=true;(await button('save')).dispatch({isTrusted:true});clicking=false;
+  clicking=true;(await button('reopen')).dispatch({isTrusted:true});clicking=false;model.listeners.get('blur')({isTrusted:true});releaseRead();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(model.buttons.has('ready-backup-file-resume'),false);releasePause();(await button('resume')).dispatch({isTrusted:true});await work;assert.equal(verified,1);assert.equal(pending.size,0);assert.equal(model.listeners.size,0);
+});
+test('private saved-file controls reject untrusted and duplicate work without invoking a producer',async()=>{
+  const model=await actualSavedFlowModel();let calls=0;const work=model.flow({readyBackupFileView:()=>({phase:'ready-to-save',platform:'browser'}),saveReadyBackupFile:async()=>{calls++;}}, {view:()=>({foregroundSuspended:false})},'',new AbortController().signal,new Set(),()=>{});
+  model.buttons.get('ready-backup-file-save').dispatch({isTrusted:false});await assert.rejects(work);assert.equal(calls,0);assert.equal(model.listeners.size,0);
+});
+
+test('saved-file events outside their immediate action and foreign main frames refuse without a click',async()=>{
+  const model=await savedInteractionModel();model.events.emit('download',{page:()=>model.page});await assert.rejects(model.owner.run());await assert.rejects(model.owner.close());assert.equal(model.order.some(item=>item.startsWith('click:')),false);
+  const foreign=await savedInteractionModel();foreign.page.mainFrame=()=>({url:()=>'http://127.0.0.1:9002/'});await assert.rejects(foreign.owner.run());await assert.rejects(foreign.owner.close());assert.equal(foreign.order.some(item=>item.startsWith('click:')),false);
+});
+test('ciphertext observer refuses unsafe shape before opening and wipes bounded buffers on failure',async()=>{
+  const {constants}=await import('node:fs');let opens=0;
+  const shape={isFile:()=>true,isSymbolicLink:()=>false,nlink:1n,uid:BigInt(process.getuid()),mode:0o600n,size:1n,dev:1n,ino:2n,birthtimeNs:3n,mtimeNs:4n,ctimeNs:5n};
+  for(const changed of [{isSymbolicLink:()=>true},{nlink:2n},{mode:0o644n},{size:BigInt(32*1024*1024+1)},{size:0n}]){
+    const {inspectReadySavedFile}=await savedFileOwners({lstat:async()=>({...shape,...changed}),open:async()=>{opens++;},fsConstants:constants});await assert.rejects(inspectReadySavedFile('/owned/new-case/saved-recovery.smkr'));
+  }assert.equal(opens,0);
+  let captured,closed=0;const {inspectReadySavedFile}=await savedFileOwners({lstat:async()=>shape,fsConstants:constants,open:async()=>({stat:async()=>shape,read:async buffer=>{captured=buffer;buffer.fill(7);throw false;},close:async()=>{closed++;}})});
+  await assert.rejects(inspectReadySavedFile('/owned/new-case/saved-recovery.smkr'),error=>error instanceof AggregateError&&error.errors[0]===false);assert.ok(captured.every(value=>value===0));assert.equal(closed,1);
+});
+test('actual saved-file control abort retires its pending button and leaves no later action',async()=>{
+  const model=await actualSavedFlowModel(),controller=new AbortController();let calls=0;
+  const work=model.flow({readyBackupFileView:()=>({phase:'ready-to-save',platform:'browser'}),saveReadyBackupFile:async()=>{calls++;}},{view:()=>({foregroundSuspended:false})},'',controller.signal,new Set(),()=>{});
+  const stale=model.buttons.get('ready-backup-file-save');controller.abort();await assert.rejects(work);stale.dispatch({isTrusted:true});assert.equal(calls,0);assert.equal(model.listeners.size,0);
+});
+
+test('actual evaluation branch preserves legacy bounds and gives only saved-file its fixed larger bound',async()=>{
+ const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let statement;
+ const visit=node=>{if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='raw'))statement=node;ts.forEachChild(node,visit);};visit(source);assert.ok(statement);
+ const actual=new (Object.getPrototypeOf(async function(){}).constructor)('options','deadline','evaluation','interactionTask',statement.getText(source)+';return raw;');
+ const seen=[];const deadline=async(work,ms)=>{seen.push(ms);return work;};assert.equal(await actual({},deadline,Promise.resolve('legacy'),undefined),'legacy');assert.equal(await actual({savedFile:true},deadline,Promise.resolve('saved'),Promise.resolve('file')),'saved');assert.deepEqual(seen,[120000,420000]);
+});
+
+test('post-copy mode normalization checks the owned fd before chmod and closes once',async()=>{
+ const {constants}=await import('node:fs');let mode=0o644n,chmods=0,closes=0;
+ const stat=()=>({isFile:()=>true,isSymbolicLink:()=>false,nlink:1n,uid:BigInt(process.getuid()),mode,size:12n,dev:1n,ino:2n,birthtimeNs:3n,mtimeNs:4n,ctimeNs:5n});
+ const {normalizeReadySavedFile}=await savedFileOwners({lstat:async()=>stat(),fsConstants:constants,open:async()=>({stat:async()=>stat(),chmod:async value=>{chmods++;mode=BigInt(value);},close:async()=>{closes++;}})});
+ await normalizeReadySavedFile('/owned/new-case/saved-recovery.smkr');assert.equal(mode,0o600n);assert.equal(chmods,1);assert.equal(closes,1);
+ for(const changed of [{isSymbolicLink:()=>true},{nlink:2n},{size:0n},{uid:BigInt(process.getuid())+1n},{size:BigInt(32*1024*1024+1)}]){
+  const helper=await savedFileOwners({lstat:async()=>({...stat(),...changed}),open:async()=>{throw Error('must not open');},fsConstants:constants});await assert.rejects(helper.normalizeReadySavedFile('/owned/new-case/saved-recovery.smkr'));
+ }
+ for(const changed of [{ino:9n},{ctimeNs:99n}]){let altered=false;const helper=await savedFileOwners({lstat:async()=>stat(),fsConstants:constants,open:async()=>({stat:async()=>({...stat(),...changed}),chmod:async()=>{altered=true;},close:async()=>{}})});await assert.rejects(helper.normalizeReadySavedFile('/owned/new-case/saved-recovery.smkr'));assert.equal(altered,false);}
+});
+test('normalization retains a falsy chmod failure before close failure and safe known diagnostics survive wrappers',async()=>{
+ const {constants}=await import('node:fs'),shape={isFile:()=>true,isSymbolicLink:()=>false,nlink:1n,uid:BigInt(process.getuid()),mode:0o644n,size:1n,dev:1n,ino:2n,birthtimeNs:3n,mtimeNs:4n,ctimeNs:5n};const closeError=new Error('PRIVATE_CLOSE');
+ const helper=await savedFileOwners({lstat:async()=>shape,fsConstants:constants,open:async()=>({stat:async()=>shape,chmod:async()=>{throw undefined;},close:async()=>{throw closeError;}})});
+ await assert.rejects(helper.normalizeReadySavedFile('/owned/new-case/saved-recovery.smkr'),error=>error instanceof AggregateError&&error.errors[0]===undefined&&error.errors[1]===closeError);
+ const known=Object.assign(new Error('PRIVATE_LABEL'),{cause:'private-label'});let invoked=false;Object.defineProperty(known,'code',{get(){invoked=true;throw Error('PRIVATE_CODE');}});
+ for(const first of [undefined,false,known]){const wrapped=helper.savedFileFailure(true,first,[closeError],'PRIVATE_WRAPPER');const outer=helper.savedFileFailure(true,wrapped,[],'PRIVATE_OUTER');assert.deepEqual(helper.cause(outer),{kind:'unknown',cause:'underlying-payload-withheld'});assert.equal(JSON.stringify(helper.cause(outer)).includes('PRIVATE'),false);}assert.equal(invoked,false);
+});
+
+test('actual private guard projection survives saved-flow wrapping and never upgrades an unknown first cause',async()=>{
+ const model=await actualSavedFlowModel();const work=model.flow({readyBackupFileView:()=>({phase:'ready-to-save',platform:'browser'})},{view:()=>({foregroundSuspended:false})},'',new AbortController().signal,new Set(),()=>{});
+ model.buttons.get('ready-backup-file-save').dispatch({isTrusted:false});let failure;try{await work;}catch(error){failure=error;}
+ assert.equal(model.project(failure).cause,'fixture-guard:saved-file-trust');const nested=model.wrap(true,failure,[new Error('PRIVATE_CLEANUP')]);assert.equal(model.project(nested).cause,'fixture-guard:saved-file-trust');
+ for(const primary of [undefined,false,null,Object.defineProperty({},'cause',{get(){throw Error('PRIVATE_GETTER');}})]){
+  const wrapper=model.wrap(true,primary,[failure]);assert.deepEqual(model.project(wrapper),{cause:'unknown-refusal',causeDigest32:null});assert.equal(JSON.stringify(model.project(wrapper)).includes('PRIVATE'),false);assert.equal(wrapper.errors[0],primary);
+ }
+});
+test('actual Node refusal projection survives interaction and final wrapper with first-cause identity',async()=>{
+ const model=await savedInteractionModel({foreign:true});let primary;try{await model.owner.run();}catch(error){primary=error;}
+ let retirement;try{await model.owner.close();}catch(error){retirement=error;}
+ const helper=await savedFileOwners();
+ // A different extracted registry cannot upgrade a similar wrapper. The original value still retains its own first error.
+ assert.equal(retirement.errors[0],primary);assert.equal(model.diagnose(retirement).cause,'saved-file-download-owner');assert.equal(helper.cause(retirement).cause,'underlying-payload-withheld');
+ const outer=model.wrap(true,retirement,[false],'PRIVATE_WRAPPER');assert.equal(model.diagnose(outer).cause,'saved-file-download-owner');
+ for(const first of [undefined,false])assert.equal(model.diagnose(model.wrap(true,first,[retirement],'PRIVATE_WRAPPER')).cause,'underlying-payload-withheld');
+ let invoked=false;Object.defineProperty(outer,'errors',{get(){invoked=true;throw Error('PRIVATE_ERRORS');}});assert.equal(model.diagnose(outer).cause,'saved-file-download-owner');assert.equal(invoked,false);
+});
+
+test('saved-only outer revocation stops all later clicks while held selection remains joined',async()=>{
+ const controller=new AbortController(),model=await savedInteractionModel({hold:true,ownerSignal:controller.signal});const work=model.owner.run();void work.catch(()=>{});
+ while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));controller.abort();const closed=model.owner.close();void closed.catch(()=>{});model.release();await assert.rejects(work);await assert.rejects(closed);assert.equal(model.resumed,0);assert.equal(model.diagnose(model.wrap(true,undefined,[],'' )).cause,'underlying-payload-withheld');
+});
+
+test('actual saved-only finalizer registers the exact close before its bounded race and preserves falsy primary',async()=>{
+ const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let finalizer;
+ const visit=node=>{if(ts.isTryStatement(node)&&node.finallyBlock){let registers=false;const scan=child=>{if(ts.isCallExpression(child)&&ts.isIdentifier(child.expression)&&child.expression.text==='trackReadyBackupSavedFileRetirement')registers=true;ts.forEachChild(child,scan);};scan(node.finallyBlock);if(registers)finalizer=node.finallyBlock;}ts.forEachChild(node,visit);};visit(source);assert.ok(finalizer);
+ const helper=await savedFileOwners(),closing=new Promise(()=>{}),order=[];let registered;
+ const actual=new (Object.getPrototypeOf(async function(){}).constructor)('interaction','ownerSignal','trackReadyBackupSavedFileRetirement','deadline','savedFileFailure','let password="";const evaluationCaught=true,evaluationPrimary=undefined;try{}finally'+finalizer.getText(source));
+ await assert.rejects(actual({close(){order.push('close');return closing;}},{},(_signal,promise)=>{order.push('register');registered=promise;},async promise=>{order.push('race');assert.equal(promise,registered);throw false;},helper.savedFileFailure),error=>error instanceof AggregateError&&error.errors[0]===undefined&&error.errors[1]===false);
+ assert.equal(registered,closing);assert.deepEqual(order,['close','register','race']);
+});

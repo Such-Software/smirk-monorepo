@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir, lstat, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, lstat, mkdtemp, rm, realpath } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir, constants as osConstants } from 'node:os';
 import { createRequire } from 'node:module';
@@ -156,14 +156,85 @@ export async function settleOwnedChromium(work, cleanup, observe) {
  if (cleanupFailed) throw Error(chromiumCleanupSummary(settled.receipt));
  return result;
 }
-export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
+const readySavedFileCases = new WeakMap();
+const readySavedFileSignalOwners = new WeakMap();
+function forgetReadySavedFileSignal(saved) {
+ if(saved.finished&&(!saved.callback||saved.callback.terminal)&&!saved.retirements.size)readySavedFileSignalOwners.delete(saved.controller.signal);
+}
+/** Fixed saved-file runner only. Signal identity binds an actual submitted retirement, never authority. */
+export function trackReadyBackupSavedFileRetirement(signal, terminal) {
+ const saved=signal&&typeof signal==='object'?readySavedFileSignalOwners.get(signal):undefined;
+ if(!saved||!(terminal instanceof Promise))throw Error('Original saved-file retirement owner required');
+ saved.retirements.add(terminal);void terminal.then(()=>{saved.retirements.delete(terminal);forgetReadySavedFileSignal(saved);},error=>{saved.retirements.delete(terminal);saved.retirementFailures.push(error);forgetReadySavedFileSignal(saved);});
+ return terminal;
+}
+const retainedReadySavedFileWork = new Set();
+/** Retain submitted Node work independently of a deadline race and process retirement. */
+function ownReadySavedFileWork(work) {
+ let yes,no;const task=new Promise((resolve,reject)=>{yes=resolve;no=reject;});
+ const owner={task,terminal:false};retainedReadySavedFileWork.add(owner);
+ const settled=()=>{owner.terminal=true;retainedReadySavedFileWork.delete(owner);};void task.then(settled,settled);
+ try{Promise.resolve(work()).then(yes,no);}catch(error){no(error);}return owner;
+}
+const READY_SAVED_FILE_OUTER_MS = 480000;
+/** Fixed download policy owner. Acquisition, commands and late detachment stay observed. */
+function createReadySavedFileDownloadPolicy(browser, directory) {
+ let session, closing, detachWork, acquired = false, readyEnded = false, detached = false, detachFailed = false;
+ const detach = () => detachWork ??= Promise.resolve().then(() => session.detach()).then(() => { detached = true; }, error => { detached = true; detachFailed = true; throw error; });
+ const acquisition = Promise.resolve().then(() => browser.newBrowserCDPSession()).then(value => {
+  acquired = true; session = value;
+  if (closing) void detach().catch(() => {});
+  return value;
+ }, error => { acquired = true; throw error; });
+ const ready = acquisition.then(async value => {
+  if (closing) throw Error('Owned saved-file download policy closed during acquisition');
+  await value.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: directory, eventsEnabled: true });
+ });
+ void ready.then(() => { readyEnded = true; }, () => { readyEnded = true; });
+ return Object.freeze({ ready,
+  close() {
+   if (closing) return closing;
+   let yes, no; closing = new Promise((resolve, reject) => { yes = resolve; no = reject; });
+   void (async () => {
+    try { await acquisition; } catch { /* Setup failure remains the caller's primary cause. */ }
+    let caught = false, failure;
+    if (session) try { await detach(); } catch (error) { caught = true; failure = error; }
+    await ready.catch(() => {});
+    if (caught) throw failure;
+   })().then(yes, no); return closing;
+  },
+  retired: () => acquired && readyEnded && (!session || detached) && !detachFailed,
+ });
+}
+/** Saved-file fixture only. It creates one private artifact leaf, never selects an existing browser. */
+export async function withReadyBackupSavedFileFocus(chromium, caseDirectory, work, observeTerminal) {
+ if (typeof caseDirectory !== 'string' || !isAbsolute(caseDirectory) || resolve(caseDirectory) !== caseDirectory || caseDirectory.includes('\0')) throw Error('Owned saved-file case directory required');
+ const before = await lstat(caseDirectory, {bigint:true});
+ if (!before.isDirectory() || before.isSymbolicLink() || before.uid !== BigInt(process.getuid()) || (before.mode & 0o7777n) !== 0o700n || await realpath(caseDirectory) !== caseDirectory) throw Error('Private saved-file case directory required');
+ const directory = join(caseDirectory, 'browser-downloads'); await mkdir(directory, {mode:0o700});
+ const initial = await lstat(directory, {bigint:true});
+ if (!initial.isDirectory() || initial.isSymbolicLink() || (initial.mode & 0o7777n) !== 0o700n || initial.uid !== before.uid || await realpath(directory) !== directory) throw Error('Owned saved-file artifact directory required');
+ const token = Object.freeze({}), saved = {directory, started:performance.now(), expired:false, controller:new AbortController(), retirements:new Set(), retirementFailures:[], finished:false}; readySavedFileCases.set(token, saved);readySavedFileSignalOwners.set(saved.controller.signal,saved);
+ const check = async () => {
+  for (const [path, original] of [[caseDirectory,before],[directory,initial]]) {
+   const current = await lstat(path, {bigint:true});
+   if (!current.isDirectory() || current.isSymbolicLink() || current.dev !== original.dev || current.ino !== original.ino || current.birthtimeNs !== original.birthtimeNs
+    || current.uid !== original.uid || (current.mode & 0o7777n) !== 0o700n || await realpath(path) !== path) throw Error('Owned saved-file directory identity changed');
+  }
+ };
+ try { const result = await withChromiumNativeFocus(chromium, async context => { await check(); const result = await work(context, directory, saved.controller.signal); await check(); return result; }, observeTerminal, token); await check(); return result; }
+ finally { saved.finished=true;readySavedFileCases.delete(token);forgetReadySavedFileSignal(saved); }
+}
+export async function withChromiumNativeFocus(chromium, work, observeTerminal, savedFileToken) {
+ const savedFile = savedFileToken === undefined ? undefined : readySavedFileCases.get(savedFileToken);
+ if (savedFileToken !== undefined && !savedFile) throw Error('Original saved-file owner required');
  if (!['darwin', 'linux'].includes(process.platform)) throw Error('Owned Chromium process-group cleanup requires Darwin or Linux');
  const profile = await mkdtemp(join(tmpdir(), 'smirk-maker-focus-'));
  const identity = stat => ({ directory: stat.isDirectory(), symbolicLink: stat.isSymbolicLink(), device: stat.dev.toString(), inode: stat.ino.toString(), birthNs: stat.birthtimeNs.toString() });
  let original = null, identityError;
  try { original = identity(await lstat(profile, { bigint: true })); if (!sameOwnedChromiumProfile(original, original)) throw Error('Owned Chromium profile identity unavailable'); } catch (error) { identityError = error; }
  const profileIdentity = { pathHash: createHash('sha256').update(profile).digest('hex'), ...(original ?? {}), captureCause: identityError ? chromiumCleanupCause('profile-identity', identityError) : null };
- let child, browser, launchError, childClosed = false, cleanupPromise, childClose = Promise.resolve();
+ let child, browser, downloadPolicy, savedFileWork, launchError, childClosed = false, cleanupPromise, childClose = Promise.resolve();
  const groupAlive = () => {
   if (!child?.pid) return false;
   try { process.kill(-child.pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
@@ -172,7 +243,12 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
  const directTerminal = () => !child || childClosed;
  const drain = () => cleanupPromise ??= retireChromiumResources({
   closeCdp: async () => {
-   if (browser) await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out');
+   if (!savedFile) { if (browser) await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out'); return; }
+   const errors = [];
+   // Retire the policy while the owned browser is still alive; always attempt Browser.close next.
+   if (downloadPolicy) try { await deadline(() => downloadPolicy.close(), 1000, 'Owned saved-file download policy retirement timed out'); } catch (error) { errors.push(error); }
+   if (browser) try { await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out'); } catch (error) { errors.push(error); }
+   if (errors.length) throw new AggregateError(errors, 'Owned saved-file CDP retirement refused');
   },
   stopOwnedProcess: async () => {
    // CDP shutdown can precede the actual close/reap event. Do not probe that window.
@@ -215,6 +291,15 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
    return { disconnected: !browser || !browser.isConnected(), cause, processAfterDisconnect: { group: child?.pid ?? null, groupAbsent: finalGroup.known && !finalGroup.present, groupIdentity: !child?.pid ? 'not-started' : finalGroup.reappeared ? 'reappeared-unproved' : finalGroup.known ? 'owned' : 'unknown', directChildTerminal: Boolean(directTerminal()), notes: observationCause ? [observationCause] : [] } };
   },
   retireProfile: async terminal => {
+   if (savedFile && downloadPolicy && !downloadPolicy.retired()) terminal = false;
+   if(savedFileWork){
+    try{await deadline(async()=>{
+      await savedFileWork.task.then(()=>undefined,()=>undefined);
+      while(savedFile.retirements.size)await Promise.allSettled([...savedFile.retirements]);
+    },5000,'Owned saved-file callback retirement timed out');}catch{terminal=false;}
+   }
+   if(savedFileWork&&(!savedFileWork.terminal||savedFile.retirements.size||savedFile.retirementFailures.length))terminal=false;
+   if(savedFile&&!terminal)return {state:'saved-file-terminal-unknown',checkedAtMs:Date.now(),removalAttempted:false};
    let current;
    try { current = identity(await lstat(profile, { bigint: true })); }
    catch (error) { if (error.code === 'ENOENT') return { state: 'absent', checkedAtMs: Date.now(), removalAttempted: false }; throw error; }
@@ -233,7 +318,7 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
    }
   },
  }, profileIdentity, profile);
- const interrupt = signal => { process.exitCode = signal === 'SIGINT' ? 130 : 143; void drain().catch(error => { const cause = chromiumCleanupCause('interrupted-cleanup', error, profile); process.stderr.write('Owned Chromium cleanup refused: ' + (cause.code ?? cause.detail ?? 'unclassified cause ' + cause.causeDigest) + '\n'); }); };
+ const interrupt = signal => { if (savedFile) {savedFile.expired = true;savedFile.controller.abort();} process.exitCode = signal === 'SIGINT' ? 130 : 143; void drain().catch(error => { const cause = chromiumCleanupCause('interrupted-cleanup', error, profile); process.stderr.write('Owned Chromium cleanup refused: ' + (cause.code ?? cause.detail ?? 'unclassified cause ' + cause.causeDigest) + '\n'); }); };
  const onInterrupt = () => interrupt('SIGINT'), onTerminate = () => interrupt('SIGTERM');
  process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate);
  try {
@@ -252,11 +337,19 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
     await delay(25);
    }
    if (!endpoint) throw Error('Owned Chromium CDP endpoint did not become ready');
-   browser = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 10000 });
+   browser = await chromium.connectOverCDP(endpoint, savedFile ? { noDefaults: true, timeout: 10000, artifactsDir: savedFile.directory } : { noDefaults: true, timeout: 10000 });
+   if (savedFile) { downloadPolicy = createReadySavedFileDownloadPolicy(browser, savedFile.directory); await deadline(() => downloadPolicy.ready, 10000, 'Owned saved-file download policy timed out'); }
    const contexts = browser.contexts(); if (contexts.length !== 1) throw Error('Owned Chromium default context unavailable');
    const context = contexts[0]; context.setDefaultTimeout(30000);
    if (context.serviceWorkers().length) throw Error('New owned Chromium unexpectedly has service workers');
-   return work(context);
+   if (!savedFile) return work(context);
+   const remaining = READY_SAVED_FILE_OUTER_MS - (performance.now() - savedFile.started);
+   if (savedFile.expired || remaining <= 0) throw Error('Owned saved-file supervisor deadline expired');
+   savedFileWork=ownReadySavedFileWork(()=>work(context));savedFile.callback=savedFileWork;
+   void savedFileWork.task.then(()=>forgetReadySavedFileSignal(savedFile),()=>forgetReadySavedFileSignal(savedFile));
+   try{const result = await deadline(() => savedFileWork.task, remaining, 'Owned saved-file supervisor deadline expired');
+    if (savedFile.expired) throw Error('Owned saved-file supervisor interrupted');return result;
+   }catch(error){savedFile.expired=true;savedFile.controller.abort();throw error;}
   }, drain, observeTerminal);
  } finally { process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); }
 }
