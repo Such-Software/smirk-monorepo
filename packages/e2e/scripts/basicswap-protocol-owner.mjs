@@ -173,6 +173,35 @@ export function admit(args, env = process.env) {
   if(diagnostic&&(!peerReference||recovery))throw new Error('Diagnostic requires continuation and stock reference.');
   return { ...(diagnostic?{diagnostic:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
+const childEngineFlag='--owned-continuation-engine';
+const ordinaryContinuation=options=>options.continuation===true&&!options.recovery&&!options.diagnostic;
+function childSelectionRefusal(cause){
+  const error=new Error('Internal continuation engine selection refused: '+cause+'.');
+  ownerFailures.set(error,Object.freeze({kind:'owner-child-selection-refused',cause}));throw error;
+}
+function admitOwnerChild(args,env=process.env){
+  if(args.includes(childEngineFlag)){
+    if(args[0]!==childEngineFlag||args.filter(value=>value===childEngineFlag).length!==1||!['chromium','firefox'].includes(args[1]))return childSelectionRefusal('invalid-selector');
+    const options=admit(args.slice(2),env);
+    if(!ordinaryContinuation(options))return childSelectionRefusal('incompatible-mode');
+    return {...options,browsers:[args[1]]};
+  }
+  const options=admit(args,env);
+  if(ordinaryContinuation(options))return childSelectionRefusal('partition-required');
+  return options;
+}
+function ownerChildInvocations(args,options){
+  const engines=ordinaryContinuation(options)?['chromium','firefox']:[null];
+  return Object.freeze(engines.map(engine=>Object.freeze({job:Object.freeze({
+    id:'native-platform-owned-journal'+(engine?'-'+engine:''),command:process.execPath,
+    args:Object.freeze([fileURLToPath(import.meta.url),'--owned-browser-child',...(engine?[childEngineFlag,engine]:[]),...args]),
+  }),timeoutMs:ownerExecutionPlan(options).supervisorMs})));
+}
+async function runOwnerChildren(args,options){
+  // Each runCheck joins its isolated child before the next engine can start.
+  for(const child of ownerChildInvocations(args,options))await runCheck(child.job,{timeoutMs:child.timeoutMs});
+}
+
 export function allowedRequest(url, origin) {
   try {
     const v = new URL(url);
@@ -668,7 +697,7 @@ export function admitRecoveryPublic(value) {
 export const recoveryScenarios=Object.freeze(['recovery-ready','recovery-pending-readback','recovery-ready-readback','recovery-prepared-readback','recovery-before-ready']);
 export const continuationScenarios=Object.freeze(['complete','completion-expiry','result-expiry','cached-result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion']);
 export async function main(args=process.argv.slice(2)) {
-  const options=admit(args), execution=ownerExecutionPlan(options);
+  const options=admitOwnerChild(args), execution=ownerExecutionPlan(options);
   if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
   const oracle=options.messaging?await stockPacket(options):undefined;
   const admitted=await artifacts(options.pkg,options.walletPkg);
@@ -744,8 +773,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   } else {
     try {
       const options=admit(args); await artifacts(resolve(args[1]),resolve(args[3]));
-      await runCheck({ id: 'native-platform-owned-journal', command: process.execPath,
-        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: ownerExecutionPlan(options).supervisorMs });
+      await runOwnerChildren(args,options);
     } catch (error) { console.error(error instanceof Error ? error.message : 'Owner runner refused.'); process.exitCode = 1; }
   }
 }
