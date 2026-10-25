@@ -10,7 +10,8 @@ import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
-import { ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import ts from 'typescript';
+import { boundedContinuationDiagnostic, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -582,4 +583,41 @@ test('profile retirement joins before exposing falsy primary and retains cleanup
   assert.equal(retired,true);assert.equal(caught.errors[0],undefined);
   assert.ok(!JSON.stringify(ownerFailureProjection(caught)).includes(canary));
   let failed=false;try{await preserveOwnerRetirement(capture=>capture(async()=>{throw false;}));}catch(error){failed=true;assert.equal(error,false);}assert.equal(failed,true);
+});
+
+
+test('closed continuation metadata copies known fields and never evaluates diagnostic getters',()=>{
+ const input={schema:1,firstSubcause:'stage-monotonic-expired',cleanupFailed:false,calls:[{kind:'native',startMs:10,endMs:30,durationMs:20,outcome:'threw'}],overflow:false};
+ const copied=boundedContinuationDiagnostic(input);assert.equal(copied.firstSubcause,'stage-monotonic-expired');input.calls[0].durationMs=999;assert.equal(copied.calls[0].durationMs,20);
+ let calls=0;const forged={...input};Object.defineProperty(forged,'firstSubcause',{get(){calls++;throw Error(canary);}});assert.equal(boundedContinuationDiagnostic(forged),null);assert.equal(calls,0);
+ const array=[];Object.defineProperty(array,'0',{get(){calls++;throw Error(canary);},enumerable:true});assert.equal(boundedContinuationDiagnostic({...input,calls:array}),null);assert.equal(calls,0);
+ const iteratorArray=[];Object.defineProperty(iteratorArray,Symbol.iterator,{get(){calls++;throw Error(canary);}});assert.equal(boundedContinuationDiagnostic({...input,calls:iteratorArray}),null);assert.equal(calls,0);
+ for(const value of [{...input,firstSubcause:canary},{...input,extra:canary},{...input,calls:[{...input.calls[0],durationMs:Infinity}]},null])assert.equal(boundedContinuationDiagnostic(value),null);
+});
+
+test('fixture timing delegates actual receiver, arguments, result and falsy rejection without controlling work',async()=>{
+ const path=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url));const source=await readFile(path,'utf8');
+ const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);const declaration=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createContinuationTiming');assert.ok(declaration);
+ const compiled=await build({stdin:{contents:declaration.getText(tree),loader:'ts'},write:false,format:'esm',platform:'node'});
+ const {createContinuationTiming}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+ const timing=createContinuationTiming(),receiver={value:17},argument={},result={};let release;
+ const work=timing.invoke('owner',receiver,function(value){assert.equal(this,receiver);assert.equal(value,argument);return timing.invoke('native',receiver,function(){assert.equal(this,receiver);return new Promise(resolve=>{release=resolve;});},[]);},[argument]);
+ assert.ok(timing.snapshot().calls.every(v=>v.outcome==='pending'));release(result);assert.equal(await work,result);assert.ok(timing.snapshot().calls.every(v=>v.outcome==='returned'));
+ let caught=false;try{await timing.invoke('native',receiver,function(){throw undefined;},[]);}catch(error){caught=true;assert.equal(error,undefined);}assert.equal(caught,true);assert.equal(timing.snapshot().calls.at(-1).outcome,'threw');
+ let invoked=0;for(let n=0;n<12;n++)await timing.invoke('native',receiver,function(){invoked++;return result;},[]);assert.equal(invoked,12);assert.equal(timing.snapshot().overflow,true);assert.ok(timing.snapshot().calls.length<=8);
+ assert.ok(Object.isFrozen(timing.snapshot().calls));
+});
+
+
+test('fixture cleanup-only failure records diagnostics and rethrows exact falsy first value',async()=>{
+ const path=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url));const source=await readFile(path,'utf8');
+ const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const helper=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='retainContinuationCleanup');assert.ok(helper);
+ const declarations=tree.statements.filter(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&['continuationFailure','continuationPrivateFailure'].includes(d.name.text)));
+ const contents=declarations.map(node=>node.getText(tree)).join('\n')+'\n'+helper.getText(tree)+"\nexport {retainContinuationCleanup};export const inspect=()=>({snapshot:continuationFailure,record:continuationPrivateFailure});export const seed=primary=>{continuationPrivateFailure={primary,cleanup:[]};};";
+ const compiled=await build({stdin:{contents,loader:'ts'},write:false,format:'esm',platform:'node'});
+ const fixture=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+ let caught=false;try{fixture.retainContinuationCleanup([undefined,false]);}catch(error){caught=true;assert.equal(error,undefined);}assert.equal(caught,true);
+ assert.deepEqual(fixture.inspect().snapshot,{firstSubcause:'unknown',cleanupFailed:true});assert.equal(fixture.inspect().record.primary,undefined);assert.deepEqual(fixture.inspect().record.cleanup,[undefined,false]);
+ fixture.seed(false);fixture.retainContinuationCleanup([null]);assert.equal(fixture.inspect().record.primary,false);assert.deepEqual(fixture.inspect().record.cleanup,[null]);assert.equal(fixture.inspect().snapshot.cleanupFailed,true);
 });

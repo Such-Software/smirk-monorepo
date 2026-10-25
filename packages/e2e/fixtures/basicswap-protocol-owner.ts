@@ -193,6 +193,33 @@ async function fixedPublicPeerBid(offer:Uint8Array,ack:Uint8Array,now:bigint):Pr
 
 /** Actual disposable custody through Created and durable unsigned reservation only. */
 export function runTradeLifetime():Promise<string[]> { return runLeaderPreparation(true); }
+/** Fixed fixture call boundaries only, no native proof/store subphase or CPU claim. */
+export function createContinuationTiming() {
+ const origin=performance.now();const rows:Array<{kind:'owner'|'native';startMs:number|null;endMs:number|null;durationMs:number|null;outcome:'pending'|'returned'|'threw'}>=[];let overflow=false;
+ const sample=()=>{try{const v=performance.now()-origin;return Number.isFinite(v)?Math.min(480000,Math.max(0,Math.floor(v))):null;}catch{return null;}};
+ return Object.freeze({
+  async invoke<T>(kind:'owner'|'native',receiver:unknown,method:(...args:never[])=>T,args:never[]):Promise<Awaited<T>>{
+   const row={kind,startMs:sample(),endMs:null as number|null,durationMs:null as number|null,outcome:'pending' as 'pending'|'returned'|'threw'};
+   if(rows.length<8)rows.push(row);else overflow=true;
+   try{const result=await method.apply(receiver,args);row.outcome='returned';return result;}
+   catch(error){row.outcome='threw';throw error;}
+   finally{row.endMs=sample();if(row.startMs!==null&&row.endMs!==null)row.durationMs=Math.max(0,row.endMs-row.startMs);}
+  },
+  snapshot(){return Object.freeze({calls:Object.freeze(rows.map(row=>Object.freeze({...row}))),overflow});},
+ });
+}
+let continuationTiming=createContinuationTiming();
+let continuationFailure:Readonly<{firstSubcause:string;cleanupFailed:boolean}>|undefined;
+let continuationPrivateFailure:{primary:unknown;cleanup:unknown[]}|undefined;
+function retainContinuationCleanup(cleanup:unknown[]):void {
+ if(!cleanup.length)return;
+ const hadPrimary=continuationPrivateFailure!==undefined;
+ if(continuationPrivateFailure)continuationPrivateFailure.cleanup.push(...cleanup);
+ else continuationPrivateFailure={primary:cleanup[0],cleanup:[...cleanup]};
+ continuationFailure=Object.freeze({firstSubcause:continuationFailure?.firstSubcause??'unknown',cleanupFailed:true});
+ if(!hadPrimary)throw cleanup[0];
+}
+export function currentContinuationDiagnostic(){return Object.freeze({schema:1,firstSubcause:continuationFailure?.firstSubcause??'unknown',cleanupFailed:continuationFailure?.cleanupFailed??false,...continuationTiming.snapshot()});}
 let continuationVerification:string|undefined;
 export function takeContinuationPublicVerification():string {
  const packet=continuationVerification;continuationVerification=undefined;
@@ -201,6 +228,7 @@ export function takeContinuationPublicVerification():string {
 type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
 export function runLeaderContinuation(mode:ContinuationCase='complete'):Promise<string[]> { return runLeaderPreparation(true,true,mode); }
 export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete',fixturePassword?:string):Promise<string[]> {
+ continuationTiming=createContinuationTiming();continuationFailure=undefined;continuationPrivateFailure=undefined;
  await checkpoint('leader_artifacts');
  const recovery=mode.startsWith('recovery-');
  const wall=Date.now.bind(Date),mono=performance.now.bind(performance);let offset=0,monoOffset=0;let frozen:number|undefined;
@@ -228,7 +256,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    if(mode==='completion-expiry')monoOffset+=31000;
   };
   native.PlatformOwnedJournal.prototype.materializeLeader=async function(){
-   nativeMaterializations++;const raw=await nativeMaterialize!.call(this) as {envelopes:Array<{wire:number[]}>};
+   nativeMaterializations++;const raw=await continuationTiming.invoke('native',this,nativeMaterialize!,[]) as {envelopes:Array<{wire:number[]}>};
    if(mode==='result-expiry'){
     const wire=raw.envelopes[0]!.wire,original=wire.some;
     Object.defineProperty(wire,'some',{value:function(...args:Parameters<typeof original>){monoOffset+=31000;return original.apply(wire,args);}});
@@ -350,7 +378,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    if(mode==='complete')check(wall()-startedWall>=90000&&mono()-startedMono>=90000,'Real lease lifetime did not elapse.');
    check(offset===0&&monoOffset===0&&frozen===undefined,'Continuation clocks were modified.');
    const lockState=await navigator.locks.query();check(!lockState.held?.some(v=>v.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Old selection lease remains held.');
-   await checkpoint('continuation_materialize');const materializing=handle.materializeLeader!();const resultRefusal=mode==='result-expiry'?rejected(materializing,owner,'clock'):undefined;
+   await checkpoint('continuation_materialize');const materializing=continuationTiming.invoke('owner',handle,handle.materializeLeader!,[]);const resultRefusal=mode==='result-expiry'?rejected(materializing,owner,'clock'):undefined;
    await button('protocol-stage-confirm');await approvePassword();
    if(resultRefusal){
     await resultRefusal;check(nativeMaterializations===1,'Result-copy seam did not reach a committed producer.');
@@ -617,7 +645,21 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
 
   }
   await checkpoint('complete');return properties;
- } finally {IDBObjectStore.prototype.get=originalLedgerGet;IDBObjectStore.prototype.put=originalLedgerPut;if(continuation){if(nativeComplete)native.PlatformOwnedJournal.prototype.completeInitialLeader=nativeComplete;if(nativeMaterialize)native.PlatformOwnedJournal.prototype.materializeLeader=nativeMaterialize;}native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;bitcoin.signPsbt=sign;if(handle)await handle.close();await walletKeystore.lock();password='';if(trade){Date.now=wall;Object.defineProperty(performance,'now',{configurable:true,value:mono});}}
+ }catch(error){
+  if(continuation){continuationPrivateFailure={primary:error,cleanup:[]};continuationFailure=owner.ProtocolOwnerRefusal.continuationDiagnostic(error);}
+  throw error;
+ }finally{
+  const cleanup:unknown[]=[];const attempt=(work:()=>unknown)=>{try{work();}catch(error){cleanup.push(error);}};
+  attempt(()=>{IDBObjectStore.prototype.get=originalLedgerGet;});attempt(()=>{IDBObjectStore.prototype.put=originalLedgerPut;});
+  if(continuation){attempt(()=>{if(nativeComplete)native.PlatformOwnedJournal.prototype.completeInitialLeader=nativeComplete;});attempt(()=>{if(nativeMaterialize)native.PlatformOwnedJournal.prototype.materializeLeader=nativeMaterialize;});}
+  attempt(()=>{native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;});attempt(()=>{native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;});attempt(()=>{bitcoin.signPsbt=sign;});
+  try{if(handle)await handle.close();}catch(error){cleanup.push(error);}try{await walletKeystore.lock();}catch(error){cleanup.push(error);}password='';
+  if(trade){attempt(()=>{Date.now=wall;});attempt(()=>{Object.defineProperty(performance,'now',{configurable:true,value:mono});});}
+  if(cleanup.length){
+   if(continuation)retainContinuationCleanup(cleanup);
+   else throw cleanup[0];
+  }
+ }
 }
 
 interface RecoveryPublic {

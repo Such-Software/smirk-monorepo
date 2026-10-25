@@ -243,6 +243,38 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const session=await owner.fixtureCapture(deadline,true);cleanupSession=session;session.beginStage('maker-read-test','11'.repeat(32));session.consumeStage('maker-read-test','11'.repeat(32));
   return{session,grant:session.captureMakerRead('maker-read-test','11'.repeat(32))};
  };
+ phase='first-refusal-diagnostics';
+ const originalMono=performance.now.bind(performance);let diagnosticSession=await create();
+ try{
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>originalMono()+31000});
+  assert.throws(()=>diagnosticSession.session.requireStage(),e=>e.cause==='clock');
+  assert.equal(diagnosticSession.session.firstFailure(),'stage-monotonic-expired');
+ }finally{Object.defineProperty(performance,'now',{configurable:true,value:originalMono});diagnosticSession.session.dispose();await diagnosticSession.session.drain();}
+ assert.equal(diagnosticSession.session.firstFailure(),'stage-monotonic-expired');
+ const realSetTimeout=globalThis.setTimeout;let stageTimer;
+ try{
+  globalThis.setTimeout=(callback,ms,...args)=>{if(ms<=30000)stageTimer=()=>callback(...args);return realSetTimeout(callback,ms,...args);};
+  diagnosticSession=await create();assert(stageTimer);stageTimer();
+  assert.equal(diagnosticSession.session.firstFailure(),'stage-timer-fired');
+  assert.throws(()=>diagnosticSession.session.requireStage());assert.equal(diagnosticSession.session.firstFailure(),'stage-timer-fired');
+ }finally{globalThis.setTimeout=realSetTimeout;diagnosticSession.session.dispose();await diagnosticSession.session.drain();}
+ let getterCalls=0;const forged=Object.create(owner.ProtocolOwnerRefusal.prototype);Object.defineProperty(forged,'cause',{get(){getterCalls++;throw Error('PRIVATE_CANARY');}});
+ assert.equal(owner.ProtocolOwnerRefusal.continuationDiagnostic(forged),undefined);assert.equal(getterCalls,0);
+ let retained;try{owner.fixtureRetainFailure(undefined,'unknown',()=>{throw false;});}catch(error){retained=error;}
+ assert(retained instanceof owner.ProtocolOwnerRefusal);assert.equal(owner.fixtureFailureRecords.get(retained).primary,undefined);assert.equal(owner.fixtureFailureRecords.get(retained).cleanup,false);
+ assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(retained),{firstSubcause:'unknown',cleanupFailed:true});
+ const actual=new owner.ProtocolOwnerRefusal('canceled');let same;try{owner.fixtureRetainFailure(actual,'foreground',()=>{});}catch(error){same=error;}
+ assert.equal(same,actual);assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(actual),{firstSubcause:'foreground',cleanupFailed:false});
+ const {NativeMakerSettlementPolicyRefusal}=await import(${JSON.stringify(resolve(root,'packages/extension/src/popup/native-maker-settlement-policy.ts'))});
+ const policy=new NativeMakerSettlementPolicyRefusal('height');let policyCaught;try{owner.fixtureRetainFailure(policy,'unknown',()=>{throw false;});}catch(error){policyCaught=error;}
+ assert.equal(policyCaught,policy);assert.equal(owner.fixtureFailureRecords.get(policy).primary,policy);assert.equal(owner.fixtureFailureRecords.get(policy).cleanup,false);
+ assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(policy),{firstSubcause:'unknown',cleanupFailed:true});
+ let disposed=0,reflection=0;const hostile=new Proxy({},{getPrototypeOf(){reflection++;assert.equal(disposed,1);throw undefined;}});let fallback;
+ try{owner.fixtureRetainFailure(hostile,'unknown',()=>{disposed++;});}catch(error){fallback=error;}
+ assert.equal(disposed,1);assert.equal(reflection,1);assert(fallback instanceof owner.ProtocolOwnerRefusal);assert.equal(owner.fixtureFailureRecords.get(fallback).primary,hostile);
+ assert.equal(owner.fixtureFailureRecords.get(fallback).normalizationFailed,true);assert.equal(owner.fixtureFailureRecords.get(fallback).normalization,undefined);
+ assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(fallback),{firstSubcause:'unknown',cleanupFailed:false});
+
  phase='unmarked';let current=await create();await assert.rejects(owner.fixtureTip(current.session,current.grant),e=>e.cause==='capability');assert.equal(calls,0);current.session.dispose();await current.session.drain();
  phase='positive';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));
  assert.equal(await owner.fixtureTip(current.session,current.grant),200);assert.deepEqual(await owner.fixtureQuote(current.session,current.grant),{feePerWeight:'4',feeMask:'1000'});current.session.dispose();await current.session.drain();
@@ -350,7 +382,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned};\n',loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords};\n',loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));

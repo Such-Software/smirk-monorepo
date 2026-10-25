@@ -27,7 +27,11 @@ import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeR
 import { consumeNativeSettlementRestartProbe, trackNativeSettlementRestartProbe, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, lwsProviderGeneration, type NativeSettlementRestartRef, type NativeSettlementRestartProjection } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
+type SessionFailure = 'unknown'|'clock-read'|'wall-value'|'wall-rollback'|'monotonic-value'|'monotonic-rollback'|'owner-monotonic-expired'|'owner-wall-expired'|'wallet-expired'|'stage-wall-expired'|'stage-monotonic-expired'|'stage-timer-fired'|'owner-timer-fired'|'wallet-signal'|'controller-aborted'|'wallet-generation'|'wallet-identity'|'wallet-check'|'backend'|'foreground';
+interface ContinuationDiagnostic {readonly firstSubcause:SessionFailure;readonly cleanupFailed:boolean}
+const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;normalization:unknown;normalizationFailed:boolean;snapshot:ContinuationDiagnostic}>();
 export class ProtocolOwnerRefusal extends Error {
+  static continuationDiagnostic(value:unknown):ContinuationDiagnostic|undefined{return value!==null&&typeof value==='object'?continuationFailures.get(value)?.snapshot:undefined;}
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
 }
 const fail = (cause: Cause): never => { throw new ProtocolOwnerRefusal(cause); };
@@ -130,7 +134,7 @@ interface Session {
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
-  deadline: number; backend: Uint8Array; check(): number; checkOwner():number;
+  deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
   beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
 async function capture(deadline: number | undefined, trade=false): Promise<Session> {
@@ -142,6 +146,9 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
   let tradeRoute:Readonly<{provider:ReturnType<typeof chainProviders.utxo>;binding:NonNullable<ReturnType<typeof smirkBackendBinding>>;epoch:number}>|undefined;
   const generation=++ownerGeneration, controller=new AbortController(); let last=-1, lastMono=-1, monoUntil=Infinity, until=deadline ?? Number.MAX_SAFE_INTEGER;
   let stage:Readonly<{action:string;binding:string;until:number;monoUntil:number}>|undefined;
+  let firstFailure:SessionFailure='unknown';
+  const remember=(reason:SessionFailure)=>{if(firstFailure==='unknown')firstFailure=reason;};
+  const failed=(cause:Cause,reason:SessionFailure):never=>{remember(reason);return fail(cause);};
   let stageConsumed=false;let stageTimer:ReturnType<typeof setTimeout>|undefined;
   const terminals=new Set<Promise<unknown>>();
   const trackTerminal=(terminal:Promise<unknown>)=>{terminals.add(terminal);void terminal.finally(()=>terminals.delete(terminal)).catch(()=>{});};
@@ -156,25 +163,34 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
   };
   let heldLedger:LtcSpendLease|undefined;
   let ledgerAcquisition:Promise<LtcSpendLease>|undefined;
-  const abort=() => controller.abort();signal.addEventListener('abort',abort,{once:true});
-  const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) abort(); });
+  const abort=() => {remember('wallet-signal');controller.abort();};signal.addEventListener('abort',abort,{once:true});
+  const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) {remember('backend');controller.abort();} });
   let timer:ReturnType<typeof setTimeout> | undefined;
   const dispose=() => {foregroundEpoch?.close();removeForegroundListeners();if(stageTimer!==undefined)clearTimeout(stageTimer);for(const [key,value] of tradeOwners)if(value.controller===controller)tradeOwners.delete(key);controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
   const check=(stageRequired=true):number => {
     try {
-      let now:number;try{now=clock();}catch{return fail('clock');}
+      let now:number;try{now=clock();}catch{return failed('clock','clock-read');}
       const monotonic=performance.now();
-      if (!Number.isSafeInteger(now) || now<0 || now<last || !Number.isFinite(monotonic) || monotonic<lastMono || monotonic>=monoUntil) return fail('clock');last=now;lastMono=monotonic;
-      if (controller.signal.aborted || signal.aborted || walletKeystore.captureSessionSignal(wallet)!==signal || walletKeystore.captureSessionGeneration()!==raw) return fail('wallet');
-      walletKeystore.assertUnlockedWallet(wallet);
-      if (!scope.current() || api.getWalletApiStyle()!==style) return fail('backend');
+      if(!Number.isSafeInteger(now)||now<0)return failed('clock','wall-value');
+      if(now<last)return failed('clock','wall-rollback');
+      if(!Number.isFinite(monotonic))return failed('clock','monotonic-value');
+      if(monotonic<lastMono)return failed('clock','monotonic-rollback');
+      if(monotonic>=monoUntil)return failed('clock','owner-monotonic-expired');last=now;lastMono=monotonic;
+      if(controller.signal.aborted)return failed('wallet','controller-aborted');
+      if(signal.aborted)return failed('wallet','wallet-signal');
+      if(walletKeystore.captureSessionSignal(wallet)!==signal)return failed('wallet','wallet-identity');
+      if(walletKeystore.captureSessionGeneration()!==raw)return failed('wallet','wallet-generation');
+      try{walletKeystore.assertUnlockedWallet(wallet);}catch(error){remember('wallet-check');throw error;}
+      if (!scope.current() || api.getWalletApiStyle()!==style) return failed('backend','backend');
       if(trade && (api.getBackendGeneration()!==clientGeneration || (tradeRoute &&
         (chainProviders.utxo('ltc')!==tradeRoute.provider || utxoProviderGeneration(chainProviders,'ltc')!==tradeRoute.epoch
-          || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))return fail('backend');
-      if (Math.floor(now/1000)>=until || (wallet.sessionExpiresAtMs!==undefined && (!Number.isSafeInteger(wallet.sessionExpiresAtMs) || now>=wallet.sessionExpiresAtMs))) return fail('clock');
-      if(stageRequired)foregroundEpoch?.assertCurrent();
-      if (stageRequired && stage && (Math.floor(now/1000)>=stage.until || monotonic>=stage.monoUntil)) return fail('clock');
-      if (controller.signal.aborted || signal.aborted) return fail('wallet');return Math.floor(now/1000);
+          || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))return failed('backend','backend');
+      if(Math.floor(now/1000)>=until)return failed('clock','owner-wall-expired');
+      if(wallet.sessionExpiresAtMs!==undefined&&(!Number.isSafeInteger(wallet.sessionExpiresAtMs)||now>=wallet.sessionExpiresAtMs))return failed('clock','wallet-expired');
+      if(stageRequired)try{foregroundEpoch?.assertCurrent();}catch(error){remember('foreground');throw error;}
+      if(stageRequired&&stage&&Math.floor(now/1000)>=stage.until)return failed('clock','stage-wall-expired');
+      if(stageRequired&&stage&&monotonic>=stage.monoUntil)return failed('clock','stage-monotonic-expired');
+      if (controller.signal.aborted || signal.aborted) return failed('wallet','wallet-signal');return Math.floor(now/1000);
     } catch(error) {controller.abort();if(error instanceof ProtocolOwnerRefusal)throw error;return fail('wallet');}
   };
   foregroundEpoch=new NativeSwapForeground(()=>{check(false);},foreground);
@@ -198,16 +214,17 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       tradeRoute=Object.freeze({provider,binding,epoch});check();
     }
     const backend=backendIdentity(config.url,style);
-    timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));
+    timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
     const releaseLedger=async()=>{
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
     return {wallet,signal,controller,generation,trade,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+      firstFailure:()=>firstFailure,
       beginStage(action,binding){
         if(!trade||stage)return fail('capability');const now=check(false);
         stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
-        stageConsumed=false;stageTimer=setTimeout(abort,Math.max(0,Math.min(30000,stage.until*1000-last)));
+        stageConsumed=false;stageTimer=setTimeout(()=>{remember('stage-timer-fired');controller.abort();},Math.max(0,Math.min(30000,stage.until*1000-last)));
         return stage.until;
       },
       captureMakerRead(action,binding){
@@ -249,7 +266,7 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       narrow(deadline:number){
       const now=check();if(!Number.isSafeInteger(deadline)||deadline<=now||deadline>until)return fail('clock');
       until=deadline;monoUntil=Math.min(monoUntil,lastMono+Math.max(0,until*1000-last));if(timer!==undefined)clearTimeout(timer);
-      timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));check();
+      timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));check();
     }};
   }catch(error){dispose();throw error instanceof ProtocolOwnerRefusal?error:new ProtocolOwnerRefusal('backend');}
 }
@@ -301,6 +318,14 @@ function makerPolicyFailure(error:unknown):Error {
   if(error instanceof NativeMakerSettlementPolicyRefusal)return error;
   if(error instanceof NativeSwapForegroundRefusal)return new ProtocolOwnerRefusal('foreground');
   return refusal(error);
+}
+function retainContinuationFailure(primary:unknown,firstSubcause:SessionFailure,dispose:()=>void):never {
+  let cleanup:unknown,cleanupFailed=false;
+  try{dispose();}catch(error){cleanupFailed=true;cleanup=error;}
+  let failure:Error,normalization:unknown,normalizationFailed=false;
+  try{failure=makerPolicyFailure(primary);}catch(error){normalizationFailed=true;normalization=error;failure=new ProtocolOwnerRefusal('storage');}
+  continuationFailures.set(failure,{primary,cleanup,normalization,normalizationFailed,snapshot:Object.freeze({firstSubcause,cleanupFailed})});
+  throw failure;
 }
 function foreground():void {
   if (typeof document==='undefined' || document.visibilityState!=='visible' || !document.hasFocus()) fail('foreground');
@@ -862,7 +887,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           semanticDeadline:Math.min(peerDeadline!,result.validUntil,frame.validUntil)})));
       }
       return result;
-    }catch(error){s.dispose();throw makerPolicyFailure(error);}
+    }catch(error){return retainContinuationFailure(error,s.firstFailure(),()=>s.dispose());}
     finally{s.endStage();busy=false;}
   };
   const prepareFundedPolicy=async(policyJson:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>=>{

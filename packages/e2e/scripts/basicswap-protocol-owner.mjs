@@ -73,6 +73,32 @@ export function boundedOwnerRefusal(value, elapsed) {
   return result;
 }
 
+/** Closed diagnostic data is report metadata, never an owner grant. */
+export function boundedContinuationDiagnostic(value) {
+  const reasons=new Set(['unknown','clock-read','wall-value','wall-rollback','monotonic-value','monotonic-rollback','owner-monotonic-expired','owner-wall-expired','wallet-expired','stage-wall-expired','stage-monotonic-expired','stage-timer-fired','owner-timer-fired','wallet-signal','controller-aborted','wallet-generation','wallet-identity','wallet-check','backend','foreground']);
+  try {
+    const data=(v,keys)=>{
+      if(!v||typeof v!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(v)))throw 0;
+      const fields=Object.getOwnPropertyDescriptors(v);
+      if(Reflect.ownKeys(fields).length!==keys.length||keys.some(k=>!fields[k]||!('value'in fields[k])))throw 0;
+      return Object.fromEntries(keys.map(k=>[k,fields[k].value]));
+    };
+    const v=data(value,['schema','firstSubcause','cleanupFailed','calls','overflow']);
+    if(v.schema!==1||!reasons.has(v.firstSubcause)||typeof v.cleanupFailed!=='boolean'||typeof v.overflow!=='boolean'||!Array.isArray(v.calls))return null;
+    const entries=Object.getOwnPropertyDescriptors(v.calls),count=entries.length?.value;
+    if(!Number.isSafeInteger(count)||count<0||count>8||Reflect.ownKeys(entries).some(k=>typeof k!=='string'||(k!=='length'&&!/^(0|[1-7])$/.test(k))))return null;
+    const calls=[];
+    for(let i=0;i<count;i++){
+      const entry=entries[String(i)];if(!entry||!('value'in entry))return null;
+      const row=data(entry.value,['kind','startMs','endMs','durationMs','outcome']);
+      if(!['owner','native'].includes(row.kind)||!['pending','returned','threw'].includes(row.outcome))return null;
+      if(['startMs','endMs','durationMs'].some(k=>row[k]!==null&&(!Number.isSafeInteger(row[k])||row[k]<0||row[k]>480000)))return null;
+      calls.push(Object.freeze(row));
+    }
+    return Object.freeze({...v,calls:Object.freeze(calls)});
+  }catch{return null;}
+}
+
 const ownerEvaluations = new Set();
 const ownerTimeouts = new WeakMap();
 const ownerFailures = new WeakMap();
@@ -222,7 +248,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase,setPhaseReporter} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase));let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure};` : `import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase,setPhaseReporter} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase)); let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure${options.continuation?',peer':''}};`;
+  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase));let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic};` : `import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase)); let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic${options.continuation?',peer':''}};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
@@ -568,9 +594,9 @@ export async function main(args=process.argv.slice(2)) {
         catch (error) {
           const nodeFailure=ownerFailureProjection(error);
           const checkpoint=phaseTracker.snapshot();let phase=checkpoint.phase;if(phase==='not_started')try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
-          let refusal=boundedOwnerRefusal(undefined,undefined);
-          try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.failure()),'owner refusal',2000);refusal=boundedOwnerRefusal(value,value?.elapsedMs);}catch{}
-          console.error(JSON.stringify({engine:name,scenario,...checkpoint,phase,result:'failed',nodeFailure,refusal,diagnosticOnly:execution.diagnosticOnly}));throw error;
+          let refusal=boundedOwnerRefusal(undefined,undefined),diagnostic=null;
+          try {const value=await bounded(page.evaluate(()=>({failure:protocolOwnerFixture.failure(),diagnostic:protocolOwnerFixture.diagnostic()})),'owner refusal',2000);refusal=boundedOwnerRefusal(value.failure,value.failure?.elapsedMs);diagnostic=boundedContinuationDiagnostic(value.diagnostic);}catch{}
+          console.error(JSON.stringify({engine:name,scenario,...checkpoint,phase,result:'failed',nodeFailure,refusal,diagnostic,diagnosticOnly:execution.diagnosticOnly}));throw error;
         }
         const peerVerification=!options.recovery&&options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
