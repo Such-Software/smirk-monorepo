@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants as osConstants } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeCompileInputs, readNativeProductAdmission } from '../native-swap-product-plugin';
-import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExportRefusalCause, FOLLOWER_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const RUST = '1.97.1', BINDINGS = '0.2.121';
@@ -147,6 +147,8 @@ function commandPath(name: string, env: NodeJS.ProcessEnv): string {
 }
 interface Step { name: string; argv: readonly string[]; exitCode: number; elapsedMs: number; log: { path: string; sha256: string; bytes: number } }
 function staticCause(error: unknown): string {
+  const policy = nativeProductExportRefusalCause(error);
+  if (policy !== undefined) return policy;
   if (error instanceof NativeProductBuildRefusal) return error.message;
   if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return error.code;
   return error instanceof WebAssembly.CompileError ? 'WebAssembly validation failed.' : 'Native product build input or execution failed.';

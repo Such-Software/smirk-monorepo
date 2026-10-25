@@ -10,7 +10,7 @@ import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
 import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs } from '../../../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames } from '../native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
@@ -220,4 +220,43 @@ test('custom builders resolve the fixed browser platform and actual desktop alia
     if (previousPath === undefined) delete process.env.SMIRK_NATIVE_SWAP_ADMISSION; else process.env.SMIRK_NATIVE_SWAP_ADMISSION = previousPath;
     if (previousSha === undefined) delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256; else process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = previousSha;
   }
+});
+
+const linuxClosures = [
+  "wasm_bindgen_1135eb4d3db473d4___convert__closures_____invoke___wasm_bindgen_1135eb4d3db473d4___JsValue__core_9b3796e30d99ddb7___result__Result_____wasm_bindgen_1135eb4d3db473d4___JsError___true_",
+  "wasm_bindgen_1135eb4d3db473d4___convert__closures_____invoke___js_sys_a401b2b753c1b7ab___Function_fn_wasm_bindgen_1135eb4d3db473d4___JsValue_____wasm_bindgen_1135eb4d3db473d4___sys__Undefined___js_sys_a401b2b753c1b7ab___Function_fn_wasm_bindgen_1135eb4d3db473d4___JsValue_____wasm_bindgen_1135eb4d3db473d4___sys__Undefined_______true_"
+];
+const originalClosures = Object.keys(nativeProductExports).filter(name => name.startsWith('wasm_bindgen_'));
+function cohortEntries(names: readonly string[]) {
+  return [...full().filter(entry => !originalClosures.includes(entry.name)), ...names.map(name => ({ name, kind: 'function' as const }))];
+}
+test('both exact generated closure cohorts preserve base and follower application requirements', () => {
+  for (const cohort of [originalClosures, linuxClosures]) for (const selector of ['browser-funded-leader', FOLLOWER_PRODUCT_SELECTOR] as const) {
+    const follower = selector === FOLLOWER_PRODUCT_SELECTOR ? Object.entries(nativeFollowerExports).map(([name, kind]) => ({ name, kind })) : [];
+    const entries = [...cohortEntries(cohort), ...follower];
+    assertNativeProductExports(entries, selector);
+    assert.throws(() => assertNativeProductExports(entries.filter(entry => entry.name !== 'platformleadersettlement_takeFundingBinding'), selector));
+    assert.throws(() => assertNativeProductExports([...entries, { name: 'platformleadersettlement_exportKeys', kind: 'function' }], selector));
+  }
+});
+test('closure cohorts reject partial, mixed, duplicate, wrong-kind and additional implementation variants', () => {
+  for (const names of [[], originalClosures.slice(0, 1), linuxClosures.slice(0, 1),
+    [originalClosures[0]!, linuxClosures[1]!], [...originalClosures, ...linuxClosures],
+    [...linuxClosures, linuxClosures[0]!], [linuxClosures[0]! + '_extra', linuxClosures[1]!]])
+    assert.throws(() => assertNativeProductExports(cohortEntries(names)));
+  for (const cohort of [originalClosures, linuxClosures])
+    assert.throws(() => assertNativeProductExports(cohortEntries(cohort).map(entry => entry.name === cohort[0] ? { ...entry, kind: 'memory' } : entry)));
+});
+test('policy cause projection uses private identity and never reads copied or hostile fields', () => {
+  let genuine: unknown;
+  try { assertNativeProductExports([]); } catch (error) { genuine = error; }
+  const expected = nativeProductExportRefusalCause(genuine); assert.ok(expected);
+  let reads = 0;
+  for (const key of ['message', 'code', 'cause']) Object.defineProperty(genuine, key, { get() { reads++; throw undefined; } });
+  assert.equal(nativeProductExportRefusalCause(genuine), expected);
+  const copied = Object.create(Error.prototype);
+  for (const key of ['message', 'code', 'cause']) Object.defineProperty(copied, key, { get() { reads++; throw undefined; } });
+  const hostile = new Proxy({}, { get() { reads++; throw undefined; }, getPrototypeOf() { reads++; throw undefined; }, getOwnPropertyDescriptor() { reads++; throw undefined; } });
+  for (const value of [undefined, false, null, copied, hostile, new Error(expected)]) assert.equal(nativeProductExportRefusalCause(value), undefined);
+  assert.equal(reads, 0);
 });

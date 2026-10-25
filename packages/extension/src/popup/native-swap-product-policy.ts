@@ -25,6 +25,30 @@ const closures = [
   'wasm_bindgen_ade7d8587aca15c7___convert__closures_____invoke___wasm_bindgen_ade7d8587aca15c7___JsValue__core_9b3796e30d99ddb7___result__Result_____wasm_bindgen_ade7d8587aca15c7___JsError___true_',
   'wasm_bindgen_ade7d8587aca15c7___convert__closures_____invoke___js_sys_f0828eb312317ece___Function_fn_wasm_bindgen_ade7d8587aca15c7___JsValue_____wasm_bindgen_ade7d8587aca15c7___sys__Undefined___js_sys_f0828eb312317ece___Function_fn_wasm_bindgen_ade7d8587aca15c7___JsValue_____wasm_bindgen_ade7d8587aca15c7___sys__Undefined_______true_',
 ];
+// Generated implementation names vary with the pinned host build. Each exact pair is indivisible.
+const closureCohorts: readonly (readonly string[])[] = Object.freeze([
+  Object.freeze(closures),
+  Object.freeze([
+    "wasm_bindgen_1135eb4d3db473d4___convert__closures_____invoke___wasm_bindgen_1135eb4d3db473d4___JsValue__core_9b3796e30d99ddb7___result__Result_____wasm_bindgen_1135eb4d3db473d4___JsError___true_",
+    "wasm_bindgen_1135eb4d3db473d4___convert__closures_____invoke___js_sys_a401b2b753c1b7ab___Function_fn_wasm_bindgen_1135eb4d3db473d4___JsValue_____wasm_bindgen_1135eb4d3db473d4___sys__Undefined___js_sys_a401b2b753c1b7ab___Function_fn_wasm_bindgen_1135eb4d3db473d4___JsValue_____wasm_bindgen_1135eb4d3db473d4___sys__Undefined_______true_"
+]),
+]);
+const closureNames = new Set(closureCohorts.flat());
+const policyCauses = new WeakMap<object, string>();
+const policyMessages = Object.freeze({
+  selector: 'Native product selector is not admitted.',
+  unadmitted: 'Native swap artifact has an unadmitted export.',
+  missing: 'Native swap artifact is missing a required export.',
+  cohort: 'Native swap artifact has an incomplete or mixed generated closure cohort.',
+});
+function policyRefusal(cause: keyof typeof policyMessages): never {
+  const message = policyMessages[cause], error = new Error(message);
+  policyCauses.set(error, message); throw error;
+}
+/** Only errors created by this source owner have a public fixed cause. */
+export function nativeProductExportRefusalCause(error: unknown): string | undefined {
+  return error !== null && (typeof error === 'object' || typeof error === 'function') ? policyCauses.get(error) : undefined;
+}
 export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExportKind>> = Object.freeze({
   ...Object.fromEntries([...application, ...closures].map(name => [name, 'function' as const])),
   memory: 'memory', __wbindgen_externrefs: 'table',
@@ -42,21 +66,24 @@ export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExpo
   'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close',
 ].map(name=>[name,'function' as const])));
 export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
-  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR)throw new Error('Native product selector is not admitted.');
+  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR)policyRefusal('selector');
   return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','initSync','default',
     ...(selector===FOLLOWER_PRODUCT_SELECTOR?['PlatformOwnedFollower']:[])];
 }
 export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[],selector:NativeProductSelector='browser-funded-leader'): void {
   nativeProductModuleNames(selector);
-  const required=selector===FOLLOWER_PRODUCT_SELECTOR?{...nativeProductExports,...nativeFollowerExports}:nativeProductExports;
+  const fixed = Object.fromEntries(Object.entries(nativeProductExports).filter(([name]) => !closureNames.has(name)));
+  const required=selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
   const seen = new Set<string>();
   for (const entry of entries) {
-    if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !(optional.has(entry.name) && entry.kind === 'function')))
-      throw new Error('Native swap artifact has an unadmitted export.');
+    if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !((optional.has(entry.name) || closureNames.has(entry.name)) && entry.kind === 'function')))
+      policyRefusal('unadmitted');
     seen.add(entry.name);
   }
+  const cohort = closureCohorts.find(names => names.every(name => seen.has(name)));
+  if (!cohort || [...closureNames].some(name => seen.has(name) && !cohort.includes(name))) policyRefusal('cohort');
   for (const name of Object.keys(required)) {
-    if (!seen.has(name)) throw new Error('Native swap artifact is missing a required export.');
+    if (!seen.has(name)) policyRefusal('missing');
   }
 }
 export interface NativeProductMetadata {

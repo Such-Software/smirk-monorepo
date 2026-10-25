@@ -2,6 +2,8 @@
 import { test } from 'node:test';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import ts from 'typescript';
+import { assertNativeProductExports, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, existsSync, symlinkSync, rmSync, linkSync, lstatSync, readFileSync, chmodSync, truncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -247,4 +249,20 @@ test('hostile Cargo failures cannot evaluate getters, interrupt closure, or prom
     fs.readSync = originalRead; fs.closeSync = originalClose; syncBuiltinESMExports();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('actual producer cause formatter preserves genuine policy cause before inspecting mutable Error fields', () => {
+  const source = readFileSync(join(root, 'packages/extension/scripts/build-native-swap-product.ts'), 'utf8');
+  const tree = ts.createSourceFile('producer.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const declaration = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'staticCause');
+  assert.ok(declaration);
+  const compiled = ts.transpileModule(declaration.getText(tree) + '\nreturn staticCause;', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+  const formatter = new Function('nativeProductExportRefusalCause', 'NativeProductBuildRefusal', 'WebAssembly', compiled)(nativeProductExportRefusalCause, NativeProductBuildRefusal, WebAssembly) as (error: unknown) => string;
+  let caught: unknown;
+  try { assertNativeProductExports([]); } catch (error) { caught = error; }
+  const expected = nativeProductExportRefusalCause(caught); assert.ok(expected);
+  let reads = 0;
+  for (const key of ['message', 'code']) Object.defineProperty(caught, key, { get() { reads++; throw undefined; } });
+  assert.equal(formatter(caught), expected); assert.equal(reads, 0);
+  assert.notEqual(formatter(new Error(expected)), expected);
 });
