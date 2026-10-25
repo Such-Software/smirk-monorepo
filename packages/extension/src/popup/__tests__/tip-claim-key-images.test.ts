@@ -3,6 +3,7 @@ import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   api,
+  generateMnemonicPhrase,
   chainProviders,
   createPublicTipPayload,
   generateUrlFragmentKey,
@@ -113,19 +114,8 @@ const TIP_ADDRESS = 'Wo-tip-address';
 const OWN_ADDRESS = 'Wo-own-address';
 const EARLIER_SWEEP = 'ee'.repeat(32);
 
-function makeWallet(): UnlockedWallet {
-  const cn = {
-    privateSpendKey: new Uint8Array(32).fill(3),
-    privateViewKey: new Uint8Array(32).fill(7),
-    publicSpendKey: new Uint8Array(32).fill(5),
-    publicViewKey: new Uint8Array(32).fill(9),
-  };
-  return {
-    fingerprint: 'fp-claim',
-    keys: { wow: cn, xmr: cn },
-    addresses: { wow: OWN_ADDRESS, xmr: '4own' },
-  } as unknown as UnlockedWallet;
-}
+let admittedWallet: UnlockedWallet;
+function makeWallet(): UnlockedWallet { return admittedWallet; }
 
 function tipOutput(index: number, amount = '300000000000'): LwsUnspentOutput {
   return {
@@ -197,7 +187,10 @@ let restoreLws: LwsChainProvider;
 let signed: number;
 const mocks: Array<{ mock: { restore(): void } }> = [];
 
-beforeEach(() => {
+beforeEach(async () => {
+  await walletKeystore.destroy();
+  admittedWallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: 'test-only', iterations: 1_000 });
+  admittedWallet.addresses.wow = OWN_ADDRESS;
   restoreLws = chainProviders.lws('wow');
   signed = 0;
   mocks.push(mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined));
@@ -213,9 +206,10 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   chainProviders.setLws('wow', restoreLws);
   while (mocks.length > 0) mocks.pop()!.mock.restore();
+  await walletKeystore.destroy();
 });
 
 test('a sweep whose tip outputs cannot be proven signs and sends nothing', async () => {
@@ -327,4 +321,13 @@ test('reopening a link tip claimed by an older wallet shows "claim sent, confirm
   assert.deepEqual(reports[0]!.keyImages?.map((k) => k.proof), ['proof-tip-9']);
   assert.equal(signed, 0);
   assert.deepEqual(lws.broadcasts, []);
+});
+
+test('the generic WOW sweep cannot spend the current wallet through an arbitrary source address', async () => {
+  const lws = stubLws([tipOutput(0)], []), wallet = makeWallet();
+  const result = await sweepCryptonoteKeys('wow', wallet.keys.wow.privateSpendKey, wallet.keys.wow.privateViewKey, TIP_ADDRESS, wallet);
+  assert.equal(result.ok, false);
+  assert.equal(signed, 0);
+  assert.deepEqual(lws.broadcasts, []);
+  assert.equal(lws.decoyFetches, 0);
 });

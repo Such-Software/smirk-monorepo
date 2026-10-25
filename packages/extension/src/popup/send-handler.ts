@@ -22,6 +22,7 @@ import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeCont
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import {
+  WalletKeystore,
   createLtcSpendPlan,
   utxoRecipientOutputBytes,
   estimateP2wpkhVsize,
@@ -40,6 +41,7 @@ import {
   type UnlockedWallet,
   buildDecoyRings,
 } from '@smirk/core';
+import { WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
 import { storage, ltcSpendLedger } from './singletons';
 import { mustGetAsset } from '@smirk/assets';
 import {
@@ -627,6 +629,19 @@ async function sendBtcLtc(
  * `test_outgoing_view_key_is_fresh_per_call` guards it now.
  */
 async function sendXmrWow(
+  wallet: UnlockedWallet, asset: 'xmr' | 'wow', amountAtomic: bigint, toAddress: string,
+  excludeInputs: Set<string>, sweep: boolean, memo?: string, controlled?: AdmittedSend,
+): Promise<SendSubmitResult> {
+  if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled);
+  const admission = await WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
+  try {
+    admission.assertLegacySpend();
+    const excluded = new Set([...excludeInputs, ...admission.excludedKeyImages()]);
+    return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission);
+  } finally { await admission.close(); }
+}
+
+async function sendXmrWowLegacy(
   wallet: UnlockedWallet,
   asset: 'xmr' | 'wow',
   amountAtomic: bigint,
@@ -655,7 +670,10 @@ async function sendXmrWow(
    */
   memo?: string,
   controlled?: AdmittedSend,
+  wowAdmission?: WowSpendAdmission,
 ): Promise<SendSubmitResult> {
+  if (asset === 'wow' && !wowAdmission) throw new Error('WOW send admission required.');
+  wowAdmission?.assertLegacySpend();
   const fromAddress = wallet.addresses[asset];
   if (!fromAddress) {
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
@@ -678,6 +696,7 @@ async function sendXmrWow(
   //    we've already spent (the spend-key-images list ships candidates
   //    the daemon flagged, and we have to verify them ourselves).
   const unspentResp = await chainProviders.lws(asset).listOutputs(fromAddress, viewKeyHex);
+  wowAdmission?.assertLegacySpend();
   if (unspentResp.error || !unspentResp.data) {
     return { ok: false, error: unspentResp.error ?? 'Failed to fetch unspent outputs' };
   }
@@ -848,9 +867,11 @@ async function sendXmrWow(
   const ringSize = asset === 'wow' ? 22 : 16;
   const decoysPerInput = ringSize - 1;
   const totalDecoys = decoysPerInput * selected.length;
+  wowAdmission?.assertLegacySpend();
   const decoysResp = await chainProviders
     .lws(asset)
     .getRandomOutputs(decoysPerInput * (selected.length + 1));
+  wowAdmission?.assertLegacySpend();
   if (decoysResp.error || !decoysResp.data) {
     return { ok: false, error: decoysResp.error ?? 'Failed to fetch decoys' };
   }
@@ -922,6 +943,7 @@ async function sendXmrWow(
   try {
     controlled?.assertCurrent();
     assertOperationSession(wallet);
+    wowAdmission?.assertLegacySpend();
     const signedJson = wasmMonero.signTransaction(JSON.stringify(params));
     signed = parseWasmResult<{
       tx_hex: string;
@@ -943,6 +965,7 @@ async function sendXmrWow(
         inputIds: selected.map((s) => s.keyImage), signedWire: signed.tx_hex, txid: signed.tx_hash,
       });
       const result = await submitControlled(controlled, statement, async () => {
+        wowAdmission?.assertLegacySpend();
         const response = await chainProviders.lws(asset).broadcast(signed.tx_hex);
         return !response.error && response.data?.success === true;
       });
@@ -955,6 +978,7 @@ async function sendXmrWow(
   //    operator on every send, including external ones). If the pending-transfer
   //    "you have incoming funds" hint returns, deliver it over the E2EE channel.
   assertOperationSession(wallet);
+  wowAdmission?.assertLegacySpend();
   const submit = await chainProviders.lws(asset).broadcast(signed.tx_hex);
   if (submit.error || !submit.data) {
     console.error('[smirk send xmr/wow] submit failed', {
@@ -1046,6 +1070,7 @@ export async function send(
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
   } catch (error) {
+    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
     if (fields.fromAssetId !== 'ltc') throw error;
     return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : 'LTC spend refused: wallet_or_storage_unavailable' };
   } finally { await lease?.close(); }

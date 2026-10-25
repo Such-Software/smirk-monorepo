@@ -42,3 +42,7 @@ export {completeExactFundingRetry,settlementFundingIdentity} from '../swaps/basi
 export type {NativeExactFundingRetryBinding} from '../swaps/basicswap/protocol-bridge-host';
 
 export { settlementBackendIdentity } from '../swaps/basicswap/settlement-runtime';
+
+export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, assertDistinctWowSweepSource } from '../payments/wow-spend-ledger';
+export type { WowSpendAdmission } from '../payments/wow-spend-ledger';
+export { WowLedgerRefusal } from '../payments/wow-spend-ledger-record';

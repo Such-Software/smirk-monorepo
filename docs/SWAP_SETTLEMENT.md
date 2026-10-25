@@ -65,6 +65,23 @@ navigation, restore-only backup, monitoring and packaged qualification remain
 release requirements. Funded follower settlement and the reversed offer cells
 are not implemented by the leader selector. Default builds remain closed.
 
+### Wallet WOW spend storage
+
+The wallet WOW ledger format covers encrypted, bounded input plans, preparation
+recipes, exact signed transactions and broadcast attempts under a wallet-specific
+namespace.
+Enrollment requires an acknowledged installation marker, sealed genesis and exact
+readback. Missing, corrupt or orphaned enrolled state refuses spending. A positively
+absent ledger permits the existing ordinary-send path while installation remains
+closed. The generic tip sweep rejects the current wallet's spend-key identity,
+including equivalent scalar encodings.
+
+This storage and admission layer exposes no preparation or signing producer.
+Enrolled sends remain unavailable until the fixed wallet signer and protocol
+reservation acknowledgements are integrated. Record validation checks structure
+and binding; it does not establish input ownership or chain inclusion. Synthetic
+storage tests do not qualify browser durability or cross-window exclusion.
+
 ### Chain-view trust
 
 Native settlement relies on the selected backend's honest chain view. The wallet

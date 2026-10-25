@@ -7,7 +7,7 @@ import { HDKey } from '@scure/bip32';
 import { hex } from '@scure/base';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { NETWORK, Transaction, p2pkh, p2wpkh } from '@scure/btc-signer';
-import { initialize, bitcoin, grin } from '@smirk/wasm';
+import { initialize, bitcoin, grin, monero } from '@smirk/wasm';
 import {
   WalletKeystore, InMemoryStorage, reviveForSessionCache, serializeForSessionCache,
   restoreUnlockedFromCache, hasCompleteSigningMaterial,
@@ -156,4 +156,24 @@ test('a lock during Litecoin input lookup prevents signing and broadcast', async
   assert.equal(broadcast, false);
   await walletKeystore.destroy();
   await clearSessionCache();
+});
+
+test('WOW storage admission refuses before output lookup, signing or broadcast when Web Locks are unavailable', async (t) => {
+  await walletKeystore.destroy();
+  const wallet = await walletKeystore.createWallet({ mnemonic: MNEMONIC, password: 'test-only', iterations: 1_000 });
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  const provider = chainProviders.lws('wow');
+  let reads = 0, signs = 0, posts = 0;
+  t.mock.method(provider, 'listOutputs', async () => { reads++; return { status: 500 }; });
+  t.mock.method(provider, 'broadcast', async () => { posts++; return { status: 500 }; });
+  t.mock.method(monero, 'signTransaction', () => { signs++; throw new Error('Unexpected signer invocation.'); });
+  try {
+    const result = await send(wallet, { fromAssetId: 'wow', amountAtomic: 1000n, toAddress: wallet.addresses.wow, feeRateSatPerVb: 1, sweep: false });
+    assert.equal(result.ok, false);
+    assert.equal(reads, 0); assert.equal(signs, 0); assert.equal(posts, 0);
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator); else Reflect.deleteProperty(globalThis, 'navigator');
+    await walletKeystore.destroy();
+  }
 });

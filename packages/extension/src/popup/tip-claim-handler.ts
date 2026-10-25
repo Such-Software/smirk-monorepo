@@ -1,3 +1,4 @@
+import { assertDistinctWowSweepSource } from '@smirk/core/internal/wallet-authority';
 import { assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 /**
@@ -952,6 +953,10 @@ export async function sweepCryptonoteKeys(
   wallet: UnlockedWallet,
   opts: SweepOptions & { deactivateSource?: boolean } = {},
 ): Promise<SweepOutcome> {
+  if (asset === 'wow') {
+    try { assertDistinctWowSweepSource(wallet, tipSpendKey); }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'WOW sweep source validation failed.' }; }
+  }
   const recipientAddress = wallet.addresses[asset];
   if (!recipientAddress) {
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };

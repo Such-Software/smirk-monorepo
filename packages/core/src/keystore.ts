@@ -95,6 +95,17 @@ export interface WalletLtcLedgerCodec {
   seal(value:WalletLtcLedgerSnapshot):WalletLtcLedgerEnvelope;
   open(value:WalletLtcLedgerEnvelope):WalletLtcLedgerSnapshot;
 }
+import { WalletWowSpendGate, type WowSpendAdmission } from './payments/wow-spend-ledger';
+import { WowLedgerRefusal, wowLedgerNamespace, wowLedgerAad, validateWowLedgerEnvelope, validateWowLedgerSnapshot,
+  type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './payments/wow-spend-ledger-record';
+export interface WalletWowLedgerCodec {
+  readonly fingerprint: string;
+  readonly namespace: string;
+  assertCurrent(): void;
+  seal(value: WalletWowLedgerSnapshot): WalletWowLedgerEnvelope;
+  open(value: WalletWowLedgerEnvelope): WalletWowLedgerSnapshot;
+}
+const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
 
 export interface NativeUnlockAdmission { readonly type: 'native-unlock-admission' }
@@ -534,8 +545,96 @@ export class WalletKeystore {
   private lockGeneration = 0;
   private sessionResources = new AbortController();
   private ltcLedger: WalletLtcSpendGate | undefined;
+  private wowLedger: WalletWowSpendGate | undefined;
 
   constructor(private storage: PlatformStorage) {}
+
+  static wowSpendGateFor(wallet: UnlockedWallet): WalletWowSpendGate {
+    const owner = ltcWalletOwners.get(wallet);
+    if (!owner) throw new WowLedgerRefusal('custodian_admission_required');
+    owner.assertUnlockedWallet(wallet);
+    return owner.wowLedger ??= new WalletWowSpendGate(owner, owner.storage);
+  }
+
+  static assertWowLedgerCodec(codec: WalletWowLedgerCodec, wallet: UnlockedWallet): void {
+    if (wowLedgerCodecs.get(codec) !== wallet) throw new WowLedgerRefusal('custodian_admission_required');
+    const owner = ltcWalletOwners.get(wallet);
+    if (!owner) throw new WowLedgerRefusal('custodian_admission_required');
+    owner.assertUnlockedWallet(wallet);
+    codec.assertCurrent();
+  }
+
+  beginWowSpend(wallet: UnlockedWallet): Promise<WowSpendAdmission> {
+    this.assertUnlockedWallet(wallet);
+    if (ltcWalletOwners.get(wallet) !== this) throw new WowLedgerRefusal('custodian_admission_required');
+    return WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
+  }
+
+  installWowSpendLedger(wallet: UnlockedWallet): Promise<void> {
+    this.assertUnlockedWallet(wallet);
+    return WalletKeystore.wowSpendGateFor(wallet).install(wallet);
+  }
+
+  /** Wallet-bound WOW encryption. Prepared recipes remain inside the sealed ledger. */
+  async captureWowLedgerCodec(wallet: UnlockedWallet): Promise<WalletWowLedgerCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, namespace = wowLedgerNamespace(fingerprint);
+    const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet), expiry = wallet.sessionExpiresAtMs;
+    const started = Date.now(), startedMono = performance.now();
+    let last = started, lastMono = startedMono, revoked = false;
+    const check = () => {
+      try {
+        this.assertUnlockedWallet(wallet);
+        const now = Date.now(), mono = performance.now();
+        if (revoked || signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
+          || ltcWalletOwners.get(wallet) !== this || wallet.fingerprint !== fingerprint
+          || !Number.isSafeInteger(now) || now < last || !Number.isFinite(mono) || mono < lastMono
+          || (expiry !== undefined && (!Number.isSafeInteger(expiry) || now >= expiry || mono - startedMono >= expiry - started)))
+          throw new WowLedgerRefusal('wallet_changed');
+        last = now; lastMono = mono;
+      } catch (error) { revoked = true; throw error; }
+    };
+    check();
+    const stored = await this.loadKeystore(); check();
+    if (!stored || stored.fingerprint !== fingerprint) throw new WowLedgerRefusal('wallet_identity');
+    if (wallet.seed instanceof Uint8Array) {
+      if (wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint) throw new WowLedgerRefusal('wallet_identity');
+    } else if (wallet.mnemonic) {
+      const seed = mnemonicToSeed(wallet.mnemonic);
+      try { if (bytesToHex(sha256(sha256(seed))) !== fingerprint) throw new WowLedgerRefusal('wallet_identity'); }
+      finally { seed.fill(0); }
+    } else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint) throw new WowLedgerRefusal('wallet_identity');
+    const use = <T>(operation: (key: Uint8Array) => T): T => {
+      check();
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', 'WOW/mainnet');
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode('Smirk/wallet/WOW/mainnet/spend-ledger-key/v1\0'), 32);
+        const result = operation(key); check(); return result;
+      } finally { key?.fill(0); app.privateKey.fill(0); }
+    };
+    const codec: WalletWowLedgerCodec = Object.freeze({ fingerprint, namespace, assertCurrent: check,
+      seal: (input: WalletWowLedgerSnapshot) => use(key => {
+        const state = validateWowLedgerSnapshot(input, namespace);
+        const header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
+        const bytes = new TextEncoder().encode(JSON.stringify(state));
+        try { return { ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }; }
+        finally { bytes.fill(0); }
+      }),
+      open: (input: WalletWowLedgerEnvelope) => use(key => {
+        const envelope = validateWowLedgerEnvelope(input, namespace);
+        const bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope));
+        try {
+          const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
+          if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+            throw new WowLedgerRefusal('ledger_header');
+          return state;
+        } finally { bytes.fill(0); }
+      }),
+    });
+    wowLedgerCodecs.set(codec, wallet);
+    return codec;
+  }
 
   static ltcSpendGateFor(wallet: UnlockedWallet): WalletLtcSpendGate {
     const owner = ltcWalletOwners.get(wallet);
