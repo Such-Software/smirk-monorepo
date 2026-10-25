@@ -29,7 +29,7 @@
  * calls + persistence + Send-handoff via the handler props.
  */
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { getAsset, mustGetAsset } from '@smirk/assets';
 import type { WizardState } from '@smirk/core';
 import { useWizard } from '../state/hooks';
@@ -165,6 +165,8 @@ export type SwapKindBadge = 'CEX' | 'DEX';
 export type SwapProviderStatus = 'active' | 'unavailable' | 'coming_soon' | 'paused';
 
 export interface SwapTabProps {
+  /** Opens the native wallet-scoped presentation only; never initializes an actor. */
+  onOpenPeerToPeer?: () => void | Promise<void>;
   /** Only a native caller with an enrolled case supplies this adapter. */
   localSwaps?: LocalSwapHandlers;
   /** Assets the user can swap *from*. Filtered by the consumer to
@@ -419,6 +421,7 @@ export function swapProviderCards(
   thor: ThorchainHandlers | undefined,
   nl: ProviderHandlers | undefined,
   localSwaps = false,
+  nativeEntry = false,
 ): ShownProviderCard[] {
   const shaped = (p: ProviderCard, h: ProviderHandlers | undefined, live: (h: ProviderHandlers) => string, offeredNote: string): ShownProviderCard | null => {
     if (!h || h.offered === false) return null;
@@ -431,6 +434,11 @@ export function swapProviderCards(
     return { ...p, status: 'unavailable', statusNote: h.unavailableReason ?? offeredNote, badge: 'Unavailable now' };
   };
   const shapeCard = (p: ProviderCard): ShownProviderCard | null => {
+    if (nativeEntry && p.id === 'p2p_nostr') return { ...p, name: 'Peer-to-peer', status: 'active',
+      blurb: 'My offers, peer browsing and wallet-local saved swaps.', statusNote: 'Open the native swap view. Availability and recovery are checked separately.' };
+    if (nativeEntry && p.id === 'native_atomic') return localSwaps ? { ...p, name: 'Local swap engine', status: 'active',
+      blurb: 'Separate controlled desktop engine adapter.', statusNote: 'This local-engine route does not establish native peer-to-peer swap readiness.' } : null;
+
     if (localSwaps && p.id === 'native_atomic') return null;
     if (localSwaps && p.id === 'p2p_nostr') return {
       ...p, name: 'Peer-to-peer', status: 'active',
@@ -554,7 +562,19 @@ export function SwapTab(props: SwapTabProps) {
   const thor = props.thorchain;
   const nl = props.nonlogs;
   const [localOpen, setLocalOpen] = useState(false);
-  const cards = swapProviderCards(thor, nl, !!props.localSwaps);
+  const cards = swapProviderCards(thor, nl, !!props.localSwaps, !!props.onOpenPeerToPeer);
+  const [peerEntryFailure, setPeerEntryFailure] = useState(false);
+  const peerEntry = useRef({ alive: true, pending: false });
+  const peerCallback = useRef(props.onOpenPeerToPeer); peerCallback.current = props.onOpenPeerToPeer;
+  useLayoutEffect(() => { peerEntry.current.alive = true; return () => { peerEntry.current.alive = false; }; }, []);
+  const openPeerEntry = () => {
+    const callback = props.onOpenPeerToPeer;
+    if (!callback || !peerEntry.current.alive || peerEntry.current.pending) return;
+    peerEntry.current.pending = true; setPeerEntryFailure(false);
+    void Promise.resolve().then(() => { if (peerEntry.current.alive && peerCallback.current === callback) return callback(); })
+      .catch(() => { if (peerEntry.current.alive && peerCallback.current === callback) setPeerEntryFailure(true); })
+      .finally(() => { peerEntry.current.pending = false; });
+  };
 
   // A THORChain wizard restored from an earlier session is the user's own
   // choice of provider, so it may ask THORChain, once per mount (a failed
@@ -577,6 +597,7 @@ export function SwapTab(props: SwapTabProps) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SwapHeader />
+        {peerEntryFailure && <p role="alert">The peer-to-peer view could not be opened. Review the wallet and selected backend.</p>}
         {[trocador, thorchain, nonlogsWizard].flatMap((saved, providerIndex) => {
           const trades = [...(saved.fields.retainedViews ?? []), ...(saved.fields.inFlight ? [retainedSwapView(saved.fields)] : [])];
           return trades.map((view, index) => <button data-testid={`swap-retained-${providerIndex}-${index}`} onClick={() => void saved.start(current => {
@@ -610,6 +631,10 @@ export function SwapTab(props: SwapTabProps) {
                 ? thor.onCheck
                 : p.status !== 'active'
                 ? null
+                : p.id === 'p2p_nostr' && props.onOpenPeerToPeer
+                  ? openPeerEntry
+                : p.id === 'native_atomic' && props.onOpenPeerToPeer && props.localSwaps
+                  ? () => setLocalOpen(true)
                 : p.id === 'p2p_nostr' && props.localSwaps
                   ? () => setLocalOpen(true)
                 : p.id === 'trocador'

@@ -81,7 +81,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
  const effect=(kind:NativeSwapEffectKind)=>metadata?.effects.find(value=>value.kind===kind);
  const retry=(kind:NativeSwapEffectKind)=>{const value=effect(kind);return Boolean(value&&(value.state!=='prepared'||value.attempts>0));};
  const candidate=props.wowTransaction32??'',localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
- return <section data-testid="native-swap-settlement" style={{display:'flex',flexDirection:'column',gap:12}}>
+ return <section data-testid="native-swap-settlement" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
   <h2>Swap settlement and recovery</h2><p>Selected backend: {props.backendLabel||'Not selected'}</p>
   <p>This swap relies on the selected backend's chain view. Its observations are not independent consensus verification.</p>
   {props.metadata.state==='pending'&&<p role="status">Settlement preparation is incomplete. This record cannot authorize funding or recovery effects.</p>}
@@ -101,7 +101,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
     <dt>Swap WOW watch address</dt><dd>{metadata.wowWatchAddress}</dd><dt>WOW restore height</dt><dd>{metadata.wowRestoreOrigin}</dd></dl>
    <details><summary>Recovery identifiers</summary><dl><dt>Session</dt><dd>{metadata.session32}</dd><dt>Graph</dt><dd>{metadata.graphDigest32}</dd><dt>Checkpoint</dt><dd>{metadata.checkpointDigest32}</dd><dt>Revision</dt><dd>{metadata.checkpointRevision}</dd></dl></details>
    <h3>Recorded effects</h3><p>Submitted is not confirmed. An unknown result may already have reached its destination; retry only the exact saved bytes.</p>
-   <ul>{metadata.effects.map(value=><li key={value.kind}>{value.kind}: {states[value.state]}. Attempts: {value.attempts}. <code>{value.digest32}</code></li>)}</ul>
+   <ul>{metadata.effects.map(value=><li key={value.kind}>{value.kind}: {states[value.state]}. Attempts: {value.attempts}. <details><summary>Effect details</summary><code>{value.digest32}</code></details></li>)}</ul>
   </div>}
   <h3>Explicit actions</h3><p>Every action still requires the wallet's current custody, source and recovery checks.</p>
   <p>Watch registration shares a view-only credential for this swap with the selected backend after confirmation.</p>

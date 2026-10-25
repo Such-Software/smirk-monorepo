@@ -9,7 +9,7 @@ const row = (phase: 'Pending' | 'Ready', n = 1): NativeSwapRecoverySummary => ({
   backendIdentity32: hash(20), unsignedLockTxid: hash(30), fundingValidUntil: '2000000000' });
 let root: MiniElement, restore: () => void, refreshes: number, opens: string[];
 const show = (result: NativeSwapRecoveryProps['result'], backend: string | null = hash(20)) => render(h(NativeSwapRecovery,
-  { result, currentBackendIdentity32: backend, onRefresh: () => { refreshes++; }, onOpen: id => { opens.push(id); } }), root as unknown as Element);
+  { result, canOpen: true, currentBackendIdentity32: backend, onRefresh: () => { refreshes++; }, onOpen: id => { opens.push(id); } }), root as unknown as Element);
 const element = (id: string) => { const value = byTestId(root, id); assert.ok(value); return value; };
 beforeEach(() => { restore = installMiniDom(); root = miniDocument.createElement('div'); refreshes = 0; opens = []; });
 afterEach(() => { render(null, root as unknown as Element); restore(); });
@@ -65,4 +65,11 @@ test('new controlled results replace stale rows, and malformed or duplicate summ
     assert.match(root.textContent, /status is unknown/); assert.equal(byTestId(root, `native-recovery-open-${next.id}`), null);
   }
   assert.deepEqual(opens, []);
+});
+
+test('Ready and matching backend alone never enable opening; refresh remains explicit and usable', () => {
+ const ready = row('Ready'); render(h(NativeSwapRecovery, { result: { state: 'ready', summaries: [ready] }, currentBackendIdentity32: ready.backendIdentity32,
+ onRefresh: () => { refreshes++; }, onOpen: id => { opens.push(id); } }), root as unknown as Element);
+ const open = element(`native-recovery-open-${ready.id}`); assert.ok(isDisabled(open)); open.removeAttribute('disabled'); click(open); assert.deepEqual(opens, []);
+ click(element('native-recovery-refresh')); assert.equal(refreshes, 1); assert.match(root.textContent, /Opening recovery records is unavailable/);
 });

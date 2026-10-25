@@ -77,3 +77,9 @@ test('queued eligibility loss cancels an old action even if the parent reuses it
   show({scopeKey:'same/case',revision:1,view:view('local'),...changed});await flush();assert.equal(calls,0);
  }
 });
+
+test('long public identifiers wrap inside the surface and retain full technical details',()=>{
+ const row=bid('verified');show({view:view('awaiting-bid',{bids:[row]})});
+ const surface=byTestId(root,'native-swap-maker')!;assert.equal(surface.style.overflowWrap,'anywhere');assert.equal(Number.parseFloat(surface.style.minWidth),0);assert.equal(surface.style.maxWidth,'100%');
+ assert.ok(root.textContent.includes(row.parentId28));assert.match(root.textContent,/Bid ID:/);
+});

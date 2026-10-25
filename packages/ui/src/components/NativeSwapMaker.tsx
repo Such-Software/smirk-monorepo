@@ -75,6 +75,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
     if(alive.current&&latest.current.scopeKey===props.scopeKey)refresh(n=>n+1);});
  };
  const button=(id:string,label:string,callback:Action|undefined,enabled=true,close=false,resume=false)=><Button testid={`native-maker-${id}`} variant="secondary" disabled={!callback||!enabled||(!close&&busy)} onClick={()=>run(callback,enabled,close,resume,id)}>{label}</Button>;
+ const technical=(value:string,label:string)=><details><summary>{label}: {value.slice(0,8)}…{value.slice(-6)}</summary><code>{value}</code></details>;
  const a=props.actions??{},phase=view?.phase;
  const publication=(stage:'offer'|'ack'|'accept',callback:Action|undefined)=>{
   const delivered=view?.deliveries.filter(row=>row.stage===stage)??[];
@@ -83,7 +84,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
  };
  const catalog=Boolean(view)&&!view!.recoveryCatalogEnrolled&&['leader-prepared','accept-prepared','awaiting-msg3'].includes(phase!);
  const localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
- return <section data-testid="native-swap-maker" style={{display:'flex',flexDirection:'column',gap:12}}>
+ return <section data-testid="native-swap-maker" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
   <h2>Peer-to-peer offer: LTC for WOW</h2>
   <p>Publishing an offer does not reserve inventory. Preparing the exact lock plan reserves LTC inputs; it does not fund the swap.</p>
   <dl><dt>Selected backend</dt><dd>{props.backendLabel||'Not selected'}</dd><dt>Selected relays</dt><dd>{props.relays.length?props.relays.join(', '):'None selected'}</dd>
@@ -104,12 +105,12 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
   {(phase==='accept-prepared'||phase==='awaiting-msg3')&&publication('accept',a.onPublishAccept)}
   {view&&['awaiting-connect','awaiting-bid','awaiting-msg3'].includes(view.phase)&&(view.listening?button('stop-listening','Stop listening',a.onStopListening,available,true):button('listen','Listen for replies',a.onListen,admitted))}
   {phase==='awaiting-connect'&&<ul>{view!.connects.map(candidate=><li key={candidate.digest32}>
-   <p>Authenticated connection request. Valid until Unix second {candidate.validUntil}.</p><code>{candidate.digest32}</code>
+   <p>Authenticated connection request. Valid until Unix second {candidate.validUntil}.</p>{technical(candidate.digest32,'Message ID')}
    {button(`answer-${candidate.digest32}`,'Review and answer this request',a.onAnswerConnect?()=>a.onAnswerConnect!(candidate.digest32):undefined,admitted)}
   </li>)}</ul>}
   {phase==='awaiting-bid'&&<ul>{view!.bids.map(bid=><li key={bid.parentId28}>
    <p>{bid.state==='verified'?'Bid proof bundle verified. Selection still requires the original owner and a fresh review.':bid.state==='complete-unverified'?'Complete bid bundle, not verified.':bid.state==='conflict'?'Conflicting bid messages. This bundle cannot be selected.':'Incomplete bid bundle. Waiting for its parent and proof parts.'}</p>
-   <p>Proof parts: {bid.splitSequences.join(', ')||'None'}. Valid until Unix second {bid.validUntil}.</p><code>{bid.parentId28}</code>
+   <p>Proof parts: {bid.splitSequences.join(', ')||'None'}. Valid until Unix second {bid.validUntil}.</p>{technical(bid.parentId28,'Bid ID')}
    {button(`verify-${bid.parentId28}`,'Verify complete bid',a.onVerifyBid?()=>a.onVerifyBid!(bid.parentId28):undefined,admitted&&bid.state==='complete-unverified')}
    {button(`select-${bid.parentId28}`,'Review and select verified bid',a.onSelectVerifiedBid?()=>a.onSelectVerifiedBid!(bid.parentId28):undefined,admitted&&bid.state==='verified')}
   </li>)}</ul>}
@@ -117,7 +118,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
    {button('open-catalog','Open existing recovery catalog',a.onOpenExistingCatalog,admitted)}{button('create-catalog','Create recovery catalog',a.onCreateCatalog,admitted)}</div>}
   {phase==='leader-prepared'&&button('materialize-accept','Prepare matching Accept messages',a.onMaterializeAccept,admitted&&Boolean(view?.recoveryCatalogEnrolled))}
   {phase==='awaiting-msg3'&&<ul>{view!.recoveryReplies.map(candidate=><li key={candidate.digest32}>
-   <p>Authenticated recovery reply. Valid until Unix second {candidate.validUntil}.</p><code>{candidate.digest32}</code>
+   <p>Authenticated recovery reply. Valid until Unix second {candidate.validUntil}.</p>{technical(candidate.digest32,'Message ID')}
    {button(`recovery-${candidate.digest32}`,'Review and prepare recovery checkpoint',a.onPrepareRecovery?()=>a.onPrepareRecovery!(candidate.digest32):undefined,admitted&&Boolean(view?.recoveryCatalogEnrolled))}
   </li>)}</ul>}
   {phase==='recovery-prepared'&&!view!.settlementStoreEnrolled&&<div><p>Open existing encrypted settlement storage or explicitly create it.</p>
@@ -125,7 +126,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
   {phase==='recovery-prepared'&&button('prepare-settlement','Review and prepare settlement recovery record',a.onPrepareSettlement,admitted&&Boolean(view?.recoveryCatalogEnrolled&&view?.settlementStoreEnrolled))}
   {phase==='settlement-ready'&&<p>Ready means recovery data is available. It does not prove funding or completion.</p>}
   {view&&view.deliveries.length>0&&<div><h3>Relay delivery</h3><p>A relay acknowledgement is relay delivery only, not peer acceptance, funding or completion. Unknown delivery may already have reached the peer; retry only the exact cached messages.</p>
-   <ul>{view.deliveries.map(row=><li key={row.eventId}>{row.stage}: {row.outcome==='submitted'?'Relay acknowledged':'Delivery unknown'} <code>{row.eventId}</code></li>)}</ul></div>}
+   <ul>{view.deliveries.map(row=><li key={row.eventId}>{row.stage}: {row.outcome==='submitted'?'Relay acknowledged':'Delivery unknown'} {technical(row.eventId,'Event ID')}</li>)}</ul></div>}
   {view&&['offer-prepared','awaiting-connect'].includes(view.phase)&&a.onStopLocalOffer&&<div>{button('stop-local','Stop accepting locally',a.onStopLocalOffer,available,true)}<p>This stops local acceptance only. Relay copies may remain. It does not delete recovery records or release inputs.</p></div>}
   {phase==='closed'&&<p>Local authoring is closed. Retain recovery records and any held inputs.</p>}
   <p>Closing this view does not cancel the swap, delete records or release inputs.</p>

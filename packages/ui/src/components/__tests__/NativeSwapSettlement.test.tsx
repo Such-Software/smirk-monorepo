@@ -82,3 +82,9 @@ test('full u64 metadata is displayed without precision loss, while malformed sna
 test('refresh is explicit metadata-only, and unmount/Close view never invoke another effect',async()=>{
  let refreshes=0,closes=0;const requests:NativeSwapSettlementRequest[]=[];show({enabledActions:all,onAction:request=>{requests.push(request);},onRefresh:()=>{refreshes++;},onCloseView:()=>{closes++;}});assert.equal(refreshes,0);click(element('refresh'));await flush();assert.equal(refreshes,1);assert.deepEqual(requests,[]);const close=element('close-view');render(null,root as unknown as Element);click(close);await flush();assert.equal(closes,0);assert.deepEqual(requests,[]);
 });
+
+test('long addresses and effect digests wrap without replacing their full technical values',()=>{
+ const value=metadata({wowWatchAddress:'W'.repeat(200)});show({metadata:{state:'ready',value}});
+ const surface=byTestId(root,'native-swap-settlement')!;assert.equal(surface.style.overflowWrap,'anywhere');assert.equal(Number.parseFloat(surface.style.minWidth),0);assert.equal(surface.style.maxWidth,'100%');
+ assert.ok(root.textContent.includes(value.wowWatchAddress));assert.ok(root.textContent.includes(value.effects[0]!.digest32));assert.match(root.textContent,/Effect details/);
+});

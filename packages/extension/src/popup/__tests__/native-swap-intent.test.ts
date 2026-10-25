@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { InMemoryStorage } from '@smirk/core';
+import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, readNativeSwapIntent, nativeSwapProposal, writeNativeSwapIntent, readNativeSwapHandoff } from '../native-swap-intent';
+const now = 1800000000000;
+const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1.234', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
+const context = { fingerprint: 'public_wallet', backendUrl: 'https://backend.example.invalid/api/v1', apiStyle: 'namespaced', backendChosenAt: now - 1000 };
+const intent = () => ({ schema: 1, ...context, expiresAtMs: now + 300000, action: 'draft', savedId: null, draft: draft() });
+test('public draft is copied and bounded, without imported authority or hidden fields', () => {
+ const source = draft(), copy = nativeSwapDraft(source); source.relays[0] = 'wss://changed.example.invalid/'; assert.notDeepEqual(copy.relays, source.relays); assert.ok(Object.isFrozen(copy));
+ for (const value of [{ ...draft(), handle: {} }, { ...draft(), seed: [] }, { ...draft(), sendLtc: '1'.repeat(33) }, { ...draft(), feeLtc: '1e3' }, { ...draft(), relays: ['ws://external.invalid/'] }]) assert.throws(() => nativeSwapDraft(value));
+ let getter = false; const accessor = { ...draft() }; Object.defineProperty(accessor, 'sendLtc', { get() { getter = true; return '1'; } }); assert.throws(() => nativeSwapDraft(accessor)); assert.equal(getter, false);
+});
+test('public handoff binds wallet, backend dialect and saved choice revision and expires without renewal', () => {
+ const encoded = JSON.stringify(intent()); assert.equal(readNativeSwapIntent(encoded, context, now).draft.sendLtc, '0.002');
+ for (const changed of [{ ...context, fingerprint: 'different' }, { ...context, backendUrl: 'https://other.example.invalid/api/v1' }, { ...context, apiStyle: 'flat' }, { ...context, backendChosenAt: now - 500 }]) assert.throws(() => readNativeSwapIntent(encoded, changed, now));
+ assert.throws(() => readNativeSwapIntent(encoded, context, now + 300000)); assert.throws(() => nativeSwapIntent({ ...intent(), expiresAtMs: now + 300001 }, now));
+ for (const value of [{ ...intent(), password: 'forbidden-field' }, { ...intent(), action: 'fund-lock' }, { ...intent(), savedId: 'f'.repeat(64) }, { ...intent(), backendUrl: 'https://user:public-placeholder@backend.example.invalid/api/v1' }]) assert.throws(() => nativeSwapIntent(value, now));
+ assert.throws(() => readNativeSwapIntent(' '.repeat(8193), context, now));
+});
+test('manual fees and amounts use exact decimal conversions, never fixture defaults', () => {
+ assert.equal(emptyNativeSwapDraft().feeLtc, ''); assert.equal(emptyNativeSwapDraft().feeWow, ''); assert.throws(() => nativeSwapProposal(emptyNativeSwapDraft(), now));
+ const proposal = nativeSwapProposal(draft(), now); assert.equal(proposal.amount_from, '200000'); assert.equal(proposal.amount_to, '2000000000');
+ assert.equal(proposal.fee_from, '1234'); assert.equal(proposal.fee_to, '40000000'); assert.equal(proposal.lock_value, '172800'); assert.equal(proposal.deadline, String(now / 1000 + 1800));
+ assert.throws(() => nativeSwapProposal({ ...draft(), feeLtc: '1.2345' }, now)); assert.throws(() => nativeSwapProposal({ ...draft(), feeWow: '0' }, now));
+});
+test('captured wallet expiry bounds the local deadline and insufficient headroom refuses', () => {
+ const expiry = now + 900000; assert.equal(nativeSwapProposal(draft(), now, expiry).deadline, String(expiry / 1000));
+ assert.throws(() => nativeSwapProposal(draft(), now, now + 719000)); assert.throws(() => nativeSwapProposal({ ...draft(), offerSeconds: '1800' }, now));
+ const proposal = nativeSwapProposal(draft(), now, now + 720000); assert.equal(proposal.deadline, String(now / 1000 + 720));
+ assert.throws(() => nativeSwapProposal(draft(), now + 1000, now + 720000));
+});
+
+test('public handoff uses one bounded slot and an old token cannot adopt a newer draft', async () => {
+ const storage = new InMemoryStorage(), first = crypto.randomUUID(), second = crypto.randomUUID(), wall = Date.now();
+ const value = nativeSwapIntent({ ...intent(), expiresAtMs: wall + 300000 }, wall);
+ await writeNativeSwapIntent(storage, first, value, wall); await writeNativeSwapIntent(storage, second, value, wall);
+ await assert.rejects(readNativeSwapHandoff(storage, first));
+ const text = await readNativeSwapHandoff(storage, second); assert.ok(text); assert.equal(readNativeSwapIntent(text, context, wall).fingerprint, context.fingerprint);
+ assert.equal(await readNativeSwapHandoff(storage, second), text);
+});
+
+test('an interleaved old handoff read cannot erase a newly written public preference', async () => {
+ const actual = new InMemoryStorage(), first = crypto.randomUUID(), second = crypto.randomUUID(), wall = Date.now();
+ const value = nativeSwapIntent({ ...intent(), expiresAtMs: wall + 300000 }, wall);
+ await writeNativeSwapIntent(actual, first, value, wall);
+ let release!: () => void, observed!: () => void; const held = new Promise<void>(resolve => { release = resolve; }), reading = new Promise<void>(resolve => { observed = resolve; });
+ const delayed = { ...actual, get: async <T>(key: string): Promise<T | null> => { const snapshot = await actual.get<T>(key); observed(); await held; return snapshot; },
+ set: actual.set.bind(actual), remove: async () => { throw Error('A public preference reader must not remove storage.'); }, subscribe: actual.subscribe.bind(actual) };
+ const old = readNativeSwapHandoff(delayed, first); await reading; await writeNativeSwapIntent(actual, second, value, wall); release(); assert.ok(await old);
+ const retained = await readNativeSwapHandoff(actual, second); assert.ok(retained); assert.equal(readNativeSwapIntent(retained, context, wall).fingerprint, context.fingerprint);
+});

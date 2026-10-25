@@ -14,6 +14,8 @@ export type NativeSwapRecoveryResult =
 export interface NativeSwapRecoveryProps {
   readonly result: NativeSwapRecoveryResult;
   readonly currentBackendIdentity32: string | null;
+  readonly canOpen?: boolean;
+  readonly openingReason?: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
   readonly onRefresh: () => void;
   readonly onOpen: (id: string) => void;
 }
@@ -28,7 +30,7 @@ const unavailable = {
   corrupt: 'Recovery records could not be authenticated. Keep the wallet data available for recovery.',
 };
 /** Controlled presentation only. Loading and opening require explicit user actions. */
-export function NativeSwapRecovery({ result, currentBackendIdentity32, onRefresh, onOpen }: NativeSwapRecoveryProps) {
+export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen }: NativeSwapRecoveryProps) {
   const rows = result.state === 'ready' ? result.summaries : null;
   const malformed = rows !== null && (rows.some(row => !valid(row)) || new Set(rows.map(row => row.id)).size !== rows.length);
   return <section data-testid="native-swap-recovery" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -37,11 +39,12 @@ export function NativeSwapRecovery({ result, currentBackendIdentity32, onRefresh
     {result.state === 'not-loaded' && <p role="status">Load this wallet's recovery records.</p>}
     {result.state === 'loading' && <p role="status">Reading local recovery records…</p>}
     {result.state === 'unknown' && <p role="alert">{unavailable[result.reason]}</p>}
+    {!openingAvailable && <p role="status">{{ unavailable: 'Opening recovery records is unavailable in this build or current context.', 'full-unlock': 'A normal full wallet unlock is required before opening a recovery record.', 'persistent-window': 'Open a persistent wallet surface before opening a recovery record.', 'active-session': 'The current swap session must remain separate from opening another recovery record.' }[openingReason]}</p>}
     {malformed && <p role="alert">Recovery summaries are invalid. Their status is unknown.</p>}
     {rows && !malformed && (rows.length === 0 ? <p role="status">No recovery records were found in the authenticated wallet catalog.</p>
       : <ul>{rows.map(row => {
         const sameBackend = hash(currentBackendIdentity32 ?? '') && currentBackendIdentity32 === row.backendIdentity32;
-        const canOpen = row.phase === 'Ready' && sameBackend;
+        const canOpen = openingAvailable && row.phase === 'Ready' && sameBackend;
         return <li key={row.id} data-testid={`native-recovery-${row.id}`}>
           <dl>
             <dt>Recovery record</dt><dd>{row.id}</dd>

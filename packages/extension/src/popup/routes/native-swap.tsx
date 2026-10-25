@@ -1,0 +1,130 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { Button, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSettlement, useRoute,
+ type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
+import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
+import { nativeSwapProposal, type NativeSwapDraft } from '../native-swap-intent';
+import { atomicToText } from '../format';
+
+export interface NativeSwapRouteProps {
+ readonly manager: NativeSwapSession | null;
+ readonly availability: NativeSwapAvailability;
+ readonly draft: NativeSwapDraft;
+ readonly recoveryOpeningAvailable: boolean;
+ readonly recoveryOpeningReason: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
+ readonly walletExpiryMs?: number;
+ readonly backendLabel: string;
+ readonly onDraftChange: (draft: NativeSwapDraft) => void;
+ readonly onLoadRecoveries: () => Promise<void>;
+ readonly onInitialize: () => Promise<void>;
+ readonly onFullUnlock: (password: string) => Promise<void>;
+ readonly onCancelUnlock: () => void;
+ readonly onOpenPersistent: () => Promise<void>;
+}
+/** Route lifetime owns presentation subscriptions only, never the wallet-scoped actor. */
+export function NativeSwapRoute(props: NativeSwapRouteProps) {
+ const { route, navigate } = useRoute();
+ const [snapshot, setSnapshot] = useState<{ manager: NativeSwapSession | null; view: NativeSwapSessionView | null }>(() => ({ manager: props.manager, view: props.manager?.view() ?? null }));
+ const latest = useRef(props); latest.current = props;
+ const alive = useRef(true);
+ useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
+ const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
+ useEffect(() => {
+  const manager = props.manager; setSnapshot({ manager, view: manager?.view() ?? null });
+  if (!manager) return;
+  try { return manager.subscribe(view => setSnapshot({ manager, view })); }
+  catch { setMessage('The wallet or backend changed. Return to Swap and reopen this view.'); }
+ }, [props.manager]);
+ const view = snapshot.manager === props.manager ? snapshot.view : null;
+ const current = (captured: NativeSwapSession, revision: number) => {
+  const state = captured.view();
+  if (!alive.current || latest.current.manager !== captured || state.closed || state.revision !== revision) throw Error('The native swap view changed. Review it before continuing.');
+ };
+ const invoke = (operation: (manager: NativeSwapSession) => Promise<void> | void) => async () => {
+  const manager = props.manager; if (!manager || !view) throw Error('The native swap session is unavailable.');
+  current(manager, view.revision); await operation(manager);
+  if (latest.current.manager !== manager) throw Error('The wallet changed while the action was pending.');
+ };
+ const report = (work: () => void | Promise<void>) => {
+  setMessage(null); const captured = props;
+  void Promise.resolve().then(() => { if (alive.current && latest.current === captured) return work(); }).catch(error => {
+   if (alive.current && latest.current === captured) setMessage(error instanceof Error ? error.message : 'The action did not complete. Its outcome is unknown.');
+  });
+ };
+ const closeView = () => { props.onCancelUnlock(); void navigate('swap'); };
+ const availability = props.availability.state === 'ready' && view ? view.availability : props.availability;
+ let preview: ReturnType<typeof nativeSwapProposal> | null = null, draftError: string | null = null;
+ try { preview = nativeSwapProposal(props.draft, Date.now(), props.walletExpiryMs); }
+ catch (error) { draftError = error instanceof Error ? error.message : 'Review the public offer terms.'; }
+ const proposal = view?.proposal ?? preview;
+ const terms = proposal ? [
+  { label: 'Send LTC', value: atomicToText(proposal.amount_from, 'ltc') },
+  { label: 'Receive WOW', value: atomicToText(proposal.amount_to, 'wow') },
+  { label: 'Offer lifetime', value: `${proposal.time_valid} seconds` },
+  { label: 'Requested LTC refund delay', value: '48 hours; BIP68 encoding rounds to 173056 seconds' },
+  { label: 'LTC fee', value: `${proposal.fee_from} satoshis per 1000 virtual bytes` },
+  { label: 'WOW fee', value: `${atomicToText(proposal.fee_to, 'wow')} WOW per 1000 bytes` },
+  { label: 'Local authoring deadline', value: `${new Date(Number(proposal.deadline) * 1000).toISOString()} (Unix ${proposal.deadline})` },
+ ] : [];
+ const actions: NativeSwapMakerActions = {
+  ...(preview && !draftError && !view?.busy ? { onInitialize: props.onInitialize } : {}),
+  onRequestFullUnlock: () => { setUnlocking(true); }, onOpenPersistentSurface: props.onOpenPersistent,
+  onResumeForeground: invoke(manager => manager.resumeForeground()), onPrepareOffer: invoke(manager => manager.prepareOffer()),
+  onPublishOffer: invoke(manager => manager.publishOffer()), onPublishAck: invoke(manager => manager.publishAck()), onPublishAccept: invoke(manager => manager.publishAccept()),
+  onListen: invoke(manager => manager.listen()), onStopListening: invoke(manager => manager.stopListening()),
+  onAnswerConnect: digest => invoke(manager => manager.answerConnect(digest))(), onVerifyBid: id => invoke(manager => manager.verifyBid(id))(),
+  onSelectVerifiedBid: id => invoke(manager => manager.selectBid(id))(), onOpenExistingCatalog: invoke(manager => manager.openExistingCatalog()),
+  onCreateCatalog: invoke(manager => manager.createCatalog()), onMaterializeAccept: invoke(manager => manager.materializeAccept()),
+  onPrepareRecovery: digest => invoke(manager => manager.prepareRecovery(digest))(), onOpenExistingStore: invoke(manager => manager.openExistingStore()),
+  onCreateStore: invoke(manager => manager.createStore()), onStopLocalOffer: invoke(manager => manager.stopLocalOffer()), onCloseView: closeView,
+ };
+ const section = route.current.split('/')[2] ?? 'my-offers';
+ const edit = (key: keyof Omit<NativeSwapDraft, 'relays'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftChange(Object.freeze({ ...props.draft, [key]: value })); };
+ const field = (key: keyof Omit<NativeSwapDraft, 'relays'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
+  <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
+   onInput={event => edit(key, event.currentTarget.value)} style={{ boxSizing: 'border-box', width: '100%', minWidth: 0, padding: 10 }} /></label>;
+ return <section data-testid="native-swap-route" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
+  <h1>Peer-to-peer swaps</h1>
+  <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+   {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}
+  </nav>
+  {message && <p role="alert">{message}</p>}
+  {unlocking ? <div data-testid="native-full-unlock"><p>A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.</p>
+   <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await props.onFullUnlock(password); if (!alive.current) return; setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
+   <Button variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); }}>Cancel full unlock</Button>
+  </div> : section === 'browse' ? <div><h2>Browse peer offers</h2><p>Taker browsing is unavailable in this build. No relay discovery was attempted.</p><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
+  : section === 'saved' ? <div>
+   <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
+   {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={() => setUnlocking(true)}>Unlock fully to open a record</Button>}
+   {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
+   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && view?.settlement.state !== 'ready'} openingReason={view?.maker || view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
+    onRefresh={() => report(props.onLoadRecoveries)}
+    onOpen={id => {
+     if (props.availability.state === 'needs-persistent-window') { report(props.onOpenPersistent); return; }
+     if (props.availability.state === 'needs-full-unlock') { setUnlocking(true); return; }
+     report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
+    }} />
+   {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
+    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={[]} onAction={request => props.manager!.requestSettlement(request)}
+    onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+   <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
+  </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+   {!view?.maker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
+    <h2>Draft an LTC for WOW offer</h2><p>Enter amounts and explicit fee rates. Drafting performs no relay or wallet operation. LTC inputs are not reserved until the later exact lock-plan review.</p>
+    {field('sendLtc', 'LTC to send')}{field('receiveWow', 'WOW to receive')}{field('feeLtc', 'LTC fee rate, sat/vB (up to 3 decimal places)')}{field('feeWow', 'WOW fee, WOW per 1000 bytes')}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
+    <label>Selected relays, one WSS URL per line (1 to 3)
+     <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}
+      onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftChange(Object.freeze({ ...props.draft, relays: Object.freeze(lines) })); }}
+      style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0 }} />
+    </label>
+    {draftError && <p role="status">{draftError}</p>}
+    <p>The local authoring deadline is at most 30 minutes and never exceeds the captured wallet unlock. It must leave the offer lifetime plus 120 seconds before initialization. Consent delays may make a later action expire.</p>
+   </div>}
+   <NativeSwapMaker scopeKey={view?.scopeKey ?? 'native-public-draft'} revision={view?.revision ?? 0} availability={availability} view={view?.maker ?? null}
+    terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />
+   {view?.maker?.phase === 'recovery-prepared' && <p role="status">Settlement preparation is unavailable in this build. Keep the recovery checkpoint. No funding action is enabled.</p>}
+   {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
+    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={[]} onAction={request => props.manager!.requestSettlement(request)}
+    onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+  </div>}
+ </section>;
+}

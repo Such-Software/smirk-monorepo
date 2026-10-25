@@ -1,3 +1,4 @@
+import { NativeSwapRoute, type NativeSwapRouteProps } from './native-swap';
 import { desktopLocalSwapHandlers } from '../local-swaps';
 import { nativeFetch } from '../native-fetch';
 import { useEffect, useMemo, useState } from 'preact/hooks';
@@ -5,6 +6,7 @@ import { TrocadorSwap, type NonlogsQuoteData } from '@smirk/swap';
 import { api, assertRestoreAssetReady, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   SwapTab,
+  useRoute,
   TROCADOR_WIZARD_ID,
   THORCHAIN_WIZARD_ID,
   NONLOGS_WIZARD_ID,
@@ -36,15 +38,16 @@ import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } 
  * money. Backend involvement is bookkeeping only: `POST /api/v1/swaps` so the
  * status mirror webhook has somewhere to write.
  */
-export function SwapRouter({
-  wallet,
-  session,
-  restoreContext = null,
-}: {
-  wallet: UnlockedWallet;
-  session: WalletSession | null;
-  restoreContext?: RestoreContext | null;
-}) {
+interface SwapRouterProps {
+ wallet: UnlockedWallet; session: WalletSession | null; restoreContext?: RestoreContext | null;
+ nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>;
+}
+export function SwapRouter(props: SwapRouterProps) {
+ const { route } = useRoute();
+ if (route.current.startsWith('swap/native') && props.nativeSwap) return <NativeSwapRoute {...props.nativeSwap} />;
+ return <ProviderSwapRouter {...props} />;
+}
+function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer }: SwapRouterProps) {
   const available = (asset: string) => !restoreContext || !['xmr', 'wow', 'grin'].includes(asset)
     || (!restoreContext.skippedAssets.includes(asset as 'xmr' | 'wow' | 'grin') && !!restoreContext.assets[asset as 'xmr' | 'wow' | 'grin']);
   const requirePair = (pair: { fromAsset: string; toAsset: string }) => {
@@ -421,6 +424,7 @@ export function SwapRouter({
 
   return (
     <SwapTab
+      {...(onOpenPeerToPeer ? { onOpenPeerToPeer } : {})}
       {...(localSwaps ? { localSwaps } : {})}
       fromAssets={trocador
         ? listAssets().filter((a) => a.sendable && available(a.id) && trocador.isKnownAsset(a.id)).map((a) => a.id)
