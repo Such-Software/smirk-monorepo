@@ -338,7 +338,7 @@ test('private host retirement independently attempts sync failures and holds its
 async function privateBackupDataAndRetirement() {
   const source = await readFile(new URL('../protocol-bridge-host.ts', import.meta.url), 'utf8');
   const ast = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const names = ['readyBackupSource', 'readyBackupNativeMetadata', 'assertReadyBackupMetadataBinding', 'backupJob', 'backupFileJob', 'closeBackupFile'];
+  const names = ['readyBackupSource', 'readyBackupNativeMetadata', 'assertReadyBackupMetadataBinding', 'backupJob', 'backupFileJob', 'closeBackupFile', 'attachBackupFileOwner'];
   const bodies = names.map(name => {
     const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert(node); return node.getText(ast);
@@ -450,4 +450,34 @@ test('host close independently joins enumerable resource failures, pending backu
     assert(calls.includes('runtime')); assert(calls.includes('store')); assert(calls.includes('resource')); assert(calls.includes('failed-resource'));
     resource.resolve(); store.resolve(); await nextTurn(); assert.equal(done, false); job.resolve(); await outcome;
   } finally {resource.resolve(); store.resolve(); job.resolve(); await helper.cleanup();}
+});
+
+test('captured original abort closes only its file, joins late setup and IO, and revokes its verified data', async () => {
+  const helper = await privateBackupDataAndRetirement();
+  try {
+    for (const phase of ['setup', 'io']) {
+      const owner = new AbortController(), setup = terminalGate(), io = terminalGate(), resources = new Set();
+      let revoked = false;
+      const file = {stamp: {state: {backupResources: resources}}, controller: new AbortController(), phase: 'pending-verification', closed: false,
+        setup: setup.promise, jobs: new Set([io.promise]), failures: [], proof: {}, bundle: {}, verifiedResource: {async close() {revoked = true;}}};
+      resources.add(file);
+      const signal = helper.api.attachBackupFileOwner(file, owner.signal);
+      if (phase === 'io') setup.resolve();
+      owner.abort(); assert.equal(signal.aborted, true); assert.equal(file.closed, true); assert.equal(file.phase, 'closed');
+      let done = false; const closing = helper.api.closeBackupFile(file).then(() => {done = true;});
+      await nextTurn(); assert.equal(done, false); assert.equal(revoked, false);
+      setup.resolve(); await nextTurn(); assert.equal(done, false); io.resolve(); await closing;
+      assert.equal(revoked, true); assert.equal(resources.has(file), false); assert.equal(Object.hasOwn(file, 'verifiedResource'), false);
+      assert.equal(Object.hasOwn(file, 'proof'), false); assert.equal(Object.hasOwn(file, 'bundle'), false);
+    }
+    assert.throws(() => helper.api.attachBackupFileOwner({}, undefined));
+    const expired = new AbortController(); expired.abort(); assert.throws(() => helper.api.attachBackupFileOwner({}, expired.signal));
+  } finally {await helper.cleanup();}
+});
+test('file close retains a falsy verified-resource cleanup failure after all owned work terminates', async () => {
+  const helper = await privateBackupDataAndRetirement();
+  const file = {stamp: {state: {backupResources: new Set()}}, controller: new AbortController(), phase: 'verified', closed: false,
+    setup: Promise.resolve(), jobs: new Set(), failures: [undefined], verifiedResource: {async close() {throw false;}}};
+  try {await assert.rejects(helper.api.closeBackupFile(file), error => error instanceof AggregateError && error.errors.includes(undefined) && error.errors.includes(false));}
+  finally {await helper.cleanup();}
 });

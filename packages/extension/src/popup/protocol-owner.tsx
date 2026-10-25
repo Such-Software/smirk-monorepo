@@ -16,7 +16,10 @@ import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
-  collectLeaderSettlementBackupComponents, leaderSettlementBackupSnapshot, canonicalJson, type NativeSettlementBackupBundle,
+  captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
+  prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
+  closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, type NativeSettlementBackupBundle,
+  type LeaderReadyBackupExport, type LeaderReadyBackupFile,
   type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
 } from '@smirk/core/internal/wallet-authority';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
@@ -136,6 +139,21 @@ interface Session {
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
   beginMaterialization(binding:string):number; beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
+}
+interface BackupActionBinding {
+  readonly host: NativeSettlementHost;
+  readonly action: 'export-ready-backup' | 'verify-ready-backup';
+  readonly capsule32: string; readonly metadataDigest32: string; readonly sourceDigest32: string;
+  assertCurrent(): void;
+}
+const backupActions = new WeakMap<Session, BackupActionBinding>();
+function assertOriginalBackupAction(original: Session, action: BackupActionBinding['action'], capsule32: string, metadataDigest32: string, sourceDigest32: string): number {
+  const binding = backupActions.get(original);
+  if (!binding || original.settlementHost !== binding.host || binding.action !== action || binding.capsule32 !== capsule32
+    || binding.metadataDigest32 !== metadataDigest32 || binding.sourceDigest32 !== sourceDigest32) return fail('capability');
+  original.assertStage(action, capsule32); binding.assertCurrent();
+  if (backupActions.get(original) !== binding || original.settlementHost !== binding.host) return fail('capability');
+  return original.assertStage(action, capsule32);
 }
 async function capture(deadline: number | undefined, trade=false): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
@@ -1097,6 +1115,8 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
       onSettlementOpened:(host:NativeSettlementHost)=>{if(original.settlementHost)return fail('capability');original.settlementHost=host;},
       assertSettlementAction:(binding:string)=>original.assertStage('prepare-funded-leader',binding),
       assertFundingAction:(binding:string)=>original.assertStage('fund-lock',binding),
+      backupSignal:original.controller.signal,
+      assertBackupAction:(action,capsule32,metadataDigest32,sourceDigest32)=>assertOriginalBackupAction(original,action,capsule32,metadataDigest32,sourceDigest32),
     }:{}),
     ...(original.catalog?{recoveryCatalog:original.catalog,assertRecoveryAction:(binding:string)=>original.assertStage('prepare-v5',binding)}:{}),
     inputs:state.template.inputs.map(input=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,
@@ -1419,6 +1439,11 @@ export interface OwnedSettlementHandle {
   metadata():string;
   registerWowWatch():Promise<string>;
   exportReadyBackup():Promise<Uint8Array>;
+  prepareReadyBackupFile():Promise<void>;
+  saveReadyBackupFile():Promise<void>;
+  reopenReadyBackupFile():Promise<void>;
+  verifyReadyBackupFile():Promise<void>;
+  readyBackupFileView():Readonly<{phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'verified'|'failed'|'closed';platform:'browser'|'desktop'|null}>;
   fundLock():Promise<{ok:boolean;txid:string;error?:string}>;
   retryFundingIntent():Promise<{ok:boolean;txid:string;error?:string}>;
   observeWowDeposit(transaction:string):Promise<string>;
@@ -1443,6 +1468,16 @@ function settlementMetadata(text:string):SettlementMetadata {
 function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal):OwnedSettlementHandle {
   const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
+  let backupFile:LeaderReadyBackupFile|undefined,backupFailed=false;
+  // Register ownership before invoking a file action, preserving the current user gesture.
+  const ownImmediate=<T,>(work:()=>Promise<T>):Promise<T>=>{
+    let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;
+    const task=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});operations.add(task);
+    const settled=()=>{operations.delete(task);if(retirementFailed)void closeOwned().catch(()=>{retirementFailed=true;});};
+    void task.then(settled,settled);
+    try{if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');void work().then(resolve,reject);}catch(error){reject(error);}
+    return task;
+  };
   const own=<T,>(work:()=>Promise<T>):Promise<T>=>{
     const task=Promise.resolve().then(()=>{if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');return work();});
     const settled=()=>{
@@ -1501,11 +1536,13 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     const synchronous=(work:()=>void)=>{try{work();}catch{failed=true;}};
     synchronous(()=>walletSignal.removeEventListener('abort',onWalletLock));
     synchronous(()=>cancelSignal?.removeEventListener('abort',onWalletLock));
+    synchronous(()=>backupActions.delete(original));
     synchronous(()=>original.dispose());for(const session of activeSessions)synchronous(()=>session.dispose());
     const cleanup:Promise<unknown>[]=[];
     const attempt=(work:()=>unknown)=>{try{cleanup.push(Promise.resolve(work()));}catch(error){cleanup.push(Promise.reject(error));}};
     attempt(()=>native.close());attempt(()=>original.releaseLedger());
     for(const session of activeSessions)attempt(()=>session.releaseLedger());
+    if(backupFile)attempt(()=>closeLeaderReadyBackupFile(backupFile!));
     attempt(()=>closeLeaderSettlement(host));
     void (async()=>{
       const results=await Promise.allSettled([...cleanup,...operations]);
@@ -1520,6 +1557,68 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     return closing;
   }
 
+  const failBackupFile=async(primary:unknown):Promise<never>=>{
+    backupFailed=true;const normalized=refusal(primary);
+    if(primary instanceof AggregateError)retirementFailed=true;
+    try{if(backupFile)await closeLeaderReadyBackupFile(backupFile);}
+    catch{
+      retirementFailed=true;const error=new ProtocolOwnerRefusal('retirement');
+      Object.defineProperty(error,'primaryCause',{value:normalized.cause,enumerable:true});throw error;
+    }
+    throw normalized;
+  };
+  const fileAction=(work:()=>Promise<unknown>):Promise<void>=>ownImmediate(async()=>{
+    if(busy)return fail('busy');if(!canFund||!backupFile)return fail('capability');original.checkOwner();busy=true;
+    try{await work();if(closed)return fail('wallet');original.checkOwner();}
+    catch(error){return await failBackupFile(error);}
+    finally{busy=false;}
+  });
+  const backupStage=async(action:BackupActionBinding['action'],work:(codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>,source:NativeSettlementBackupBundle['source'],text:string)=>Promise<void>):Promise<()=>void>=>{
+    let codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>|undefined;
+    let staged=false,stageUntil:number|undefined,stageMono:number|undefined,primary:ProtocolOwnerRefusal|undefined,cleanupFailed=false;
+    let finalCheck:(()=>void)|undefined;
+    try{
+      current();foreground();original.checkOwner();if(original.settlementHost!==host)return fail('capability');
+      if(!(original.wallet.seed instanceof Uint8Array)||original.wallet.seed.length!==64)return fail('wallet');
+      const text=native.metadata(),initial=readyBackupMetadata(text),scope=original.foregroundEpoch.capture();
+      const source=await settlementBackupArtifact();
+      const check=()=>{
+        current();scope.assertCurrent();foreground();original.checkOwner();source.assertCurrent();
+        assertBackupMetadataUnchanged(initial,native.metadata());
+        if(stageUntil!==undefined&&(clock()>=stageUntil*1000||stageMono===undefined||performance.now()-stageMono>=30000))return fail('clock');
+        if(staged)original.assertStage(action,initial.capsuleDigest32);
+      };
+      check();
+      if(action==='export-ready-backup'){
+        await settlementConfirmation(original,'Save swap recovery backup',
+          'Create an encrypted recovery file for this swap. Keep it private and retain it until the swap finishes. Funding requires a separate approval.',
+          [['Swap',initial.session32],['Funding transaction',initial.unsignedLockTxid],['Backend',api.getBaseUrl()]]);check();
+      }
+      await authorizeSwapSettlement(original.wallet,action==='export-ready-backup'?'Create the encrypted recovery backup for this swap.':'Verify the saved recovery file for this swap.',scope.signal);check();
+      stageMono=performance.now();stageUntil=original.beginStage(action,initial.capsuleDigest32);staged=true;
+      original.consumeStage(action,initial.capsuleDigest32);check();
+      await original.releaseLedger();check();await original.drain();check();
+      codec=await walletKeystore.captureNativeSettlementBackupCodec(original.wallet);check();codec.assertCurrent();
+      if(backupActions.has(original))return fail('busy');
+      const digest=(value:unknown)=>bytesToHex(sha256(encoder.encode(canonicalJson(value))));
+      backupActions.set(original,Object.freeze({host,action,capsule32:initial.capsuleDigest32,metadataDigest32:digest(initial),sourceDigest32:digest(source.value),assertCurrent:check}));
+      await work(codec,source.value,text);check();codec.assertCurrent();finalCheck=check;
+    }catch(error){primary=refusal(error);}
+    finally{
+      backupActions.delete(original);
+      try{codec?.close();}catch{cleanupFailed=true;}
+      if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
+      try{if(staged)original.endStage();}catch{cleanupFailed=true;}staged=false;
+      if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
+    }
+    if(cleanupFailed){
+      retirementFailed=true;const error=new ProtocolOwnerRefusal('retirement');
+      if(primary)Object.defineProperty(error,'primaryCause',{value:primary.cause,enumerable:true});throw error;
+    }
+    if(primary)throw primary;
+    return finalCheck??fail('storage');
+  };
+
   const walletSignal=walletKeystore.captureSessionSignal(original.wallet);
   const onWalletLock=()=>{void closeOwned().catch(()=>{});};
   if(walletSignal.aborted)return fail('wallet');
@@ -1529,60 +1628,41 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   return Object.freeze({
     metadata:()=>{current();return native.metadata();},
     registerWowWatch:()=>own(()=>run('register-wow-watch',cap=>native.registerWowWatch(cap))),
-    /** Original prefunding archive only. File durability, isolated restore and funding admission are separate. */
+    /** Both export routes use the same original-host capture and fresh action boundary. */
     exportReadyBackup:()=>own(async()=>{
       if(busy||closed)return fail('busy');if(!canFund)return fail('capability');busy=true;
-      let codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>|undefined;
-      let staged=false,stageUntil:number|undefined,stageMono:number|undefined,archive:Uint8Array|undefined,primary:ProtocolOwnerRefusal|undefined,cleanupFailed=false;
-      let finalCheck:(()=>void)|undefined;
+      let reference:LeaderReadyBackupExport|undefined;
       try{
-        current();foreground();original.checkOwner();
-        if(!(original.wallet.seed instanceof Uint8Array)||original.wallet.seed.length!==64)return fail('wallet');
-        const initial=readyBackupMetadata(native.metadata()),scope=original.foregroundEpoch.capture();
-        const source=await settlementBackupArtifact();
-        const check=()=>{
-          current();scope.assertCurrent();foreground();original.checkOwner();source.assertCurrent();
-          assertBackupMetadataUnchanged(initial,native.metadata());
-          if(stageUntil!==undefined&&(clock()>=stageUntil*1000||stageMono===undefined||performance.now()-stageMono>=30000))return fail('clock');
-          if(staged)original.assertStage('export-ready-backup',initial.capsuleDigest32);
-        };
-        check();
-        await settlementConfirmation(original,'Save swap recovery backup',
-          'Create an encrypted backup for this unfunded swap. Save it privately. A separate restore check is required before funding.',
-          [['Swap',initial.session32],['Funding transaction',initial.unsignedLockTxid],['Backend',api.getBaseUrl()]]);
-        check();
-        await authorizeSwapSettlement(original.wallet,'Create the encrypted recovery backup for this swap.',scope.signal);check();
-        stageMono=performance.now();stageUntil=original.beginStage('export-ready-backup',initial.capsuleDigest32);staged=true;
-        original.consumeStage('export-ready-backup',initial.capsuleDigest32);check();
-        await original.releaseLedger();check();
-        await original.drain();check();
-        codec=await walletKeystore.captureNativeSettlementBackupCodec(original.wallet);check();codec.assertCurrent();
-        const reference=await collectLeaderSettlementBackupComponents(host);check();codec.assertCurrent();
-        const snapshot=leaderSettlementBackupSnapshot(reference);check();
-        const bundle:NativeSettlementBackupBundle={schema:1,kind:'ready-maker-backup',fingerprint:original.wallet.fingerprint,
-          selected:snapshot.selected,source:source.value,nativeMetadata:initial,components:snapshot.components};
-        archive=codec.seal(bundle);check();codec.assertCurrent();
-        finalCheck=check;
-      }catch(error){primary=refusal(error);}
-      finally{
-        try{codec?.close();}catch{cleanupFailed=true;}
-        // Closing the codec is observable; recheck the full native snapshot before ending the stage.
-        if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
-        try{if(staged)original.endStage();}catch{cleanupFailed=true;}
-        staged=false;
-        if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
-        busy=false;
-      }
-      if(cleanupFailed){
-        retirementFailed=true;archive?.fill(0);
-        const error=new ProtocolOwnerRefusal('retirement');
-        if(primary)Object.defineProperty(error,'primaryCause',{value:primary.cause,enumerable:true});
-        throw error;
-      }
-      if(primary){archive?.fill(0);throw primary;}
-      if(!archive)return fail('storage');
-      return archive;
+        const check=await backupStage('export-ready-backup',async(codec,source,text)=>{reference=await captureLeaderReadyBackupExport(host,codec,source,text);});check();
+        if(!reference)return fail('storage');return consumeLeaderReadyBackupArchive(reference);
+      }finally{if(reference)discardLeaderReadyBackupExport(reference);busy=false;}
     }),
+    prepareReadyBackupFile:()=>own(async()=>{
+      if(busy||closed)return fail('busy');if(!canFund||backupFile)return fail('capability');busy=true;
+      let reference:LeaderReadyBackupExport|undefined;
+      try{
+        const check=await backupStage('export-ready-backup',async(codec,source,text)=>{reference=await captureLeaderReadyBackupExport(host,codec,source,text);});check();
+        if(!reference)return fail('storage');
+        // No codec, short foreground stage or ledger lease crosses the file interaction.
+        backupFile=await prepareLeaderReadyBackupFile(host,reference);
+        if(closed){await closeLeaderReadyBackupFile(backupFile);return fail('wallet');}original.checkOwner();
+      }catch(error){return await failBackupFile(error);}
+      finally{if(reference)discardLeaderReadyBackupExport(reference);busy=false;}
+    }),
+    saveReadyBackupFile:()=>fileAction(()=>saveLeaderReadyBackupFile(backupFile!)),
+    reopenReadyBackupFile:()=>fileAction(()=>reopenLeaderReadyBackupFile(backupFile!)),
+    verifyReadyBackupFile:()=>own(async()=>{
+      if(busy||closed)return fail('busy');if(!canFund||!backupFile)return fail('capability');busy=true;
+      try{const check=await backupStage('verify-ready-backup',async(codec,source,text)=>{await verifyLeaderReadyBackupFile(host,backupFile!,codec,source,text);});check();}
+      catch(error){return await failBackupFile(error);}
+      finally{busy=false;}
+    }),
+    readyBackupFileView:()=>{
+      if(closed)return Object.freeze({phase:'closed',platform:null});
+      if(retirementFailed||backupFailed)return Object.freeze({phase:'failed',platform:null});
+      if(!canFund)return Object.freeze({phase:'unavailable',platform:null});
+      return backupFile?leaderReadyBackupFileView(backupFile):Object.freeze({phase:'not-prepared',platform:null});
+    },
 
     observeWowDeposit:(transaction:string)=>{h32(transaction);return own(()=>run('observe-wow',cap=>native.admitObservedWowDeposit(cap,transaction),transaction));},
     publishMsg4:(retry=false)=>own(()=>run('publish-msg4',cap=>native.publishCachedMsg4(cap,retry))),

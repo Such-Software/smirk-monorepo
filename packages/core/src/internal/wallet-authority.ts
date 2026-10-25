@@ -60,3 +60,9 @@ export { lwsProviderGeneration } from '../chain/registry';
 // Fixed dedicated recovery entry uses this canonical compiled Core route only.
 export { restoreNativeSettlement } from '../swaps/basicswap/settlement-restore';
 export type { NativeSettlementRestoreExpected } from '../swaps/basicswap/settlement-restore';
+
+// Original-host recovery file data only. These references do not authorize funding.
+export { captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
+  prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile,
+  verifyLeaderReadyBackupFile, leaderReadyBackupFileView, closeLeaderReadyBackupFile } from '../swaps/basicswap/protocol-bridge-host';
+export type { LeaderReadyBackupExport, LeaderReadyBackupFile, LeaderReadyBackupVerifiedData } from '../swaps/basicswap/protocol-bridge-host';

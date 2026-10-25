@@ -4,6 +4,7 @@ import {before,after,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {build} from 'esbuild';
+import ts from 'typescript';
 import {spawnSync} from 'node:child_process';
 import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -198,7 +199,7 @@ test('F1 default-disabled artifact cannot capture a wallet or open a confirmatio
 
 test('F1 malformed cancellation signals refuse before artifact loading or Session capture',async()=>{
  for(const value of [{aborted:false},{addEventListener(){throw new Error('Signal method must not run');}},{}])
-   await assert.rejects(createOwnedFollower(new TextEncoder().encode('{}'),value as AbortSignal),check('arguments'));
+   await assert.rejects(createOwnedFollower(new TextEncoder().encode('{}'),value as unknown as AbortSignal),check('arguments'));
  assert.equal(body.childNodes.length,0);
 });
 
@@ -208,6 +209,13 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
  const root=resolve(fileURLToPath(new URL('../../../../../',import.meta.url)));
  const source=resolve(root,'packages/extension/src/popup/protocol-owner.tsx');
  const before=await readFile(source),directory=await mkdtemp(join(homedir(),'Build','smirk-maker-policy-read-'));
+ const tree=ts.createSourceFile('owner.tsx',before.toString('utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ let failureBody:string|undefined,exportBody:string|undefined;
+ const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='failBackupFile')failureBody=node.getText(tree);if(ts.isPropertyAssignment(node)&&ts.isIdentifier(node.name)&&node.name.text==='exportReadyBackup')exportBody=node.initializer.getText(tree);ts.forEachChild(node,visit);};visit(tree);assert(failureBody);assert(exportBody);
+ const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false;const backupFile=file,closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed})};}`;
+ const exportFixture=`export function fixtureArchiveBoundary(invalidate){let busy=false,closed=false,canFund=true,invalid=false,consumed=false,discarded=false;const host={},archive=new Uint8Array([1]),ref={};const own=work=>work();const backupStage=async(action,work)=>{await work({}, {}, '{}');if(invalidate)queueMicrotask(()=>{invalid=true;});return()=>{if(invalid)throw new ProtocolOwnerRefusal('clock');};};const captureLeaderReadyBackupExport=async()=>ref,consumeLeaderReadyBackupArchive=actual=>{if(actual!==ref)throw Error('Wrong private export');consumed=true;return archive;},discardLeaderReadyBackupExport=actual=>{if(actual!==ref)throw Error('Wrong private export');discarded=true;if(!consumed)archive.fill(0);};const run=${exportBody};return{run,state:()=>({busy,consumed,discarded,archiveByte:archive[0]})};}`;
+
+
  try{
   // Public metadata from reviewed combined artifact R2, used only in missing-host refusal tests.
   const backupArtifactMetadata={"schema":1,"selector":"browser-funded-leader,browser-owned-follower","bindingsVersion":"0.2.121","buildSourceCommit":"51b989ed105a310e1d5269440f38fd6f0ff05a65","admissionSha256":"ba5c648770e58a00564a49ed0b79ad11d6433f27c1ebfd02d3b7eb3ae0afeb03","sourceManifestSha256":"ed198d6a4da113d0a78c83a2fae1bb8d0c22e4ee652d52aab4c8047003d75262","qualificationSha256":"3e883b860fb86737ce3234e76400382cd6d4af8218bfede79c454a20b98d1005","moduleSha256":"e0dad51405535c884894508ab5f5f683ae25a1eb87f66bbc8c932050610809e1","wasmSha256":"d27f4f835847de473d8e9d3e102e0e5956ff746bb1bbcf2964b42f7cad49ad60","wasmBytes":5548337};
@@ -321,6 +329,47 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const pending=owner.fixtureRetire(session,native,undefined),outcome=fault==='none'?pending:assert.rejects(pending,e=>e.cause==='retirement');
   releaseNative();await Promise.resolve();assert.equal(frees,0);releaseStore();await Promise.resolve();assert.equal(frees,0);releaseSession();await outcome;assert.equal(frees,1);assert.equal(earlyFree,false);
  }
+ phase='archive-final-await-boundary';
+ for(const invalid of [false,true]){
+  // Actual export method body, inert archive transport only, no genuine host or codec claim.
+  const boundary=owner.fixtureArchiveBoundary(invalid);
+  if(invalid)await assert.rejects(boundary.run(),e=>e.cause==='clock');else assert.deepEqual(await boundary.run(),new Uint8Array([1]));
+  assert.equal(boundary.state().consumed,!invalid);assert.equal(boundary.state().discarded,true);
+  assert.equal(boundary.state().busy,false);assert.equal(boundary.state().archiveByte,invalid?0:1);
+ }
+ phase='file-late-failure-retirement';
+ for(const primary of [undefined,new Error('PRIVATE_CANARY'),new AggregateError([false])]){
+  for(const cleanupFails of [false,true]){
+   let release,entered=false;const gate=new Promise(resolve=>{release=resolve;}),file={};
+   const lifecycle=owner.fixtureFileFailure(async actual=>{assert.equal(actual,file);entered=true;await gate;if(cleanupFails)throw false;},file);
+   let done=false;const task=lifecycle.run(primary),outcome=assert.rejects(task,e=>e instanceof owner.ProtocolOwnerRefusal&&e.cause===(cleanupFails?'retirement':'storage')).then(()=>{done=true;});
+   assert.equal(lifecycle.state().backupFailed,true);assert.equal(entered,true);await Promise.resolve();assert.equal(done,false);
+   release();await outcome;assert.equal(lifecycle.state().retirementFailed,cleanupFails||primary instanceof AggregateError);
+  }
+ }
+ phase='backup-action-association';
+ {
+  current=await create();const session=current.session;session.endStage();
+  const host={},action='export-ready-backup',capsule='31'.repeat(32),metadataDigest='32'.repeat(32),sourceDigest='33'.repeat(32);
+  session.settlementHost=host;session.beginStage(action,capsule);session.consumeStage(action,capsule);
+  let observations=0;
+  const binding=Object.freeze({host,action,capsule32:capsule,metadataDigest32:metadataDigest,sourceDigest32:sourceDigest,assertCurrent(){session.checkOwner();observations++;}});
+  owner.fixtureBackupActions.set(session,binding);
+  // Private association model only. This plain token is not a genuine Core settlement host.
+  const actualStage=session.assertStage;let checks=0,lastStage;
+  session.assertStage=(...args)=>{const now=actualStage(...args);checks++;lastStage=now+checks;return lastStage;};
+  const observed=owner.fixtureAssertBackup(session,action,capsule,metadataDigest,sourceDigest);
+  assert.equal(checks,2);assert.equal(observed,lastStage);assert.equal(observations,1);session.assertStage=actualStage;
+  for(const values of [['verify-ready-backup',capsule,metadataDigest,sourceDigest],[action,'41'.repeat(32),metadataDigest,sourceDigest],[action,capsule,'42'.repeat(32),sourceDigest],[action,capsule,metadataDigest,'43'.repeat(32)]])
+   assert.throws(()=>owner.fixtureAssertBackup(session,...values),e=>e.cause==='capability');
+  assert.equal(observations,1);session.settlementHost={};assert.throws(()=>owner.fixtureAssertBackup(session,action,capsule,metadataDigest,sourceDigest),e=>e.cause==='capability');
+  session.settlementHost=host;
+  owner.fixtureBackupActions.set(session,{...binding,assertCurrent(){owner.fixtureBackupActions.delete(session);}});
+  assert.throws(()=>owner.fixtureAssertBackup(session,action,capsule,metadataDigest,sourceDigest),e=>e.cause==='capability');
+  owner.fixtureBackupActions.set(session,binding);session.endStage();
+  assert.throws(()=>owner.fixtureAssertBackup(session,action,capsule,metadataDigest,sourceDigest));owner.fixtureBackupActions.delete(session);
+  session.dispose();await session.drain();
+ }
  phase='backup-refusals';
  for(const historical of [true,false]){
   current=await create();current.session.endStage();const readCalls=calls;let freed=0,watchCalls=0;
@@ -329,7 +378,10 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const native={metadata(){return metadata;},registerWowWatch(){watchCalls++;throw Error('Watch must not be started by export');},async close(){},free(){freed++;}};
   // No host or native authority is fabricated; both refusals precede collection/artifact lookup.
   const handle=owner.fixtureOwned(native,undefined,current.session,!historical);
+  assert.equal(handle.readyBackupFileView().phase,historical?'unavailable':'not-prepared');
+  for(const operation of [()=>handle.saveReadyBackupFile(),()=>handle.reopenReadyBackupFile(),()=>handle.verifyReadyBackupFile()])await assert.rejects(operation(),e=>e.cause==='capability');
   await assert.rejects(handle.exportReadyBackup(),e=>e.cause===(historical?'capability':'storage'));
+  if(historical)await assert.rejects(handle.prepareReadyBackupFile(),e=>e.cause==='capability');
   assert.equal(watchCalls,0);assert.equal(calls,readCalls);assert.equal(document.body?.childNodes?.length??0,0);
   await assert.rejects(handle.close(),e=>e.cause==='retirement');assert.equal(freed,1);
  }
@@ -414,7 +466,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult};\n',loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
