@@ -191,17 +191,23 @@ export class SmirkLwsProvider implements LwsChainProvider {
   getBalance(address: string, viewKey: string) {
     return this.#api.getLwsBalance(this.asset, address, viewKey);
   }
-  listOutputs(address: string, viewKey: string) {
-    return this.#api.getUnspentOuts(this.asset, address, viewKey);
+  listOutputs(address: string, viewKey: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.getUnspentOuts(this.asset, address, viewKey)
+      : this.#api.getUnspentOuts(this.asset, address, viewKey, readOptions);
   }
-  broadcast(txHex: string) {
-    return this.#api.submitLwsTx(this.asset, txHex);
+  broadcast(txHex: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.submitLwsTx(this.asset, txHex)
+      : this.#api.submitLwsTx(this.asset, txHex, readOptions);
   }
   getHistory(address: string, viewKey: string) {
     return this.#api.getLwsHistory(this.asset, address, viewKey);
   }
-  getRandomOutputs(count: number) {
-    return this.#api.getRandomOuts(this.asset, count);
+  getRandomOutputs(count: number, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.getRandomOuts(this.asset, count)
+      : this.#api.getRandomOuts(this.asset, count, readOptions);
   }
   registerAccount(
     userId: string,

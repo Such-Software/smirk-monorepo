@@ -101,13 +101,13 @@ export interface UtxoChainProvider extends BaseChainProvider {
 export interface LwsChainProvider extends BaseChainProvider {
   readonly asset: LwsAsset;
   getBalance(address: string, viewKey: string): Promise<ApiResponse<LwsBalance>>;
-  listOutputs(address: string, viewKey: string): Promise<ApiResponse<LwsUnspent>>;
+  listOutputs(address: string, viewKey: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsUnspent>>;
   // Only the signed tx is sent. The recipient address + amount are deliberately
   // NOT transmitted: the LWS needs just the raw tx to broadcast, and sending them
   // would hand the operator a sender<->recipient<->amount link on every send.
-  broadcast(txHex: string): Promise<ApiResponse<LwsSubmitResult>>;
+  broadcast(txHex: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsSubmitResult>>;
   getHistory(address: string, viewKey: string): Promise<ApiResponse<LwsHistory>>;
-  getRandomOutputs(count: number): Promise<ApiResponse<LwsRandomOuts>>;
+  getRandomOutputs(count: number, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsRandomOuts>>;
   registerAccount(
     userId: string,
     address: string,

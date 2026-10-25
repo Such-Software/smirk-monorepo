@@ -186,3 +186,24 @@ test('registry generations stay outside chain and core barrels while prior expor
     assert.equal(barrel.has('observeLtcLock'), false);
   }
 });
+
+
+test('bounded LWS delegation appends original read scope only when present', async () => {
+  const { api, calls } = mockApi();
+  const provider = new SmirkLwsProvider('wow', api);
+  const options = { signal: new AbortController().signal, timeoutMs: 1000, maxResponseBytes: 4096 };
+  await provider.listOutputs('synthetic-address', 'synthetic-view');
+  await provider.getRandomOutputs(21);
+  await provider.broadcast('deadbeef');
+  await provider.listOutputs('synthetic-address', 'synthetic-view', options);
+  await provider.getRandomOutputs(21, options);
+  await provider.broadcast('deadbeef', options);
+  assert.deepEqual(calls, [
+    { method: 'getUnspentOuts', args: ['wow', 'synthetic-address', 'synthetic-view'] },
+    { method: 'getRandomOuts', args: ['wow', 21] },
+    { method: 'submitLwsTx', args: ['wow', 'deadbeef'] },
+    { method: 'getUnspentOuts', args: ['wow', 'synthetic-address', 'synthetic-view', options] },
+    { method: 'getRandomOuts', args: ['wow', 21, options] },
+    { method: 'submitLwsTx', args: ['wow', 'deadbeef', options] },
+  ]);
+});

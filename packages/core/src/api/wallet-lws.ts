@@ -97,6 +97,7 @@ export interface WalletLwsMethods {
     asset: 'xmr' | 'wow',
     address: string,
     viewKey: string,
+    boundedRead?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       outputs: Array<{
@@ -128,6 +129,7 @@ export interface WalletLwsMethods {
   getRandomOuts(
     asset: 'xmr' | 'wow',
     count: number,
+    boundedRead?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       outputs: Array<{
@@ -141,6 +143,7 @@ export interface WalletLwsMethods {
   submitLwsTx(
     asset: 'xmr' | 'wow',
     txHex: string,
+    boundedRead?: BoundedReadOptions,
   ): Promise<ApiResponse<{ success: boolean; status: string }>>;
 
   getLwsHistory(
@@ -266,6 +269,11 @@ const LWS_PATHS = {
 const lwsPath = (client: ApiClient, key: keyof (typeof LWS_PATHS)['flat']): string =>
   LWS_PATHS[client.getWalletApiStyle()][key];
 
+// Preserve legacy request options. Enrolled callers opt into finite terminal-owned I/O.
+const boundedTransport = (read: BoundedReadOptions | undefined) => read === undefined
+  ? {}
+  : { boundedRead: read, redirect: 'error' as const, cache: 'no-store' as const };
+
 export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
   return {
     async getWowEvidence(request, boundedRead) {
@@ -354,18 +362,20 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       });
     },
 
-    async getUnspentOuts(asset, address, viewKey) {
+    async getUnspentOuts(asset, address, viewKey, boundedRead) {
       return client.request(lwsPath(client, 'unspent'), {
+        ...boundedTransport(boundedRead),
         method: 'POST',
         body: JSON.stringify({ asset, address, view_key: viewKey }),
       });
     },
 
-    async getRandomOuts(asset, count) {
+    async getRandomOuts(asset, count, boundedRead) {
       const path = lwsPath(client, 'decoys');
       if (client.getWalletApiStyle() !== 'namespaced') {
         // Legacy flat backend: {asset, count} -> flat {outputs}.
         return client.request(path, {
+          ...boundedTransport(boundedRead),
           method: 'POST',
           body: JSON.stringify({ asset, count }),
         });
@@ -392,7 +402,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
         // re-pulls the full RCT output distribution at idle, ~15-42s). A generous
         // timeout lets a valid send complete instead of aborting at the 30s
         // default; under real load the distribution stays cached and this is fast.
-        timeoutMs: 90_000,
+        ...(boundedRead === undefined ? { timeoutMs: 90_000 } : boundedTransport(boundedRead)),
       });
       if (r.error || !r.data) {
         return {
@@ -407,12 +417,12 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       };
     },
 
-    async submitLwsTx(asset, txHex) {
+    async submitLwsTx(asset, txHex, boundedRead) {
       // Only asset + tx_hex. The recipient address, amount, and tx_hash are NOT
       // sent: the LWS broadcasts from the raw tx alone, and transmitting them would
       // expose a sender<->recipient<->amount graph to the operator on every send.
       const path = lwsPath(client, 'submit');
-      const init = { method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }) };
+      const init = { ...boundedTransport(boundedRead), method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }) };
       if (client.getWalletApiStyle() !== 'namespaced') {
         return client.request<{ success: boolean; status: string }>(path, init);
       }
