@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { build, type Plugin } from 'vite';
+import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
 import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs } from '../../../native-swap-product-plugin';
@@ -187,4 +187,37 @@ test('actual provenance hook hashes final Vite dynamic-preload chunks and disk b
       assert.equal(provenance.bundledModuleBytes, productBytes.byteLength);
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+/** Bundle metadata only, not native activation or physical file evidence. */
+test('custom builders resolve the fixed browser platform and actual desktop alias takes precedence', async () => {
+  const root = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const input = fileURLToPath(new URL('../../../../core/dist/swaps/basicswap/settlement-backup-file-flow.js', import.meta.url));
+  const previousPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION, previousSha = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+  delete process.env.SMIRK_NATIVE_SWAP_ADMISSION; delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+  try {
+    for (const platform of ['custom', 'extension', 'desktop'] as const) {
+      const loaded = platform === 'custom' ? undefined : await loadConfigFromFile({command: 'build', mode: 'production'}, join(root, `packages/${platform}/vite.config.ts`));
+      if (platform !== 'custom') assert(loaded);
+      const generated = await build({configFile: false, root, logLevel: 'silent', plugins: [nativeSwapProductPlugin()],
+        resolve: loaded?.config.resolve ?? {}, build: {write: false, minify: false,
+          rollupOptions: {input, preserveEntrySignatures: 'strict', output: {entryFileNames: 'entry.js'}}}});
+      assert(!Array.isArray(generated) && 'output' in generated);
+      const modules = generated.output.flatMap(row => row.type === 'chunk' ? Object.keys(row.modules) : []);
+      const expected = platform === 'desktop' ? '/packages/desktop/src/native-ready-backup-file-platform.ts' : '/packages/extension/src/popup/native-ready-backup-file-platform.ts';
+      assert(modules.some(name => name.endsWith(expected)));
+      assert(!modules.some(name => name.endsWith(platform === 'desktop' ? '/packages/extension/src/popup/native-ready-backup-file-platform.ts' : '/packages/desktop/src/native-ready-backup-file-platform.ts')));
+      assert(modules.some(name => name.endsWith(platform === 'desktop' ? '/packages/desktop/src/native-ready-backup-file.ts' : '/packages/core/dist/swaps/basicswap/settlement-backup-file.js')));
+      if (platform !== 'desktop') assert(!modules.some(name => name.includes('@tauri-apps') || name.includes('/core/src/')));
+      assert(!generated.output.some(row => row.fileName.startsWith('native-swap/')));
+      // The same real resolver must not turn a subpath into another platform module.
+      await assert.rejects(build({configFile: false, root, logLevel: 'silent', plugins: [nativeSwapProductPlugin(), {name: 'exact-literal-negative',
+        resolveId(id) {if (id === 'negative-entry') return '\0negative-entry';},
+        load(id) {if (id === '\0negative-entry') return "import '@smirk/internal/ready-backup-file-platform/unadmitted';";}}],
+        resolve: loaded?.config.resolve ?? {}, build: {write: false, rollupOptions: {input: 'negative-entry'}}}));
+    }
+  } finally {
+    if (previousPath === undefined) delete process.env.SMIRK_NATIVE_SWAP_ADMISSION; else process.env.SMIRK_NATIVE_SWAP_ADMISSION = previousPath;
+    if (previousSha === undefined) delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256; else process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = previousSha;
+  }
 });

@@ -199,6 +199,7 @@ function buildStamp(): { commit: string; date: string; version: string } {
 const stamp = buildStamp();
 
 export default defineConfig({
+  resolve: { alias: [{ find: /^@smirk\/internal\/ready-backup-file-platform$/, replacement: resolve(__dirname, 'src/popup/native-ready-backup-file-platform.ts') }] },
   define: {
     __APP_VERSION__: JSON.stringify(stamp.version),
     __BUILD_COMMIT__: JSON.stringify(stamp.commit),

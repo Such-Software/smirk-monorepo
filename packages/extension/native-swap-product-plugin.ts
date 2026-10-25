@@ -141,6 +141,8 @@ export function nativeSwapProductPlugin(): Plugin {
       this.emitFile({ type: 'chunk', id: PRODUCT, fileName: 'native-swap/swap_core.js' });
     },
     async resolveId(id, importer) {
+      // App aliases run first; custom source-owned builders default to the fixed browser leaf.
+      if (id === '@smirk/internal/ready-backup-file-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ready-backup-file-platform.ts');
       if (id === '@smirk/internal/protocol-owner-wasm') return resolve(ROOT, 'packages/extension/src/popup/native-swap-product-loader.ts');
       if (id === '@smirk/internal/native-swap-product-config') return CONFIG;
       if (id === PRODUCT || id === CONFIG) return id;
