@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, main } from './basicswap-native-ready-backup.mjs';
+import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, validateReadyBackupDiagnostic, main } from './basicswap-native-ready-backup.mjs';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = '/owned/worktree';
 const args = out => ['--admission', root + '/admission.json', '--admission-sha', hash('public admission'), '--peer-pkg', root + '/peer', '--wallet-pkg', root + '/wallet', '--out', out, '--browser', 'chromium'];
@@ -140,4 +140,26 @@ test('missing report retains separate safe CLI diagnostics without raw thrown pa
   const safe = readyBackupFailureDiagnostic(captured); assert.deepEqual(safe.map(row => row.stage), ['primary', 'retirement', 'report-write']);
   assert.equal(safe[1].cause, 'ETIMEDOUT'); assert.equal(safe[2].cause, 'EACCES'); assert.equal(JSON.stringify(safe).includes('PRIVATE_'), false); assert.ok(Object.isFrozen(safe));
   assert.equal(JSON.stringify(readyBackupFailureDiagnostic(new AggregateError([write], 'PRIVATE_PAYLOAD'))).includes('PRIVATE_'), false);
+});
+
+test('native peer refusal projection uses only bounded own data and never invokes diagnostic accessors', async () => {
+  const { projectReadyBackupRefusal } = await fixtureHelper();
+  const receipt = { schema: 1, kind: 'Refused', cause: 'Public static peer refusal', notWritten: null, operation: 0n };
+  const safe = projectReadyBackupRefusal(receipt);
+  assert.equal(safe.cause, 'native-peer-refused'); assert.match(safe.causeDigest32, /^[0-9a-f]{64}$/); assert.equal(JSON.stringify(safe).includes(receipt.cause), false);
+  assert.equal(safe.causeDigest32, projectReadyBackupRefusal({ ...receipt }).causeDigest32);
+  assert.notEqual(safe.causeDigest32, projectReadyBackupRefusal({ ...receipt, cause: 'Other public static refusal' }).causeDigest32);
+  let invoked = false; const accessor = { ...receipt }; Object.defineProperty(accessor, 'cause', { get() { invoked = true; throw new Error('Private payload withheld'); } });
+  for (const value of [accessor, { cause: receipt.cause }, { ...receipt, operation: 1n }, { ...receipt, schema: 2 }, { ...receipt, extra: true }, { ...receipt, cause: 'x'.repeat(257) }, { ...receipt, cause: 'nonprintable\n' }, undefined]) {
+    assert.deepEqual(projectReadyBackupRefusal(value), { cause: 'unknown-refusal', causeDigest32: null });
+  }
+  assert.equal(invoked, false); assert.deepEqual(projectReadyBackupRefusal({ cause: 'clock' }), { cause: 'clock', causeDigest32: null });
+});
+
+test('only fixed ACK and peer subphases with closed refusal metadata enter the report', () => {
+  for (const phase of ['ack-answer','ack-publish','ack-listener','peer-bid','bid-delivery','bid-wait','bid-verify']) {
+    const accepted = validateReadyBackupDiagnostic({ phase, cause: 'native-peer-refused', causeDigest32: hash('public refusal') }); assert.equal(accepted.phase, phase); assert.ok(Object.isFrozen(accepted));
+  }
+  for (const value of [{ phase:'arbitrary',cause:'clock',causeDigest32:null },{ phase:'peer-bid',cause:'raw private error',causeDigest32:null },{ phase:'peer-bid',cause:'native-peer-refused',causeDigest32:null },{ phase:'peer-bid',cause:'clock',causeDigest32:hash('wrong') },{ phase:'peer-bid',cause:'clock',causeDigest32:null,raw:'withheld' }]) assert.throws(() => validateReadyBackupDiagnostic(value));
+  let invoked = false; const value = { phase:'peer-bid',cause:'clock',causeDigest32:null }; Object.defineProperty(value, 'cause', { get() { invoked = true; return 'clock'; } }); assert.throws(() => validateReadyBackupDiagnostic(value)); assert.equal(invoked,false);
 });

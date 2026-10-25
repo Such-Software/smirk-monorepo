@@ -13,7 +13,7 @@ import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.m
 const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const admitted = new WeakSet(), preparations = new WeakSet();
-const stages = new Set(['admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'complete']);
+const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'complete']);
 const errno = new Set(Object.keys(constants.errno));
 class Refusal extends Error { constructor(cause) { super('Ready backup producer refused: ' + cause + '.'); this.cause = cause; } }
 const need = (value, cause) => { if (!value) throw new Refusal(cause); };
@@ -40,6 +40,13 @@ function closed(input, keys) {
   need(input && typeof input === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(input)), 'result-object');
   const fields = Object.getOwnPropertyDescriptors(input); need(Reflect.ownKeys(input).length === keys.length && keys.every(key => fields[key] && 'value' in fields[key]), 'result-fields');
   return Object.fromEntries(keys.map(key => [key, fields[key].value]));
+}
+export function validateReadyBackupDiagnostic(input) {
+  const detail = closed(input, ['phase', 'cause', 'causeDigest32']);
+  need(stages.has(detail.phase), 'diagnostic-phase');
+  need(new Set(['arguments', 'backend', 'wallet', 'clock', 'foreground', 'capability', 'password', 'canceled', 'busy', 'storage', 'retirement', 'artifact', 'height', 'fee', 'origin', 'deadline', 'destination', 'none', 'unknown-refusal', 'native-peer-refused']).has(detail.cause), 'diagnostic-cause');
+  need(detail.cause === 'native-peer-refused' ? hex(detail.causeDigest32) : detail.causeDigest32 === null, 'diagnostic-digest');
+  return Object.freeze(detail);
 }
 export function validateReadyBackupSummary(input, expected) {
   const value = closed(input, ['schema', 'kind', 'state', 'archiveDigest32', 'archiveBytes', 'metadataDigest32', 'descriptorDigest32', 'productWasmDigest32', 'walletWasmDigest32',
@@ -171,7 +178,7 @@ function cause(error) {
 async function runPrepared(options, prepared) {
   need(preparations.has(prepared), 'original-preparation'); preparations.delete(prepared);
   const require = createRequire(import.meta.url), { chromium } = require('@playwright/test'), { WebSocketServer } = require('ws');
-  const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, browserReceipt, lastPhase = 'launch', fixtureCause = 'none';
+  const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, browserReceipt, lastPhase = 'launch', fixtureCause = 'none', fixtureCauseDigest32 = null;
   const sourceFailures = []; const recordSourceFailure = error => { sourceRefusals++; if (sourceFailures.length < 32) sourceFailures.push(cause(error)); };
   const state = { watchPosts: 0, heightsReads: 0, feeReads: 0, ltcReads: 0 }; const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const handle = async (req, res) => {
@@ -227,9 +234,8 @@ async function runPrepared(options, prepared) {
       catch (error) {
         try { const diagnostic = page.evaluate(async () => (await import('/backup-fixture.js')).diagnostic());
           evaluations.add(diagnostic); void diagnostic.then(() => evaluations.delete(diagnostic), () => evaluations.delete(diagnostic));
-          const detail = await deadline(diagnostic, 1000);
-          if (stages.has(detail.phase)) lastPhase = detail.phase;
-          if (new Set(['arguments', 'backend', 'wallet', 'clock', 'foreground', 'capability', 'password', 'canceled', 'busy', 'storage', 'retirement', 'artifact', 'height', 'fee', 'origin', 'deadline', 'destination', 'unknown-refusal']).has(detail.cause)) fixtureCause = detail.cause; } catch {}
+          const detail = validateReadyBackupDiagnostic(await deadline(diagnostic, 1000));
+          lastPhase = detail.phase; fixtureCause = detail.cause; fixtureCauseDigest32 = detail.causeDigest32; } catch {}
         throw error;
       }
       finally { password = ''; }
@@ -244,7 +250,7 @@ async function runPrepared(options, prepared) {
       async () => { await deadline(Promise.allSettled([...evaluations]), 5000); }]); } catch (error) { cleanupCaught = true; cleanup = error; }
   }
   if (!primaryCaught && !result) { primaryCaught = true; primary = new Refusal('validated-result-missing'); }
-  const report = { schema: 1, kind: 'synthetic-ready-backup-run', status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, cause: primaryCaught ? cause(primary) : null,
+  const report = { schema: 1, kind: 'synthetic-ready-backup-run', status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, fixtureCauseDigest32, cause: primaryCaught ? cause(primary) : null,
     retirementFailure: cleanupCaught ? cause(cleanup) : null, browserReceipt: browserReceipt ?? null, sourceObservations: { ...state, forbiddenFinancialRequests: financial, sourceRefusals, sourceFailures, sourceFailuresOverflow: sourceRefusals > sourceFailures.length, publishedFrames: events.length, requestJobsTerminal: requests.size === 0, browserEvaluationsTerminal: evaluations.size === 0 },
     scope: 'One synthetic original-product prefunding archive authenticated and wiped in browser RAM. No privileged Chrome storage, archive transfer/file, R0/R1a restore, funding, mainnet or release claim.' };
   return finalizeReadyBackupReport(report, [...(primaryCaught ? [{ stage: 'primary', error: primary }] : []), ...(cleanupCaught ? [{ stage: 'retirement', error: cleanup }] : [])],

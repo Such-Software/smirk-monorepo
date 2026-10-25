@@ -9,8 +9,25 @@ import type { OwnedSettlementHandle } from '../../extension/src/popup/protocol-o
 
 const check = (value: unknown, cause: string): void => { if (!value) throw new Error(cause); };
 let attempted = false, phase = 'not-started', lastCause = 'none';
+let lastCauseDigest32: string | null = null;
 const ownerCauses = new Set(['arguments', 'backend', 'wallet', 'clock', 'foreground', 'capability', 'password', 'canceled', 'busy', 'storage', 'retirement', 'artifact', 'height', 'fee', 'origin', 'deadline', 'destination']);
-export const diagnostic = (): Readonly<{phase:string;cause:string}> => Object.freeze({phase,cause:lastCause});
+export const diagnostic = (): Readonly<{phase:string;cause:string;causeDigest32:string|null}> => Object.freeze({phase,cause:lastCause,causeDigest32:lastCauseDigest32});
+/** Only fixed labels or a bounded native receipt cause digest may cross the fixture boundary. */
+export function projectReadyBackupRefusal(error: unknown): Readonly<{cause:string;causeDigest32:string|null}> {
+  const unknown = Object.freeze({cause:'unknown-refusal',causeDigest32:null});
+  try {
+    if (!error || typeof error !== 'object') return unknown;
+    const fields = Object.getOwnPropertyDescriptors(error), cause = fields.cause;
+    if (!cause || !Object.hasOwn(cause, 'value') || typeof cause.value !== 'string') return unknown;
+    if (ownerCauses.has(cause.value)) return Object.freeze({cause:cause.value,causeDigest32:null});
+    const names = ['schema','kind','cause','notWritten','operation'];
+    if (![Object.prototype,null].includes(Object.getPrototypeOf(error)) || Reflect.ownKeys(fields).length !== names.length
+      || names.some(name => !fields[name] || !Object.hasOwn(fields[name]!, 'value'))
+      || fields.schema!.value !== 1 || fields.kind!.value !== 'Refused' || fields.notWritten!.value !== null || fields.operation!.value !== 0n
+      || cause.value.length === 0 || cause.value.length > 256 || /[^\x20-\x7e]/.test(cause.value)) return unknown;
+    return Object.freeze({cause:'native-peer-refused',causeDigest32:bytesToHex(sha256(new TextEncoder().encode('Smirk/e2e/ready-backup/native-peer-cause/v1\0'+cause.value)))});
+  } catch { return unknown; }
+}
 export const currentPhase = (): string => phase;
 const wait = async (predicate: () => boolean, signal: AbortSignal, cause: string): Promise<void> => {
   const deadline = performance.now() + 20_000;
@@ -121,10 +138,12 @@ export async function runReadyBackup(input: { password: string; relay: string; b
     await dialog(maker.publish('offer'), [stage('Publish the cached offer messages', 'Publish the approved cached offer messages to the selected relays.')]); const offer = (await events())[0]!;
     maker.listen(); await request('/fixture/listener'); await incoming([peer.owned_leader_continuation_connect(offer, BigInt(Math.floor(Date.now() / 1000)))]);
     await wait(() => maker!.view().connects.length === 1, controller.signal, 'connect-missing'); await maker.stopListening();
-    phase = 'ack'; await dialog(maker.answerConnect(maker.view().connects[0]!.digest32), [stage('Prepare the matching ACK', 'Prepare one matching local ACK.')]);
-    await dialog(maker.publish('ack'), [stage('Publish the cached ack messages', 'Publish the approved cached ack messages to the selected relays.')]); const ack = (await events())[1]!;
-    maker.listen(); await request('/fixture/listener'); const bid = peer.owned_leader_continuation_bid(ack, BigInt(Math.floor(Date.now() / 1000))); await incoming([bid[4]!, bid[2]!, bid[1]!, bid[3]!, bid[0]!]);
-    await wait(() => maker!.view().bids.some(row => row.state === 'complete-unverified'), controller.signal, 'bid-missing'); await maker.stopListening(); const parent = maker.view().bids[0]!.parentId28; maker.verifyBid(parent);
+    phase = 'ack-answer'; await dialog(maker.answerConnect(maker.view().connects[0]!.digest32), [stage('Prepare the matching ACK', 'Prepare one matching local ACK.')]);
+    phase = 'ack-publish'; await dialog(maker.publish('ack'), [stage('Publish the cached ack messages', 'Publish the approved cached ack messages to the selected relays.')]); const ack = (await events())[1]!;
+    phase = 'ack-listener'; maker.listen(); await request('/fixture/listener');
+    phase = 'peer-bid'; const bid = peer.owned_leader_continuation_bid(ack, BigInt(Math.floor(Date.now() / 1000)));
+    phase = 'bid-delivery'; await incoming([bid[4]!, bid[2]!, bid[1]!, bid[3]!, bid[0]!]);
+    phase = 'bid-wait'; await wait(() => maker!.view().bids.some(row => row.state === 'complete-unverified'), controller.signal, 'bid-missing'); await maker.stopListening(); const parent = maker.view().bids[0]!.parentId28; phase = 'bid-verify'; maker.verifyBid(parent);
     phase = 'leader'; await dialog(maker.prepareLeader(parent), [{ control: 'protocol-leader-confirm', title: 'Prepare local swap graph', passwordDescription: 'Prepare the approved local swap graph. No transaction will be signed or sent.' }]);
     const ledgerCodec = await walletKeystore.captureLtcLedgerCodec(wallet); let db: IDBDatabase | undefined, graph: string;
     try {
@@ -177,8 +196,7 @@ export async function runReadyBackup(input: { password: string; relay: string; b
       productWasmDigest32: bundle.source.productWasmDigest32, walletWasmDigest32: bundle.source.walletWasmDigest32, originalProduct: true, firstWatchAcknowledged: true, archiveAuthenticated: true,
       unsignedReservation: true, observedWalletFundingSigns: 0, forbiddenFinancialRequests: 0, privilegedChromeStorage: false };
   } catch (error) { primaryCaught = true; primary = error;
-    try { const cause = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'cause')?.value : undefined;
-      lastCause = typeof cause === 'string' && ownerCauses.has(cause) ? cause : 'unknown-refusal'; } catch { lastCause = 'unknown-refusal'; }
+    const safe = projectReadyBackupRefusal(error); lastCause = safe.cause; lastCauseDigest32 = safe.causeDigest32;
   }
   finally {
     for (const close of [() => controller.abort(), () => codec?.close(), () => settlement?.close(), () => maker?.close(), () => walletKeystore.lock(),
