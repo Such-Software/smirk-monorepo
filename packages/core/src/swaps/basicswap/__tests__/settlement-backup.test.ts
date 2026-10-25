@@ -343,3 +343,59 @@ test('backup catalog authority distinguishes absent and present-undefined within
     assert.equal(model.writes(), 0); assert.equal(model.held.size, 0);
   } finally { await catalog.close(); model.restore(); f.close(); }
 });
+
+
+test('backup codec admission requires the actual capture and exact wallet without reading counterfeit properties', async () => {
+  const first = await fixture(), other = await fixture();
+  try {
+    WalletKeystore.assertNativeSettlementBackupCodec(first.codec, first.wallet);
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(first.codec, other.wallet), refused);
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec({ ...first.codec }, first.wallet), refused);
+    let touched = false;
+    const counterfeit = Object.create(null);
+    for (const name of ['fingerprint', 'signal', 'assertCurrent', 'open', 'seal', 'close']) {
+      Object.defineProperty(counterfeit, name, { get() { touched = true; throw new Error('PRIVATE_CANARY'); } });
+    }
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(counterfeit, first.wallet), refused);
+    assert.equal(touched, false);
+    first.codec.close();
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(first.codec, first.wallet), refused);
+  } finally { first.close(); other.close(); }
+});
+
+test('backup codec admission cannot survive lock and same-fingerprint replacement unlock', async () => {
+  const owner = new WalletKeystore(new InMemoryStorage()), password = crypto.randomUUID();
+  const wallet = await owner.createWallet({ mnemonic: generateMnemonic(wordlist), password, iterations: 1000 });
+  const codec = await owner.captureNativeSettlementBackupCodec(wallet);
+  try {
+    WalletKeystore.assertNativeSettlementBackupCodec(codec, wallet);
+    owner.lock();
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(codec, wallet), refused);
+    const replacement = await owner.unlock(password);
+    assert.equal(replacement.fingerprint, wallet.fingerprint);
+    assert.notEqual(replacement, wallet);
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(codec, replacement), refused);
+    const current = await owner.captureNativeSettlementBackupCodec(replacement);
+    try { WalletKeystore.assertNativeSettlementBackupCodec(current, replacement); }
+    finally { current.close(); }
+  } finally { codec.close(); owner.lock(); }
+});
+
+test('backup codec retirement failure remains a refusal at the private identity boundary', async () => {
+  class RetireFailureStorage extends InMemoryStorage {
+    failRetirement = false;
+    override subscribe(listener: (key: string) => void): () => void {
+      const detach = super.subscribe(listener);
+      return () => { detach(); if (this.failRetirement) throw new Error('PRIVATE_CANARY'); };
+    }
+  }
+  const storage = new RetireFailureStorage(), owner = new WalletKeystore(storage);
+  const wallet = await owner.createWallet({ mnemonic: generateMnemonic(wordlist), password: crypto.randomUUID(), iterations: 1000 });
+  const codec = await owner.captureNativeSettlementBackupCodec(wallet);
+  try {
+    WalletKeystore.assertNativeSettlementBackupCodec(codec, wallet);
+    storage.failRetirement = true;
+    assert.throws(() => codec.close(), refused);
+    assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(codec, wallet), refused);
+  } finally { storage.failRetirement = false; owner.lock(); }
+});

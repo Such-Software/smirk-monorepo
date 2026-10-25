@@ -127,6 +127,10 @@ export interface NativeSettlementBackupCodec {
   open(archive: Uint8Array): NativeSettlementBackupBundle;
   close(): void;
 }
+// Only the actual capture below registers a codec. Consumers never trust copied methods.
+const nativeSettlementBackupCodecs = new WeakMap<NativeSettlementBackupCodec, {
+  wallet: UnlockedWallet; assertCurrent(): void;
+}>();
 export interface NativeSettlementRestoreTarget { readonly type: 'native-settlement-restore-target' }
 const RESTORE_MARKER = 'smirk_native_settlement_quarantine_v1';
 const RESTORE_LIFETIME_MS = 300000;
@@ -1156,7 +1160,7 @@ export class WalletKeystore {
           const result = operation(key); check(); return result;
         } finally { key?.fill(0); app.privateKey.fill(0); }
       };
-      return Object.freeze({ fingerprint, signal, assertCurrent: check, close,
+      const codec: NativeSettlementBackupCodec = Object.freeze({ fingerprint, signal, assertCurrent: check, close,
         seal: (input: NativeSettlementBackupBundle) => {
           check();
           const body = encodeBackupBody(input);
@@ -1186,11 +1190,20 @@ export class WalletKeystore {
           });
         },
       });
+      nativeSettlementBackupCodecs.set(codec, { wallet, assertCurrent: check });
+      return codec;
     } catch (error) {
       try { close(); } catch { return backupFail('retirement'); }
       if (error instanceof NativeSettlementBackupRefusal) throw error;
       return backupFail('capture');
     }
+  }
+
+  /** Actual wallet codec identity only. This does not establish a saved backup or funding admission. */
+  static assertNativeSettlementBackupCodec(codec: NativeSettlementBackupCodec, wallet: UnlockedWallet): void {
+    const actual = nativeSettlementBackupCodecs.get(codec);
+    if (!actual || actual.wallet !== wallet) return backupFail('wallet_identity');
+    actual.assertCurrent();
   }
 
   /** Fixed catalog purpose. Native protocol roots and producer material are not returned. */
