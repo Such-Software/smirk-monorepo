@@ -293,3 +293,26 @@ test('observer retirement failure still drains database and both admission locks
     assert.equal(env.held(), 0);
   } finally { await owner.lock(); env.restore(); }
 });
+
+test('new ordinary producers stay closed before plan getters, custody extraction or storage writes', async () => {
+  const env = syntheticAbsence(), { owner, wallet, storage } = await fixture(persistentFixtureStorage());
+  try {
+    await writeBackendConfig(storage, { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() });
+    const codec = await owner.captureWowLedgerCodec(wallet), state = { ...snapshot([record()]), namespace: codec.namespace };
+    env.existing(codec.seal(state));
+    await storage.set(wowLedgerLatchKey(wallet.fingerprint), { schema: 1, fingerprint: wallet.fingerprint, namespace: codec.namespace, genesis: state.genesis, state: 'Enrolled' });
+    const admission = await owner.beginWowSpend(wallet), gate = WalletKeystore.wowSpendGateFor(wallet); let observed = false;
+    const inaccessiblePlan = new Proxy({} as WowSpendPlan, { get() { observed = true; throw new Error('Public test getter'); }, ownKeys() { observed = true; return []; } });
+    const ref = Object.freeze({ type: 'wow-spend-operation' as const, operation32: h('operation') });
+    try {
+      for (const action of [() => gate.reserveOrdinary(admission, inaccessiblePlan), () => gate.resumeOrdinary(admission, h('operation')),
+        () => gate.prepareAndSignExact(admission, ref), () => gate.releaseBeforePreparation(admission, ref),
+        () => gate.reserveOrdinary({ ...admission }, inaccessiblePlan)])
+        assert.throws(action, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_source_closed');
+      assert.equal(observed, false); assert.equal(env.held(), 2);
+      assert.ok(admission.excludedKeyImages().has(state.operations[0]!.plan.inputs[0]!.keyImage32));
+      assert.equal(codec.open(codec.seal(state)).operations[0]!.phase, 'Reserved');
+    } finally { await admission.close(); }
+    assert.equal(env.held(), 0);
+  } finally { await owner.lock(); env.restore(); }
+});

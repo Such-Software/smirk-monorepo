@@ -1,0 +1,78 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { concatBytes, hexToBytes } from '@noble/hashes/utils';
+import { canonicalJson } from '../../state/session-state';
+import { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowLedgerNamespace, wowSpendPlanDigest, wowSpendPreparationDigest,
+  wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
+  type WowSpendPlan, type WowSpendRecord, type WalletWowLedgerSnapshot } from '../wow-spend-ledger-record';
+const bytes = (value: string) => new TextEncoder().encode(value), h = (value: string) => wowLedgerDigest(bytes(value));
+function fixture() {
+  const ring = Array.from({ length: 22 }, (_, index) => ({ globalIndex: String(index), key32: h(`public-key-${index}`), commitment32: h(`public-commitment-${index}`) }));
+  const plan: WowSpendPlan = { schema: 1, asset: 'wow', network: 'mainnet', algorithm32: WOW_SPEND_ALGORITHM32, walletPublicSpend32: h('public spend'), walletPublicView32: h('public view'),
+    inputs: [{ publicKey32: ring[2]!.key32, transactionPublicKey32: h('public transaction'), outputIndex: 1, globalIndex: '2', amount: '10000', commitment32: ring[2]!.commitment32,
+      subaddress: { major: 0, minor: 1 }, keyImage32: h('public image'), source: null, ring }], recipient: { address: 'WW', amount: '9000' },
+    change: { address: 'XX', subaddress: { major: 0, minor: 0 } }, feeRate: '1', feeMask: '1', maxFee: '1000', unlockTime: '0', memo: null };
+  const row: WowSpendRecord = { id32: h('public operation'), kind: 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan), preparation: null, signed: null, observation: null,
+    authorityHistory: [{ session32: h('public session'), walletGeneration: 0, providerGeneration: 0, clientGeneration: 0, backendIdentity32: h('public backend'), url: 'https://fixture.invalid', dialect: 'namespaced', fence: h('public fence'), reservationRevision: 1, validUntil: '1999999999' }] };
+  const snapshot: WalletWowLedgerSnapshot = { schema: 1, namespace: wowLedgerNamespace(h('public fingerprint')), genesis: h('public genesis'), revision: 1, fence: h('public fence'), operations: [row] };
+  const recipe = bytes('public dummy recipe, not native encoding'), wire = bytes('public dummy wire, not a transaction');
+  const summary = { schema: 1, algorithm32: plan.algorithm32, namespace32: snapshot.namespace, genesis32: snapshot.genesis, operation32: row.id32, planDigest32: row.planDigest32,
+    walletPublicIdentity32: wowWalletPublicIdentity(plan), completeContext32: h('public complete context'), preparationDigest32: wowSpendPreparationDigest(recipe), unsignedDigest32: h('public unsigned'), fee: '500', keyImages32: [plan.inputs[0]!.keyImage32] };
+  return { snapshot, row, recipe, wire, summary };
+}
+test('Core and Rust consume the same public canonical and domain vectors', async () => {
+  const vector = JSON.parse(await readFile(new URL('../../../../../crates/smirk-wasm/tests/fixtures/wow-spend-canonical-v1.json', import.meta.url), 'utf8'));
+  assert.equal(canonicalJson(vector.contextInput), vector.canonicalContextUtf8);
+  assert.equal(canonicalJson(vector.contextInput.plan), vector.canonicalPlanUtf8);
+  assert.equal(WOW_SPEND_ALGORITHM32, vector.algorithm32);
+  assert.equal(wowLedgerDigest(concatBytes(bytes('Smirk/wallet/WOW/mainnet/spend-plan/v1\0'), bytes(vector.canonicalPlanUtf8))), vector.planDigest32);
+  // The shared fixture explicitly contains dummy bindings, not a valid wallet plan.
+  assert.equal(wowWalletPublicIdentity(vector.contextInput.plan), wowLedgerDigest(concatBytes(bytes('Smirk/wallet/WOW/mainnet/public-identity/v1\0'),
+    hexToBytes(vector.contextInput.plan.walletPublicSpend32), hexToBytes(vector.contextInput.plan.walletPublicView32))));
+  assert.equal(wowSpendPreparationDigest(hexToBytes(vector.publicDummyHex)), vector.publicDummyPreparationDigest32);
+  assert.equal(wowLedgerDigest(hexToBytes(vector.unsignedDummyHex)), vector.unsignedDigest32);
+});
+test('context selects only the exact authenticated ordinary record and copies complete plan bindings', () => {
+  const { snapshot, row } = fixture(); const context = JSON.parse(wowSpendContext(snapshot, row));
+  assert.equal(context.operation32, row.id32); assert.equal(context.namespace32, snapshot.namespace); assert.equal(context.genesis32, snapshot.genesis);
+  assert.deepEqual(context.plan, row.plan); assert.equal(context.walletPublicIdentity32, wowWalletPublicIdentity(row.plan));
+  assert.throws(() => wowSpendContext(snapshot, { ...row, id32: h('other') }));
+  assert.throws(() => wowSpendContext(snapshot, { ...row, plan: { ...row.plan, feeRate: '2' } }));
+});
+test('native summary binds every context identity and rejects extra fields and malformed fees', () => {
+  const { snapshot, row, recipe, summary } = fixture(); assert.ok(Object.isFrozen(validateWowNativeSummary(JSON.stringify(summary), snapshot, row, recipe)));
+  for (const key of ['algorithm32', 'namespace32', 'genesis32', 'operation32', 'planDigest32', 'walletPublicIdentity32', 'preparationDigest32'])
+    assert.throws(() => validateWowNativeSummary(JSON.stringify({ ...summary, [key]: h('changed') }), snapshot, row, recipe));
+  for (const value of [{ ...summary, schema: 2 }, { ...summary, extra: true }, { ...summary, fee: '0500' }, { ...summary, fee: '1001' }, { ...summary, keyImages32: [h('other image')] },
+    { ...summary, completeContext32: '00'.repeat(32) }, { ...summary, unsignedDigest32: 'invalid' }])
+    assert.throws(() => validateWowNativeSummary(JSON.stringify(value), snapshot, row, recipe));
+  assert.throws(() => validateWowNativeSummary(JSON.stringify(summary), snapshot, row, bytes('other recipe')));
+});
+test('native Signed summary binds exact raw bytes and requires txid fields only in signed mode', () => {
+  const { snapshot, row, recipe, wire, summary } = fixture(), signed = { ...summary, txid32: h('public txid'), wireDigest32: wowLedgerDigest(wire) };
+  assert.equal(validateWowNativeSummary(JSON.stringify(signed), snapshot, row, recipe, wire).txid32, signed.txid32);
+  assert.throws(() => validateWowNativeSummary(JSON.stringify(summary), snapshot, row, recipe, wire));
+  assert.throws(() => validateWowNativeSummary(JSON.stringify(signed), snapshot, row, recipe));
+  assert.throws(() => validateWowNativeSummary(JSON.stringify(signed), snapshot, row, recipe, bytes('different')));
+});
+test('Started cannot restart preparation, release a hold, or skip complete preparation', () => {
+  const { row } = fixture(), started = transitionWowSpendRecord(row, 'PreparingStarted');
+  for (const phase of ['Reserved', 'PreparingStarted', 'ReleasedBeforePreparation', 'SigningStarted', 'Signed'] as const)
+    assert.throws(() => transitionWowSpendRecord(started, phase));
+  assert.throws(() => transitionWowSpendRecord(started, 'Prepared'));
+  assert.equal(transitionWowSpendRecord(row, 'ReleasedBeforePreparation').phase, 'ReleasedBeforePreparation');
+});
+test('full preparation survives SigningStarted and Signed; terminal states cannot author again', () => {
+  const { snapshot, row, recipe, wire, summary } = fixture();
+  const prep = { algorithm32: summary.algorithm32, completeContext32: summary.completeContext32, digest32: summary.preparationDigest32, recipeHex: Buffer.from(recipe).toString('hex'), feeAtoms: summary.fee, keyImages: summary.keyImages32, unsignedDigest32: summary.unsignedDigest32 };
+  const started = transitionWowSpendRecord(row, 'PreparingStarted'), prepared = transitionWowSpendRecord(started, 'Prepared', prep), signing = transitionWowSpendRecord(prepared, 'SigningStarted');
+  assert.equal(signing.preparation, prep);
+  const signed = transitionWowSpendRecord(signing, 'Signed', prep, { wireHex: Buffer.from(wire).toString('hex'), txid: h('public txid'), wireDigest32: wowLedgerDigest(wire), preparationDigest32: prep.digest32, attempts: [] });
+  assert.equal(validateWowLedgerSnapshot({ ...snapshot, operations: [signed] }, snapshot.namespace).operations[0]!.phase, 'Signed');
+  for (const terminal of [signed, transitionWowSpendRecord(row, 'ReleasedBeforePreparation')]) for (const phase of ['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'] as const)
+    assert.throws(() => transitionWowSpendRecord(terminal, phase));
+  assert.throws(() => transitionWowSpendRecord(signing, 'Signed', { ...prep, completeContext32: h('changed context') }, signed.signed));
+  const saved = { ...snapshot, operations: [prepared] };
+  assert.throws(() => validateWowNativeSummary(JSON.stringify({ ...summary, completeContext32: h('changed') }), saved, prepared, recipe));
+});

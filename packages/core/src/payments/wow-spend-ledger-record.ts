@@ -144,7 +144,7 @@ export function validateWowSpendPlan(value: unknown): WowSpendPlan {
     || new Set(inputs.map(input => `${input.transactionPublicKey32}:${input.outputIndex}`)).size !== inputs.length) return wowLedgerFail('duplicate_input');
   const total = inputs.reduce((sum, input) => sum + BigInt(input.amount), 0n), recipient = object(v.recipient, ['address', 'amount']);
   const amount = atoms(recipient.amount, true), maxFee = atoms(v.maxFee, true), change = object(v.change, ['address', 'subaddress']);
-  if (total > 0xffff_ffff_ffff_ffffn || total <= BigInt(amount)) return wowLedgerFail('plan_balance');
+  if (total > 0xffff_ffff_ffff_ffffn || total <= BigInt(amount) || BigInt(amount) + BigInt(maxFee) > 0xffff_ffff_ffff_ffffn) return wowLedgerFail('plan_balance');
   return { schema: 1, asset: 'wow', network: 'mainnet', algorithm32: WOW_SPEND_ALGORITHM32,
     walletPublicSpend32: hash(v.walletPublicSpend32), walletPublicView32: hash(v.walletPublicView32), inputs,
     recipient: { address: address(recipient.address), amount }, change: { address: address(change.address), subaddress: subaddress(change.subaddress) },
@@ -228,4 +228,60 @@ export function validateWowLedgerEnvelope(value: unknown, namespace: string): Wa
 export function wowLedgerAad(value: Omit<WalletWowLedgerEnvelope, 'ciphertext'>): Uint8Array {
   const header = { schema: value.schema, namespace: value.namespace, genesis: value.genesis, revision: value.revision, fence: value.fence };
   return encoder.encode('Smirk/wallet/WOW/mainnet/spend-ledger-envelope/v1\0' + canonicalJson(header));
+}
+
+/** Public native context is derived from the authenticated ledger, never caller JSON. */
+export function wowSpendContext(snapshot: WalletWowLedgerSnapshot, row: WowSpendRecord): string {
+  const checked = validateWowLedgerSnapshot(snapshot, snapshot.namespace);
+  const actual = checked.operations.find(value => value.id32 === row.id32);
+  if (!actual || canonicalJson(actual) !== canonicalJson(row)) return wowLedgerFail('operation_binding');
+  return canonicalJson({ schema: 1, algorithm32: WOW_SPEND_ALGORITHM32, namespace32: checked.namespace,
+    genesis32: checked.genesis, operation32: actual.id32, planDigest32: actual.planDigest32,
+    walletPublicIdentity32: wowWalletPublicIdentity(actual.plan), plan: actual.plan });
+}
+export interface WowNativeSummary {
+  readonly schema: 1; readonly algorithm32: string; readonly namespace32: string; readonly genesis32: string;
+  readonly operation32: string; readonly planDigest32: string; readonly walletPublicIdentity32: string;
+  readonly completeContext32: string; readonly preparationDigest32: string; readonly unsignedDigest32: string;
+  readonly fee: string; readonly keyImages32: readonly string[]; readonly txid32?: string; readonly wireDigest32?: string;
+}
+/** Closed summary, including every context/recipe/wire binding, with no recipe decoder. */
+export function validateWowNativeSummary(raw: unknown, snapshot: WalletWowLedgerSnapshot, row: WowSpendRecord,
+  recipe: Uint8Array, wire?: Uint8Array): WowNativeSummary {
+  if (typeof raw !== 'string' || raw.length > 16384) return wowLedgerFail('native_summary_bounds');
+  let input: unknown; try { input = JSON.parse(raw); } catch { return wowLedgerFail('native_summary_schema'); }
+  const fields = ['schema', 'algorithm32', 'namespace32', 'genesis32', 'operation32', 'planDigest32', 'walletPublicIdentity32',
+    'completeContext32', 'preparationDigest32', 'unsignedDigest32', 'fee', 'keyImages32'];
+  if (wire) fields.push('txid32', 'wireDigest32');
+  const v = object(input, fields); wowSpendContext(snapshot, row);
+  if (!(recipe instanceof Uint8Array) || !recipe.length || recipe.length > WOW_LEDGER_MAX_PREPARATION
+    || v.schema !== 1 || v.algorithm32 !== WOW_SPEND_ALGORITHM32 || v.namespace32 !== snapshot.namespace || v.genesis32 !== snapshot.genesis
+    || v.operation32 !== row.id32 || v.planDigest32 !== row.planDigest32 || v.walletPublicIdentity32 !== wowWalletPublicIdentity(row.plan)
+    || v.preparationDigest32 !== wowSpendPreparationDigest(recipe)) return wowLedgerFail('native_summary_binding');
+  const images = array(v.keyImages32, WOW_LEDGER_MAX_INPUTS).map(hash), fee = atoms(v.fee, true);
+  if (images.length !== row.plan.inputs.length || images.some((value, index) => value !== row.plan.inputs[index]!.keyImage32)
+    || BigInt(fee) > BigInt(row.plan.maxFee) || BigInt(fee) + BigInt(row.plan.recipient.amount) > row.plan.inputs.reduce((sum, value) => sum + BigInt(value.amount), 0n))
+    return wowLedgerFail('native_summary_binding');
+  const result: WowNativeSummary = { schema: 1, algorithm32: hash(v.algorithm32), namespace32: hash(v.namespace32), genesis32: hash(v.genesis32),
+    operation32: hash(v.operation32), planDigest32: hash(v.planDigest32), walletPublicIdentity32: hash(v.walletPublicIdentity32),
+    completeContext32: hash(v.completeContext32), preparationDigest32: hash(v.preparationDigest32), unsignedDigest32: hash(v.unsignedDigest32), fee, keyImages32: images };
+  if (row.preparation && (row.preparation.completeContext32 !== result.completeContext32 || row.preparation.digest32 !== result.preparationDigest32
+    || row.preparation.unsignedDigest32 !== result.unsignedDigest32 || row.preparation.feeAtoms !== fee)) return wowLedgerFail('native_preparation_changed');
+  if (wire) {
+    if (!wire.length || wire.length > WOW_LEDGER_MAX_WIRE || v.wireDigest32 !== wowLedgerDigest(wire)) return wowLedgerFail('native_wire_binding');
+    return Object.freeze({ ...result, keyImages32: Object.freeze(images), txid32: hash(v.txid32), wireDigest32: hash(v.wireDigest32) });
+  }
+  return Object.freeze({ ...result, keyImages32: Object.freeze(images) });
+}
+/** The only C1 transitions. Started without a full recipe cannot re-enter preparation. */
+export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPhase,
+  preparation: WowSpendPreparation | null = row.preparation, signed: WowSignedIntent | null = row.signed): WowSpendRecord {
+  const allowed: Record<WowSpendPhase, readonly WowSpendPhase[]> = {
+    Reserved: ['PreparingStarted', 'ReleasedBeforePreparation'], PreparingStarted: ['Prepared'], Prepared: ['SigningStarted'],
+    SigningStarted: ['Signed'], Signed: [], ReleasedBeforePreparation: [],
+  };
+  if (!allowed[row.phase].includes(phase)) return wowLedgerFail('operation_transition');
+  if (phase === 'Prepared' ? !preparation || row.preparation !== null : preparation !== row.preparation) return wowLedgerFail('preparation_transition');
+  if (phase === 'Signed' ? !signed || row.signed !== null : signed !== row.signed) return wowLedgerFail('signed_transition');
+  return { ...row, phase, preparation, signed };
 }
