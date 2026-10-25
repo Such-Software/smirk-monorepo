@@ -189,8 +189,11 @@ globalThis.ledgerFixture = {
    try {await prepareLtcBookInstallation(storage,wallet.fingerprint,permit);refused=false;}catch{}
   }
   const absent=!(await storage.readPresence(key)).present;
-  const oldExports=Object.keys(module).filter(key=>key!=='prepareLtcBookInstallation').every(key=>core[key]===module[key]);
-  return {refused,absent,barrelAbsent:!Object.hasOwn(core,'prepareLtcBookInstallation'),oldExports};
+  const oldExports=['GAP_LIMIT','ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT','btcLtcFreshAddrsEnabled','GapLimitError','UtxoAddressBook',
+   'bip84MasterPath','utxoAddressAt','buildUtxoScanRefs','parseBip84MasterPath','recordUtxoActivity']
+   .every(key=>Object.hasOwn(core,key)&&core[key]===module[key]);
+  const barrelAbsent=['prepareLtcBookInstallation','snapshotLtcBookForBackup'].every(key=>!Object.hasOwn(core,key));
+  return {refused,absent,barrelAbsent,oldExports};
  },
  boot, install, spend, tip, reserve, summary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
  fault(mode, remaining) { fault = { mode, remaining }; return true; }, counts() { return { posts, observedIntent }; },
