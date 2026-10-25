@@ -1023,6 +1023,20 @@ export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventor
   if (!value) return fail('backup_inventory_required');
   value.current(); assertNativeBackupReservation(value.state, descriptor); value.current();
 }
+/** Read-only prefunding predicate. Callers cannot turn this result into a reservation or grant. */
+export function assertNativeBackupUnsignedOperation(operation: Pick<StoredOperation, 'state' | 'attempted' | 'wire' | 'txid' | 'wireDigest' | 'funding'>): void {
+  if (operation.state !== 'ReservedUnsigned' || operation.attempted || operation.wire !== null || operation.txid !== null
+    || operation.wireDigest !== null || operation.funding !== undefined) return fail('backup_funding_already_started');
+}
+/** Only the fixed collector's genuine authenticated inventory may satisfy this boundary. */
+export function assertLtcBackupInventoryUnfunded(inventory: LtcBackupInventory, descriptor: SettlementDescriptor): void {
+  const value = backupInventories.get(inventory);
+  if (!value) return fail('backup_inventory_required');
+  value.current(); assertNativeBackupReservation(value.state, descriptor);
+  const operation = value.state.operations.find(candidate => candidate.id === descriptor.reservationOperation32);
+  if (!operation) return fail('backup_protocol_reservation');
+  assertNativeBackupUnsignedOperation(operation); value.current();
+}
 export interface LtcBackupSnapshotSession {
   assertCurrent(): void;
   read(): Promise<LtcBackupInventory>;

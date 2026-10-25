@@ -1,6 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
-/** Closed foreground owned-journal prerequisite. No app entrypoint imports this module. */
+/** Foreground-owned native swap journals and settlement operations. */
 import { render } from 'preact';
+import { readyBackupMetadata, assertBackupMetadataUnchanged, nativeBackupArtifactSource } from './native-settlement-backup-export';
 import { NativeSwapForeground, NativeSwapForegroundRefusal, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
 import { NativeMakerCoordinator, type NativeMakerPublication, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
@@ -14,6 +15,7 @@ import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
+  collectLeaderSettlementBackupComponents, leaderSettlementBackupSnapshot, canonicalJson, type NativeSettlementBackupBundle,
   type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
 } from '@smirk/core/internal/wallet-authority';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
@@ -1339,10 +1341,23 @@ function confirmSettlementPreparation(session:Session,policyJson:string,relays:r
     [['WOW destination',policy.wowDestination],['Maximum WOW sweep fee',`${amount(policy.wowMaxFee,11)} WOW`],
       ['Confirmations','6 LTC and 10 WOW'],['Offer relays',relays.join(', ')]]);
 }
+/** Reads only the admitted native configuration and actual initialized wallet-module evidence. */
+async function settlementBackupArtifact():Promise<Readonly<{value:NativeSettlementBackupBundle['source'];assertCurrent():void}>> {
+  const [{configuration},wallet]=await Promise.all([import('@smirk/internal/native-swap-product-config'),import('@smirk/wasm')]);
+  const read=()=>{
+    if(!configuration.enabled)return fail('artifact');
+    const proof=wallet.walletWasmArtifactDigest();
+    if(proof.state!=='ready')return fail('artifact');
+    return nativeBackupArtifactSource(configuration.metadata,proof.digest32);
+  };
+  const value=read(),identity=canonicalJson(value);
+  return Object.freeze({value,assertCurrent(){if(canonicalJson(read())!==identity)return fail('artifact');}});
+}
 type NativeSettlement=InstanceType<(Awaited<ReturnType<typeof artifact>>)['PlatformLeaderSettlement']>;
 export interface OwnedSettlementHandle {
   metadata():string;
   registerWowWatch():Promise<string>;
+  exportReadyBackup():Promise<Uint8Array>;
   fundLock():Promise<{ok:boolean;txid:string;error?:string}>;
   retryFundingIntent():Promise<{ok:boolean;txid:string;error?:string}>;
   observeWowDeposit(transaction:string):Promise<string>;
@@ -1368,10 +1383,16 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   const own=<T,>(work:()=>Promise<T>):Promise<T>=>{
-    const task=Promise.resolve().then(()=>{if(closed)return fail('wallet');return work();});
-    operations.add(task);void task.then(()=>operations.delete(task),()=>operations.delete(task));return task;
+    const task=Promise.resolve().then(()=>{if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');return work();});
+    const settled=()=>{
+      operations.delete(task);
+      // Retirement cannot join the export task until that task has settled.
+      if(retirementFailed)void closeOwned().catch(()=>{retirementFailed=true;});
+    };
+    operations.add(task);void task.then(settled,settled);return task;
   };
   const current=()=>{
+    if(retirementFailed)return fail('retirement');
     if(closed)return fail('wallet');walletKeystore.assertUnlockedWallet(original.wallet);
     const value=settlementMetadata(native.metadata());
     if(value.session32!==expected.session32||value.graphDigest32!==expected.graphDigest32)return fail('storage');
@@ -1447,6 +1468,61 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   return Object.freeze({
     metadata:()=>{current();return native.metadata();},
     registerWowWatch:()=>own(()=>run('register-wow-watch',cap=>native.registerWowWatch(cap))),
+    /** Original prefunding archive only. File durability, isolated restore and funding admission are separate. */
+    exportReadyBackup:()=>own(async()=>{
+      if(busy||closed)return fail('busy');if(!canFund)return fail('capability');busy=true;
+      let codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>|undefined;
+      let staged=false,stageUntil:number|undefined,stageMono:number|undefined,archive:Uint8Array|undefined,primary:ProtocolOwnerRefusal|undefined,cleanupFailed=false;
+      let finalCheck:(()=>void)|undefined;
+      try{
+        current();foreground();original.checkOwner();
+        if(!(original.wallet.seed instanceof Uint8Array)||original.wallet.seed.length!==64)return fail('wallet');
+        const initial=readyBackupMetadata(native.metadata()),scope=original.foregroundEpoch.capture();
+        const source=await settlementBackupArtifact();
+        const check=()=>{
+          current();scope.assertCurrent();foreground();original.checkOwner();source.assertCurrent();
+          assertBackupMetadataUnchanged(initial,native.metadata());
+          if(stageUntil!==undefined&&(clock()>=stageUntil*1000||stageMono===undefined||performance.now()-stageMono>=30000))return fail('clock');
+          if(staged)original.assertStage('export-ready-backup',initial.capsuleDigest32);
+        };
+        check();
+        await settlementConfirmation(original,'Save swap recovery backup',
+          'Create an encrypted backup for this unfunded swap. Save it privately. A separate restore check is required before funding.',
+          [['Swap',initial.session32],['Funding transaction',initial.unsignedLockTxid],['Backend',api.getBaseUrl()]]);
+        check();
+        await authorizeSwapSettlement(original.wallet,'Create the encrypted recovery backup for this swap.',scope.signal);check();
+        stageMono=performance.now();stageUntil=original.beginStage('export-ready-backup',initial.capsuleDigest32);staged=true;
+        original.consumeStage('export-ready-backup',initial.capsuleDigest32);check();
+        await original.releaseLedger();check();
+        await original.drain();check();
+        codec=await walletKeystore.captureNativeSettlementBackupCodec(original.wallet);check();codec.assertCurrent();
+        const reference=await collectLeaderSettlementBackupComponents(host);check();codec.assertCurrent();
+        const snapshot=leaderSettlementBackupSnapshot(reference);check();
+        const bundle:NativeSettlementBackupBundle={schema:1,kind:'ready-maker-backup',fingerprint:original.wallet.fingerprint,
+          selected:snapshot.selected,source:source.value,nativeMetadata:initial,components:snapshot.components};
+        archive=codec.seal(bundle);check();codec.assertCurrent();
+        finalCheck=check;
+      }catch(error){primary=refusal(error);}
+      finally{
+        try{codec?.close();}catch{cleanupFailed=true;}
+        // Closing the codec is observable; recheck the full native snapshot before ending the stage.
+        if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
+        try{if(staged)original.endStage();}catch{cleanupFailed=true;}
+        staged=false;
+        if(!primary&&!cleanupFailed)try{finalCheck?.();}catch(error){primary=refusal(error);}
+        busy=false;
+      }
+      if(cleanupFailed){
+        retirementFailed=true;archive?.fill(0);
+        const error=new ProtocolOwnerRefusal('retirement');
+        if(primary)Object.defineProperty(error,'primaryCause',{value:primary.cause,enumerable:true});
+        throw error;
+      }
+      if(primary){archive?.fill(0);throw primary;}
+      if(!archive)return fail('storage');
+      return archive;
+    }),
+
     observeWowDeposit:(transaction:string)=>{h32(transaction);return own(()=>run('observe-wow',cap=>native.admitObservedWowDeposit(cap,transaction),transaction));},
     publishMsg4:(retry=false)=>own(()=>run('publish-msg4',cap=>native.publishCachedMsg4(cap,retry))),
     releaseMsg5:(retry=false)=>own(()=>run('release-msg5',cap=>native.releaseCachedMsg5(cap,retry))),

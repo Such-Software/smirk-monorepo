@@ -1,6 +1,6 @@
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
-import { assertLtcBackupInventoryAssociation, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
+import { assertLtcBackupInventoryUnfunded, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { backupFail, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, type NativeSettlementBackupComponents } from './settlement-backup';
 import { sha256 } from '@noble/hashes/sha256';
@@ -928,7 +928,7 @@ function settlementRelaySnapshot(input:readonly string[]):readonly string[] {
 const backupComponentRefs = new WeakMap<NativeSettlementBackupComponentRef, {
   host: NativeSettlementHost; checkpoint: string; originalV6: Uint8Array; components: NativeSettlementBackupComponents;
 }>();
-/** No caller descriptor, metadata, namespace, callback or historical host may select a backup case. */
+/** Fixed prefunding capture. No caller descriptor, metadata, namespace or historical host selects the case. */
 export async function collectLeaderSettlementBackupComponents(host: NativeSettlementHost): Promise<NativeSettlementBackupComponentRef> {
   const state = settlementOwner(host), original = state.original, terms = original?.leader?.trade;
   if (!original || !terms?.recoveryCatalog || !original.recoveryReadyAcknowledged || !original.recoveryReady
@@ -958,7 +958,7 @@ export async function collectLeaderSettlementBackupComponents(host: NativeSettle
     const collect = async (): Promise<NativeSettlementBackupComponents> => {
       current(); inventory!.assertCurrent();
       const ltc = await inventory!.read(); current();
-      assertLtcBackupInventoryAssociation(ltc, descriptor);
+      assertLtcBackupInventoryUnfunded(ltc, descriptor);
       const catalogRows = await catalog.snapshotCiphertextsForBackup(); current();
       if (catalogRows.locators.length !== 1 || catalogRows.locators[0]!.id !== descriptor.readyLocatorId) return backupFail('additional_catalog_case');
       const locator = await catalog.read(descriptor.readyLocatorId); current();
@@ -1003,7 +1003,10 @@ export async function collectLeaderSettlementBackupComponents(host: NativeSettle
   }
 }
 /** Relative fixed controller consumer only. These are ciphertext components, never native effects or an admission. */
-export function leaderSettlementBackupComponents(reference: NativeSettlementBackupComponentRef): NativeSettlementBackupComponents {
+export function leaderSettlementBackupSnapshot(reference: NativeSettlementBackupComponentRef): Readonly<{
+  selected: Readonly<{ caseId: string; descriptorJson: string; descriptorDigest32: string; locatorId: string; protocolNamespace32: string }>;
+  components: NativeSettlementBackupComponents;
+}> {
   const saved = backupComponentRefs.get(reference);
   if (!saved) return backupFail('components_required');
   const current = () => {
@@ -1013,7 +1016,15 @@ export function leaderSettlementBackupComponents(reference: NativeSettlementBack
       || !sameBytes(state.original.readbackDigest, saved.originalV6) || !sameBytes(state.original.committedDigest, saved.originalV6)) return backupFail('changed');
     state.runtime.observe(); return state;
   };
-  const state = current(), components = backupComponents(saved.components, state.wallet.fingerprint);
-  if (current() !== state) return backupFail('changed');
-  return components;
+  const state = current(), descriptorJson = state.descriptorJson, descriptor = validateSettlementDescriptor(descriptorJson);
+  const recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const components = backupComponents(saved.components, state.wallet.fingerprint);
+  const selected = Object.freeze({ caseId: state.id, descriptorJson, descriptorDigest32: bytesToHex(sha256(new TextEncoder().encode(descriptorJson))),
+    locatorId: descriptor.readyLocatorId, protocolNamespace32: recovery.protocolNamespace32 });
+  if (current() !== state || state.descriptorJson !== descriptorJson) return backupFail('changed');
+  return Object.freeze({ selected, components });
+}
+/** Ciphertext-only compatibility projection, with the same genuine-reference checks. */
+export function leaderSettlementBackupComponents(reference: NativeSettlementBackupComponentRef): NativeSettlementBackupComponents {
+  return leaderSettlementBackupSnapshot(reference).components;
 }

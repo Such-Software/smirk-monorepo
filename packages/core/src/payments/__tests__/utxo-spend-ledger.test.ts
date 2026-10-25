@@ -13,7 +13,7 @@ import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCac
 import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
 import { UtxoAddressBook, snapshotLtcBookForBackup } from '../../utxo-addressbook';
-import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, assertNativeBackupUnsignedOperation, assertLtcBackupInventoryUnfunded, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
@@ -253,4 +253,15 @@ test('backup address book retains explicit presence and rejects getters rather t
     get changeUsedHigh() { touched = true; throw new Error('PRIVATE_CANARY'); } });
   await assert.rejects(snapshotLtcBookForBackup(storage, fingerprint), error => error instanceof LtcLedgerRefusal && !error.message.includes('PRIVATE_CANARY'));
   assert.equal(touched, false);
+});
+
+test('prefunding backup refuses every retained intent, signed wire and funding attachment', () => {
+  const unsigned = { state: 'ReservedUnsigned' as const, attempted: false, wire: null, txid: null, wireDigest: null };
+  assert.doesNotThrow(() => assertNativeBackupUnsignedOperation(unsigned));
+  for (const state of ['ExactBroadcastIntent', 'Submitted', 'Unknown', 'Consumed', 'ReleasedBeforeIntent'] as const)
+    assert.throws(() => assertNativeBackupUnsignedOperation({ ...unsigned, state }));
+  for (const changed of [{ ...unsigned, attempted: true }, { ...unsigned, wire: '00' }, { ...unsigned, txid: 'ab'.repeat(32) },
+    { ...unsigned, wireDigest: 'cd'.repeat(32) }, { ...unsigned, funding: { capsuleDigest32: 'ab'.repeat(32), authorityHistory32: 'cd'.repeat(32), unsignedLockTxid: 'ef'.repeat(32) } }])
+    assert.throws(() => assertNativeBackupUnsignedOperation(changed));
+  assert.throws(() => assertLtcBackupInventoryUnfunded({} as never, {} as never));
 });

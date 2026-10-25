@@ -3,7 +3,7 @@ import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, createProtocolFollowerSibling, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
-  collectLeaderSettlementBackupComponents, leaderSettlementBackupComponents, registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+  collectLeaderSettlementBackupComponents, leaderSettlementBackupComponents, leaderSettlementBackupSnapshot, registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
 function make(generation = 1n) {
@@ -273,5 +273,6 @@ test('backup component labels or an ordinary protocol owner cannot select an ori
   for (const candidate of [{ type: 'native-leader-settlement-host' }, original.host, { ...original.host }, null])
     await assert.rejects(collectLeaderSettlementBackupComponents(candidate as never));
   assert.throws(() => leaderSettlementBackupComponents({ type: 'native-settlement-backup-components' }));
+  assert.throws(() => leaderSettlementBackupSnapshot({ type: 'native-settlement-backup-components' }));
   await quiesceAndRelease(original.host, 0n);
 });

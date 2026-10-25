@@ -46,3 +46,7 @@ export { settlementBackendIdentity } from '../swaps/basicswap/settlement-runtime
 export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, assertDistinctWowSweepSource } from '../payments/wow-spend-ledger';
 export type { WowSpendAdmission } from '../payments/wow-spend-ledger';
 export { WowLedgerRefusal } from '../payments/wow-spend-ledger-record';
+
+export { collectLeaderSettlementBackupComponents, leaderSettlementBackupSnapshot } from '../swaps/basicswap/protocol-bridge-host';
+export { backupMetadata, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM } from '../swaps/basicswap/settlement-backup';
+export type { NativeSettlementBackupBundle, NativeSettlementBackupMetadata } from '../swaps/basicswap/settlement-backup';

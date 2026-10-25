@@ -203,6 +203,8 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
  const source=resolve(root,'packages/extension/src/popup/protocol-owner.tsx');
  const before=await readFile(source),directory=await mkdtemp(join(homedir(),'Build','smirk-maker-policy-read-'));
  try{
+  // Public metadata from reviewed combined artifact R2, used only in missing-host refusal tests.
+  const backupArtifactMetadata={"schema":1,"selector":"browser-funded-leader,browser-owned-follower","bindingsVersion":"0.2.121","buildSourceCommit":"51b989ed105a310e1d5269440f38fd6f0ff05a65","admissionSha256":"ba5c648770e58a00564a49ed0b79ad11d6433f27c1ebfd02d3b7eb3ae0afeb03","sourceManifestSha256":"ed198d6a4da113d0a78c83a2fae1bb8d0c22e4ee652d52aab4c8047003d75262","qualificationSha256":"3e883b860fb86737ce3234e76400382cd6d4af8218bfede79c454a20b98d1005","moduleSha256":"e0dad51405535c884894508ab5f5f683ae25a1eb87f66bbc8c932050610809e1","wasmSha256":"d27f4f835847de473d8e9d3e102e0e5956ff746bb1bbcf2964b42f7cad49ad60","wasmBytes":5548337};
   const entry=`
 import assert from 'node:assert/strict';import{readFile}from'node:fs/promises';import{randomBytes}from'node:crypto';
 const area=()=>{const values=new Map();return{async get(keys){return Object.fromEntries((keys===null?[...values.keys()]:typeof keys==='string'?[keys]:keys??[]).filter(k=>values.has(k)).map(k=>[k,values.get(k)]));},async set(items){for(const[k,v]of Object.entries(items))values.set(k,v);},async remove(keys){for(const k of typeof keys==='string'?[keys]:keys)values.delete(k);}};};
@@ -213,8 +215,10 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  const {walletKeystore,storage}=await import(${JSON.stringify(resolve(root,'packages/extension/src/popup/singletons.ts'))});
  cleanupWallet=walletKeystore;
  const owner=await import(${JSON.stringify(source)});
- await wasm.initialize(await readFile(process.argv[2]));
- const wallet=await walletKeystore.createWallet({mnemonic:core.generateMnemonicPhrase(),password:randomBytes(32).toString('hex'),iterations:1000});
+ await wasm.initializeWithArtifactDigest(await readFile(process.argv[2]));
+ assert.equal(wasm.walletWasmArtifactDigest().state,'ready');
+ const password=randomBytes(32).toString('hex');
+ const wallet=await walletKeystore.createWallet({mnemonic:core.generateMnemonicPhrase(),password,iterations:1000});
  const url='https://maker-source.example.invalid/api/v1';core.api.setBaseUrl(url);core.api.setWalletApiStyle('namespaced');await core.writeBackendConfig(storage,{url,apiStyle:'namespaced',chosenAt:Date.now()});
  let mode='positive',calls=0,entered,release;
  const response=(input,value,status=200)=>{const r=new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});Object.defineProperty(r,'url',{value:String(input)});return r;};
@@ -247,6 +251,18 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const pending=owner.fixtureRetire(session,native,undefined),outcome=fault==='none'?pending:assert.rejects(pending,e=>e.cause==='retirement');
   releaseNative();await Promise.resolve();assert.equal(frees,0);releaseStore();await Promise.resolve();assert.equal(frees,0);releaseSession();await outcome;assert.equal(frees,1);assert.equal(earlyFree,false);
  }
+ phase='backup-refusals';
+ for(const historical of [true,false]){
+  current=await create();current.session.endStage();const readCalls=calls;let freed=0,watchCalls=0;
+  const future=String(Math.floor(Date.now()/1000)+600);
+  const metadata=JSON.stringify({schema:1,tag:'leader-settlement',session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),preparationDigest32:'23'.repeat(32),capsuleDigest32:'33'.repeat(32),checkpointDigest32:'34'.repeat(32),checkpointRevision:'1',unsignedLockTxid:'44'.repeat(32),fundingReady:false,fundingObserved:false,watchAcknowledged:false,messageExpiresAt:{msg4:future,msg5:future},fundingValidUntil:future,wowWatchAddress:'W'.repeat(97),wowRestoreOrigin:'100',effects:['msg4','msg5','refund','refund-spend'].map((kind,n)=>({kind,digest32:(n+10).toString(16).padStart(2,'0').repeat(32),attempts:0,state:'prepared'}))});
+  const native={metadata(){return metadata;},registerWowWatch(){watchCalls++;throw Error('Watch must not be started by export');},async close(){},free(){freed++;}};
+  // No host or native authority is fabricated; both refusals precede collection/artifact lookup.
+  const handle=owner.fixtureOwned(native,undefined,current.session,!historical);
+  await assert.rejects(handle.exportReadyBackup(),e=>e.cause===(historical?'capability':'storage'));
+  assert.equal(watchCalls,0);assert.equal(calls,readCalls);assert.equal(document.body?.childNodes?.length??0,0);
+  await assert.rejects(handle.close(),e=>e.cause==='retirement');assert.equal(freed,1);
+ }
  phase='owned-retirement';
  for(const fault of ['none','dispose','native','free']){
   current=await create();const original=current.session,dispose=original.dispose,storageGet=storage.get.bind(storage);
@@ -265,6 +281,51 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   releaseNative();await Promise.resolve();assert.equal(frees,0);releaseCapture();await rejected;await retired;
   assert.equal(frees,1);assert.equal(earlyFree,false);assert.equal(previewCalls,0);assert.equal(watchCalls,0);assert.equal(calls,readCalls);storage.get=storageGet;
  }
+ phase='backup-owned-cleanup';
+ {
+  const mini=await import(${JSON.stringify(resolve(root,'packages/ui/src/components/__tests__/mini-dom.ts'))});
+  const restoreMini=mini.installMiniDom(),body=mini.miniDocument.createElement('body'),oldElement=globalThis.HTMLElement;
+  globalThis.document={...mini.miniDocument,body,visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}};
+  globalThis.HTMLElement=mini.MiniElement;mini.MiniElement.prototype.focus=()=>{};
+  const control=async id=>{for(let n=0;n<200;n++){const node=mini.byTestId(body,id);if(node)return node;await new Promise(r=>setTimeout(r,5));}throw Error('Backup confirmation control missing');};
+  const approve=async()=>{
+   mini.click(await control('settlement-approve'));const input=await control('operation-password');input.value=password;
+   const event={type:'input',target:input,currentTarget:input,preventDefault(){},stopPropagation(){}};
+   for(const listener of input.listeners.get('input')??[])listener.call(input,event);
+   await new Promise(r=>setTimeout(r,0));let form=input.parentNode;while(form&&form.localName!=='form')form=form.parentNode;assert(form);
+   for(const listener of form.listeners.get('submit')??[])listener.call(form,{...event,type:'submit',currentTarget:form});
+  };
+  try{
+   for(const fault of ['held-capture-close','codec-close']){
+    current=await create();current.session.endStage();let frees=0,nativeClosed=false,operationDone=false,earlyFree=false,codecClosed=0,archiveExposed=false;
+    const future=String(Math.floor(Date.now()/1000)+600),metadata=JSON.stringify({schema:1,tag:'leader-settlement',session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),preparationDigest32:'23'.repeat(32),capsuleDigest32:'33'.repeat(32),checkpointDigest32:'34'.repeat(32),checkpointRevision:'1',unsignedLockTxid:'44'.repeat(32),fundingReady:false,fundingObserved:false,watchAcknowledged:true,messageExpiresAt:{msg4:future,msg5:future},fundingValidUntil:future,wowWatchAddress:'W'.repeat(97),wowRestoreOrigin:'100',effects:['msg4','msg5','refund','refund-spend'].map((kind,n)=>({kind,digest32:(n+10).toString(16).padStart(2,'0').repeat(32),attempts:0,state:'prepared'}))});
+    const native={metadata(){return metadata;},async close(){nativeClosed=true;},free(){frees++;earlyFree=!nativeClosed||!operationDone;}};
+    const handle=owner.fixtureOwned(native,undefined,current.session,true),captureCodec=walletKeystore.captureNativeSettlementBackupCodec.bind(walletKeystore);
+    let releaseCapture,entered;const captureBegan=new Promise(r=>{entered=r;}),gate=new Promise(r=>{releaseCapture=r;});
+    walletKeystore.captureNativeSettlementBackupCodec=async w=>{
+     const actual=await captureCodec(w);entered();if(fault==='held-capture-close')await gate;
+     return Object.freeze({...actual,close(){codecClosed++;actual.close();if(fault==='codec-close')throw Error('Controlled codec retirement');}});
+    };
+    let operation;
+    try{
+     operation=handle.exportReadyBackup();operation.then(()=>{archiveExposed=true;operationDone=true;},()=>{operationDone=true;});
+     const rejected=assert.rejects(operation,e=>e.cause===(fault==='codec-close'?'retirement':'wallet')&&(fault!=='codec-close'||e.primaryCause==='storage'));
+     await approve();await captureBegan;
+     if(fault==='held-capture-close'){
+      const closing=handle.close(),refused=assert.rejects(closing,e=>e.cause==='retirement');
+      await Promise.resolve();assert.equal(frees,0);releaseCapture();await rejected;await refused;
+     }else{
+      await rejected;await assert.rejects(handle.close(),e=>e.cause==='retirement');
+     }
+     assert.equal(archiveExposed,false);assert.equal(codecClosed,1);assert.equal(frees,1);assert.equal(earlyFree,false);
+     assert.equal(body.childNodes.length,0);
+    }finally{
+     releaseCapture();walletKeystore.captureNativeSettlementBackupCodec=captureCodec;
+     await operation?.catch(()=>{});await handle.close().catch(()=>{});
+    }
+   }
+  }finally{restoreMini();globalThis.HTMLElement=oldElement;}
+ }
  phase='source-aba';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));mode='pending';let began=new Promise(resolve=>{entered=resolve;});
  let pending=owner.fixtureTip(current.session,current.grant);await began;core.api.setBaseUrl('https://other-source.example.invalid/api/v1');core.api.setBaseUrl(url);release();finishFetch=undefined;await assert.rejects(pending);current.session.dispose();await current.session.drain();
  phase='foreground-drain';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));began=new Promise(resolve=>{entered=resolve;});
@@ -279,7 +340,10 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
 finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drain();await cleanupWallet?.lock();}catch{process.exitCode=3;}}
 `;
   const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
-   external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'private-maker-read-test',setup(builder){builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
+   external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'private-maker-read-test',setup(builder){
+    builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
+    builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
+    builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
     assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned};\n',loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
