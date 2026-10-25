@@ -888,8 +888,13 @@ function App() {
     nativeUnlockAbort.current = controller; nativeUnlockIntent.current = intentAtStart;
     const token = ++nativeUnlockEpoch.current, selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     const check = () => {
-      let current: UnlockedWallet | null = null; try { current = walletKeystore.getUnlocked(); } catch { /* Locked absence. */ }
-      if (current !== originActual || walletKeystore.captureSessionGeneration() !== originGeneration || !nativeAppAlive.current || controller.signal.aborted || token !== nativeUnlockEpoch.current || walletStateRef.current !== origin || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The native full unlock was canceled or its original context changed.');
+      // The genuine permit checks cold cached-null custody and resources before
+      // installation. getUnlocked() revokes those resources on locked absence.
+      let sameCustody = true;
+      if (originActual !== null) {
+        try { sameCustody = walletKeystore.getUnlocked() === originActual; } catch { sameCustody = false; }
+      }
+      if (!sameCustody || walletKeystore.captureSessionGeneration() !== originGeneration || !nativeAppAlive.current || controller.signal.aborted || token !== nativeUnlockEpoch.current || walletStateRef.current !== origin || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The native full unlock was canceled or its original context changed.');
     };
     try {
       check();
