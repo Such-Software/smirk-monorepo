@@ -1,0 +1,125 @@
+import {useLayoutEffect,useRef,useState} from 'preact/hooks';
+import {Button} from './Button';
+import type {NativeSwapNotice} from './NativeSwapMaker';
+
+export type NativeSwapEffectKind='msg4'|'msg5'|'refund'|'refund-spend'|'wow-sweep';
+export type NativeSwapEffectState='prepared'|'intent'|'submitted'|'unknown'|'confirmed';
+export interface NativeSwapSettlementMetadata {
+ readonly schema:1;readonly tag:'leader-settlement';readonly session32:string;readonly graphDigest32:string;readonly preparationDigest32:string;
+ readonly capsuleDigest32:string;readonly checkpointDigest32:string;readonly unsignedLockTxid:string;readonly checkpointRevision:string;
+ readonly fundingReady:false;readonly fundingObserved:boolean;readonly watchAcknowledged:boolean;
+ readonly messageExpiresAt:Readonly<{msg4:string;msg5:string}>;readonly fundingValidUntil:string;readonly wowWatchAddress:string;readonly wowRestoreOrigin:string;
+ readonly effects:readonly Readonly<{kind:NativeSwapEffectKind;digest32:string;attempts:number;state:NativeSwapEffectState}>[];
+}
+export type NativeSwapSettlementReason=NativeSwapNotice|'not-admitted'|'historical-only'|'source-unknown'|'backup-required'|'monitor-required'|'not-prepared';
+export type NativeSwapSettlementResult=Readonly<{state:'ready';value:NativeSwapSettlementMetadata}>|Readonly<{state:'pending'}>|Readonly<{state:'unavailable';reason:NativeSwapSettlementReason}>;
+export type NativeSwapSettlementRequest=
+ |Readonly<{action:'register-wow-watch'|'fund-lock'|'retry-funding-intent'|'prepare-wow-sweep'}>
+ |Readonly<{action:'observe-wow';transaction32:string}>
+ |Readonly<{action:'publish-msg4'|'release-msg5';retry:boolean}>
+ |Readonly<{action:'publish-recovery';kind:'refund'|'refund-spend'|'wow-sweep';retry:boolean}>;
+export type NativeSwapSettlementActionName=Exclude<NativeSwapSettlementRequest['action'],'publish-recovery'>|`publish-recovery:${'refund'|'refund-spend'|'wow-sweep'}`;
+type Callback=()=>void|Promise<void>;
+export interface NativeSwapSettlementProps {
+ readonly scopeKey:string;readonly revision:number;readonly metadata:NativeSwapSettlementResult;readonly backendLabel:string;
+ readonly busy:boolean;readonly foregroundSuspended:boolean;readonly enabledActions?:readonly NativeSwapSettlementActionName[];
+ readonly refusalReasons?:Readonly<Partial<Record<NativeSwapSettlementActionName,NativeSwapSettlementReason>>>;
+ readonly wowTransaction32?:string;readonly onWowTransactionChange?:(candidate:string)=>void;
+ readonly onAction?:(request:NativeSwapSettlementRequest)=>void|Promise<void>;
+ readonly onRefresh?:Callback;readonly onCloseView?:Callback;readonly onResumeForeground?:Callback;readonly notice?:NativeSwapSettlementReason;
+}
+const kinds:readonly string[]=['msg4','msg5','refund','refund-spend','wow-sweep'];
+const hex=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
+const integer=(value:unknown):value is string=>typeof value==='string'&&/^[1-9][0-9]{0,19}$/.test(value)&&BigInt(value)<=0xffff_ffff_ffff_ffffn;
+function valid(value:NativeSwapSettlementMetadata):boolean {
+ try{return Boolean(value)&&value.schema===1&&value.tag==='leader-settlement'&&value.fundingReady===false
+  &&[value.session32,value.graphDigest32,value.preparationDigest32,value.capsuleDigest32,value.checkpointDigest32,value.unsignedLockTxid].every(hex)
+  &&[value.checkpointRevision,value.fundingValidUntil,value.wowRestoreOrigin,value.messageExpiresAt.msg4,value.messageExpiresAt.msg5].every(integer)
+  &&typeof value.fundingObserved==='boolean'&&typeof value.watchAcknowledged==='boolean'&&typeof value.wowWatchAddress==='string'
+  &&value.wowWatchAddress.length>0&&value.wowWatchAddress.length<=256&&/^[A-Za-z0-9]+$/.test(value.wowWatchAddress)
+  &&Array.isArray(value.effects)&&value.effects.length<=5&&new Set(value.effects.map(effect=>effect.kind)).size===value.effects.length
+  &&value.effects.every(effect=>kinds.includes(effect.kind)&&hex(effect.digest32)&&Number.isSafeInteger(effect.attempts)&&effect.attempts>=0&&effect.attempts<=0xffff_ffff
+   &&['prepared','intent','submitted','unknown','confirmed'].includes(effect.state));}catch{return false;}
+}
+const reasons:Record<NativeSwapSettlementReason,string>={
+ canceled:'The action was canceled. Review the current state before continuing.',changed:'The wallet, backend or swap context changed.',expired:'The relevant deadline expired. Retain the recovery data.',locked:'A full wallet unlock is required before financial continuation.',unavailable:'This action is unavailable; its outcome is not known.', 'outcome-unknown':'The outcome is unknown. Retain exact messages, transactions and recovery data.',
+ 'not-admitted':'This action has not been enabled for the current swap and surface.', 'historical-only':'New initial funding is unavailable in a historical recovery session.', 'source-unknown':'Current chain observations are unavailable or stale.', 'backup-required':'Verified recovery backup is required before funding.', 'monitor-required':'A monitoring arrangement is required before funding.', 'not-prepared':'The exact recovery preparation is not available.',
+};
+const states:Record<NativeSwapEffectState,string>={prepared:'Prepared locally',intent:'Exact intent recorded',submitted:'Submitted, not confirmed',unknown:'Outcome unknown',confirmed:'Confirmation recorded; swap completion is not established'};
+const control=(request:NativeSwapSettlementRequest):NativeSwapSettlementActionName=>request.action==='publish-recovery'?`publish-recovery:${request.kind}`:request.action;
+/** Public snapshot and explicit requests only. This component never reads a native handle or polls. */
+export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
+ const latest=useRef(props);latest.current=props;const renderIdentity=useRef<object>();const identity={};renderIdentity.current=identity;
+ const alive=useRef(true),pending=useRef<{scope:string;token:object}|null>(null),navigation=useRef<{scope:string;token:object}|null>(null);
+ const [tick,refresh]=useState(0),[failure,setFailure]=useState<{scope:string;revision:number}|null>(null);void tick;
+ useLayoutEffect(()=>{alive.current=true;return()=>{alive.current=false;renderIdentity.current=undefined;};},[]);
+ const context=props.scopeKey.length>0&&props.scopeKey.length<=512&&Number.isSafeInteger(props.revision)&&props.revision>=0;
+ const malformed=props.metadata.state==='ready'&&!valid(props.metadata.value);
+ const metadata=props.metadata.state==='ready'&&!malformed?props.metadata.value:null;
+ const busy=props.busy||pending.current?.scope===props.scopeKey||navigation.current?.scope===props.scopeKey;
+ const permitted=(request:NativeSwapSettlementRequest,current=props)=>{
+  const name=control(request);return current.metadata.state==='ready'&&valid(current.metadata.value)&&!current.busy&&!current.foregroundSuspended
+   &&Boolean(current.onAction)&&Boolean(current.enabledActions?.includes(name))&&!current.refusalReasons?.[name]
+   &&(request.action!=='observe-wow'||hex(request.transaction32));
+ };
+ const stillRendered=()=>alive.current&&renderIdentity.current===identity&&latest.current.scopeKey===props.scopeKey&&latest.current.revision===props.revision;
+ const run=(callback:Callback|undefined,enabled:boolean,navigate=false,check:()=>boolean=()=>true)=>{
+  if(!context||!callback||!enabled||!stillRendered()||(!navigate&&(props.busy||pending.current?.scope===props.scopeKey))||(navigate&&navigation.current?.scope===props.scopeKey))return;
+  const token={};if(navigate)navigation.current={scope:props.scopeKey,token};else pending.current={scope:props.scopeKey,token};refresh(n=>n+1);
+  void Promise.resolve().then(()=>{
+   if(!alive.current||latest.current.scopeKey!==props.scopeKey||latest.current.revision!==props.revision||!check())return;
+   return callback();
+  }).catch(()=>{if(alive.current&&latest.current.scopeKey===props.scopeKey&&latest.current.revision===props.revision)setFailure({scope:props.scopeKey,revision:props.revision});})
+   .finally(()=>{if(navigate){if(navigation.current?.token===token)navigation.current=null;}else if(pending.current?.token===token)pending.current=null;
+    if(alive.current&&latest.current.scopeKey===props.scopeKey)refresh(n=>n+1);});
+ };
+ const action=(id:string,label:string,request:NativeSwapSettlementRequest)=>{
+  const name=control(request),enabled=context&&permitted(request),reason=props.refusalReasons?.[name];
+  return <div><Button testid={`native-settlement-${id}`} variant="secondary" disabled={!enabled||busy} onClick={()=>run(props.onAction?()=>props.onAction!(Object.freeze({...request})):undefined,enabled,false,()=>permitted(request,latest.current))}>{label}</Button>
+   {!enabled&&<p>{reason?reasons[reason]:reasons['not-admitted']}</p>}</div>;
+ };
+ const effect=(kind:NativeSwapEffectKind)=>metadata?.effects.find(value=>value.kind===kind);
+ const retry=(kind:NativeSwapEffectKind)=>{const value=effect(kind);return Boolean(value&&(value.state!=='prepared'||value.attempts>0));};
+ const candidate=props.wowTransaction32??'',localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
+ return <section data-testid="native-swap-settlement" style={{display:'flex',flexDirection:'column',gap:12}}>
+  <h2>Swap settlement and recovery</h2><p>Selected backend: {props.backendLabel||'Not selected'}</p>
+  <p>This swap relies on the selected backend's chain view. Its observations are not independent consensus verification.</p>
+  {props.metadata.state==='pending'&&<p role="status">Settlement preparation is incomplete. This record cannot authorize funding or recovery effects.</p>}
+  {props.metadata.state==='unavailable'&&<p role="alert">Settlement status is unknown. {reasons[props.metadata.reason]}</p>}
+  {malformed&&<p role="alert">Settlement metadata is invalid. Its status is unknown.</p>}
+  {props.notice&&<p role="alert">{reasons[props.notice]}</p>}
+  {localFailure&&!props.notice&&<p role="alert">The action did not complete. Its outcome is unknown; review the current state.</p>}
+  {props.foregroundSuspended&&<div><p role="status">Swap actions paused. Resume explicitly when ready.</p><Button testid="native-settlement-resume" variant="secondary" disabled={!context||busy||!props.onResumeForeground}
+   onClick={()=>run(props.onResumeForeground,props.foregroundSuspended, false,()=>latest.current.foregroundSuspended&&!latest.current.busy)}>Resume swap actions</Button></div>}
+  {busy&&<p role="status">An explicit action is in progress.</p>}
+  {metadata&&<div>
+   <p>Recovery data is available. This alone does not prove funding or completion.</p>
+   <p>{metadata.watchAcknowledged?'Joint-address watch registration acknowledged.':'No watch registration acknowledgement in this snapshot.'} A registered watch does not guarantee monitoring while the wallet is closed or suspended.</p>
+   <p>{metadata.fundingObserved?'The selected backend reports funding observation. This is not independent confirmation.':'No funding observation is recorded in this snapshot. This does not prove absence.'}</p>
+   <dl><dt>Unsigned LTC lock transaction</dt><dd>{metadata.unsignedLockTxid}</dd><dt>Initial funding deadline (Unix seconds)</dt><dd>{metadata.fundingValidUntil}</dd>
+    <dt>MSG4 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg4}</dd><dt>MSG5 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg5}</dd>
+    <dt>Swap WOW watch address</dt><dd>{metadata.wowWatchAddress}</dd><dt>WOW restore height</dt><dd>{metadata.wowRestoreOrigin}</dd></dl>
+   <details><summary>Recovery identifiers</summary><dl><dt>Session</dt><dd>{metadata.session32}</dd><dt>Graph</dt><dd>{metadata.graphDigest32}</dd><dt>Checkpoint</dt><dd>{metadata.checkpointDigest32}</dd><dt>Revision</dt><dd>{metadata.checkpointRevision}</dd></dl></details>
+   <h3>Recorded effects</h3><p>Submitted is not confirmed. An unknown result may already have reached its destination; retry only the exact saved bytes.</p>
+   <ul>{metadata.effects.map(value=><li key={value.kind}>{value.kind}: {states[value.state]}. Attempts: {value.attempts}. <code>{value.digest32}</code></li>)}</ul>
+  </div>}
+  <h3>Explicit actions</h3><p>Every action still requires the wallet's current custody, source and recovery checks.</p>
+  <p>Watch registration shares a view-only credential for this swap with the selected backend after confirmation.</p>
+  {action('watch','Review joint-address watch registration',{action:'register-wow-watch'})}
+  {action('fund','Review initial LTC funding',{action:'fund-lock'})}
+  {action('retry-funding','Retry exact saved funding transaction',{action:'retry-funding-intent'})}
+  <p>Saved funding-intent retry is separate from new funding and cannot create a replacement transaction.</p>
+  <label>Candidate WOW transaction ID<input data-testid="native-settlement-wow-transaction" value={candidate} maxLength={64} disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
+   onInput={event=>{const value=event.currentTarget.value;if(stillRendered()&&!busy&&!props.foregroundSuspended&&value.length<=64)props.onWowTransactionChange?.(value);}}/></label>
+  {candidate&&!hex(candidate)&&<p role="alert">Enter exactly 64 lowercase hexadecimal characters.</p>}
+  <p>A transaction ID is only a candidate. Native verification must establish the original joint output and its chain conditions.</p>
+  {action('observe-wow','Verify candidate WOW deposit',{action:'observe-wow',transaction32:candidate})}
+  {action('msg4',retry('msg4')?'Retry exact MSG4':'Review and publish MSG4',{action:'publish-msg4',retry:retry('msg4')})}
+  {action('msg5',retry('msg5')?'Retry exact MSG5':'Review MSG5 release',{action:'release-msg5',retry:retry('msg5')})}
+  {action('prepare-sweep','Review fixed WOW sweep preparation',{action:'prepare-wow-sweep'})}
+  {(['refund','refund-spend','wow-sweep'] as const).map(kind=><div key={kind}>{action(kind,`${retry(kind)?'Retry exact':'Review and publish fixed'} ${kind}`,{action:'publish-recovery',kind,retry:retry(kind)})}</div>)}
+  <Button testid="native-settlement-refresh" variant="secondary" disabled={!context||busy||props.foregroundSuspended||!props.onRefresh} onClick={()=>run(props.onRefresh,!props.foregroundSuspended,false,()=>!latest.current.foregroundSuspended&&!latest.current.busy)}>Refresh current metadata</Button>
+  <p>Closing this view does not cancel the swap, delete recovery records or release inputs.</p>
+  <Button testid="native-settlement-close-view" variant="secondary" disabled={!context||!props.onCloseView} onClick={()=>run(props.onCloseView,true,true)}>Close view</Button>
+ </section>;
+}
