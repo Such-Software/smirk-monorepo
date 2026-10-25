@@ -354,7 +354,7 @@ async function privatePeerSource(){
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
  for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
- await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
+ await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
 }
 const peerHash=value=>createHash('sha256').update(value).digest('hex');
@@ -792,4 +792,49 @@ test('actual in-case job deadline remains the first projection after joined work
   context.mock.timers.tick(PEER.jobMs+1);await promptTurn();assert.equal(worker.terminateCalls,1);worker.finish();await denied;
   const projection=f.api.ownerFailureProjection(failure);assert.equal(projection.primaryCaught,true);assert.equal(projection.primary.stage,'deadline');assert.equal(owner.metadata().workerTerminal,true);assert.equal(owner.metadata().retirementState,'known');
  }finally{context.mock.timers.reset();await f.close();}
+});
+
+function bindingPage(){
+ const page=new EventEmitter(),frame={url:()=> 'http://127.0.0.1:12345/'};let binding;
+ page.mainFrame=()=>frame;page.url=frame.url;page.isClosed=()=>false;page.exposeBinding=async(_name,callback)=>{binding=callback;};
+ return {page,frame,call:value=>binding({frame},value)};
+}
+test('actual binding retains genuine peer deadline separately when browser error identity is foreign',async context=>{
+ const f=await privatePeerSource(),old=console.error,events=[];console.error=value=>events.push(JSON.parse(value));context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const {owner,worker}=await openContinuationPeer(f.api),browser=bindingPage();let phase='leader_connect';
+  await f.api.__installContinuationPeer(browser.page,'http://127.0.0.1:12345',{snapshot:()=>({phase})},owner,'firefox');
+  const first=browser.call({schema:1,id:1,kind:'connect',offer:[1],now:'100'});continuationReply(worker,continuationJobs()[0]);await first;phase='leader_bid';
+  let original;const pending=browser.call({schema:1,id:2,kind:'bid',ack:[1],now:'100'});const denied=assert.rejects(pending,error=>{original=error;return true;});
+  context.mock.timers.tick(PEER.jobMs+1);await promptTurn();worker.finish();await denied;
+  assert.equal(f.api.ownerFailureProjection(original).stage,'deadline');
+  assert.deepEqual(events.map(row=>row.when),['caught','after-close']);
+  for(const row of events){assert.equal(row.failure.stage,'deadline');assert.equal(row.peer.failureStage,'deadline');assert.equal(row.phase,'leader_bid');assert.equal(row.engine,'firefox');assert.ok(row.peer.jobs.some(job=>job.kind==='connect'));assert.equal(row.observerFailed,false);assert.ok(!JSON.stringify(row).includes(canary));}
+  assert.equal(events.at(-1).peer.workerTerminal,true);assert.equal(events.at(-1).peer.retirementState,'known');
+  const beforeLate=events.length;await assert.rejects(browser.call({schema:1,id:2,kind:'bid',ack:[1],now:'100'}),safe);assert.equal(events.length,beforeLate);
+  const foreign=Error(canary);let wrapped;try{await f.api.__finalize(owner,async()=>{throw foreign;},async()=>{});}catch(error){wrapped=error;}
+  assert.deepEqual(f.api.ownerFailureProjection(wrapped).primary,{kind:'unknown-owner-failure'});assert.equal(f.api.__bindingObservations.get(owner).primary,original);
+ }finally{context.mock.timers.reset();console.error=old;await f.close();}
+});
+test('binding observer never reflects hostile errors or structural metadata and separates close refusal',async()=>{
+ const f=await privatePeerSource(),old=console.error,events=[];console.error=value=>events.push(JSON.parse(value));
+ try{
+  let reads=0,closes=0;const primary=new Proxy(Error(canary),{get(){reads++;throw Error(canary);},getPrototypeOf(){reads++;throw Error(canary);}}),cleanup=await genuinePeerImportFailure(f.api);
+  const peer={continuation:async()=>{throw primary;},close:async()=>{closes++;throw cleanup;}};Object.defineProperty(peer,'metadata',{get(){reads++;throw Error(canary);}});
+  const browser=bindingPage();await f.api.__installContinuationPeer(browser.page,'http://127.0.0.1:12345',{snapshot:()=>({phase:'leader_connect'})},peer,'firefox');
+  let wrapped;try{await browser.call({schema:1,id:1,kind:'connect',offer:[1],now:'100'});}catch(error){wrapped=error;}
+  assert.equal(closes,1);assert.equal(reads,0);const retained=f.api.__bindingObservations.get(peer);assert.equal(retained.primary,primary);assert.equal(retained.cleanup,cleanup);assert.equal(retained.cleanupCaught,true);
+  assert.deepEqual(f.api.ownerFailureProjection(wrapped).primary,{kind:'unknown-owner-failure'});const after=events.at(-1);assert.equal(after.peer,null);assert.equal(after.cleanup.stage,'host-import');assert.deepEqual(after.failure,{kind:'unknown-owner-failure'});assert.ok(!JSON.stringify(events).includes(canary));
+ }finally{console.error=old;await f.close();}
+});
+test('throwing observer cannot replace falsy primary or skip joined close and is retained privately',async()=>{
+ const f=await privatePeerSource(),old=console.error;
+ try{
+  for(const primary of [undefined,false]){
+   const observer=Object.freeze({private:canary});console.error=()=>{throw observer;};let closes=0,exposed=false;const gate=promptDeferred();
+   const peer={continuation:async()=>{throw primary;},close:()=>{closes++;return gate.promise;}};const browser=bindingPage();await f.api.__installContinuationPeer(browser.page,'http://127.0.0.1:12345',{snapshot:()=>({phase:'leader_connect'})},peer,'firefox');
+   const pending=browser.call({schema:1,id:1,kind:'connect',offer:[1],now:'100'});const observed=pending.then(()=>{throw Error('unexpected success');},error=>{exposed=true;assert.equal(error,primary);});
+   await promptTurn();assert.equal(closes,1);assert.equal(exposed,false);gate.resolve();await observed;const retained=f.api.__bindingObservations.get(peer);assert.equal(retained.primary,primary);assert.ok(retained.observerFailures.includes(observer));assert.equal(retained.observations.at(-1).observerFailed,true);
+  }
+ }finally{console.error=old;await f.close();}
 });
