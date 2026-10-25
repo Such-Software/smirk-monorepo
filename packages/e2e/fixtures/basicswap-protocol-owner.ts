@@ -119,10 +119,15 @@ export async function run(stock?:StockPacket):Promise<string[]>{
   check(JSON.stringify([...await records()])===JSON.stringify([...prior]),'Failed entropy submitted a record.');
   props.push('actual Rust OsRng failure before grant preserves absence of new record and fixed typed cause');
   phase='commit_then_lock';const existing=await records(),gate=terminal('readwrite',2);
-  try{const pending=rejected(owner.createOwnedJournal(proposal()),owner,'storage');await button('protocol-owner-confirm');await gate.occurred;
+  try{const operation=owner.createOwnedJournal(proposal());let settled=false,succeeded=false;
+   void operation.then(()=>{settled=true;succeeded=true;},()=>{settled=true;});
+   const pending=rejected(operation,owner,'storage');void pending.catch(()=>{});
+   await button('protocol-owner-confirm');await gate.occurred;
    const committed=await records(),keys=[...committed.keys()].filter(k=>!existing.has(k));check(keys.length===1,'Expected one actual committed new record.');const key=keys[0]!;
-   walletKeystore.lock();await pending;check(!await available(key),'Caller cancellation released the host lock before terminal callback.');
-   gate.release();
+   walletKeystore.lock();await new Promise(resolve=>setTimeout(resolve,0));
+   check(!settled,'Public operation settled before its held terminal retired.');
+   check(!await available(key),'Caller cancellation released the host lock before terminal callback.');
+   gate.release();await pending;check(!succeeded,'Canceled initialization returned public success.');
    const end=performance.now()+10000;while(!await available(key)){if(performance.now()>end)throw new Error('Terminal drain did not release lock.');await new Promise(r=>setTimeout(r,5));}
    check((await records()).get(key)===committed.get(key),'Late cleanup changed committed ciphertext.');
   }finally{gate.restore();}
@@ -141,8 +146,13 @@ export async function run(stock?:StockPacket):Promise<string[]>{
    const preparing=handle.prepareOfferOnce!(peer.owned_messaging_discovery());await button('protocol-messaging-confirm');const offer=await preparing;
    const connect=peer.owned_messaging_peer_request(offer.wire,BigInt(Math.floor(wall()/1000)));
    const gate=terminal('readwrite',1);
-   try{const pending=rejected(handle.answerConnectOnce!(connect),owner);await gate.occurred;walletKeystore.lock();await pending;
-    check(!await available(handle.descriptor.storeNamespace32),'ACK cancellation released the lock before terminal completion.');gate.release();
+   try{const operation=handle.answerConnectOnce!(connect);let succeeded=false;
+    void operation.then(()=>{succeeded=true;},()=>{});
+    const pending=rejected(operation,owner);void pending.catch(()=>{});
+    await gate.occurred;walletKeystore.lock();await new Promise(resolve=>setTimeout(resolve,0));
+    check(!succeeded,'Canceled ACK returned public success before terminal completion.');
+    check(!await available(handle.descriptor.storeNamespace32),'ACK cancellation released the lock before terminal completion.');
+    gate.release();await pending;check(!succeeded,'Canceled ACK returned public success.');
     const end=performance.now()+10000;while(!await available(handle.descriptor.storeNamespace32)){if(performance.now()>end)throw new Error('ACK terminal drain exceeded bound.');await new Promise(r=>setTimeout(r,5));}
    }finally{gate.restore();}
    props.push('wallet lock after actual ACK commit suppresses public output and holds the original Web Lock until terminal completion drains');
