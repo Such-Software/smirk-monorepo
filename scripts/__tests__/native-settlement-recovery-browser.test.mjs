@@ -16,7 +16,7 @@ async function privateSource() {
   const helper = new URL('../../packages/e2e/scripts/basicswap-native-maker-session.mjs', sourceUrl);
   const source = (await readFile(sourceUrl, 'utf8')).replace("'../../packages/e2e/scripts/basicswap-native-maker-session.mjs'", JSON.stringify(helper.href));
   const path = join(directory, 'source.mjs');
-  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn, failure as __failure };\n', { flag: 'wx', mode: 0o600 });
+  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn, failure as __failure, pageClass as __pageClass };\n', { flag: 'wx', mode: 0o600 });
   try { return { api: await import(pathToFileURL(path).href), close: () => rm(directory, { recursive: true }) }; }
   catch (error) { await rm(directory, { recursive: true }); throw error; }
 }
@@ -27,7 +27,7 @@ function model(api) {
     port: null, pid: 1000, extensionId: 'a'.repeat(32), profileIdentity: id(3), extensionIdentity: id(2), digest: '1'.repeat(64),
     workers: 1, toolDigest: '2'.repeat(64), connectGate: null, disconnectGate: null, stalePort: false, cdpThrows: false, holdChildTerminal: false, reappear: false, probeCalls: 0 };
   const browser = () => {
-    const page = new EventEmitter(); let url = 'about:blank'; const frame = { url: () => url };
+    const page = new EventEmitter(); let url = 'about:blank', pageClosed = false, connected = true; const frame = { url: () => url };
     page.url = () => url; page.mainFrame = () => frame;
     page.goto = async value => { assert.ok(state.http && state.ws, 'application denial must precede navigation'); url = value; page.emit('framenavigated', frame); };
     page.bringToFront = async () => {
@@ -47,9 +47,17 @@ function model(api) {
         if (state.disposeReject) throw Error('PRIVATE_CANARY handle disposal');
       } };
     };
-    page.close = async () => { state.pageCloseCalls = (state.pageCloseCalls ?? 0) + 1; };
+    page.isClosed = () => pageClosed;
+    page.close = async options => {
+      assert.deepEqual(options, { runBeforeUnload: false }); state.pageCloseCalls = (state.pageCloseCalls ?? 0) + 1;
+      state.retirementOrder ??= []; state.retirementOrder.push('owned-page-close');
+      state.observersAtPageClose = [state.context.listenerCount('page'), page.listenerCount('framenavigated')];
+      state.pageCloseEntered = true; if (state.pageCloseGate) await state.pageCloseGate.promise;
+      if (state.pageCloseReject) throw Error('PRIVATE_CANARY owned page close');
+      pageClosed = true; state.pages = state.pages.filter(value => value !== page); state.onOwnedPageClosed?.();
+    };
     const context = new EventEmitter(); context.setDefaultTimeout = () => {};
-    state.pages = (state.initialUrls ?? []).map(value => ({ url: () => value, close: async () => { state.pageCloseCalls = (state.pageCloseCalls ?? 0) + 1; } }));
+    state.pages = (state.initialUrls ?? []).map(value => ({ url: () => value, close: async () => { state.restoredPageCloseCalls = (state.restoredPageCloseCalls ?? 0) + 1; } }));
     state.startupSteps = [];
     context.route = async (_all, handler) => { state.http = handler; state.startupSteps.push('http'); state.onHttpRoute?.(); };
     context.routeWebSocket = async (_all, handler) => { state.ws = handler; state.startupSteps.push('ws'); state.onWsRoute?.(); };
@@ -62,11 +70,14 @@ function model(api) {
     context.pages = () => [...state.pages]; context.serviceWorkers = () => Array.from({ length: state.workers }, (_item, index) => ({
       url: () => index ? `chrome-extension://${'p'.repeat(32)}/thunk.js` : `chrome-extension://${state.extensionId}/recovery-identity.js`,
       evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }));
-    let connected = true;
+    state.finishNatural = (code = 0, signal = null) => { state.alive = false; if (!state.holdChildTerminal) state.child.emit('close', code, signal); connected = false; };
     const value = { contexts: () => [context], isConnected: () => connected,
       newBrowserCDPSession: async () => ({ send: async command => {
-        assert.equal(command, 'Browser.close'); if (state.cdpThrows) throw state.cdpCause ?? Error('PRIVATE_CANARY cdp');
-        state.alive = false; if (!state.holdChildTerminal) state.child.emit('close');
+        assert.equal(command, 'Browser.close'); state.retirementOrder ??= []; state.retirementOrder.push('browser-close');
+        state.cdpCalls = (state.cdpCalls ?? 0) + 1;
+        if (state.cdpRaceNatural) { state.finishNatural(); throw state.cdpCause ?? Error('PRIVATE_CANARY terminal race'); }
+        if (state.cdpThrows) throw state.cdpCause ?? Error('PRIVATE_CANARY cdp');
+        state.cdpAcknowledged = true; if (!state.cdpNoExit) state.finishNatural();
       } }),
       close: async () => { state.disconnectEntered = true; if (state.disconnectGate) await state.disconnectGate.promise; connected = false; },
     };
@@ -91,10 +102,10 @@ function model(api) {
     },
     portFile: async () => state.port,
     groupPresent: () => { if (state.reappear && !state.alive && ++state.probeCalls > 1) return true; return state.alive; },
-    signalGroup: (pid, signal) => { assert.equal(pid, state.child.pid); state.signals.push(signal); state.alive = false; if (!state.holdChildTerminal) state.child.emit('close'); },
+    signalGroup: (pid, signal) => { assert.equal(pid, state.child.pid); state.signals.push(signal); if (state.ignoreTerm && signal === 'SIGTERM') return; state.alive = false; if (!state.holdChildTerminal) state.child.emit('close', null, signal); },
     observeInterrupt: handler => { state.interrupt = handler; return () => { state.interrupt = null; state.detachedInterrupts++; }; },
     exitStatus: signal => { state.exitStatuses.push(signal === 'SIGINT' ? 130 : 143); }, reportInterrupt: error => { state.interruptReports.push(error.stage); },
-    now: () => state.clock, sleep: async ms => { state.clock += ms; },
+    now: () => state.clock, sleep: async ms => { state.clock += ms; state.onSleep?.(state.clock); },
   };
   return { state, ops, options: { caseDirectory, extensionDirectory, artifactDigest32: state.digest }, observe: async receipt => { state.receipts.push(receipt); } };
 }
@@ -231,7 +242,8 @@ test('close reentry during synchronous spawn still owns its late child and never
   try {
     const owner = await f.api.__create(m.options, m.ops); m.state.onSpawn = () => { closing = owner.close(); };
     await assert.rejects(owner.runPhase('import', async () => { throw Error('Unexpected page work'); }, m.observe), safeRefusal);
-    await closing; assert.equal(m.state.spawns.length, 1); assert.equal(m.state.alive, false);
+    await assert.rejects(closing, safeRefusal); assert.equal(m.state.spawns.length, 1); assert.equal(m.state.alive, false);
+    assert.deepEqual(m.state.receipts[0].attemptedSignals, ['SIGTERM']); assert.equal(m.state.receipts[0].naturalExit, false);
     assert.ok(m.state.receipts[0].process.directChildTerminal); assert.ok(m.state.receipts[0].profile.retained);
   } finally { await f.close(); }
 });
@@ -248,13 +260,14 @@ test('held source work is owned before invocation and close waits for its actual
   } finally { gate.resolve(); await f.close(); }
 });
 
-test('never-settling acquisition, disconnect or work has bounded unknown retirement and no later close success', async context => {
-  for (const where of ['connect', 'disconnect', 'work']) {
+test('never-settling acquisition, disconnect, page close or work has bounded unknown retirement and no later close success', async context => {
+  for (const where of ['connect', 'disconnect', 'page-close', 'work']) {
     const f = await privateSource(), m = model(f.api), gate = deferred(); let entered = false;
     context.mock.timers.enable({ apis: ['setTimeout'] });
     try {
       if (where === 'connect') m.state.connectGate = gate;
       if (where === 'disconnect') m.state.disconnectGate = gate;
+      if (where === 'page-close') m.state.pageCloseGate = gate;
       const owner = await f.api.__create(m.options, m.ops);
       const run = assert.rejects(owner.runPhase('import', async () => { entered = true; if (where === 'work') await gate.promise; }, m.observe), safeRefusal);
       await until(() => where === 'connect' ? m.state.connectEntered : where === 'disconnect' ? m.state.disconnectEntered : entered);
@@ -495,7 +508,7 @@ test('a page appearing during denial setup or a nonsole acquired page refuses be
       const owner = await f.api.__create(m.options, m.ops);
       await assert.rejects(owner.runPhase('import', async () => { entered = true; }, m.observe), safeRefusal);
       assert.equal(entered, false); assert.equal(m.state.newPageCalls ?? 0, where === 'during-routes' ? 0 : 1);
-      assert.equal(m.state.pageCloseCalls ?? 0, 0); assert.equal(m.state.receipts[0].ok, false); await owner.close();
+      assert.equal(m.state.pageCloseCalls ?? 0, where === 'during-routes' ? 0 : 1); assert.equal(m.state.restoredPageCloseCalls ?? 0, 0); assert.equal(m.state.receipts[0].ok, false); await owner.close();
     }
   } finally { await f.close(); }
 });
@@ -510,6 +523,7 @@ test('late owned page creation remains joined through close without entering rec
     await turn(); assert.equal(closed, false); assert.ok(m.state.interrupt); assert.equal(entered, false);
     gate.resolve(); await closing; await run;
     assert.equal(m.state.page.url(), 'about:blank'); assert.equal(m.state.activationEntered, undefined);
+    assert.equal(m.state.pageCloseCalls, 1); assert.equal(m.state.receipts[0].ownedPageTerminal, true);
     assert.equal(m.state.receipts[0].pendingTasks, 0); assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.interrupt, null);
   } finally { gate.resolve(); await f.close(); }
 });
@@ -594,5 +608,147 @@ test('both listener detach attempts occur and a detach error remains a retiremen
     assert.ok(receipt.attempts.some(row => row.stage === 'page-observer-retirement' && !row.ok));
     assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY'));
     await assert.rejects(owner.close(), safeRefusal);
+  } finally { await f.close(); }
+});
+
+
+test('exact owned page closes after observer retirement and before browser request, with natural grace before signals', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    m.state.cdpNoExit = true; m.state.onSleep = now => { if (m.state.cdpAcknowledged && now >= 250 && m.state.alive) m.state.finishNatural(); };
+    const owner = await f.api.__create(m.options, m.ops);
+    const receipt = await owner.runPhase('import', async () => {}, m.observe);
+    assert.deepEqual(m.state.observersAtPageClose, [0, 0]); assert.deepEqual(m.state.retirementOrder, ['owned-page-close', 'browser-close']);
+    assert.equal(m.state.pageCloseCalls, 1); assert.equal(receipt.ownedPageTerminal, true); assert.equal(receipt.naturalExit, true);
+    assert.equal(receipt.process.exitCode, 0); assert.equal(receipt.process.exitSignal, null);
+    assert.deepEqual(receipt.attemptedSignals, []); assert.deepEqual(m.state.signals, []); assert.ok(m.state.clock >= 250 && m.state.clock < 2000);
+    assert.equal(receipt.ok, true); await owner.close();
+  } finally { await f.close(); }
+});
+
+test('acknowledged browser close without natural exit waits grace then forces cleanup and refuses verify', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    m.state.cdpNoExit = true; const signal = m.ops.signalGroup; let firstSignalAt;
+    m.ops.signalGroup = (pid, name) => { firstSignalAt ??= m.state.clock; signal(pid, name); };
+    const owner = await f.api.__create(m.options, m.ops);
+    await assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal);
+    const receipt = m.state.receipts[0]; assert.ok(firstSignalAt >= 2000); assert.equal(receipt.workCompleted, true);
+    assert.equal(receipt.naturalExit, false); assert.equal(receipt.ok, false); assert.equal(receipt.profile.retained, true);
+    assert.deepEqual(receipt.attemptedSignals, ['SIGTERM']); assert.equal(receipt.process.exitSignal, 'SIGTERM');
+    assert.equal(receipt.process.directChildTerminal, true); assert.equal(receipt.process.groupAbsent, true);
+    assert.ok(receipt.attempts.some(row => row.stage === 'natural-exit' && !row.ok));
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); await assert.rejects(owner.close(), safeRefusal);
+  } finally { await f.close(); }
+});
+
+test('already natural terminal skips RPC, while an immediate close race records a non-success observation', async () => {
+  const f = await privateSource();
+  try {
+    for (const mode of ['before-rpc', 'rpc-race']) {
+      const m = model(f.api);
+      if (mode === 'before-rpc') m.state.onOwnedPageClosed = () => m.state.finishNatural(); else m.state.cdpRaceNatural = true;
+      const owner = await f.api.__create(m.options, m.ops), receipt = await owner.runPhase('import', async () => {}, m.observe);
+      assert.equal(receipt.ok, true); assert.equal(receipt.naturalExit, true); assert.deepEqual(receipt.attemptedSignals, []);
+      if (mode === 'before-rpc') assert.equal(m.state.cdpCalls ?? 0, 0);
+      else {
+        assert.equal(receipt.closeRaceObservation.stage, 'close-rpc-after-natural-terminal');
+        assert.ok(receipt.attempts.some(row => row.stage === 'close-rpc-after-natural-terminal' && !row.ok && row.terminalObserved));
+        assert.ok(!receipt.attempts.some(row => row.stage === 'cdp-close' && row.ok));
+      }
+      assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY')); await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+test('a real RPC refusal is not erased by later natural exit or abnormal child close', async () => {
+  const f = await privateSource();
+  try {
+    for (const mode of ['later-exit', 'nonzero-exit', 'signal-exit']) {
+      const m = model(f.api);
+      if (mode === 'later-exit') { m.state.cdpThrows = true; m.state.onSleep = () => { if (m.state.alive) m.state.finishNatural(); }; }
+      else { m.state.cdpNoExit = true; m.state.onSleep = () => { if (m.state.alive) m.state.finishNatural(mode === 'nonzero-exit' ? 1 : null, mode === 'signal-exit' ? 'SIGTERM' : null); }; }
+      const owner = await f.api.__create(m.options, m.ops);
+      await assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal);
+      const receipt = m.state.receipts[0]; assert.equal(receipt.ok, false); assert.equal(receipt.closeRaceObservation, null);
+      assert.ok(receipt.attempts.some(row => row.stage === (mode === 'later-exit' ? 'cdp-close' : 'natural-exit') && !row.ok));
+      await assert.rejects(owner.close(), safeRefusal);
+    }
+  } finally { await f.close(); }
+});
+
+test('held or rejected exact page close stays owned and all other retirement still runs', async () => {
+  const f = await privateSource();
+  try {
+    for (const reject of [false, true]) {
+      const m = model(f.api), gate = deferred(); m.state.pageCloseGate = gate; m.state.pageCloseReject = reject;
+      const owner = await f.api.__create(m.options, m.ops); let settled = false;
+      const raw = owner.runPhase('import', async () => {}, m.observe);
+      const run = (reject ? assert.rejects(raw, safeRefusal) : raw).then(() => { settled = true; });
+      await until(() => m.state.pageCloseEntered); assert.equal(settled, false); assert.equal(m.state.cdpCalls ?? 0, 0);
+      gate.resolve(); await run; assert.equal(m.state.pageCloseCalls, 1); assert.equal(m.state.cdpCalls, 1);
+      assert.equal(m.state.receipts[0].process.groupAbsent, true);
+      if (reject) await assert.rejects(owner.close(), safeRefusal); else await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+test('fixed unexpected-page classification reports no raw URL or URL digest and never admits a page', async () => {
+  const f = await privateSource();
+  try {
+    const origin = `chrome-extension://${'a'.repeat(32)}`;
+    const current = origin + '/recovery.html?phase=verify', prior = origin + '/recovery.html?phase=import';
+    for (const [url, label] of [['about:blank', 'aboutblank'], [current, 'currentRecovery'], [prior, 'priorImport'], ['chrome://newtab/', 'chromeNewTab'], ['chrome://new-tab-page/', 'chromeNewTab'], ['PRIVATE_CANARY foreign URL', 'other'], [undefined, 'unavailable']]) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops);
+      await owner.runPhase('import', async () => {}, m.observe);
+      let closes = 0;
+      await assert.rejects(owner.runPhase('verify', async () => {
+        m.state.context.emit('page', { url: () => { if (url === undefined) throw Error('PRIVATE_CANARY getter'); return url; }, close: async () => { closes++; } });
+      }, m.observe), error => { safeRefusal(error); assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(error).stage, 'unexpected-page'); return true; });
+      const receipt = m.state.receipts[1]; assert.deepEqual(receipt.pageDiagnostic, { phase: 'verify', progressStage: 'work', pageClass: label });
+      assert.equal(closes, 1); assert.equal(receipt.ok, false); assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY'));
+      if (typeof url === 'string') assert.ok(!JSON.stringify(receipt).includes(createHash('sha256').update(url).digest('hex')));
+      assert.deepEqual(Object.keys(receipt.pageDiagnostic).sort(), ['pageClass', 'phase', 'progressStage'].sort()); await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+
+test('TERM and KILL fallback remain attempted after grace and cannot qualify nominal work', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    m.state.cdpNoExit = true; m.state.ignoreTerm = true; const owner = await f.api.__create(m.options, m.ops);
+    await assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal);
+    const receipt = m.state.receipts[0]; assert.deepEqual(receipt.attemptedSignals, ['SIGTERM', 'SIGKILL']);
+    assert.equal(receipt.process.exitSignal, 'SIGKILL'); assert.equal(receipt.process.groupAbsent, true);
+    assert.equal(receipt.profile.retained, true); assert.equal(receipt.naturalExit, false); assert.equal(receipt.ok, false);
+    assert.ok(m.state.clock >= 4000 && m.state.clock < 15000); await assert.rejects(owner.close(), safeRefusal);
+  } finally { await f.close(); }
+});
+
+
+test('terminal observation faults cannot skip browser close or replace its first caught RPC refusal', async () => {
+  const f = await privateSource();
+  try {
+    for (const mode of ['before-rpc', 'during-rpc-refusal']) {
+      const m = model(f.api), probe = m.ops.groupPresent; let threw = false;
+      const first = f.api.__failure('identity-worker');
+      if (mode === 'during-rpc-refusal') { m.state.cdpRaceNatural = true; m.state.cdpCause = first; }
+      m.ops.groupPresent = pid => {
+        if (!threw && (mode === 'before-rpc' && m.state.pageCloseEntered || mode === 'during-rpc-refusal' && m.state.cdpCalls)) {
+          threw = true; throw Error('PRIVATE_CANARY group observation');
+        }
+        return probe(pid);
+      };
+      const owner = await f.api.__create(m.options, m.ops);
+      await assert.rejects(owner.runPhase('import', async () => {}, m.observe), error => {
+        safeRefusal(error);
+        if (mode === 'during-rpc-refusal') assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(error).stage, 'identity-worker');
+        return true;
+      });
+      const receipt = m.state.receipts[0]; assert.equal(threw, true); assert.equal(m.state.cdpCalls, 1);
+      assert.equal(receipt.ok, false); assert.equal(receipt.closeRaceObservation, null); assert.equal(receipt.profile.retained, true);
+      assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY')); await assert.rejects(owner.close(), safeRefusal);
+    }
   } finally { await f.close(); }
 });

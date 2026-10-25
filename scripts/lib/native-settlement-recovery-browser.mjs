@@ -175,6 +175,37 @@ function releaseInterrupts(state) {
   const detach = state.detachInterrupt; state.detachInterrupt = undefined;
   try { detach(); } catch (error) { state.retirementFailures.push(error); state.failed = true; }
 }
+function naturalProcessTerminal(phase) {
+  const observed = phase.group?.observe();
+  return Boolean(phase.child && phase.directTerminal && phase.exitCode === 0 && phase.exitSignal === null
+    && !phase.attemptedSignals.length && observed?.known && !observed.present);
+}
+function naturalBrowserTerminal(phase) { return naturalProcessTerminal(phase) && phase.browser?.isConnected() === false; }
+function closeOwnedPage(phase) {
+  if (!phase.page) return undefined;
+  if (phase.pageClosing) return phase.pageClosing;
+  const page = phase.page;
+  phase.pageClosing = tracked(phase, async () => {
+    if (!page.isClosed()) await page.close({ runBeforeUnload: false });
+    if (!page.isClosed()) throw failure('owned-page-not-terminal');
+    phase.pageTerminal = true;
+  });
+  void phase.pageClosing.catch(error => { if (!phase.cleanupErrors.includes(error)) phase.cleanupErrors.push(error); });
+  return phase.pageClosing;
+}
+function pageClass(value, phase) {
+  if (typeof value !== 'string') return 'unavailable';
+  if (value === 'about:blank') return 'aboutblank';
+  if (phase.pageUrl && value === phase.pageUrl) return 'currentRecovery';
+  if (phase.origin && value === `${phase.origin}/${NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH}?phase=import`) return 'priorImport';
+  if (value === 'chrome://newtab/' || value === 'chrome://new-tab-page/') return 'chromeNewTab';
+  return 'other';
+}
+function pageDiagnostic(phase, target) {
+  if (phase.pageDiagnostic) return;
+  let value; try { value = target.url(); } catch { /* Only the unavailable classification crosses the boundary. */ }
+  phase.pageDiagnostic = { phase: phase.name, progressStage: phase.progressStage, pageClass: pageClass(value, phase) };
+}
 function settlePhase(state, phase) {
   if (phase.closing) return phase.closing;
   const done = deferred(); phase.closing = done.promise;
@@ -198,16 +229,46 @@ function settlePhase(state, phase) {
     terminal: false, retained: false, unknown: true, pendingTasks: phase.pending.size }), RETIRE_MS);
   phase.actualRetirement = (async () => {
     const attempts = phase.cleanupAttempts, errors = phase.cleanupErrors;
-    const attempt = async (stage, work) => { try { const result = await work(); attempts.push({ stage, ok: true }); return result; }
-      catch (error) { errors.push(error); attempts.push({ stage, ok: false, cause: chromiumCleanupCause(stage, error) }); return undefined; } };
+    const attempt = async (stage, work) => { try { const result = await work();
+        if (stage === 'cdp-close' && phase.closeRaceObservation) attempts.push({ ...phase.closeRaceObservation, ok: false, terminalObserved: true });
+        else if (stage === 'cdp-close' && phase.cdpSkipped) attempts.push({ stage: 'cdp-close-already-natural-terminal', ok: true });
+        else attempts.push({ stage, ok: true }); return result; }
+      catch (error) { if (!errors.includes(error)) errors.push(error); attempts.push({ stage, ok: false, cause: chromiumCleanupCause(stage, error) }); return undefined; } };
     await phase.setup.promise;
-    const closeCdp = async browser => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); };
-    if (phase.browser) await attempt('cdp-close', () => bounded({ ...phase, canceled: { promise: new Promise(() => {}) } }, tracked(phase, () => closeCdp(phase.browser)), COMMAND_MS, 'cdp-close'));
+    const command = (work, stage) => bounded({ ...phase, canceled: { promise: new Promise(() => {}) } }, work, COMMAND_MS, stage);
+    if (phase.connecting) await attempt('cdp-acquisition', () => command(phase.connecting, 'cdp-acquisition-timeout'));
+    if (phase.pageAcquisition) await attempt('owned-page-close', () => command(
+      phase.pageAcquisition.then(() => closeOwnedPage(phase)), 'owned-page-close-timeout'));
+    if (phase.browser) await attempt('cdp-close', async () => {
+      let alreadyTerminal = false;
+      try { alreadyTerminal = naturalBrowserTerminal(phase); }
+      catch (error) { errors.push(error); attempts.push({ stage: 'natural-terminal-observation', ok: false, cause: chromiumCleanupCause('natural-terminal-observation', error) }); }
+      if (alreadyTerminal) { phase.cdpSkipped = true; return; }
+      await command(tracked(phase, async () => {
+        try { const session = await phase.browser.newBrowserCDPSession(); await session.send('Browser.close'); }
+        catch (error) {
+          let terminal = false;
+          try { terminal = naturalBrowserTerminal(phase); }
+          catch (observation) { throw failure('cdp-close-observation', [error, observation]); }
+          if (!terminal) throw error;
+          phase.closeRaceObservation = { stage: 'close-rpc-after-natural-terminal', cause: chromiumCleanupCause('cdp-close', error) };
+        }
+      }), 'cdp-close');
+    });
+    await attempt('natural-exit', async () => {
+      if (!phase.child) return;
+      const end = state.ops.now() + 2000;
+      for (;;) {
+        const now = state.ops.now(); if (now >= end) throw failure('natural-exit-timeout');
+        if (naturalProcessTerminal(phase)) { phase.naturalExit = true; return; }
+        await state.ops.sleep(Math.min(25, end - now));
+      }
+    });
     await attempt('owned-process', async () => {
       if (!phase.child) return;
       for (const signal of ['SIGTERM', 'SIGKILL']) {
         const observed = phase.group.observe(); if (observed.known && !observed.present && phase.directTerminal) break;
-        if (observed.maySignal) { try { state.ops.signalGroup(phase.child.pid, signal); } catch (error) { if (error?.code === 'ESRCH') phase.group.markAbsent(); else throw error; } }
+        if (observed.maySignal) { phase.attemptedSignals.push(signal); try { state.ops.signalGroup(phase.child.pid, signal); } catch (error) { if (error?.code === 'ESRCH') phase.group.markAbsent(); else throw error; } }
         const end = state.ops.now() + 2000;
         while (state.ops.now() < end) { const next = phase.group.observe(); if (!next.known || !next.present && phase.directTerminal) break; await state.ops.sleep(25); }
       }
@@ -243,18 +304,25 @@ function admittedAsset(state, phase, url, navigation) {
 }
 async function preparePage(state, phase) {
   const context = phase.browser.contexts(); if (context.length !== 1) throw failure('context');
-  const owned = context[0]; phase.context = owned; owned.setDefaultTimeout(START_MS);
-  if (owned.pages().length) throw failure('initial-pages');
+  const owned = context[0]; phase.context = owned; owned.setDefaultTimeout(START_MS); phase.progressStage = 'application-denial';
+  const initial = owned.pages(); if (initial.length) { pageDiagnostic(phase, initial[0]); throw failure('initial-pages'); }
   await tracked(phase, () => owned.route('**/*', route => {
     const request = route.request();
     if (admittedAsset(state, phase, request.url(), request.isNavigationRequest())) return route.continue();
     phase.denied++; return route.abort();
   })); current(state, phase);
   await tracked(phase, () => owned.routeWebSocket('**/*', route => { phase.denied++; route.close(); })); current(state, phase);
-  if (owned.pages().length) throw failure('initial-pages');
-  const page = await tracked(phase, () => owned.newPage()); current(state, phase);
+  const afterRoutes = owned.pages(); if (afterRoutes.length) { pageDiagnostic(phase, afterRoutes[0]); throw failure('initial-pages'); }
+  phase.progressStage = 'owned-page';
+  phase.pageAcquisition = tracked(phase, async () => {
+    const page = await owned.newPage(); phase.page = page;
+    if (phase.closing) void closeOwnedPage(phase); return page;
+  });
+  const page = await phase.pageAcquisition; current(state, phase);
   const pages = owned.pages();
-  if (pages.length !== 1 || pages[0] !== page || page.url() !== 'about:blank') throw failure('initial-pages');
+  if (pages.length !== 1 || pages[0] !== page || page.url() !== 'about:blank') {
+    pageDiagnostic(phase, pages.find(value => value !== page) ?? page); throw failure('initial-pages');
+  }
   const active = () => state.active === phase && !phase.closing;
   const violate = stage => {
     if (!active()) return;
@@ -263,15 +331,17 @@ async function preparePage(state, phase) {
   };
   const addedPage = other => {
     if (!active() || other === page) return;
-    void tracked(phase, () => other.close()).catch(() => {}); violate('unexpected-page');
+    pageDiagnostic(phase, other); void tracked(phase, () => other.close()).catch(() => {}); violate('unexpected-page');
   };
   const navigated = frame => {
     if (!active()) return;
-    if (frame !== page.mainFrame()) violate('unexpected-subframe');
-    else if (!['about:blank', phase.pageUrl].includes(frame.url())) violate('unexpected-main-navigation');
+    if (frame !== page.mainFrame()) { pageDiagnostic(phase, frame); violate('unexpected-subframe'); }
+    else { let url; try { url = frame.url(); } catch { /* Refuse without retaining a raw getter failure. */ }
+      if (!['about:blank', phase.pageUrl].includes(url)) { pageDiagnostic(phase, frame); violate('unexpected-main-navigation'); } }
   };
   phase.pageObservers = [[owned, 'page', addedPage], [page, 'framenavigated', navigated]];
   owned.on('page', addedPage); page.on('framenavigated', navigated);
+  phase.progressStage = 'identity';
   const workers = owned.serviceWorkers();
   const worker = workers[0] ?? await tracked(phase, () => owned.waitForEvent('serviceworker', { timeout: START_MS })); current(state, phase);
   if (workers.length > 1) throw failure('identity-worker');
@@ -281,8 +351,10 @@ async function preparePage(state, phase) {
     || state.extensionId && state.extensionId !== observed.id) throw failure('extension-identity');
   state.extensionId = observed.id; phase.origin = `chrome-extension://${observed.id}`;
   phase.pageUrl = `${phase.origin}/${NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH}?phase=${phase.name}`;
+  phase.progressStage = 'recovery-navigation';
   await tracked(phase, () => page.goto(phase.pageUrl)); current(state, phase);
   if (page.url() !== phase.pageUrl || phase.violation) throw failure('navigation');
+  phase.progressStage = 'foreground';
   await tracked(phase, () => page.bringToFront()); current(state, phase);
   await tracked(phase, async () => {
     let ready;
@@ -307,14 +379,16 @@ async function runPhase(state, name, work, observeTerminal) {
     throw failure('phase');
   }
   state.next++; const phase = { name, setup: deferred(), canceled: deferred(), controller: new AbortController(), pending: new Set(), denied: 0,
-    directTerminal: false, browser: undefined, child: undefined, connecting: undefined, closing: undefined, violation: false, pageUrl: undefined };
+    directTerminal: false, exitCode: null, exitSignal: 'unavailable', attemptedSignals: [], naturalExit: false, progressStage: 'starting', browser: undefined, child: undefined, connecting: undefined, closing: undefined, violation: false, pageUrl: undefined };
   state.active = phase; state.ownedPhases.add(phase); let primary, primaryCaught = false, workCompleted = false;
   try {
     await verifyPins(state); current(state, phase);
     const stale = await state.ops.portFile(state.profile); current(state, phase);
     try {
       phase.child = state.ops.spawn(state.tool.executable, chromiumArguments(state.profile, state.extensionDirectory));
-      phase.child.once('error', error => { phase.launchError = error; }); phase.child.once('close', () => { phase.directTerminal = true; });
+      phase.child.once('error', error => { phase.launchError = error; }); phase.child.once('close', (code, signal) => { phase.directTerminal = true;
+        phase.exitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : null;
+        phase.exitSignal = signal === null ? null : ['SIGTERM', 'SIGKILL', 'SIGINT'].includes(signal) ? signal : 'unavailable'; });
       phase.group = createOwnedGroupObserver(() => phase.child?.pid ? state.ops.groupPresent(phase.child.pid) : false);
     } finally { phase.setup.resolve(); }
     const end = state.ops.now() + START_MS; let endpoint;
@@ -328,10 +402,11 @@ async function runPhase(state, name, work, observeTerminal) {
     phase.connecting = tracked(phase, () => state.tool.chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: START_MS })).then(browser => { phase.browser = browser; return browser; });
     await bounded(phase, phase.connecting, START_MS, 'connect-timeout'); current(state, phase);
     const page = await bounded(phase, preparePage(state, phase), START_MS, 'page-timeout'); current(state, phase);
+    phase.progressStage = 'work';
     await bounded(phase, tracked(phase, () => work(Object.freeze({ page }))), PHASE_MS, 'work-timeout'); current(state, phase);
     if (phase.violation) throw failure('navigation');
     if (phase.denied) throw failure('application-traffic');
-    await verifyPins(state); current(state, phase); workCompleted = true;
+    await verifyPins(state); current(state, phase); workCompleted = true; phase.progressStage = 'work-complete';
   } catch (error) { primary = error; primaryCaught = true; state.failed = true; }
   finally { phase.setup.resolve(); }
   const retired = await settlePhase(state, phase);
@@ -339,8 +414,10 @@ async function runPhase(state, name, work, observeTerminal) {
   if (!retired.terminal || !retired.retained || retired.errors.length || primaryCaught || !workCompleted) state.failed = true;
   if ((state.failed || state.next === 2) && !state.ownedPhases.size) releaseInterrupts(state);
   const receipt = freeze({ schema: 1, phase: name, workCompleted, retirementUnknown: retired.unknown, pendingTasks: retired.pendingTasks, profile: { ...state.profileIdentity, retained: retired.retained },
+    pageDiagnostic: phase.pageDiagnostic ?? null, closeRaceObservation: phase.closeRaceObservation ?? null,
+    ownedPageTerminal: phase.pageAcquisition ? phase.pageTerminal === true : null, naturalExit: phase.naturalExit, attemptedSignals: [...phase.attemptedSignals],
     artifactDigest32: state.artifactDigest32, browserExecutableDigest32: state.tool.digest32, extensionId: state.extensionId ?? null, deniedApplicationRequests: phase.denied,
-    process: { group: phase.child?.pid ?? null, directChildTerminal: !phase.child || phase.directTerminal, groupAbsent: Boolean(retired.process?.known && !retired.process.present),
+    process: { group: phase.child?.pid ?? null, exitCode: phase.exitCode, exitSignal: phase.exitSignal, directChildTerminal: !phase.child || phase.directTerminal, groupAbsent: Boolean(retired.process?.known && !retired.process.present),
       cdpDisconnected: !phase.browser || !phase.browser.isConnected() }, attempts: structuredClone(retired.attempts), profileDeleted: false,
     ok: !state.failed, causes: [...(primaryCaught ? [chromiumCleanupCause('phase', primary)] : []), ...retired.errors.map(error => chromiumCleanupCause('retirement', error)), ...state.retirementFailures.map(error => chromiumCleanupCause('owner-retirement', error))] });
   try { await observeTerminal(receipt); } catch (error) { state.failed = true; if (!primaryCaught) { primary = error; primaryCaught = true; } }
