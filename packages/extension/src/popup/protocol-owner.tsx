@@ -457,18 +457,25 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
   return Object.freeze(io);
 }
 
-export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string):Promise<NativeMakerCoordinator>{
+export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal):Promise<NativeMakerCoordinator>{
+  if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
+  if(cancelSignal?.aborted)return fail('canceled');
   const relays=nativeMakerRelaySelection(relayUrls);
   if(typeof discoveryRecipient!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(discoveryRecipient))return fail('arguments');
   let coordinator:NativeMakerCoordinator|undefined;
   await createJournal(input,true,(owner,s,cache)=>{
     coordinator=new NativeMakerCoordinator(owner,makerIo(s,cache,relays),discoveryRecipient);
-  });
+  },cancelSignal);
+  if(cancelSignal?.aborted){await coordinator?.close();return fail('canceled');}
   return coordinator??fail('capability');
 }
-async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void):Promise<OwnedJournalHandle> {
+async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void,cancelSignal?:AbortSignal):Promise<OwnedJournalHandle> {
   const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
+  const cancel=()=>s.dispose(),detach=()=>cancelSignal?.removeEventListener('abort',cancel);
+  s.controller.signal.addEventListener('abort',detach,{once:true});
+  cancelSignal?.addEventListener('abort',cancel,{once:true});
   try {
+    if(cancelSignal?.aborted){s.dispose();return fail('canceled');}
     await confirmTerms(p,s);s.check();
     try{await authorizeOperation('send',s.wallet,'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
     if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
@@ -491,7 +498,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host,cache) : {};
     const owner=Object.freeze({...publicResult,close:life.close,...messaging});
     maker?.(owner,s,cache!);foreground();s.checkOwner();return owner;
-  }catch(error){s.dispose();if(life)await life.close().catch(()=>{});throw refusal(error);}
+  }catch(error){detach();s.controller.signal.removeEventListener('abort',detach);s.dispose();if(life)await life.close().catch(()=>{});throw refusal(error);}
 }
 export async function observeOwnedJournal(input:unknown):Promise<PublicResult> {
   const old=descriptor(input),s=await capture(undefined);let life:ReturnType<typeof manage>|undefined;

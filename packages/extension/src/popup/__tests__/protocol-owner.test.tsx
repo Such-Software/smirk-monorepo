@@ -126,6 +126,25 @@ test('blur cancels the actual native password wait before any actor is created',
   if(previousFocus)Object.defineProperty(MiniElement.prototype,'focus',previousFocus);else Reflect.deleteProperty(MiniElement.prototype,'focus');
  }
 });
+test('manager cancellation retires an initial factory before exposing native custody',async()=>{
+ await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
+ const canceled=new AbortController();canceled.abort();
+ await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),canceled.signal),check('canceled'));
+ assert.equal(body.childNodes.length,0);
+ const active=new AbortController();
+ const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),active.signal);
+ const refused=assert.rejects(pending,check('canceled'));await prompt();active.abort();await refused;
+ assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
+ assert.equal(walletKeystore.captureSessionGeneration(),generation);
+});
+test('failed factory detaches its manager cancellation listener',async context=>{
+ await select();const controller=new AbortController();let detached=false;
+ const remove=controller.signal.removeEventListener.bind(controller.signal);
+ context.mock.method(controller.signal,'removeEventListener',(...args:Parameters<AbortSignal['removeEventListener']>)=>{detached=true;remove(...args);});
+ const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal);
+ const refused=assert.rejects(pending,check('canceled'));const cancel=await prompt();click(cancel);await refused;
+ assert.equal(detached,true);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
+});
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;
  await assert.rejects(createOwnedJournal(p()),check('wallet'));
