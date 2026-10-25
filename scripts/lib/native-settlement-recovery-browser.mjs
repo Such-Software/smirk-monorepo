@@ -161,10 +161,10 @@ function tracked(phase, work) {
 }
 async function bounded(phase, promise, ms, stage) {
   let timer;
-  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure(stage)), ms); }), phase.canceled.promise.then(() => { throw failure('closed'); })]); }
+  try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(failure(stage)), ms); }), phase.canceled.promise.then(() => { throw phase.violationCause ?? failure('closed'); })]); }
   finally { clearTimeout(timer); }
 }
-function current(state, phase) { if (state.closed || state.failed || phase.controller.signal.aborted) throw failure('closed'); }
+function current(state, phase) { if (state.closed || state.failed || phase.controller.signal.aborted) throw phase.violationCause ?? failure('closed'); }
 async function verifyPins(state) {
   const parent = await state.ops.directory(state.caseDirectory, true), profile = await state.ops.directory(state.profile, true), extension = await state.ops.inventory(state.extensionDirectory);
   if (!sameOwnedChromiumProfile(state.caseIdentity, parent) || !sameOwnedChromiumProfile(state.profileIdentity, profile) || !sameOwnedChromiumProfile(state.extensionIdentity, extension.root)
@@ -179,6 +179,11 @@ function settlePhase(state, phase) {
   if (phase.closing) return phase.closing;
   const done = deferred(); phase.closing = done.promise;
   phase.cleanupErrors = []; phase.cleanupAttempts = [];
+  const observers = phase.pageObservers; phase.pageObservers = undefined;
+  if (observers) for (const [target, event, listener] of observers) {
+    try { target.off(event, listener); }
+    catch (error) { phase.cleanupErrors.push(error); phase.cleanupAttempts.push({ stage: 'page-observer-retirement', ok: false, cause: chromiumCleanupCause('page-observer-retirement', error) }); }
+  }
   try { phase.controller.abort(); } catch (error) { phase.cleanupErrors.push(error); }
   phase.canceled.resolve();
   const publish = result => {
@@ -250,9 +255,23 @@ async function preparePage(state, phase) {
   const page = await tracked(phase, () => owned.newPage()); current(state, phase);
   const pages = owned.pages();
   if (pages.length !== 1 || pages[0] !== page || page.url() !== 'about:blank') throw failure('initial-pages');
-  const violate = () => { phase.violation = true; state.failed = true; void settlePhase(state, phase); };
-  owned.on('page', other => { if (other !== page) { void tracked(phase, () => other.close()).catch(() => {}); violate(); } });
-  page.on('framenavigated', frame => { if (frame !== page.mainFrame() || !['about:blank', phase.pageUrl].includes(frame.url())) violate(); });
+  const active = () => state.active === phase && !phase.closing;
+  const violate = stage => {
+    if (!active()) return;
+    phase.violation = true; phase.violationCause ??= failure(stage);
+    state.failed = true; void settlePhase(state, phase);
+  };
+  const addedPage = other => {
+    if (!active() || other === page) return;
+    void tracked(phase, () => other.close()).catch(() => {}); violate('unexpected-page');
+  };
+  const navigated = frame => {
+    if (!active()) return;
+    if (frame !== page.mainFrame()) violate('unexpected-subframe');
+    else if (!['about:blank', phase.pageUrl].includes(frame.url())) violate('unexpected-main-navigation');
+  };
+  phase.pageObservers = [[owned, 'page', addedPage], [page, 'framenavigated', navigated]];
+  owned.on('page', addedPage); page.on('framenavigated', navigated);
   const workers = owned.serviceWorkers();
   const worker = workers[0] ?? await tracked(phase, () => owned.waitForEvent('serviceworker', { timeout: START_MS })); current(state, phase);
   if (workers.length > 1) throw failure('identity-worker');

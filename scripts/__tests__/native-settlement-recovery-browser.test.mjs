@@ -70,7 +70,7 @@ function model(api) {
       } }),
       close: async () => { state.disconnectEntered = true; if (state.disconnectGate) await state.disconnectGate.promise; connected = false; },
     };
-    state.page = page; state.browser = value; return value;
+    state.page = page; state.context = context; state.browser = value; return value;
   };
   const ops = {
     buildRoot: () => base,
@@ -512,4 +512,87 @@ test('late owned page creation remains joined through close without entering rec
     assert.equal(m.state.page.url(), 'about:blank'); assert.equal(m.state.activationEntered, undefined);
     assert.equal(m.state.receipts[0].pendingTasks, 0); assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.interrupt, null);
   } finally { gate.resolve(); await f.close(); }
+});
+
+
+test('active page and frame violations retain their first private source cause through retirement', async () => {
+  const f = await privateSource();
+  try {
+    const modes = ['unexpected-page', 'unexpected-subframe', 'unexpected-main-navigation'];
+    for (const mode of modes) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops); let unexpectedCloses = 0;
+      await assert.rejects(owner.runPhase('import', async ({ page }) => {
+        const context = m.state.context;
+        if (mode === modes[0]) context.emit('page', { close: async () => { unexpectedCloses++; } });
+        else if (mode === modes[1]) page.emit('framenavigated', { url: () => 'PRIVATE_CANARY unrelated frame' });
+        else { const frame = page.mainFrame(); frame.url = () => 'PRIVATE_CANARY unrelated navigation'; page.emit('framenavigated', frame); }
+        context.emit('page', { close: async () => { unexpectedCloses += 100; } });
+      }, m.observe), error => {
+        safeRefusal(error); assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(error)?.stage, mode); return true;
+      });
+      assert.equal(unexpectedCloses, mode === modes[0] ? 1 : 0);
+      assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.receipts[0].workCompleted, false);
+      assert.equal(m.state.receipts[0].process.groupAbsent, true);
+      assert.ok(!JSON.stringify(m.state.receipts).includes('PRIVATE_CANARY'));
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+      await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+test('retired phase callbacks remain inert during cleanup and a later active phase', async () => {
+  const f = await privateSource(), m = model(f.api); let old, lateCloses = 0;
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    const late = () => {
+      old.added({ close: async () => { lateCloses++; } });
+      old.navigated({ url: () => 'PRIVATE_CANARY stale frame' });
+    };
+    await owner.runPhase('import', async ({ page }) => {
+      old = { page, context: m.state.context, added: m.state.context.listeners('page')[0], navigated: page.listeners('framenavigated')[0] };
+      const off = m.state.context.off.bind(m.state.context);
+      m.state.context.off = (name, listener) => { late(); return off(name, listener); };
+    }, m.observe);
+    assert.equal(old.context.listenerCount('page'), 0); assert.equal(old.page.listenerCount('framenavigated'), 0);
+    late();
+    await owner.runPhase('verify', async () => { late(); }, m.observe);
+    assert.equal(lateCloses, 0); assert.ok(m.state.receipts.every(row => row.ok));
+    await owner.close();
+  } finally { await f.close(); }
+});
+
+test('active second-phase violations remain enforced after first-phase listener retirement', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    await owner.runPhase('import', async () => {}, m.observe);
+    await assert.rejects(owner.runPhase('verify', async ({ page }) => {
+      page.emit('framenavigated', { url: () => 'PRIVATE_CANARY active second-phase frame' });
+    }, m.observe), error => {
+      safeRefusal(error); assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(error)?.stage, 'unexpected-subframe'); return true;
+    });
+    assert.equal(m.state.receipts[0].ok, true); assert.equal(m.state.receipts[1].ok, false);
+    assert.ok(m.state.receipts.every(row => row.process.groupAbsent && row.process.cdpDisconnected));
+    await owner.close();
+  } finally { await f.close(); }
+});
+
+test('both listener detach attempts occur and a detach error remains a retirement failure', async () => {
+  const f = await privateSource(), m = model(f.api); let otherDetached = false, lateCloses = 0, captured;
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    await assert.rejects(owner.runPhase('import', async ({ page }) => {
+      captured = m.state.context.listeners('page')[0];
+      m.state.context.off = () => { captured({ close: async () => { lateCloses++; } }); throw Error('PRIVATE_CANARY detach'); };
+      const off = page.off.bind(page);
+      page.off = (name, listener) => { otherDetached = true; return off(name, listener); };
+    }, m.observe), safeRefusal);
+    captured({ close: async () => { lateCloses++; } });
+    assert.equal(lateCloses, 0); assert.equal(otherDetached, true);
+    const receipt = m.state.receipts[0];
+    assert.equal(receipt.ok, false); assert.equal(receipt.process.groupAbsent, true);
+    assert.ok(receipt.attempts.some(row => row.stage === 'page-observer-retirement' && !row.ok));
+    assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY'));
+    await assert.rejects(owner.close(), safeRefusal);
+  } finally { await f.close(); }
 });
