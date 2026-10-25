@@ -19,6 +19,9 @@ export interface NativeMakerIo {
   assertCurrent(): number;
   publish(stage: NativeMakerPublication, frames: readonly NativeMakerCachedFrame[]): Promise<readonly NativeMakerRelayDelivery[]>;
   listen(onMessage: (wire: Uint8Array) => void): NativeMakerRelayListener;
+  subscribeForegroundSuspension(listener: () => void): () => void;
+  suspendForeground(): Promise<void>;
+  resumeForeground(): void;
   close(): Promise<void>;
 }
 export type NativeMakerPhase = 'local' | 'offer-prepared' | 'awaiting-connect' | 'ack-prepared'
@@ -28,6 +31,7 @@ export interface NativeMakerView {
   readonly phase: NativeMakerPhase;
   readonly busy: boolean;
   readonly listening: boolean;
+  readonly foregroundSuspended: boolean;
   readonly offerEvent: string | null;
   readonly connects: readonly NativePeerCandidate[];
   readonly bids: readonly NativeMakerInboxSummary[];
@@ -37,7 +41,7 @@ export interface NativeMakerView {
   readonly settlementStoreEnrolled: boolean;
 }
 export class NativeMakerCoordinatorRefusal extends Error {
-  constructor(readonly cause: 'owner' | 'closed' | 'busy' | 'phase' | 'candidate' | 'bounds' | 'operation') {
+  constructor(readonly cause: 'owner' | 'closed' | 'busy' | 'phase' | 'candidate' | 'bounds' | 'operation' | 'foreground') {
     super(`Native maker refused: ${cause}.`);
   }
 }
@@ -75,6 +79,10 @@ export class NativeMakerCoordinator {
   readonly #queued: Uint8Array[] = [];
   #queuedBytes = 0;
   #cleanupFailed = false;
+  #foregroundSuspended = false;
+  #suspension: Promise<void> | undefined;
+  #foregroundRetired = false;
+  #removeForegroundListener: () => void = () => {};
   #settlement: OwnedSettlementHandle | undefined;
   #closing: Promise<void> | undefined;
   readonly #abort = () => { void this.close().catch(() => {}); };
@@ -90,9 +98,16 @@ export class NativeMakerCoordinator {
     this.#inbox = new NativeMakerInbox(owner);
     io.signal.addEventListener('abort', this.#abort, { once: true });
     if (io.signal.aborted) this.#abort();
+    else {
+      this.#removeForegroundListener = io.subscribeForegroundSuspension(() => {
+        void this.suspendForeground().catch(() => { void this.close().catch(() => {}); });
+      });
+      if (this.#closing) this.#removeForegroundListener();
+    }
   }
   #check(): number {
     if (this.#closing || this.#io.signal.aborted) return refuse('closed');
+    if (this.#foregroundSuspended) return refuse('foreground');
     const now = this.#io.assertCurrent();
     if (this.#closing || this.#io.signal.aborted || !Number.isSafeInteger(now) || now < 0) return refuse('closed');
     return now;
@@ -153,7 +168,7 @@ export class NativeMakerCoordinator {
   }
   /** Public progress only. Encrypted frames and native handles remain private. */
   view(): NativeMakerView {
-    return Object.freeze({ phase: this.#phase, busy: this.#busy, listening: Boolean(this.#listener), offerEvent: this.#offerEvent,
+    return Object.freeze({ phase: this.#phase, busy: this.#busy, listening: Boolean(this.#listener), foregroundSuspended: this.#foregroundSuspended, offerEvent: this.#offerEvent,
       connects: Object.freeze([...this.#connects.values()].map(value => value.receipt)),
       bids: this.#closing ? Object.freeze([]) : this.#inbox.summaries(),
       recoveryReplies: Object.freeze([...this.#replies.values()].map(value => value.receipt)),
@@ -228,13 +243,13 @@ export class NativeMakerCoordinator {
     this.#emit(); return this.view();
   }
   #drainQueued(): void {
-    while (!this.#busy && !this.#closing && this.#queued.length) {
+    while (!this.#busy && !this.#closing && !this.#foregroundSuspended && this.#queued.length) {
       const wire = this.#queued.shift()!; this.#queuedBytes -= wire.length;
       try { this.#receive(wire); } finally { wire.fill(0); }
     }
   }
   #receive(wire: Uint8Array): void {
-    if (this.#closing || this.#receiving || this.#emitting) return;
+    if (this.#closing || this.#foregroundSuspended || this.#receiving || this.#emitting) return;
     if (this.#busy) {
       try {
         this.#check();
@@ -344,10 +359,43 @@ export class NativeMakerCoordinator {
       this.#settlement = handle; this.#check(); this.#phase = 'settlement-ready'; return handle;
     }, 'handle');
   }
+  /** Suspend transport and pending grants, preserving a healthy idle native owner. */
+  suspendForeground(): Promise<void> {
+    if (this.#closing) return this.#closing;
+    if (this.#suspension) return this.#suspension;
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    this.#foregroundSuspended = true;
+    this.#suspension = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    for (const wire of this.#queued) wire.fill(0);
+    this.#queued.length = 0; this.#queuedBytes = 0;
+    let io: Promise<void>;
+    try { io = this.#io.suspendForeground(); }
+    catch (error) { reject(error); void this.close().catch(() => {}); return this.#suspension; }
+    const listeners = [...this.#liveListeners].map(listener => this.#retireListener(listener));
+    const operations = [...this.#operations];
+    this.#emit();
+    void Promise.allSettled([io, ...listeners, ...operations]).then(results => {
+      if (results.some(result => result.status === 'rejected') || this.#cleanupFailed) {
+        reject(new NativeMakerCoordinatorRefusal('operation')); void this.close().catch(() => {}); return;
+      }
+      this.#foregroundRetired = true; resolve(); this.#emit();
+    });
+    return this.#suspension;
+  }
+  /** Fresh explicit foreground permission, with no automatic listener or resend. */
+  resumeForeground(): NativeMakerView {
+    if (this.#closing || this.#io.signal.aborted) return refuse('closed');
+    if (!this.#foregroundSuspended || !this.#foregroundRetired || this.#busy || this.#operations.size || this.#liveListeners.size)
+      return refuse('busy');
+    this.#io.resumeForeground();
+    this.#foregroundSuspended = false; this.#suspension = undefined; this.#foregroundRetired = false;
+    this.#check(); this.#emit(); this.#check(); return this.view();
+  }
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
     let resolve!: () => void, reject!: (cause: unknown) => void;
     this.#closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    this.#removeForegroundListener();
     this.#phase = 'closed'; this.#io.signal.removeEventListener('abort', this.#abort);
     this.#inbox.close();
     for (const candidate of [...this.#connects.values(), ...this.#replies.values()]) candidate.wire.fill(0);

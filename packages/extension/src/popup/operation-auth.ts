@@ -30,8 +30,8 @@ async function confirmPassword(wallet: UnlockedWallet, operation: WalletOperatio
   }, operation, wallet, description, force);
 }
 
-export function authorizeOperation(operation: WalletOperation, wallet: UnlockedWallet, description: string): Promise<void> {
-  return confirmPassword(wallet, operation, description);
+export function authorizeOperation(operation: WalletOperation, wallet: UnlockedWallet, description: string, signal?: AbortSignal): Promise<void> {
+  return confirmPassword(wallet, operation, description, false, signal);
 }
 
 /** Weakening an enabled confirmation policy also requires the wallet password. */

@@ -1,6 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /** Closed foreground owned-journal prerequisite. No app entrypoint imports this module. */
 import { render } from 'preact';
+import { NativeSwapForeground, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
 import { NativeMakerCoordinator, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
 import { NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
@@ -114,6 +115,7 @@ const issued=new Set<string>();
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
   readonly trade: boolean;
+  readonly foregroundEpoch:NativeSwapForeground;
   trackTerminal(terminal:Promise<unknown>):void;
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
@@ -132,12 +134,21 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
   let stageConsumed=false;let stageTimer:ReturnType<typeof setTimeout>|undefined;
   const terminals=new Set<Promise<unknown>>();
   const trackTerminal=(terminal:Promise<unknown>)=>{terminals.add(terminal);void terminal.finally(()=>terminals.delete(terminal)).catch(()=>{});};
+  let foregroundEpoch:NativeSwapForeground|undefined;
+  const suspendForeground=()=>foregroundEpoch?.suspend();
+  const hidden=()=>{if(document.visibilityState!=='visible')suspendForeground();};
+  const closeForeground=()=>foregroundEpoch?.close();
+  const removeForegroundListeners=()=>{
+    if(typeof window!=='undefined')window.removeEventListener?.('blur',suspendForeground);
+    if(typeof document!=='undefined')document.removeEventListener?.('visibilitychange',hidden);
+    controller.signal.removeEventListener('abort',closeForeground);
+  };
   let heldLedger:LtcSpendLease|undefined;
   let ledgerAcquisition:Promise<LtcSpendLease>|undefined;
   const abort=() => controller.abort();signal.addEventListener('abort',abort,{once:true});
   const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) abort(); });
   let timer:ReturnType<typeof setTimeout> | undefined;
-  const dispose=() => {if(stageTimer!==undefined)clearTimeout(stageTimer);for(const [key,value] of tradeOwners)if(value.controller===controller)tradeOwners.delete(key);controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
+  const dispose=() => {foregroundEpoch?.close();removeForegroundListeners();if(stageTimer!==undefined)clearTimeout(stageTimer);for(const [key,value] of tradeOwners)if(value.controller===controller)tradeOwners.delete(key);controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
   const check=(stageRequired=true):number => {
     try {
       let now:number;try{now=clock();}catch{return fail('clock');}
@@ -150,10 +161,15 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
         (chainProviders.utxo('ltc')!==tradeRoute.provider || utxoProviderGeneration(chainProviders,'ltc')!==tradeRoute.epoch
           || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))return fail('backend');
       if (Math.floor(now/1000)>=until || (wallet.sessionExpiresAtMs!==undefined && (!Number.isSafeInteger(wallet.sessionExpiresAtMs) || now>=wallet.sessionExpiresAtMs))) return fail('clock');
+      if(stageRequired)foregroundEpoch?.assertCurrent();
       if (stageRequired && stage && (Math.floor(now/1000)>=stage.until || monotonic>=stage.monoUntil)) return fail('clock');
       if (controller.signal.aborted || signal.aborted) return fail('wallet');return Math.floor(now/1000);
     } catch(error) {controller.abort();if(error instanceof ProtocolOwnerRefusal)throw error;return fail('wallet');}
   };
+  foregroundEpoch=new NativeSwapForeground(()=>{check(false);},foreground);
+  if(typeof window!=='undefined')window.addEventListener?.('blur',suspendForeground);
+  if(typeof document!=='undefined')document.addEventListener?.('visibilitychange',hidden);
+  controller.signal.addEventListener('abort',closeForeground,{once:true});
   try {
     const start=check();
     if(deadline===undefined) until=start+30;
@@ -176,7 +192,7 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,signal,controller,generation,trade,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,signal,controller,generation,trade,foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       beginStage(action,binding){
         if(!trade||stage)return fail('capability');const now=check(false);
         stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
@@ -231,15 +247,16 @@ function terms(p:OwnedJournalProposal):[string,string][] {
     ['WOW fee rate',`${amount(p.fee_to,11)} WOW per 1,000 bytes`],['Approval deadline',`${new Date(Number(p.deadline)*1000).toISOString()} (UTC)`]];
 }
 function confirmTerms(p: OwnedJournalProposal,s: Session): Promise<void> {
-  foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
+  const promptScope=s.foregroundEpoch.capture();
+  promptScope.assertCurrent();foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
   promptOpen=true; const host=document.createElement('div');document.body.appendChild(host);
   return new Promise((resolve,reject) => {
     let closed=false;
     const finish=(yes:boolean):void => {
-      if(closed)return;closed=true;render(null,host);host.remove();promptOpen=false;s.controller.signal.removeEventListener('abort',cancel);
-      if(yes){try{foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));
+      if(closed)return;closed=true;render(null,host);host.remove();promptOpen=false;promptScope.signal.removeEventListener('abort',cancel);
+      if(yes){try{promptScope.assertCurrent();foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));
     };
-    const cancel=()=>finish(false);s.controller.signal.addEventListener('abort',cancel,{once:true});
+    const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
     render(<section role="dialog" aria-modal="true" aria-label="Approve offer terms" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
       <h2>Approve offer terms</h2><p>Initialize a local journal for these terms. No offer will be sent.</p>
       <dl>{terms(p).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -351,64 +368,92 @@ export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { 
 export function createTradeOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,true); }
 function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMakerIo{
   const operations=new Set<Promise<unknown>>(),publishers=new Set<NativeMakerRelay>(),listeners=new Set<NativeMakerRelayListener>();
+  type Publication={readonly scope:NativeSwapForegroundScope;readonly until:number;readonly monoUntil:number;readonly binding:string;readonly frames:readonly NativeMakerCachedFrame[]};
   let receiver:NativeMakerRelay|undefined,closing:Promise<void>|undefined,publishing=false;
-  const current=()=>{foreground();if(closing)return fail('canceled');return s.checkOwner();};
+  let suspension:Promise<void>|undefined,retired=false,activePublication:Publication|undefined;
+  const current=()=>{s.foregroundEpoch.assertCurrent();if(closing)return fail('canceled');return s.checkOwner();};
   const track=(terminal:Promise<unknown>)=>{s.trackTerminal(terminal);operations.add(terminal);void terminal.finally(()=>operations.delete(terminal)).catch(()=>{});};
-  const scope=(publication?:Readonly<{action:string;binding:string;frames:readonly NativeMakerCachedFrame[]}>)=>({
-    signal:s.controller.signal,historyStart:cache.historyStart,
-    assertCurrent(){const now=current();if(publication){s.assertStage(publication.action,publication.binding);for(const frame of publication.frames)if(now>=frame.expires||now>=frame.semanticDeadline)return fail('clock');}},
-    trackTerminal(terminal:Promise<void>){track(terminal);},
-  });
+  const publicationCurrent=(ticket:Publication)=>{
+    ticket.scope.assertCurrent();const now=current(),mono=performance.now();
+    if(activePublication!==ticket||!Number.isFinite(mono)||mono>=ticket.monoUntil||now>=ticket.until)return fail('clock');
+    for(const frame of ticket.frames)if(now>=frame.expires||now>=frame.semanticDeadline)return fail('clock');
+  };
+  const scope=(publication?:Publication)=>{
+    const epoch=publication?.scope??s.foregroundEpoch.capture();
+    return {signal:epoch.signal,historyStart:cache.historyStart,
+      assertCurrent(){epoch.assertCurrent();current();if(publication)publicationCurrent(publication);},
+      trackTerminal(terminal:Promise<void>){track(terminal);}};
+  };
+  const retireIo=async()=>{
+    const results=await Promise.allSettled([...listeners].map(listener=>listener.close()));
+    const published=await Promise.allSettled([...publishers].map(relay=>relay.close()));
+    await receiver?.close();
+    while(operations.size)await Promise.allSettled([...operations]);
+    if([...results,...published].some(result=>result.status==='rejected'))return fail('foreground');
+    receiver=undefined;
+  };
   const io:NativeMakerIo={signal:s.controller.signal,relays,assertCurrent:current,
+    subscribeForegroundSuspension(listener){return s.foregroundEpoch.subscribeSuspension(listener);},
+    suspendForeground(){
+      if(closing)return closing;if(suspension)return suspension;
+      let resolve!:()=>void,reject!:(error:unknown)=>void;
+      suspension=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+      // Retain the retirement promise before abort callbacks can reenter.
+      s.foregroundEpoch.suspend();
+      void retireIo().then(()=>{retired=true;resolve();},reject);
+      return suspension;
+    },
+    resumeForeground(){
+      if(closing||suspension&&!retired||publishing||operations.size||listeners.size||publishers.size)return fail('busy');
+      s.checkOwner();s.foregroundEpoch.resume();suspension=undefined;retired=false;current();
+    },
     publish(stage,requested){
-      if(publishing||closing)return Promise.reject(new ProtocolOwnerRefusal('busy'));
-      let frames:readonly NativeMakerCachedFrame[];
-      try{frames=cache.take(stage,requested,current());}catch(error){return Promise.reject(error);}
+      if(publishing||closing||suspension)return Promise.reject(new ProtocolOwnerRefusal('busy'));
+      let frames:readonly NativeMakerCachedFrame[],epoch:NativeSwapForegroundScope;
+      try{epoch=s.foregroundEpoch.capture();frames=cache.take(stage,requested,current());}catch(error){return Promise.reject(error);}
       publishing=true;
-      // Register ownership before consent can synchronously call back into close.
       const task=Promise.resolve().then(async()=>{
-        const action=`publish-${stage}`;
         const commitments=frames.map(frame=>({eventId:frame.eventId,digest32:bytesToHex(sha256(frame.wire)),expires:frame.expires,semanticDeadline:frame.semanticDeadline}));
         const binding=bytesToHex(sha256(encoder.encode(JSON.stringify({stage,relays,commitments}))));
+        let ticket:Publication|undefined,timer:ReturnType<typeof setTimeout>|undefined;
         try{
-          current();await confirmTradeStage(`Publish the cached ${stage} messages`,s,
-            `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`);
-          current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,s.controller.signal);current();
-          cache.take(stage,frames,current());s.beginStage(action,binding);s.consumeStage(action,binding);
-          // Independent ephemeral publishers keep all five fixed ACCEPT frames
-          // within one eight-second relay deadline, never five serial deadlines.
+          epoch.assertCurrent();current();await confirmTradeStage(`Publish the cached ${stage} messages`,s,
+            `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`,epoch);
+          epoch.assertCurrent();current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,epoch.signal);
+          epoch.assertCurrent();const now=current();cache.take(stage,frames,now);
+          ticket=Object.freeze({scope:epoch,binding,frames,until:Math.min(s.deadline,now+30),monoUntil:performance.now()+Math.min(30000,s.deadline*1000-clock())});
+          activePublication=ticket;const admitted=ticket;
+          timer=setTimeout(()=>{if(activePublication===admitted)void io.suspendForeground().catch(()=>{});},Math.max(0,Math.min(30000,admitted.until*1000-clock())));
           const results=await Promise.all(frames.map(async frame=>{
-            s.assertStage(action,binding);const relay=new NativeMakerRelay(scope({action,binding,frames}),relays);publishers.add(relay);
+            publicationCurrent(admitted);const relay=new NativeMakerRelay(scope(admitted),relays);publishers.add(relay);
             try{return await relay.publish(frame.wire);}
             finally{const terminal=relay.close();track(terminal);void terminal.finally(()=>publishers.delete(relay)).catch(()=>{});}
           }));
-          current();s.assertStage(action,binding);return Object.freeze(results);
-        }finally{s.endStage();publishing=false;for(const frame of frames)frame.wire.fill(0);}
+          publicationCurrent(admitted);return Object.freeze(results);
+        }finally{
+          if(timer!==undefined)clearTimeout(timer);
+          if(ticket&&activePublication===ticket)activePublication=undefined;
+          publishing=false;for(const frame of frames)frame.wire.fill(0);
+        }
       });
       track(task);return task;
     },
     listen(onMessage){
-      current();receiver??=new NativeMakerRelay(scope(),relays);
+      current();if(suspension)return fail('foreground');receiver??=new NativeMakerRelay(scope(),relays);
       const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();});
       listeners.add(listener);
-      // Outward elapsed/unknown is not physical socket termination.
       void listener.done.finally(()=>{const terminal=listener.close();track(terminal);void terminal.finally(()=>listeners.delete(listener)).catch(()=>{});}).catch(()=>{});
       current();return listener;
     },
     close(){
       if(closing)return closing;
-      let resolve!:()=>void;closing=new Promise<void>(done=>{resolve=done;});
-      // Never recurse into the owner. Its Session abort and drain own custody.
-      void (async()=>{
-        await Promise.allSettled([...listeners].map(listener=>listener.close()));
-        await Promise.allSettled([...publishers].map(relay=>relay.close()));
-        await receiver?.close();
-        while(operations.size)await Promise.allSettled([...operations]);
-      })().finally(()=>{cache.clear();resolve();}).catch(()=>{});
+      let resolve!:()=>void,reject!:(error:unknown)=>void;closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+      s.foregroundEpoch.close();
+      void retireIo().finally(()=>{cache.clear();}).then(resolve,reject);
       return closing;
     },
   };
-  s.controller.signal.addEventListener('abort',()=>{void io.close();},{once:true});
+  s.controller.signal.addEventListener('abort',()=>{void io.close().catch(()=>{});},{once:true});
   return Object.freeze(io);
 }
 
@@ -425,7 +470,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
   const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
   try {
     await confirmTerms(p,s);s.check();
-    try{await authorizeOperation('send',s.wallet,'Initialize a local journal for the confirmed offer terms.');}catch{return fail('password');}
+    try{await authorizeOperation('send',s.wallet,'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
     if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
     foreground();s.check();const wasm=await artifact();foreground();s.check();
     const capability=mint(s,p,undefined);let actor:Actor;
@@ -480,13 +525,14 @@ export function claimMessagingPreparation(capability:unknown):string {
     approval:state.descriptor.approvalCommitment32,recipient:state.recipient,deadline:String(state.deadline)});
 }
 function confirmMessaging(recipient:string,p:OwnedJournalProposal,s:Session):Promise<void> {
-  foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
+  const promptScope=s.foregroundEpoch.capture();
+  promptScope.assertCurrent();foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
   promptOpen=true;const host=document.createElement('div');document.body.appendChild(host);
   return new Promise((resolve,reject)=>{
     let done=false;
-    const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;s.controller.signal.removeEventListener('abort',cancel);
-      if(yes){try{foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
-    const cancel=()=>finish(false);s.controller.signal.addEventListener('abort',cancel,{once:true});
+    const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;promptScope.signal.removeEventListener('abort',cancel);
+      if(yes){try{promptScope.assertCurrent();foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
+    const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
     render(<section role="dialog" aria-modal="true" aria-label="Prepare offer messages" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
       <h2>Prepare offer messages</h2><p>Prepare one offer and one reply accepting a matching full-amount request. These messages remain local and will not be sent.</p>
       <dl>{terms(p).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -575,7 +621,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       try {
         current();if(typeof recipient!=='string'||! /^(02|03)[0-9a-f]{64}$/.test(recipient))return fail('arguments');
         await confirmMessaging(recipient,p,s);current();
-        try{await authorizeOperation('send',s.wallet,'Prepare one local offer and one matching reply. No messages will be sent.');}catch{return fail('password');}
+        try{await authorizeOperation('send',s.wallet,'Prepare one local offer and one matching reply. No messages will be sent.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
         current();until=s.trade?s.beginStage('offer',recipient):Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));if(!s.trade)s.narrow(until);
         const capability=Object.freeze({type:'foreground-messaging-preparation'});
         preparations.set(capability,{session:s,actor,descriptor:desc,session32,recipient,deadline:until});
@@ -596,7 +642,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         if(typeof actor.inspectConnect==='function')inspectPeer('connect',owned,undefined,true);
         if(s.trade){
           if(owned.length===0)return fail('arguments');
-          await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.');current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
+          await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.',s.foregroundEpoch.capture().signal);current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
         }
         const raw=await actor.answerConnectOnce!(owned);current();
         const result=expose(messagingFrame(raw,'ack',s,until));answered=true;cache?.remember('ack',[{wire:result.wire,eventId:result.eventId,expires:result.transportExpiresAt,semanticDeadline:result.semanticDeadline}]);return result;
@@ -622,7 +668,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         if(lease.mode!=='ledger')return fail('storage');
         const selection=await selectLeaderTemplate(s,p,lease);current();lease.assertCurrent();
         await confirmLeaderTemplate(selection.template,p,s);current();lease.assertCurrent();
-        try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.');}catch{return fail('password');}
+        try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
         current();lease.assertCurrent();creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
         const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,address:selection.address,feeRate:selection.feeRate,amount:p.amount_from};
         leaderPreparations.set(capability,state);
@@ -673,7 +719,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       if(busy)return fail('busy');if(!retainedLeader?.reference)return fail('capability');busy=true;let stageSucceeded=false;
       try{
         foreground();s.checkOwner();await confirmTradeStage('Adopt the identical unsigned reservation',s);s.checkOwner();
-        await authorizeOperation('send',s.wallet,'Reacquire only the same unsigned reservation. No transaction is signed or sent.');s.checkOwner();
+        await authorizeOperation('send',s.wallet,'Reacquire only the same unsigned reservation. No transaction is signed or sent.',s.foregroundEpoch.capture().signal);s.checkOwner();
         s.beginStage('adopt-unsigned',retainedLeader.reference.operationId+retainedLeader.preview.graphDigest32);
         s.consumeStage('adopt-unsigned',retainedLeader.reference.operationId+retainedLeader.preview.graphDigest32);
         const lease=await s.acquireLedger();s.requireStage();lease.assertCurrent();if(lease.mode!=='ledger')return fail('storage');
@@ -698,7 +744,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       foreground();s.checkOwner();
       const binding=continuationBinding()+(owned?bytesToHex(sha256(owned)):'');
       await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s);s.checkOwner();
-      await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.');s.checkOwner();
+      await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.',s.foregroundEpoch.capture().signal);s.checkOwner();
       const action=owned?'prepare-v5':'materialize-leader';
       s.beginStage(action,binding);
       const raw=owned?await actor.prepareLeaderRecovery!(owned):await actor.materializeLeader!();
@@ -724,7 +770,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       if(busy)return fail('busy');busy=true;
       try {
         foreground();s.checkOwner();await confirmTradeStage('Enroll local swap recovery storage',s);s.checkOwner();
-        await authorizeOperation('send',s.wallet,'Create the local encrypted recovery catalog. This does not enable funding.');s.checkOwner();
+        await authorizeOperation('send',s.wallet,'Create the local encrypted recovery catalog. This does not enable funding.',s.foregroundEpoch.capture().signal);s.checkOwner();
         const binding=continuationBinding();s.beginStage('enroll-recovery',binding);s.consumeStage('enroll-recovery',binding);
         await s.catalog!.enroll();s.assertStage('enroll-recovery',binding);
       }catch(error){s.dispose();throw error instanceof NativeRecoveryRefusal?error:refusal(error);}
@@ -741,7 +787,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         if(busy)return fail('busy');busy=true;
         try{
           foreground();s.checkOwner();await confirmTradeStage('Create encrypted swap settlement storage',s);s.checkOwner();
-          await authorizeOperation('send',s.wallet,'Create the encrypted settlement store. No funds will move.');s.checkOwner();
+          await authorizeOperation('send',s.wallet,'Create the encrypted settlement store. No funds will move.',s.foregroundEpoch.capture().signal);s.checkOwner();
           const binding=continuationBinding();s.beginStage('enroll-settlement',binding);s.consumeStage('enroll-settlement',binding);
           await s.settlementStore!.enroll();s.assertStage('enroll-settlement',binding);
         }finally{s.endStage();busy=false;}
@@ -754,7 +800,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           const relays=settlementRelaySelection(relayUrls);
           const preview=settlementPreparationPreview(actor.previewFundedLeader!(policyJson));
           await confirmSettlementPreparation(s,policyJson,relays);s.checkOwner();
-          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',s.controller.signal);s.checkOwner();
+          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',s.foregroundEpoch.capture().signal);s.checkOwner();
           s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
           capability=Object.freeze({type:'foreground-leader-settlement-preparation'});
           settlementPreparations.set(capability,{session:s,policyJson,preview});
@@ -947,13 +993,14 @@ async function selectLeaderTemplate(s:Session,p:OwnedJournalProposal,lease:LtcSp
   return {template,feeRate:Number(rate)/1000,address};
 }
 function confirmLeaderTemplate(template:LeaderTemplate,p:OwnedJournalProposal,s:Session):Promise<void> {
-  foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
+  const promptScope=s.foregroundEpoch.capture();
+  promptScope.assertCurrent();foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
   promptOpen=true;const host=document.createElement('div');document.body.appendChild(host);
   return new Promise((resolve,reject)=>{
     let done=false;
-    const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;s.controller.signal.removeEventListener('abort',cancel);
-      if(yes){try{foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
-    const cancel=()=>finish(false);s.controller.signal.addEventListener('abort',cancel,{once:true});
+    const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;promptScope.signal.removeEventListener('abort',cancel);
+      if(yes){try{promptScope.assertCurrent();foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
+    const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
     render(<section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
       <h2>Prepare local swap graph</h2><p>Reserve these wallet inputs and prepare the public swap graph. No transaction will be signed or sent.</p>
       <dl><dt>Swap amount</dt><dd>{amount(p.amount_from,8)} LTC</dd><dt>Maximum funding fee</dt><dd>{amount(template.maxFee,8)} LTC</dd>
@@ -965,15 +1012,16 @@ function confirmLeaderTemplate(template:LeaderTemplate,p:OwnedJournalProposal,s:
   });
 }
 
-async function confirmTradeStage(label:string,s:Session,description?:string):Promise<void>{
-  foreground();s.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
+async function confirmTradeStage(label:string,s:Session,description?:string,scope?:NativeSwapForegroundScope):Promise<void>{
+  const promptScope=scope??s.foregroundEpoch.capture();
+  promptScope.assertCurrent();foreground();s.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
   const root=document.createElement('div');root.className='modal-root';document.body.appendChild(root);
   try{await new Promise<void>((resolve,reject)=>{
-    const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));s.controller.signal.addEventListener('abort',abort,{once:true});
-    const finish=(accepted:boolean)=>{s.controller.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
+    const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));promptScope.signal.addEventListener('abort',abort,{once:true});
+    const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
     render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
       <button data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div>,root);
-  });foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
+  });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
 
 /** Fixed native import. The named grant is private, live, and consumed before work. */
@@ -1061,7 +1109,7 @@ export async function openHistoricalPrepared(locatorId:string):Promise<Historica
     if(row.phase!=='Ready'||!row.prepared)throw new NativeRecoveryRefusal('pending');
     const descriptor=validateRecoveryDescriptor(row.descriptor);
     await confirmRecoveryRead(observation.check,observation.signal);observation.check();
-    await authorizeOperation('send',observation.wallet,'Inspect the saved prepared swap. This cannot fund, sign or submit a transaction.');observation.check();
+    await authorizeOperation('send',observation.wallet,'Inspect the saved prepared swap. This cannot fund, sign or submit a transaction.',observation.signal);observation.check();
     const wasm=await artifact();observation.check();
     if(typeof wasm.PlatformHistoricalPrepared?.open!=='function')return fail('artifact');
     const walletScope=sha256(concatBytes(d('Smirk/native-wallet-scope/v1'),h32(observation.wallet.fingerprint),new Uint8Array([1])));
@@ -1143,20 +1191,21 @@ function settlementRelaySelection(input:readonly string[]):readonly string[] {
   });return Object.freeze(result);
 }
 async function settlementConfirmation(session:Session,label:string,description:string,details:readonly [string,string][]):Promise<void> {
-  foreground();session.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
+  const promptScope=session.foregroundEpoch.capture();
+  promptScope.assertCurrent();foreground();session.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
   const host=document.createElement('div');host.className='modal-root';document.body.appendChild(host);
   try{
     await new Promise<void>((resolve,reject)=>{
       let finished=false;
-      const finish=(yes:boolean)=>{if(finished)return;finished=true;session.controller.signal.removeEventListener('abort',abort);
+      const finish=(yes:boolean)=>{if(finished)return;finished=true;promptScope.signal.removeEventListener('abort',abort);
         if(yes)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
-      const abort=()=>finish(false);session.controller.signal.addEventListener('abort',abort,{once:true});
+      const abort=()=>finish(false);promptScope.signal.addEventListener('abort',abort,{once:true});
       render(<section role="dialog" aria-modal="true" aria-label={label} style={{position:'fixed',inset:16,zIndex:100001,padding:20,overflow:'auto',background:'#18181b',color:'#fff'}}>
         <h2>{label}</h2><p>{description}</p><dl>{details.map(([key,value])=><div key={key}><dt>{key}</dt><dd style={{overflowWrap:'anywhere'}}>{value}</dd></div>)}</dl>
         <button type="button" data-testid="settlement-cancel" onClick={()=>finish(false)}>Cancel</button>
         <button type="button" data-testid="settlement-approve" onClick={()=>finish(true)}>Approve</button>
       </section>,host);
-    });foreground();session.checkOwner();
+    });promptScope.assertCurrent();foreground();session.checkOwner();
   }finally{render(null,host);host.remove();promptOpen=false;}
 }
 function confirmSettlementPreparation(session:Session,policyJson:string,relays:readonly string[]) {
@@ -1219,7 +1268,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       await settlementConfirmation(session,labels[action]??'Continue P2P swap',
         action==='release-msg5'?'Authorize the counterparty claim after checking both chains. Keep this wallet available to claim the WOW payment.':'Approve this action for the selected swap.',
         [['Swap',expected.session32],['Backend',api.getBaseUrl()]]);
-      await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.controller.signal);session.checkOwner();
+      await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
       session.beginStage(action,binding);session.consumeStage(action,binding);
       const active=session;
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);
@@ -1277,7 +1326,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
             ['Fund before',new Date(Number(metadata.fundingValidUntil)*1000).toISOString()],
             ['Claim message expires',new Date(Number(metadata.messageExpiresAt.msg5)*1000).toISOString()],
             ['Monitored swap address',metadata.wowWatchAddress],['Backend',api.getBaseUrl()]]);
-        await authorizeSwapSettlement(original.wallet,'Fund the approved LTC/WOW swap.',original.controller.signal);original.checkOwner();
+        await authorizeSwapSettlement(original.wallet,'Fund the approved LTC/WOW swap.',original.foregroundEpoch.capture().signal);original.checkOwner();
         original.beginStage('fund-lock',metadata.capsuleDigest32);original.consumeStage('fund-lock',metadata.capsuleDigest32);
         await refreshForFunding(original,metadata.capsuleDigest32);
         const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
@@ -1299,7 +1348,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
           'Rebroadcast only the previously signed transaction, with the same inputs, amount and fee. This cannot fund an unsigned reservation.',
           [['Funding transaction',identity.unsignedLockTxid],['Fund before',new Date(Number(metadata.fundingValidUntil)*1000).toISOString()],
             ['Monitored swap address',metadata.wowWatchAddress],['Backend',api.getBaseUrl()]]);
-        await authorizeSwapSettlement(session.wallet,'Retry only the saved funding transaction.',session.controller.signal);session.checkOwner();
+        await authorizeSwapSettlement(session.wallet,'Retry only the saved funding transaction.',session.foregroundEpoch.capture().signal);session.checkOwner();
         session.beginStage('fund-lock',metadata.capsuleDigest32);session.consumeStage('fund-lock',metadata.capsuleDigest32);
         await refreshForFunding(session,metadata.capsuleDigest32);
         const active=session,capability=createSettlementActionCapability(host,'fund-lock',metadata.capsuleDigest32,
@@ -1373,7 +1422,7 @@ export async function openNativeSettlement(id:string,relayUrls:readonly string[]
     foreground();session.checkOwner();
     await settlementConfirmation(session,'Resume saved P2P swap','Open encrypted recovery data for this swap. Each claim or refund requires a separate approval.',
       [['Saved swap',id],['Backend',api.getBaseUrl()],['Offer relays',relays.join(', ')]]);
-    await authorizeSwapSettlement(wallet,'Open the saved P2P swap recovery data.',session.controller.signal);session.checkOwner();
+    await authorizeSwapSettlement(wallet,'Open the saved P2P swap recovery data.',session.foregroundEpoch.capture().signal);session.checkOwner();
     const codec=await walletKeystore.captureSettlementCodec(wallet);session.checkOwner();store=new SettlementStore(wallet,codec);
     const opening=await openHistoricalLeaderSettlement(wallet,store,id,relays);host=opening.host;session.checkOwner();
     const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)return fail('wallet');

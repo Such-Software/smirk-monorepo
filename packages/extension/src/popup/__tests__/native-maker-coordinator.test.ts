@@ -14,6 +14,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 // These tests exercise coordinator transitions, not native cryptography or settlement.
 function fixture() {
   const abort = new AbortController(), calls: Record<string, number> = {}, published: string[][] = [];
+  let foregroundObserver: (() => void) | undefined;
   let now = Math.floor(Date.now() / 1000), receiver: ((wire: Uint8Array) => void) | undefined;
   let listenerTerminal: ReturnType<typeof deferred<'closed'>> | undefined;
   const count = (name: string) => { calls[name] = (calls[name] ?? 0) + 1; };
@@ -66,6 +67,9 @@ function fixture() {
     listen(next) { count('listen'); receiver = next; listenerTerminal = deferred<'closed'>(); return {
       done: listenerTerminal.promise, async close() { count('listenerClose'); listenerTerminal?.resolve('closed'); receiver = undefined; },
     }; },
+    subscribeForegroundSuspension(listener) { foregroundObserver = listener; return () => { foregroundObserver = undefined; }; },
+    async suspendForeground() { count('suspend'); foregroundObserver?.(); receiver = undefined; listenerTerminal?.resolve('closed'); },
+    resumeForeground() { count('resume'); if (abort.signal.aborted) throw new Error('original owner revoked'); },
     async close() { count('ioClose'); receiver = undefined; listenerTerminal?.resolve('closed'); },
   };
   const coordinator = new NativeMakerCoordinator(owner, io, discovery);
@@ -211,4 +215,64 @@ test('idle callbacks revoking custody prevent late settlement success exposure',
   f.coordinator.subscribe(view => { if (!view.busy && view.phase === 'settlement-ready' && !closing) closing = f.coordinator.close(); });
   await assert.rejects(f.coordinator.prepareSettlement('{}'), NativeMakerCoordinatorRefusal);
   await closing; assert.equal(f.calls.settlementClose, 1); assert.equal(f.coordinator.view().phase, 'closed');
+});
+
+test('foreground suspension retires listeners without replacing the original idle owner', async () => {
+  const f = fixture(); await connected(f);
+  await f.coordinator.suspendForeground();
+  assert.equal(f.coordinator.view().foregroundSuspended, true);
+  assert.equal(f.coordinator.view().listening, false);
+  assert.equal(f.calls.ownerClose, undefined); assert.equal(f.calls.ack, 1);
+  assert.throws(() => f.coordinator.listen(), NativeMakerCoordinatorRefusal);
+  const published = f.calls.publish, listens = f.calls.listen;
+  f.coordinator.resumeForeground();
+  assert.equal(f.coordinator.view().foregroundSuspended, false);
+  assert.equal(f.calls.publish, published); assert.equal(f.calls.listen, listens);
+  f.coordinator.listen(); assert.equal(f.calls.listen, (listens ?? 0) + 1);
+  assert.equal(f.calls.ownerClose, undefined); await f.coordinator.close();
+});
+test('resume waits for physical retirement and cannot revive a revoked owner', async () => {
+  const f = fixture(), held = deferred<void>();
+  f.io.suspendForeground = async () => held.promise;
+  const retiring = f.coordinator.suspendForeground();
+  assert.throws(() => f.coordinator.resumeForeground(), NativeMakerCoordinatorRefusal);
+  held.resolve(); await retiring;
+  f.abort.abort(); await f.coordinator.close();
+  assert.throws(() => f.coordinator.resumeForeground(), NativeMakerCoordinatorRefusal);
+});
+test('a paused owner drops incoming candidates without poisoning or advancing the protocol', async () => {
+  const f = fixture(); await connected(f);
+  let receiver!: (wire: Uint8Array) => void;
+  const original = f.io.listen;
+  f.io.listen = callback => { receiver = callback; return original(callback); };
+  await f.coordinator.stopListening(); f.coordinator.listen();
+  await f.coordinator.suspendForeground(); receiver(f.wire('unexpected'));
+  assert.equal(f.calls.ownerClose, undefined); assert.equal(f.calls.leader, undefined);
+  f.coordinator.resumeForeground(); assert.equal(f.coordinator.view().phase, 'awaiting-bid');
+  await f.coordinator.close();
+});
+
+test('suspending transport consent preserves the cached offer and requires explicit exact retry', async () => {
+  const f = fixture(), pending = deferred<readonly never[]>();
+  await f.coordinator.prepareOffer();
+  const publish = f.io.publish;
+  f.io.publish = async () => pending.promise;
+  const sending = f.coordinator.publish('offer');
+  const refused = assert.rejects(sending, NativeMakerCoordinatorRefusal);
+  const suspended = f.coordinator.suspendForeground(); pending.resolve([]);
+  await refused; await suspended;
+  assert.equal(f.calls.ownerClose, undefined); assert.equal(f.calls.offer, 1);
+  f.io.publish = publish; f.coordinator.resumeForeground();
+  await f.coordinator.publish('offer'); assert.equal(f.calls.offer, 1);
+  assert.equal(f.coordinator.view().phase, 'awaiting-connect');
+  await f.coordinator.close();
+});
+
+test('a suspension from the actual I/O owner reaches coordinator progress and explicit resume', async () => {
+  const f = fixture(); await connected(f);
+  await f.io.suspendForeground(); await f.coordinator.suspendForeground();
+  assert.equal(f.coordinator.view().foregroundSuspended, true);
+  assert.equal(f.calls.ownerClose, undefined);
+  f.coordinator.resumeForeground(); assert.equal(f.coordinator.view().foregroundSuspended, false);
+  assert.equal(f.coordinator.view().phase, 'awaiting-bid'); await f.coordinator.close();
 });

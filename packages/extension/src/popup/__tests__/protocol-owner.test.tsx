@@ -8,7 +8,7 @@ import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
 import {claimHistoricalPrepared,openHistoricalPrepared,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
-import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
+import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 const check=(cause:string)=>(error:unknown)=>{assert.ok(error instanceof ProtocolOwnerRefusal);assert.equal(error.cause,cause);assert.ok(!error.message.includes('PRIVATE_CANARY'));return true;};
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -89,6 +89,42 @@ test('maker confirmation cannot revive the original backend after an A-B-A gener
  await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
  const refused=assert.rejects(opening,check('backend'));await prompt();advanceBackendGeneration();
  const confirm=byTestId(body,'protocol-owner-confirm');assert.ok(confirm);click(confirm);await refused;
+});
+test('blur cancels pending native confirmation without renewing or locking the wallet',async()=>{
+ await select();const previous=Object.getOwnPropertyDescriptor(globalThis,'window'),surface=new EventTarget();
+ Object.defineProperty(globalThis,'window',{configurable:true,value:surface});
+ try{
+  const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
+  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const refused=assert.rejects(pending,check('canceled'));await prompt();surface.dispatchEvent(new Event('blur'));await refused;
+  assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
+  assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ }finally{if(previous)Object.defineProperty(globalThis,'window',previous);else Reflect.deleteProperty(globalThis,'window');}
+});
+test('blur cancels the actual native password wait before any actor is created',async()=>{
+ await select();const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');
+ const previousElement=Object.getOwnPropertyDescriptor(globalThis,'HTMLElement');
+ const previousFocus=Object.getOwnPropertyDescriptor(MiniElement.prototype,'focus'),surface=new EventTarget();
+ Object.defineProperty(globalThis,'window',{configurable:true,value:surface});
+ Object.defineProperty(globalThis,'HTMLElement',{configurable:true,value:MiniElement});
+ Object.defineProperty(MiniElement.prototype,'focus',{configurable:true,value(){}});
+ await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
+ try{
+  const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
+  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const refused=assert.rejects(pending,check('password'));await prompt();
+  const approve=byTestId(body,'protocol-owner-confirm');assert.ok(approve);click(approve);
+  let password:ReturnType<typeof byTestId>=null;
+  for(let n=0;n<200&&!password;n++){password=byTestId(body,'operation-password');if(!password)await sleep(5);}
+  assert.ok(password);surface.dispatchEvent(new Event('blur'));await refused;
+  assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
+  assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ }finally{
+  await storage.remove('smirk.security.operation-password.v1');
+  if(previousWindow)Object.defineProperty(globalThis,'window',previousWindow);else Reflect.deleteProperty(globalThis,'window');
+  if(previousElement)Object.defineProperty(globalThis,'HTMLElement',previousElement);else Reflect.deleteProperty(globalThis,'HTMLElement');
+  if(previousFocus)Object.defineProperty(MiniElement.prototype,'focus',previousFocus);else Reflect.deleteProperty(MiniElement.prototype,'focus');
+ }
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;
