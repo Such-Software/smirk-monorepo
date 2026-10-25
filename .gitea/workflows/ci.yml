@@ -557,6 +557,7 @@ jobs:
             npm test -w "$pkg"
           done
           node --test scripts/__tests__/*.test.mjs
+          node --test packages/e2e/scripts/basicswap-native-ready-backup.test.mjs
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the
