@@ -295,3 +295,30 @@ test('isValidBtcAddress: rejects an empty / version-only / non-bech32 string', (
   assert.equal(isValidBtcAddress('bc1'), false);
   assert.equal(isValidBtcAddress('not-an-address'), false);
 });
+
+test('legacy mainnet recipients require a valid checksum, hash length and selected network', async () => {
+  const { base58check } = await import('@scure/base');
+  const { sha256 } = await import('@noble/hashes/sha256');
+  const { utxoRecipientOutputBytes } = await import('../address');
+  const codec = base58check(sha256), hash = Uint8Array.from({ length: 20 }, (_, index) => index);
+  const known = ['1BoatSLRHtKNngkdXEeobR76b53LETtpyT', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy'];
+  for (const address of known) {
+    assert(isValidBtcAddress(address)); assert(!isValidLtcAddress(address));
+    assert(!isValidBtcAddress(address.slice(0, -1) + (address.endsWith('1') ? '2' : '1')));
+  }
+  for (const [asset, version, outputBytes] of [['btc', 0, 34], ['btc', 5, 32], ['ltc', 48, 34], ['ltc', 50, 32]] as const) {
+    const address = codec.encode(Uint8Array.of(version, ...hash));
+    assert.equal(utxoRecipientOutputBytes(asset, address), outputBytes);
+    assert.equal(utxoRecipientOutputBytes(asset === 'btc' ? 'ltc' : 'btc', address), null);
+    for (const length of [19, 21]) assert.equal(utxoRecipientOutputBytes(asset, codec.encode(Uint8Array.of(version, ...new Uint8Array(length)))), null);
+    assert.equal(utxoRecipientOutputBytes(asset, ` ${address}`), null);
+  }
+  for (const version of [111, 196, 58]) {
+    const address = codec.encode(Uint8Array.of(version, ...hash));
+    assert(!isValidBtcAddress(address)); assert(!isValidLtcAddress(address));
+  }
+  for (const malformed of [null, undefined, 42, {}, 'x'.repeat(91)])
+    assert.equal(utxoRecipientOutputBytes('btc', malformed as unknown as string), null);
+  assert.equal(utxoRecipientOutputBytes('btc', BTC_P2WPKH), 31);
+  assert.equal(utxoRecipientOutputBytes('btc', BTC_P2TR), 43);
+});

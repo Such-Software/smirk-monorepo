@@ -68,6 +68,7 @@ export * from './address';
 
 // BTC/LTC relay-fee floor (shared by every broadcast path)
 export * from './fees';
+export { estimateP2wpkhVsize } from './payments/utxo-size';
 
 // HD wallet derivation
 export * from './hd';

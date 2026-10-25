@@ -37,6 +37,7 @@ afterEach(async () => {
     setSendJournalScope(null);
 });
 async function harness(asset: 'ltc' | 'wow') {
+    const destination = asset === 'ltc' ? 'ltc1q7r4kygvluu4q8syms7kvxyl35e3aehgquatz2e' : 'PUBLIC-DESTINATION';
     const cn = { privateViewKey: new Uint8Array(32).fill(7), privateSpendKey: new Uint8Array(32).fill(3) };
     const wallet = asset === 'ltc' ? await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') }) : { fingerprint: 'public-fixture-wallet', mnemonic: 'PUBLIC MOCK SIGNER INPUT', keys: { btc: { privateKey: new Uint8Array(32).fill(1) }, wow: cn }, addresses: { ltc: 'PUBLIC-LTC-SOURCE', wow: 'PUBLIC-WOW-SOURCE' } } as unknown as UnlockedWallet;
     if (asset === 'ltc') wallet.addresses.ltc = 'PUBLIC-LTC-SOURCE';
@@ -79,8 +80,8 @@ async function harness(asset: 'ltc' | 'wow') {
         async recordOutcome(statement, outcome) { events.push('outcome'); outcomes.push(outcome); return { status: 'durable', admissionId: statement.admissionId, txid: statement.txid, wireSha256: statement.wireSha256 }; },
     };
     const control: ControlledSend = { mode: 'durable-required', review: { caseId: 'public-case', reviewId: 'public-review', operationId: 'public-operation', walletFingerprint: wallet.fingerprint, backendUrl: api.getBaseUrl(), validUntil: Date.now() + 60000 }, sink };
-    const invoke = (option: ControlledSend | undefined = control) => send(wallet, { fromAssetId: asset, amountAtomic: asset === 'ltc' ? 1000n : 100000000000n, toAddress: 'PUBLIC-DESTINATION', feeRateSatPerVb: 1, sweep: false }, new Set(), option);
-    return { wallet, sink, control, statements, outcomes, events, invoke, counts: () => ({ signs, broadcasts }), onBroadcast: (operation: () => void) => { onBroadcast = operation; }, fail: (value: typeof response) => { response = value; }, mutateProviderAsset: () => { Object.assign(asset === 'ltc' ? utxo : lws, { asset: asset === 'ltc' ? 'btc' : 'xmr' }); }, replaceProvider: () => {
+    const invoke = (option: ControlledSend | undefined = control) => send(wallet, { fromAssetId: asset, amountAtomic: asset === 'ltc' ? 1000n : 100000000000n, toAddress: destination, feeRateSatPerVb: 1, sweep: false }, new Set(), option);
+    return { wallet, destination, sink, control, statements, outcomes, events, invoke, counts: () => ({ signs, broadcasts }), onBroadcast: (operation: () => void) => { onBroadcast = operation; }, fail: (value: typeof response) => { response = value; }, mutateProviderAsset: () => { Object.assign(asset === 'ltc' ? utxo : lws, { asset: asset === 'ltc' ? 'btc' : 'xmr' }); }, replaceProvider: () => {
             if (asset === 'ltc')
                 chainProviders.setUtxo(asset, { ...utxo } as unknown as UtxoChainProvider);
             else
@@ -149,7 +150,7 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.equal(statement.txid, asset === 'ltc' ? utxoTransactionId(UTXO_WIRE) : WOW_ID);
         assert.equal(statement.walletFingerprint, h.wallet.fingerprint);
         assert.equal(statement.sourceAddress, h.wallet.addresses[asset]);
-        assert.equal(statement.destination, 'PUBLIC-DESTINATION');
+        assert.equal(statement.destination, h.destination);
         assert.equal(statement.amountAtomic, asset === 'ltc' ? '1000' : '100000000000');
         assert.ok(BigInt(statement.feeAtomic) > 0n);
         assert.ok(Object.isFrozen(statement) && Object.isFrozen(statement.review) && Object.isFrozen(statement.inputIds));
@@ -285,7 +286,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     });
     test(`${asset}: no controlled option preserves ordinary send without a sink`, async () => {
         const h = await harness(asset);
-        const result = await send(h.wallet, { fromAssetId: asset, amountAtomic: 1000n, toAddress: 'PUBLIC-DESTINATION', feeRateSatPerVb: 1, sweep: false });
+        const result = await send(h.wallet, { fromAssetId: asset, amountAtomic: 1000n, toAddress: h.destination, feeRateSatPerVb: 1, sweep: false });
         assert.equal(result.ok, true);
         assert.deepEqual(h.counts(), { signs: 1, broadcasts: 1 });
         assert.deepEqual(h.statements, []);

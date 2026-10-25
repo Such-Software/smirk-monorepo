@@ -23,6 +23,8 @@ import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import {
   createLtcSpendPlan,
+  utxoRecipientOutputBytes,
+  estimateP2wpkhVsize,
   LtcLedgerRefusal,
   type LtcSpendLease,
   type LtcSpendOperation,
@@ -104,29 +106,9 @@ function parseWasmResult<T>(json: string): T {
  */
 const MAX_U64_ATOMIC = 2n ** 64n - 1n;
 
-/**
- * P2WPKH transaction-size estimator (BIP-141 vsize).
- *
- * Each input: 41 bytes of base data (outpoint + sequence + empty
- * script_sig) + ~27.25 vbytes of witness data (compressed witness =
- * 109 bytes / 4). Rounded to 68 vbytes per input, matching the
- * Bitcoin Core default-policy estimate for P2WPKH.
- *
- * Each output: 31 vbytes (8-byte value + 1-byte script length +
- * 22-byte P2WPKH scriptPubKey).
- *
- * Overhead: 10 vbytes (version + locktime + segwit marker/flag +
- * input/output counts).
- *
- * This is a rough estimate good for fee planning; the actual size
- * after signing may differ by 1-2 vbytes per input due to DER
- * encoding length variation. Underestimating fees risks the tx
- * sitting in the mempool until next block-cycle; we don't try to
- * recompute after signing; the popular tradeoff is to round fees
- * up rather than tighten the estimator.
- */
-function estimateVsize(numInputs: number, numOutputs: number, extraVbytes = 0): number {
-  return numInputs * 68 + numOutputs * 31 + 10 + extraVbytes;
+/** Conservative input weight, exact recipient output, optional BIP84 change and memo. */
+function estimateVsize(numInputs: number, numOutputs: number, extraVbytes = 0, recipientBytes = 31): number {
+  return estimateP2wpkhVsize(numInputs, [recipientBytes, ...(numOutputs === 2 ? [31] : []), ...(extraVbytes ? [extraVbytes] : [])]);
 }
 
 /**
@@ -169,13 +151,15 @@ interface SelectedSet {
 function selectUtxosForSweep(
   utxos: Array<{ txid: string; vout: number; value: number; height: number }>,
   feeRateSatPerVb: number,
+  recipientBytes: number,
 ): SelectedSet | { error: string } {
   if (utxos.length === 0) {
     return { error: 'No spendable UTXOs to sweep' };
   }
   const inputs = utxos.map((u) => ({ txid: u.txid, vout: u.vout, value: u.value }));
   const total = inputs.reduce((s, i) => s + i.value, 0);
-  const feeSat = Math.ceil(estimateVsize(inputs.length, 1) * feeRateSatPerVb);
+  const feeSat = Math.ceil(estimateVsize(inputs.length, 1, 0, recipientBytes) * feeRateSatPerVb);
+  if (!Number.isSafeInteger(feeSat)) return { error: 'Transaction fee exceeds the supported amount range.' };
   const recipientSat = total - feeSat;
   if (recipientSat <= 0) {
     return {
@@ -198,6 +182,7 @@ function selectUtxos(
   targetSat: number,
   feeRateSatPerVb: number,
   extraVbytes = 0,
+  recipientBytes = 31,
 ): SelectedSet | { error: string } {
   // Sort largest-first. Confirmed-only would be more conservative;
   // for v0.3 we include unconfirmed (height === 0): explorers + LWS
@@ -214,7 +199,7 @@ function selectUtxos(
     // Add the next largest UTXO until we cover target + fee.
     while (
       selectedSat <
-        targetSat + estimateVsize(selected.length, numOutputs, extraVbytes) * feeRateSatPerVb &&
+        targetSat + estimateVsize(selected.length, numOutputs, extraVbytes, recipientBytes) * feeRateSatPerVb &&
       selected.length < sorted.length
     ) {
       const next = sorted[selected.length]!;
@@ -222,7 +207,8 @@ function selectUtxos(
       selectedSat += next.value;
     }
 
-    const feeSat = Math.ceil(estimateVsize(selected.length, numOutputs, extraVbytes) * feeRateSatPerVb);
+    const feeSat = Math.ceil(estimateVsize(selected.length, numOutputs, extraVbytes, recipientBytes) * feeRateSatPerVb);
+    if (!Number.isSafeInteger(feeSat)) return { error: 'Transaction fee exceeds the supported amount range.' };
     const changeSat = selectedSat - targetSat - feeSat;
 
     if (changeSat < 0) {
@@ -254,7 +240,7 @@ function selectUtxos(
  * Send BTC or LTC.
  *
  * Flow: UTXO fetch → selection (sweep-all or greedy) → buildPsbt →
- * signPsbt → extractTx → broadcast. Single-recipient P2WPKH only;
+ * signPsbt → extractTx → broadcast. BIP84 inputs pay an admitted recipient;
  * change goes back to the from-address (Smirk's single-address scheme;
  * see `docs/SEND_FLOW.md`).
  *
@@ -295,6 +281,8 @@ async function sendBtcLtc(
   controlled?: AdmittedSend,
   ltcLease?: LtcSpendLease,
 ): Promise<SendSubmitResult> {
+  const recipientBytes = utxoRecipientOutputBytes(asset, toAddress);
+  if (recipientBytes === null) return { ok: false, error: `Not a valid ${asset.toUpperCase()} address` };
   if (memo !== undefined && sweep) {
     return { ok: false, error: 'A swap deposit cannot be a sweep. Enter the quoted amount.' };
   }
@@ -397,7 +385,7 @@ async function sendBtcLtc(
   // 2. UTXO selection. Sweep ignores amountAtomic; normal mode uses it.
   let selection: SelectedSet;
   if (sweep) {
-    const r = selectUtxosForSweep(utxos, feeRateSatPerVb);
+    const r = selectUtxosForSweep(utxos, feeRateSatPerVb, recipientBytes);
     if ('error' in r) return { ok: false, error: r.error };
     selection = r;
   } else {
@@ -405,7 +393,7 @@ async function sendBtcLtc(
     if (target > Number.MAX_SAFE_INTEGER) {
       return { ok: false, error: 'Amount exceeds JS-safe-integer range' };
     }
-    const r = selectUtxos(utxos, target, feeRateSatPerVb, opReturnVbytes(memo));
+    const r = selectUtxos(utxos, target, feeRateSatPerVb, opReturnVbytes(memo), recipientBytes);
     if ('error' in r) return { ok: false, error: r.error };
     selection = r;
   }
@@ -1047,6 +1035,12 @@ export async function send(
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
 ): Promise<SendSubmitResult> {
+  if ((fields.fromAssetId === 'btc' || fields.fromAssetId === 'ltc')
+    && utxoRecipientOutputBytes(fields.fromAssetId, fields.toAddress) === null)
+    return { ok: false, error: `Not a valid ${fields.fromAssetId.toUpperCase()} address` };
+  if ((fields.fromAssetId === 'btc' || fields.fromAssetId === 'ltc')
+    && (!Number.isFinite(fields.feeRateSatPerVb) || fields.feeRateSatPerVb <= 0))
+    return { ok: false, error: 'Transaction fee rate must be finite and positive.' };
   let lease: LtcSpendLease | undefined;
   try {
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);

@@ -5,9 +5,8 @@
 //! - **P2TR** (BIP86): taproot, `bc1p…` / `ltc1p…`. Uses BIP341
 //!   key-only spend with no script tree.
 //!
-//! Legacy P2PKH and P2SH-P2WPKH are intentionally omitted from v1: modern
-//! wallets don't generate them, and clients that receive to legacy
-//! addresses can still spend them through PSBT.
+//! Recipient decoding additionally accepts legacy P2PKH and P2SH outputs.
+//! Address derivation and wallet input signing modes are unchanged.
 //!
 //! For LTC we encode bech32/bech32m manually with the `bech32` crate
 //! because rust-bitcoin's `bitcoin::address::Address` uses BTC HRPs only.
@@ -36,6 +35,8 @@ pub enum AddressKind {
 pub enum AddressError {
     Bech32Encode,
     Bech32Decode,
+    Base58Decode,
+    BadVersion,
     BadHrp,
     UnsupportedWitness,
 }
@@ -45,6 +46,13 @@ impl core::fmt::Display for AddressError {
         match self {
             AddressError::Bech32Encode => write!(f, "bech32 encoding failed"),
             AddressError::Bech32Decode => write!(f, "bech32 decoding failed"),
+            AddressError::Base58Decode => write!(
+                f,
+                "base58check recipient encoding or hash length is invalid"
+            ),
+            AddressError::BadVersion => {
+                write!(f, "recipient version does not match the selected network")
+            }
             AddressError::BadHrp => write!(f, "invalid bech32 HRP for network"),
             AddressError::UnsupportedWitness => {
                 write!(f, "unsupported witness version / program length")
@@ -55,9 +63,8 @@ impl core::fmt::Display for AddressError {
 
 impl std::error::Error for AddressError {}
 
-/// Decode a bech32(/bech32m) recipient address into the script_pubkey
-/// rust-bitcoin needs to build a transaction output. Supports P2WPKH
-/// (witness v0, 20-byte program) and P2TR (witness v1, 32-byte program).
+/// Decode a recipient into its transaction output script. Supports legacy
+/// P2PKH/P2SH, P2WPKH (witness v0, 20 bytes) and P2TR (witness v1, 32 bytes).
 /// The default-off `swap-p2wsh-recipient` feature also accepts P2WSH outputs
 /// (witness v0, 32-byte program). Decoding does not establish wallet ownership
 /// or add an input signing mode.
@@ -75,8 +82,31 @@ pub fn decode_recipient_script(
     addr: &str,
     network: Network,
 ) -> Result<bitcoin::ScriptBuf, AddressError> {
-    let (hrp, version, program) =
-        bech32::segwit::decode(addr).map_err(|_| AddressError::Bech32Decode)?;
+    let Ok((hrp, version, program)) = bech32::segwit::decode(addr) else {
+        // A one-byte version and 20-byte hash encode to at most 35 characters.
+        if addr.len() > 35 {
+            return Err(AddressError::Base58Decode);
+        }
+        let payload = bs58::decode(addr)
+            .with_check(None)
+            .into_vec()
+            .map_err(|_| AddressError::Base58Decode)?;
+        let bytes: [u8; 21] = payload.try_into().map_err(|_| AddressError::Base58Decode)?;
+        let hash: [u8; 20] = bytes[1..]
+            .try_into()
+            .map_err(|_| AddressError::Base58Decode)?;
+        return if bytes[0] == network.p2pkh_version() {
+            Ok(bitcoin::ScriptBuf::new_p2pkh(
+                &bitcoin::PubkeyHash::from_byte_array(hash),
+            ))
+        } else if bytes[0] == network.p2sh_version() {
+            Ok(bitcoin::ScriptBuf::new_p2sh(
+                &bitcoin::ScriptHash::from_byte_array(hash),
+            ))
+        } else {
+            Err(AddressError::BadVersion)
+        };
+    };
     if hrp.as_str() != network.bech32_hrp() {
         return Err(AddressError::BadHrp);
     }
@@ -278,6 +308,64 @@ mod tests {
                 )
                 .unwrap();
                 assert!(decode_recipient_script(&invalid, network).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_recipient_checksum_hash_and_network_policy() {
+        for address in [
+            "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+            "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
+        ] {
+            let independent = address
+                .parse::<bitcoin::Address<bitcoin::address::NetworkUnchecked>>()
+                .unwrap()
+                .require_network(bitcoin::Network::Bitcoin)
+                .unwrap();
+            assert_eq!(
+                decode_recipient_script(address, Network::BtcMainnet).unwrap(),
+                independent.script_pubkey()
+            );
+            assert!(matches!(
+                decode_recipient_script(address, Network::LtcMainnet),
+                Err(AddressError::BadVersion)
+            ));
+            let mut bad = address.as_bytes().to_vec();
+            *bad.last_mut().unwrap() = b'0';
+            assert!(decode_recipient_script(
+                std::str::from_utf8(&bad).unwrap(),
+                Network::BtcMainnet
+            )
+            .is_err());
+        }
+        for network in [
+            Network::BtcMainnet,
+            Network::BtcTestnet,
+            Network::LtcMainnet,
+            Network::LtcTestnet,
+        ] {
+            let hash = [0x42; 20];
+            for (version, script) in [
+                (
+                    network.p2pkh_version(),
+                    bitcoin::ScriptBuf::new_p2pkh(&bitcoin::PubkeyHash::from_byte_array(hash)),
+                ),
+                (
+                    network.p2sh_version(),
+                    bitcoin::ScriptBuf::new_p2sh(&bitcoin::ScriptHash::from_byte_array(hash)),
+                ),
+            ] {
+                let address = bs58::encode([&[version], hash.as_slice()].concat())
+                    .with_check()
+                    .into_string();
+                assert_eq!(decode_recipient_script(&address, network).unwrap(), script);
+                for length in [19, 21] {
+                    let malformed = bs58::encode([vec![version], vec![0x42; length]].concat())
+                        .with_check()
+                        .into_string();
+                    assert!(decode_recipient_script(&malformed, network).is_err());
+                }
             }
         }
     }

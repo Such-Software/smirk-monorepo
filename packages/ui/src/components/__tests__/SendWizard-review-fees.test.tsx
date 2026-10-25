@@ -210,7 +210,7 @@ async function mount(
   return mounted;
 }
 
-const BTC_DRAFT = { fromAssetId: 'btc', toAddress: DESTINATION, amountText: '0.0001', feeTier: 'normal' };
+const BTC_DRAFT = { fromAssetId: 'btc', toAddress: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', amountText: '0.0001', feeTier: 'normal' };
 
 /** Mount on Compose for a BTC send, with Compose's own fee tiers answered. */
 async function mountOnCompose(): Promise<Mounted> {
@@ -646,6 +646,7 @@ test('Review: a draft whose coin changes in place never sends at the previous co
   try {
     await m.store.update((s) => {
       (s.wizards.send!.fields as Record<string, unknown>).fromAssetId = 'ltc';
+      (s.wizards.send!.fields as Record<string, unknown>).toAddress = 'ltc1q7r4kygvluu4q8syms7kvxyl35e3aehgquatz2e';
     });
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert.match(reviewRowValue(m.root, 'Asset') ?? '', /LTC/, 'Review now shows Litecoin');
@@ -683,4 +684,34 @@ test('Review: two clicks dispatched in the same task submit once', async () => {
   click(sendButton(m));
   await settle();
   assert.equal(m.submits.length, 2, 'a later press after the first one finished is allowed');
+});
+
+test('legacy recipients reach Compose and Review, including Max with recipient-aware sizing', async () => {
+  const { estimateP2wpkhVsize, utxoRecipientOutputBytes } = await import('@smirk/core');
+  for (const destination of ['1BoatSLRHtKNngkdXEeobR76b53LETtpyT', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy']) {
+    const m = await mount(2, { ...BTC_DRAFT, toAddress: destination, amountText: '', sweep: true });
+    for (const request of m.fees.pending()) request.resolve(TIERS);
+    for (const request of m.counts.pending()) request.resolve(3);
+    await settle();
+    assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), false);
+    await continueToReview(m);
+    for (const request of m.fees.pending()) request.resolve(TIERS);
+    await settle(); assert.equal(isDisabled(sendButton(m)), false);
+    const state = await m.store.load(), fields = state.wizards.send!.fields;
+    const size = utxoRecipientOutputBytes('btc', destination)!;
+    assert.equal(fields.previewAmountAtomic, (1_000_000n - BigInt(estimateP2wpkhVsize(3, [size]) * 4)).toString());
+    render(null, m.root as unknown as Element);
+  }
+});
+
+test('restored invalid UTXO recipients cannot continue or submit', async () => {
+  for (const step of [2, 3]) {
+    const m = await mount(step, { ...BTC_DRAFT, toAddress: 'invalid-restored-recipient' });
+    for (const request of m.fees.pending()) request.resolve(TIERS);
+    await settle();
+    const action = byTestId(m.root, step === 2 ? 'send-compose-continue' : 'send-review-submit')!;
+    assert.equal(isDisabled(action), true); click(action); await settle(); assert.deepEqual(m.submits, []);
+    assert.match(m.root.textContent, /Recipient address is invalid/);
+    render(null, m.root as unknown as Element);
+  }
 });

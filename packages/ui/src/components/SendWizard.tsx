@@ -30,7 +30,7 @@ import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { mustGetAsset } from '@smirk/assets';
 import type { AssetDefinition } from '@smirk/assets';
-import { applyRelayFloor, RELAY_FLOOR_SAT_PER_VB } from '@smirk/core';
+import { applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOutputBytes, estimateP2wpkhVsize } from '@smirk/core';
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { Button } from './Button';
@@ -795,22 +795,6 @@ function EnterAddress({
 // ============================================================================
 
 /**
- * Vsize estimator for fee preview. Mirrors `estimateVsize` in
- * `packages/extension/src/popup/send-handler.ts` byte for byte: 68 vbytes
- * per P2WPKH input, 31 per output, 10 of overhead.
- *
- * The input count is a real parameter, not a hardcoded 1. A MAX sweep spends
- * EVERY spendable UTXO (`selectUtxosForSweep`), so a 1-input preview
- * under-reports the fee by 68 vbytes × rate per extra UTXO, and Compose would
- * offer the user a send amount larger than the one that gets broadcast.
- *
- * sweep mode → 1 output (no change), non-sweep → 2 outputs.
- */
-function estimateVsize(numInputs: number, numOutputs: number): number {
-  return numInputs * 68 + numOutputs * 31 + 10;
-}
-
-/**
  * Network-relay floor for the standard fee tiers (Fast/Normal/Slow).
  * Now sourced from `@smirk/core` (`applyRelayFloor`) so every BTC/LTC
  * broadcast path (wizard, tip funding, tip-claim sweep, dapp) shares
@@ -825,20 +809,10 @@ function estimateVsize(numInputs: number, numOutputs: number): number {
  */
 const applyFloor = applyRelayFloor;
 
-/**
- * Compute fee in atomic units for a tier rate.
- *
- * For BTC/LTC: rate is sat/vB, vsize is vbytes → fee = ceil(vsize × rate).
- * Identical to the handler's `Math.ceil(estimateVsize(n, outs) * rate)`, so a
- * preview built with the same `numInputs` the handler will select produces the
- * same fee the tx is signed with.
- *
- * XMR/WOW/Grin never reach this estimator: `usesFeePicker` is UTXO-only,
- * and their fee comes from `resolveSendFeeEstimate` and the send-handler
- * at sign time.
- */
-function feeForTier(ratePerVb: number, sweep: boolean, numInputs: number): number {
-  return Math.ceil(estimateVsize(numInputs, sweep ? 1 : 2) * ratePerVb);
+/** Same recipient decoder and conservative size model used by UTXO selection. */
+function feeForTier(ratePerVb: number, sweep: boolean, numInputs: number, recipientBytes: number): number | null {
+  const fee = Math.ceil(estimateP2wpkhVsize(numInputs, [recipientBytes, ...(sweep ? [] : [31])]) * ratePerVb);
+  return Number.isSafeInteger(fee) && fee > 0 ? fee : null;
 }
 
 function Compose({
@@ -1042,7 +1016,7 @@ function Compose({
   // rather than quietly swapping the number under them.
   const customRateNum = parseFloat(customRateText);
   const customRateValid =
-    !isNaN(customRateNum) && customRateNum > 0 && customRateText.trim() !== '';
+    Number.isFinite(customRateNum) && customRateNum > 0 && customRateText.trim() !== '';
   const customRateFloored = customRateValid ? applyFloor(customRateNum) : null;
   const customRateWasRaised = customRateValid && customRateNum < RELAY_FLOOR_SAT_PER_VB;
   const electrumRate: number | null = tier === 'custom' ? null : (tiers?.[tier] ?? null);
@@ -1052,8 +1026,9 @@ function Compose({
       : electrumRate !== null
         ? applyFloor(electrumRate)
         : null;
+  const recipientBytes = assetId === 'btc' || assetId === 'ltc' ? utxoRecipientOutputBytes(assetId, toAddress) : null;
   const selectedFeeSat =
-    selectedRate !== null ? feeForTier(selectedRate, sweep, previewInputCount) : null;
+    selectedRate !== null && recipientBytes !== null ? feeForTier(selectedRate, sweep, previewInputCount, recipientBytes) : null;
 
   // In sweep mode, amount is implicit: balance − fee.
   //  - UTXO: fee comes from the user-picked tier (selectedFeeSat), priced
@@ -1133,6 +1108,7 @@ function Compose({
         Send {asset.ticker}
       </h2>
 
+      {usesFeePicker && recipientBytes === null && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
       {/* Balance line */}
       <div style={{ fontSize: 11, color: 'var(--smirk-fg-muted)' }}>
         Balance: <strong>{formatAmount(balanceAtomic, assetId, 8)}</strong> {asset.ticker}
@@ -1240,8 +1216,8 @@ function Compose({
                 electrum !== null && electrum !== undefined ? applyFloor(electrum) : null;
               const active = tier === t;
               const fee =
-                displayRate !== null
-                  ? feeForTier(displayRate, sweep, previewInputCount)
+                displayRate !== null && recipientBytes !== null
+                  ? feeForTier(displayRate, sweep, previewInputCount, recipientBytes)
                   : null;
               return (
                 <button
@@ -1574,7 +1550,7 @@ function Review({
   const rate: number | null = !usesFeePicker
     ? 0
     : feeTier === 'custom'
-      ? customFeeRate !== undefined
+      ? customFeeRate !== undefined && Number.isFinite(customFeeRate) && customFeeRate > 0
         ? applyFloor(customFeeRate)
         : null
       : electrumRate !== null
@@ -1588,7 +1564,9 @@ function Review({
     ? previewAmountAtomic && /^\d+$/.test(previewAmountAtomic) ? BigInt(previewAmountAtomic) : null
     : amountAtomic;
 
+  const recipientValid = assetId !== 'btc' && assetId !== 'ltc' || utxoRecipientOutputBytes(assetId, toAddress) !== null;
   const canSend =
+    recipientValid &&
     rate !== null &&
     rate !== undefined &&
     (sweep || (amountAtomic !== null && amountAtomic > 0n)) &&
@@ -1666,6 +1644,7 @@ function Review({
           Could not load the current {feeTier} fee rate: {tiersError}. Send stays off until it loads.
         </FeeRetry>
       )}
+      {!recipientValid && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
       {error && <FieldError>{error}</FieldError>}
       <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
         {submitting ? 'Sending…' : sweep ? 'Send Max 🔓' : 'Send 🔓'}
