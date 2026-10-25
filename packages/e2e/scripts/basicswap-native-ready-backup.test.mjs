@@ -163,3 +163,25 @@ test('only fixed ACK and peer subphases with closed refusal metadata enter the r
   for (const value of [{ phase:'arbitrary',cause:'clock',causeDigest32:null },{ phase:'peer-bid',cause:'raw private error',causeDigest32:null },{ phase:'peer-bid',cause:'native-peer-refused',causeDigest32:null },{ phase:'peer-bid',cause:'clock',causeDigest32:hash('wrong') },{ phase:'peer-bid',cause:'clock',causeDigest32:null,raw:'withheld' }]) assert.throws(() => validateReadyBackupDiagnostic(value));
   let invoked = false; const value = { phase:'peer-bid',cause:'clock',causeDigest32:null }; Object.defineProperty(value, 'cause', { get() { invoked = true; return 'clock'; } }); assert.throws(() => validateReadyBackupDiagnostic(value)); assert.equal(invoked,false);
 });
+
+test('synthetic timing leaves the real 600-second materializer budget after a bounded handshake', async () => {
+  const { readyBackupSyntheticTiming } = await fixtureHelper(), now = 1800000000;
+  for (const remaining of [840,841,900,1199,1200,1320,1800,3600]) {
+    const actualExpiry = (now+remaining)*1000+999, value = readyBackupSyntheticTiming(now,actualExpiry);
+    assert.ok(Object.isFrozen(value)); assert.ok(value.timeValid-120>=600);
+    for (const preOfferDelay of [0,1,60,120]) {
+      const sentAt=now+preOfferDelay, offerExpiresAt=sentAt+value.timeValid;
+      assert.ok(offerExpiresAt<=value.deadline); assert.ok(offerExpiresAt-(sentAt+120)>=600);
+    }
+    assert.ok(now+value.timeValid<=Math.floor(actualExpiry/1000)); assert.ok(value.deadline<=Math.floor(actualExpiry/1000));
+    assert.equal(value.deadline,Math.min(now+1800,Math.floor(actualExpiry/1000)));
+    assert.equal(value.timeValid,Math.min(1200,remaining-120));
+  }
+  const unlimited = readyBackupSyntheticTiming(now); assert.equal(unlimited.deadline,now+1800); assert.equal(unlimited.timeValid,1200);
+});
+test('synthetic timing refuses expired, too-short, fractional, nonfinite and overflow setup', async () => {
+  const { readyBackupSyntheticTiming } = await fixtureHelper(), now = 1800000000;
+  for (const value of [NaN,Infinity,-1,now+0.5,Number.MAX_SAFE_INTEGER,Math.floor(Number.MAX_SAFE_INTEGER/1000)]) assert.throws(()=>readyBackupSyntheticTiming(value));
+  for (const value of [NaN,Infinity,-1,0,(now+840)*1000+0.5,Number.MAX_SAFE_INTEGER+1,(now-1)*1000,(now+839)*1000+999]) assert.throws(()=>readyBackupSyntheticTiming(now,value));
+  assert.equal(readyBackupSyntheticTiming(now,(now+840)*1000).timeValid,720);
+});

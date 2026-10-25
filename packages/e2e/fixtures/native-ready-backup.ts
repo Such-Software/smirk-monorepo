@@ -61,6 +61,15 @@ export async function approveReadyBackupOperation<T>(work: Promise<T>, password:
     return await work;
   } finally { stopped.abort(); }
 }
+/** Public synthetic setup only: preserve the real wallet cap and native materialization headroom. */
+export function readyBackupSyntheticTiming(nowSeconds: number, walletExpiresAtMs?: number): Readonly<{deadline:number;timeValid:number}> {
+  check(Number.isSafeInteger(nowSeconds) && nowSeconds >= 0 && nowSeconds <= Math.floor(Number.MAX_SAFE_INTEGER / 1000) - 1800, 'synthetic-timing-clock');
+  check(walletExpiresAtMs === undefined || Number.isSafeInteger(walletExpiresAtMs) && walletExpiresAtMs > 0, 'synthetic-timing-expiry');
+  const deadline = Math.min(nowSeconds + 1800, walletExpiresAtMs === undefined ? nowSeconds + 1800 : Math.floor(walletExpiresAtMs / 1000));
+  const remaining = deadline - nowSeconds;
+  check(remaining >= 840, 'wallet-headroom');
+  return Object.freeze({deadline,timeValid:Math.min(1200,remaining-120)});
+}
 function platform(): void {
   const listeners = new Set<(changes: Record<string, unknown>, area: string) => void>();
   const emit = (keys: string[], area: string) => { for (const fn of [...listeners]) fn(Object.fromEntries(keys.map(key => [key, {}])), area); };
@@ -130,8 +139,8 @@ export async function runReadyBackup(input: { password: string; relay: string; b
     api.setBaseUrl(config.url); api.setWalletApiStyle(config.apiStyle); await writeBackendConfig(storage, config);
     chainProviders.setUtxo('ltc', new SmirkUtxoProvider('ltc', api)); chainProviders.setLws('wow', new SmirkLwsProvider('wow', api));
     await walletKeystore.installLtcSpendLedger(wallet); await storage.set('smirk.security.operation-password.v1', { requirePasswordForSends: true, requirePasswordForSigning: true });
-    const now = Math.floor(Date.now() / 1000), deadline = Math.min(now + 1800, wallet.sessionExpiresAtMs === undefined ? now + 1800 : Math.floor(wallet.sessionExpiresAtMs / 1000)); check(deadline - now >= 720, 'wallet-headroom');
-    const proposal = { protocol_version: '7', coin_from: '3', coin_to: '9', amount_from: '101000', amount_to: '50000000000', min_bid_amount: '101000', time_valid: '600', lock_type: '2', lock_value: '172800', swap_type: '5', message_nets: 'nostr', fee_from: '1000', fee_to: '260000000', deadline: String(deadline) };
+    const now = Math.floor(Date.now() / 1000), timing = readyBackupSyntheticTiming(now, wallet.sessionExpiresAtMs);
+    const proposal = { protocol_version: '7', coin_from: '3', coin_to: '9', amount_from: '101000', amount_to: '50000000000', min_bid_amount: '101000', time_valid: String(timing.timeValid), lock_type: '2', lock_value: '172800', swap_type: '5', message_nets: 'nostr', fee_from: '1000', fee_to: '260000000', deadline: String(timing.deadline) };
     phase = 'factory'; maker = await approved(createNativeMaker(proposal, [input.relay], peer.owned_messaging_discovery(), controller.signal),
       [{ control: 'protocol-owner-confirm', title: 'Approve offer terms', passwordDescription: 'Initialize a local journal for the confirmed offer terms.' }]);
     phase = 'offer'; await dialog(maker.prepareOffer(), [{ control: 'protocol-messaging-confirm', title: 'Prepare offer messages', passwordDescription: 'Prepare one local offer and one matching reply. No messages will be sent.' }]);
