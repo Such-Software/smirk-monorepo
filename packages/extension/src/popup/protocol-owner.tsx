@@ -310,25 +310,35 @@ async function artifact() {
   catch{return fail('artifact');}
 }
 type Actor=InstanceType<(Awaited<ReturnType<typeof artifact>>)['PlatformOwnedJournal']>;
-function manage(actor:Actor,s:Session) {
+function manage(actor:Pick<Actor,'close'|'free'>,s:Session) {
   let closing:Promise<void>|undefined;
   const abort=()=>{void close().catch(()=>{});};
   function close():Promise<void>{
     if(closing)return closing;
-    // Publish the shared cleanup Promise before revoking the session, whose
-    // synchronous listener can enter close again. Rust stop happens immediately.
+    // Publish before revocation, then join every cleanup before exposing retirement.
     let resolve!:()=>void,reject!:(e:unknown)=>void;
     closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
-    s.controller.signal.removeEventListener('abort',abort);
-    s.dispose();
-    let terminal:Promise<unknown>;try{terminal=Promise.resolve(actor.close());}catch(error){terminal=Promise.reject(error);}
-    void Promise.allSettled([terminal,s.drain(),s.settlementTransferred?undefined:s.settlementStore?.close(),s.catalogCapture?s.catalogCapture.then(value=>value.close(),()=>undefined):s.catalog?.close()]).then(results=>{const failure=results.find(result=>result.status==='rejected');if(failure?.status==='rejected')reject(refusal(failure.reason));else resolve();}).finally(()=>actor.free());
+    let failed=false;
+    try{s.controller.signal.removeEventListener('abort',abort);}catch{failed=true;}
+    try{s.dispose();}catch{failed=true;}
+    const terminals:Promise<unknown>[]=[];
+    const attempt=(work:()=>unknown)=>{try{terminals.push(Promise.resolve(work()));}catch(error){terminals.push(Promise.reject(error));}};
+    attempt(()=>actor.close());
+    attempt(()=>s.drain());
+    if(!s.settlementTransferred)attempt(()=>s.settlementStore?.close());
+    attempt(()=>s.catalogCapture?s.catalogCapture.then(value=>value.close(),()=>undefined):s.catalog?.close());
+    void Promise.allSettled(terminals).then(results=>{
+      failed ||= results.some(result=>result.status==='rejected');
+      try{actor.free();}catch{failed=true;}
+      if(failed)reject(new ProtocolOwnerRefusal('retirement'));else resolve();
+    });
     return closing;
   }
   s.controller.signal.addEventListener('abort',abort,{once:true});
   if(s.controller.signal.aborted)abort();
   return {close};
 }
+
 export interface NativePeerCandidate {
   readonly schema:1;
   readonly kind:'connect'|'bid'|'msg3';
