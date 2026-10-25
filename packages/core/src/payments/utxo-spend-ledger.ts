@@ -1,3 +1,4 @@
+import { sameNativeBackupStorageRecord } from '../swaps/basicswap/settlement-backup-format';
 import { readNativeRestartLtc, assertNativeRestartCurrent, assertNativeRestartStorage, nativeRestartSignal, type NativeSettlementRestartRef } from '../swaps/basicswap/settlement-restore';
 import { claimNativeRestoreLtc, readNativeRestoreLtc, assertNativeRestoreCurrent, assertNativeRestoreStorage, nativeRestoreSignal, type NativeSettlementRestoreRef } from '../swaps/basicswap/settlement-restore';
 /** Wallet-wide LTC holds and exact, single-attempt signed intents. Installation is closed. */
@@ -1216,9 +1217,9 @@ export class WalletLtcSpendGate {
       if (envelopeDigest(actual) !== envelopeDigest(validateLtcLedgerEnvelope({ schema: expected.ledger.schema, namespace: expected.ledger.namespace,
         genesis: expected.ledger.genesis, revision: expected.ledger.revision, fence: expected.ledger.fence, ciphertext: hexToBytes(expected.ledger.ciphertextHex) }, codec.namespace))) return fail('restore_ledger_readback');
       const marker = await presence(this.storage, ltcLedgerLatchKey(wallet.fingerprint)); current();
-      if (!marker.present || JSON.stringify(marker.value) !== JSON.stringify(expected.latch.value)) return fail('restore_latch_readback');
+      if (!marker.present || !sameNativeBackupStorageRecord(marker.value, expected.latch.value)) return fail('restore_latch_readback');
       const book = await snapshotLtcBookForBackup(this.storage, wallet.fingerprint); current();
-      if (JSON.stringify(book.value) !== JSON.stringify(expected.addressBook.value)) return fail('restore_book_readback');
+      if (!sameNativeBackupStorageRecord(book.value, expected.addressBook.value)) return fail('restore_book_readback');
     } catch (error) { failure = error; }
     const retired = await Promise.allSettled([Promise.resolve().then(() => database?.close()), Promise.resolve().then(() => held.close())]);
     if (retired.some(row => row.status === 'rejected')) throw new AggregateError([...(failure ? [failure] : []), ...retired.flatMap(row => row.status === 'rejected' ? [row.reason] : [])], 'Native ledger restore verification or retirement failed.');

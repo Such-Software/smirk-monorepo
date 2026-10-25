@@ -23,7 +23,7 @@ import { NativeRecoveryRefusal, nativeRecoveryLocatorId, nativeRecoveryEnvelopeD
 import { settlementCaseId, settlementEnvelopeDigest } from '../settlement-record';
 import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, assertBackupComponentsUnchanged, decodeBackupBody, decodeNativeBackup, encodeBackupBody,
   encodeNativeBackup, serializeBackupEnvelope, validateNativeSettlementBackupBundle } from '../settlement-backup';
-import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../settlement-backup-format';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, sameNativeBackupStorageRecord } from '../settlement-backup-format';
 
 const h = (n: number) => n.toString(16).padStart(64, '0');
 const enc = new TextEncoder();
@@ -112,7 +112,7 @@ function targetModel() {
  const clone = <T>(value: T): T => structuredClone(value);
  const equal = (a: unknown,b: unknown) => canonicalJson(a)===canonicalJson(b);
  const matches = (key: unknown,range: any) => !range || (Array.isArray(range.lower)?Array.isArray(key)&&key[0]===range.lower[0]:typeof key==='string'&&key.startsWith(range.lower));
- const area={async get(keys:string|string[]|null){if(holdGet&&keys==='smirk_keystore_v1')await holdGet();return Object.fromEntries((keys===null?[...rows.keys()]:typeof keys==='string'?[keys]:keys).filter(key=>rows.has(key)).map(key=>[key,clone(rows.get(key))]));},async set(values:Record<string,unknown>){writes++;for(const [key,value]of Object.entries(values))rows.set(key,clone(value));for(const listener of listeners)listener(Object.fromEntries(Object.keys(values).map(key=>[key,{}])),'local');},async remove(){throw Error('Restore must not remove target rows');}};
+ const area={async get(keys:string|string[]|null){if(holdGet&&keys==='smirk_keystore_v1')await holdGet();return Object.fromEntries((keys===null?[...rows.keys()]:typeof keys==='string'?[keys]:keys).filter(key=>rows.has(key)).map(key=>[key,JSON.parse(canonicalJson(rows.get(key)))]));},async set(values:Record<string,unknown>){writes++;for(const [key,value]of Object.entries(values))rows.set(key,clone(value));for(const listener of listeners)listener(Object.fromEntries(Object.keys(values).map(key=>[key,{}])),'local');},async remove(){throw Error('Restore must not remove target rows');}};
  const chrome={storage:{local:area,session:area,onChanged:{addListener(fn:any){if(synchronousSubscribe){synchronousSubscribe=false;fn({smirk_keystore_v1:{}},'local');}listeners.add(fn);},removeListener(fn:any){listeners.delete(fn);if(nextDetach){const work=nextDetach;nextDetach=undefined;work();}if(throwingDetach)throw Error('Synthetic detach refusal');}}}};
  putGlobal('localStorage',{length:0});putGlobal('sessionStorage',{length:0});
  putGlobal('navigator',{locks:{async request(name:string,_options:unknown,body:(grant:object|null)=>Promise<unknown>){if(held.has(name))return body(null);held.add(name);try{return await body({});}finally{held.delete(name);}}}});
@@ -300,4 +300,44 @@ test('failed restart lifetime observation permanently revokes the same ready ref
   assert.throws(()=>consumeNativeSettlementRestartProbe(ref,f.restartOwner,f.restartWallet));
   await closeNativeSettlementRestart(ref);assert.equal(f.model.held.size,0);
  }finally{Date.now=originalNow;await f.close();}
+});
+
+
+test('restore storage records ignore key order but reject changed, missing, extra and accessor fields', () => {
+  const expected = { schema: 1, state: 'quarantined', archiveDigest32: h(1), caseId: h(2) };
+  const reordered = JSON.parse(canonicalJson(expected));
+  assert.notDeepEqual(Object.keys(reordered), Object.keys(expected));
+  assert.equal(sameNativeBackupStorageRecord(reordered, expected), true);
+  for (const key of Object.keys(expected)) {
+    const missing = { ...reordered }; delete missing[key];
+    assert.equal(sameNativeBackupStorageRecord(missing, expected), false);
+    assert.equal(sameNativeBackupStorageRecord({ ...reordered, [key]: 'different' }, expected), false);
+  }
+  for (const key of ['unexpected', '__proto__']) {
+    const extra = { ...reordered }; Object.defineProperty(extra, key, { value: 'different', enumerable: true });
+    assert.equal(sameNativeBackupStorageRecord(extra, expected), false);
+  }
+  let touched = false;
+  const accessor = { ...reordered }; Object.defineProperty(accessor, 'state', { enumerable: true, get() { touched = true; throw new Error('PRIVATE_CANARY'); } });
+  assert.equal(sameNativeBackupStorageRecord(accessor, expected), false);
+  assert.equal(touched, false);
+});
+
+test('actual restore rejects extra own Chrome fields including prototype-named properties', async () => {
+  for (const extra of ['unexpected', '__proto__']) {
+    const f = await prepared(), read = f.model.storage.readPresence.bind(f.model.storage);
+    const key = ltcLedgerLatchKey(f.wallet.fingerprint);
+    f.model.storage.readPresence = async name => {
+      const result = await read(name);
+      if (name !== key || !result.present) return result;
+      const value = { ...(result.value as Record<string, unknown>) };
+      Object.defineProperty(value, extra, { value: 'different', enumerable: true });
+      return { present: true, value };
+    };
+    try {
+      await assert.rejects(restoreNativeSettlement(f.owner, f.wallet, f.ref), error => error instanceof NativeSettlementRestoreFailure);
+      assert.equal((f.model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state, 'quarantined');
+      assert.equal(f.model.held.size, 0);
+    } finally { await f.close(); }
+  }
 });

@@ -75,7 +75,7 @@ import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRe
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
-import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './swaps/basicswap/settlement-backup-format';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, sameNativeBackupStorageRecord } from './swaps/basicswap/settlement-backup-format';
 import { HDKey } from '@scure/bip32';
 import type { NostrSessionRoots } from './nostr/session-roots';
 import type { PlatformStorage } from './state/platform';
@@ -923,10 +923,10 @@ export class WalletKeystore {
     const expected = { url: value.backendUrl, apiStyle: value.apiStyle, chosenAt: Date.now() };
     await this.storage.set(BACKEND_CONFIG_KEY, expected); state.current();
     const back = await this.storage.readPresence!(BACKEND_CONFIG_KEY); state.current();
-    if (!back.present || JSON.stringify(back.value) !== JSON.stringify(expected)) return backupFail('restore_backend_readback');
+    if (!back.present || !sameNativeBackupStorageRecord(back.value, expected)) return backupFail('restore_backend_readback');
     await this.storage.set(RESTORE_MARKER, { schema: 1, state: 'imported-awaiting-historical-verification', archiveDigest32: state.archiveDigest, caseId: value.caseId }); state.current();
     const marker = await this.storage.readPresence!(RESTORE_MARKER); state.current();
-    if (!marker.present || JSON.stringify(marker.value) !== JSON.stringify({ schema: 1, state: 'imported-awaiting-historical-verification', archiveDigest32: state.archiveDigest, caseId: value.caseId })) return backupFail('restore_marker_readback');
+    if (!marker.present || !sameNativeBackupStorageRecord(marker.value, { schema: 1, state: 'imported-awaiting-historical-verification', archiveDigest32: state.archiveDigest, caseId: value.caseId })) return backupFail('restore_marker_readback');
   }
   async closeNativeSettlementRestoreAfterImport(target: NativeSettlementRestoreTarget, ref: NativeSettlementRestoreRef): Promise<void> {
     const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return backupFail('restore_target_identity');
