@@ -83,15 +83,19 @@ structural validation, not proof of remaining case budget.
 
 The manager retains the settlement handle and dispatches only closed, explicit
 requests bound to the current case and view revision. Source action admission
-remains closed. A new maker LTC signature or funding intent additionally refuses
-until complete encrypted backup and demonstrated restore, inventory, monitoring
-and case admission exist. Complete backup is not required merely to publish
-ACCEPT in the normal stock flow: stock sends MSG3, then waits for authenticated
+remains closed. A new maker LTC signature or funding intent requires a complete
+current archive, user-selected durable backup save and fresh readback, and actual
+wallet-codec authentication. The exact source, complete native metadata and unsigned
+reservation must remain unchanged. A private backup-ready admission must bind that
+evidence to the live original controller before normal informed funding consent.
+Inventory, monitoring, chain-window, case-budget and 48-hour refund guards still
+apply. Unknown funding outcomes permit only the retained exact intent retry.
+Complete backup is not required merely to publish ACCEPT in the normal stock flow: stock sends MSG3, then waits for authenticated
 MSG4 and the required LTC depth before scheduling WOW funding. This does not
 claim recovery for an arbitrary peer deposit made prematurely. Native watch,
 confirmation, CSV/MTP and exact-byte recovery checks remain mandatory; missing
-restore coverage or required operator PoW cannot produce initial funding
-binding. No ordinary-wallet WOW signer is introduced by this maker path.
+release-qualified restore coverage or required operator PoW cannot produce initial
+funding binding. No ordinary-wallet WOW signer is introduced by this maker path.
 
 ### Encrypted recovery snapshots
 
@@ -111,11 +115,20 @@ after uncertainty. Captured local-area emptiness is distinct from whole-profile,
 session and process isolation. An authentic older archive remains historical
 state and cannot authorize new funding or an unfinished signing round.
 
-Affected source tests cover synthetic custody, codec retirement, one-use admission
-and inert storage ordering. The dedicated supported-storage recovery process,
-process restart, actual historical-native verification and original-host evidence
-bridge remain unqualified. Complete backup requires those checks against a genuine
-current export. Source compilation or a decoded archive does not satisfy that gate.
+The create-only import and read-only restart primitives are implemented. Full R0
+import, a cold process restart and R1a historical-native verification remain release
+qualification for each admitted source, schema, artifact and storage-platform tuple.
+Normal browser and desktop users do not operate that qualification subprocess, and
+an external original-host evidence bridge is not a per-case product requirement.
+
+Each case instead requires the current original Ready archive and its durable
+save/readback and authentication checks before a private backup-ready admission can
+exist. The product admission and its runtime evidence are still missing. Synthetic
+product evidence demonstrates authenticated original-maker archive export using an
+IDB-backed local adapter. Privileged cold restore and storage-platform qualification
+remain pending. Source compilation or a
+decoded archive alone satisfies neither gate. Historical restored actors never mint
+initial funding capability, new preparation entropy or an unfinished signing round.
 
 ### Wallet WOW spend storage
 
@@ -342,8 +355,8 @@ local sequence counter. A fresh random epoch isolates new work; it does not cert
 missing history for an existing signing key. Never reuse a multiparty nonce after
 uncertain publication. A restored transcript must not authorize a new signature
 challenge with old nonce material. The ordinary wallet seed is not a substitute for
-active-swap recovery records. Require a durable encrypted backup and a successful
-restore check before funding.
+active-swap recovery records. Require release-qualified restore coverage and a saved, freshly read back and
+authenticated current archive for each case before funding.
 
 ## Observation and availability
 
@@ -1350,6 +1363,9 @@ It has no authoring, messaging, signing, dispatch, input-release or raw-pair sur
 The original backend remains an immutable historical association; a different current
 selection cannot retarget a read-only observation into a future dispatch permission.
 
-The native and browser recovery features remain separate disabled selectors. Source
-fixtures exercise disposable custody and storage, not installed apps, physical crash
-durability, profile rollback, backup freshness, funded settlement or production recovery.
+The native and browser recovery features remain separate disabled selectors. Export,
+restore primitives and synthetic checks do not activate product backup-ready or
+funding admission. Full cold-process recovery qualifies the reviewed release tuple;
+current-case durable backup checks remain mandatory on the live original controller.
+Installed-app recovery, physical crash durability, profile rollback, funded settlement
+and production recovery remain unqualified.
