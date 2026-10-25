@@ -354,7 +354,7 @@ async function privatePeerSource(){
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
  for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
- await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
+ await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
 }
 const peerHash=value=>createHash('sha256').update(value).digest('hex');
@@ -708,4 +708,88 @@ test('continuation binding refuses accessors without reading or invoking peer au
   const value={schema:1,id:1,offer:[1],now:'100'};Object.defineProperty(value,'kind',{enumerable:true,get(){reads++;throw Error(canary);}});
   await assert.rejects(binding({frame},value),safe);assert.equal(reads,0);assert.equal(calls,0);
  }finally{await f.close();}
+});
+
+test('reviewed initial-admission import is a denying stub, never a Core host binding',async()=>{
+ const f=await privatePeerSource();try{
+  const source="import {completeLeaderInitialAdmission} from '@smirk/internal/protocol-bridge-host'; export const attempt=()=>completeLeaderInitialAdmission(); export default async()=>{};";
+  const admitted={js:Buffer.from(source),wasm:new Uint8Array([0,97,115,109,1,0,0,0]),manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(new Uint8Array([0,97,115,109,1,0,0,0]))}}};
+  const capture=await f.api.__module(admitted);const old=Object.getOwnPropertyDescriptor(globalThis,'__smirkPublicPeerForbiddenImport');let denied=0;
+  Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',{configurable:true,value(){denied++;throw Error('Fixed denied host');}});
+  try{const module=await import('data:text/javascript;base64,'+Buffer.from(capture.moduleSource).toString('base64'));assert.throws(()=>module.attempt());assert.equal(denied,1);}
+  finally{if(old)Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',old);else delete globalThis.__smirkPublicPeerForbiddenImport;}
+ }finally{await f.close();}
+});
+test('only a genuine private peer failure projects a closed stage without error reflection',async()=>{
+ const f=await privatePeerSource();try{
+  const source="import {notReviewed} from '@smirk/internal/protocol-bridge-host'; export default async()=>{};";
+  const admitted={js:Buffer.from(source),wasm:new Uint8Array([0,97,115,109,1,0,0,0]),manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(new Uint8Array([0,97,115,109,1,0,0,0]))}}};
+  let original;try{await f.api.__module(admitted);}catch(error){original=error;}
+  assert.ok(original);assert.deepEqual(f.api.ownerFailureProjection(original),{kind:'public-peer-refused',stage:'host-import'});
+  let reads=0;const forged=Object.assign(Error(canary),{...original,kind:'public-peer-refused',stage:'host-import'});
+  for(const key of ['message','stage','cause'])Object.defineProperty(forged,key,{get(){reads++;throw Error(canary);}});
+  const proxy=new Proxy(Error(canary),{get(){reads++;throw Error(canary);},getPrototypeOf(){reads++;throw Error(canary);}});
+  for(const value of [{...original},forged,proxy,undefined,false])assert.deepEqual(f.api.ownerFailureProjection(value),{kind:'unknown-owner-failure'});
+  assert.equal(reads,0);assert.ok(!JSON.stringify(f.api.ownerFailureProjection(original)).includes(canary));
+ }finally{await f.close();}
+});
+test('actual main admission rejects an unsupported import before source bundle or browser construction',async()=>{
+ const f=await privatePeerSource();try{
+  const source="import {notReviewed} from '@smirk/internal/protocol-bridge-host'; export default async()=>{};";
+  const admitted={js:Buffer.from(source),wasm:new Uint8Array([0,97,115,109,1,0,0,0]),manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(new Uint8Array([0,97,115,109,1,0,0,0]))}}};
+  const text=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8');const tree=ts.createSourceFile('runner.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const main=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='main');
+  const prefix=[];for(const statement of main.body.statements){prefix.push(statement.getText(tree));if(ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(d=>d.initializer&&ts.isAwaitExpression(d.initializer)&&ts.isCallExpression(d.initializer.expression)&&d.initializer.expression.expression.getText(tree)==='bundle'))break;}
+  const execute=Function('process','admit','ownerExecutionPlan','stockPacket','artifacts','WebAssembly','admitOwnerExports','preflightPublicPeer','bundle','return async function(args){'+prefix.join('\n')+'}');
+  let lateWork=0;const work=execute({platform:'linux'},()=>({continuation:true,leaderPreparation:true,browsers:['firefox']}),ownerExecutionPlan,()=>{throw Error('unexpected stock call');},async()=>admitted,{compile:async()=>({}),Module:{exports:()=>[]}},()=>{},f.api.__preflight,()=>{lateWork++;throw Error('late work entered');});
+  await assert.rejects(work([]),error=>f.api.ownerFailureProjection(error).stage==='host-import');assert.equal(lateWork,0);
+  for(const options of [{},{continuation:true,recovery:true},{leaderPreparation:true,continuation:true,recovery:true}]){assert.equal(f.api.__needsPeer(options),false);await f.api.__preflight(options,admitted);}
+  for(const options of [{continuation:true},{leaderPreparation:true},{continuation:true,leaderPreparation:true}])assert.equal(f.api.__needsPeer(options),true);
+ }finally{await f.close();}
+});
+
+async function genuinePeerImportFailure(api){
+ const source="import {notReviewed} from '@smirk/internal/protocol-bridge-host'; export default async()=>{};";
+ const wasm=new Uint8Array([0,97,115,109,1,0,0,0]);
+ try{await api.__module({js:Buffer.from(source),wasm,manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(wasm)}}});}
+ catch(error){return error;}throw Error('Expected fixed import refusal');
+}
+test('actual finalizer preserves genuine first peer stage through clean and failed retirement observations',async()=>{
+ const f=await privatePeerSource();try{
+  const primary=await genuinePeerImportFailure(f.api),initial=f.api.ownerFailureProjection(primary);
+  assert.equal(initial.stage,'host-import');
+  for(const failedClose of [false,true]){
+   const cleanup=Error(canary),peer={close:async()=>{if(failedClose)throw cleanup;},assertHealthy(){throw primary;}};
+   let caught;try{await f.api.__finalize(peer,async()=>{throw primary;},async()=>{});}catch(error){caught=error;}
+   assert.ok(caught);const projection=f.api.ownerFailureProjection(caught);
+   assert.equal(projection.stage,'retirement');assert.equal(projection.primaryCaught,true);assert.deepEqual(projection.primary,initial);assert.ok(Object.isFrozen(projection));
+   const retained=f.api.__failures.get(caught);assert.equal(retained.errors[0],primary);if(failedClose)assert.ok(retained.errors.includes(cleanup));
+   let nested;try{await f.api.__finalize({close:async()=>{throw cleanup;},assertHealthy(){}},async()=>{throw caught;},async()=>{});}catch(error){nested=error;}
+   assert.deepEqual(f.api.ownerFailureProjection(nested).primary,initial);assert.ok(!JSON.stringify(f.api.ownerFailureProjection(nested)).includes(canary));
+  }
+ }finally{await f.close();}
+});
+test('first caught unknown and falsy values are never promoted from later known cleanup',async()=>{
+ const f=await privatePeerSource();try{
+  const known=await genuinePeerImportFailure(f.api);let reads=0;
+  const hostile=new Proxy(Error(canary),{get(){reads++;throw Error(canary);},getPrototypeOf(){reads++;throw Error(canary);}});
+  for(const primary of [undefined,false,0,null,hostile]){
+   let caught,observed=false;
+   try{await f.api.__finalize({close:async()=>{throw known;},assertHealthy(){throw known;}},async()=>{throw primary;},async()=>{});}catch(error){caught=error;observed=true;}
+   assert.equal(observed,true);const projection=f.api.ownerFailureProjection(caught);
+   assert.equal(projection.primaryCaught,true);assert.deepEqual(projection.primary,{kind:'unknown-owner-failure'});assert.equal(f.api.__failures.get(caught).errors[0],primary);
+  }
+  let onlyCleanup;try{await f.api.__finalize({close:async()=>{throw known;},assertHealthy(){}},async()=>true,async()=>{});}catch(error){onlyCleanup=error;}
+  const projection=f.api.ownerFailureProjection(onlyCleanup);assert.equal(projection.primaryCaught,false);assert.equal(projection.primary,null);assert.equal(reads,0);
+ }finally{await f.close();}
+});
+
+test('actual in-case job deadline remains the first projection after joined worker and healthy-check refusal',async context=>{
+ const f=await privatePeerSource();context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const {owner,worker}=await openInertPeer(f.api);let failure;
+  const run=f.api.__finalize(owner,()=>owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),async()=>{});
+  const denied=assert.rejects(run,error=>{failure=error;return true;});
+  context.mock.timers.tick(PEER.jobMs+1);await promptTurn();assert.equal(worker.terminateCalls,1);worker.finish();await denied;
+  const projection=f.api.ownerFailureProjection(failure);assert.equal(projection.primaryCaught,true);assert.equal(projection.primary.stage,'deadline');assert.equal(owner.metadata().workerTerminal,true);assert.equal(owner.metadata().retirementState,'known');
+ }finally{context.mock.timers.reset();await f.close();}
 });

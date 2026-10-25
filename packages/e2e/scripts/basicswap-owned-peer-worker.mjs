@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 export const PUBLIC_PEER_LIMITS = Object.freeze({ frameBytes: 72 * 1024, frames: 5, requests: 4,
   initializeMs: 10_000, jobMs: 20_000, closeMs: 5_000, moduleBytes: 4 * 1024 * 1024, wasmBytes: 16 * 1024 * 1024 });
 export const PUBLIC_PEER_HOST_IMPORTS = Object.freeze({
-  '@smirk/internal/protocol-bridge-host': Object.freeze(['acquireCreate','checkLive','claimHost','compareReplace','completeLeaderCreated',
+  '@smirk/internal/protocol-bridge-host': Object.freeze(['acquireCreate','checkLive','claimHost','compareReplace','completeLeaderCreated','completeLeaderInitialAdmission',
     'leaderSnapshot','liveSnapshot','loadUnderGrant','openObservation','quiesceAndRelease','readbackUnderGrant','revoke']),
   '@smirk/internal/protocol-owner': Object.freeze(['claimLeaderPreparation','claimLeaderSibling','claimMessagingPreparation','claimOwner','claimTradeStage']),
 });

@@ -120,7 +120,8 @@ export async function ownerCaseDeadline(work, options) {
   } finally { clearTimeout(timer); }
 }
 export function ownerFailureProjection(error) {
-  return ownerTimeouts.get(error) ?? ownerFailures.get(error) ?? Object.freeze({kind:'unknown-owner-failure'});
+  const peer=peerFailures.get(error);
+  return ownerTimeouts.get(error) ?? ownerFailures.get(error) ?? (peer?(peer.projection??Object.freeze({kind:'public-peer-refused',stage:peerFailureStages.has(peer.stage)?peer.stage:'unknown'})):Object.freeze({kind:'unknown-owner-failure'}));
 }
 function ownerRetirementFailure(primary, retirement) {
   const combined = new AggregateError([primary, retirement], 'Owner work and retirement failed.');
@@ -296,8 +297,18 @@ async function serve(script, wasm, walletWasm) {
 }
 const publicPeerPhases = new Set(['leader_bid','leader_late_bid','trade_close_expiry','trade_admission']);
 const peerFailures = new WeakMap();
+const peerFailureStages = new Set(['encoding','bounds','identity','arguments','output','sequence','peer','exports','host-import','network','forbidden-import','deadline','unexpected','closed','artifact','module-import','module-build','busy','phase','frame','post-message','worker-error','worker-exit','worker-output','worker-response','initialize-deadline','termination','terminal-unknown','retirement']);
 function peerError(stage, errors = []) { const error = Object.assign(new Error('Public peer worker refused: ' + stage + '.'), { kind: 'Refused', cause: 'peer' }); peerFailures.set(error, { stage, errors }); return error; }
-function peerRetirement(primary, cleanup) { return peerError('retirement', [primary, cleanup]); }
+function peerRetirementFailure(primaryCaught, primary, cleanup) {
+  // Snapshot only private source-owned projections, never arbitrary aggregate fields.
+  const previous=peerFailures.get(primary);
+  const first=primaryCaught?(previous?.firstProjection??ownerFailureProjection(primary)):null;
+  const error=peerError('retirement',primaryCaught?[primary,...cleanup]:cleanup),record=peerFailures.get(error);
+  record.firstProjection=first;
+  record.projection=Object.freeze({kind:'public-peer-refused',stage:'retirement',primaryCaught,primary:first});
+  return error;
+}
+function peerRetirement(primary, cleanup) { return peerRetirementFailure(true,primary,[cleanup]); }
 async function withPublicPeerFinalization(peer, work, recheck) {
   if (!peer) return work();
   let primaryCaught = false, primary, result;
@@ -305,7 +316,7 @@ async function withPublicPeerFinalization(peer, work, recheck) {
   const settled = await Promise.allSettled([Promise.resolve().then(() => peer.close()), Promise.resolve().then(recheck)]);
   const cleanup = settled.filter(value => value.status === 'rejected').map(value => value.reason);
   try { peer.assertHealthy(); } catch (error) { cleanup.push(error); }
-  if (cleanup.length) throw peerError('retirement', primaryCaught ? [primary, ...cleanup] : cleanup);
+  if (cleanup.length) throw peerRetirementFailure(primaryCaught,primary,cleanup);
   if (primaryCaught) throw primary;
   return result;
 }
@@ -342,6 +353,9 @@ async function publicPeerModule(admitted) {
   if (Buffer.byteLength(moduleSource) > PEER.moduleBytes) throw peerError('bounds');
   return { moduleSource, moduleDigest32: sha256(moduleSource), wasm: new Uint8Array(admitted.wasm), wasmDigest32: sha256(admitted.wasm) };
 }
+function needsPublicPeer(options) { return (!!options.continuation&&!options.recovery)||(!!options.leaderPreparation&&!options.continuation); }
+async function preflightPublicPeer(options,admitted) { if(needsPublicPeer(options))await publicPeerModule(admitted); }
+
 async function createPublicPeerWith(captured, spawnWorker, continuation = false) {
   const ready = peerDeferred(), exit = peerDeferred(), setup = peerDeferred(); let worker, pending, closed = false, failed, closing, ended = false, workerExitCode = null, retirementState = 'open', requests = 0;
   let initializationTimer, jobTimer, initializationElapsedMs; const started = performance.now(), jobs = [], retirementErrors = []; void ready.promise.catch(() => {});
@@ -610,6 +624,7 @@ export async function main(args=process.argv.slice(2)) {
   const admitted=await artifacts(options.pkg,options.walletPkg);
   const names=new Set(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name));
   admitOwnerExports(names,options);
+  await preflightPublicPeer(options,admitted);
   const {script,inputs,syntheticActivation}=await bundle(options.pkg,options.walletPkg,admitted,options);
   const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
   let primaryCaught=false,primary;
@@ -618,7 +633,7 @@ export async function main(args=process.argv.slice(2)) {
       let result;
       await preserveOwnerRetirement(capture=>withProfile(engine(name),async(context,restart)=>capture(async()=>{
         const continuationPeer=!!options.continuation&&!options.recovery;
-        const publicPeer=continuationPeer||options.leaderPreparation&&!options.continuation?await createPublicPeer(admitted,continuationPeer):undefined;
+        const publicPeer=needsPublicPeer(options)?await createPublicPeer(admitted,continuationPeer):undefined;
         await withPublicPeerFinalization(publicPeer,async()=>{
         const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer,continuationPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
