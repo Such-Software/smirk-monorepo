@@ -1,9 +1,10 @@
 /** Fixed, fundless product/fixture builds. Admission is emitted only after actual closed-export checks. */
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync, readFileSync, existsSync } from 'node:fs';
+import { lstatSync, realpathSync, readFileSync, existsSync, openSync, readSync, fstatSync, closeSync, constants, type BigIntStats } from 'node:fs';
 import { mkdir, writeFile, readdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { constants as osConstants } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeCompileInputs, readNativeProductAdmission } from '../native-swap-product-plugin';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
@@ -11,7 +12,10 @@ import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR } from '../src/po
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const RUST = '1.97.1', BINDINGS = '0.2.121';
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-export class NativeProductBuildRefusal extends Error {}
+const nativeBuildCauses = new WeakMap<object, string>();
+export class NativeProductBuildRefusal extends Error {
+  constructor(cause: string) { super(cause); nativeBuildCauses.set(this, cause); }
+}
 function requireThat(value: unknown, cause: string): asserts value { if (!value) throw new NativeProductBuildRefusal(cause); }
 export interface NativeProductBuildOptions {
   readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string; readonly profile: 'leader'|'maker-taker-f1';
@@ -53,6 +57,61 @@ function read(path: string, maximum: number, singleLink = true): Buffer {
   requireThat(bytes.length === before.size && before.dev === after.dev && before.ino === after.ino
     && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs, 'Native product build input changed while reading.');
   return bytes;
+}
+const cargoOutputFailures = new WeakMap<object, Readonly<{ primaryCaught: boolean; primary: unknown; closeCaught: boolean; close: unknown }>>();
+function cargoReadRefusal(cause: string): never { throw new NativeProductBuildRefusal(cause); }
+function cargoFailureCause(error: unknown): string | undefined {
+  if (error === null || (typeof error !== 'object' && typeof error !== 'function')) return undefined;
+  const known = nativeBuildCauses.get(error);
+  if (known !== undefined) return known;
+  // Inspect only an own data descriptor after closing the FD; never evaluate error getters.
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(error, 'code');
+    const code: unknown = descriptor && 'value' in descriptor ? descriptor.value : undefined;
+    if (typeof code === 'string' && Object.hasOwn(osConstants.errno, code)) return 'Filesystem error ' + code + '.';
+  } catch { /* Unknown failures retain their private original value. */ }
+  return undefined;
+}
+function sameCargoFile(a: BigIntStats, b: BigIntStats): boolean {
+  return (['dev', 'ino', 'size', 'mode', 'uid', 'nlink', 'mtimeNs', 'ctimeNs'] as const).every(key => a[key] === b[key]);
+}
+/** Only the fixed fresh Cargo output permits hardlinks. The returned bytes own no Cargo aliases. */
+export function readNativeCargoOutput(target: string): Buffer {
+  let fd: number | undefined, bytes: Buffer | undefined;
+  let primaryCaught = false, primary: unknown, closeCaught = false, close: unknown;
+  try {
+    if (!isAbsolute(target) || resolve(target) !== target) cargoReadRefusal('Cargo output target is not canonical.');
+    safeAncestors(target);
+    if (!lstatSync(target).isDirectory()) cargoReadRefusal('Cargo output target is not a directory.');
+    const path = join(target, 'wasm32-unknown-unknown/release/swap_core.wasm');
+    safeAncestors(path);
+    const before = lstatSync(path, { bigint: true });
+    if (!before.isFile() || before.uid !== BigInt(process.getuid!()) || (before.mode & 0o022n)
+      || before.nlink < 1n || before.size <= 0n || before.size > 16n * 1024n * 1024n)
+      cargoReadRefusal('Cargo output is not an owned safe bounded regular file.');
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!sameCargoFile(before, fstatSync(fd, { bigint: true }))) cargoReadRefusal('Cargo output changed before reading.');
+    bytes = Buffer.alloc(Number(before.size));
+    let at = 0;
+    while (at < bytes.length) {
+      const count = readSync(fd, bytes, at, bytes.length - at, at);
+      if (!count) cargoReadRefusal('Cargo output ended before its recorded size.');
+      at += count;
+    }
+    if (readSync(fd, Buffer.alloc(1), 0, 1, at) !== 0) cargoReadRefusal('Cargo output exceeds its recorded size.');
+    if (!sameCargoFile(before, fstatSync(fd, { bigint: true })) || !sameCargoFile(before, lstatSync(path, { bigint: true })))
+      cargoReadRefusal('Cargo output changed while reading.');
+  } catch (error) { primaryCaught = true; primary = error; }
+  // Retire the actual FD even when the caught value cannot safely be inspected.
+  if (fd !== undefined) try { closeSync(fd); } catch (error) { closeCaught = true; close = error; }
+  if (primaryCaught || closeCaught) {
+    bytes?.fill(0);
+    const error = new NativeProductBuildRefusal((primaryCaught ? cargoFailureCause(primary) ?? 'Cargo output read failed with an unknown cause.' : 'Cargo output read completed.')
+      + (closeCaught ? ' Cargo output descriptor close failed: ' + (cargoFailureCause(close) ?? 'unknown cause.') : ''));
+    cargoOutputFailures.set(error, Object.freeze({ primaryCaught, primary, closeCaught, close }));
+    throw error;
+  }
+  return bytes!;
 }
 function capture() { return nativeCompileInputs(ROOT).map(path => ({ path, sha256: digest(read(resolve(ROOT, path), 16 * 1024 * 1024)) })); }
 function tool(path: string) {
@@ -178,7 +237,7 @@ export async function buildNativeSwapProduct(options: NativeProductBuildOptions)
     console.log(JSON.stringify({ phase: 'build', mode, feature, financialActivation: false }));
     await run(mode + '-build', cargo.resolved, ['build', '--release', '--locked', '--offline', '-p', 'swap-core', '--no-default-features', '--features', feature, '--target', 'wasm32-unknown-unknown']);
     const raw = join(options.out, mode + '.raw.wasm');
-    await writeFile(raw, read(join(options.target, 'wasm32-unknown-unknown/release/swap_core.wasm'), 16 * 1024 * 1024), { flag: 'wx', mode: 0o600 });
+    await writeFile(raw, readNativeCargoOutput(options.target), { flag: 'wx', mode: 0o600 });
     const directory = join(options.out, mode);
     await run(mode + '-bindings', bindgen.path, ['--target', 'web', '--out-name', 'swap_core', '--out-dir', directory, raw], 60000);
     const names = await readdir(directory), expected = ['swap_core.js', 'swap_core_bg.wasm', 'swap_core.d.ts', 'swap_core_bg.wasm.d.ts'];
