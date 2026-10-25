@@ -1612,7 +1612,7 @@ mod funded_tests {
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
 
         assert!(source_case.funding_acknowledgement(next,100,1000).is_err());
-        let mut unknown:serde_json::Value=serde_json::from_slice(&source_case.fixture_ltc_source(105,false,None)).unwrap();
+        let mut unknown:serde_json::Value=serde_json::from_slice(&source_case.fixture_ltc_source(105,false,None).unwrap()).unwrap();
         unknown["lock"]=serde_json::Value::Null;unknown["unspent"]["lock"]["rows"]=serde_json::json!([]);
         source_case.preflight_funding_source(&serde_json::to_vec(&unknown).unwrap(),100,1000).expect("positive source/tip with unknown unpublished lock");
         let info:serde_json::Value=serde_json::from_str(&source_case.metadata(next).unwrap()).unwrap();assert_eq!(info["fundingObserved"],false);
@@ -1622,50 +1622,84 @@ mod funded_tests {
         // General watch/source refresh remains available after the initial funding deadline.
         for (height, admitted) in [(1152, true), (1153, false)] {
             let (mut retry_context, checkpoint) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-            let raw = retry_context.fixture_ltc_source(height, false, None);
+            let raw = retry_context.fixture_ltc_source(height, false, None).unwrap();
             retry_context.preflight_funding_source(&raw, 100, 1000).expect("fresh verified source observation");
             assert_eq!(retry_context.funding_acknowledgement(checkpoint, 100, 1000).is_ok(), admitted);
         }
         let (mut expired_context, checkpoint) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-        let raw = expired_context.fixture_ltc_source(105, false, None);
+        let raw = expired_context.fixture_ltc_source(105, false, None).unwrap();
         expired_context.preflight_funding_source(&raw, 1500, 1000).expect("historical watch refresh after original funding cutoff");
         assert!(matches!(expired_context.funding_acknowledgement(checkpoint, 1500, 1000), Err(Failure::Clock)));
         assert!(store.bytes.borrow().as_ref() == retained_ciphertext.as_ref(), "retained encrypted checkpoint changed");
         assert_eq!(store.revision.get(), retained_revision);
-        let positive = source_case.fixture_ltc_source(105, false, None);
+        let positive = source_case.fixture_ltc_source(105, false, None).unwrap();
         source_case
             .authorize_frame(false, &positive, None, 1500)
             .expect("raw exact lock publication");
         let mut corrupted: serde_json::Value =
-            serde_json::from_slice(&source_case.fixture_ltc_source(105, false, None)).unwrap();
+            serde_json::from_slice(&source_case.fixture_ltc_source(105, false, None).unwrap()).unwrap();
         corrupted["lock"]["inclusion"]["position"] = "1".into();
         assert!(source_case
             .authorize_frame(false, &serde_json::to_vec(&corrupted).unwrap(), None, 1500)
             .is_err());
-        let near = source_case.fixture_ltc_source(1230, false, None);
+        let near = source_case.fixture_ltc_source(1230, false, None).unwrap();
         assert!(matches!(
             source_case.authorize_frame(true, &near, None, 1500),
             Err(Failure::Clock)
         ));
         let (mut refund_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-        let early = refund_case.fixture_ltc_source(1252, false, None);
+        let early = refund_case.fixture_ltc_source(1252, false, None).unwrap();
         assert!(matches!(
             refund_case.authorize_refund(false, &early),
             Err(Failure::Clock)
         ));
-        let mature = refund_case.fixture_ltc_source(1253, false, None);
+        let mature = refund_case.fixture_ltc_source(1253, false, None).unwrap();
         refund_case
             .authorize_refund(false, &mature)
             .expect("actual lock CSV MTP maturity");
         let (mut spend_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-        let early = spend_case.fixture_ltc_source(1257, true, None);
+        assert_eq!(spend_case.fixture_refund_inclusion_height().unwrap(), 1254);
+        assert!(spend_case.fixture_ltc_source(1253, true, None).is_err(), "refund cannot appear before its candidate predecessor MTP matures");
+        assert!(spend_case.fixture_ltc_source(2001, false, None).is_err(), "fixture height remains bounded");
+        let inclusion: serde_json::Value = serde_json::from_slice(
+            &refund_case.fixture_ltc_source(1254, true, None).unwrap()
+        ).unwrap();
+        assert_eq!(inclusion["refund"]["inclusion"]["height"], "1254");
+        let eligible: serde_json::Value = serde_json::from_slice(&mature).unwrap();
+        assert_eq!(inclusion["prior_anchor"]["hash"], eligible["tip"]["hash"]);
+        assert_eq!(inclusion["prior_anchor"]["height"], "1253");
+        // Independently evaluate BIP68 against actual generated predecessor headers.
+        let median = |rows: &serde_json::Value| {
+            let mut times = rows.as_array().unwrap().iter().map(|row| {
+                let raw = hex::decode(row["hex"].as_str().unwrap()).unwrap();
+                bitcoin::consensus::deserialize::<bitcoin::block::Header>(&raw).unwrap().time
+            }).collect::<Vec<_>>();
+            assert_eq!(times.len(), 11);
+            times.sort_unstable();
+            u64::from(times[times.len() / 2])
+        };
+        let parent_mtp = median(&inclusion["lock"]["birth_previous_headers"]);
+        let refund_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(spend_case.capsule.refund(false)).unwrap();
+        let required_mtp = parent_mtp + u64::from(refund_tx.input[0].sequence.to_consensus_u32() & 0xffff) * 512;
+        for (candidate, valid) in [(1253, false), (1254, true)] {
+            let source: serde_json::Value = serde_json::from_slice(
+                &spend_case.fixture_ltc_source(candidate - 1, false, None).unwrap()
+            ).unwrap();
+            assert_eq!(median(&source["tip"]["headers"]) >= required_mtp, valid);
+        }
+        let retained: serde_json::Value = serde_json::from_slice(
+            &spend_case.fixture_ltc_source(1253, false, None).unwrap()
+        ).unwrap();
+        assert_eq!(retained["tip"]["headers"].as_array().unwrap().last().unwrap(),
+            inclusion["refund"]["birth_previous_headers"].as_array().unwrap().last().unwrap());
+        let early = spend_case.fixture_ltc_source(1258, true, None).unwrap();
         assert!(matches!(
             spend_case.authorize_refund(true, &early),
             Err(Failure::Clock)
         ));
-        let mature = spend_case.fixture_ltc_source(1258, true, None);
+        let mature = spend_case.fixture_ltc_source(1259, true, None).unwrap();
         spend_case
             .authorize_refund(true, &mature)
             .expect("confirmed refund plus one-block CSV");

@@ -532,7 +532,7 @@ impl PlatformLeaderSettlement {
         claim_wire: &[u8],
     ) -> std::result::Result<Vec<u8>, JsValue> {
         self.inner.store.check_live().map_err(leader_failure)?;
-        if !(100..=1000).contains(&tip_height)
+        if !(100..=2000).contains(&tip_height)
             || refund_wire.len() > 100_000
             || claim_wire.len() > 100_000
         {
@@ -544,7 +544,8 @@ impl PlatformLeaderSettlement {
                 .as_ref()
                 .ok_or_else(|| refused("fixture case unavailable", None))?;
             if !refund_wire.is_empty()
-                && (tip_height < 160 || refund_wire != record.capsule.refund(false))
+                && (tip_height < record.fixture_refund_inclusion_height().map_err(leader_failure)?
+                    || refund_wire != record.capsule.refund(false))
             {
                 return Err(refused("fixture public refund differs", None));
             }
@@ -562,7 +563,7 @@ impl PlatformLeaderSettlement {
                 } else {
                     Some(claim_wire)
                 },
-            )
+            ).map_err(leader_failure)?
         };
         self.inner.store.check_live().map_err(leader_failure)?;
         Ok(bytes)

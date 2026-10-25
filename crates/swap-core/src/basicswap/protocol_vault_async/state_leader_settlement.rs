@@ -1112,12 +1112,27 @@ impl Record {
 }
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
 impl Record {
+    pub(super) fn fixture_refund_inclusion_height(&self) -> Result<u64> {
+        let refund: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(false))
+            .map_err(|_| Failure::Encoding)?;
+        // Candidate inclusion uses its predecessor MTP, one block after the first eligible tip.
+        100u64.checked_add(csv_seconds(refund.input[0].sequence)?.div_ceil(150))
+            .ok_or(Failure::Clock)
+    }
     pub(super) fn fixture_ltc_source(
         &self,
         tip_height: u64,
         refund_seen: bool,
         claim_raw: Option<&[u8]>,
-    ) -> Vec<u8> {
+    ) -> Result<Vec<u8>> {
+        let refund_height = self.fixture_refund_inclusion_height()?;
+        if !(100..=2000).contains(&tip_height)
+            || (refund_seen && tip_height < refund_height)
+            || (claim_raw.is_some() && tip_height < 150)
+            || self.ltc_anchor.as_ref().is_some_and(|anchor| anchor.height > tip_height)
+        {
+            return Err(Failure::Identity);
+        }
         use bitcoin::{
             block,
             consensus::{deserialize, serialize},
@@ -1128,9 +1143,6 @@ impl Record {
         let refund: bitcoin::Transaction = deserialize(self.capsule.refund(false)).unwrap();
         let spend: bitcoin::Transaction = deserialize(self.capsule.refund(true)).unwrap();
         let claim: bitcoin::Transaction = deserialize(self.capsule.claim_body()).unwrap();
-        // Lock height100 has parent MTP at height94; a tip's MTP is its height minus5.
-        // Place the synthetic refund only at the first tip satisfying that decoded delay.
-        let refund_height = 99 + csv_seconds(refund.input[0].sequence).unwrap().div_ceil(150);
         let mut all = Vec::new();
         let mut prior = BlockHash::all_zeros();
         for height in 0..=tip_height {
@@ -1162,7 +1174,7 @@ impl Record {
         let prior=self.ltc_anchor.as_ref().map(|anchor|serde_json::json!({"height":anchor.height.to_string(),"hash":BlockHash::from_byte_array(anchor.hash).to_string(),"hex":hex::encode(serialize(&all[anchor.height as usize]))}));
         serde_json::to_vec(&serde_json::json!({"schema_version":1,"source_id":hex::encode(hash(b"synthetic-selected-Fulcrum-source")),"tip":{"height":tip_height.to_string(),"hash":prior_hash(&all),"headers":batch(tip_height)},"prior_anchor":prior,
             "lock":transaction(&lock,100,true),"refund":if refund_seen{Some(transaction(&refund,refund_height,true))}else{None},"claim":claim_raw.map(|raw|transaction(&deserialize(raw).unwrap(),150,false)),
-            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,refund_height,refund_seen)}})).unwrap()
+            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,refund_height,refund_seen)}})).map_err(|_| Failure::Encoding)
     }
 }
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]

@@ -250,7 +250,7 @@ export async function reopen(input:{password:string;expected:PublicCase;relay:st
    await control({refundUnknown:false});phase='refund_retry';const retried=await approved(handle.publishRecovery('refund',true),input.password,'settlement-approve');check((JSON.parse(retried) as {effects?:Array<{kind:string;state:string}>}).effects?.some(e=>e.kind==='refund'&&e.state==='submitted'),'refund_retry_not_submitted');
    const observed=await stats();check(observed.refundPosts===2,'refund_post_count');check(observed.wireDigests.length>=3&&observed.wireDigests.at(-1)===observed.wireDigests.at(-2),'refund_bytes_changed');
    const known=await fetch('/fixture/last-ltc');check(known.ok,'authorized_refund_source');const authorized=await known.json() as {wire:string};
-   await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(1258n,hexToBytes(authorized.wire),empty)))});
+   await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(1259n,hexToBytes(authorized.wire),empty)))});
    phase='refund_spend';const spent=JSON.parse(await approved(handle.publishRecovery('refund-spend'),input.password,'settlement-approve')) as {effects?:Array<{kind:string;state:string}>};check(spent.effects?.some(e=>e.kind==='refund-spend'&&e.state==='submitted'),'refund_spend_not_submitted');check(walletSigns===0,'refund_wallet_signer');
    properties.push('cold fixed LTC refund persists Intent before real loopback POST; explicit fresh-password retry uses exactly the retained signed bytes after Unknown',
      'confirmed authorized refund advances the retained chain anchor and only the separately mature fixed refund-spend is broadcast, without wallet signing');
