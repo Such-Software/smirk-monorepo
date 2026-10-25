@@ -163,7 +163,7 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
  let original = null, identityError;
  try { original = identity(await lstat(profile, { bigint: true })); if (!sameOwnedChromiumProfile(original, original)) throw Error('Owned Chromium profile identity unavailable'); } catch (error) { identityError = error; }
  const profileIdentity = { pathHash: createHash('sha256').update(profile).digest('hex'), ...(original ?? {}), captureCause: identityError ? chromiumCleanupCause('profile-identity', identityError) : null };
- let child, browser, launchError, childClosed = false, cleanupPromise;
+ let child, browser, launchError, childClosed = false, cleanupPromise, childClose = Promise.resolve();
  const groupAlive = () => {
   if (!child?.pid) return false;
   try { process.kill(-child.pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
@@ -175,6 +175,12 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
    if (browser) await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out');
   },
   stopOwnedProcess: async () => {
+   // CDP shutdown can precede the actual close/reap event. Do not probe that window.
+   if (!directTerminal()) {
+    let timer;
+    try { await Promise.race([childClose, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]); }
+    finally { clearTimeout(timer); }
+   }
    const notes = [];
    const observe = () => {
     try { return ownedGroup.observe(); }
@@ -235,7 +241,8 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
    if (identityError) throw identityError;
    const executable = chromium.executablePath(); if (!isAbsolute(executable)) throw Error('Installed Chromium executable unavailable');
    child = spawn(executable, chromiumFocusArguments(profile), { stdio: ['ignore', 'ignore', 'ignore'], detached: true });
-   child.once('error', error => { launchError = error; }); child.once('close', () => { childClosed = true; });
+   child.once('error', error => { launchError = error; });
+   childClose = new Promise(resolve => { child.once('close', () => { childClosed = true; resolve(); }); });
    let endpoint; const until = performance.now() + 10000;
    while (performance.now() < until) {
     if (launchError) throw new Error('Owned Chromium launch failed', { cause: launchError });

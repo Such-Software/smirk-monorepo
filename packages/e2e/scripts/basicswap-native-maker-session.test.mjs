@@ -4,6 +4,8 @@ import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import ts from 'typescript';
 import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
@@ -125,4 +127,76 @@ test('cleanup diagnostics refuse private code/syscall strings and never invoke t
  const safe=chromiumCleanupCause('profile-remove',hostile);assert.equal(getters,0);assert.equal(safe.diagnosticFieldsUnavailable,true);
  let later=false;const result=await retireChromiumResources({closeCdp:async()=>{throw hostile;},stopOwnedProcess:async()=>({groupAbsent:true,directChildTerminal:true}),disconnect:async()=>{later=true;return{disconnected:true};},retireProfile:async()=>({state:'absent'})},{});assert.equal(later,true);assert.equal(getters,0);assert.equal(result.receipt.cleanupFailed,false);
  const primary=new Error('Synthetic primary');await assert.rejects(settleOwnedChromium(async()=>{throw primary;},async()=>{throw hostile;}),error=>error===primary);assert.equal(getters,0);
+});
+
+// Execute the actual private stop handler with inert process/clock observations.
+// This tests shutdown ordering without launching a browser or signalling a process.
+async function ownedStopHarness({probe = () => false, signal = () => {}, alreadyClosed = false} = {}) {
+ const source = ts.createSourceFile('maker-session.mjs', await readFile(new URL('./basicswap-native-maker-session.mjs', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+ let owner, handler;
+ for (const node of source.statements) if (ts.isFunctionDeclaration(node) && node.name?.text === 'withChromiumNativeFocus') owner = node;
+ assert.ok(owner, 'Actual focus owner must be selected');
+ const visit = node => {
+  if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'stopOwnedProcess') { assert.equal(handler, undefined, 'Ambiguous actual stop handler'); handler = node.initializer; }
+  ts.forEachChild(node, visit);
+ };
+ visit(owner); assert.ok(handler && ts.isArrowFunction(handler));
+ const child = new EventEmitter(); child.pid = 12345;
+ let closed = alreadyClosed, now = 0, timer, probes = 0; const signals = [];
+ const childClose = alreadyClosed ? Promise.resolve() : new Promise(resolve => child.once('close', () => { closed = true; resolve(); }));
+ const ownedGroup = createOwnedGroupObserver(() => { probes++; return probe(); });
+ const bindings = {child, childClose, ownedGroup, directTerminal: () => closed,
+  setTimeout: (resolve, milliseconds) => { assert.equal(timer, undefined); timer = {resolve, milliseconds}; return timer; },
+  clearTimeout: value => { if (value === timer) timer = undefined; },
+  performance: {now: () => now}, delay: async milliseconds => { now += milliseconds; },
+  process: {kill: (pid, name) => { assert.equal(pid, -child.pid); signals.push({name, at: now}); signal(name, child); }},
+  chromiumCleanupCause, cleanupDataProperty: (value, key) => ({value: Object.getOwnPropertyDescriptor(value, key)?.value})};
+ const stop = new Function(...Object.keys(bindings), 'return (' + handler.getText(source) + ');')(...Object.values(bindings));
+ return {stop, child, signals, get probes() { return probes; }, get timer() { return timer; },
+  expireGrace() { assert.ok(timer); const pending = timer; now += pending.milliseconds; pending.resolve(); }};
+}
+test('actual stop handler waits for direct child close before its first group observation', async () => {
+ const h = await ownedStopHarness(); const pending = h.stop();
+ assert.equal(h.probes, 0); assert.deepEqual(h.signals, []); assert.equal(h.timer.milliseconds, 2000);
+ h.child.emit('close', 0, null); const result = await pending;
+ assert.equal(result.directChildTerminal, true); assert.equal(result.groupAbsent, true);
+ assert.equal(h.timer, undefined); assert.deepEqual(h.signals, []);
+});
+test('actual stop handler keeps post-grace EPERM unknown even if a later probe reports absence', async () => {
+ let first = true;
+ const h = await ownedStopHarness({probe: () => { if (first) { first = false; throw Object.assign(new Error('Synthetic permission refusal'), {code: 'EPERM'}); } return false; }});
+ const pending = h.stop(); assert.equal(h.probes, 0); h.expireGrace();
+ const result = await pending;
+ assert.equal(result.groupAbsent, false); assert.equal(result.groupIdentity, 'unknown');
+ assert.equal(result.directChildTerminal, false); assert.ok(result.notes.some(note => note.code === 'EPERM'));
+ assert.deepEqual(h.signals, []);
+});
+test('actual stop handler uses the existing bounded signal fallback only after natural-close grace', async () => {
+ let present = true;
+ const h = await ownedStopHarness({probe: () => present, signal: (name, child) => { assert.equal(name, 'SIGTERM'); present = false; child.emit('close', 0, null); }});
+ const pending = h.stop(); assert.equal(h.probes, 0); h.expireGrace();
+ const result = await pending;
+ assert.equal(result.groupAbsent, true); assert.equal(result.directChildTerminal, true);
+ assert.deepEqual(h.signals, [{name: 'SIGTERM', at: 2000}]); assert.equal(h.timer, undefined);
+});
+test('actual stop handler does not extend the existing TERM and KILL polling budgets', async () => {
+ const h = await ownedStopHarness({probe: () => true}); const pending = h.stop(); h.expireGrace();
+ const result = await pending;
+ assert.deepEqual(h.signals, [{name: 'SIGTERM', at: 2000}, {name: 'SIGKILL', at: 4000}]);
+ assert.equal(result.groupAbsent, false); assert.equal(result.directChildTerminal, false);
+});
+test('already-closed child skips grace and reappeared group still cannot regain signal authority', async () => {
+ const natural = await ownedStopHarness({alreadyClosed: true});
+ assert.equal((await natural.stop()).groupAbsent, true); assert.equal(natural.timer, undefined); assert.deepEqual(natural.signals, []);
+ let first = true; const h = await ownedStopHarness({probe: () => { const value = !first; first = false; return value; }});
+ const pending = h.stop(); h.expireGrace(); const result = await pending;
+ assert.equal(result.groupAbsent, false); assert.equal(result.groupIdentity, 'reappeared-unproved'); assert.deepEqual(h.signals, []);
+});
+test('actual owner settlement preserves caught falsy primary values through cleanup refusal', async () => {
+ for (const primary of [undefined, null, false, 0]) {
+  let caught = false;
+  try { await settleOwnedChromium(async () => { throw primary; }, async () => ({receipt: {cleanupFailed: true}, errors: [new Error('Synthetic cleanup refusal')]})); }
+  catch (error) { caught = true; assert.equal(error, primary); }
+  assert.equal(caught, true);
+ }
 });

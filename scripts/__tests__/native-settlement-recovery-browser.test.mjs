@@ -16,7 +16,7 @@ async function privateSource() {
   const helper = new URL('../../packages/e2e/scripts/basicswap-native-maker-session.mjs', sourceUrl);
   const source = (await readFile(sourceUrl, 'utf8')).replace("'../../packages/e2e/scripts/basicswap-native-maker-session.mjs'", JSON.stringify(helper.href));
   const path = join(directory, 'source.mjs');
-  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn, failure as __failure, pageClass as __pageClass };\n', { flag: 'wx', mode: 0o600 });
+  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn, failure as __failure, pageClass as __pageClass, naturalProcessTerminal as __naturalProcessTerminal };\n', { flag: 'wx', mode: 0o600 });
   try { return { api: await import(pathToFileURL(path).href), close: () => rm(directory, { recursive: true }) }; }
   catch (error) { await rm(directory, { recursive: true }); throw error; }
 }
@@ -750,5 +750,68 @@ test('terminal observation faults cannot skip browser close or replace its first
       assert.equal(receipt.ok, false); assert.equal(receipt.closeRaceObservation, null); assert.equal(receipt.profile.retained, true);
       assert.ok(!JSON.stringify(receipt).includes('PRIVATE_CANARY')); await assert.rejects(owner.close(), safeRefusal);
     }
+  } finally { await f.close(); }
+});
+
+
+test('natural terminal eligibility never probes an unreaped or unsuccessfully closed child', async () => {
+  const f = await privateSource();
+  try {
+    let probes = 0;
+    const original = {child: {}, directTerminal: true, exitCode: 0, exitSignal: null, attemptedSignals: [],
+      group: {observe() { probes++; throw Object.assign(Error('PRIVATE_CANARY premature observation'), {code: 'EPERM'}); }}};
+    for (const changed of [{child: undefined}, {directTerminal: false}, {exitCode: null}, {exitCode: 1}, {exitSignal: 'SIGTERM'}, {attemptedSignals: ['SIGTERM']}]) {
+      assert.equal(f.api.__naturalProcessTerminal({...original, ...changed}), false);
+    }
+    assert.equal(probes, 0);
+    assert.throws(() => f.api.__naturalProcessTerminal(original), error => error.code === 'EPERM');
+    assert.equal(probes, 1);
+    for (const observed of [{known: false, present: false}, {known: true, present: true}, {known: true, present: false}]) {
+      assert.equal(f.api.__naturalProcessTerminal({...original, group: {observe: () => observed}}), observed.known && !observed.present);
+    }
+  } finally { await f.close(); }
+});
+
+test('independent actual child close precedes group observation during natural grace', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const probe = m.ops.groupPresent; let closed = false, probes = 0;
+    m.state.cdpNoExit = true;
+    m.ops.groupPresent = pid => {
+      probes++;
+      if (!closed) throw Object.assign(Error('PRIVATE_CANARY unreaped child'), {code: 'EPERM'});
+      return probe(pid);
+    };
+    m.state.onSleep = now => { if (now >= 250 && !closed) m.state.finishNatural(); };
+    const owner = await f.api.__create(m.options, m.ops);
+    const receipt = await owner.runPhase('import', async () => {
+      m.state.child.once('close', () => { closed = true; });
+    }, m.observe);
+    assert.equal(closed, true); assert.ok(probes > 0); assert.ok(m.state.clock >= 250 && m.state.clock < 2000);
+    assert.equal(receipt.ok, true); assert.equal(receipt.naturalExit, true);
+    assert.equal(receipt.process.directChildTerminal, true); assert.equal(receipt.process.groupAbsent, true);
+    assert.deepEqual(m.state.signals, []); await owner.close();
+  } finally { await f.close(); }
+});
+
+test('EPERM after actual child close remains unknown despite later absent observations', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const probe = m.ops.groupPresent; let closed = false, refused = false;
+    m.ops.groupPresent = pid => {
+      assert.equal(closed, true);
+      if (!refused) { refused = true; throw Object.assign(Error('PRIVATE_CANARY post-close permission'), {code: 'EPERM'}); }
+      return probe(pid);
+    };
+    const owner = await f.api.__create(m.options, m.ops);
+    await assert.rejects(owner.runPhase('import', async () => {
+      m.state.child.once('close', () => { closed = true; });
+    }, m.observe), safeRefusal);
+    assert.equal(refused, true); const receipt = m.state.receipts[0];
+    assert.equal(receipt.process.directChildTerminal, true); assert.equal(receipt.process.groupAbsent, false);
+    assert.equal(receipt.ok, false); assert.equal(receipt.profile.retained, true);
+    assert.ok(receipt.attempts.some(row => row.cause?.code === 'EPERM')); assert.deepEqual(m.state.signals, []);
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+    await assert.rejects(owner.close(), safeRefusal);
   } finally { await f.close(); }
 });

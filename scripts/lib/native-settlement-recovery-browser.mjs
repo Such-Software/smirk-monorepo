@@ -176,9 +176,10 @@ function releaseInterrupts(state) {
   try { detach(); } catch (error) { state.retirementFailures.push(error); state.failed = true; }
 }
 function naturalProcessTerminal(phase) {
+  if (!phase.child || !phase.directTerminal || phase.exitCode !== 0 || phase.exitSignal !== null
+    || phase.attemptedSignals.length) return false;
   const observed = phase.group?.observe();
-  return Boolean(phase.child && phase.directTerminal && phase.exitCode === 0 && phase.exitSignal === null
-    && !phase.attemptedSignals.length && observed?.known && !observed.present);
+  return Boolean(observed?.known && !observed.present);
 }
 function naturalBrowserTerminal(phase) { return naturalProcessTerminal(phase) && phase.browser?.isConnected() === false; }
 function closeOwnedPage(phase) {
