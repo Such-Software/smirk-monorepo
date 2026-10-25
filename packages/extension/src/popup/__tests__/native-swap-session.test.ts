@@ -19,6 +19,7 @@ before(async () => {
     value: Object.assign(new EventTarget(), { visibilityState: 'visible', hasFocus: () => true, currentScript: null }) });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: new EventTarget() });
   directory = await mkdtemp(join(tmpdir(), 'smirk-native-manager-'));
+  await writeFile(join(directory, 'package.json'), JSON.stringify({ type: 'module' }));
   const input = join(directory, 'entry.ts'), out = join(directory, 'out');
   const popup = fileURLToPath(new URL('../', import.meta.url));
   const core = fileURLToPath(new URL('../../../../core/dist/index.js', import.meta.url));
@@ -34,7 +35,9 @@ before(async () => {
   ].join('\n'));
   await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin()],
     build: { outDir: out, emptyOutDir: true, minify: false, rollupOptions: { input, preserveEntrySignatures: 'strict',
-      output: { entryFileNames: 'manager.mjs' } } } });
+      output: { format: 'es',
+        entryFileNames: chunk => chunk.isEntry && !chunk.isDynamicEntry ? 'manager.mjs' : 'chunks/[name]-[hash].mjs',
+        chunkFileNames: 'chunks/[name]-[hash].mjs' } } } });
   module = await import(pathToFileURL(join(out, 'manager.mjs')).href);
   await module.initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
 });
