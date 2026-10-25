@@ -32,7 +32,7 @@ test('compiled core and WASM share actual popup authority while foreign copies a
   await readFile(wasmPath);
   const directory = await mkdtemp(join(tmpdir(), 'smirk-compiled-authority-'));
   try {
-    const foreign = await build({ absWorkingDir: root, stdin: { contents: "export { WalletKeystore, InMemoryStorage, SmirkApi, createChainProviders, BackendRelayChannel } from '@smirk/core';",
+    const foreign = await build({ absWorkingDir: root, stdin: { contents: "export { WalletKeystore, InMemoryStorage, SmirkApi, createChainProviders, BackendRelayChannel } from '@smirk/core'; export { createProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';",
       resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', metafile: true });
     const foreignInputs = compiledInputs(foreign.metafile!.inputs, false);
     assert.throws(() => compiledInputs({ ...foreign.metafile!.inputs,
@@ -81,6 +81,11 @@ try {
   controller.assertCurrent();
   phase = 'foreign';
   const other = await import(pathToFileURL(process.argv[3]).href);
+  assert.equal(typeof authority.createProtocolFollowerSibling,'function');
+  assert.equal('createProtocolFollowerSibling' in core,false);
+  const foreignHost=other.createProtocolBridgeHost(new Uint8Array(32).fill(1),new Uint8Array(32).fill(2),1n,
+    {signal:new AbortController().signal,validUntil:1000,now:()=>100,assertCurrent(){}});
+  assert.throws(()=>authority.createProtocolFollowerSibling(foreignHost,new Uint8Array(32).fill(3),new Uint8Array(32).fill(4),900n));
   const foreignOwner = new other.WalletKeystore(new other.InMemoryStorage());
   await assert.rejects(GrinSessionController.open({ keystore: foreignOwner, wallet }), error => error.cause === 'wallet_identity');
   await assert.rejects(GrinSessionController.open({ keystore: {...singletons.walletKeystore}, wallet }), error => error.cause === 'wallet_identity');
@@ -128,4 +133,63 @@ try {
       }, null, 2));
     }
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+/** Structural retirement scheduling only, not a native actor or custody grant. */
+test('actual private owner retirement joins every drain and one free before settling, including failures',async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'smirk-owner-retirement-'));
+  const source=resolve(root,'packages/extension/src/popup/protocol-owner.tsx');
+  const before=await readFile(source);
+  try{
+    const entry=`
+import assert from 'node:assert/strict';
+const area=()=>({async get(){return{};},async set(){},async remove(){}});
+globalThis.chrome={storage:{local:area(),session:area(),onChanged:{addListener(){},removeListener(){}}}};
+globalThis.fetch=async()=>{throw new Error('Retirement fixture forbids network');};
+const {fixtureManage,ProtocolOwnerRefusal}=await import(${JSON.stringify(source)});
+for(const mode of ['success','dispose','native-sync','native','drain-sync','drain','catalog','free']){
+  let releaseNative,releaseDrain,releaseCatalog,captureCatalog;
+  const nativeGate=new Promise(resolve=>{releaseNative=resolve;});
+  const drainGate=new Promise(resolve=>{releaseDrain=resolve;});
+  const catalogGate=new Promise(resolve=>{releaseCatalog=resolve;});
+  const catalogCapture=new Promise(resolve=>{captureCatalog=resolve;});
+  const events=[];let frees=0,settled=false,reentered,life;
+  const controller=new AbortController();
+  const session={controller,catalogCapture,dispose(){events.push('dispose');controller.abort();reentered=life.close();if(mode==='dispose')throw new Error('controlled disposal');},
+    drain(){events.push('drain');if(mode==='drain-sync')throw new Error('controlled drain');return drainGate.then(()=>{events.push('drain-terminal');if(mode==='drain')throw new Error('controlled drain');});},
+    settlementStore:{close(){events.push('store');return Promise.resolve();}}};
+  const actor={close(){events.push('native');if(mode==='native-sync')throw new Error('controlled native');return nativeGate.then(()=>{events.push('native-terminal');if(mode==='native')throw new Error('controlled native');});},
+    free(){frees++;events.push('free');if(mode==='free')throw new Error('controlled free');}};
+  life=fixtureManage(actor,session);const pending=life.close();
+  assert.equal(pending,life.close());assert.equal(pending,reentered);pending.then(()=>{settled=true;},()=>{settled=true;});
+  assert.equal(frees,0);assert(events.includes('native')&&events.includes('drain')&&events.includes('store'));
+  releaseNative();await Promise.resolve();assert.equal(settled,false);assert.equal(frees,0);
+  releaseDrain();await Promise.resolve();assert.equal(settled,false);assert.equal(frees,0);
+  captureCatalog({close(){events.push('catalog');return catalogGate.then(()=>{events.push('catalog-terminal');if(mode==='catalog')throw new Error('controlled catalog');});}});
+  await Promise.resolve();assert.equal(settled,false);assert.equal(frees,0);releaseCatalog();
+  if(mode==='success')await pending;else await assert.rejects(pending,error=>error instanceof ProtocolOwnerRefusal&&error.cause==='retirement');
+  assert.equal(frees,1);assert.equal(events.at(-1),'free');assert(events.includes('catalog-terminal'));
+  await life.close().catch(()=>{});assert.equal(frees,1);
+}
+console.log(JSON.stringify({ok:true,scope:'controlled actual private cleanup function, no native actor or wallet'}));
+`;
+    const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,
+      format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
+      external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'test-private-retirement-access',setup(builder){
+        builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
+          assert.equal(args.path,source);
+          // Test compilation alone exposes the actual helper; the shipped source has no such export.
+          return{contents:(await readFile(args.path,'utf8'))+'\nexport {manage as fixtureManage};\n',loader:'tsx',resolveDir:dirname(args.path)};
+        });
+      }}]});
+    const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));
+    assert(inputs.includes(source),'Actual private controller helper was not bundled');
+    for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))
+      assert(path.startsWith(root+sep)&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path),'Foreign/source authority entered the cleanup fixture');
+    const path=join(directory,'retirement.mjs');await writeFile(path,bundle.outputFiles[0]!.contents);
+    const result=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:15000,maxBuffer:65536});
+    assert.equal(result.status,0,'Controlled actual retirement function refused');
+    assert.equal(JSON.parse(result.stdout).ok,true);
+    assert.deepEqual(await readFile(source),before,'Test-only access changed product source');
+  }finally{await rm(directory,{recursive:true,force:true});}
 });

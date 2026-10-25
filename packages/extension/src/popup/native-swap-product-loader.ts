@@ -1,12 +1,13 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration, loadProduct } from '@smirk/internal/native-swap-product-config';
-import { assertNativeProductExports } from './native-swap-product-policy';
+import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR } from './native-swap-product-policy';
 
 // Live bindings become available only after the verified product initializes.
 export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
 export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
 export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
+export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
 let pending: Promise<void> | undefined;
 const sha = async (value: Uint8Array): Promise<string> => Array.from(new Uint8Array(
   await crypto.subtle.digest('SHA-256', new Uint8Array(value).buffer)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -44,17 +45,19 @@ async function initializeProduct(): Promise<void> {
     if (size !== expected.wasmBytes || await sha(bytes) !== expected.wasmSha256)
       throw new Error('Native swap artifact digest differs.');
     check(); const module = await WebAssembly.compile(bytes); check();
-    assertNativeProductExports(WebAssembly.Module.exports(module));
+    assertNativeProductExports(WebAssembly.Module.exports(module),expected.selector);
     // Dynamic import cannot be cancelled; a late result must never initialize WASM or expose constructors.
     const product = await loadProduct(); check();
-    const allowed = new Set(['BrowserOutbox', 'PlatformOwnedJournal', 'PlatformHistoricalPrepared', 'PlatformLeaderSettlement', 'initSync', 'default']);
+    const allowed = new Set(nativeProductModuleNames(expected.selector));
     if (Object.keys(product).some(name => !allowed.has(name)) || typeof product.default !== 'function'
         || typeof product.PlatformOwnedJournal !== 'function' || typeof product.PlatformHistoricalPrepared !== 'function'
-        || typeof product.PlatformLeaderSettlement !== 'function') throw new Error('Native swap bindings differ from the admitted ABI.');
+        || typeof product.PlatformLeaderSettlement !== 'function'
+        || expected.selector===FOLLOWER_PRODUCT_SELECTOR && typeof product.PlatformOwnedFollower!=='function') throw new Error('Native swap bindings differ from the admitted ABI.');
     await product.default({ module_or_path: module }); check();
     PlatformOwnedJournal = product.PlatformOwnedJournal;
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
     PlatformLeaderSettlement = product.PlatformLeaderSettlement;
+    PlatformOwnedFollower = product.PlatformOwnedFollower;
   })();
   try { await Promise.race([work, deadline]); } finally {
     retired = true; clearTimeout(timer); abort.abort();

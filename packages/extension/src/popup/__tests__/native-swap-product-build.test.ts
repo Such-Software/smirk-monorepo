@@ -86,3 +86,11 @@ test('effective ancestor and Cargo home configs refuse without requiring readabl
     assert.throws(() => assertNoEffectiveCargoConfiguration(workspace, cargoHome), refusal);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('maker-taker product selection is explicit and cannot enable arbitrary Cargo features',()=>{
+  const full=args('/unavailable/new-output');
+  assert.equal(parseNativeProductBuildArguments(full).profile,'leader');
+  assert.equal(parseNativeProductBuildArguments([...full,'--profile','maker-taker-f1']).profile,'maker-taker-f1');
+  for(const value of ['browser-owned-follower','maker-taker-f1,all-features','funding',''])
+    assert.throws(()=>parseNativeProductBuildArguments([...full,'--profile',value]),refusal);
+});

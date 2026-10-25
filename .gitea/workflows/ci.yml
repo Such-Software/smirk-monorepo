@@ -373,6 +373,9 @@ jobs:
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_candidate
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_follower_message
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-owned-follower-fixtures --lib owned_follower
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader,basicswap-owned-follower --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
           node scripts/basicswap-funded-leader-wasm.mjs --codec-vector
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
@@ -729,6 +732,22 @@ jobs:
             --fixture "$NATIVE_PRODUCT_DIR/fixture" --out "$RUNNER_TEMP/native-swap-product-loader"
           node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-chromium" --browser chromium
           node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-firefox" --browser firefox
+
+      - name: Explicit maker and follower F1 product admission (fundless)
+        timeout-minutes: 10
+        run: |
+          ulimit -c 0
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          NATIVE_F1_DIR="$RUNNER_TEMP/native-swap-follower-product"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile maker-taker-f1 --out "$NATIVE_F1_DIR" --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$PWD/target" --prior-product "$PWD/target/basicswap-historical-product/swap_core_bg.wasm"
+          read -r NATIVE_F1_ADMISSION_SHA256 < "$NATIVE_F1_DIR/admission.sha256"
+          node --import tsx packages/extension/scripts/check-native-swap-product.ts \
+            --admission "$NATIVE_F1_DIR/admission.json" --expect-admission "$NATIVE_F1_ADMISSION_SHA256" \
+            --fixture "$NATIVE_F1_DIR/fixture" --out "$RUNNER_TEMP/native-swap-follower-loader"
 
       - name: Native maker original-session I/O (fundless Chromium and Firefox)
         timeout-minutes: 10

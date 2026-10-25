@@ -25,7 +25,7 @@ def synthetic_root(root):
     write(root / "Cargo.lock", 'version=4\n[[package]]\nname="crypto-bigint"\nversion="0.5.5"\n[[package]]\nname="modular-frost"\nversion="0.11.1"\n')
     for path, name, features in (
         ("crates/smirk-wasm", "smirk-wasm", []),
-        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader"]),
+        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader", "basicswap-owned-follower", "browser-owned-follower"]),
         ("packages/desktop/src-tauri", "smirk-desktop", ["local-swap-operator"]),
     ):
         write(root / path / "Cargo.toml", '[package]\nname="' + name + '"\nversion="0.1.0"\n[features]\n' + ''.join('"' + value + '"=[]\n' for value in features))
@@ -73,6 +73,16 @@ class ShippingClosureTests(unittest.TestCase):
                 self.assertTrue(all(not feature.endswith("-fixtures") for feature in case.features))
         for directory in guard.FIXTURES:
             self.assertTrue(any(case.name == "fixture-" + directory and case.fixture_feature for case in self.cases))
+
+    def test_follower_product_selectors_are_explicit_and_require_the_shipping_curves(self):
+        targets = {case.target for case in self.cases if case.name.endswith("-funded")}
+        for target in targets:
+            case = next(case for case in self.cases if case.name == "swap-" + target + "-follower-product")
+            follower = "browser-owned-follower" if target == guard.WASM else "basicswap-owned-follower"
+            funded = "browser-funded-leader" if target == guard.WASM else "basicswap-funded-leader"
+            self.assertEqual(set(case.features), {funded, follower})
+            self.assertTrue((guard.CURVES | {"wownero-wallet"}).issubset(case.required))
+            self.assertTrue(all(not feature.endswith("-fixtures") for feature in case.features))
 
     def test_funded_graphs_cover_native_and_wasm_without_fixture_or_frost_waivers(self):
         native = {case.target for case in self.cases if case.name.endswith("-native-union")}

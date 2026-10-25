@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
+import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -158,4 +158,35 @@ test('manager cancellation retires historical opening without waiting for a hidd
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;
  await assert.rejects(createOwnedJournal(p()),check('wallet'));
+});
+
+test('F1 rejects raw owner/stage/scope/parent labels without capturing custody',()=>{
+ for(const value of [{},{type:'foreground-follower-owner-capability'},{approved:true}]){
+  assert.throws(()=>claimFollowerOwner(value),check('capability'));
+  assert.throws(()=>claimFollowerStage(value,'prepare-connect','11'.repeat(32)),check('capability'));
+  assert.throws(()=>observeFollowerStage(value),check('capability'));
+ }
+ assert.throws(()=>claimFollowerSibling({type:'protocol-bridge-host'},'11'.repeat(32),'22'.repeat(32),'33'.repeat(32),'100'),check('capability'));
+});
+test('F1 rejects unbounded and shared input before artifact loading or prompts',async()=>{
+ for(const value of [new Uint8Array(),new Uint8Array(72*1024+1),new Uint8Array(new SharedArrayBuffer(1))]){
+  await assert.rejects(createOwnedFollower(value),check('arguments'));
+  await assert.rejects(inspectNativeFollowerOffer(value),check('arguments'));
+ }
+ assert.equal(body.childNodes.length,0);
+ const canceled=new AbortController();canceled.abort();
+ await assert.rejects(createOwnedFollower(new Uint8Array([1]),canceled.signal),check('canceled'));
+});
+
+test('F1 default-disabled artifact cannot capture a wallet or open a confirmation from bounded wire',async()=>{
+ const value=new TextEncoder().encode('{}');
+ await assert.rejects(inspectNativeFollowerOffer(value),check('artifact'));
+ await assert.rejects(createOwnedFollower(value),check('artifact'));
+ assert.equal(body.childNodes.length,0);
+});
+
+test('F1 malformed cancellation signals refuse before artifact loading or Session capture',async()=>{
+ for(const value of [{aborted:false},{addEventListener(){throw new Error('Signal method must not run');}},{}])
+   await assert.rejects(createOwnedFollower(new TextEncoder().encode('{}'),value as AbortSignal),check('arguments'));
+ assert.equal(body.childNodes.length,0);
 });

@@ -1,6 +1,20 @@
 /** Handwritten fixed optional artifact boundary, not generated bindings. */
 declare module '@smirk/internal/protocol-owner-wasm' {
   export default function initialize(): Promise<unknown>;
+  export class PlatformOwnedFollower {
+    constructor(capability:object);
+    static inspectOffer(wire:Uint8Array):string;
+    observe():string;
+    prepareConnectOnce(capability:object):Promise<string>;
+    inspectAck(wire:Uint8Array):string;
+    acceptAckOnce(capability:object,wire:Uint8Array):Promise<string>;
+    materializeBid(capability:object):Promise<string>;
+    inspectLeaderMessage(wire:Uint8Array):string;
+    inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]):string;
+    prepareRefundOnce(capability:object,accept:Uint8Array,splits:readonly Uint8Array[]):Promise<string>;
+    close():Promise<void>;
+    free():void;
+  }
   export class PlatformOwnedJournal {
     constructor(capability: object);
     initialize(): Promise<unknown>;

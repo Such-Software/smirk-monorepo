@@ -48,6 +48,8 @@ interface State {
   readonly admission: ProtocolAdmission;
   stopped: boolean;
   leader?: { parent: State; approval: Uint8Array; plan: Uint8Array; trade?: CreatedLeaderTerms };
+  follower?: { parent: State; intent: Uint8Array; sourceReadback: Uint8Array };
+  followerChild?: State;
   committedDigest?: Uint8Array;
   readbackDigest?: Uint8Array;
   createdCompleted?: boolean;
@@ -317,6 +319,41 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
     if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
     return child;
   } catch (error) { stop(parent); throw error; }
+}
+/** Fixed original requester continuation. Admission comes only from its actual parent. */
+export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, session: Uint8Array,
+  intentCommitment: Uint8Array, deadline: bigint): ProtocolBridgeHost {
+  const parent = owner(parentHost);
+  let childState: State | undefined;
+  const current = () => {
+    if (parent.stopped || parent.admission.signal.aborted || !parent.grant) throw refused();
+    parent.supervisor.checkLive(parent.grant);
+    parent.admission.assertCurrent();
+    if (parent.stopped || parent.admission.signal.aborted) throw refused();
+  };
+  try {
+    current();
+    if (parent.follower || parent.followerChild || parent.leader || !parent.committedDigest || !parent.readbackDigest
+      || !sameBytes(parent.committedDigest, parent.readbackDigest) || !u64(deadline)
+      || deadline > parent.deadline || deadline > BigInt(Number.MAX_SAFE_INTEGER)) throw refused();
+    const identity = copyBytes(session, 32), intent = copyBytes(intentCommitment, 32);
+    if (!identity.some(Boolean) || !intent.some(Boolean) || BigInt(parent.admission.now()) >= deadline) throw refused();
+    const namespace = sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v2\0'), identity));
+    const child = createProtocolBridgeHost(namespace, identity, parent.generation, {
+      signal: parent.admission.signal, validUntil: Number(deadline),
+      now() { current(); return parent.admission.now(); },
+      assertCurrent: current,
+    });
+    childState = owner(child, false);
+    childState.follower = { parent, intent, sourceReadback: new Uint8Array(parent.readbackDigest) };
+    current();
+    parent.followerChild = childState;
+    return child;
+  } catch (error) {
+    if (childState) stop(childState);
+    stop(parent);
+    throw error;
+  }
 }
 /** One final sampled time supplies both owner and plan observations. */
 export function leaderSnapshot(host: ProtocolBridgeHost) {

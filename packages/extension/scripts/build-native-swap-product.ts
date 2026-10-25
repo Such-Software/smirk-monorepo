@@ -6,7 +6,7 @@ import { mkdir, writeFile, readdir, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeCompileInputs, readNativeProductAdmission } from '../native-swap-product-plugin';
-import { assertNativeProductExports } from '../src/popup/native-swap-product-policy';
+import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const RUST = '1.97.1', BINDINGS = '0.2.121';
@@ -14,20 +14,21 @@ const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 export class NativeProductBuildRefusal extends Error {}
 function requireThat(value: unknown, cause: string): asserts value { if (!value) throw new NativeProductBuildRefusal(cause); }
 export interface NativeProductBuildOptions {
-  readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string;
+  readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string; readonly profile: 'leader'|'maker-taker-f1';
 }
 const flags = ['--out', '--cargo', '--wasm-bindgen', '--target-dir', '--prior-product'] as const;
 export function parseNativeProductBuildArguments(args: readonly string[]): NativeProductBuildOptions {
   const options = new Map<string, string>();
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at], value = args[at + 1];
-    requireThat(flag && flags.some(name => name === flag) && !options.has(flag) && value && !value.startsWith('--'), 'Unknown, repeated or incomplete native product build option.');
-    requireThat(isAbsolute(value) && resolve(value) === value, 'Native product build paths must be absolute and canonical.');
+    requireThat(flag && (flag==='--profile'||flags.some(name => name === flag)) && !options.has(flag) && value && !value.startsWith('--'), 'Unknown, repeated or incomplete native product build option.');
+    if(flag==='--profile')requireThat(value==='leader'||value==='maker-taker-f1','Native product profile is not admitted.');
+    else requireThat(isAbsolute(value) && resolve(value) === value, 'Native product build paths must be absolute and canonical.');
     options.set(flag, value);
   }
   requireThat(flags.every(flag => options.has(flag)), 'All native product build options are required before any build.');
   return Object.freeze({ out: options.get('--out')!, cargo: options.get('--cargo')!, bindgen: options.get('--wasm-bindgen')!,
-    target: options.get('--target-dir')!, prior: options.get('--prior-product')! });
+    target: options.get('--target-dir')!, prior: options.get('--prior-product')!, profile:(options.get('--profile')??'leader') as 'leader'|'maker-taker-f1' });
 }
 function safeAncestors(path: string): void {
   for (let part = path; ; part = dirname(part)) {
@@ -113,6 +114,12 @@ async function execute(out: string, name: string, executable: string, args: read
     log: { path, sha256: digest(log), bytes: log.length } }, stdout: Buffer.concat(stdout) };
 }
 export async function buildNativeSwapProduct(options: NativeProductBuildOptions): Promise<void> {
+  requireThat(options.profile==='leader'||options.profile==='maker-taker-f1','Native product profile is not admitted.');
+  const follower=options.profile==='maker-taker-f1';
+  const productSelector=follower?FOLLOWER_PRODUCT_SELECTOR:'browser-funded-leader';
+  const fixtureSelector=follower?'browser-funded-leader-fixtures,browser-owned-follower-fixtures':'browser-funded-leader-fixtures';
+  const productFlag=follower?'--f1-product':'--product',fixtureFlag=follower?'--f1-fixture':'--fixture';
+
   requireThat(['darwin', 'linux'].includes(process.platform), 'Native product producer supports reviewed Darwin and Linux build hosts only.');
   assertNewNativeProductOutput(options.out); safeAncestors(options.target);
   requireThat(lstatSync(options.target).isDirectory(), 'Explicit Cargo target directory is unavailable.');
@@ -167,7 +174,7 @@ export async function buildNativeSwapProduct(options: NativeProductBuildOptions)
     'packages/extension/native-swap-product-plugin.ts', 'packages/extension/src/popup/native-swap-product-policy.ts', 'scripts/basicswap-funded-leader-wasm.mjs'];
   const producerBefore = producerSources.map(path => ({ path, sha256: digest(read(resolve(ROOT, path), 1024 * 1024)) }));
   await run('prior-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior], 30000);
-  for (const [mode, feature] of [['product', 'browser-funded-leader'], ['fixture', 'browser-funded-leader-fixtures']] as const) {
+  for (const [mode, feature] of [['product', productSelector], ['fixture', fixtureSelector]] as const) {
     console.log(JSON.stringify({ phase: 'build', mode, feature, financialActivation: false }));
     await run(mode + '-build', cargo.resolved, ['build', '--release', '--locked', '--offline', '-p', 'swap-core', '--no-default-features', '--features', feature, '--target', 'wasm32-unknown-unknown']);
     const raw = join(options.out, mode + '.raw.wasm');
@@ -177,13 +184,13 @@ export async function buildNativeSwapProduct(options: NativeProductBuildOptions)
     const names = await readdir(directory), expected = ['swap_core.js', 'swap_core_bg.wasm', 'swap_core.d.ts', 'swap_core_bg.wasm.d.ts'];
     requireThat(names.every(name => expected.includes(name)) && expected.every(name => names.includes(name)), 'Generated bindings contain unexpected or missing files.');
     artifacts.push({ mode, files: expected.map(name => { const path = join(directory, name), bytes = read(path, name.endsWith('.wasm') ? 16 * 1024 * 1024 : 512 * 1024); return { path, sha256: digest(bytes), bytes: bytes.length }; }) });
-    if (mode === 'product') assertNativeProductExports(WebAssembly.Module.exports(new WebAssembly.Module(new Uint8Array(read(join(directory, 'swap_core_bg.wasm'), 16 * 1024 * 1024)).buffer)));
+    if (mode === 'product') assertNativeProductExports(WebAssembly.Module.exports(new WebAssembly.Module(new Uint8Array(read(join(directory, 'swap_core_bg.wasm'), 16 * 1024 * 1024)).buffer)),productSelector);
     if (mode === 'product') await run('product-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior,
-      '--product', join(directory, 'swap_core_bg.wasm')], 30000);
+      productFlag, join(directory, 'swap_core_bg.wasm')], 30000);
   }
   const exportReceipt = join(options.out, 'export-closure.json');
   await run('fixture-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior,
-    '--product', join(options.out, 'product/swap_core_bg.wasm'), '--fixture', join(options.out, 'fixture/swap_core_bg.wasm'), '--output', exportReceipt], 30000);
+    productFlag, join(options.out, 'product/swap_core_bg.wasm'), fixtureFlag, join(options.out, 'fixture/swap_core_bg.wasm'), '--output', exportReceipt], 30000);
   requireThat(JSON.stringify(assertNoEffectiveCargoConfiguration(ROOT, cargoHome)) === JSON.stringify(checkedConfigs), 'Effective Cargo configuration changed during build.');
   const after = capture(); requireThat(JSON.stringify(before) === JSON.stringify(after), 'Native compile input membership or content changed during build.');
   requireThat(git('rev-parse', 'HEAD').toString('utf8').trim() === commit && JSON.stringify(nativeGitState()) === JSON.stringify(gitState), 'Native source Git identity changed during build.');
@@ -193,13 +200,13 @@ export async function buildNativeSwapProduct(options: NativeProductBuildOptions)
   const qualification = join(options.out, 'build-qualification.json');
   await writeFile(qualification, JSON.stringify({ schema: 1, status: 'passed-build-and-export-closure', sourceCommit: commit, sourceCommitMeaning: 'Git HEAD; exact compiled bytes are the complete source manifest, including declared local changes', nativeGitState: gitState,
     nativeInputsMatchGitCommit: gitState.modifiedPaths.length === 0 && gitState.untrackedPaths.length === 0, sourceFiles: before.length,
-    sourceBeforeAfterIdentical: true, producerSources: producerBefore, selectors: ['browser-funded-leader', 'browser-funded-leader-fixtures'],
+    sourceBeforeAfterIdentical: true, producerSources: producerBefore, selectors: [productSelector,fixtureSelector],
     rust: RUST, bindingsVersion: BINDINGS, tools, versions, effectiveCargoConfigPolicy: 'all ancestor and CARGO_HOME override files refused without content reads',
     checkedCargoConfigs: checkedConfigs, actualCargo: cargo.resolved, actualRustc: env.RUSTC, steps, artifacts, exportReceipt: { path: exportReceipt, sha256: digest(read(exportReceipt, 128 * 1024)) },
     incrementalCargoCacheReusePermitted: true, loaderOrWalletExecution: false, hermeticBuildClaim: false, financialActivation: false }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   const product = artifacts.find(row => row.mode === 'product')!;
   const file = (name: string) => product.files.find(row => row.path.endsWith('/' + name))!;
-  const admission = { schema: 1, selector: 'browser-funded-leader', bindingsVersion: BINDINGS, buildSourceCommit: commit,
+  const admission = { schema: 1, selector: productSelector, bindingsVersion: BINDINGS, buildSourceCommit: commit,
     directory: join(options.out, 'product'), moduleSha256: file('swap_core.js').sha256, wasmSha256: file('swap_core_bg.wasm').sha256,
     sourceManifest: { path: sourcePath, sha256: digest(read(sourcePath, 256 * 1024)) }, qualification: { path: qualification, sha256: digest(read(qualification, 256 * 1024)) } };
   const raw = JSON.stringify(admission, null, 2) + '\n', admissionPath = join(options.out, 'admission.json'), sha = digest(Buffer.from(raw));

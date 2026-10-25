@@ -3,7 +3,7 @@ import {mkdtemp,rm,writeFile,symlink,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import test from 'node:test';
-import {FundedGuardRefusal,inspectArtifact,main,metadataArgs,validateFeatures,validateCodecVector} from '../basicswap-funded-leader-wasm.mjs';
+import {FundedGuardRefusal,inspectArtifact,main,metadataArgs,validateFeatures,validateFollowerFeatures,validateCodecVector} from '../basicswap-funded-leader-wasm.mjs';
 
 const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_assertFundingWindow',
@@ -80,5 +80,27 @@ test('candidate inspection cannot expose an unreviewed decrypt or key method',as
   for(const name of ['platformownedjournal_inspectPrivateKey','platformownedjournal_inspectArbitraryPayload','platformownedjournal_inspectFollowerPlaintext','platformownedjournal_inspectFollowerViewShare']){
     await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
     await assert.rejects(inspectArtifact('fixture',await artifact(t,[...funded,...fixture,name])),FundedGuardRefusal);
+  }
+});
+
+const follower=['__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
+  'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
+  'platformownedfollower_acceptAckOnce','platformownedfollower_materializeBid','platformownedfollower_inspectLeaderMessage',
+  'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close'];
+test('follower authority requires its complete explicit product profile and excludes any extra method',async t=>{
+  await inspectArtifact('f1-product',await artifact(t,[...funded,...follower]));
+  await inspectArtifact('f1-fixture',await artifact(t,[...funded,...follower,...fixture]));
+  for(const mode of ['prior-product','product','fixture'])await assert.rejects(inspectArtifact(mode,await artifact(t,[...funded,...follower,...(mode==='fixture'?fixture:[])])),FundedGuardRefusal);
+  for(const extra of ['platformownedfollower_sign','platformownedfollower_fund','platformownedfollower_exportShare','__wbg_platformownedfollower_import'])
+    await assert.rejects(inspectArtifact('f1-product',await artifact(t,[...funded,...follower,extra])),FundedGuardRefusal);
+  await assert.rejects(inspectArtifact('f1-product',await artifact(t,[...funded,...follower.filter(v=>v!=='platformownedfollower_acceptAckOnce')])),FundedGuardRefusal);
+});
+test('old funded selectors retain follower exclusion without rejecting their own funded authority',()=>{
+  assert(metadataArgs('browser-funded-leader').includes('--no-default-features'));
+  const path=resolve(import.meta.dirname,'../../crates/swap-core/Cargo.toml');
+  const data={packages:[{name:'swap-core',manifest_path:path,id:'local'}],resolve:{nodes:[{id:'local',features:['browser-funded-leader']}]}};
+  validateFollowerFeatures(data);
+  for(const name of ['basicswap-owned-follower','basicswap-owned-follower-fixtures','browser-owned-follower','browser-owned-follower-fixtures']){
+    data.resolve.nodes[0].features=['browser-funded-leader',name];assert.throws(()=>validateFollowerFeatures(data),FundedGuardRefusal);
   }
 });

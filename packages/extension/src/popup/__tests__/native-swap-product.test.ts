@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'vite';
 import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs } from '../../../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExports } from '../native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
@@ -40,7 +40,7 @@ test('normal shared plugin build has no native artifact or startup fetch and ref
   delete process.env.SMIRK_NATIVE_SWAP_ADMISSION; delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   try {
     const input = join(directory, 'entry.ts'), output = join(directory, 'out');
-    await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformLeaderSettlement} from '@smirk/internal/protocol-owner-wasm';\n");
+    await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformLeaderSettlement,PlatformOwnedFollower} from '@smirk/internal/protocol-owner-wasm';\n");
     const generated = await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin()],
       build: { outDir: output, emptyOutDir: true, minify: false, rollupOptions: { input, preserveEntrySignatures: 'strict', output: { entryFileNames: 'entry.mjs' } } } });
     assert(!Array.isArray(generated) && 'output' in generated);
@@ -51,7 +51,7 @@ test('normal shared plugin build has no native artifact or startup fetch and ref
     globalThis.fetch = async () => { fetches++; throw new Error('No artifact fetch admitted'); };
     try {
       const loaded = await import(pathToFileURL(join(output, 'entry.mjs')).href);
-      assert.equal(fetches, 0); assert.equal(loaded.PlatformOwnedJournal, undefined);
+      assert.equal(fetches, 0); assert.equal(loaded.PlatformOwnedJournal, undefined); assert.equal(loaded.PlatformOwnedFollower,undefined);
       await assert.rejects(loaded.initialize()); assert.equal(fetches, 0);
       await assert.rejects(loaded.initialize('https://fixture.invalid/module')); assert.equal(fetches, 0);
     } finally { globalThis.fetch = previous; }
@@ -100,4 +100,16 @@ test('verification admission pins C, guards, vendor manifest and both actual sys
     const link = join(directory, 'crates/swap-core/verification/linked.h'); await symlink(join(directory, files[1]!), link);
     assert.throws(() => assertNativeVerificationInputs(directory, pins), /symlink/);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('follower product requires an explicit fixed selector and its complete closed nonfinancial ABI',()=>{
+  const follower=Object.entries(nativeFollowerExports).map(([name,kind])=>({name,kind}));
+  assertNativeProductExports([...full(),...follower],FOLLOWER_PRODUCT_SELECTOR);
+  assert(!nativeProductModuleNames('browser-funded-leader').includes('PlatformOwnedFollower'));
+  assert(nativeProductModuleNames(FOLLOWER_PRODUCT_SELECTOR).includes('PlatformOwnedFollower'));
+  assert.throws(()=>assertNativeProductExports([...full(),...follower]));
+  assert.throws(()=>assertNativeProductExports(full(),FOLLOWER_PRODUCT_SELECTOR));
+  for(const name of ['platformownedfollower_fund','platformownedfollower_exportKeys','owned_follower_fixture'])
+    assert.throws(()=>assertNativeProductExports([...full(),...follower,{name,kind:'function'}],FOLLOWER_PRODUCT_SELECTOR));
+  assert.throws(()=>assertNativeProductExports([...full(),...follower.map(entry=>entry.name==='platformownedfollower_new'?{...entry,kind:'memory' as const}:entry)],FOLLOWER_PRODUCT_SELECTOR));
 });

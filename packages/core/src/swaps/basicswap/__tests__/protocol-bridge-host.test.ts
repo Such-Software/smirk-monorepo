@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
-import { createProtocolBridgeHost, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
+import { createProtocolBridgeHost, createProtocolFollowerSibling, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
   registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
@@ -228,4 +228,41 @@ test('copied recovery hosts and nontrade owners cannot register or acknowledge c
   }
   await assert.rejects(captureNativeRecoveryCatalog({fingerprint:'11'.repeat(32)} as never));
  }finally{await quiesceAndRelease(f.host,0n);}
+});
+
+test('follower child requires the original terminal readback and cannot be created twice', async () => {
+  for (const readback of [false,true]) await inert(async () => {
+    const f=make();claimHost(f.host);
+    const grant=await acquireCreate(f.host,1n,bytes());assert.ok(grant.fence);
+    await compareReplace(f.host,2n,bytes(),grant.fence!,null,new Uint8Array(64).fill(7));
+    if(!readback){
+      assert.throws(()=>createProtocolFollowerSibling(f.host,bytes(8),bytes(9),900n),canary);
+      await quiesceAndRelease(f.host,2n);return;
+    }
+    await readbackUnderGrant(f.host,3n,bytes(),grant.fence!);
+    const child=createProtocolFollowerSibling(f.host,bytes(8),bytes(9),900n);
+    const actual=claimHost(child);
+    assert.deepEqual(actual.session,bytes(8));assert.equal(actual.deadline,900n);
+    assert.notDeepEqual(actual.namespace,bytes());assert.equal(actual.generation,1n);
+    assert.throws(()=>createProtocolFollowerSibling({...f.host},bytes(8),bytes(9),900n),canary);
+    assert.throws(()=>createProtocolFollowerSibling(f.host,bytes(8),bytes(9),900n),canary);
+    assert.throws(()=>liveSnapshot(child),canary,'revocation of the original parent invalidates the child');
+    await quiesceAndRelease(child,0n);await quiesceAndRelease(f.host,3n);
+  });
+});
+test('follower child keeps the original parent clock and cannot widen its deadline', async () => {
+  for(const wide of [false,true])await inert(async()=>{
+    const f=make();claimHost(f.host);
+    const grant=await acquireCreate(f.host,1n,bytes());assert.ok(grant.fence);
+    await compareReplace(f.host,2n,bytes(),grant.fence!,null,new Uint8Array(64).fill(7));
+    await readbackUnderGrant(f.host,3n,bytes(),grant.fence!);
+    if(wide){assert.throws(()=>createProtocolFollowerSibling(f.host,bytes(8),bytes(9),1001n),canary);}
+    else{
+      const child=createProtocolFollowerSibling(f.host,bytes(8),bytes(9),900n);claimHost(child);
+      f.time(901);assert.throws(()=>liveSnapshot(child),canary);
+      f.time(100);assert.throws(()=>liveSnapshot(child),canary);
+      await quiesceAndRelease(child,0n);
+    }
+    await quiesceAndRelease(f.host,3n);
+  });
 });

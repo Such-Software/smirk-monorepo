@@ -8,6 +8,12 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const FEATURES=['basicswap-funded-leader','browser-funded-leader','browser-funded-leader-fixtures'];
+const FOLLOWER_FEATURES=['basicswap-owned-follower','basicswap-owned-follower-fixtures','browser-owned-follower','browser-owned-follower-fixtures'];
+const FUNDED_PRIOR=['basicswap-funded-leader','browser-funded-leader','browser-funded-leader-fixtures'];
+const FOLLOWER=['__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
+  'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
+  'platformownedfollower_acceptAckOnce','platformownedfollower_materializeBid','platformownedfollower_inspectLeaderMessage',
+  'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close'];
 const PRIOR=[null,'browser-interop','browser-protocol-owner','browser-protocol-owner-fixtures',
   'browser-owned-messaging','browser-owned-messaging-fixtures','browser-owned-leader-preparation',
   'browser-owned-leader-preparation-fixtures','browser-owned-leader-continuation',
@@ -27,30 +33,37 @@ const FIXTURE=['platformleadersettlement_fixtureWowEvidence','platformleadersett
 export class FundedGuardRefusal extends Error {}
 const requireThat=(value,cause)=>{if(!value)throw new FundedGuardRefusal(cause);};
 export function metadataArgs(selector=null){
-  requireThat(PRIOR.includes(selector),'Unreviewed feature selector');
+  requireThat([...PRIOR,...FUNDED_PRIOR].includes(selector),'Unreviewed feature selector');
   const args=['+1.97.1','metadata','--locked','--offline','--format-version=1','--manifest-path',resolve(ROOT,'crates/swap-core/Cargo.toml')];
   if(selector!==null)args.push('--no-default-features','--features',selector);
   return args;
 }
-export function validateFeatures(metadata){
+export function validateFollowerFeatures(metadata){
   requireThat(metadata&&Array.isArray(metadata.packages)&&Array.isArray(metadata.resolve?.nodes),'Cargo feature metadata is incomplete');
   const item=metadata.packages.find(v=>v.name==='swap-core'&&v.manifest_path===resolve(ROOT,'crates/swap-core/Cargo.toml'));
   requireThat(item,'Current-worktree swap-core manifest is absent');
   const node=metadata.resolve.nodes.find(v=>v.id===item.id);
   requireThat(node&&Array.isArray(node.features)&&node.features.every(v=>typeof v==='string'),'Resolved swap-core features are absent');
-  requireThat(!FEATURES.some(v=>node.features.includes(v)),'Prior/default selector enables funded authority');
+  requireThat(!FOLLOWER_FEATURES.some(v=>node.features.includes(v)),'Prior/default selector enables follower authority');
+  return node.features;
+}
+export function validateFeatures(metadata){
+  const features=validateFollowerFeatures(metadata);
+  requireThat(!FEATURES.some(v=>features.includes(v)),'Prior/default selector enables funded authority');
 }
 export function validateExports(mode,names){
-  requireThat(['prior-product','product','fixture'].includes(mode),'Unknown artifact mode');
+  requireThat(['prior-product','product','fixture','f1-product','f1-fixture'].includes(mode),'Unknown artifact mode');
   requireThat(Array.isArray(names)&&names.every(v=>typeof v==='string'),'WASM export metadata is malformed');
   const has=name=>names.includes(name);
   for(const name of FUNDED)requireThat(has(name)===(mode!=='prior-product'),'Funded API differs from the selected boundary');
-  for(const name of FIXTURE)requireThat(has(name)===(mode==='fixture'),'Fixture API differs from the selected boundary');
-  const allowed=new Set(mode==='prior-product'?[]:mode==='product'?FUNDED:[...FUNDED,...FIXTURE]);
-  const governed=name=>/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
+  const fixture=mode==='fixture'||mode==='f1-fixture',follower=mode==='f1-product'||mode==='f1-fixture';
+  for(const name of FIXTURE)requireThat(has(name)===fixture,'Fixture API differs from the selected boundary');
+  for(const name of FOLLOWER)requireThat(has(name)===follower,'Follower API differs from the selected boundary');
+  const allowed=new Set(mode==='prior-product'?[]:[...FUNDED,...(fixture?FIXTURE:[]),...(follower?FOLLOWER:[])]);
+  const governed=name=>/^(?:__wbg_)?platformownedfollower_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
   requireThat(!names.some(name=>governed(name)&&!allowed.has(name)),'Artifact exposes an unadmitted funded entry');
   // Legacy public fixture constructors must also stay out of a funded product build.
-  if(mode==='product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')),'Product exposes a legacy fixture constructor');
+  if(mode==='product'||mode==='f1-product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')||v.startsWith('owned_follower_')),'Product exposes a legacy fixture constructor');
 }
 export async function inspectArtifact(mode,file){
   const info=await lstat(file);
@@ -114,7 +127,7 @@ fn main(){std::io::stdout().write_all(&protocol::vector()).unwrap();}
   }finally{await rm(directory,{recursive:true,force:true});}
 }
 function closures(){
-  return PRIOR.map(selector=>{
+  return [...PRIOR,...FUNDED_PRIOR].map(selector=>{
     let raw;
     try{raw=execFileSync('cargo',metadataArgs(selector),{cwd:ROOT,encoding:'utf8',timeout:30000,maxBuffer:16*1024*1024});}
     catch(error){
@@ -130,21 +143,23 @@ function closures(){
         `Cargo metadata exited with status ${Number.isInteger(error.status)?error.status:'unknown'}`;
       throw new FundedGuardRefusal(cause);
     }
-    validateFeatures(JSON.parse(raw));return {selector:selector??'actual defaults',fundedExcluded:true};
+    const metadata=JSON.parse(raw),fundedExcluded=PRIOR.includes(selector);
+    if(fundedExcluded)validateFeatures(metadata);else validateFollowerFeatures(metadata);
+    return {selector:selector??'actual defaults',fundedExcluded,followerExcluded:true};
   });
 }
 export async function main(args){
   const options=new Map();
   for(let at=0;at<args.length;at++){
-    const name=args[at];requireThat(['--check-features','--codec-vector','--prior-product','--product','--fixture','--output'].includes(name)&&!options.has(name),'Unknown or repeated guard option');
+    const name=args[at];requireThat(['--check-features','--codec-vector','--prior-product','--product','--fixture','--f1-product','--f1-fixture','--output'].includes(name)&&!options.has(name),'Unknown or repeated guard option');
     if(name==='--check-features'||name==='--codec-vector')options.set(name,true);
     else{requireThat(at+1<args.length&&!args[at+1].startsWith('--'),'Guard option is missing a path');options.set(name,args[++at]);}
   }
-  requireThat(options.has('--check-features')||options.has('--codec-vector')||['--prior-product','--product','--fixture'].some(v=>options.has(v)),'Select a feature or compiled artifact check');
+  requireThat(options.has('--check-features')||options.has('--codec-vector')||['--prior-product','--product','--fixture','--f1-product','--f1-fixture'].some(v=>options.has(v)),'Select a feature or compiled artifact check');
   const result={schema:1,kind:'fundless_funded_leader_boundaries',closures:[],artifacts:[],walletExecution:false,network:false};
   if(options.has('--check-features'))result.closures=closures();
   if(options.has('--codec-vector'))result.codecVector=await codecVector();
-  for(const mode of ['prior-product','product','fixture'])if(options.has('--'+mode))result.artifacts.push(await inspectArtifact(mode,options.get('--'+mode)));
+  for(const mode of ['prior-product','product','fixture','f1-product','f1-fixture'])if(options.has('--'+mode))result.artifacts.push(await inspectArtifact(mode,options.get('--'+mode)));
   if(options.has('--output'))await writeFile(options.get('--output'),JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
   return result;
 }

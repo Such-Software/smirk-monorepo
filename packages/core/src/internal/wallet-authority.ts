@@ -13,7 +13,7 @@ export type {
   GrinSessionCodec, GrinSessionOriginal, GrinSessionRef, GrinSessionRecord,
   GrinSessionSummary, GrinResponderPreparation, GrinReservationObservation,
 } from '../payments/grin-session';
-export { createProtocolBridgeHost, createProtocolLeaderSibling } from '../swaps/basicswap/protocol-bridge-host';
+export { createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling } from '../swaps/basicswap/protocol-bridge-host';
 export type { ProtocolBridgeHost } from '../swaps/basicswap/protocol-bridge-host';
 export { ltcLedgerNamespace, LTC_SPEND_LEDGER_INSTALLATION_ENABLED } from '../payments/utxo-spend-ledger';
 

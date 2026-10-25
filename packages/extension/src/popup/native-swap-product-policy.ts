@@ -33,20 +33,35 @@ export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExp
 const optional = new Set(['platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectFollowerMessage',
   'platformownedjournal_inspectLeaderRecovery']);
-export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[]): void {
+export const FOLLOWER_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower' as const;
+export type NativeProductSelector = 'browser-funded-leader' | typeof FOLLOWER_PRODUCT_SELECTOR;
+export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExportKind>>=Object.freeze(Object.fromEntries([
+  '__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
+  'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
+  'platformownedfollower_acceptAckOnce','platformownedfollower_materializeBid','platformownedfollower_inspectLeaderMessage',
+  'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close',
+].map(name=>[name,'function' as const])));
+export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
+  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR)throw new Error('Native product selector is not admitted.');
+  return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','initSync','default',
+    ...(selector===FOLLOWER_PRODUCT_SELECTOR?['PlatformOwnedFollower']:[])];
+}
+export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[],selector:NativeProductSelector='browser-funded-leader'): void {
+  nativeProductModuleNames(selector);
+  const required=selector===FOLLOWER_PRODUCT_SELECTOR?{...nativeProductExports,...nativeFollowerExports}:nativeProductExports;
   const seen = new Set<string>();
   for (const entry of entries) {
-    if (seen.has(entry.name) || (nativeProductExports[entry.name] !== entry.kind && !(optional.has(entry.name) && entry.kind === 'function')))
+    if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !(optional.has(entry.name) && entry.kind === 'function')))
       throw new Error('Native swap artifact has an unadmitted export.');
     seen.add(entry.name);
   }
-  for (const name of Object.keys(nativeProductExports)) {
+  for (const name of Object.keys(required)) {
     if (!seen.has(name)) throw new Error('Native swap artifact is missing a required export.');
   }
 }
 export interface NativeProductMetadata {
   readonly schema: 1;
-  readonly selector: 'browser-funded-leader';
+  readonly selector: NativeProductSelector;
   readonly bindingsVersion: '0.2.121';
   readonly buildSourceCommit: string;
   readonly admissionSha256: string;

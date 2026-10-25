@@ -1,15 +1,15 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /** Closed foreground owned-journal prerequisite. No app entrypoint imports this module. */
 import { render } from 'preact';
-import { NativeSwapForeground, type NativeSwapForegroundScope } from './native-swap-foreground';
+import { NativeSwapForeground, NativeSwapForegroundRefusal, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
 import { NativeMakerCoordinator, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
 import { NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { api, chainProviders, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
-import { Address, OutScript, Transaction } from '@scure/btc-signer';
+import { api, chainProviders, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
@@ -18,7 +18,7 @@ import { SettlementStore, validateSettlementPolicy, createSettlementActionCapabi
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
-import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
+import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
 export class ProtocolOwnerRefusal extends Error {
@@ -1492,4 +1492,455 @@ export async function openNativeSettlement(id:string,relayUrls:readonly string[]
     if(results.some(result=>result.status==='rejected'))return fail('retirement');
     throw refusal(error);
   }
+}
+
+
+// Closed native constants only. Arbitrary messages, stacks and input payloads never escape.
+const followerNativeCauses=new Set<string>([
+  "ACK does not match pending route","ACK does not match stored request","ACK parties or lifetime differ from request","Accept differs from canonical refund graph",
+  "B2 committed key differs","B2 domain or protocol invalid","B2 length invalid","B2 message",
+  "B2 missing message","B2 missing recipient","CSV delay has disabled, reserved, or zero bits","CSV seconds exceed BIP68 range",
+  "CSV seconds overflow","DLEAG secret production is unavailable","DLEAG verification failed","Edwards point invalid",
+  "MSG3 Bid length","MSG3 DER invalid","MSG3 DER noncanonical","MSG3 adaptor length",
+  "MSG3 bound or kind","MSG3 clock regressed or expired","MSG3 length overflow","MSG3 missing Bid",
+  "MSG3 noncanonical encoding","MSG3 noncanonical length","MSG3 plain signature shape","MSG3 retained leader route or Bid differs",
+  "MSG3 trailing fields","MSG3 truncated field","MSG3 truncated length","MSG3 unique canonical fields required",
+  "MSG4 Bid length","MSG4 bound or kind","MSG4 claim invalid","MSG4 claim noncanonical or witnessed",
+  "MSG4 compact high S","MSG4 compact invalid","MSG4 field bound","MSG4 length overflow",
+  "MSG4 noncanonical encoding","MSG4 noncanonical length","MSG4 overflow","MSG4 trailing fields",
+  "MSG4 truncated field","MSG4 truncated length","MSG4 unique fields required","MSG5 Bid length",
+  "MSG5 Started session differs","MSG5 canonical encoding","MSG5 canonical fixed encoding","MSG5 fixed field bounds",
+  "OtVES verification failed","SMSG authentication failed","SMSG expiration overflow","SMSG work budget exhausted",
+  "SMSG work is incomplete","accepted proof expired","accepted refund role key or context differs","adaptor secret production is unavailable",
+  "announced route key did not sign the event","bound leader messaging expired or differs","checked follower route expired","checked follower route transcript differs",
+  "checked request binding missing","checked request differs from authenticated offer","checked request readback differs","checked responder transcript differs",
+  "ciphertext length overflow","claim fee overflow","claim share outside Ed25519 domain","clock overflow",
+  "compact plain nonce bundle refused","completed scalar invalid","completed signature verification failed","connection length overflow",
+  "connection message expired","connection serialization failed","custody share range refused","custody workspace allocation failed",
+  "duplicate expiration tag","duplicate field","duplicate negotiation field","duplicate swap lock output",
+  "effect already has a different reported receipt","effect journal aggregate byte limit exceeded","effect journal aggregate length overflow","effect journal already exists",
+  "effect journal checkpoint is missing","effect journal entry limit reached","effect slot already has different kind or bytes","effect slot is missing",
+  "event exceeds size limit","event expired","event identifier mismatch","event serialization failed",
+  "event signature verification failed","event signing failed","event timestamp is in the future","expected offer",
+  "expected offer revocation","extracted share does not match recipient","fee arithmetic overflow","fee exceeds output value",
+  "fee leaves dust or zero output","fee rate outside graph bounds","field is not an integer","field is not bytes",
+  "field length overflow","fixed MSG4 fixture expired","fixed MSG4 fixture time differs","fixed original Bid differs",
+  "fixed release owner unavailable","fixture handshake CAS","follower ACK bounds","follower ACK expired",
+  "follower Bid or Split required","follower active stage missing","follower assembly missing","follower busy",
+  "follower busy or closed","follower candidate bounds or phase differ","follower candidate differs from the approved offer","follower candidate digest refused",
+  "follower claim bounds refused","follower claim identity refused","follower claim operation refused","follower claim schema refused",
+  "follower connection already committed","follower connection expired","follower connection missing","follower connection readback differs",
+  "follower connection work exhausted","follower deadline expired","follower delivery reservation missing","follower descriptor encoding refused",
+  "follower destination encoding refused","follower destination refused","follower discovery clock refused","follower fee policy refused",
+  "follower field refused","follower frame bounds","follower frame projection refused","follower frame type",
+  "follower integer encoding refused","follower integer overflow","follower integer refused","follower intent already consumed",
+  "follower intent consumed","follower message bounds or phase differ","follower message deadline overflow","follower messaging role alias",
+  "follower object refused","follower offer bounds","follower offer encoding refused","follower offer missing",
+  "follower offer projection deadline","follower offer projection expired","follower offer projection refused","follower operation cancelled",
+  "follower operation terminal","follower original association differs","follower original clock differs","follower original custody differs",
+  "follower original offer differs","follower original offer missing","follower owner capability refused","follower owner revoked",
+  "follower owner schema","follower parent already retained","follower parent missing","follower peer key refused",
+  "follower phase refused","follower projection deadline refused","follower projection encoding refused","follower projection expired",
+  "follower public encoding refused","follower readback differs","follower request missing","follower requires a leader Accept",
+  "follower root transfer bounds","follower root transfer identity","follower root transfer refused","follower schema bounds",
+  "follower schema refused","follower session clock regressed","follower split count","follower split routing differs",
+  "follower split sequence differs","follower split size differs","follower split type","follower stage already active",
+  "follower stage binding differs","follower stage capability refused","follower stage clock overflow","follower stage differs or expired",
+  "follower stage receipt refused","follower stage schema","follower stage scope refused","follower storage conflict",
+  "follower storage lease lost","follower storage not submitted","follower storage outcome unknown","follower storage terminal abort",
+  "follower stored messaging key refused","follower text bounds","follower text refused","graph signature hash construction failed",
+  "inconsistent outbox session","inconsistent target height","initial trade owner differs","invalid DLEAG Ed public key length",
+  "invalid DLEAG proof length","invalid DLEAG secp public key length","invalid ECDSA signature","invalid Litecoin HRP",
+  "invalid MAC key","invalid OtVES ciphertext length","invalid OtVES encryption public key length","invalid OtVES message length",
+  "invalid OtVES signing public key length","invalid SMSG lifetime","invalid boolean","invalid cache capacity",
+  "invalid ciphertext length","invalid ciphertext padding","invalid compressed recoverable signature","invalid connection data",
+  "invalid connection request type or key echo","invalid encryption parameters","invalid ephemeral key","invalid event JSON",
+  "invalid event base64","invalid event key","invalid event signature","invalid field UTF-8",
+  "invalid follower public key","invalid hex length or encoding","invalid leader public key","invalid local route key",
+  "invalid messaging address","invalid messaging signing key","invalid negotiated signing public key","invalid offer amounts",
+  "invalid offer lifetime or lock declaration","invalid or expired follower session context","invalid outgoing event encoding","invalid recovery identifier",
+  "invalid refund DER signature","invalid refund signing key","invalid revocation lifetime","invalid revocation signing key",
+  "invalid revoked offer identifier","invalid route signing key","invalid sender key","invalid session messaging key",
+  "invalid session route signer","invalid stored messaging key","invalid stored peer identity","invalid stored route key",
+  "invalid supplied lock encoding","invalid work batch size","invalid work key","leader live context differs",
+  "leader owner admission differs","leader peer bounds","leader reserved timestamp differs","lock spend B2 context",
+  "lock spend B2 length","lock spend B2 missing","lock spend original KAL differs","lock spend plain nonce bundle",
+  "lock target address encoding failed","lock target address outside encoding bounds","lock target requires P2WSH script","message expiration overflow",
+  "message network declaration too long","messaging and route keys must be distinct","messaging capability","messaging entropy did not produce a valid scalar",
+  "messaging entropy unavailable","messaging frame bounds","messaging frame encoding","messaging frame expiry",
+  "messaging peer bounds","messaging phase","messaging recipient","missing BasicSwap broadcast tag",
+  "missing message kind","missing negotiation kind","missing or invalid expiration","negotiated CSV delays use different modes",
+  "negotiated message cannot be a proof parent","negotiated proof parent differs from assembly","negotiation assembled proof length differs","negotiation bid deadline overflow",
+  "negotiation byte field is empty or exceeds limit","negotiation clock overflow","negotiation direction or message link differs","negotiation field length overflow",
+  "negotiation fixed field has wrong length","negotiation initial deadline overflow","negotiation initial terms expired","negotiation kind cannot be a proof parent",
+  "negotiation network is not UTF-8","negotiation payload exceeds limit","negotiation proof assembly clock regressed","negotiation proof assembly expired",
+  "negotiation proof assembly is incomplete","negotiation proof expects a split","negotiation proof parent expired","negotiation proof prefix has wrong length",
+  "negotiation split equivocation","negotiation split sequence is outside profile","negotiation split subtype or chunk length differs","negotiation varint overflow",
+  "negotiation view share has wrong length","noncanonical negotiated signing public key","noncanonical supplied lock encoding","noncanonical varint",
+  "nonce inverse invalid","nonce sampling exhausted","nonce sign collision","nonminimal negotiation varint",
+  "observation clock moved backwards","observed inverse invalid","offer cache is full","offer expiration overflow",
+  "offer expired","ordinary follower Bid required","ordinary maker approval required","ordinary native follower approval required",
+  "ordinary stock follower offer required","original follower offer differs","original follower owner differs","outbox already exists",
+  "outbox checkpoint cannot be read","outbox checkpoint changed; reload required","outbox checkpoint exceeds size limit","outbox checkpoint is missing",
+  "outbox checkpoint read failed","outbox checkpoint rename failed","outbox checkpoint sync failed","outbox checkpoint write failed",
+  "outbox clock moved backwards","outbox directory cannot be resolved","outbox directory is unavailable","outbox directory sync failed",
+  "outbox file metadata is unavailable","outbox is already open or locking is unavailable","outbox lock cannot be opened","outbox pending file cannot be opened",
+  "outbox requires a private mode-0700 directory","outbox session is missing","outbox session limit exceeded","outbox session limit reached",
+  "outbox write failed; reload required","outgoing connection binding is missing","outgoing connection is not currently valid","outgoing event exceeds size limit",
+  "outgoing message expired or future-dated","owned ACK associations differ","owned ACK expired","owned ACK missing",
+  "owned SMSG identity differs","owned checkpoint missing","owned discovery key invalid","owned discovery length",
+  "owned event canonical identity differs","owned event content invalid","owned event decoding failed","owned event expiration differs",
+  "owned event signature invalid","owned event signature refused","owned messaging route alias","owned offer TTL overflow",
+  "owned offer approval bounds refused","owned offer approval changed or already used","owned offer authoring poisoned","owned offer cannot use legacy outbox authoring",
+  "owned offer checkpoint already exists","owned offer checkpoint changed","owned offer creation context differs","owned offer entropy unavailable",
+  "owned offer exact readback differs","owned offer exceeds approval deadline","owned offer expired","owned offer key roles differ",
+  "owned offer lifetime overflow","owned offer live authority changed","owned offer missing","owned offer readback missing",
+  "owned offer record bounds differ","owned offer scalar draw exhausted","owned offer state required","owned offer stored key invalid",
+  "owned request does not match offer","owned request sender invalid","owned responder request differs","owned responder route alias",
+  "owned route key invalid","owned state scope or lifetime differs","owned taker key invalid","owned taker length",
+  "owner claim bounds refused","owner claim identity refused","owner claim schema refused","owner create unavailable",
+  "owner deadline differs","owner descriptor binding refused","owner descriptor bounds refused","owner descriptor encoding refused",
+  "owner descriptor missing","owner descriptor schema refused","owner descriptor scope refused","owner entropy unavailable",
+  "owner identity encoding refused","owner import already consumed","owner integer encoding refused","owner integer overflow",
+  "owner live context differs","owner live context refused","owner observation differs","owner observation identity differs",
+  "owner operation refused","owner proposal missing","owner revoked","payload exceeds size limit",
+  "payload length mismatch","payload length overflow","point identity","point invalid",
+  "point length invalid","point noncanonical","prebid admission differs","private MSG4 expired",
+  "private MSG4 time differs","private MSG5 expired","private MSG5 time differs","protocol connection is pinned",
+  "protocol connection keys cannot be exported","protocol messaging identity changed","protocol messaging pin expired or changed","protocol outbox checkpoint missing",
+  "protocol outbox readback differs","protocol outbox state differs","protocol pin transcript differs","public transcript shape invalid",
+  "publication envelope lifetime differs from offer","recipient established share differs","recipient inverse invalid","recovery completion recipient differs",
+  "recovery journal cannot author new intents","recovery recipient shape","recovery share canonical","recovery share shape",
+  "recovery signer shape","refund B2 role or purpose differs","refund admission requires Accept or subtype-2 Split","refund authenticated proof expired",
+  "refund bundle nonce sign collision","refund committed parent binding differs","refund envelope time differs","refund exact graph differs",
+  "refund leader signature invalid","refund original KAF differs","refund plain signature failed","refund plain signature invalid",
+  "refund requires Accept","refund signature is noncanonical or high S","refund signature requires SIGHASH_ALL","refund signature verification failed",
+  "refund signing attempt already consumed","refund signing clock regressed or expired","refund signing failed","relay receipt precedes delivery reservation",
+  "reported height outside ending tip","reported receipt effect identity differs","request does not match active route","request does not match live offer",
+  "request recipient or lifetime differs from offer","request sender length","reserved protocol timestamp differs","responder checkpoint changed",
+  "responder checkpoint missing","responder owner poisoned","responder pin associations differ","retained leader statement context",
+  "revocation cache is full","revocation expiration overflow","revocation expired","revocation maker or lifetime differs from offer",
+  "revocation signer differs from sender","rho zero","role public keys must differ","route signing key changed during preparation",
+  "scalar length invalid","scalar noncanonical","scalar zero","secp point invalid",
+  "secp point noncanonical","sender key hash mismatch","sender signature recovery failed","session derivation failed",
+  "session entropy must not be zero","session keys differ from prepared connection","session signing key derivation exhausted","signature DER invalid",
+  "signature requires SIGHASH_ALL","signature rho or encoding differs","signature signer invalid","stale route key replacement",
+  "statement Accept differs from validated graph","statement authenticated graph keys differ","statement authenticated proof expired","statement clock outside admitted session",
+  "statement deadline overflow","statement follower destination must be hash160","statement follower parent differs","statement graph length overflow",
+  "statement initial negotiation direction differs","statement leader key invalid","statement refund signature invalid","statement refund signature noncanonical",
+  "statement refund signature requires SIGHASH_ALL","statement refund signature verification failed","statement requires authenticated Accept","statement requires protocol seven",
+  "stock ciphertext length invalid","stock discovery context refused","stock forbidden point","stock message reduces to zero",
+  "stock public equation failed","stored lock spend nonce points differ","stored messaging key invalid","stored peer key invalid",
+  "stored refund B2 associations differ","stored refund role or deadline differs","stored route key invalid","supplied lock has null or duplicate input",
+  "supplied lock input or output count outside bounds","supplied lock output sum overflow","supplied lock outputs exceed Litecoin range","supplied lock requires empty input scriptSig",
+  "supplied lock requires version 2 and zero locktime","supplied lock transaction exceeds size bound","swap amount outside Litecoin range or dust bound","swap lock output amount mismatch",
+  "swap lock output missing","swap output index overflow","trade stage already active","trade stage differs",
+  "trade stage refused","transaction size overflow","truncated SMSG header","truncated field",
+  "truncated negotiation field","truncated negotiation varint","truncated varint","two scriptless assets are unsupported",
+  "unconfirmed history height is positive","unconfirmed output height must be zero","unexpected offer proof data","unsupported SMSG version or flags",
+  "unsupported connection network","unsupported event kind","unsupported message kind","unsupported message kind or field",
+  "unsupported negotiation kind","unsupported negotiation kind or field","unsupported offer pair","unsupported offer protocol",
+  "unsupported or truncated SMSG payload format","unsupported outgoing connection size or lifetime","unsupported outgoing offer declaration","varint overflow",
+  "vault checkpoint exceeds bound","vault checkpoint missing","vault checkpoint operation invalid","vault checkpoint public key differs",
+  "vault checkpoint role key invalid","vault checkpoint session invalid","vault checkpoint version unsupported","vault committed checkpoint missing",
+  "vault committed checkpoint readback differs","vault committed identity differs","vault create requires absent checkpoint","vault handle poisoned; observation only",
+  "vault key entropy unavailable","vault key generation exhausted","vault messaging key invalid","vault messaging key noncanonical",
+  "vault operation clock invalid","vault operation slots exceed role matrix","vault retained revision changed","vault revision overflow",
+  "vault route invalid","vault session expired","vault session identity invalid","vault writer fence changed",
+  "vault writer fence invalid","verified follower missing","verified follower receipt differs","verified follower receipt missing",
+  "wrong field wire type","wrong negotiation field wire type",
+]);
+class NativeFollowerRefusal extends ProtocolOwnerRefusal {
+  constructor(readonly nativeKind:'Refused'|'OutcomeUnknown',readonly nativeCause:string){
+    super(nativeKind==='OutcomeUnknown'?'storage':'peer');this.message='Native follower refused: '+nativeCause+'.';
+  }
+}
+function followerRead<T>(work:()=>T):T {
+  try{return work();}catch(error){throw followerRefusal(error);}
+}
+function followerRefusal(error:unknown):ProtocolOwnerRefusal {
+  if(error instanceof NativeSwapForegroundRefusal)return new ProtocolOwnerRefusal('foreground');
+  if(error instanceof ProtocolOwnerRefusal)return error;
+  try{
+    const v=plain(error,['kind','cause']);
+    if((v.kind==='Refused'||v.kind==='OutcomeUnknown')&&typeof v.cause==='string'&&followerNativeCauses.has(v.cause))
+      return new NativeFollowerRefusal(v.kind,v.cause);
+  }catch{/* Unknown shapes carry no trusted diagnostic. */}
+  return new ProtocolOwnerRefusal('artifact');
+}
+
+// F1 has its own fixed capabilities, no financial or historical authoring methods.
+type FollowerAction='prepare-connect'|'prepare-bid'|'materialize-bid'|'prepare-msg3';
+type FollowerDescriptor=Omit<JournalDescriptor,'codec'|'role'>&{readonly codec:'owned-request-v1';readonly role:'follower'};
+type FollowerActor=InstanceType<typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower>;
+export interface NativeFollowerOffer {
+  readonly schema:1;readonly kind:'offer';readonly digest32:string;readonly eventId32:string;readonly offerId28:string;
+  readonly sender33:string;readonly route32:string;readonly validUntil:string;readonly proposal:Omit<OwnedJournalProposal,'deadline'>;
+}
+export interface NativeFollowerMetadata {
+  readonly schema:1;readonly phase:'initialized'|'connect'|'created'|'bid'|'msg3';readonly descriptor:string;
+  readonly offerDigest32:string;readonly session32:string|null;readonly checkpointDigest32:string|null;
+  readonly validUntil:string;readonly fundingReady:false;readonly prepareConnectBinding32:string;readonly materializeBidBinding32:string|null;
+}
+export interface NativeFollowerFrame {
+  readonly schema:1;readonly tag:'connect'|'bid'|'split'|'msg3';readonly wire:Uint8Array;readonly id:string;
+  readonly eventId:string;readonly sent:string;readonly expires:string;readonly validUntil:string;readonly fundingReady:false;
+}
+export interface NativeFollowerAck {readonly schema:1;readonly kind:'ack';readonly digest32:string;readonly validUntil:string}
+export interface NativeFollowerCandidate {readonly schema:1;readonly kind:'accept';readonly digest32:string;readonly graphDigest32:string;readonly validUntil:string}
+export interface NativeLeaderMessage extends Omit<NativeFollowerMessage,'kind'|'validUntil'> {readonly kind:'accept'|'split';readonly validUntil:string}
+export interface OwnedFollowerHandle {
+  observe():NativeFollowerMetadata;
+  prepareConnectOnce():Promise<NativeFollowerFrame>;
+  inspectAck(wire:Uint8Array):NativeFollowerAck;
+  acceptAckOnce(wire:Uint8Array):Promise<NativeFollowerMetadata>;
+  materializeBid():Promise<Readonly<{schema:1;tag:'bid-bundle';frames:readonly NativeFollowerFrame[];fundingReady:false}>>;
+  inspectLeaderMessage(wire:Uint8Array):NativeLeaderMessage;
+  inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]):NativeFollowerCandidate;
+  prepareRefundOnce(accept:Uint8Array,splits:readonly Uint8Array[]):Promise<NativeFollowerFrame>;
+  close():Promise<void>;
+}
+interface FollowerStage {
+  readonly owner:FollowerOwner;readonly action:FollowerAction;readonly binding:string;readonly deadline:number;
+  readonly foreground:NativeSwapForegroundScope;claimed:boolean;
+}
+interface FollowerOwner {
+  readonly session:Session;readonly ownerSession32:string;readonly descriptor:FollowerDescriptor;readonly intent32:string;
+  readonly parent:ProtocolBridgeHost;readonly claim:string;readonly root:Uint8Array;readonly offerDigest32:string;
+  readonly factoryForeground:NativeSwapForegroundScope;claimed:boolean;busy:boolean;active?:FollowerStage;
+  sibling?:ProtocolBridgeHost;protocolSession32?:string;
+}
+const followerOwners=new WeakMap<object,FollowerOwner>(),followerParents=new WeakMap<ProtocolBridgeHost,FollowerOwner>();
+const followerStages=new WeakMap<object,FollowerStage>(),followerScopes=new WeakMap<object,FollowerStage>();
+const followerActions=new Set<string>(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3']);
+function followerHex(value:unknown,bytes:number):string {
+  if(typeof value!=='string'||value.length!==bytes*2||!/^[0-9a-f]+$/.test(value))return fail('arguments');return value;
+}
+function followerWire(value:unknown):Uint8Array {
+  if(!(value instanceof Uint8Array)||value.length===0||value.length>72*1024
+    ||typeof SharedArrayBuffer!=='undefined'&&value.buffer instanceof SharedArrayBuffer)return fail('arguments');
+  return new Uint8Array(value);
+}
+function followerParts(accept:unknown,splits:readonly Uint8Array[]):readonly Uint8Array[] {
+  if(!Array.isArray(splits)||splits.length!==4)return fail('arguments');const fields=Object.getOwnPropertyDescriptors(splits);
+  if(Reflect.ownKeys(fields).length!==5||[0,1,2,3].some(n=>!fields[n]||!Object.hasOwn(fields[n]!,'value')))return fail('arguments');
+  return [followerWire(accept),...splits.map(followerWire)];
+}
+function followerJson(text:unknown,maximum=1024*1024):unknown {
+  if(typeof text!=='string'||text.length>maximum||encoder.encode(text).length>maximum)return fail('artifact');
+  try{return JSON.parse(text);}catch{return fail('artifact');}
+}
+function followerDeadline(value:unknown):number {
+  const n=uint(value);if(n>BigInt(Number.MAX_SAFE_INTEGER))return fail('clock');return Number(n);
+}
+function checkFollowerStage(stage:FollowerStage):number {
+  const state=stage.owner;if(state.active!==stage||!stage.claimed||!state.busy)return fail('capability');
+  stage.foreground.assertCurrent();const now=state.session.assertStage(stage.action,stage.binding);
+  if(now>=stage.deadline)return fail('clock');stage.foreground.assertCurrent();
+  if(state.active!==stage)return fail('capability');return now;
+}
+function followerExpose<T>(value:T,s:Session,stage?:FollowerStage):T {
+  let cutoff=BigInt(s.deadline);
+  const inspect=(v:unknown):void=>{
+    if(!v||typeof v!=='object')return;
+    const row=v as Record<string,unknown>;
+    for(const key of ['validUntil','expires'])if(row[key]!==undefined){const n=uint(row[key]);if(n<cutoff)cutoff=n;}
+    if(Array.isArray(row.frames))for(const frame of row.frames)inspect(frame);
+  };
+  inspect(value);const now=stage?checkFollowerStage(stage):s.checkOwner();
+  if(BigInt(now)>=cutoff)return fail('clock');return value;
+}
+/** Fixed consumed native import; copied labels cannot import an original owner. */
+export function claimFollowerOwner(capability:unknown) {
+  const state=capability&&typeof capability==='object'?followerOwners.get(capability):undefined;
+  if(!state||state.claimed)return fail('capability');state.claimed=true;
+  state.factoryForeground.assertCurrent();state.session.checkOwner();
+  const root=new Uint8Array(state.root);state.root.fill(0);
+  try{state.factoryForeground.assertCurrent();state.session.checkOwner();return {schema:1,claim:state.claim,host:state.parent,root};}
+  catch(error){root.fill(0);throw error;}
+}
+export function claimFollowerStage(capability:unknown,action:string,inputDigest32:string) {
+  const stage=capability&&typeof capability==='object'?followerStages.get(capability):undefined;
+  if(!stage||stage.claimed||!followerActions.has(action)||stage.action!==action||stage.binding!==inputDigest32
+    ||stage.owner.active!==stage)return fail('capability');
+  stage.foreground.assertCurrent();
+  if(stage.owner.session.consumeStage(stage.action,stage.binding)!==stage.deadline)return fail('capability');
+  stage.claimed=true;checkFollowerStage(stage);
+  const scope=Object.freeze({type:'native-follower-stage-scope'});followerScopes.set(scope,stage);
+  const claim=JSON.stringify({schema:1,session32:stage.owner.ownerSession32,generation:String(stage.owner.session.generation),
+    descriptor:JSON.stringify(stage.owner.descriptor),action:stage.action,inputDigest32:stage.binding,deadline:String(stage.deadline)});
+  checkFollowerStage(stage);return {schema:1,claim,scope};
+}
+export function observeFollowerStage(scope:unknown) {
+  const stage=scope&&typeof scope==='object'?followerScopes.get(scope):undefined;if(!stage)return fail('capability');
+  checkFollowerStage(stage);const mono=performance.now();
+  if(!Number.isFinite(mono)||mono<0||Math.floor(mono)>Number.MAX_SAFE_INTEGER)return fail('clock');
+  const now=checkFollowerStage(stage);
+  return {schema:1,session32:stage.owner.ownerSession32,generation:stage.owner.session.generation,action:stage.action,
+    inputDigest32:stage.binding,now:BigInt(now),monotonicMs:BigInt(Math.floor(mono)),deadline:BigInt(stage.deadline)};
+}
+export function claimFollowerSibling(parent:ProtocolBridgeHost,session32:string,namespace32:string,intent32:string,deadline:string):ProtocolBridgeHost {
+  const state=parent&&typeof parent==='object'?followerParents.get(parent):undefined;
+  if(!state||!state.claimed||state.sibling||!state.active||state.active.action!=='prepare-bid'||intent32!==state.intent32)return fail('capability');
+  checkFollowerStage(state.active);
+  const identity=h32(session32),expected=sha256(concatBytes(d('Smirk/protocol-vault/async-namespace/v2'),identity)),until=uint(deadline);
+  if(bytesToHex(expected)!==namespace32||until>BigInt(state.session.deadline)||until<=BigInt(state.session.checkOwner()))return fail('capability');
+  const sibling=createProtocolFollowerSibling(parent,identity,h32(intent32),until);
+  state.sibling=sibling;state.protocolSession32=session32;checkFollowerStage(state.active);return sibling;
+}
+function parseFollowerOffer(value:unknown,wire:Uint8Array):NativeFollowerOffer {
+  const v=plain(value,['schema','kind','digest32','eventId32','offerId28','sender33','route32','validUntil','proposal']);
+  if(v.schema!==1||v.kind!=='offer'||v.digest32!==bytesToHex(sha256(wire)))return fail('artifact');
+  for(const key of ['digest32','eventId32','route32'])h32(v[key]);followerHex(v.offerId28,28);followerHex(v.sender33,33);
+  const until=followerDeadline(v.validUntil),decoded=plain(v.proposal,proposalKeys.filter(key=>key!=='deadline'));
+  const p=proposal({...decoded,deadline:String(until)}),first=clock();
+  if(!Number.isSafeInteger(first)||first<0||until<=Math.floor(first/1000))return fail('clock');
+  const {deadline:_deadline,...publicTerms}=p;
+  const copy:NativeFollowerOffer=Object.freeze({schema:1,kind:'offer',digest32:v.digest32,eventId32:v.eventId32 as string,offerId28:v.offerId28 as string,
+    sender33:v.sender33 as string,route32:v.route32 as string,validUntil:v.validUntil as string,proposal:Object.freeze(publicTerms)});
+  const final=clock();if(!Number.isSafeInteger(final)||final<first||Math.floor(final/1000)>=until)return fail('clock');return copy;
+}
+export async function inspectNativeFollowerOffer(input:Uint8Array):Promise<NativeFollowerOffer> {
+  const wire=followerWire(input),wasm=await artifact();if(typeof wasm.PlatformOwnedFollower!=='function')return fail('artifact');
+  return followerRead(()=>parseFollowerOffer(followerJson(wasm.PlatformOwnedFollower!.inspectOffer(wire)),wire));
+}
+function followerBinding(s:Session,p:OwnedJournalProposal,offer:NativeFollowerOffer,wire:Uint8Array,destination:Uint8Array):FollowerOwner {
+  s.checkOwner();const seed=s.wallet.seed!;
+  if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==s.wallet.fingerprint)return fail('wallet');
+  const wallet=sha256(concatBytes(d('Smirk/native-wallet-scope/v1'),sha256(sha256(seed)),new Uint8Array([1])));
+  if(issued.size>=64)return fail('capability');let id:Uint8Array;try{id=crypto.getRandomValues(new Uint8Array(32));}catch{return fail('entropy');}
+  const idHex=bytesToHex(id);if(!id.some(Boolean)||issued.has(idHex))return fail('entropy');issued.add(idHex);
+  const intent=sha256(concatBytes(d('Smirk/native-follower/local-approval/v1'),wallet,id,destination,u64(BigInt(s.deadline)),
+    ...(['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type'] as const).map(k=>u64(uint(p[k]))),
+    u64(BigInt(encoder.encode(p.message_nets).length)),encoder.encode(p.message_nets)));
+  const approved=sha256(concatBytes(d('Smirk/native-follower/owner-approval/v1'),intent,h32(offer.digest32),u64(uint(p.fee_from)),u64(uint(p.fee_to))));
+  const ns=sha256(concatBytes(d('Smirk/native-follower-outbox-namespace/v1'),wallet,id,approved,s.backend));
+  const desc:FollowerDescriptor=Object.freeze({schema:1,kdfVersion:1,codec:'owned-request-v1',network:'mainnet',role:'follower',direction:'ltc-for-wow',
+    walletScope32:bytesToHex(wallet),approvalID32:idHex,approvalCommitment32:bytesToHex(approved),backendIdentity32:bytesToHex(s.backend),storeNamespace32:bytesToHex(ns)});
+  const identity=sha256(concatBytes(d('Smirk/native-follower/owner-session/v1'),wallet,id,approved,s.backend,u64(s.generation),u64(BigInt(s.deadline))));
+  const parent=createProtocolBridgeHost(ns,identity,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.checkOwner(),assertCurrent:()=>{s.checkOwner();}});
+  const claim=JSON.stringify({schema:1,mode:'create-request',walletScope32:desc.walletScope32,approvalId32:idHex,backendIdentity32:desc.backendIdentity32,
+    session32:bytesToHex(identity),generation:String(s.generation),deadline:String(s.deadline),offerDigest32:offer.digest32,offerWireHex:bytesToHex(wire),destination20:bytesToHex(destination),proposal:p});
+  if(encoder.encode(claim).length>160*1024)return fail('arguments');
+  const root=hkdf(sha256,seed,wallet,concatBytes(d('Smirk/native-wallet-root/v1'),wallet),32);
+  const state:FollowerOwner={session:s,ownerSession32:bytesToHex(identity),descriptor:desc,intent32:bytesToHex(intent),parent,claim,root,
+    offerDigest32:offer.digest32,factoryForeground:s.foregroundEpoch.capture(),claimed:false,busy:false};
+  followerParents.set(parent,state);return state;
+}
+function followerMetadata(text:unknown,state:FollowerOwner):NativeFollowerMetadata {
+  const v=plain(followerJson(text),['schema','phase','descriptor','offerDigest32','session32','checkpointDigest32','validUntil','fundingReady','prepareConnectBinding32','materializeBidBinding32']);
+  if(v.schema!==1||!['initialized','connect','created','bid','msg3'].includes(String(v.phase))||v.fundingReady!==false
+    ||v.descriptor!==JSON.stringify(state.descriptor)||v.offerDigest32!==state.offerDigest32)return fail('artifact');
+  const created=['created','bid','msg3'].includes(String(v.phase));
+  if(created?(v.session32!==state.protocolSession32||typeof v.session32!=='string'||v.checkpointDigest32===null):(v.session32!==null||v.checkpointDigest32!==null))return fail('artifact');
+  for(const key of ['checkpointDigest32','materializeBidBinding32'])if(v[key]!==null)h32(v[key]);h32(v.prepareConnectBinding32);
+  if(followerDeadline(v.validUntil)>state.session.deadline)return fail('artifact');
+  return followerExpose(Object.freeze({...v}) as unknown as NativeFollowerMetadata,state.session);
+}
+function followerFrame(value:unknown,tag:NativeFollowerFrame['tag'],s:Session):NativeFollowerFrame {
+  const v=plain(typeof value==='string'?followerJson(value):value,['schema','tag','wire','id','eventId','sent','expires','validUntil','fundingReady']);
+  if(v.schema!==1||v.tag!==tag||v.fundingReady!==false||!Array.isArray(v.wire)||v.wire.length===0||v.wire.length>72*1024)return fail('artifact');
+  const fields=Object.getOwnPropertyDescriptors(v.wire);if(Reflect.ownKeys(fields).length!==v.wire.length+1)return fail('artifact');
+  for(let n=0;n<v.wire.length;n++)if(!fields[n]||!Object.hasOwn(fields[n]!,'value')||!Number.isInteger(v.wire[n])||v.wire[n]<0||v.wire[n]>255)return fail('artifact');
+  followerHex(v.id,28);h32(v.eventId);const sent=followerDeadline(v.sent),expires=followerDeadline(v.expires),until=followerDeadline(v.validUntil);
+  const wire=new Uint8Array(v.wire);
+  const event=followerJson(new TextDecoder('utf-8',{fatal:true}).decode(wire),72*1024);
+  if(!event||typeof event!=='object'||Array.isArray(event)||(event as Record<string,unknown>).id!==v.eventId)return fail('artifact');
+  if(sent>s.checkOwner()||until>expires||until>s.deadline)return fail('clock');
+  return followerExpose(Object.freeze({schema:1,tag,wire,id:v.id as string,eventId:v.eventId as string,
+    sent:v.sent as string,expires:v.expires as string,validUntil:v.validUntil as string,fundingReady:false}),s);
+}
+function followerCandidate(text:unknown,kind:'ack'|'accept',s:Session):NativeFollowerAck|NativeFollowerCandidate {
+  const v=plain(followerJson(text),kind==='ack'?['schema','kind','digest32','validUntil']:['schema','kind','digest32','graphDigest32','validUntil']);
+  if(v.schema!==1||v.kind!==kind)return fail('artifact');h32(v.digest32);if(kind==='accept')h32(v.graphDigest32);
+  if(followerDeadline(v.validUntil)>s.deadline)return fail('artifact');
+  return followerExpose(Object.freeze({...v}) as unknown as NativeFollowerAck|NativeFollowerCandidate,s);
+}
+/** One actual Session and one native requester, ending at committed MSG3. */
+export async function createOwnedFollower(input:Uint8Array,cancelSignal?:AbortSignal):Promise<OwnedFollowerHandle> {
+  if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
+  const wire=followerWire(input);if(cancelSignal?.aborted)return fail('canceled');
+  const wasm=await artifact();if(typeof wasm.PlatformOwnedFollower!=='function')return fail('artifact');
+  const offer=followerRead(()=>parseFollowerOffer(followerJson(wasm.PlatformOwnedFollower!.inspectOffer(wire)),wire));
+  const wallet=walletKeystore.getUnlocked();walletKeystore.assertUnlockedWallet(wallet);
+  if(!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)return fail('wallet');
+  const sampled=clock();if(!Number.isSafeInteger(sampled)||sampled<0)return fail('clock');const originalTtl=wallet.sessionExpiresAtMs;
+  if(originalTtl!==undefined&&(!Number.isSafeInteger(originalTtl)||originalTtl<=sampled))return fail('clock');
+  const cutoff=Math.min(Math.floor(sampled/1000)+600,followerDeadline(offer.validUntil),originalTtl===undefined?Number.MAX_SAFE_INTEGER:Math.floor(originalTtl/1000));
+  const s=await capture(cutoff,true);let life:ReturnType<typeof manage>|undefined,actor:FollowerActor|undefined,state:FollowerOwner|undefined;
+  const cancel=()=>s.dispose();
+  const detach=()=>cancelSignal?.removeEventListener('abort',cancel);
+  try{
+    cancelSignal?.addEventListener('abort',cancel,{once:true});
+    s.controller.signal.addEventListener('abort',detach,{once:true});
+    if(cancelSignal?.aborted||s.wallet!==wallet)return fail('canceled');
+    const captured=clock();if(!Number.isSafeInteger(captured)||captured<sampled||s.checkOwner()<Math.floor(sampled/1000))return fail('clock');
+    const key=deriveBip84KeyAt(deriveBip84AccountXpub(wallet.seed,2),0,0);if(key.privateKey!==undefined)return fail('wallet');
+    const target=p2wpkh(key.publicKey,LTC);
+    if(target.address!==wallet.addresses.ltc||target.script.length!==22||target.script[0]!==0||target.script[1]!==20)return fail('wallet');
+    const p=proposal({...offer.proposal,deadline:String(cutoff)});
+    const details='Receive '+amount(p.amount_from,8)+' LTC and give '+amount(p.amount_to,11)+' WOW. LTC fee '+p.fee_from+
+      ' sat/kvB; WOW fee '+p.fee_to+' atoms/kvB. Return address '+target.address+'. Initial authoring ends '+new Date(cutoff*1000).toISOString()+
+      '. Only local CONNECT, BID and MSG3 preparation is enabled.';
+    await confirmTradeStage('Approve taking this LTC offer',s,details);
+    await authorizeOperation('send',s.wallet,'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
+    foreground();s.checkOwner();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
+    state=followerBinding(s,p,offer,wire,new Uint8Array(target.script.slice(2)));
+    const capability=Object.freeze({type:'foreground-follower-owner-capability'});followerOwners.set(capability,state);
+    try{actor=new wasm.PlatformOwnedFollower(capability);}finally{state.root.fill(0);followerOwners.delete(capability);}
+    life=manage(actor,s);const native=actor,current=state,managed=life,observe=()=>followerRead(()=>followerMetadata(native.observe(),current));observe();
+    async function run<T>(action:FollowerAction,binding:string,label:string,work:(cap:object)=>Promise<string>,copy:(raw:string)=>T):Promise<T>{
+      if(current.busy||s.controller.signal.aborted)return fail('busy');current.busy=true;let entered=false;
+      try{
+        await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
+        await confirmTradeStage(label,s,undefined,scope);scope.assertCurrent();
+        await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();s.checkOwner();
+        const stage:FollowerStage={owner:current,action,binding,deadline:s.beginStage(action,binding),foreground:scope,claimed:false};current.active=stage;
+        const cap=Object.freeze({type:'foreground-follower-stage-capability'});followerStages.set(cap,stage);entered=true;
+        try{const raw=await work(cap),copied=copy(raw);return followerExpose(copied,s,stage);}finally{followerStages.delete(cap);}
+      }catch(error){
+        if(entered){try{await managed.close();}catch{return fail('retirement');}}
+        throw followerRefusal(error);
+      }
+      finally{delete current.active;s.endStage();current.busy=false;}
+    }
+    const ack=(value:Uint8Array)=>followerRead(()=>followerCandidate(native.inspectAck(value),'ack',s) as NativeFollowerAck);
+    const candidate=(parts:readonly Uint8Array[])=>followerRead(()=>followerCandidate(native.inspectAcceptCandidate(parts[0]!,parts.slice(1)),'accept',s) as NativeFollowerCandidate);
+    const handle=Object.freeze({
+      observe,
+      prepareConnectOnce(){const m=observe();return run('prepare-connect',m.prepareConnectBinding32,'Prepare one local CONNECT',cap=>native.prepareConnectOnce(cap),raw=>followerFrame(raw,'connect',s));},
+      inspectAck(value:Uint8Array){return ack(followerWire(value));},
+      acceptAckOnce(value:Uint8Array){const owned=followerWire(value),checked=ack(owned);return run('prepare-bid',checked.digest32,'Accept this ACK and create the original BID state',cap=>native.acceptAckOnce(cap,owned),()=>observe());},
+      materializeBid(){const m=observe();if(!m.materializeBidBinding32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+        return run('materialize-bid',m.materializeBidBinding32,'Prepare the local BID and four proof frames',cap=>native.materializeBid(cap),raw=>{
+          const v=plain(followerJson(raw),['schema','tag','frames','fundingReady']);
+          if(v.schema!==1||v.tag!=='bid-bundle'||v.fundingReady!==false||!Array.isArray(v.frames)||v.frames.length!==5)return fail('artifact');
+          const frames=v.frames.map((frame,index)=>followerFrame(frame,index===0?'bid':'split',s));
+          return Object.freeze({schema:1 as const,tag:'bid-bundle' as const,frames:Object.freeze(frames),fundingReady:false as const});
+        });},
+      inspectLeaderMessage(value:Uint8Array){return followerRead(()=>{
+        const owned=followerWire(value),v=plain(followerJson(native.inspectLeaderMessage(owned)),['kind','frameDigest32','messageId28','bidId28','parentId28','sequence','validUntil']);
+        if(!['accept','split'].includes(String(v.kind))||(v.kind==='accept'?v.sequence!==null:!Number.isInteger(v.sequence)||Number(v.sequence)<1||Number(v.sequence)>4)
+          ||v.frameDigest32!==bytesToHex(sha256(owned)))return fail('artifact');
+        h32(v.frameDigest32);for(const key of ['messageId28','bidId28','parentId28'])followerHex(v[key],28);
+        return followerExpose(Object.freeze({...v}) as unknown as NativeLeaderMessage,s);
+      });},
+      inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]){return candidate(followerParts(accept,splits));},
+      prepareRefundOnce(accept:Uint8Array,splits:readonly Uint8Array[]){const parts=followerParts(accept,splits),checked=candidate(parts);
+        return run('prepare-msg3',checked.digest32,'Prepare one matching local MSG3 refund bundle',cap=>native.prepareRefundOnce(cap,parts[0]!,parts.slice(1)),raw=>followerFrame(raw,'msg3',s));},
+      close:managed.close,
+    });
+    current.factoryForeground.assertCurrent();s.checkOwner();return handle;
+  }catch(error){
+    let failed=false;
+    try{detach();}catch{failed=true;}
+    if(life){try{await life.close();}catch{failed=true;}}
+    else{
+      try{s.dispose();}catch{failed=true;}
+      if(actor){try{await actor.close();}catch{failed=true;}try{actor.free();}catch{failed=true;}}
+    }
+    if(failed)return fail('retirement');
+    throw followerRefusal(error);
+  }
+  finally{if(state)state.root.fill(0);}
 }
