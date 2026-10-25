@@ -62,6 +62,20 @@ export function assertNativeVerificationInputs(root: string, pins: ReadonlyMap<s
   for (const file of files) need(digest(read(resolve(root, file), 16 * 1024 * 1024)) === pins.get(file),
     'Native verification source or guard digest differs from admission.');
 }
+/** One compile-input inventory for admission readers and the fixed artifact producer. */
+export function nativeCompileInputs(root: string): readonly string[] {
+  const rust = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'crates'],
+    { cwd: root, timeout: 5000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').split('\0')
+    .filter(path => path.endsWith('.rs') || path.endsWith('/Cargo.toml') || path.endsWith('/Cargo.lock'));
+  const files = [...new Set([...rust, 'Cargo.toml', 'Cargo.lock', ...nativeVerificationInputs(root)])].sort();
+  need(files.length > 0 && files.length <= 1024, 'Native product source inventory exceeds its bound.');
+  for (const name of files) {
+    const info = lstatSync(resolve(root, name));
+    need(info.isFile() && !info.isSymbolicLink(), 'Native product compile input is not a regular file.');
+  }
+  return Object.freeze(files);
+}
+
 interface Admission {
   metadata: NativeProductMetadata; module: Buffer; wasm: Buffer;
   check(): void;
@@ -86,10 +100,7 @@ export function readNativeProductAdmission(path: string, expected: string): Admi
       && hex(item.sha256) && !pins.has(item.path), 'Native product source inventory is malformed.');
     pins.set(item.path, item.sha256);
   }
-  const inventoryNow = () => execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'crates'],
-    { cwd: ROOT, timeout: 5000, maxBuffer: 1024 * 1024, env: { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').split('\0')
-    .filter(path => path.endsWith('.rs') || path.endsWith('/Cargo.toml') || path.endsWith('/Cargo.lock'))
-    .concat('Cargo.toml', 'Cargo.lock').sort();
+  const inventoryNow = () => nativeCompileInputs(ROOT);
   const inventory = inventoryNow();
   const modulePath = join(value.directory, 'swap_core.js'), wasmPath = join(value.directory, 'swap_core_bg.wasm');
   const module = read(modulePath, 512 * 1024), wasm = read(wasmPath, 16 * 1024 * 1024);

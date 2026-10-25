@@ -1,0 +1,217 @@
+/** Fixed, fundless product/fixture builds. Admission is emitted only after actual closed-export checks. */
+import { createHash } from 'node:crypto';
+import { spawn, execFileSync } from 'node:child_process';
+import { lstatSync, realpathSync, readFileSync, existsSync } from 'node:fs';
+import { mkdir, writeFile, readdir, rename } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nativeCompileInputs, readNativeProductAdmission } from '../native-swap-product-plugin';
+import { assertNativeProductExports } from '../src/popup/native-swap-product-policy';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const RUST = '1.97.1', BINDINGS = '0.2.121';
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+export class NativeProductBuildRefusal extends Error {}
+function requireThat(value: unknown, cause: string): asserts value { if (!value) throw new NativeProductBuildRefusal(cause); }
+export interface NativeProductBuildOptions {
+  readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string;
+}
+const flags = ['--out', '--cargo', '--wasm-bindgen', '--target-dir', '--prior-product'] as const;
+export function parseNativeProductBuildArguments(args: readonly string[]): NativeProductBuildOptions {
+  const options = new Map<string, string>();
+  for (let at = 0; at < args.length; at += 2) {
+    const flag = args[at], value = args[at + 1];
+    requireThat(flag && flags.some(name => name === flag) && !options.has(flag) && value && !value.startsWith('--'), 'Unknown, repeated or incomplete native product build option.');
+    requireThat(isAbsolute(value) && resolve(value) === value, 'Native product build paths must be absolute and canonical.');
+    options.set(flag, value);
+  }
+  requireThat(flags.every(flag => options.has(flag)), 'All native product build options are required before any build.');
+  return Object.freeze({ out: options.get('--out')!, cargo: options.get('--cargo')!, bindgen: options.get('--wasm-bindgen')!,
+    target: options.get('--target-dir')!, prior: options.get('--prior-product')! });
+}
+function safeAncestors(path: string): void {
+  for (let part = path; ; part = dirname(part)) {
+    const info = lstatSync(part);
+    requireThat(!info.isSymbolicLink() && [0, process.getuid?.()].includes(info.uid)
+      && (!(info.mode & 0o022) || ['/tmp', '/private/tmp'].includes(part) && info.uid === 0 && (info.mode & 0o1000)), 'Native product build path is unsafe.');
+    if (dirname(part) === part) break;
+  }
+}
+export function assertNewNativeProductOutput(path: string): void {
+  requireThat(isAbsolute(path) && resolve(path) === path, 'Native product output requires an absolute canonical path.');
+  requireThat(!existsSync(path), 'Native product output already exists; a new directory is required.');
+  // A dangling symlink also occupies the output, although existsSync reports false.
+  try { lstatSync(path); throw new NativeProductBuildRefusal('Native product output already exists; a new directory is required.'); }
+  catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
+  safeAncestors(dirname(path)); requireThat(lstatSync(dirname(path)).isDirectory(), 'Native product output parent is not a directory.');
+}
+function read(path: string, maximum: number, singleLink = true): Buffer {
+  safeAncestors(path); const before = lstatSync(path);
+  requireThat(before.isFile() && (!singleLink || before.nlink === 1) && before.size > 0 && before.size <= maximum, 'Native product build input is absent, linked or exceeds its bound.');
+  const bytes = readFileSync(path), after = lstatSync(path);
+  requireThat(bytes.length === before.size && before.dev === after.dev && before.ino === after.ino
+    && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs, 'Native product build input changed while reading.');
+  return bytes;
+}
+function capture() { return nativeCompileInputs(ROOT).map(path => ({ path, sha256: digest(read(resolve(ROOT, path), 16 * 1024 * 1024)) })); }
+function tool(path: string) {
+  requireThat(isAbsolute(path) && resolve(path) === path, 'Build tool path must be absolute and canonical.');
+  const resolved = realpathSync(path); safeAncestors(resolved); const info = lstatSync(resolved);
+  requireThat(info.isFile() && Boolean(info.mode & 0o111), 'Build tool is not executable.');
+  // System compiler dispatchers may have multiple hardlinks; their bytes are pinned before and after.
+  return { path, resolved, sha256: digest(read(resolved, 256 * 1024 * 1024, false)) };
+}
+/** Refuse effective Cargo override files without opening potentially credential-bearing content. */
+export function assertNoEffectiveCargoConfiguration(root: string, cargoHome: string): readonly string[] {
+  requireThat([root, cargoHome].every(path => isAbsolute(path) && resolve(path) === path), 'Cargo configuration roots must be absolute and canonical.');
+  const checked = new Set<string>([join(cargoHome, 'config'), join(cargoHome, 'config.toml')]);
+  for (let part = root; ; part = dirname(part)) {
+    checked.add(join(part, '.cargo/config')); checked.add(join(part, '.cargo/config.toml'));
+    if (dirname(part) === part) break;
+  }
+  for (const path of checked) {
+    try { lstatSync(path); throw new NativeProductBuildRefusal('Effective Cargo configuration override is not admitted: ' + path); }
+    catch (error) { if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error; }
+  }
+  return Object.freeze([...checked].sort());
+}
+function fixedEnvironment(target: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C', LC_ALL: 'C',
+    CARGO_TARGET_DIR: target, CARGO_NET_OFFLINE: 'true', CARGO_TERM_COLOR: 'never', RUSTUP_AUTO_INSTALL: '0' };
+  for (const name of ['CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR']) if (process.env[name]) env[name] = process.env[name];
+  return env;
+}
+function commandPath(name: string, env: NodeJS.ProcessEnv): string {
+  requireThat(/^[A-Za-z0-9_./+-]+$/.test(name), 'Build compiler names cannot contain flags or shell expressions.');
+  return isAbsolute(name) ? name : execFileSync('which', [name], { env, timeout: 5000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').trim();
+}
+interface Step { name: string; argv: readonly string[]; exitCode: number; elapsedMs: number; log: { path: string; sha256: string; bytes: number } }
+function staticCause(error: unknown): string {
+  if (error instanceof NativeProductBuildRefusal) return error.message;
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return error.code;
+  return error instanceof WebAssembly.CompileError ? 'WebAssembly validation failed.' : 'Native product build input or execution failed.';
+}
+async function execute(out: string, name: string, executable: string, args: readonly string[], env: NodeJS.ProcessEnv, timeout: number): Promise<{ step: Step; stdout: Buffer }> {
+  const started = performance.now(), chunks: Buffer[] = [], stdout: Buffer[] = []; let bytes = 0, refusal: string | undefined;
+  const child = spawn(executable, [...args], { cwd: ROOT, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const stop = () => { if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (staticCause(error) !== 'ESRCH') refusal ??= staticCause(error); } } };
+  const append = (data: Buffer, output: boolean) => {
+    bytes += data.length;
+    if (bytes > 16 * 1024 * 1024) { refusal = 'Build subprocess output exceeds its bound.'; stop(); return; }
+    chunks.push(data); if (output) stdout.push(data);
+  };
+  child.stdout.on('data', data => append(data, true)); child.stderr.on('data', data => append(data, false));
+  child.on('error', error => { refusal = staticCause(error); });
+  const timer = setTimeout(() => { refusal = 'Build subprocess exceeded its deadline.'; stop(); }, timeout);
+  let status: number;
+  try { status = await new Promise<number>(yes => child.once('close', code => yes(code ?? -1))); }
+  finally { clearTimeout(timer); }
+  const log = Buffer.concat(chunks), path = join(out, name + '.log');
+  await writeFile(path, log, { flag: 'wx', mode: 0o600 });
+  requireThat(!refusal && status === 0, refusal ?? `Build ${name} exited with status ${status}.`);
+  return { step: { name, argv: [executable, ...args], exitCode: status, elapsedMs: Math.floor(performance.now() - started),
+    log: { path, sha256: digest(log), bytes: log.length } }, stdout: Buffer.concat(stdout) };
+}
+export async function buildNativeSwapProduct(options: NativeProductBuildOptions): Promise<void> {
+  requireThat(['darwin', 'linux'].includes(process.platform), 'Native product producer supports reviewed Darwin and Linux build hosts only.');
+  assertNewNativeProductOutput(options.out); safeAncestors(options.target);
+  requireThat(lstatSync(options.target).isDirectory(), 'Explicit Cargo target directory is unavailable.');
+  read(options.prior, 16 * 1024 * 1024);
+  const env = fixedEnvironment(options.target);
+  requireThat(env.HOME && isAbsolute(env.HOME) && resolve(env.HOME) === env.HOME, 'A canonical existing home is required for fixed toolchain selection.');
+  safeAncestors(env.HOME); requireThat(lstatSync(env.HOME).isDirectory(), 'Fixed toolchain home is not a directory.');
+  const cargoHome = env.CARGO_HOME ?? join(env.HOME, '.cargo');
+  const checkedConfigs = assertNoEffectiveCargoConfiguration(ROOT, cargoHome);
+  const cargoDispatcher = tool(options.cargo), rustup = tool(commandPath('rustup', env)), bindgen = tool(options.bindgen);
+  requireThat(process.env.CC_wasm32_unknown_unknown && process.env.AR_wasm32_unknown_unknown, 'Explicit WASM C compiler and LLVM archiver are required.');
+  const cc = tool(commandPath(process.env.CC_wasm32_unknown_unknown, env)), ar = tool(commandPath(process.env.AR_wasm32_unknown_unknown, env));
+  env.CC_wasm32_unknown_unknown = cc.path; env.AR_wasm32_unknown_unknown = ar.path;
+  // No ambient credential, wrapper, compiler, target or feature overrides are inherited.
+  await mkdir(options.out, { mode: 0o700 });
+  const steps: Step[] = [];
+  const run = async (name: string, executable: string, args: readonly string[], timeout = 600000) => {
+    const result = await execute(options.out, name, executable, args, env, timeout); steps.push(result.step); return result.stdout;
+  };
+  const selectedCargo = (await run('selected-cargo', rustup.path, ['which', '--toolchain', RUST, 'cargo'], 15000)).toString('utf8').trim();
+  const selectedRustc = (await run('selected-rustc', rustup.path, ['which', '--toolchain', RUST, 'rustc'], 15000)).toString('utf8').trim();
+  const cargo = tool(selectedCargo), rustc = tool(selectedRustc);
+  requireThat(cargo.resolved !== rustup.resolved && rustc.resolved !== rustup.resolved,
+    'Selected Cargo/compiler must be actual toolchain executables, not dispatchers.');
+  env.RUSTC = rustc.resolved;
+  const versions = {
+    cargoDispatcher: (await run('cargo-dispatcher-version', cargoDispatcher.path, ['+' + RUST, '--version', '--verbose'], 15000)).toString('utf8'),
+    rustup: (await run('rustup-version', rustup.path, ['--version'], 15000)).toString('utf8'),
+    cargo: (await run('cargo-version', cargo.resolved, ['--version', '--verbose'], 15000)).toString('utf8'),
+    rustc: (await run('rustc-version', rustc.resolved, ['--version', '--verbose'], 15000)).toString('utf8'),
+    bindings: (await run('bindings-version', bindgen.path, ['--version'], 15000)).toString('utf8'),
+    cc: (await run('cc-version', cc.path, ['--version'], 15000)).toString('utf8'),
+    ar: (await run('ar-version', ar.path, ['--version'], 15000)).toString('utf8'),
+  };
+  requireThat(/^cargo 1\.97\.1\b/.test(versions.cargo) && /^rustc 1\.97\.1\b/.test(versions.rustc)
+    && /^cargo 1\.97\.1\b/.test(versions.cargoDispatcher) && versions.bindings.trim() === 'wasm-bindgen ' + BINDINGS,
+    'Build tool versions differ from the reviewed Rust/bindings pair.');
+  const gitEnv = { PATH: env.PATH, GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: ROOT, env: gitEnv, timeout: 10000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const commit = git('rev-parse', 'HEAD').toString('utf8').trim(); requireThat(/^[0-9a-f]{40}$/.test(commit), 'Native source commit is unavailable.');
+  const before = capture(), sourcePath = join(options.out, 'source-before.json');
+  const nativeGitState = () => {
+    const names = before.map(row => row.path);
+    const tracked = new Set(git('ls-files', '-z', '--', ...names).toString('utf8').split('\0').filter(Boolean));
+    return { modifiedPaths: git('diff', '--no-ext-diff', '--name-only', '-z', 'HEAD', '--', ...names).toString('utf8').split('\0').filter(Boolean).sort(),
+      untrackedPaths: names.filter(name => !tracked.has(name)).sort() };
+  };
+  const gitState = nativeGitState();
+  await writeFile(sourcePath, JSON.stringify(before, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  const artifacts: { mode: string; files: { path: string; sha256: string; bytes: number }[] }[] = [];
+  const tools = [cargoDispatcher, rustup, cargo, rustc, bindgen, cc, ar], producerSources = ['packages/extension/scripts/build-native-swap-product.ts',
+    'packages/extension/native-swap-product-plugin.ts', 'packages/extension/src/popup/native-swap-product-policy.ts', 'scripts/basicswap-funded-leader-wasm.mjs'];
+  const producerBefore = producerSources.map(path => ({ path, sha256: digest(read(resolve(ROOT, path), 1024 * 1024)) }));
+  await run('prior-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior], 30000);
+  for (const [mode, feature] of [['product', 'browser-funded-leader'], ['fixture', 'browser-funded-leader-fixtures']] as const) {
+    console.log(JSON.stringify({ phase: 'build', mode, feature, financialActivation: false }));
+    await run(mode + '-build', cargo.resolved, ['build', '--release', '--locked', '--offline', '-p', 'swap-core', '--no-default-features', '--features', feature, '--target', 'wasm32-unknown-unknown']);
+    const raw = join(options.out, mode + '.raw.wasm');
+    await writeFile(raw, read(join(options.target, 'wasm32-unknown-unknown/release/swap_core.wasm'), 16 * 1024 * 1024), { flag: 'wx', mode: 0o600 });
+    const directory = join(options.out, mode);
+    await run(mode + '-bindings', bindgen.path, ['--target', 'web', '--out-name', 'swap_core', '--out-dir', directory, raw], 60000);
+    const names = await readdir(directory), expected = ['swap_core.js', 'swap_core_bg.wasm', 'swap_core.d.ts', 'swap_core_bg.wasm.d.ts'];
+    requireThat(names.every(name => expected.includes(name)) && expected.every(name => names.includes(name)), 'Generated bindings contain unexpected or missing files.');
+    artifacts.push({ mode, files: expected.map(name => { const path = join(directory, name), bytes = read(path, name.endsWith('.wasm') ? 16 * 1024 * 1024 : 512 * 1024); return { path, sha256: digest(bytes), bytes: bytes.length }; }) });
+    if (mode === 'product') assertNativeProductExports(WebAssembly.Module.exports(new WebAssembly.Module(new Uint8Array(read(join(directory, 'swap_core_bg.wasm'), 16 * 1024 * 1024)).buffer)));
+    if (mode === 'product') await run('product-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior,
+      '--product', join(directory, 'swap_core_bg.wasm')], 30000);
+  }
+  const exportReceipt = join(options.out, 'export-closure.json');
+  await run('fixture-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior,
+    '--product', join(options.out, 'product/swap_core_bg.wasm'), '--fixture', join(options.out, 'fixture/swap_core_bg.wasm'), '--output', exportReceipt], 30000);
+  requireThat(JSON.stringify(assertNoEffectiveCargoConfiguration(ROOT, cargoHome)) === JSON.stringify(checkedConfigs), 'Effective Cargo configuration changed during build.');
+  const after = capture(); requireThat(JSON.stringify(before) === JSON.stringify(after), 'Native compile input membership or content changed during build.');
+  requireThat(git('rev-parse', 'HEAD').toString('utf8').trim() === commit && JSON.stringify(nativeGitState()) === JSON.stringify(gitState), 'Native source Git identity changed during build.');
+  requireThat(producerBefore.every(row => digest(read(resolve(ROOT, row.path), 1024 * 1024)) === row.sha256), 'Build producer or export policy changed during build.');
+  requireThat(tools.every(row => tool(row.path).sha256 === row.sha256 && tool(row.path).resolved === row.resolved), 'Build tool changed during execution.');
+  await writeFile(join(options.out, 'source-after.json'), JSON.stringify(after, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  const qualification = join(options.out, 'build-qualification.json');
+  await writeFile(qualification, JSON.stringify({ schema: 1, status: 'passed-build-and-export-closure', sourceCommit: commit, sourceCommitMeaning: 'Git HEAD; exact compiled bytes are the complete source manifest, including declared local changes', nativeGitState: gitState,
+    nativeInputsMatchGitCommit: gitState.modifiedPaths.length === 0 && gitState.untrackedPaths.length === 0, sourceFiles: before.length,
+    sourceBeforeAfterIdentical: true, producerSources: producerBefore, selectors: ['browser-funded-leader', 'browser-funded-leader-fixtures'],
+    rust: RUST, bindingsVersion: BINDINGS, tools, versions, effectiveCargoConfigPolicy: 'all ancestor and CARGO_HOME override files refused without content reads',
+    checkedCargoConfigs: checkedConfigs, actualCargo: cargo.resolved, actualRustc: env.RUSTC, steps, artifacts, exportReceipt: { path: exportReceipt, sha256: digest(read(exportReceipt, 128 * 1024)) },
+    incrementalCargoCacheReusePermitted: true, loaderOrWalletExecution: false, hermeticBuildClaim: false, financialActivation: false }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  const product = artifacts.find(row => row.mode === 'product')!;
+  const file = (name: string) => product.files.find(row => row.path.endsWith('/' + name))!;
+  const admission = { schema: 1, selector: 'browser-funded-leader', bindingsVersion: BINDINGS, buildSourceCommit: commit,
+    directory: join(options.out, 'product'), moduleSha256: file('swap_core.js').sha256, wasmSha256: file('swap_core_bg.wasm').sha256,
+    sourceManifest: { path: sourcePath, sha256: digest(read(sourcePath, 256 * 1024)) }, qualification: { path: qualification, sha256: digest(read(qualification, 256 * 1024)) } };
+  const raw = JSON.stringify(admission, null, 2) + '\n', admissionPath = join(options.out, 'admission.json'), sha = digest(Buffer.from(raw));
+  const pending = join(options.out, '.admission.pending.json');
+  await writeFile(pending, raw, { flag: 'wx', mode: 0o600 });
+  readNativeProductAdmission(pending, sha).check();
+  await rename(pending, admissionPath);
+  await writeFile(join(options.out, 'admission.sha256'), sha + '\n', { flag: 'wx', mode: 0o600 });
+  console.log(JSON.stringify({ status: 'passed-build-and-export-closure', admission: admissionPath, admissionSha256: sha,
+    fixture: join(options.out, 'fixture'), financialActivation: false }));
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { await buildNativeSwapProduct(parseNativeProductBuildArguments(process.argv.slice(2))); }
+  catch (error) { console.error('Native product build refused: ' + staticCause(error)); process.exitCode = error instanceof NativeProductBuildRefusal ? 2 : 1; }
+}
