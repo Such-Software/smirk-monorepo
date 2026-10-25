@@ -147,6 +147,14 @@ export function admitOwnerExports(names,options) {
   if(options.leaderPreparation){for(const name of leader)if(!names.has(name))throw new Error('Leader preparation fixture exports absent.');}
   else if([...names].some(name=>name.includes('owned_leader_')||name.includes('prepareLeaderOnce')||name.includes('observeLeaderPreparation')))throw new Error('Existing artifact exposes leader preparation.');
 }
+/** Legacy lanes have no product-admission configuration and never qualify backup readiness. */
+export function legacyOwnerConfigurationExternal(args) {
+  const path = '@smirk/internal/native-swap-product-config';
+  if (args.path !== path || args.kind !== 'dynamic-import'
+    || resolve(args.importer) !== join(root, 'packages/extension/src/popup/protocol-owner.tsx'))
+    throw new Error('Legacy owner configuration requires its fixed dynamic controller import.');
+  return { path, external: true };
+}
 export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
@@ -160,6 +168,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
     alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
       '@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':controller},
     plugins:[{name:'admitted-owner-and-wallet',setup(builder){
+      builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},legacyOwnerConfigurationExternal);
       if(activation)builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{if(resolve(args.path)!==ledger)throw new Error('Unexpected ledger fixture input.');return {contents:activation.source,loader:'ts'};});
       builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
       builder.onResolve({filter:/smirk_wasm\.js$/},args=>{

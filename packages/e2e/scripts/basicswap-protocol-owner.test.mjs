@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { admit, allowedRequest, artifacts, stockPacket, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import { build } from 'esbuild';
+import { admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -235,4 +236,41 @@ test('acknowledged phase survives an unresolved browser evaluation without anoth
   assert.equal(events[0].engine,'firefox');assert.equal(events[0].result,'checkpoint');
   assert.ok(!JSON.stringify(events).includes(canary));
   await assert.rejects(installOwnerPhaseSink(page,canary),safe);
+});
+
+
+test('legacy real bundle keeps unused product configuration external and preserves the distinct fixture route', async () => {
+  const controller = fileURLToPath(new URL('../../extension/src/popup/protocol-owner.tsx', import.meta.url));
+  const configuration = '@smirk/internal/native-swap-product-config'; let fixtureResolutions = 0;
+  const result = await build({ stdin: { contents: `export const ordinary = 'legacy';
+    export const loadUnsupportedConfiguration = () => import(${JSON.stringify(configuration)});
+    export const fixtureRoute = async () => (await import('@smirk/internal/protocol-owner-wasm')).routingCanary;`,
+    sourcefile: controller, resolveDir: fileURLToPath(new URL('../../extension/src/popup/', import.meta.url)), loader: 'ts' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true, logLevel: 'silent',
+    plugins: [{ name: 'legacy-exact-configuration-boundary', setup(builder) {
+      builder.onResolve({ filter: /^@smirk\/internal\/native-swap-product-config$/ }, legacyOwnerConfigurationExternal);
+      // This inert namespace marker proves routing only, never native behavior or authority.
+      builder.onResolve({ filter: /^@smirk\/internal\/protocol-owner-wasm$/ }, () => { fixtureResolutions++; return { path: 'fixture-route', namespace: 'routing-unit' }; });
+      builder.onLoad({ filter: /.*/, namespace: 'routing-unit' }, () => ({ contents: "export const routingCanary = 'native-fixture-route';", loader: 'js' }));
+    } }] });
+  const output = Object.values(result.metafile.outputs)[0];
+  assert.ok(output.imports.some(value => value.path === configuration && value.kind === 'dynamic-import' && value.external));
+  assert.ok(!output.imports.some(value => value.path === '@smirk/internal/protocol-owner-wasm'));
+  assert.equal(fixtureResolutions, 1);
+  const api = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  assert.equal(api.ordinary, 'legacy'); assert.equal(await api.fixtureRoute(), 'native-fixture-route');
+  await assert.rejects(api.loadUnsupportedConfiguration());
+});
+
+test('legacy configuration boundary refuses static, foreign and near-match imports rather than supplying a configuration', async () => {
+  const controller = fileURLToPath(new URL('../../extension/src/popup/protocol-owner.tsx', import.meta.url));
+  const configuration = '@smirk/internal/native-swap-product-config';
+  for (const [sourcefile, contents] of [
+    [controller, `export { configuration } from ${JSON.stringify(configuration)};`],
+    [join(tmpdir(), 'foreign-owner.ts'), `export const read = () => import(${JSON.stringify(configuration)});`],
+    [controller, `export const read = () => import(${JSON.stringify(configuration + '/extra')});`],
+  ]) await assert.rejects(build({ stdin: { contents, sourcefile, loader: 'ts', resolveDir: tmpdir() }, bundle: true, write: false, format: 'esm', logLevel: 'silent',
+    plugins: [{ name: 'legacy-exact-configuration-boundary', setup(builder) {
+      builder.onResolve({ filter: /^@smirk\/internal\/native-swap-product-config$/ }, legacyOwnerConfigurationExternal);
+    } }] }));
 });
