@@ -17,7 +17,7 @@ async function privateSource(){
  source=source.replace("new URL('../packages/core/dist/swaps/basicswap/settlement-runtime.js', import.meta.url).href",JSON.stringify(new URL('../../packages/core/dist/swaps/basicswap/settlement-runtime.js',import.meta.url).href));
  source=source.replaceAll('createRequire(import.meta.url)','createRequire('+JSON.stringify(original.href)+')');
  const directory=await realpath(await mkdtemp(join(tmpdir(),'ready-recovery-source-')));await mkdir(join(directory,'scripts'));const path=join(directory,'scripts','source.mjs');
- await writeFile(path,source+'\nexport {checkRecoveryBuildInputs as __inputs,recoveryToolPaths as __tools,observeReadyRecoveryConsumer as __consumer,RecoveryRefusal as __refusal,assertProducerArtifactJoin as __join,runRecoveryPhases as __phases,validateRecoveryResult as __result,withRecoveryOwner as __owned,failures as __failures};\n');
+ await writeFile(path,source+'\nexport {checkRecoveryBuildInputs as __inputs,recoveryToolPaths as __tools,observeReadyRecoveryConsumer as __consumer,RecoveryRefusal as __refusal,assertProducerArtifactJoin as __join,runRecoveryPhases as __phases,validateRecoveryResult as __result,withRecoveryOwner as __owned,recoveryEntryDiagnostic as __entryDiagnostic,recoveryEntryResult as __entryResult,failures as __failures};\n');
  try{return {api:await import(pathToFileURL(path).href),root:directory,close:()=>rm(directory,{recursive:true})};}catch(error){await rm(directory,{recursive:true});throw error;}
 }
 function payload(){return {archive:Buffer.from('public inert encrypted archive'),archiveDigest32:hash('public inert encrypted archive'),passwordBytes:randomBytes(32),expected:{caseId:hash('case'),metadataDigest32:hash('metadata'),backendUrl:'http://127.0.0.1:12345/api/v1',apiStyle:'namespaced'}};}
@@ -128,5 +128,67 @@ test('current build input/tool bytes are rehashed; changed, foreign and malforme
    {...metadata,inputs:[metadata.inputs[0],metadata.inputs[0]]}, {...metadata,inputs:[{path:'/outside/source/private-canary',sha256:hash('unread')}]},
    {...metadata,tools:tools.map((row,index)=>index?row:{...row,sha256:hash('changed tool')})}])
     await assert.rejects(f.api.__inputs(changed),error=>{const projected=f.api.nativeReadyRecoveryFailure(error);return projected.cause==='recovery-input-differs'&&!JSON.stringify(projected).includes('private-canary');});
+ }finally{await f.close();}
+});
+
+
+const entryDiagnostic=(changes={})=>({schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'header-stage',causeKind:'core-backup',cause:'restore_target_revoked',...changes});
+test('entry diagnostic transport validates closed data and compatible phase-stage-cause pairs without getters',async()=>{
+ const f=await privateSource();
+ try{
+  assert(Object.isFrozen(f.api.__entryDiagnostic(entryDiagnostic())));
+  for(const value of [entryDiagnostic({phase:'verify'}),entryDiagnostic({phase:'unavailable'}),entryDiagnostic({causeKind:'entry-guard'}),
+   entryDiagnostic({causeKind:'unknown'}),entryDiagnostic({cause:'private diagnostic canary'}),entryDiagnostic({extra:'private diagnostic canary'})])assert.throws(()=>f.api.__entryDiagnostic(value));
+  let getters=0;const value=entryDiagnostic();Object.defineProperty(value,'stage',{get(){getters++;throw Error('private diagnostic canary');}});
+  assert.throws(()=>f.api.__entryDiagnostic(value));assert.equal(getters,0);
+  assert.equal(f.api.__entryDiagnostic(entryDiagnostic({phase:'verify',stage:'verify'})).stage,'verify');
+  assert.equal(f.api.__entryDiagnostic(entryDiagnostic({phase:'unavailable',stage:'entry-evaluation',causeKind:'unknown',cause:'diagnostic-payload-withheld'})).causeKind,'unknown');
+ }finally{await f.close();}
+});
+
+test('first safe entry projection is captured inside work before actual supervisor and producer wrapping',async()=>{
+ const f=await privateSource(),producer=await producerFinalizerSource();
+ try{
+  const {createNativeSettlementRecoverySupervisor}=await import('../lib/native-settlement-recovery-browser.mjs');
+  let supervisor;try{await createNativeSettlementRecoverySupervisor({});}catch(error){supervisor=error;}
+  assert(supervisor);
+  for(const diagnostic of [entryDiagnostic(),entryDiagnostic({stage:'import',causeKind:'unknown',cause:'diagnostic-payload-withheld'})]){
+   const value=payload(),artifact={artifactDigest32:hash('artifact')};let original;
+   const consumer=f.api.__consumer(async()=>f.api.__phases({async runPhase(_phase,work){
+    try{await work({page:{evaluate:async()=>({schema:1,kind:'native-settlement-recovery-entry-refused',diagnostic})}});}
+    catch(error){original=error;throw supervisor;}
+   }},value,artifact,[],[],consumer.capture));
+   const passwordBytes=randomBytes(32),cleanup=Object.freeze({cause:'private diagnostic canary'});let wrapped;
+   try{await producer.api.complete({passwordBytes,handoff:{consume:(_summary,_bytes,work)=>work({}),close(){throw cleanup;}}},async()=>({status:'passed',result:{}}),async()=>{},consumer.run);}
+   catch(error){wrapped=error;}
+   assert(original);assert.equal(wrapped.errors[0],supervisor);assert.equal(wrapped.errors[1],cleanup);
+   const saved=consumer.failure();assert.deepEqual(saved,diagnostic);assert(Object.isFrozen(saved));
+   consumer.capture(new f.api.__refusal('entry-refused',[],entryDiagnostic({stage:'cleanup-wallet',cause:'retirement'})));
+   assert.equal(consumer.failure(),saved,'known cleanup cannot upgrade an unknown first entry failure');
+   const outer=new f.api.__refusal('pipeline-failed',[wrapped],saved);assert.equal(f.api.nativeReadyRecoveryFailure(outer),saved);
+   assert(!JSON.stringify(saved).includes('private diagnostic canary'));assert(passwordBytes.every(byte=>byte===0));value.archive.fill(0);value.passwordBytes.fill(0);
+  }
+ }finally{await producer.close();await f.close();}
+});
+
+test('actual fixed evaluator calls the same-realm entry projector before returning only refused data',async()=>{
+ const f=await privateSource();
+ try{
+  for(const primary of [undefined,false,null,0,new Error('private diagnostic canary')]){
+   const value=payload(),artifact={artifactDigest32:hash('artifact')},diagnostic=entryDiagnostic({stage:'import',causeKind:'unknown',cause:'diagnostic-payload-withheld'});
+   let projected=false,caught=false,seen;
+   const entry={async runNativeSettlementRecovery(){throw primary;},nativeSettlementRecoveryFailure(error){assert.equal(error,primary);projected=true;return diagnostic;}};
+   const owner={async runPhase(_phase,work){await work({page:{async evaluate(fn,input){
+    const original=fn.toString(),site="await import(chrome.runtime.getURL('recovery.js'))";
+    assert.equal(original.split(site).length,2,'Only the fixed module location is replaced in this inert evaluation');
+    const evaluate=new Function('__fixedEntry','return ('+original.replace(site,'await Promise.resolve(__fixedEntry)')+');')(entry);
+    seen=input;return await evaluate(input);
+   }}});}};
+   const consumer=f.api.__consumer(()=>f.api.__phases(owner,value,artifact,[],[],consumer.capture));
+   try{await consumer.run(value);}catch(error){caught=true;assert.deepEqual(f.api.nativeReadyRecoveryFailure(error),diagnostic);}
+   assert.equal(caught,true);assert.equal(projected,true);assert(seen.archive.every(byte=>byte===0));assert.equal(seen.password,'');
+   assert.deepEqual(consumer.failure(),diagnostic);assert(!JSON.stringify(consumer.failure()).includes('private diagnostic canary'));
+   value.archive.fill(0);value.passwordBytes.fill(0);
+  }
  }finally{await f.close();}
 });

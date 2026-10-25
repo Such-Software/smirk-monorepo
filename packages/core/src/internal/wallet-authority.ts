@@ -48,7 +48,7 @@ export type { WowSpendAdmission } from '../payments/wow-spend-ledger';
 export { WowLedgerRefusal } from '../payments/wow-spend-ledger-record';
 
 export { collectLeaderSettlementBackupComponents, leaderSettlementBackupSnapshot } from '../swaps/basicswap/protocol-bridge-host';
-export { backupMetadata, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM } from '../swaps/basicswap/settlement-backup';
+export { backupMetadata, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM, NativeSettlementBackupRefusal } from '../swaps/basicswap/settlement-backup';
 export type { NativeSettlementBackupBundle, NativeSettlementBackupMetadata } from '../swaps/basicswap/settlement-backup';
 
 // Readonly restart verification only. Import authority and decoded components stay private.

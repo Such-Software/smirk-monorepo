@@ -3,6 +3,9 @@ import {test} from 'node:test';
 import {build} from 'esbuild';
 import {randomBytes,createHash} from 'node:crypto';
 import {resolve} from 'node:path';
+import {tsImport} from 'tsx/esm/api';
+const compiledAuthorityUrl=new URL('../../packages/core/dist/internal/wallet-authority.js',import.meta.url).href;
+const {NativeSettlementBackupRefusal}=await tsImport(compiledAuthorityUrl,import.meta.url);
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const algorithm='BasicSwap/LTC-WOW/leader-settlement/v1';
 let identity=0;
@@ -13,7 +16,7 @@ async function environment(t,{phase='import',occupied=false,failRestore=false,wr
  const target={},admission={},wallet={},restart={},ref={};let registeredSignal,release,restoreEntered;
  const entered=new Promise(resolve=>{restoreEntered=resolve;});
  const control=new Promise(resolve=>{release=resolve;});
- const env={calls,source,api:{url:'',style:'flat',epoch:0,getBackendGeneration(){return this.epoch;},getBaseUrl(){return this.url;},getWalletApiStyle(){return this.style;},setBaseUrl(value){calls.push('api-url');this.url=value;this.epoch++;},setWalletApiStyle(value){calls.push('api-style');this.style=value;this.epoch++;}},
+ const env={calls,source,backupRefusal:NativeSettlementBackupRefusal,api:{url:'',style:'flat',epoch:0,getBackendGeneration(){return this.epoch;},getBaseUrl(){return this.url;},getWalletApiStyle(){return this.style;},setBaseUrl(value){calls.push('api-url');this.url=value;this.epoch++;},setWalletApiStyle(value){calls.push('api-style');this.style=value;this.epoch++;}},
  registry:{utxo:null,lws:null,setUtxo(_,value){this.utxo=value;},setLws(_,value){this.lws=value;}},
  async readBackend(){calls.push('read-backend');return{url:expected.backendUrl,apiStyle:expected.apiStyle,chosenAt:1};},
  keystore:{async getState(){calls.push('cold-state');return{kind:phase==='verify'?'locked':'empty'};},
@@ -33,7 +36,7 @@ async function environment(t,{phase='import',occupied=false,failRestore=false,wr
  install('localStorage',{length:0});install('sessionStorage',{length:0});install('navigator',{locks:{async query(){return{held:[],pending:[]};}}});install('indexedDB',{async databases(){return[];}});
  const modules={
  '@smirk/core':`const e=globalThis.__recoveryUnit;export const api=e.api;export const chainProviders={setUtxo:(a,v)=>e.registry.setUtxo(a,v),setLws:(a,v)=>e.registry.setLws(a,v),utxo:()=>e.registry.utxo,lws:()=>e.registry.lws};export class SmirkUtxoProvider{};export class SmirkLwsProvider{};export const readBackendConfig=()=>e.readBackend();`,
- '@smirk/core/internal/wallet-authority':`const e=globalThis.__recoveryUnit;export const restoreNativeSettlement=(...a)=>e.restore(...a),closeNativeSettlementRestart=(...a)=>e.closeRestart(...a),canonicalJson=JSON.stringify,NATIVE_SETTLEMENT_BACKUP_ALGORITHM=${JSON.stringify(algorithm)},utxoProviderGeneration=()=>1,lwsProviderGeneration=()=>1;`,
+ '@smirk/core/internal/wallet-authority':`const e=globalThis.__recoveryUnit;export const NativeSettlementBackupRefusal=e.backupRefusal;export const restoreNativeSettlement=(...a)=>e.restore(...a),closeNativeSettlementRestart=(...a)=>e.closeRestart(...a),canonicalJson=JSON.stringify,NATIVE_SETTLEMENT_BACKUP_ALGORITHM=${JSON.stringify(algorithm)},utxoProviderGeneration=()=>1,lwsProviderGeneration=()=>1;`,
  '@smirk/wasm':`export const walletWasmArtifactDigest=()=>({state:'ready',digest32:globalThis.__recoveryUnit.source.walletWasmDigest32});`,
  '../popup/singletons':`export const storage={},walletKeystore=globalThis.__recoveryUnit.keystore;`,
  '../popup/wasm-init':`export const ensureWasmInit=()=>globalThis.__recoveryUnit.initializeWallet();`,
@@ -45,7 +48,7 @@ async function environment(t,{phase='import',occupied=false,failRestore=false,wr
  const output=await build({entryPoints:[resolve('packages/extension/src/recovery/native-settlement-restore.ts')],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',plugins:[{name:'inert-recovery-model',setup(plugin){plugin.onResolve({filter:/.*/},args=>Object.hasOwn(modules,args.path)?{path:args.path,namespace:'model'}:null);plugin.onLoad({filter:/.*/,namespace:'model'},args=>({contents:modules[args.path],loader:'js'}));}}]});
  const module=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64')+'#'+identity++);
  t.after(()=>{release();archive.fill(0);for(const[name,value]of originals){if(value)Object.defineProperty(globalThis,name,value);else Reflect.deleteProperty(globalThis,name);}});
- return{env,calls,archive,expected,entered,release,listeners,run:()=>module.runNativeSettlementRecovery({archive,archiveDigest32:hash(archive),password,expected})};
+ return{env,calls,archive,expected,entered,release,listeners,project:module.nativeSettlementRecoveryFailure,run:()=>module.runNativeSettlementRecovery({archive,archiveDigest32:hash(archive),password,expected})};
 }
 test('import uses original singleton, target and unlock admission in order, returns only after cleanup',async t=>{
  const e=await environment(t),result=await e.run();assert.equal(result.state,'imported-awaiting-historical-verification');assert.equal(result.resourcesRetired,true);
@@ -79,4 +82,61 @@ test('revocation during final wallet retirement cannot expose imported success',
 test('actual route A-B-A while an import is held refuses after its terminal',async t=>{
  const e=await environment(t,{holdRestore:true});const task=e.run();void task.catch(()=>{});await e.entered;e.env.api.setBaseUrl('https://other.invalid/api/v1');e.env.api.setBaseUrl(e.expected.backendUrl);e.release();
  await assert.rejects(task);assert.ok(e.calls.includes('close-target'));assert.ok(e.calls.includes('lock'));assert.ok(e.archive.every(value=>value===0));
+});
+
+
+test('canonical compiled Core refusals retain exact stage before cleanup and aggregate wrapping', async t=>{
+ for(const [point,phase,stage] of [['stageNativeSettlementRestoreHeader','import','header-stage'],['unlockForNative','import','unlock'],
+  ['prepareNativeSettlementRestore','import','prepare-restore'],['restore','import','import'],['probe','verify','verify']])await t.test(stage,async t=>{
+   const e=await environment(t,{phase}),primary=new NativeSettlementBackupRefusal('restore_target_revoked'),cleanup=false;
+   const owner=['restore','probe'].includes(point)?e.env:e.env.keystore;
+   owner[point]=async()=>{throw primary;};e.env.keystore.lock=async()=>{e.calls.push('lock');throw cleanup;};
+   let failure;try{await e.run();}catch(error){failure=error;}
+   assert(failure instanceof AggregateError);assert.equal(failure.errors[0],primary);assert(failure.errors.includes(cleanup));
+   const diagnostic=e.project(failure);assert.deepEqual(diagnostic,{schema:1,kind:'native-settlement-recovery-entry-refusal',phase,stage,causeKind:'core-backup',cause:'restore_target_revoked'});
+   assert(Object.isFrozen(diagnostic));primary.cause='private diagnostic canary';assert.equal(e.project(failure),diagnostic);
+   assert(!JSON.stringify(diagnostic).includes('private diagnostic canary'));assert(e.archive.every(value=>value===0));
+ });
+});
+
+test('entry projector rejects wrong class, copied records, accessors and private causes without reading getters',async t=>{
+ const candidates=[new Error('private diagnostic canary'),{cause:'restore_target_revoked',name:'NativeSettlementBackupRefusal'},
+  {...new NativeSettlementBackupRefusal('restore_target_revoked')},new NativeSettlementBackupRefusal('private diagnostic canary'),
+  new (class extends NativeSettlementBackupRefusal {})('restore_target_revoked')];
+ let getters=0;const accessor=new NativeSettlementBackupRefusal('restore_target_revoked');
+ Object.defineProperty(accessor,'cause',{get(){getters++;throw Error('private diagnostic canary');}});candidates.push(accessor);
+ for(const [index,primary] of candidates.entries())await t.test('withheld-'+index,async t=>{
+  const e=await environment(t);e.env.keystore.stageNativeSettlementRestoreHeader=async()=>{throw primary;};
+  let failure;try{await e.run();}catch(error){failure=error;}
+  assert.equal(failure.errors[0],primary);const projected=e.project(failure);
+  assert.equal(projected.stage,'header-stage');assert.equal(projected.causeKind,'unknown');assert.equal(projected.cause,'diagnostic-payload-withheld');
+  assert.equal(e.project(primary),undefined);assert.equal(e.project({...failure}),undefined);
+  assert(!JSON.stringify(projected).includes('private diagnostic canary'));
+ });
+ assert.equal(getters,0);
+});
+
+test('falsy unknown primary stays first even when later cleanup has a known Core cause',async t=>{
+ for(const primary of [undefined,false,null,0])await t.test(String(primary),async t=>{
+  const e=await environment(t),cleanup=new NativeSettlementBackupRefusal('retirement');
+  e.env.restore=async()=>{throw primary;};e.env.keystore.lock=async()=>{throw cleanup;};
+  let failure;try{await e.run();}catch(error){failure=error;}
+  assert.equal(failure.errors[0],primary);assert(failure.errors.includes(cleanup));
+  assert.deepEqual(e.project(failure),{schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'import',causeKind:'unknown',cause:'diagnostic-payload-withheld'});
+ });
+});
+
+test('cleanup-only known refusal names its actual retirement stage and still withholds copied failure',async t=>{
+ const e=await environment(t),cleanup=new NativeSettlementBackupRefusal('retirement');e.env.keystore.lock=async()=>{throw cleanup;};
+ let failure;try{await e.run();}catch(error){failure=error;}
+ assert.equal(failure.errors[0],cleanup);
+ assert.deepEqual(e.project(failure),{schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'cleanup-wallet',causeKind:'core-backup',cause:'retirement'});
+ assert.equal(e.project(new AggregateError(failure.errors,'private diagnostic canary')),undefined);
+});
+
+test('owned entry guard is projected without trusting similarly named errors or caller getters',async t=>{
+ const e=await environment(t,{occupied:true});let failure;try{await e.run();}catch(error){failure=error;}
+ assert.deepEqual(e.project(failure),{schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'target-inventory',causeKind:'entry-guard',cause:'target-occupied'});
+ let getters=0;const fake={};for(const key of ['name','cause','stage','errors'])Object.defineProperty(fake,key,{get(){getters++;throw Error('private diagnostic canary');}});
+ assert.equal(e.project(fake),undefined);assert.equal(getters,0);
 });

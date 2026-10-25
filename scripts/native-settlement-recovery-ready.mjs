@@ -124,6 +124,30 @@ export function nativeReadyRecoveryFailure(error) {
     return Object.freeze({ kind: 'unknown', cause: 'diagnostic-payload-withheld' });
   } catch { return Object.freeze({ kind: 'unknown', cause: 'diagnostic-payload-withheld' }); }
 }
+// Validate the fixed diagnostic transport independently of page-provided object identity.
+const entryStages = new Set(['input', 'environment', 'platform', 'target-inventory', 'wallet-initialize', 'product-initialize', 'artifact-association', 'backend-context', 'saved-backend', 'header-stage', 'unlock-admission', 'unlock', 'prepare-restore', 'import', 'import-result', 'import-backend', 'capture-restart', 'verify', 'verify-result', 'cleanup-abort', 'cleanup-restart', 'cleanup-target', 'cleanup-wallet', 'cleanup-pending', 'cleanup-bytes', 'cleanup-observers', 'final-exposure', 'result', 'entry-evaluation']);
+const entryGuardCauses = new Set(['schema', 'expected', 'expected-source', 'expected-backend', 'one-attempt', 'input', 'revoked', 'origin', 'platform', 'archive-digest', 'locks-occupied', 'session-occupied', 'target-occupied', 'target-not-cold', 'wallet-artifact', 'artifact', 'artifact-association', 'route-changed', 'artifact-changed', 'saved-backend', 'import-result', 'import-backend', 'verify-result', 'result-missing']);
+const entryCoreCauses = new Set(['address_book', 'association', 'authentication', 'bounds', 'capacity', 'capture', 'catalog_association', 'catalog_index', 'changed_between_passes', 'ciphertext', 'digest', 'effects', 'encoding', 'encrypted_keystore', 'envelope', 'header', 'integer', 'key_order', 'keystore_missing', 'keystore_presence', 'keystore_undefined', 'latch', 'ledger', 'metadata', 'released_child', 'restart_admission', 'restart_archive_digest', 'restart_authentication_unknown', 'restart_backend', 'restart_backend_changed', 'restart_backend_missing', 'restart_capture_identity', 'restart_catalog_identity', 'restart_child_identity', 'restart_closed', 'restart_completion', 'restart_database_inventory', 'restart_expected_case', 'restart_header', 'restart_inventory_unsupported', 'restart_lease_identity', 'restart_local_schema', 'restart_locks', 'restart_marker', 'restart_marker_missing', 'restart_not_completed', 'restart_observer', 'restart_presence', 'restart_profile_busy', 'restart_reference', 'restart_revoked', 'restart_settlement_identity', 'restart_storage_identity', 'restart_verification_repeated', 'restart_wallet_identity', 'restore_archive_digest', 'restore_backend_occupied', 'restore_backend_readback', 'restore_capture_identity', 'restore_catalog_identity', 'restore_child_identity', 'restore_component_not_written', 'restore_database_unknown_or_occupied', 'restore_expected_case', 'restore_expected_digest', 'restore_expected_schema', 'restore_exposure_revoked', 'restore_header_readback', 'restore_imported_reference', 'restore_incomplete', 'restore_inventory_unsupported', 'restore_keystore_occupied', 'restore_marker_readback', 'restore_observer', 'restore_origin_storage_unknown_or_occupied', 'restore_preparation_unknown', 'restore_prepare_repeated', 'restore_profile_busy', 'restore_reference', 'restore_registration_refused', 'restore_repeated_component', 'restore_result_unknown', 'restore_settlement_identity', 'restore_stage_admission', 'restore_storage_identity', 'restore_target_cold', 'restore_target_identity', 'restore_target_revoked', 'restore_target_wallet', 'restore_unlock_admission', 'restore_unlock_transition', 'restore_wallet_changed', 'restore_wallet_identity', 'retirement', 'schema', 'settlement_association', 'settlement_index', 'source', 'u64', 'wallet_changed', 'wallet_identity']);
+function recoveryEntryDiagnostic(input) {
+  const value = closed(input, ['schema','kind','phase','stage','causeKind','cause']);
+  need(value.schema === 1 && value.kind === 'native-settlement-recovery-entry-refusal'
+    && ['import','verify','unavailable'].includes(value.phase) && entryStages.has(value.stage)
+    && (value.phase === 'unavailable' ? ['input','environment','entry-evaluation'].includes(value.stage)
+      : !['input','entry-evaluation'].includes(value.stage)
+        && (value.phase === 'import' ? !['saved-backend','capture-restart','verify','verify-result'].includes(value.stage)
+          : !['header-stage','prepare-restore','import','import-result','import-backend'].includes(value.stage)))
+    && (value.causeKind === 'unknown' && value.cause === 'diagnostic-payload-withheld'
+      || value.causeKind === 'entry-guard' && entryGuardCauses.has(value.cause)
+      || value.causeKind === 'core-backup' && entryCoreCauses.has(value.cause)), 'entry-diagnostic');
+  return Object.freeze(value);
+}
+function recoveryEntryResult(input) {
+  const fields = input && typeof input === 'object' ? Object.getOwnPropertyDescriptors(input) : {};
+  if (!fields.kind || !('value' in fields.kind) || fields.kind.value !== 'native-settlement-recovery-entry-refused') return input;
+  const value = closed(input, ['schema','kind','diagnostic']);
+  need(value.schema === 1, 'entry-diagnostic');
+  throw new RecoveryRefusal('entry-refused', [], recoveryEntryDiagnostic(value.diagnostic));
+}
 async function validateRecoveryResult(input, phase, payload) {
   const base = ['schema','kind','phase','state','caseId','archiveDigest32','metadataDigest32','resourcesRetired'];
   const extra = phase === 'import' ? ['backendIdentity32'] : ['initialFundingBindingRefused','fundingWindowRefused'];
@@ -140,21 +164,27 @@ async function validateRecoveryResult(input, phase, payload) {
   else need(value.initialFundingBindingRefused === true && value.fundingWindowRefused === true, 'specific-funding-refusals');
   return Object.freeze(value);
 }
-async function runRecoveryPhases(owner, payload, artifact, results, terminals) {
+async function runRecoveryPhases(owner, payload, artifact, results, terminals, observeFailure) {
   for (const phase of ['import','verify']) {
     let observed;
     const terminal = await owner.runPhase(phase, async ({ page }) => {
       const serialized = Array.from(payload.archive); let password = payload.passwordBytes.toString('hex');
       const input = { archive: serialized, archiveDigest32: payload.archiveDigest32, expected: payload.expected, password };
       try {
-        observed = await validateRecoveryResult(await page.evaluate(async input => {
-          const archive = Uint8Array.from(input.archive);
-          try {
-            const entry = await import(chrome.runtime.getURL('recovery.js'));
-            return await entry.runNativeSettlementRecovery({ archive, archiveDigest32: input.archiveDigest32, expected: input.expected, password: input.password });
-          } finally { archive.fill(0); input.archive.fill(0); input.password = ''; }
-        }, input), phase, payload);
-      } finally { serialized.fill(0); input.password = ''; password = ''; }
+        try {
+          observed = await validateRecoveryResult(recoveryEntryResult(await page.evaluate(async input => {
+            const archive = Uint8Array.from(input.archive); let entry;
+            try {
+              entry = await import(chrome.runtime.getURL('recovery.js'));
+              return await entry.runNativeSettlementRecovery({ archive, archiveDigest32: input.archiveDigest32, expected: input.expected, password: input.password });
+            } catch (error) {
+              const diagnostic = (typeof entry?.nativeSettlementRecoveryFailure === 'function' ? entry.nativeSettlementRecoveryFailure(error) : undefined) ?? Object.freeze({schema:1,
+                kind:'native-settlement-recovery-entry-refusal',phase:'unavailable',stage:'entry-evaluation',causeKind:'unknown',cause:'diagnostic-payload-withheld'});
+              return {schema:1,kind:'native-settlement-recovery-entry-refused',diagnostic};
+            } finally { archive.fill(0); input.archive.fill(0); input.password = ''; }
+          }, input)), phase, payload);
+        } finally { serialized.fill(0); input.password = ''; password = ''; }
+      } catch (error) { observeFailure?.(error); throw error; }
     }, receipt => { terminals.push(receipt); });
     need(terminal?.ok === true && terminal.workCompleted === true && terminal.retirementUnknown === false && terminal.pendingTasks === 0
       && terminal.profile?.retained === true && terminal.ownedPageTerminal === true && terminal.process?.directChildTerminal === true
@@ -172,13 +202,12 @@ function assertProducerArtifactJoin(payload, artifact) {
 /** Retain only the first already-safe consumer diagnostic, never its private payload. */
 function observeReadyRecoveryConsumer(work) {
   let caught = false, diagnostic;
+  const capture = error => { if (!caught) { caught = true; diagnostic = nativeReadyRecoveryFailure(error); } };
   return Object.freeze({
+    capture,
     async run(payload) {
       try { await work(payload); }
-      catch (error) {
-        if (!caught) { caught = true; diagnostic = nativeReadyRecoveryFailure(error); }
-        throw error;
-      }
+      catch (error) { capture(error); throw error; }
     },
     failure() { return diagnostic; },
   });
@@ -204,7 +233,7 @@ export async function runNativeReadyRecovery(options) {
       await withRecoveryOwner(state, async () => {
         const target = join(options.caseDirectory, 'target'); await mkdir(target, { mode: 0o700 });
         state.owner = await createNativeSettlementRecoverySupervisor({ caseDirectory: target, extensionDirectory: artifact.extensionDirectory, artifactDigest32: artifact.artifactDigest32 });
-        await runRecoveryPhases(state.owner, payload, artifact, results, terminals);
+        await runRecoveryPhases(state.owner, payload, artifact, results, terminals, consumer.capture);
         need(JSON.stringify(await readRecoveryBuild(options)) === JSON.stringify(artifact), 'build-changed-after-recovery');
       });
   });
