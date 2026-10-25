@@ -73,8 +73,66 @@ export function boundedOwnerRefusal(value, elapsed) {
   return result;
 }
 
+const ownerEvaluations = new Set();
+const ownerTimeouts = new WeakMap();
+const ownerFailures = new WeakMap();
+/** A deadline reports observation, never termination of the submitted browser work. */
+export async function ownerCaseDeadline(work, options) {
+  const limitMs = ownerExecutionPlan(options).caseMs;
+  const submitted=Promise.resolve(work);ownerEvaluations.add(submitted);
+  submitted.then(()=>ownerEvaluations.delete(submitted),()=>ownerEvaluations.delete(submitted));
+  let timer;
+  try {
+    return await Promise.race([submitted, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('Owner case observation deadline exceeded.');
+        ownerTimeouts.set(error, Object.freeze({kind:'owner-case-deadline', limitMs, workRetired:false}));
+        reject(error);
+      }, limitMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+export function ownerFailureProjection(error) {
+  return ownerTimeouts.get(error) ?? ownerFailures.get(error) ?? Object.freeze({kind:'unknown-owner-failure'});
+}
+function ownerRetirementFailure(primary, retirement) {
+  const combined = new AggregateError([primary, retirement], 'Owner work and retirement failed.');
+  ownerFailures.set(combined, Object.freeze({kind:'owner-work-and-retirement-failed', primary:ownerFailureProjection(primary), retirement:'unknown-retirement-failure'}));
+  return combined;
+}
+export async function preserveOwnerRetirement(run) {
+  let outerFailed=false,outerPrimary;
+  try { return await preserveOwnerProfilePrimary(run); }
+  catch(error){outerFailed=true;outerPrimary=error;throw error;}
+  finally {
+    try {await bounded(Promise.allSettled([...ownerEvaluations]),'owner evaluation retirement unknown',5000);}
+    catch(error){if(outerFailed)throw ownerRetirementFailure(outerPrimary,error);throw error;}
+  }
+}
+async function preserveOwnerProfilePrimary(run) {
+  let failed = false, primary;
+  try {
+    return await run(async work => {
+      try { return await work(); }
+      catch (error) { failed = true; primary = error; throw error; }
+    });
+  } catch (error) {
+    if (!failed || error === primary) throw error;
+    throw ownerRetirementFailure(primary,error);
+  }
+}
+export function ownerExecutionPlan(options) {
+  return Object.freeze({browsers:options.diagnostic?['firefox']:options.browsers,
+    scenarios:options.diagnostic?['complete']:options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined],
+    caseMs:options.diagnostic?420000:options.continuation?240000:120000,
+    supervisorMs:options.diagnostic?480000:options.recovery?1200000:options.continuation?720000:360000,
+    diagnosticOnly:options.diagnostic===true});
+}
+
 export function admit(args, env = process.env) {
   storageAdmission([], env);
+  const diagnostic=args.length===10 && args[9]==='--diagnostic-firefox-complete';
+  if(diagnostic)args=args.slice(0,9);
   const recovery=args.length===5&&args[4]==='--prepared-recovery';
   const continuation=recovery||((args.length===5||args.length===9)&&args[4]==='--leader-continuation');
   const peerReference=continuation&&args.length===9&&args[5]==='--python'&&args[7]==='--reference'&&[args[6],args[8]].every(isAbsolute);
@@ -84,7 +142,8 @@ export function admit(args, env = process.env) {
   if ((!messaging && !leaderPreparation && args.length !== 4) || (continuation&&args.length===9&&!peerReference) || args[0] !== '--pkg' || !isAbsolute(args[1]) || args[2] !== '--wallet-pkg' || !isAbsolute(args[3])) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
-  return { pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
+  if(diagnostic&&(!peerReference||recovery))throw new Error('Diagnostic requires continuation and stock reference.');
+  return { ...(diagnostic?{diagnostic:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 export function allowedRequest(url, origin) {
   try {
@@ -469,7 +528,7 @@ export function admitRecoveryPublic(value) {
 export const recoveryScenarios=Object.freeze(['recovery-ready','recovery-pending-readback','recovery-ready-readback','recovery-prepared-readback','recovery-before-ready']);
 export const continuationScenarios=Object.freeze(['complete','completion-expiry','result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion']);
 export async function main(args=process.argv.slice(2)) {
-  const options=admit(args);
+  const options=admit(args), execution=ownerExecutionPlan(options);
   if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
   const oracle=options.messaging?await stockPacket(options):undefined;
   const admitted=await artifacts(options.pkg,options.walletPkg);
@@ -477,10 +536,11 @@ export async function main(args=process.argv.slice(2)) {
   admitOwnerExports(names,options);
   const {script,inputs,syntheticActivation}=await bundle(options.pkg,options.walletPkg,admitted,options);
   const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
+  let primaryCaught=false,primary;
   try {
-    for(const name of options.browsers) for(const scenario of (options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined])) {
+    for(const name of execution.browsers) for(const scenario of execution.scenarios) {
       let result;
-      await withProfile(engine(name),async(context,restart)=>{
+      await preserveOwnerRetirement(capture=>withProfile(engine(name),async(context,restart)=>capture(async()=>{
         const publicPeer=options.leaderPreparation&&!options.continuation?await createPublicPeer(admitted):undefined;
         await withPublicPeerFinalization(publicPeer,async()=>{
         const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
@@ -504,28 +564,32 @@ export async function main(args=process.argv.slice(2)) {
             console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',...(failure?{refusal:failure}:{})}));
             throw new Error('Historical recovery browser property failed; bounded phase retained.');
           }finally{password='';}
-        }else try {properties=await bounded(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),`${name} actual owner properties`,options.continuation?240000:120000);}
-        catch {
+        }else try {properties=await ownerCaseDeadline(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),options);}
+        catch (error) {
+          const nodeFailure=ownerFailureProjection(error);
           const checkpoint=phaseTracker.snapshot();let phase=checkpoint.phase;if(phase==='not_started')try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
           let refusal=boundedOwnerRefusal(undefined,undefined);
           try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.failure()),'owner refusal',2000);refusal=boundedOwnerRefusal(value,value?.elapsedMs);}catch{}
-          console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',refusal}));throw new Error('Actual owner browser property failed; bounded refusal retained.');
+          console.error(JSON.stringify({engine:name,scenario,...checkpoint,phase,result:'failed',nodeFailure,refusal,diagnosticOnly:execution.diagnosticOnly}));throw error;
         }
         const peerVerification=!options.recovery&&options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
         assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
-        result={engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
+        result={diagnosticOnly:execution.diagnosticOnly,fullSuiteQualified:false,engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
           automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
         },async()=>{
           assert.deepEqual((await artifacts(options.pkg,options.walletPkg)).manifest,admitted.manifest,'Public peer artifacts changed.');
           if(sha256(await bytes(fileURLToPath(new URL('./basicswap-owned-peer-worker.mjs',import.meta.url)),64*1024))!==publicPeer.metadata().workerSourceDigest32)throw peerError('artifact');
         });
         if(result&&publicPeer)result.publicPeer=publicPeer.metadata();
-      });
+      })));
       results.push(result);console.log(JSON.stringify(result));
     }
     return results;
-  }finally {server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'owner server cleanup unknown',5000);}
+  }catch(error){primaryCaught=true;primary=error;throw error;}finally {
+    try {server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'owner server cleanup unknown',5000);}
+    catch(error){if(primaryCaught)throw ownerRetirementFailure(primary,error);throw error;}
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
@@ -533,13 +597,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (args[0] === '--owned-browser-child') {
     const stop = () => { interrupted = true; for(const peer of ownedPublicPeers)void peer.close().catch(()=>{}); for (const context of owned) void bounded(context.close(), 'interrupted cleanup unknown', 5000).catch(() => {}); };
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
-    main(args.slice(1)).catch(error => { console.error(error instanceof Error ? error.message : 'Owner runner failed.'); process.exitCode = 1; })
+    main(args.slice(1)).catch(error => { console.error(JSON.stringify(ownerFailureProjection(error))); process.exitCode = 1; })
       .finally(() => { process.off('SIGINT', stop); process.off('SIGTERM', stop); });
   } else {
     try {
-      admit(args); await artifacts(resolve(args[1]),resolve(args[3]));
+      const options=admit(args); await artifacts(resolve(args[1]),resolve(args[3]));
       await runCheck({ id: 'native-platform-owned-journal', command: process.execPath,
-        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: args.includes('--prepared-recovery')?1_200_000:args.includes('--leader-continuation')?720_000:360_000 });
+        args: [fileURLToPath(import.meta.url), '--owned-browser-child', ...args] }, { timeoutMs: ownerExecutionPlan(options).supervisorMs });
     } catch (error) { console.error(error instanceof Error ? error.message : 'Owner runner refused.'); process.exitCode = 1; }
   }
 }

@@ -10,7 +10,7 @@ import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
-import { admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import { ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -534,4 +534,52 @@ test('last successful job cannot publish after an idle worker error, exit or out
    assert.throws(()=>owner.assertHealthy(),error=>f.api.__failures.get(error)?.stage===stage);
   }
  }finally{await f.close();}
+});
+
+
+test('fixed diagnostic keeps ordinary coverage and requires stock reference', () => {
+  const base=['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--leader-continuation'];
+  const reference=[...base,'--python','/public/python','--reference','/public/reference'];
+  const normal=ownerExecutionPlan(admit(reference,{}));
+  assert.ok(normal.browsers.includes('chromium')&&normal.browsers.includes('firefox'));
+  assert.ok(normal.scenarios.includes('complete')&&normal.scenarios.includes('late-completion'));
+  assert.equal(normal.caseMs,240000);assert.equal(normal.supervisorMs,720000);
+  const diagnostic=ownerExecutionPlan(admit([...reference,'--diagnostic-firefox-complete'],{}));
+  assert.deepEqual(diagnostic.browsers,['firefox']);assert.deepEqual(diagnostic.scenarios,['complete']);
+  assert.equal(diagnostic.caseMs,420000);assert.equal(diagnostic.supervisorMs,480000);assert.equal(diagnostic.diagnosticOnly,true);
+  for(const args of [[...base,'--diagnostic-firefox-complete'],[...reference,'--diagnostic-firefox-complete','--diagnostic-firefox-complete'],[...reference,'--timeout','420000']])assert.throws(()=>admit(args,{}));
+});
+
+test('own deadline is distinct from absent page refusal and never retires pending work',async()=>{
+  const originalSet=globalThis.setTimeout,originalClear=globalThis.clearTimeout;
+  let fire,limit,terminal=false;
+  globalThis.setTimeout=(callback,ms)=>{fire=callback;limit=ms;return 1;};globalThis.clearTimeout=()=>{};
+  try{
+    let finish;const work=new Promise(resolve=>{finish=resolve;}).then(()=>{terminal=true;});
+    const pending=ownerCaseDeadline(work,{continuation:true,browsers:['firefox']});
+    fire();let failure;try{await pending;}catch(error){failure=error;}
+    assert.equal(limit,240000);assert.equal(terminal,false);
+    assert.deepEqual(ownerFailureProjection(failure),{kind:'owner-case-deadline',limitMs:240000,workRetired:false});
+    assert.equal(boundedOwnerRefusal(undefined).cause,'unknown');
+    const counterfeit={get kind(){throw new Error(canary);},get message(){throw new Error(canary);}};
+    assert.deepEqual(ownerFailureProjection(counterfeit),{kind:'unknown-owner-failure'});
+    assert.ok(!JSON.stringify(ownerFailureProjection(counterfeit)).includes(canary));
+    let retired=false;const joining=preserveOwnerRetirement(async()=>{}).then(()=>{retired=true;});
+    await Promise.resolve();assert.equal(retired,false);
+    finish();await work;await joining;assert.equal(terminal,true);assert.equal(retired,true);
+  }finally{globalThis.setTimeout=originalSet;globalThis.clearTimeout=originalClear;}
+});
+
+test('profile retirement joins before exposing falsy primary and retains cleanup separately',async()=>{
+  let release,retired=false;
+  const terminal=new Promise(resolve=>{release=resolve;});
+  const pending=preserveOwnerRetirement(async capture=>{
+    try{return await capture(async()=>{throw undefined;});}
+    finally{await terminal;retired=true;throw new Error(canary);}
+  });
+  let settled=false;pending.catch(()=>{settled=true;});await Promise.resolve();assert.equal(settled,false);
+  release();let caught;try{await pending;}catch(error){caught=error;}
+  assert.equal(retired,true);assert.equal(caught.errors[0],undefined);
+  assert.ok(!JSON.stringify(ownerFailureProjection(caught)).includes(canary));
+  let failed=false;try{await preserveOwnerRetirement(capture=>capture(async()=>{throw false;}));}catch(error){failed=true;assert.equal(error,false);}assert.equal(failed,true);
 });
