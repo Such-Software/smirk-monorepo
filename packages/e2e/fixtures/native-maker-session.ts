@@ -7,7 +7,7 @@ import {sha256} from '@noble/hashes/sha256';
 import type {NativeMakerCoordinator} from '../../extension/src/popup/native-maker-coordinator';
 const check=(value:unknown,cause:string):void=>{if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const until=performance.now()+15000;while(!predicate()){if(performance.now()>until)throw new Error(cause);await new Promise(resolve=>setTimeout(resolve,5));}};
-let phase='initialize',passwordApprovals=0,walletSigns=0,nativeFrees=0;
+let phase='initialize',passwordApprovals=0,walletSigns=0,nativeFrees=0,nativeInitializations=0,nativeOfferPreparations=0,browserSocketCloses=0,trustedDomBlurs=0;
 export const currentPhase=()=>phase;
 async function request(path:string,body?:unknown):Promise<unknown>{const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});check(response.ok,'fixture_route_refused');return response.json();}
 async function button(id:string):Promise<void>{await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'control_missing');document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();}
@@ -33,7 +33,7 @@ function memoryChrome(){
 }
 
 
-export async function run(input:{password:string;relay:string}):Promise<{schema:1;properties:string[];passwordApprovals:number;walletSigns:number;platformStorage:{local:'indexeddb-backed-e2e-adapter';session:'memory';privilegedChromeStorage:false}}>{
+export async function run(input:{password:string;relay:string}):Promise<{schema:1;properties:string[];passwordApprovals:number;walletSigns:number;platformStorage:{local:'indexeddb-backed-e2e-adapter';session:'memory';privilegedChromeStorage:false};nativeLifecycle:{initializations:number;offerPreparations:number;frees:number;trustedDomBlurs:number;browserSocketCloses:number}}>{
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');memoryChrome();
  const {Transaction,Address,OutScript}=await import('@scure/btc-signer');const originalSign=Transaction.prototype.signIdx;
  Transaction.prototype.signIdx=function(...args:Parameters<typeof originalSign>){walletSigns++;return originalSign.apply(this,args);};
@@ -56,6 +56,16 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
  const counterparties=[counterparty,counterpartyNext] as const;
  const free=native.PlatformOwnedJournal.prototype.free;
  native.PlatformOwnedJournal.prototype.free=function(){nativeFrees++;return free.call(this);};
+ const initializeOwner=native.PlatformOwnedJournal.prototype.initialize,prepareOffer=native.PlatformOwnedJournal.prototype.prepareOfferOnce!;
+ native.PlatformOwnedJournal.prototype.initialize=function(...args:Parameters<typeof initializeOwner>){nativeInitializations++;return initializeOwner.apply(this,args);};
+ native.PlatformOwnedJournal.prototype.prepareOfferOnce=function(...args:Parameters<typeof prepareOffer>){nativeOfferPreparations++;return prepareOffer.apply(this,args);};
+ const addSocket=WebSocket.prototype.addEventListener,ownSocketAdd=Object.getOwnPropertyDescriptor(WebSocket.prototype,'addEventListener'),observedSockets=new Set<WebSocket>(),closedSockets=new WeakSet<WebSocket>();
+ WebSocket.prototype.addEventListener=function(...args:Parameters<typeof addSocket>){
+  if(args[0]==='close'&&this.url===input.relay&&!observedSockets.has(this)){observedSockets.add(this);addSocket.call(this,'close',()=>{browserSocketCloses++;closedSockets.add(this);},{once:true});}
+  return addSocket.apply(this,args);
+ };
+ const observeBlur=(event:Event)=>{if(event.isTrusted)trustedDomBlurs++;};window.addEventListener('blur',observeBlur);
+
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
  const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');
  const {createNativeMaker}=await import('../../extension/src/popup/protocol-owner');
@@ -65,6 +75,52 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
  const properties:string[]=[];let maker:NativeMakerCoordinator|undefined;
+ const originalWalletGeneration=walletKeystore.captureSessionGeneration();
+ const sameWallet=()=>{check(walletKeystore.getUnlocked()===wallet&&walletKeystore.captureSessionGeneration()===originalWalletGeneration,'foreground_wallet_replaced');};
+ const sameOriginalActor=(initializations:number,preparations:number)=>{sameWallet();check(nativeInitializations===initializations&&nativeOfferPreparations===preparations&&nativeFrees===0,'foreground_original_actor_replaced');};
+ const cancelInitialFactory=async(stage:'terms'|'password')=>{
+  phase=`factory_cancel_${stage}`;const signal=new AbortController();let refused=false,exposed=false;
+  const starting=createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery(),signal.signal).then(async value=>{exposed=true;await value.close();},()=>{refused=true;});
+  await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'factory_terms_missing');
+  if(stage==='password'){await button('protocol-owner-confirm');await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'factory_password_missing');}
+  signal.abort();await wait(()=>refused||exposed,'factory_cancel_not_settled');await starting;
+  check(refused&&!exposed&&nativeInitializations===0&&nativeOfferPreparations===0&&nativeFrees===0,'factory_cancel_exposed_actor');sameWallet();
+  check(!document.querySelector('[data-testid="protocol-owner-confirm"]')&&!document.querySelector('[data-testid="operation-password"]'),'factory_cancel_prompt_retained');
+ };
+ const foregroundPublicationChecks=async(actor:NativeMakerCoordinator,digest:string)=>{
+  const initialized=nativeInitializations,prepared=nativeOfferPreparations,offerId=actor.view().offerEvent;
+  const before=(await published()).length,blurred=trustedDomBlurs;phase='foreground_publication_password';let refused=false,submitted=false;
+  const publication=actor.publish('offer').then(()=>{submitted=true;},()=>{refused=true;});
+  await button('protocol-stage-confirm');await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'foreground_password_missing');
+  try{
+   await request('/fixture/foreground-away');await wait(()=>!document.hasFocus()&&trustedDomBlurs>blurred,'foreground_dom_blur_missing');
+   await wait(()=>actor.view().foregroundSuspended,'foreground_pause_missing');await wait(()=>refused||submitted,'foreground_password_not_canceled');await publication;
+   check(refused&&!submitted&&!document.querySelector('[data-testid="operation-password"]'),'foreground_password_not_canceled');
+   check((await published()).length===before,'foreground_canceled_publication_sent');sameOriginalActor(initialized,prepared);
+  }finally{const cancel=document.querySelector<HTMLButtonElement>('[data-testid="operation-password-cancel"]');cancel?.click();await request('/fixture/foreground-back');}
+  await wait(()=>document.hasFocus(),'foreground_focus_not_restored');check(actor.view().foregroundSuspended,'foreground_focus_resumed_automatically');
+  const focused=(await request('/fixture/stats')) as {relayConnections:number};await new Promise(resolve=>setTimeout(resolve,50));
+  check((await published()).length===before&&((await request('/fixture/stats')) as {relayConnections:number}).relayConnections===focused.relayConnections,'foreground_focus_started_io');
+  actor.resumeForeground();sameOriginalActor(initialized,prepared);check(actor.view().offerEvent===offerId,'foreground_offer_identity_changed');
+  check((await published()).length===before,'foreground_resume_sent_without_approval');
+  await approved(actor.publish('offer'),input.password);check(bytesToHex(sha256((await published()).at(-1)!))===digest,'foreground_cached_retry_changed');sameOriginalActor(initialized,prepared);
+  properties.push('Actual trusted DOM blur canceled a pending publication password with no extra physical send, native initialization, offer preparation or wallet generation change; focus alone did not restart I/O, explicit resume required fresh approval and exact cached retry.');
+ };
+ const foregroundListenerChecks=async(actor:NativeMakerCoordinator,digest:string)=>{
+  const initialized=nativeInitializations,prepared=nativeOfferPreparations,blurred=trustedDomBlurs;phase='foreground_listener_terminal';
+  const targets=[...observedSockets].filter(socket=>socket.readyState===WebSocket.OPEN);check(targets.length>0,'foreground_selected_listener_missing');
+  await request('/fixture/pause-close');try{
+   await request('/fixture/foreground-away');await wait(()=>!document.hasFocus()&&trustedDomBlurs>blurred,'foreground_dom_blur_missing');await wait(()=>actor.view().foregroundSuspended,'foreground_pause_missing');
+   await request('/fixture/foreground-back');await wait(()=>document.hasFocus(),'foreground_focus_not_restored');check(actor.view().foregroundSuspended,'foreground_focus_resumed_automatically');
+   let blocked=false;try{actor.resumeForeground();}catch{blocked=true;}check(blocked&&targets.every(socket=>!closedSockets.has(socket)),'foreground_resume_before_terminal');sameOriginalActor(initialized,prepared);
+  }finally{await request('/fixture/release-close');await request('/fixture/foreground-back');}
+  await wait(()=>targets.every(socket=>closedSockets.has(socket)),'foreground_browser_close_missing');await new Promise(resolve=>setTimeout(resolve,0));
+  check(actor.view().foregroundSuspended,'foreground_focus_resumed_automatically');sameOriginalActor(initialized,prepared);
+  const before=(await published()).length;actor.resumeForeground();check((await published()).length===before,'foreground_resume_sent_without_approval');
+  await approved(actor.publish('offer'),input.password);check(bytesToHex(sha256((await published()).at(-1)!))===digest,'foreground_cached_retry_changed');sameOriginalActor(initialized,prepared);
+  properties.push('Actual DOM blur retired an unproxied selected listener; a real node TCP receive hold prevented resume and native free until the browser close event. The same original actor resumed explicitly, retried identical cached bytes under fresh password approval, and continued to Ready.');
+ };
+
  const graphForCurrentReservation=async():Promise<string>=>{
    const {LTC_LEDGER_DB}=await import('../../core/src/payments/utxo-spend-ledger');const codec=await walletKeystore.captureLtcLedgerCodec(wallet);
    const envelope=await new Promise<Parameters<typeof codec.open>[0]>((resolve,reject)=>{const open=indexedDB.open(LTC_LEDGER_DB,1);open.onerror=()=>reject(new Error('ledger_open'));open.onsuccess=()=>{const db=open.result,tx=db.transaction('wallets'),read=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{db.close();resolve(read.result);};tx.onabort=()=>{db.close();reject(new Error('ledger_read'));};};});
@@ -72,6 +128,7 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    check(rows.length>0,'ledger_reservation_missing');return rows[rows.length-1]!.protocol!.association.graph;
  };
  try{
+  await cancelInitialFactory('terms');await cancelInitialFactory('password');properties.push('Actual initial factory AbortSignal cancellation at real terms and password prompts exposed no native initialization or offer preparation, left the same wallet/generation, and removed the prompts.');
   for(let trade=0;trade<2;trade++){
    const peer=counterparties[trade]!;
    phase=`trade_${trade}_factory`;await request('/fixture/inventory',{trade});
@@ -79,7 +136,10 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    phase=`trade_${trade}_offer`;await approved(maker.prepareOffer(),input.password,'protocol-messaging-confirm');
    const before=(await published()).length;await approved(maker.publish('offer'),input.password);const offer=(await published())[before]!;check(offer,'offer_not_published');
    const firstDigest=bytesToHex(sha256(offer));await approved(maker.publish('offer'),input.password);check(bytesToHex(sha256((await published())[before+1]!))===firstDigest,'offer_retry_changed');
-   maker.listen();await request('/fixture/await-listener');const connect=peer.owned_leader_continuation_connect(offer,BigInt(Math.floor(Date.now()/1000)));await inject([connect]);
+   if(trade===0)await foregroundPublicationChecks(maker,firstDigest);
+   maker.listen();await request('/fixture/await-listener');
+   if(trade===0){await foregroundListenerChecks(maker,firstDigest);maker.listen();await request('/fixture/await-listener');}
+   const connect=peer.owned_leader_continuation_connect(offer,BigInt(Math.floor(Date.now()/1000)));await inject([connect]);
    await wait(()=>maker!.view().connects.length===1,'connect_not_authenticated');await maker.stopListening();
    phase=`trade_${trade}_ack`;await approved(maker.answerConnect(maker.view().connects[0]!.digest32),input.password);const ackStart=(await published()).length;
    await approved(maker.publish('ack'),input.password);const ack=(await published())[ackStart]!;check(ack,'ack_not_published');
@@ -114,6 +174,6 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
   await new Promise(resolve=>setTimeout(resolve,100));check(!closed&&nativeFrees===beforeFree,'physical_close_not_joined');await request('/fixture/release-close');await closing;maker=undefined;
   check(nativeFrees>beforeFree,'native_not_freed_after_terminal');properties.push('Real wallet lock stopped the original owner immediately; native free and close completion waited for actual delayed WebSocket termination.');
   check(walletSigns===0,'wallet_funding_signature');const stats=await request('/fixture/stats') as {fundingPosts:number;refundPosts:number};check(stats.fundingPosts===0&&stats.refundPosts===0,'unexpected_funding');
-  phase='complete';return{schema:1,properties,passwordApprovals,walletSigns,platformStorage:{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false}};
- }finally{await maker?.close();walletKeystore.lock();Transaction.prototype.signIdx=originalSign;native.PlatformOwnedJournal.prototype.free=free;}
+  phase='complete';return{schema:1,properties,passwordApprovals,walletSigns,platformStorage:{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false},nativeLifecycle:{initializations:nativeInitializations,offerPreparations:nativeOfferPreparations,frees:nativeFrees,trustedDomBlurs,browserSocketCloses}};
+ }finally{await maker?.close();walletKeystore.lock();Transaction.prototype.signIdx=originalSign;native.PlatformOwnedJournal.prototype.free=free;native.PlatformOwnedJournal.prototype.initialize=initializeOwner;native.PlatformOwnedJournal.prototype.prepareOfferOnce=prepareOffer;window.removeEventListener('blur',observeBlur);if(ownSocketAdd)Object.defineProperty(WebSocket.prototype,'addEventListener',ownSocketAdd);else delete (WebSocket.prototype as unknown as Record<string,unknown>).addEventListener;}
 }

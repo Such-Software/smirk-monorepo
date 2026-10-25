@@ -1,12 +1,129 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir, lstat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, lstat, mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 import {validateExports} from '../../../scripts/basicswap-funded-leader-wasm.mjs';
+// Chromium's default Playwright focus emulation suppresses real DOM blur. This
+// runner alone attaches to its own empty browser with the public noDefaults API.
+// Isolation/resource switches match the reviewed installed Chromium defaults;
+// only the owned profile and loopback CDP port replace the default debug pipe.
+const focusChromiumArguments = Object.freeze([
+  "--disable-field-trial-config",
+  "--disable-background-networking",
+  "--disable-background-timer-throttling",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-back-forward-cache",
+  "--disable-breakpad",
+  "--disable-client-side-phishing-detection",
+  "--disable-component-extensions-with-background-pages",
+  "--disable-component-update",
+  "--no-default-browser-check",
+  "--disable-default-apps",
+  "--disable-dev-shm-usage",
+  "--disable-edgeupdater",
+  "--disable-extensions",
+  "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,BoundaryEventDispatchTracksNodeRemoval,DestroyProfileOnBrowserClose,DialMediaRouteProvider,GlobalMediaControls,HttpsUpgrades,LensOverlay,MediaRouter,PaintHolding,ThirdPartyStoragePartitioning,Translate,AutoDeElevate,RenderDocument,OptimizationHints,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion",
+  "--enable-features=CDPScreenshotNewSurface",
+  "--allow-pre-commit-input",
+  "--disable-hang-monitor",
+  "--disable-ipc-flooding-protection",
+  "--disable-popup-blocking",
+  "--disable-prompt-on-repost",
+  "--disable-renderer-backgrounding",
+  "--force-color-profile=srgb",
+  "--metrics-recording-only",
+  "--no-first-run",
+  "--password-store=basic",
+  "--use-mock-keychain",
+  "--no-service-autorun",
+  "--export-tagged-pdf",
+  "--disable-search-engine-choice-screen",
+  "--unsafely-disable-devtools-self-xss-warnings",
+  "--edge-skip-compat-layer-relaunch",
+  "--disable-infobars",
+  "--disable-search-engine-choice-screen",
+  "--disable-sync",
+  "--enable-unsafe-swiftshader",
+  "--headless",
+  "--hide-scrollbars",
+  "--mute-audio",
+  "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+  "--no-sandbox"
+]);
+export function chromiumFocusArguments(profile) {
+ if(typeof profile!=='string'||!isAbsolute(profile)||resolve(profile)!==profile||!profile.startsWith(join(tmpdir(),'smirk-maker-focus-'))||profile.includes('\0'))throw Error('Owned temporary Chromium profile required');
+ return [...focusChromiumArguments,`--user-data-dir=${profile}`,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','about:blank'];
+}
+export function ownedChromiumEndpoint(bytes) {
+ if(typeof bytes!=='string'||bytes.length>256)throw Error('Owned Chromium endpoint is malformed');
+ const match=/^([1-9][0-9]{0,4})\n(\/devtools\/browser\/[a-f0-9-]{1,64})\n?$/.exec(bytes);
+ if(!match||Number(match[1])>65535)throw Error('Owned Chromium endpoint is malformed');
+ return `ws://127.0.0.1:${match[1]}${match[2]}`;
+}
+const delay=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+const deadline=async(work,milliseconds,label)=>{
+ let timer;try{return await Promise.race([Promise.resolve().then(work),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),milliseconds);})]);}
+ finally{clearTimeout(timer);}
+};
+export async function withChromiumNativeFocus(chromium, work) {
+ if(!['darwin','linux'].includes(process.platform))throw Error('Owned Chromium process-group cleanup requires Darwin or Linux');
+ const profile=await mkdtemp(join(tmpdir(),'smirk-maker-focus-'));let child,browser,launchError,cleanupPromise;
+ const groupAlive=()=>{
+  if(!child?.pid)return false;
+  try{process.kill(-child.pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}
+ };
+ const drain=()=>cleanupPromise??=(async()=>{
+  if(browser){
+   try{await deadline(async()=>{const session=await browser.newBrowserCDPSession();await session.send('Browser.close');},3000,'Owned Chromium CDP close timed out');}
+   catch{/* The owned process group below also covers failed or disconnected CDP. */}
+  }
+  // A detached child is the leader of this newly owned process group. Never
+  // signal a reused unrelated PID after its entire group has disappeared.
+  for(const signal of ['SIGTERM','SIGKILL']){
+   if(!groupAlive())break;
+   try{process.kill(-child.pid,signal);}catch(error){if(error.code!=='ESRCH')throw error;}
+   const until=performance.now()+2000;while(groupAlive()&&performance.now()<until)await delay(25);
+  }
+  if(groupAlive())throw Error('Owned Chromium process group did not terminate; private profile retained');
+  if(browser)await deadline(()=>browser.close(),1000,'Owned Chromium disconnect timed out').catch(()=>{});
+  await rm(profile,{recursive:true,force:true,maxRetries:2});
+ })();
+ const interrupt=signal=>{process.exitCode=signal==='SIGINT'?130:143;void drain().catch(error=>{console.error(error.message);});};
+ const onInterrupt=()=>interrupt('SIGINT'),onTerminate=()=>interrupt('SIGTERM');
+ process.on('SIGINT',onInterrupt);process.on('SIGTERM',onTerminate);
+ try {
+  const executable=chromium.executablePath();
+  if(!isAbsolute(executable))throw Error('Installed Chromium executable unavailable');
+  child=spawn(executable,chromiumFocusArguments(profile),{stdio:['ignore','ignore','ignore'],detached:true});
+  child.once('error',error=>{launchError=error;});
+  let endpoint;
+  const until=performance.now()+10000;
+  while(performance.now()<until){
+   if(launchError)throw new Error('Owned Chromium launch failed',{cause:launchError});
+   if(child.exitCode!==null||child.signalCode!==null)throw Error('Owned Chromium exited before CDP admission');
+   try{endpoint=ownedChromiumEndpoint(await readFile(join(profile,'DevToolsActivePort'),'utf8'));break;}
+   catch(error){if(error.code!=='ENOENT')throw error;}
+   await delay(25);
+  }
+  if(!endpoint)throw Error('Owned Chromium CDP endpoint did not become ready');
+  browser=await chromium.connectOverCDP(endpoint,{noDefaults:true,timeout:10000});
+  const contexts=browser.contexts();if(contexts.length!==1)throw Error('Owned Chromium default context unavailable');
+  const context=contexts[0];context.setDefaultTimeout(30000);
+  if(context.serviceWorkers().length)throw Error('New owned Chromium unexpectedly has service workers');
+  // noDefaults leaves media/download defaults untouched. Fixed route hooks and
+  // worker-src none admit only the reviewed fixture before any navigation.
+  return await work(context);
+ } finally {
+  try{await drain();}finally{process.removeListener('SIGINT',onInterrupt);process.removeListener('SIGTERM',onTerminate);}
+ }
+}
+
 export function admit(args, env=process.env) {
   if(args.length!==10||args[0]!=='--pkg'||args[2]!=='--peer-pkg'||args[4]!=='--wallet-pkg'||args[6]!=='--out'||args[8]!=='--browser'||!['chromium','firefox'].includes(args[9]))throw Error('Exact product, peer, wallet, new output and supported browser required');
   const paths=[args[1],args[3],args[5],args[7]];
@@ -21,7 +138,7 @@ export function admitExports(product,peer) {
 }
 export function allowedRequest(value, origin) {
   try {const base=new URL(origin),url=new URL(value);return base.protocol==='http:'&&['127.0.0.1','[::1]'].includes(base.hostname)&&!base.username&&!base.password&&!base.search&&!base.hash&&
-    url.origin===base.origin&&!url.username&&!url.password&&!url.search&&!url.hash&&['/','/fixture.js','/swap_core_bg.wasm','/counterparty_core_bg.wasm','/smirk_wasm_bg.wasm','/fixture/control','/fixture/stats','/fixture/events','/fixture/last-ltc','/fixture/incoming','/fixture/inventory','/fixture/await-listener','/fixture/pause-close','/fixture/release-close',
+    url.origin===base.origin&&!url.username&&!url.password&&!url.search&&!url.hash&&['/','/fixture.js','/swap_core_bg.wasm','/counterparty_core_bg.wasm','/smirk_wasm_bg.wasm','/fixture/control','/fixture/stats','/fixture/events','/fixture/last-ltc','/fixture/foreground-away','/fixture/foreground-back','/fixture/focus-target','/fixture/incoming','/fixture/inventory','/fixture/await-listener','/fixture/pause-close','/fixture/release-close',
     '/api/v1/capabilities','/api/v1/wallet/utxo/utxos','/api/v1/wallet/utxo/balance','/api/v1/wallet/utxo/fee','/api/v1/wallet/utxo/ltc_evidence','/api/v1/wallet/utxo/broadcast',
     '/api/v1/wallet/lws/wow_watch','/api/v1/wallet/lws/wow_evidence','/api/v1/wallet/lws/random_outs','/api/v1/wallet/lws/submit_tx'].includes(url.pathname);
   }catch{return false;}
@@ -46,7 +163,7 @@ admitExports(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)
  WebAssembly.Module.exports(await WebAssembly.compile(admitted.counterpartyWasm)).map(value=>value.name));
 const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');const ledgerSource=await readFile(ledger,'utf8');const activation=common.activateLedgerFixture(ledgerSource,ledger);
 const driver=join(root,'packages/e2e/fixtures/native-maker-session.ts');
-const built=await build({absWorkingDir:root,stdin:{contents:`import{run,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);if(error instanceof Error&&new Set(["fixture_password", "fixture_route_refused", "control_missing", "password_control_missing", "fixture_event_shape", "fixture_event_bound", "wallet_artifact", "ledger_open", "ledger_read", "ledger_reservation_missing", "offer_not_published", "offer_retry_changed", "connect_not_authenticated", "ack_not_published", "bid_not_collected", "accept_batch_missing", "accept_batch_not_submitted", "msg3_not_authenticated", "native_settlement_missing", "retained_catalog_missing", "retained_store_missing", "backend_aba_revived", "physical_close_not_joined", "native_not_freed_after_terminal", "wallet_funding_signature", "unexpected_funding"]).has(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.makerSessionFixture={run:input=>perform(()=>run(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+const built=await build({absWorkingDir:root,stdin:{contents:`import{run,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);if(error instanceof Error&&new Set(["fixture_password", "fixture_route_refused", "control_missing", "password_control_missing", "fixture_event_shape", "fixture_event_bound", "wallet_artifact", "ledger_open", "ledger_read", "ledger_reservation_missing", "offer_not_published", "offer_retry_changed", "connect_not_authenticated", "ack_not_published", "bid_not_collected", "accept_batch_missing", "accept_batch_not_submitted", "msg3_not_authenticated", "native_settlement_missing", "retained_catalog_missing", "retained_store_missing", "backend_aba_revived", "physical_close_not_joined", "native_not_freed_after_terminal", "wallet_funding_signature", "unexpected_funding", "factory_terms_missing", "factory_password_missing", "factory_cancel_not_settled", "factory_cancel_exposed_actor", "factory_cancel_prompt_retained", "foreground_wallet_replaced", "foreground_original_actor_replaced", "foreground_password_missing", "foreground_dom_blur_missing", "foreground_pause_missing", "foreground_password_not_canceled", "foreground_canceled_publication_sent", "foreground_focus_not_restored", "foreground_focus_resumed_automatically", "foreground_focus_started_io", "foreground_offer_identity_changed", "foreground_resume_sent_without_approval", "foreground_cached_retry_changed", "foreground_selected_listener_missing", "foreground_resume_before_terminal", "foreground_browser_close_missing"]).has(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.makerSessionFixture={run:input=>perform(()=>run(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
@@ -72,12 +189,15 @@ const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
 const {admitted,built,source,activation,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
 await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance},null,2)+'\n');
 await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
-const subscriptions=new Map();let paused=[];
+const subscriptions=new Map();let paused=[],foregroundPage;
 let state;const reset=()=>{state={fundingUnknown:false,refundUnknown:false,fundingPosts:0,refundPosts:0,watchPosts:0,wowPosts:0,capabilitiesReads:0,ltcReads:0,relayConnections:0,events:[],headers:new Map(),wireDigests:[],fundingWire:undefined,ltc:undefined};};reset();
 const send=(res,status,value)=>{const bytes=typeof value==='string'?value:JSON.stringify(value);res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json','Cache-Control':'no-store'});res.end(bytes);};
 const server=createServer(async(req,res)=>{try{
  const path=req.url;
- if(req.method==='GET'&&path==='/'){res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':`default-src 'none';script-src 'self' 'wasm-unsafe-eval';style-src 'unsafe-inline';connect-src 'self' ws://127.0.0.1:${server.address().port}`});res.end('<script type="module" src="/fixture.js"></script>');return;}
+ if(req.method==='GET'&&path==='/'){res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':`default-src 'none';worker-src 'none';script-src 'self' 'wasm-unsafe-eval';style-src 'unsafe-inline';connect-src 'self' ws://127.0.0.1:${server.address().port}`});res.end('<script type="module" src="/fixture.js"></script>');return;}
+ if(req.method==='GET'&&path==='/fixture/focus-target'){res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':"default-src 'none'"});res.end('<title>Focus test control</title><p>Temporary focus target</p>');return;}
+ if(req.method==='GET'&&path==='/fixture/foreground-away'){foregroundPage??=await activePage.context().newPage();await foregroundPage.goto(origin+'/fixture/focus-target');await foregroundPage.bringToFront();send(res,200,{ok:true});return;}
+ if(req.method==='GET'&&path==='/fixture/foreground-back'){await activePage.bringToFront();send(res,200,{ok:true});return;}
  if(req.method==='GET'&&path==='/fixture.js'){res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'});res.end(built.outputFiles[0].contents);return;}
  if(req.method==='GET'&&['/swap_core_bg.wasm','/counterparty_core_bg.wasm','/smirk_wasm_bg.wasm'].includes(path)){res.writeHead(200,{'Content-Type':'application/wasm','Cache-Control':'no-store'});res.end(path.startsWith('/swap_')?admitted.wasm:path.startsWith('/counterparty_')?admitted.counterpartyWasm:admitted.walletWasm);return;}
  if(req.method==='GET'&&path==='/api/v1/capabilities'){state.capabilitiesReads++;const features={native_ltc_evidence:true,native_wow_evidence:true};if(state.capabilityMode==='watch-missing-ltc')delete features.native_ltc_evidence;if(state.capabilityMode==='watch-false-wow')features.native_wow_evidence=false;send(res,200,{features});return;}
@@ -133,7 +253,8 @@ ws.on('connection',socket=>{state.relayConnections++;subscriptions.set(socket,ne
 await bounded(new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
 let password=randomBytes(32).toString('hex'),activePage,blocked=0;const started=performance.now();
 try{
- const result=await withProfile(options.browser==='chromium'?chromium:firefox,async(context)=>{
+ const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work):work=>withProfile(firefox,work);
+ const result=await profileRunner(async(context)=>{
   let pageError='none';try{
    if(typeof context.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');
    await context.routeWebSocket(url=>url.href!==relay,route=>{blocked++;route.close();});
@@ -143,13 +264,13 @@ try{
    const browser=await page.evaluate(()=>navigator.userAgent);
    const expected=await bounded(page.evaluate(input=>makerSessionFixture.run(input),{password,relay}),'genuine original Session maker',240000);
    assert.equal(expected.schema,1);assert.deepEqual(expected.platformStorage,{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false});assert.equal(expected.walletSigns,0);assert.ok(expected.passwordApprovals>0);assert.equal(blocked,0);
-   return{ok:true,mode:'genuine-maker-session',platform:process.platform,node:process.version,browser,engine:'headless ephemeral '+options.browser,actualWalletKeystore:true,actualChromeLocalStorageWrapper:true,platformStorage:expected.platformStorage,actualIndexedDB:true,actualNativeOwner:true,shippingProductActor:true,separateSyntheticCounterparty:true,actualSessionFactory:true,loopbackOnly:true,blocked,properties:expected.properties,passwordApprovals:expected.passwordApprovals,walletSigns:expected.walletSigns,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};
+   return{ok:true,mode:'genuine-maker-session',platform:process.platform,node:process.version,browser,engine:'headless ephemeral '+options.browser,chromiumFocusMode:options.browser==='chromium'?'owned-loopback-cdp-noDefaults':'not-applicable',actualWalletKeystore:true,actualChromeLocalStorageWrapper:true,platformStorage:expected.platformStorage,actualIndexedDB:true,actualNativeOwner:true,shippingProductActor:true,separateSyntheticCounterparty:true,actualSessionFactory:true,loopbackOnly:true,blocked,properties:expected.properties,passwordApprovals:expected.passwordApprovals,nativeLifecycle:expected.nativeLifecycle,walletSigns:expected.walletSigns,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};
   }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.makerSessionFixture?.phase()??'before_fixture',failure:globalThis.makerSessionFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return{ok:false,mode:'genuine-maker-session',phase,pageError,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
  });
  await writeReport(q+'/case.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
  if(!result.ok)throw Error('Genuine original Session maker qualification refused');
  for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await readArtifacts()).manifest,admitted.manifest);
- await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Fundless synthetic peer and selected-node source only','One focused original Session maker flow, not canonical11','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
+ await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Fundless synthetic peer and selected-node source only','One focused original Session maker/foreground flow, not canonical11','Foreground covers actual DOM blur and cancellation, not an elapsed30second publication grant-timeout claim','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
 }finally{password='';for(const socket of paused)socket._socket.resume();for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();
