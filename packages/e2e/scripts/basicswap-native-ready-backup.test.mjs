@@ -252,3 +252,114 @@ test('case association uses the wallet store namespace and rejects the native pr
     { ...bundle, components: { settlement: { namespace32: hash('another wallet store') } } },
   ]) assert.throws(() => assertReadyBackupCaseIdentity(changed), error => projectReadyBackupRefusal(error).cause === 'fixture-guard:archive-association');
 });
+
+// Actual private transfer code with inert pages only, never native/export/restore authority.
+async function privateHandoffSource() {
+  const sourcePath = new URL('./basicswap-native-ready-backup.mjs', import.meta.url);
+  let source = await readFile(sourcePath, 'utf8');
+  source = source.replace(/from (['"])(\.[^'"]+)\1/g, (_all, _quote, path) => 'from ' + JSON.stringify(new URL(path, sourcePath).href));
+  const directory = await mkdtemp(join(tmpdir(), 'ready-handoff-source-')), path = join(directory, 'source.mjs');
+  await writeFile(path, source + '\nexport {createReadyBackupHandoff as __handoff,completeReadyBackupRecovery as __complete};\n');
+  try { return { api: await import(pathToFileURL(path).href), close: () => rm(directory, {recursive:true}) }; }
+  catch (error) { await rm(directory,{recursive:true}); throw error; }
+}
+function inertHandoff() {
+  const origin='http://127.0.0.1:12345',context={},frame={url:()=>origin+'/'};let callback,url=origin+'/';
+  const page={mainFrame:()=>frame,context:()=>context,url:()=>url,async exposeBinding(_name,work){callback=work;}};
+  const walletWasm=Buffer.from('public inert wallet module bytes'),prepared={walletWasm,recoveryAlgorithm:'BasicSwap/LTC-WOW/leader-settlement/v1',native:{metadata:{buildSourceCommit:'1'.repeat(40),sourceManifestSha256:hash('native inputs'),wasmSha256:expected.productWasmDigest32,moduleSha256:hash('product glue')}}};
+  const restore={caseId:hash('case'),descriptorDigest32:hash('descriptor'),metadataDigest32:hash('metadata'),backendUrl:origin+'/api/v1',apiStyle:'namespaced',
+    source:{sourceCommit40:prepared.native.metadata.buildSourceCommit,nativeInputsDigest32:prepared.native.metadata.sourceManifestSha256,
+      productWasmDigest32:prepared.native.metadata.wasmSha256,productGlueDigest32:prepared.native.metadata.moduleSha256,walletWasmDigest32:hash(walletWasm),algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'}};
+  const archive=Buffer.from('public inert encrypted archive label'),summary={...result(),archiveDigest32:hash(archive),archiveBytes:archive.length,descriptorDigest32:restore.descriptorDigest32,metadataDigest32:restore.metadataDigest32,walletWasmDigest32:hash(walletWasm)};
+  const payload=()=>({archive:Array.from(archive),archiveDigest32:hash(archive),expected:structuredClone(restore)});
+  return {page,context,frame,origin,prepared,restore,archive,summary,payload,source:()=>({page,context,frame}),call:(source,payload)=>callback(source,payload),setUrl:value=>{url=value;}};
+}
+const handoffDeferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const handoffTurn=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('fixed one-use binding requires its exact page/frame/context/origin before copying',async()=>{
+ const f=await privateHandoffSource();
+ try{
+  for(const wrong of ['page','frame','context','origin']){
+   const h=inertHandoff(),owner=f.api.__handoff(h.page,h.context,h.origin,h.prepared);await owner.install();
+   const source=h.source();if(wrong==='origin')h.setUrl(h.origin+'/?foreign');else source[wrong]={};
+   let payloadRead=false;const hostile={get archive(){payloadRead=true;throw Error('inert diagnostic canary');}};
+   await assert.rejects(h.call(source,hostile));assert.equal(payloadRead,false);owner.retireSource();
+   await assert.rejects(owner.consume(h.summary,Buffer.alloc(32),async()=>assert.fail('no payload after refusal')));owner.close();
+  }
+ }finally{await f.close();}
+});
+
+test('handoff copies ciphertext once, wipes serialization, retains no getter and consumes once after source retirement',async()=>{
+ const f=await privateHandoffSource();
+ try{
+  const h=inertHandoff(),owner=f.api.__handoff(h.page,h.context,h.origin,h.prepared);await owner.install();const serialized=h.payload();
+  await h.call(h.source(),serialized);assert(serialized.archive.every(byte=>byte===0));assert.equal('archive' in owner,false);
+  await assert.rejects(owner.consume(h.summary,Buffer.alloc(32),async()=>assert.fail('source is still active')));
+  owner.retireSource();let held;
+  await owner.consume(h.summary,Buffer.alloc(32),async payload=>{held=payload.archive;assert.equal(hash(held),h.summary.archiveDigest32);assert(Object.isFrozen(payload.expected));assert(Object.isFrozen(payload.expected.source));assert.equal('seed' in payload,false);});
+  assert(held.every(byte=>byte===0));await assert.rejects(owner.consume(h.summary,Buffer.alloc(32),async()=>assert.fail('no second consumption')));owner.close();
+ }finally{await f.close();}
+});
+
+test('duplicate, malformed, oversized or changed handoff data poisons the transfer without raw diagnostics',async()=>{
+ const f=await privateHandoffSource();
+ try{
+  for(const mode of ['duplicate','sparse','oversized','byte','digest','descriptor','source','backend','extra']){
+   const h=inertHandoff(),owner=f.api.__handoff(h.page,h.context,h.origin,h.prepared);await owner.install();const value=h.payload();
+   if(mode==='duplicate')await h.call(h.source(),h.payload());
+   if(mode==='sparse')value.archive=new Array(2);
+   if(mode==='oversized')value.archive=new Array(32*1024*1024+1);
+   if(mode==='byte')value.archive[0]=256;
+   if(mode==='digest')value.archiveDigest32=hash('changed');
+   if(mode==='descriptor')value.expected.metadataDigest32='inert diagnostic canary';
+   if(mode==='source')value.expected.source.productGlueDigest32=hash('foreign');
+   if(mode==='backend')value.expected.backendUrl='https://example.invalid/';
+   if(mode==='extra')value.unadmitted='inert diagnostic canary';
+   await assert.rejects(h.call(h.source(),value),error=>!String(error).includes('inert diagnostic canary'));
+   owner.retireSource();await assert.rejects(owner.consume(h.summary,Buffer.alloc(32),async()=>assert.fail('failed transfer unusable')));owner.close();
+  }
+ }finally{await f.close();}
+});
+
+test('producer terminal and source check precede consumption; all failures wipe buffers and retain falsy primary',async()=>{
+ const f=await privateHandoffSource();
+ try{
+  const h=inertHandoff(),owner=f.api.__handoff(h.page,h.context,h.origin,h.prepared);await owner.install();await h.call(h.source(),h.payload());
+  const terminal=handoffDeferred(),passwordBytes=randomBytes(32),order=[];let consumed=false;
+  const recovery={handoff:owner,passwordBytes};
+  const completed=f.api.__complete(recovery,async()=>{await terminal.promise;owner.retireSource();order.push('producer-terminal');return {status:'passed',result:h.summary};},async()=>{order.push('source-check');},async()=>{consumed=true;order.push('consume');});
+  await handoffTurn();assert.equal(consumed,false);terminal.resolve();await completed;
+  assert.deepEqual(order,['producer-terminal','source-check','consume','source-check']);assert(passwordBytes.every(byte=>byte===0));
+  for(const mode of ['producer','source','consumer','close']){
+   const value=inertHandoff(),transfer=f.api.__handoff(value.page,value.context,value.origin,value.prepared);await transfer.install();await value.call(value.source(),value.payload());transfer.retireSource();
+   const bytes=randomBytes(32),cleanup=Object.freeze({cause:'inert cleanup'});let calls=0;
+   const wrapped={consume:(...args)=>transfer.consume(...args),close(){transfer.close();if(mode==='close')throw cleanup;}};
+   await assert.rejects(f.api.__complete({handoff:wrapped,passwordBytes:bytes},async()=>{if(mode==='producer')throw undefined;return {status:'passed',result:value.summary};},async()=>{if(mode==='source')throw undefined;},async()=>{calls++;if(mode==='consumer')throw undefined;}),error=>error instanceof AggregateError&&error.errors[0]===(mode==='close'?cleanup:undefined));
+   assert(bytes.every(byte=>byte===0));assert.equal(calls,mode==='producer'||mode==='source'?0:1);
+   await assert.rejects(transfer.consume(value.summary,bytes,async()=>assert.fail('no payload after failure')));
+  }
+ }finally{await f.close();}
+});
+
+
+test('a valid-looking but different archive association is consumed and wiped without retry',async()=>{
+ const f=await privateHandoffSource();
+ try{
+  const h=inertHandoff(),owner=f.api.__handoff(h.page,h.context,h.origin,h.prepared);await owner.install();await h.call(h.source(),h.payload());owner.retireSource();
+  await assert.rejects(owner.consume({...h.summary,descriptorDigest32:hash('other descriptor')},Buffer.alloc(32),async()=>assert.fail('wrong association')));
+  await assert.rejects(owner.consume(h.summary,Buffer.alloc(32),async()=>assert.fail('mismatch cannot retry')));owner.close();
+ }finally{await f.close();}
+});
+
+test('actual fixture transfer helper wipes its owned serialization after a rejected fixed binding',async()=>{
+ const fixture=new URL('../fixtures/native-ready-backup.ts',import.meta.url);const {build}=await import('esbuild');
+ const compiled=await build({stdin:{contents:`export {handoffReadyBackupRecovery as handoff} from ${JSON.stringify(fixture.pathname)};`,loader:'ts',resolveDir:tmpdir()},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,logLevel:'silent',
+  plugins:[{name:'pure-actual-fixture-handoff',setup(builder){builder.onResolve({filter:/.*/},args=>args.importer===fixture.pathname?{path:args.path,external:true,sideEffects:false}:undefined);builder.onLoad({filter:/native-ready-backup\.ts$/},async args=>({contents:await readFile(args.path,'utf8')+'\nexport {handoffReadyBackupRecovery};',loader:'ts'}));}}]});
+ assert(Object.values(compiled.metafile.outputs).every(value=>value.imports.length===0));
+ const {handoff}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+ const old=Object.getOwnPropertyDescriptor(globalThis,'__smirkReadyBackupRecovery');let serialized;const archive=Buffer.from('public inert encrypted bytes');
+ Object.defineProperty(globalThis,'__smirkReadyBackupRecovery',{configurable:true,value:async payload=>{serialized=payload.archive;throw undefined;}});
+ try{let caught=false;try{await handoff(archive,hash(archive),{});}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert(serialized.every(byte=>byte===0));assert.equal(archive.toString(),'public inert encrypted bytes');}
+ finally{archive.fill(0);if(old)Object.defineProperty(globalThis,'__smirkReadyBackupRecovery',old);else delete globalThis.__smirkReadyBackupRecovery;}
+});

@@ -1,6 +1,8 @@
 /// <reference path="../../extension/src/popup/protocol-owner-wasm.d.ts" />
 /// <reference path="../../extension/src/popup/native-swap-product-config.d.ts" />
-/** One synthetic original-maker export. Ciphertext and decoded components never leave this module. */
+/** One synthetic original-maker export. Decoded components never leave this module; only the explicit recovery entry transfers ciphertext. */
+import type { NativeSettlementRestoreExpected } from '../../core/dist/swaps/basicswap/settlement-restore.js';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { NativeSettlementBackupRefusal } from '../../core/dist/swaps/basicswap/settlement-backup.js';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
@@ -12,7 +14,7 @@ import { settlementCaseId } from '../../core/dist/swaps/basicswap/settlement-rec
 
 const backupRefusalLabels = ["address_book", "association", "authentication", "bounds", "capacity", "capture", "catalog_association", "catalog_index", "changed_between_passes", "ciphertext", "digest", "effects", "encoding", "encrypted_keystore", "envelope", "header", "integer", "key_order", "keystore_missing", "keystore_presence", "keystore_undefined", "latch", "ledger", "metadata", "released_child", "retirement", "schema", "settlement_association", "settlement_index", "source", "u64", "wallet_changed", "wallet_identity"] as const;
 const backupRefusalCauses = new Set<string>(backupRefusalLabels);
-const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked"] as const;
+const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable"] as const;
 type FixtureGuard = typeof fixtureGuardLabels[number];
 const fixtureGuardCauses = new Set<string>(fixtureGuardLabels);
 const fixtureFailures = new WeakMap<object, FixtureGuard>();
@@ -119,7 +121,17 @@ export interface ReadyBackupSummary {
   originalProduct: true; firstWatchAcknowledged: true; archiveAuthenticated: true; unsignedReservation: true;
   observedWalletFundingSigns: 0; forbiddenFinancialRequests: 0; privilegedChromeStorage: false;
 }
-export async function runReadyBackup(input: { password: string; relay: string; backend: string }): Promise<ReadyBackupSummary> {
+type ReadyBackupInput = { password: string; relay: string; backend: string };
+export function runReadyBackup(input: ReadyBackupInput): Promise<ReadyBackupSummary> { return produceReadyBackup(input, false); }
+export function runReadyBackupRecovery(input: ReadyBackupInput): Promise<ReadyBackupSummary> { return produceReadyBackup(input, true); }
+async function handoffReadyBackupRecovery(archive: Uint8Array, archiveDigest32: string, expected: NativeSettlementRestoreExpected): Promise<void> {
+  const binding = Object.getOwnPropertyDescriptor(globalThis, '__smirkReadyBackupRecovery');
+  check(binding && 'value' in binding && typeof binding.value === 'function', 'handoff-unavailable');
+  const serialized = Array.from(archive);
+  try { await binding!.value({ archive: serialized, archiveDigest32, expected }); }
+  finally { serialized.fill(0); }
+}
+async function produceReadyBackup(input: ReadyBackupInput, recovery: boolean): Promise<ReadyBackupSummary> {
   check(!attempted, 'one-attempt-only'); attempted = true;
   check(input && Reflect.ownKeys(input).length === 3 && Object.keys(input).every(key => ['password', 'relay', 'backend'].includes(key)), 'closed-input');
   check(typeof input.password === 'string' && /^[0-9a-f]{64}$/.test(input.password) && input.backend === location.origin + '/api/v1'
@@ -208,7 +220,7 @@ export async function runReadyBackup(input: { password: string; relay: string; b
     const metadata = backupMetadata(JSON.parse(settlement.metadata())); check(metadata.watchAcknowledged && !metadata.fundingObserved && metadata.effects.every(row => row.state === 'prepared' && row.attempts === 0), 'not-prefunding');
     phase = 'export-request'; archive = await approved(settlement.exportReadyBackup(),
       [{ control: 'settlement-approve', title: 'Save swap recovery backup', passwordDescription: 'Create the encrypted recovery backup for this swap.' }]);
-    phase = 'export-returned'; check(archive instanceof Uint8Array && archive.byteLength > 0 && archive.byteLength <= 32 * 1024 * 1024, 'archive-bounds');
+    phase = 'export-returned'; check(archive instanceof Uint8Array && archive.byteLength > 0 && archive.byteLength <= MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, 'archive-bounds');
     phase = 'archive-open'; codec = await walletKeystore.captureNativeSettlementBackupCodec(wallet); decoded = await codec.open(archive); codec.assertCurrent(); current();
     const bundle = decoded as Awaited<ReturnType<typeof codec.open>>, descriptor = JSON.parse(bundle.selected.descriptorJson);
     phase = 'archive-association'; assertReadyBackupCaseIdentity(bundle); check(bundle.fingerprint === wallet.fingerprint && canonicalJson(bundle.nativeMetadata) === canonicalJson(metadata) && descriptor.session32 === metadata.session32 && descriptor.graphDigest32 === metadata.graphDigest32
@@ -222,6 +234,15 @@ export async function runReadyBackup(input: { password: string; relay: string; b
       metadataDigest32: bytesToHex(sha256(new TextEncoder().encode(canonicalJson(metadata)))), descriptorDigest32: bundle.selected.descriptorDigest32,
       productWasmDigest32: bundle.source.productWasmDigest32, walletWasmDigest32: bundle.source.walletWasmDigest32, originalProduct: true, firstWatchAcknowledged: true, archiveAuthenticated: true,
       unsignedReservation: true, observedWalletFundingSigns: 0, forbiddenFinancialRequests: 0, privilegedChromeStorage: false };
+    if (recovery) {
+      phase = 'archive-handoff';
+      const expected: NativeSettlementRestoreExpected = Object.freeze({ caseId: bundle.selected.caseId,
+        descriptorDigest32: bundle.selected.descriptorDigest32, source: Object.freeze({ ...bundle.source }),
+        metadataDigest32: summary.metadataDigest32, backendUrl: input.backend, apiStyle: 'namespaced' });
+      await handoffReadyBackupRecovery(archive, summary.archiveDigest32, expected);
+      current(); check(canonicalJson(backupMetadata(JSON.parse(settlement.metadata()))) === canonicalJson(metadata), 'metadata-changed');
+      check(signs === 0, 'financial-effect');
+    }
   } catch (error) { primaryCaught = true; primary = error;
     const safe = projectReadyBackupRefusal(error); lastCause = safe.cause; lastCauseDigest32 = safe.causeDigest32;
   }
