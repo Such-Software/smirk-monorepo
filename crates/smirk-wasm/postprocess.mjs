@@ -1,34 +1,10 @@
 #!/usr/bin/env node
-// Post-process the wasm-bindgen no-modules output:
-//
-// 1. wasm-bindgen 0.2.95+ emits `require("env")` placeholders for any
-//    WASM imports that come from C dependencies (libsecp256k1-zkp, in
-//    our case). These are never resolvable at runtime: in a browser
-//    `require` is undefined; in Node they'd throw MODULE_NOT_FOUND.
-//    Per crates/secp256k1zkp/wasm-sysroot/README.md, the C functions
-//    declared (malloc/free/calloc/abort/fprintf) are not exercised by
-//    Grin's bulletproof/Pedersen/aggsig code paths; they only need to
-//    satisfy the WASM import table at instantiate time so the module
-//    loads. We replace the broken `require("env")` calls with a single
-//    stub object whose entries are no-op functions.
-//
-// 2. Append `export { wasm_bindgen };` so `@smirk/wasm` can import the
-//    IIFE-bound symbol as a plain ES module export.
-//
-// Run automatically by `make wasm` and `crates/smirk-wasm/build.sh`.
-
+// Source-owned postprocessing for the pinned wasm-bindgen no-modules grammar.
+// The observer exposes compiled-code identity only, never an instance or memory.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const target = join(here, 'pkg', 'smirk_wasm.js');
-
-let src = readFileSync(target, 'utf8');
-
-// (1) Replace `const importN = require("env");` lines with a single stub.
-// These C functions are not exercised in our codepaths but must be
-// callable so WebAssembly.instantiate doesn't throw a LinkError.
 const envStub = `\
 const __smirk_env_stub = {
     malloc: () => { throw new Error('smirk-wasm: env.malloc invoked unexpectedly'); },
@@ -55,30 +31,67 @@ const import4 = __smirk_env_stub;
 const import5 = __smirk_env_stub;
 `;
 
-// Replace any `const importN = require("env");` block(s) if present.
-// Once `crates/smirk-wasm/src/wasm_libc_shim.rs` (added 2026-05-14)
-// resolves libsecp256k1-zkp's malloc/free/etc. via Rust shims, the
-// wasm-bindgen output stops emitting these `env` imports entirely
-// and this replace becomes a no-op; that's fine, the env-stub
-// isn't needed anymore. We only error if we see require("env") but
-// the replace fails to consume it (would indicate a regex / output
-// format change we'd want to know about).
-if (src.includes('require("env")')) {
-  const beforeReplace = src;
-  src = src.replace(
-    /(?:\s+const import\d+ = require\("env"\);)+/,
-    '\n' + envStub.replace(/\n/g, '\n    '),
-  );
-  if (src === beforeReplace) {
-    console.error('postprocess: saw `require("env")` but the replace pattern did not match.');
-    process.exit(1);
+
+const declaration = '    let wasmModule, wasmInstance, wasm;';
+const finalize = '    function __wbg_finalize_init(instance, module) {\n';
+const start = '        wasm.__wbindgen_start();\n';
+const returns = '    return Object.assign(__wbg_init, { initSync }, exports);';
+const state = `    // Smirk readonly initialized module observer v1.
+    let __smirk_wasm_init_generation = 0n;
+    let __smirk_wasm_init_ready = false;
+`;
+const attempt = `        __smirk_wasm_init_ready = false;
+        __smirk_wasm_init_generation += 1n;
+`;
+const ready = '        __smirk_wasm_init_ready = true;\n';
+const observer = `    Object.defineProperty(__wbg_init, '__smirkReadInitializedModule', {
+        configurable: false,
+        enumerable: false,
+        writable: false,
+        value: function () {
+            return Object.freeze({ module: wasmModule,
+                generation: __smirk_wasm_init_generation, ready: __smirk_wasm_init_ready });
+        }
+    });
+`;
+function count(source, needle) { return source.split(needle).length - 1; }
+function unique(source, needle, label) {
+  if (count(source, needle) !== 1) throw new Error(`postprocess: unsupported ${label} grammar`);
+}
+
+/** Pure transform for generated public glue; no module initialization or I/O. */
+export function postprocessNoModules(source) {
+  if (typeof source !== 'string' || source.includes('\r')) throw new Error('postprocess: unsupported source encoding');
+  let src = source;
+  if (src.includes('require("env")')) {
+    const before = src;
+    src = src.replace(/(?:\s+const import\d+ = require\("env"\);)+/, '\n' + envStub.replace(/\n/g, '\n    '));
+    if (src === before || src.includes('require("env")')) throw new Error('postprocess: unsupported env import grammar');
   }
+  unique(src, declaration, 'module declaration');
+  unique(src, finalize, 'finalize'); unique(src, start, 'start'); unique(src, returns, 'export return');
+  const instrumented = src.includes('__smirkReadInitializedModule') || src.includes('__smirk_wasm_init_');
+  if (instrumented) {
+    unique(src, state + declaration, 'observer state');
+    unique(src, finalize + attempt, 'observer attempt');
+    unique(src, start + ready, 'observer readiness');
+    unique(src, observer + returns, 'readonly observer');
+    unique(src, '__smirkReadInitializedModule', 'observer name');
+  } else {
+    src = src.replace(declaration, state + declaration)
+      .replace(finalize, finalize + attempt)
+      .replace(start, start + ready)
+      .replace(returns, observer + returns);
+  }
+  const esm = 'export { wasm_bindgen };';
+  if (!src.includes(esm)) src += '\n' + esm + '\n';
+  unique(src, esm, 'ES module export');
+  return src;
 }
 
-// (2) Append ESM export shim if not already present.
-if (!src.includes('export { wasm_bindgen };')) {
-  src += '\nexport { wasm_bindgen };\n';
+// Existing CLI target and build entry points remain unchanged.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const target = join(dirname(fileURLToPath(import.meta.url)), 'pkg', 'smirk_wasm.js');
+  writeFileSync(target, postprocessNoModules(readFileSync(target, 'utf8')));
+  console.log('postprocess: patched env imports, readonly module observer and ESM export.');
 }
-
-writeFileSync(target, src);
-console.log('postprocess: patched env imports and added ESM export.');
