@@ -29,6 +29,9 @@ export function allowedAppRequest(value, origin, files) {
  } catch { return false; }
 }
 
+export function appPublicFieldsMatch(actual, expected) {
+ return Object.entries(expected).every(([field, value]) => typeof value === 'string' && actual[field] === value);
+}
 export function appHandoffFailure(error) {
  const message = error instanceof Error ? error.message : '';
  const found = /^(page|locator|browserContext)\.(evaluate|bringToFront|click|fill|waitFor|isEnabled|count|goto):/.exec(message);
@@ -171,7 +174,7 @@ async function runAppMode(prepared, configuration, options, password) {
  const { nativeSwapIntent } = await tsImport(pathToFileURL(join(root, 'packages/extension/src/popup/native-swap-intent.ts')).href, import.meta.url);
  const { bounded } = await import('./basicswap-protocol-storage.mjs');
  const files = configuration.files;
- let context, publicSlot = null, target, openingTarget = false, sourcePage, handoffAtFailure = null, issuerRefusalObserved = false, retiring = false, blocked = 0, broadcasts = 0, events = [], relayConnections = 0;
+ let context, publicSlot = null, target, openingTarget = false, sourcePage, handoffAtFailure = null, publicAdoption = null, issuerRefusalObserved = false, retiring = false, blocked = 0, broadcasts = 0, events = [], relayConnections = 0;
  let closeRequests = 0, keyRequests = 0, publicRequests = 0;
  const controls = createAppControlHolds();
  const hold = async (name, response) => { if (retiring) throw Error('app_fixture_hold_unavailable'); const token = controls.enter(name); response.once('finish', token.finish); response.once('close', token.finish); await token.wait; };
@@ -276,11 +279,22 @@ async function runAppMode(prepared, configuration, options, password) {
    phase = 'app_handoff_source_entry'; page = await startPage(true); sourcePage = page; await openPeer(page); await publicDraft(page, relay); controls.arm('public'); const publicBefore = publicRequests, issuerBefore = await app(page, 'stats');
    phase = 'app_handoff_issuer_pending_write'; await page.getByTestId('native-maker-persistent').click(); await until(() => publicRequests > publicBefore, 'app_public_write_not_held'); await app(page, 'contextAba'); release('public'); phase = 'app_handoff_issuer_refusal'; await until(async () => (await app(page, 'stats')).publicWritesCompleted > issuerBefore.publicWritesCompleted, 'app_issuer_write_not_completed'); const issuerAfter = await app(page, 'stats'); assert.equal(issuerAfter.publicWriteEpochChanged, true); assert.equal(issuerAfter.publicTabRequests, issuerBefore.publicTabRequests); issuerRefusalObserved = true; assert.equal(target, undefined); assert.equal((await app(page, 'stats')).initializations, 0);
    phase = 'app_handoff_fresh_public_review'; await publicDraft(page, relay); phase = 'app_handoff_fresh_request'; await page.getByTestId('native-maker-persistent').click(); await until(() => Boolean(target), 'app_persistent_target_missing'); phase = 'app_handoff_target_boot'; await target.bringToFront(); await target.getByTestId('lockscreen-root').waitFor();
-   assert.equal((await app(target, 'stats')).initializations, 0);
+   if ((await app(target, 'stats')).initializations !== 0) throw Error('app_target_unexpected_actor');
+   const expectedPublic = { sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', offerSeconds: '600', relays: relay };
+   const publicPayload = { ...publicSlot.intent.draft, relays: publicSlot.intent.draft.relays.join('\n') };
+   publicAdoption = { payloadFields: Object.fromEntries(Object.entries(expectedPublic).map(([key, value]) => [key, publicPayload[key] === value])), payloadMatches: appPublicFieldsMatch(publicPayload, expectedPublic), payloadLockMatches: publicPayload.lockSeconds === '172800', domMatches: false, actorCount: 0 };
+   if (!publicAdoption.payloadMatches || !publicAdoption.payloadLockMatches) throw Error('app_handoff_public_payload_mismatch');
    phase = 'app_handoff_target_normal_unlock'; await fill(target, 'lockscreen-password-input', password); await target.getByTestId('lockscreen-unlock-btn').click();
    await until(async () => (await app(target, 'stats')).fullCustody, 'app_target_full_unlock_missing'); await target.getByTestId('native-swap-route').waitFor(); phase = 'app_handoff_public_adoption';
-   assert.equal(await target.getByTestId('native-draft-sendLtc').inputValue(), '0.002'); assert.equal((await app(target, 'stats')).initializations, 0);
-   properties.push('Issuer API A-B-A completes its public write but creates no tab; a separate explicit current-form review/request reaches a locked target whose genuine full unlock adopts only public preferences and creates no actor.'); pageStats.push(await app(target, 'stats'));
+   await until(async () => {
+    const current = await app(target, 'stats'); publicAdoption.actorCount = current.initializations;
+    if (current.initializations !== 0) throw Error('app_target_unexpected_actor');
+    const fields = {}; for (const field of Object.keys(expectedPublic)) fields[field] = await target.getByTestId('native-draft-' + field).inputValue();
+    publicAdoption.domFields = Object.fromEntries(Object.entries(expectedPublic).map(([key, value]) => [key, fields[key] === value])); publicAdoption.domMatches = appPublicFieldsMatch(fields, expectedPublic);
+    return publicAdoption.domMatches && !new URL(target.url()).searchParams.has('nativeIntent');
+   }, 'app_handoff_public_draft_not_adopted');
+   const adoptedTarget = await app(target, 'stats'); publicAdoption.actorCount = adoptedTarget.initializations; if (adoptedTarget.initializations !== 0) throw Error('app_target_unexpected_actor');
+   properties.push('Issuer API A-B-A completes its public write but creates no tab; a separate explicit current-form review/request reaches a locked target whose genuine full unlock adopts only public preferences and creates no actor.'); pageStats.push(adoptedTarget);
    await target.close(); if (!page.isClosed()) await page.close();
    // A separate legitimate public entry isolates the target revocation negative
    // from the completed normal handoff. Never restore a canceled nonce.
@@ -296,13 +310,13 @@ async function runAppMode(prepared, configuration, options, password) {
    properties.push('A separate fresh public target refuses real API A-B-A during its held encrypted-keystore read, retains no full custody or native actor, and does not retry or restore its public intent.');
    await target.close(); if (!page.isClosed()) await page.close();
   };
-  await withChromiumNativeFocus(chromium, owned => bounded(execute(owned).catch(error => { handoffAtFailure = { publicRequests, keyRequests, issuerRefusalObserved, sourceClosed: sourcePage?.isClosed() ?? null, targetCreated: Boolean(target), targetClosed: target?.isClosed() ?? null, targetIntentPresent: target && !target.isClosed() ? new URL(target.url()).searchParams.has('nativeIntent') : null }; throw error; }), 'genuine actual App UI', 240000));
+  await withChromiumNativeFocus(chromium, owned => bounded(execute(owned).catch(error => { handoffAtFailure = { publicRequests, keyRequests, issuerRefusalObserved, publicAdoption, sourceClosed: sourcePage?.isClosed() ?? null, targetCreated: Boolean(target), targetClosed: target?.isClosed() ?? null, targetIntentPresent: target && !target.isClosed() ? new URL(target.url()).searchParams.has('nativeIntent') : null }; throw error; }), 'genuine actual App UI', 240000));
   assert.equal(blocked, 0); assert.equal(broadcasts, 0); assert.ok(pageStats.every(value => value.walletSigns === 0)); prepared.assertArtifacts();
   for (const row of configuration.source) assert.equal(hash(await readFile(row.path)), row.sha256, 'Actual App input changed during runtime');
   return { schema: 1, ok: true, mode: configuration.name, platform: process.platform, node: process.version, browser: 'headless full Chromium with public noDefaults attachment',
    actualAppEntry: true, actualWalletKeystore: true, actualProductActor: configuration.positive, syntheticWarmBootstrap: true,
    platformStorage: { local: 'indexeddb-backed-e2e-adapter', session: 'RAM plus fixed public-preference loopback slot', privilegedChromeStorage: false },
-   declaredLedgerOverlay: configuration.activation, controlledCloseReturnDelay: configuration.positive, properties, pageStats,
+   declaredLedgerOverlay: configuration.activation, controlledCloseReturnDelay: configuration.positive, publicAdoption, properties, pageStats,
    blocked, broadcasts, relayConnections, deliveredEventCount: events.length, elapsedMonotonicMs: Math.floor(performance.now() - started) };
  } catch (error) {
   runtimeFailed = true;

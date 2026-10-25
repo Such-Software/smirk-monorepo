@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admit, allowedAppRequest, admitCoreIdentity, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
+import { admit, allowedAppRequest, admitCoreIdentity, appPublicFieldsMatch, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
 const input = () => ['--admission','/private/tmp/admission.json','--admission-sha','a'.repeat(64),'--wallet-pkg','/private/tmp/wallet-pkg','--out','/private/tmp/new-app-output','--browser','chromium'];
 test('actual-App driver requires explicit admitted inputs and no unqualified browser or override',()=>{
  assert.equal(admit(input(),{}).browser,'chromium');
@@ -83,4 +83,10 @@ test('handoff diagnostics emit fixed operation and reason without exception cont
  const value=appHandoffFailure(new Error('locator.click: Target page, context or browser has been closed\nPrivate call log is omitted'));
  assert.equal(value.operation,'locator.click');assert.equal(value.reason,'target-closed');assert.ok(!JSON.stringify(value).includes('Private'));
  assert.equal(appHandoffFailure(new Error('unexpected contents')).operation,'unknown');assert.equal(appHandoffFailure(new Error('page.evaluate: app_fixture_control_refused')).reason,'fixed-control-refused');
+});
+
+test('public adoption requires every expected current field, not only route presence or one amount',()=>{
+ const expected={sendLtc:'0.002',receiveWow:'0.02',feeLtc:'1',feeWow:'0.0004',offerSeconds:'600',relays:'ws://127.0.0.1:19100/relay'};
+ assert.equal(appPublicFieldsMatch({...expected},expected),true);assert.equal(appPublicFieldsMatch({},expected),false);
+ for(const field of Object.keys(expected))assert.equal(appPublicFieldsMatch({...expected,[field]:''},expected),false);
 });
