@@ -1,4 +1,4 @@
-import { initializeWithArtifactDigest, MAX_WALLET_WASM_ARTIFACT_BYTES } from '@smirk/wasm';
+import { initializeWithArtifactDigest, joinExistingWalletWasmInitialization, MAX_WALLET_WASM_ARTIFACT_BYTES } from '@smirk/wasm';
 
 /** Existing lazy, single-flight wallet initialization. No import-time asset or wallet I/O. */
 let wasmInitPromise: Promise<void> | null = null;
@@ -77,6 +77,8 @@ export function ensureWasmInit(): Promise<void> {
   if (!wasmInitPromise) {
     // Publish before runtime URL resolution/fetch or any potentially reentrant browser callback.
     wasmInitPromise = Promise.resolve().then(async () => {
+      const existing = joinExistingWalletWasmInitialization();
+      if (existing) { await existing; return; }
       await initializeWithArtifactDigest(await localWalletArtifact());
     });
   }

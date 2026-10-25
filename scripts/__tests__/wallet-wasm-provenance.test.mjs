@@ -173,3 +173,45 @@ test('getter performs no compile, instantiate, fetch or initialization, and boun
     assert.equal(f.api.walletWasmArtifactDigest().state, 'ready'); assert.equal(f.api.walletWasmArtifactDigest().state, 'ready'); assert.equal(forbidden, false);
   } finally { Object.assign(WebAssembly, { compile: original.compile, instantiate: original.instantiate }); globalThis.fetch = original.fetch; await f.close(); }
 });
+
+
+test('readonly initializer join returns the original owner flight and completed legacy stays untracked', async () => {
+  for (const observer of [false, true]) {
+    const f = await fixture({ observer }), gate = deferred();
+    try {
+      assert.equal(f.api.joinExistingWalletWasmInitialization(), undefined);
+      assert.throws(() => f.api.joinExistingWalletWasmInitialization(moduleBytes(20)));
+      const first = f.api.initialize(gate.promise); assert.equal(f.api.joinExistingWalletWasmInitialization(), first);
+      gate.resolve(moduleBytes(20)); await first;
+      const before = f.api.walletWasmArtifactDigest(); assert.equal(before.state, 'unknown');
+      await f.api.joinExistingWalletWasmInitialization(); assert.deepEqual(f.api.walletWasmArtifactDigest(), before);
+      assert.equal(before.cause, observer ? 'untracked-initialization' : 'observer-unavailable');
+    } finally { gate.resolve(moduleBytes(20)); await f.close(); }
+  }
+});
+
+test('failed existing flight is the same rejection, and an unsuccessful module is never ready', async () => {
+  const f = await fixture(); let reject; const pending = new Promise((_resolve, no) => { reject = no; });
+  const cause = new Error('Synthetic initialization refusal');
+  try {
+    const first = f.api.initialize(pending); assert.equal(f.api.joinExistingWalletWasmInitialization(), first);
+    const outcome = assert.rejects(first, error => error === cause); reject(cause); await outcome;
+    assert.equal(f.api.joinExistingWalletWasmInitialization(), undefined);
+    await assert.rejects(f.api.initializeWithArtifactDigest(moduleBytes(21, true)));
+    assert.equal(f.api.joinExistingWalletWasmInitialization(), undefined);
+  } finally { reject(cause); await f.close(); }
+});
+
+test('validated raw readiness can be reused readonly without initializing or upgrading provenance', async () => {
+  const f = await fixture(), cold = await fixture({ observer: false });
+  const original = { compile: WebAssembly.compile, instantiate: WebAssembly.instantiate, fetch: globalThis.fetch };
+  try {
+    f.api.__raw.initSync({ module: moduleBytes(22) }); cold.api.__raw.initSync({ module: moduleBytes(23) });
+    const before = f.api.walletWasmArtifactDigest();
+    for (const name of ['compile', 'instantiate']) WebAssembly[name] = () => { throw new Error('Readonly join produced a module'); };
+    globalThis.fetch = () => { throw new Error('Readonly join fetched an asset'); };
+    await f.api.joinExistingWalletWasmInitialization();
+    assert.deepEqual(f.api.walletWasmArtifactDigest(), before); assert.equal(before.cause, 'untracked-initialization');
+    assert.equal(cold.api.joinExistingWalletWasmInitialization(), undefined);
+  } finally { Object.assign(WebAssembly, { compile: original.compile, instantiate: original.instantiate }); globalThis.fetch = original.fetch; await f.close(); await cold.close(); }
+});

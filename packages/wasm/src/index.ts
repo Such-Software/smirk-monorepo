@@ -82,6 +82,14 @@ export function walletWasmArtifactDigest(): WalletWasmArtifactDigest {
   return unknown(actual.ready ? 'untracked-initialization' : 'uninitialized');
 }
 
+/** Join an existing initializer without creating or upgrading module provenance. */
+export function joinExistingWalletWasmInitialization(): Promise<void> | undefined {
+  if (arguments.length !== 0) throw new Error('Wallet WASM initialization join accepts no arguments.');
+  if (initialization) return initialization;
+  if (initialized || moduleIdentity()?.ready) return Promise.resolve();
+  return undefined;
+}
+
 function copyArtifactBytes(input: BufferSource): ArrayBuffer {
   try {
     const view = input instanceof ArrayBuffer ? new Uint8Array(input)
