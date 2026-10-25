@@ -1,0 +1,191 @@
+/// <reference path="../../extension/src/popup/protocol-owner-wasm.d.ts" />
+/// <reference path="../../extension/src/popup/native-swap-product-config.d.ts" />
+/** One synthetic original-maker export. Ciphertext and decoded components never leave this module. */
+import { authoritativeChromeStorage } from './authoritative-chrome-storage';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha256';
+import type { NativeMakerCoordinator } from '../../extension/src/popup/native-maker-coordinator';
+import type { OwnedSettlementHandle } from '../../extension/src/popup/protocol-owner';
+
+const check = (value: unknown, cause: string): void => { if (!value) throw new Error(cause); };
+let attempted = false, phase = 'not-started', lastCause = 'none';
+const ownerCauses = new Set(['arguments', 'backend', 'wallet', 'clock', 'foreground', 'capability', 'password', 'canceled', 'busy', 'storage', 'retirement', 'artifact', 'height', 'fee', 'origin', 'deadline', 'destination']);
+export const diagnostic = (): Readonly<{phase:string;cause:string}> => Object.freeze({phase,cause:lastCause});
+export const currentPhase = (): string => phase;
+const wait = async (predicate: () => boolean, signal: AbortSignal, cause: string): Promise<void> => {
+  const deadline = performance.now() + 20_000;
+  while (!predicate()) { check(!signal.aborted && performance.now() < deadline, cause); await new Promise(resolve => setTimeout(resolve, 5)); }
+};
+const controls = ['protocol-owner-confirm', 'protocol-messaging-confirm', 'protocol-stage-confirm', 'protocol-leader-confirm', 'settlement-approve'];
+interface Prompt { control: string; title: string; passwordDescription: string }
+/** Observe rejection immediately, cancel prompt waits, and never interact with a busy verifier twice. */
+export async function approveReadyBackupOperation<T>(work: Promise<T>, password: string, prompts: readonly Prompt[]): Promise<T> {
+  const stopped = new AbortController(); let rejected = false, failure: unknown, settled = false;
+  void work.then(() => { settled = true; }, error => { rejected = true; failure = error; settled = true; stopped.abort(); });
+  try {
+    for (const prompt of prompts) {
+      await wait(() => !!document.querySelector(`[data-testid="${prompt.control}"]`) || settled, stopped.signal, 'confirmation-missing');
+      if (rejected) throw failure; check(!settled, 'confirmation-bypassed');
+      const present = controls.filter(id => document.querySelector(`[data-testid="${id}"]`));
+      check(present.length === 1 && present[0] === prompt.control, 'unexpected-confirmation');
+      const button = document.querySelector<HTMLButtonElement>(`[data-testid="${prompt.control}"]`)!;
+      check(button.closest('[role="dialog"]')?.querySelector('h2')?.textContent === prompt.title, 'confirmation-action-mismatch'); button.click();
+      await wait(() => !!document.querySelector('[data-testid="operation-password"]') || settled, stopped.signal, 'password-missing');
+      if (rejected) throw failure; check(!settled, 'password-bypassed');
+      const input = document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;
+      check(!input.disabled && input.closest('form')?.querySelector('p')?.textContent === prompt.passwordDescription, 'password-action-mismatch');
+      input.value = password; input.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (rejected) throw failure; check(!settled, 'password-bypassed');
+      const confirm = document.querySelector<HTMLButtonElement>('[data-testid="operation-password-confirm"]'); check(confirm && !confirm.disabled, 'password-not-ready'); confirm!.click();
+      await wait(() => !document.querySelector('[data-testid="operation-password"]') || settled, stopped.signal, 'password-not-terminal');
+      if (rejected) throw failure;
+    }
+    return await work;
+  } finally { stopped.abort(); }
+}
+function platform(): void {
+  const listeners = new Set<(changes: Record<string, unknown>, area: string) => void>();
+  const emit = (keys: string[], area: string) => { for (const fn of [...listeners]) fn(Object.fromEntries(keys.map(key => [key, {}])), area); };
+  const local = authoritativeChromeStorage('smirk-ready-backup-e2e-local-v1', keys => emit(keys, 'local')).area;
+  const ram = new Map<string, unknown>();
+  const session = { async get(key: string) { return ram.has(key) ? { [key]: structuredClone(ram.get(key)) } : {}; },
+    async set(values: Record<string, unknown>) { for (const [key, value] of Object.entries(values)) ram.set(key, structuredClone(value)); emit(Object.keys(values), 'session'); },
+    async remove(key: string) { ram.delete(key); emit([key], 'session'); } };
+  Object.assign(globalThis, { chrome: { runtime: { getURL: (path: string) => new URL('/' + path, location.origin).href },
+    storage: { local, session, onChanged: { addListener: (fn: never) => listeners.add(fn), removeListener: (fn: never) => listeners.delete(fn) } } } });
+}
+async function request(path: string, body?: unknown): Promise<unknown> {
+  const response = await fetch(path, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store' });
+  check(response.ok, 'fixture-route-refused'); return response.json();
+}
+async function events(): Promise<Uint8Array[]> {
+  const values = await request('/fixture/events'); check(Array.isArray(values) && values.length <= 16, 'event-bound');
+  return (values as string[]).map(value => { check(typeof value === 'string' && value.length <= 72 * 1024, 'event-bound'); return new TextEncoder().encode(value); });
+}
+async function incoming(wires: readonly Uint8Array[]): Promise<void> {
+  await request('/fixture/incoming', { events: wires.map(wire => new TextDecoder('utf-8', { fatal: true }).decode(wire)) });
+}
+function wipe(value: unknown): void { if (value instanceof Uint8Array) value.fill(0); else if (value && typeof value === 'object') for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) if ('value' in descriptor) wipe(descriptor.value); }
+const stage = (title: string, passwordDescription: string): Prompt => ({ control: 'protocol-stage-confirm', title, passwordDescription });
+export interface ReadyBackupSummary {
+  schema: 1; kind: 'synthetic-ready-backup'; state: 'authenticated-prefunding-export'; archiveDigest32: string; archiveBytes: number;
+  metadataDigest32: string; descriptorDigest32: string; productWasmDigest32: string; walletWasmDigest32: string;
+  originalProduct: true; firstWatchAcknowledged: true; archiveAuthenticated: true; unsignedReservation: true;
+  observedWalletFundingSigns: 0; forbiddenFinancialRequests: 0; privilegedChromeStorage: false;
+}
+export async function runReadyBackup(input: { password: string; relay: string; backend: string }): Promise<ReadyBackupSummary> {
+  check(!attempted, 'one-attempt-only'); attempted = true;
+  check(input && Reflect.ownKeys(input).length === 3 && Object.keys(input).every(key => ['password', 'relay', 'backend'].includes(key)), 'closed-input');
+  check(typeof input.password === 'string' && /^[0-9a-f]{64}$/.test(input.password) && input.backend === location.origin + '/api/v1'
+    && input.relay === location.origin.replace('http:', 'ws:') + '/relay' && location.hostname === '127.0.0.1', 'fixed-loopback-input');
+  platform();
+  const { ensureWasmInit } = await import('../../extension/src/popup/wasm-init'); await ensureWasmInit();
+  const { walletWasmArtifactDigest } = await import('@smirk/wasm'); const walletProof = walletWasmArtifactDigest(); check(walletProof.state === 'ready', 'wallet-untracked');
+  const { configuration } = await import('@smirk/internal/native-swap-product-config'); check(configuration.enabled, 'product-unadmitted');
+  // This alias is exclusively the separate, admitted fixture counterparty instance.
+  // @ts-expect-error test-only peer alias has no shipping selector.
+  const peer = await import('@smirk/internal/ready-backup-peer') as { default(input: unknown): Promise<unknown>; owned_messaging_discovery(): string;
+    owned_leader_continuation_connect(wire: Uint8Array, now: bigint): Uint8Array; owned_leader_continuation_bid(wire: Uint8Array, now: bigint): Uint8Array[];
+    owned_leader_continuation_msg3(frames: Uint8Array[], graph: Uint8Array, destination: Uint8Array, now: bigint): Uint8Array };
+  const peerResponse = await fetch('/peer/swap_core_bg.wasm', { cache: 'no-store' }); check(peerResponse.ok, 'peer-unavailable'); await peer.default({ module_or_path: await peerResponse.arrayBuffer() });
+  const { storage, walletKeystore } = await import('../../extension/src/popup/singletons');
+  const { generateMnemonicPhrase, api, writeBackendConfig, chainProviders, SmirkUtxoProvider, SmirkLwsProvider } = await import('@smirk/core');
+  const { ensureSessionSecrets } = await import('../../extension/src/popup/session-signing');
+  const { createNativeMaker } = await import('../../extension/src/popup/protocol-owner');
+  const { backupMetadata, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM } = await import('@smirk/core/internal/wallet-authority');
+  const { settlementCaseId } = await import('../../core/dist/swaps/basicswap/settlement-record.js');
+  const { LTC_LEDGER_DB } = await import('../../core/dist/payments/utxo-spend-ledger.js');
+  const { Address, OutScript, Transaction } = await import('@scure/btc-signer'); const originalSign = Transaction.prototype.signIdx; let signs = 0;
+  Transaction.prototype.signIdx = function (...args: Parameters<typeof originalSign>) { signs++; return originalSign.apply(this, args); };
+  let maker: NativeMakerCoordinator | undefined, settlement: OwnedSettlementHandle | undefined;
+  let codec: Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>> | undefined;
+  let archive: Uint8Array | undefined, decoded: unknown, primary: unknown, primaryCaught = false, summary: ReadyBackupSummary | undefined;
+  const cleanupFailures: unknown[] = [], controller = new AbortController(), pending = new Set<Promise<unknown>>();
+  const approved = <T>(work: Promise<T>, prompts: readonly Prompt[]): Promise<T> => { pending.add(work); void work.then(() => pending.delete(work), () => pending.delete(work)); return approveReadyBackupOperation(work, input.password, prompts); };
+  const dialog = (work: Promise<unknown>, prompts: readonly Prompt[]) => approved(work, prompts);
+  try {
+  phase = 'wallet';
+  const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: input.password, iterations: 1000 });
+  const generation = walletKeystore.captureSessionGeneration();
+  const current = () => { walletKeystore.assertUnlockedWallet(wallet); check(walletKeystore.getUnlocked() === wallet && walletKeystore.captureSessionGeneration() === generation, 'wallet-changed'); };
+    await ensureSessionSecrets(wallet); const config = { url: input.backend, apiStyle: 'namespaced' as const, chosenAt: Date.now() };
+    api.setBaseUrl(config.url); api.setWalletApiStyle(config.apiStyle); await writeBackendConfig(storage, config);
+    chainProviders.setUtxo('ltc', new SmirkUtxoProvider('ltc', api)); chainProviders.setLws('wow', new SmirkLwsProvider('wow', api));
+    await walletKeystore.installLtcSpendLedger(wallet); await storage.set('smirk.security.operation-password.v1', { requirePasswordForSends: true, requirePasswordForSigning: true });
+    const now = Math.floor(Date.now() / 1000), deadline = Math.min(now + 1800, wallet.sessionExpiresAtMs === undefined ? now + 1800 : Math.floor(wallet.sessionExpiresAtMs / 1000)); check(deadline - now >= 720, 'wallet-headroom');
+    const proposal = { protocol_version: '7', coin_from: '3', coin_to: '9', amount_from: '101000', amount_to: '50000000000', min_bid_amount: '101000', time_valid: '600', lock_type: '2', lock_value: '172800', swap_type: '5', message_nets: 'nostr', fee_from: '1000', fee_to: '260000000', deadline: String(deadline) };
+    phase = 'factory'; maker = await approved(createNativeMaker(proposal, [input.relay], peer.owned_messaging_discovery(), controller.signal),
+      [{ control: 'protocol-owner-confirm', title: 'Approve offer terms', passwordDescription: 'Initialize a local journal for the confirmed offer terms.' }]);
+    phase = 'offer'; await dialog(maker.prepareOffer(), [{ control: 'protocol-messaging-confirm', title: 'Prepare offer messages', passwordDescription: 'Prepare one local offer and one matching reply. No messages will be sent.' }]);
+    await dialog(maker.publish('offer'), [stage('Publish the cached offer messages', 'Publish the approved cached offer messages to the selected relays.')]); const offer = (await events())[0]!;
+    maker.listen(); await request('/fixture/listener'); await incoming([peer.owned_leader_continuation_connect(offer, BigInt(Math.floor(Date.now() / 1000)))]);
+    await wait(() => maker!.view().connects.length === 1, controller.signal, 'connect-missing'); await maker.stopListening();
+    phase = 'ack'; await dialog(maker.answerConnect(maker.view().connects[0]!.digest32), [stage('Prepare the matching ACK', 'Prepare one matching local ACK.')]);
+    await dialog(maker.publish('ack'), [stage('Publish the cached ack messages', 'Publish the approved cached ack messages to the selected relays.')]); const ack = (await events())[1]!;
+    maker.listen(); await request('/fixture/listener'); const bid = peer.owned_leader_continuation_bid(ack, BigInt(Math.floor(Date.now() / 1000))); await incoming([bid[4]!, bid[2]!, bid[1]!, bid[3]!, bid[0]!]);
+    await wait(() => maker!.view().bids.some(row => row.state === 'complete-unverified'), controller.signal, 'bid-missing'); await maker.stopListening(); const parent = maker.view().bids[0]!.parentId28; maker.verifyBid(parent);
+    phase = 'leader'; await dialog(maker.prepareLeader(parent), [{ control: 'protocol-leader-confirm', title: 'Prepare local swap graph', passwordDescription: 'Prepare the approved local swap graph. No transaction will be signed or sent.' }]);
+    const ledgerCodec = await walletKeystore.captureLtcLedgerCodec(wallet); let db: IDBDatabase | undefined, graph: string;
+    try {
+      const envelope = await new Promise<Parameters<typeof ledgerCodec.open>[0]>((resolve, reject) => {
+        let finish!: () => void, abandoned = false;
+        const terminal = new Promise<void>(done => { finish = done; }); pending.add(terminal); void terminal.then(() => pending.delete(terminal));
+        let open: IDBOpenDBRequest;
+        try { ledgerCodec.assertCurrent(); open = indexedDB.open(LTC_LEDGER_DB, 1); }
+        catch (error) { finish(); reject(error); return; }
+        open.onerror = () => { finish(); reject(new Error('ledger-open')); };
+        open.onblocked = () => { abandoned = true; reject(new Error('ledger-blocked')); };
+        open.onupgradeneeded = () => { abandoned = true; open.transaction?.abort(); };
+        open.onsuccess = () => {
+          if (abandoned) { open.result.close(); finish(); return; }
+          db = open.result;
+          try { const tx = db.transaction('wallets', 'readonly'), read = tx.objectStore('wallets').get(ledgerCodec.namespace);
+            tx.oncomplete = () => { finish(); resolve(read.result); }; tx.onabort = () => { finish(); reject(new Error('ledger-read')); }; tx.onerror = () => {};
+          } catch (error) { db.close(); finish(); reject(error); }
+        };
+      }); ledgerCodec.assertCurrent(); const rows = ledgerCodec.open(envelope).operations.filter(row => row.protocol);
+      check(rows.length === 1 && rows[0]!.state === 'ReservedUnsigned' && !rows[0]!.attempted && rows[0]!.wire === null && rows[0]!.txid === null, 'reservation-not-unsigned'); graph = rows[0]!.protocol!.association.graph;
+    } finally { db?.close(); }
+    await dialog(maker.enrollRecoveryCatalog(), [stage('Enroll local swap recovery storage', 'Create the local encrypted recovery catalog. This does not enable funding.')]);
+    phase = 'accept'; await dialog(maker.materializeLeader(), [stage('Prepare the matching Accept and proof messages', 'Prepare the original swap messages. No relay will be contacted.')]);
+    await dialog(maker.publish('accept'), [stage('Publish the cached accept messages', 'Publish the approved cached accept messages to the selected relays.')]); const accepts = (await events()).slice(2); check(accepts.length === 5, 'accept-count');
+    check(maker.view().deliveries.every(row => row.outcome === 'submitted'), 'relay-not-acknowledged');
+    const destination = OutScript.encode(Address({ bech32: 'ltc', pubKeyHash: 48, scriptHash: 50, wif: 176 }).decode(wallet.addresses.ltc)).slice(2);
+    const msg3 = peer.owned_leader_continuation_msg3(accepts, hexToBytes(graph!), destination, BigInt(Math.floor(Date.now() / 1000)));
+    maker.listen(); await request('/fixture/listener'); await incoming([msg3]); await wait(() => maker!.view().recoveryReplies.length === 1, controller.signal, 'msg3-missing'); await maker.stopListening();
+    phase = 'ready'; await dialog(maker.prepareRecovery(maker.view().recoveryReplies[0]!.digest32), [stage('Prepare the retained recovery checkpoint', 'Prepare only the original swap recovery checkpoint. Funding remains disabled.')]);
+    await dialog(maker.enrollSettlementStore(), [stage('Create encrypted swap settlement storage', 'Create the encrypted settlement store. No funds will move.')]);
+    phase = 'settlement'; settlement = await approved(maker.prepareSettlement('1000000000'),
+      [stage('Read the WOW sweep fee quote', 'Read the selected WOW fee quote for this exact maker swap.'), { control: 'settlement-approve', title: 'Prepare P2P swap', passwordDescription: 'Prepare this swap and its recovery data. Funding requires a separate approval.' }]);
+    phase = 'watch'; await dialog(settlement.registerWowWatch(), [{ control: 'settlement-approve', title: 'Register swap monitoring', passwordDescription: 'Register swap monitoring' }]);
+    const metadata = backupMetadata(JSON.parse(settlement.metadata())); check(metadata.watchAcknowledged && !metadata.fundingObserved && metadata.effects.every(row => row.state === 'prepared' && row.attempts === 0), 'not-prefunding');
+    phase = 'export'; archive = await approved(settlement.exportReadyBackup(),
+      [{ control: 'settlement-approve', title: 'Save swap recovery backup', passwordDescription: 'Create the encrypted recovery backup for this swap.' }]);
+    check(archive instanceof Uint8Array && archive.byteLength > 0 && archive.byteLength <= 32 * 1024 * 1024, 'archive-bounds');
+    codec = await walletKeystore.captureNativeSettlementBackupCodec(wallet); decoded = await codec.open(archive); codec.assertCurrent(); current();
+    const bundle = decoded as Awaited<ReturnType<typeof codec.open>>, descriptor = JSON.parse(bundle.selected.descriptorJson);
+    check(bundle.fingerprint === wallet.fingerprint && canonicalJson(bundle.nativeMetadata) === canonicalJson(metadata) && descriptor.session32 === metadata.session32 && descriptor.graphDigest32 === metadata.graphDigest32
+      && bundle.selected.caseId === settlementCaseId(descriptor.settlementNamespace32, bundle.selected.descriptorJson) && descriptor.unsignedLockTxid === metadata.unsignedLockTxid && descriptor.readyLocatorId === bundle.selected.locatorId && bytesToHex(sha256(new TextEncoder().encode(bundle.selected.descriptorJson))) === bundle.selected.descriptorDigest32, 'archive-association');
+    const proof = walletWasmArtifactDigest(); check(proof.state === 'ready' && configuration.enabled && bundle.source.productWasmDigest32 === configuration.metadata.wasmSha256
+      && bundle.source.sourceCommit40 === configuration.metadata.buildSourceCommit && bundle.source.nativeInputsDigest32 === configuration.metadata.sourceManifestSha256 && bundle.source.algorithmId === NATIVE_SETTLEMENT_BACKUP_ALGORITHM
+      && bundle.source.productGlueDigest32 === configuration.metadata.moduleSha256 && bundle.source.walletWasmDigest32 === (proof.state === 'ready' ? proof.digest32 : ''), 'archive-source');
+    codec.close(); codec = undefined; current(); check(canonicalJson(backupMetadata(JSON.parse(settlement.metadata()))) === canonicalJson(metadata), 'metadata-changed');
+    const stats = await request('/fixture/stats') as { forbiddenFinancialRequests: number }; check(stats.forbiddenFinancialRequests === 0 && signs === 0, 'financial-effect');
+    summary = { schema: 1, kind: 'synthetic-ready-backup', state: 'authenticated-prefunding-export', archiveDigest32: bytesToHex(sha256(archive)), archiveBytes: archive.byteLength,
+      metadataDigest32: bytesToHex(sha256(new TextEncoder().encode(canonicalJson(metadata)))), descriptorDigest32: bundle.selected.descriptorDigest32,
+      productWasmDigest32: bundle.source.productWasmDigest32, walletWasmDigest32: bundle.source.walletWasmDigest32, originalProduct: true, firstWatchAcknowledged: true, archiveAuthenticated: true,
+      unsignedReservation: true, observedWalletFundingSigns: 0, forbiddenFinancialRequests: 0, privilegedChromeStorage: false };
+  } catch (error) { primaryCaught = true; primary = error;
+    try { const cause = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'cause')?.value : undefined;
+      lastCause = typeof cause === 'string' && ownerCauses.has(cause) ? cause : 'unknown-refusal'; } catch { lastCause = 'unknown-refusal'; }
+  }
+  finally {
+    for (const close of [() => controller.abort(), () => codec?.close(), () => settlement?.close(), () => maker?.close(), () => walletKeystore.lock(),
+      async () => { await Promise.allSettled([...pending]); }, () => { Transaction.prototype.signIdx = originalSign; }, () => archive?.fill(0), () => wipe(decoded)])
+      try { await close(); } catch (error) { cleanupFailures.push(error); }
+    decoded = undefined; archive = undefined;
+  }
+  if (primaryCaught || cleanupFailures.length) throw new AggregateError([...(primaryCaught ? [primary] : []), ...cleanupFailures], 'ready-backup-refused');
+  check(summary, 'summary-missing'); phase = 'complete'; return Object.freeze(summary!);
+}

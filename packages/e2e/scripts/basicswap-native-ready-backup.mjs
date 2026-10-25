@@ -1,0 +1,257 @@
+/** Fixed synthetic original-maker backup producer. Never persists an archive or credential. */
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { constants } from 'node:os';
+import { createRequire } from 'node:module';
+import { readFile, writeFile, mkdir, lstat, realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { admitCoreIdentity } from './basicswap-native-swap-app.mjs';
+import { withChromiumNativeFocus } from './basicswap-native-maker-session.mjs';
+import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
+
+const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const admitted = new WeakSet(), preparations = new WeakSet();
+const stages = new Set(['admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'complete']);
+const errno = new Set(Object.keys(constants.errno));
+class Refusal extends Error { constructor(cause) { super('Ready backup producer refused: ' + cause + '.'); this.cause = cause; } }
+const need = (value, cause) => { if (!value) throw new Refusal(cause); };
+const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const absolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0') && isAbsolute(value) && resolve(value) === value && dirname(value) !== value;
+export function admitReadyBackup(args, env = process.env) {
+  const flags = ['--admission', '--admission-sha', '--peer-pkg', '--wallet-pkg', '--out', '--browser'];
+  need(Array.isArray(args) && args.length === 12 && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
+  const value = { admission: args[1], admissionSha: args[3], peerPkg: args[5], walletPkg: args[7], out: args[9], browser: args[11] };
+  need(hex(value.admissionSha) && value.browser === 'chromium' && [value.admission, value.peerPkg, value.walletPkg, value.out].every(absolute), 'paths-digest-browser');
+  for (const [name, value] of Object.entries(env)) if (value && (name.startsWith('VITE_') || ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH', 'SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].includes(name))) throw new Refusal('execution-override');
+  const dirs = [value.peerPkg, value.walletPkg, value.out];
+  need(dirs.every((a, i) => dirs.every((b, j) => i === j || a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/'))) && !value.admission.startsWith(value.out + '/'), 'overlapping-paths');
+  const result = Object.freeze(value); admitted.add(result); return result;
+}
+export function admitReadyBackupRealms(modules, root = ROOT) {
+  const auxiliary = admitCoreIdentity(modules, root);
+  const wrappers = [...modules].filter(id => /\/packages\/wasm\/(src|dist)\//.test(id));
+  need(wrappers.includes(join(root, 'packages/wasm/dist/index.js')) && wrappers.every(id => id.startsWith(join(root, 'packages/wasm/dist') + '/')), 'one-own-wrapper');
+  need(modules.has(join(root, 'packages/extension/src/popup/protocol-owner.tsx')) && modules.has(join(root, 'packages/extension/src/popup/wasm-init.ts')), 'actual-owner-and-tracked-init');
+  return auxiliary;
+}
+function closed(input, keys) {
+  need(input && typeof input === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(input)), 'result-object');
+  const fields = Object.getOwnPropertyDescriptors(input); need(Reflect.ownKeys(input).length === keys.length && keys.every(key => fields[key] && 'value' in fields[key]), 'result-fields');
+  return Object.fromEntries(keys.map(key => [key, fields[key].value]));
+}
+export function validateReadyBackupSummary(input, expected) {
+  const value = closed(input, ['schema', 'kind', 'state', 'archiveDigest32', 'archiveBytes', 'metadataDigest32', 'descriptorDigest32', 'productWasmDigest32', 'walletWasmDigest32',
+    'originalProduct', 'firstWatchAcknowledged', 'archiveAuthenticated', 'unsignedReservation', 'observedWalletFundingSigns', 'forbiddenFinancialRequests', 'privilegedChromeStorage']);
+  need(value.schema === 1 && value.kind === 'synthetic-ready-backup' && value.state === 'authenticated-prefunding-export' && Number.isSafeInteger(value.archiveBytes) && value.archiveBytes > 0 && value.archiveBytes <= 32 * 1024 * 1024, 'result-state');
+  for (const key of ['archiveDigest32', 'metadataDigest32', 'descriptorDigest32', 'productWasmDigest32', 'walletWasmDigest32']) need(hex(value[key]), 'result-digest');
+  for (const key of ['originalProduct', 'firstWatchAcknowledged', 'archiveAuthenticated', 'unsignedReservation']) need(value[key] === true, 'result-observation');
+  need(value.observedWalletFundingSigns === 0 && value.forbiddenFinancialRequests === 0 && value.privilegedChromeStorage === false
+    && value.productWasmDigest32 === expected.productWasmDigest32 && value.walletWasmDigest32 === expected.walletWasmDigest32, 'result-authority-or-artifact');
+  return Object.freeze(value);
+}
+const routes = new Map([['/', 'GET'], ['/fixture/events', 'GET'], ['/fixture/listener', 'GET'], ['/fixture/stats', 'GET'], ['/fixture/incoming', 'POST'],
+  ['/api/v1/capabilities', 'GET'], ['/api/v1/wallet/heights', 'GET'], ['/api/v1/wallet/utxo/utxos', 'POST'], ['/api/v1/wallet/utxo/balance', 'POST'], ['/api/v1/wallet/utxo/fee', 'POST'],
+  ['/api/v1/wallet/lws/unspent_outs', 'POST'], ['/api/v1/wallet/lws/wow_watch', 'POST'], ['/api/v1/wallet/utxo/ltc_evidence', 'POST']]);
+export function allowedReadyBackupRequest(value, origin, files = new Set(), method = 'GET') {
+  try { const base = new URL(origin), url = new URL(value); return base.protocol === 'http:' && base.hostname === '127.0.0.1' && !base.username && !base.password && url.origin === base.origin
+    && !url.username && !url.password && !url.search && !url.hash && (routes.get(url.pathname) === method || method === 'GET' && files.has(url.pathname)); } catch { return false; }
+}
+export async function retireReadyBackupResources(closers) {
+  const results = await Promise.allSettled(closers.map(close => Promise.resolve().then(close)));
+  const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (failures.length) throw new AggregateError(failures, 'Ready backup retirement refused.');
+}
+/** Context routes are installed before creating the sole owned page. */
+export async function withReadyBackupPage(context, installRoutes, work) {
+  await installRoutes(context);
+  const page = await context.newPage();
+  // The outer focus helper owns bounded physical page/context retirement.
+  return work(page);
+}
+export function isReadyBackupEvent(event) {
+  return event?.kind === 4859 && Array.isArray(event.tags) && event.tags.some(tag => Array.isArray(tag) && tag[0] === 't' && tag[1] === 'bsx');
+}
+const finalDiagnostics = new WeakMap();
+/** Only this finalizer can bind a safe diagnostic to its aggregate. */
+export function readyBackupFailureDiagnostic(error) {
+  return error && typeof error === 'object' && finalDiagnostics.has(error)
+    ? finalDiagnostics.get(error) : Object.freeze([{ stage: 'primary', ...cause(error) }]);
+}
+/** Preserve every caught value while separately retaining closed CLI diagnostics. */
+export async function finalizeReadyBackupReport(report, failures, write) {
+  let writeCaught = false, writeFailure;
+  try { await write(report); } catch (error) { writeCaught = true; writeFailure = error; }
+  const all = [...failures, ...(writeCaught ? [{ stage: 'report-write', error: writeFailure }] : [])];
+  if (all.length) {
+    const failure = new AggregateError(all.map(row => row.error), 'Ready backup work, retirement or report failed.');
+    finalDiagnostics.set(failure, Object.freeze(all.map(row => Object.freeze({
+      stage: ['primary', 'retirement', 'report-write'].includes(row.stage) ? row.stage : 'primary', ...cause(row.error),
+    }))));
+    throw failure;
+  }
+  return report;
+}
+export function syntheticLtcPreflight(body) {
+  need(body && ['lock_txid', 'refund_txid', 'claim_txid'].every(key => hex(body[key])) && ['lock_script_pubkey', 'refund_script_pubkey'].every(key => typeof body[key] === 'string' && /^(?:[0-9a-f]{2}){1,256}$/.test(body[key])), 'ltc-query');
+  need(Object.keys(body).every(key => ['lock_txid', 'refund_txid', 'claim_txid', 'lock_script_pubkey', 'refund_script_pubkey', 'prior_tip_height', 'prior_tip_hash'].includes(key)), 'ltc-query-fields');
+  const headers = []; let previous = Buffer.alloc(32);
+  for (let height = 0; height <= 105; height++) { const raw = Buffer.alloc(80); raw.writeInt32LE(1, 0); previous.copy(raw, 4); raw.writeUInt32LE(10_000 + height * 150, 68); raw.writeUInt32LE(0x1e0ffff0, 72);
+    previous = createHash('sha256').update(createHash('sha256').update(raw).digest()).digest(); headers.push({ height: String(height), hex: raw.toString('hex'), hash: Buffer.from(previous).reverse().toString('hex') }); }
+  let prior = null;
+  if (body.prior_tip_height !== undefined || body.prior_tip_hash !== undefined) { need(typeof body.prior_tip_height === 'string' && /^(0|[1-9][0-9]{0,2})$/.test(body.prior_tip_height), 'ltc-prior'); const row = headers[Number(body.prior_tip_height)]; need(row && row.hash === body.prior_tip_hash, 'ltc-prior'); prior = row; }
+  const tip = headers.at(-1); return { schema_version: 1, source_id: hash('synthetic-selected-source-only'), tip: { height: tip.height, hash: tip.hash, headers: headers.slice(-11).map(({ height, hex }) => ({ height, hex })) },
+    prior_anchor: prior, lock: null, refund: null, claim: null, unspent: { lock: { script_pubkey: body.lock_script_pubkey, rows: [] }, refund: { script_pubkey: body.refund_script_pubkey, rows: [] } } };
+}
+async function boundedFile(path, maximum) {
+  const before = await lstat(path); need(await realpath(path) === path && before.isFile() && !before.isSymbolicLink() && before.nlink === 1 && before.size > 0 && before.size <= maximum, 'bounded-input');
+  const bytes = await readFile(path), after = await lstat(path); need(bytes.length === before.size && before.dev === after.dev && before.ino === after.ino && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs, 'input-changed'); return bytes;
+}
+/** Public artifacts only. This function does not launch a browser or create an archive. */
+export async function prepareReadyBackup(options) {
+  need(admitted.has(options), 'original-options'); admitted.delete(options);
+  try { await lstat(options.out); throw Object.assign(new Refusal('existing-output'), { code: 'EEXIST' }); }
+  catch (error) { if (error?.code !== 'ENOENT') throw error; }
+  const parent = await lstat(dirname(options.out));
+  need(parent.isDirectory() && !parent.isSymbolicLink() && await realpath(dirname(options.out)) === dirname(options.out)
+    && parent.uid === process.getuid?.() && (parent.mode & 0o7777) === 0o700, 'private-canonical-output-parent');
+  await mkdir(options.out, { mode: 0o700 }); // Create-only, after cheap ownership/path refusal.
+  const require = createRequire(import.meta.url), { tsImport } = require('tsx/esm/api'), { build } = require('vite');
+  const { nativeSwapProductPlugin, readNativeProductAdmission, nativeCompileInputs } = await tsImport(pathToFileURL(join(ROOT, 'packages/extension/native-swap-product-plugin.ts')).href, import.meta.url);
+  const common = await import('./basicswap-protocol-owner.mjs');
+  const native = readNativeProductAdmission(options.admission, options.admissionSha);
+  need(native.metadata.selector === 'browser-funded-leader,browser-owned-follower', 'combined-product-required');
+  for (const directory of [options.peerPkg, options.walletPkg]) need(await realpath(directory) === directory && (await lstat(directory)).isDirectory() && !(await lstat(directory)).isSymbolicLink(), 'artifact-directory');
+  const peerJs = await boundedFile(join(options.peerPkg, 'swap_core.js'), 512 * 1024), peerWasm = await boundedFile(join(options.peerPkg, 'swap_core_bg.wasm'), 16 * 1024 * 1024);
+  validateExports('f1-fixture', WebAssembly.Module.exports(new WebAssembly.Module(peerWasm)).map(row => row.name));
+  const admission = JSON.parse(await boundedFile(options.admission, 128 * 1024)), qualificationBytes = await boundedFile(admission.qualification.path, 256 * 1024); need(hash(qualificationBytes) === admission.qualification.sha256, 'peer-qualification');
+  const qualification = JSON.parse(qualificationBytes); const peerRow = qualification.artifacts?.find(row => row.mode === 'fixture');
+  need(peerRow && [ ['swap_core.js', peerJs], ['swap_core_bg.wasm', peerWasm] ].every(([name, bytes]) => peerRow.files?.some(file => file.path === join(options.peerPkg, name) && file.sha256 === hash(bytes) && file.bytes === bytes.length)), 'peer-role-pins');
+  const walletJs = await boundedFile(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024), walletWasm = await boundedFile(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
+  const ledger = join(ROOT, 'packages/core/dist/payments/utxo-spend-ledger.js'), originalLedger = await readFile(ledger, 'utf8'), activation = common.activateLedgerFixture(originalLedger, ledger);
+  const consumed = new Map(), envDir = join(options.out, 'empty-environment'); await mkdir(envDir, { mode: 0o700 }); let transformed = 0;
+  const previous = ['SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].map(key => [key, process.env[key]]);
+  process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha;
+  let output;
+  try {
+    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent', plugins: [nativeSwapProductPlugin(), {
+      name: 'fixed-ready-backup-test-inputs', enforce: 'pre',
+      resolveId(id, importer) {
+        if (id.endsWith('smirk_wasm.js') && importer && resolve(importer) === join(ROOT, 'packages/wasm/dist/index.js')) return '\0ready-backup-wallet';
+        if (id === '@smirk/internal/ready-backup-peer') return '\0ready-backup-peer';
+        if (importer === '\0ready-backup-peer') { if (id === '@smirk/internal/protocol-owner') return join(ROOT, 'packages/extension/src/popup/protocol-owner.tsx');
+          if (id === '@smirk/internal/protocol-bridge-host') return join(ROOT, 'packages/core/dist/swaps/basicswap/protocol-bridge-host.js'); throw new Refusal('peer-binding-import'); } return null;
+      },
+      load(id) { return id === '\0ready-backup-wallet' ? walletJs.toString('utf8') : id === '\0ready-backup-peer' ? peerJs.toString('utf8') : null; },
+      async transform(source, id) {
+        if (id.startsWith(ROOT + '/packages/') && !id.includes('?')) { const bytes = await readFile(id); need(bytes.toString('utf8') === source, 'consumed-source-changed'); consumed.set(id, hash(bytes)); }
+        if (id === ledger) { need(source === originalLedger && transformed++ === 0, 'single-overlay'); return { code: activation.source, map: null }; } return null;
+      },
+      buildStart() { this.emitFile({ type: 'asset', fileName: 'wasm/smirk_wasm_bg.wasm', source: walletWasm }); this.emitFile({ type: 'asset', fileName: 'peer/swap_core_bg.wasm', source: peerWasm }); },
+    }], resolve: { alias: { '@smirk/ui': join(ROOT, 'packages/ui/src/index.ts') } }, esbuild: { jsx: 'automatic', jsxImportSource: 'preact' },
+      build: { outDir: join(options.out, 'bundle'), emptyOutDir: false, minify: false, sourcemap: false, rollupOptions: { input: join(ROOT, 'packages/e2e/fixtures/native-ready-backup.ts'), preserveEntrySignatures: 'strict', output: { entryFileNames: 'backup-fixture.js' } } } });
+    need(!Array.isArray(result) && 'output' in result, 'fixed-build-output'); output = result.output;
+  } finally { for (const [key, value] of previous) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  need(transformed === 1, 'single-overlay');
+  const modules = new Set(output.filter(row => row.type === 'chunk').flatMap(row => Object.keys(row.modules))); const realm = admitReadyBackupRealms(modules);
+  const source = []; for (const [path, sha256] of [...consumed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) { need(hash(await readFile(path)) === sha256, 'source-changed-after-build'); source.push({ path, sha256 }); }
+  const nativeInputs = []; for (const path of nativeCompileInputs(ROOT)) nativeInputs.push({ path, sha256: hash(await readFile(join(ROOT, path))) });
+  const files = new Map(output.map(row => ['/' + row.fileName, row.type === 'chunk' ? Buffer.from(row.code) : Buffer.from(row.source)])); native.check();
+  const value = Object.freeze({ files, native, peerJs, peerWasm, walletJs, walletWasm, source, nativeInputs,
+    metadata: { schema: 1, source, nativeInputs, product: native.metadata, peer: { moduleSha256: hash(peerJs), wasmSha256: hash(peerWasm) },
+      wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, overlay: { originalSha256: hash(originalLedger), transformedSha256: hash(activation.source), sites: 1 }, realm,
+      files: [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: hash(bytes) })), scope: 'Synthetic crypto/export test only; IDB-backed E2E local adapter, no privileged Chrome storage, restore or funding qualification.' } });
+  preparations.add(value); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
+}
+function cause(error) {
+  try { if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+    return { kind: 'unknown', cause: typeof code === 'string' && errno.has(code) ? code : 'underlying-payload-withheld' }; } catch { return { kind: 'unknown', cause: 'unreadable-diagnostic' }; }
+}
+async function runPrepared(options, prepared) {
+  need(preparations.has(prepared), 'original-preparation'); preparations.delete(prepared);
+  const require = createRequire(import.meta.url), { chromium } = require('@playwright/test'), { WebSocketServer } = require('ws');
+  const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, browserReceipt, lastPhase = 'launch', fixtureCause = 'none';
+  const sourceFailures = []; const recordSourceFailure = error => { sourceRefusals++; if (sourceFailures.length < 32) sourceFailures.push(cause(error)); };
+  const state = { watchPosts: 0, heightsReads: 0, feeReads: 0, ltcReads: 0 }; const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+  const handle = async (req, res) => {
+    try {
+      const path = req.url;
+      if (['/api/v1/wallet/utxo/broadcast', '/api/v1/wallet/lws/submit_tx'].includes(path)) { financial++; send(res, 403, { error: 'Financial route disabled' }); return; }
+      if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': `default-src 'none';worker-src 'none';script-src 'self' 'wasm-unsafe-eval';style-src 'unsafe-inline';connect-src 'self' ws://127.0.0.1:${server.address().port};object-src 'none';base-uri 'none';form-action 'none'` }); res.end('<script type="module" src="/backup-fixture.js"></script>'); return; }
+      if (req.method === 'GET' && prepared.files.has(path)) { res.writeHead(200, { 'Content-Type': path.endsWith('.wasm') ? 'application/wasm' : path.endsWith('.js') ? 'text/javascript' : 'application/json', 'Cache-Control': 'no-store' }); res.end(prepared.files.get(path)); return; }
+      if (req.method === 'GET' && path === '/api/v1/capabilities') { send(res, 200, { features: { native_ltc_evidence: true, native_wow_evidence: true } }); return; }
+      if (req.method === 'GET' && path === '/api/v1/wallet/heights') { state.heightsReads++; send(res, 200, { btc: null, ltc: 106, xmr: null, wow: 51, grin: null }); return; }
+      if (req.method === 'GET' && path === '/fixture/events') { send(res, 200, events); return; }
+      if (req.method === 'GET' && path === '/fixture/stats') { send(res, 200, { ...state, forbiddenFinancialRequests: financial }); return; }
+      if (req.method === 'GET' && path === '/fixture/listener') { const end = performance.now() + 3000; while (![...subscriptions.values()].some(rows => rows.size)) { need(!serverClosing && performance.now() < end, 'listener-deadline'); await new Promise(resolve => setTimeout(resolve, 5)); } send(res, 200, { ok: true }); return; }
+      need(req.method === 'POST', 'fixed-source-route'); const chunks = []; let bytes = 0;
+      for await (const chunk of req) { bytes += chunk.length; need(bytes <= 1024 * 1024, 'source-body-bound'); chunks.push(chunk); }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (path === '/fixture/incoming') { need(Array.isArray(body.events) && body.events.length > 0 && body.events.length <= 5, 'incoming-bound'); for (const wire of body.events) { need(typeof wire === 'string' && Buffer.byteLength(wire) <= 72 * 1024, 'incoming-bound'); const event = JSON.parse(wire); need(isReadyBackupEvent(event), 'incoming-event'); for (const [socket, filters] of subscriptions) for (const [id, filter] of filters) if (event.created_at >= filter.since && socket.readyState === 1) socket.send(JSON.stringify(['EVENT', id, event])); } send(res, 200, { ok: true }); return; }
+      if (path === '/api/v1/wallet/utxo/utxos') { need(body.asset === 'ltc' && typeof body.address === 'string', 'utxo-query'); send(res, 200, { asset: 'ltc', address: body.address, utxos: [{ txid: hash('synthetic-selected-input'), vout: 300, value: 200000, height: 1 }] }); return; }
+      if (path === '/api/v1/wallet/utxo/balance') { send(res, 200, { asset: 'ltc', address: body.address, confirmed: 200000, unconfirmed: 0 }); return; }
+      if (path === '/api/v1/wallet/utxo/fee') { send(res, 200, { asset: 'ltc', sat_per_vb: 1 }); return; }
+      if (path === '/api/v1/wallet/lws/unspent_outs') { state.feeReads++; need(body.asset === 'wow' && typeof body.address === 'string' && /^[0-9a-f]{64}$/.test(body.view_key), 'fee-query'); send(res, 200, { outputs: [], per_byte_fee: 1, fee_mask: 1 }); return; }
+      if (path === '/api/v1/wallet/lws/wow_watch') { state.watchPosts++; need(hex(body.preparation_digest) && typeof body.address === 'string' && /^[0-9a-f]{64}$/.test(body.joint_view_key) && body.restore_origin === 50, 'watch-query'); send(res, 200, { preparation_digest: body.preparation_digest, address: body.address, restore_origin: body.restore_origin, start_height: 50, scanned_height: 51, tip_height: 52, tip_hash: hash('synthetic-watch-tip') }); return; }
+      if (path === '/api/v1/wallet/utxo/ltc_evidence') { state.ltcReads++; send(res, 200, syntheticLtcPreflight(body)); return; }
+      throw new Refusal('fixed-source-route');
+    } catch (error) { recordSourceFailure(error); if (!res.headersSent) send(res, 400, { error: 'Fixed synthetic source refused' }); else res.destroy(); }
+  };
+  const server = createServer((req, res) => {
+    const task = Promise.resolve().then(() => handle(req, res)); requests.add(task);
+    void task.then(() => requests.delete(task), error => { requests.delete(task); recordSourceFailure(error); res.destroy(); });
+  });
+  const ws = new WebSocketServer({ server, path: '/relay', maxPayload: 72 * 1024 });
+  ws.on('connection', socket => { sockets.add(socket); subscriptions.set(socket, new Map()); socket.on('error', () => {}); socket.on('close', () => { sockets.delete(socket); subscriptions.delete(socket); }); socket.on('message', bytes => {
+    try { const data = JSON.parse(bytes.toString('utf8')); need(Array.isArray(data), 'relay-frame');
+      if (data[0] === 'EVENT') { const event = data[1]; need(events.length < 7 && isReadyBackupEvent(event), 'relay-event'); events.push(JSON.stringify(event)); socket.send(JSON.stringify(['OK', event.id, true, 'accepted'])); }
+      else if (data[0] === 'REQ') { need(typeof data[1] === 'string' && Number.isSafeInteger(data[2]?.since), 'relay-filter'); subscriptions.get(socket).set(data[1], data[2]); socket.send(JSON.stringify(['EOSE', data[1]])); }
+      else if (data[0] === 'CLOSE') subscriptions.get(socket).delete(data[1]); else throw new Refusal('relay-frame');
+    } catch (error) { recordSourceFailure(error); socket.close(1008, 'Fixed relay refusal'); }
+  }); });
+  const deadline = (work, milliseconds) => { let timer; return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Refusal('owned-deadline')), milliseconds); })]).finally(() => clearTimeout(timer)); };
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const origin = 'http://127.0.0.1:' + server.address().port;
+    let denied = 0;
+    await withChromiumNativeFocus(chromium, context => withReadyBackupPage(context, async context => {
+      await context.route('**/*', route => { const req = route.request(); if (allowedReadyBackupRequest(req.url(), origin, new Set(prepared.files.keys()), req.method())) return route.continue(); denied++; return route.abort(); });
+      const selectedRelay = origin.replace('http:', 'ws:') + '/relay';
+      await context.routeWebSocket(url => url.href !== selectedRelay, route => { denied++; route.close(); });
+    }, async page => {
+      await page.goto(origin); await page.bringToFront(); const passwordBytes = randomBytes(32); let password = passwordBytes.toString('hex'); passwordBytes.fill(0);
+      try { const evaluation = page.evaluate(async input => { const fixture = await import('/backup-fixture.js'); return fixture.runReadyBackup(input); }, { password, relay: origin.replace('http:', 'ws:') + '/relay', backend: origin + '/api/v1' });
+        evaluations.add(evaluation); void evaluation.then(() => evaluations.delete(evaluation), () => evaluations.delete(evaluation));
+        const raw = await deadline(evaluation, 120000);
+        result = validateReadyBackupSummary(raw, { productWasmDigest32: prepared.native.metadata.wasmSha256, walletWasmDigest32: hash(prepared.walletWasm) }); lastPhase = 'complete'; }
+      catch (error) {
+        try { const diagnostic = page.evaluate(async () => (await import('/backup-fixture.js')).diagnostic());
+          evaluations.add(diagnostic); void diagnostic.then(() => evaluations.delete(diagnostic), () => evaluations.delete(diagnostic));
+          const detail = await deadline(diagnostic, 1000);
+          if (stages.has(detail.phase)) lastPhase = detail.phase;
+          if (new Set(['arguments', 'backend', 'wallet', 'clock', 'foreground', 'capability', 'password', 'canceled', 'busy', 'storage', 'retirement', 'artifact', 'height', 'fee', 'origin', 'deadline', 'destination', 'unknown-refusal']).has(detail.cause)) fixtureCause = detail.cause; } catch {}
+        throw error;
+      }
+      finally { password = ''; }
+      need(denied === 0 && financial === 0 && sourceRefusals === 0 && state.watchPosts === 1 && state.heightsReads >= 2 && state.feeReads === 1 && state.ltcReads >= 1 && events.length === 7, 'actual-source-observations');
+    }), receipt => { browserReceipt = receipt; });
+    prepared.native.check(); for (const row of prepared.source) need(hash(await readFile(row.path)) === row.sha256, 'source-changed-during-run');
+  } catch (error) { primaryCaught = true; primary = error; }
+  finally {
+    try { await retireReadyBackupResources([async () => { for (const socket of sockets) socket.terminate(); await deadline(new Promise((resolve, reject) => ws.close(error => error ? reject(error) : resolve())), 5000); },
+      async () => { serverClosing = true; const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        await retireReadyBackupResources([() => { server.closeAllConnections(); }, () => deadline(stopped, 5000), () => deadline(Promise.allSettled([...requests]), 5000)]); },
+      async () => { await deadline(Promise.allSettled([...evaluations]), 5000); }]); } catch (error) { cleanupCaught = true; cleanup = error; }
+  }
+  if (!primaryCaught && !result) { primaryCaught = true; primary = new Refusal('validated-result-missing'); }
+  const report = { schema: 1, kind: 'synthetic-ready-backup-run', status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, cause: primaryCaught ? cause(primary) : null,
+    retirementFailure: cleanupCaught ? cause(cleanup) : null, browserReceipt: browserReceipt ?? null, sourceObservations: { ...state, forbiddenFinancialRequests: financial, sourceRefusals, sourceFailures, sourceFailuresOverflow: sourceRefusals > sourceFailures.length, publishedFrames: events.length, requestJobsTerminal: requests.size === 0, browserEvaluationsTerminal: evaluations.size === 0 },
+    scope: 'One synthetic original-product prefunding archive authenticated and wiped in browser RAM. No privileged Chrome storage, archive transfer/file, R0/R1a restore, funding, mainnet or release claim.' };
+  return finalizeReadyBackupReport(report, [...(primaryCaught ? [{ stage: 'primary', error: primary }] : []), ...(cleanupCaught ? [{ stage: 'retirement', error: cleanup }] : [])],
+    value => writeFile(join(options.out, 'result.json'), JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }));
+}
+export async function main(args = process.argv.slice(2), env = process.env) { const options = admitReadyBackup(args, env); const prepared = await prepareReadyBackup(options); return runPrepared(options, prepared); }
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { await main(); process.stdout.write('Synthetic prefunding backup producer passed.\n'); }
+  catch (error) { const safe = readyBackupFailureDiagnostic(error); process.stderr.write('Ready backup producer refused: ' + JSON.stringify(safe) + '.\n'); process.exitCode = 1; }
+}
