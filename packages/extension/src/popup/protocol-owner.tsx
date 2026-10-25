@@ -12,7 +12,7 @@ import { Address, OutScript, Transaction } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
-  type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost,
+  type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
 } from '@smirk/core/internal/wallet-authority';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
@@ -1341,6 +1341,27 @@ export async function listNativeSettlements():Promise<readonly string[]> {
   foreground();const wallet=walletKeystore.getUnlocked(),codec=await walletKeystore.captureSettlementCodec(wallet);
   const store=new SettlementStore(wallet,codec);
   try{return await store.list();}finally{await store.close();}
+}
+/** Explicit readonly discovery. Closing the store precedes exposure of public metadata. */
+export async function listNativeSettlementSummaries():Promise<SettlementRecoverySummaryResult> {
+  foreground();
+  let wallet:UnlockedWallet;
+  try{wallet=walletKeystore.getUnlocked();}catch{return Object.freeze({state:'unknown',reason:'locked'});}
+  let codec:Awaited<ReturnType<typeof walletKeystore.captureSettlementCodec>>|undefined;
+  let result:SettlementRecoverySummaryResult;
+  try{
+    codec=await walletKeystore.captureSettlementCodec(wallet);
+    const store=new SettlementStore(wallet,codec);
+    try{result=await store.readRecoverySummaries();}finally{await store.close();}
+  }catch{
+    try{if(walletKeystore.getUnlocked()!==wallet||codec?.signal.aborted)return Object.freeze({state:'unknown',reason:'locked'});}
+    catch{return Object.freeze({state:'unknown',reason:'locked'});}
+    return Object.freeze({state:'unknown',reason:'unavailable'});
+  }
+  foreground();
+  try{codec.assertCurrent();if(walletKeystore.getUnlocked()!==wallet)return Object.freeze({state:'unknown',reason:'locked'});}
+  catch{return Object.freeze({state:'unknown',reason:'locked'});}
+  return result;
 }
 /** The historical handle resumes cached fixed effects; initial funding remains unavailable. */
 export async function openNativeSettlement(id:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle> {

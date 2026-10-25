@@ -26,6 +26,7 @@ export type { NativeRecoveryPage, NativeRecoveryPageCursor } from '../swaps/basi
 export { NativeRecoveryRefusal, validateRecoveryDescriptor, nativeRecoveryLocatorId } from '../swaps/basicswap/protocol-recovery';
 export type { NativeRecoveryLocator, NativeRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
 export { SettlementStore } from '../swaps/basicswap/settlement-store';
+export type { SettlementRecoverySummary, SettlementRecoverySummaryResult } from '../swaps/basicswap/settlement-store';
 export { validateSettlementPolicy, validateSettlementDescriptor, SettlementRefusal } from '../swaps/basicswap/settlement-record';
 export { createSettlementActionCapability, claimSettlementAction, observeSettlementAction,
   openLeaderSettlement, observeLeaderSettlement, revokeLeaderSettlement, closeLeaderSettlement,
