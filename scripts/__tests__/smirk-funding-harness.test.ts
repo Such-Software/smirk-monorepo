@@ -75,6 +75,30 @@ test('default check validates public source metadata without custody, WASM initi
         rmSync(directory, { recursive: true, force: true });
     }
 });
+test('WOW and mixed operator execution refuse before custody, network, runtime or dispatch', async () => {
+    const directory = mkdtempSync(join(realpathSync(tmpdir()), 'smirk-wow-operator-closed-'));
+    const priorFetch = globalThis.fetch;
+    let requests = 0;
+    globalThis.fetch = (async () => { requests++; throw new Error('Unexpected network before admission'); }) as typeof fetch;
+    try {
+        for (const mixed of [false, true]) {
+            const base = manifest(), operation = base.policy.operations[0]!;
+            const wow = { ...operation, asset: 'wow' as const, review: { ...operation.review, operationId: 'public-wow-operation' } };
+            const policy = { ...base.policy, operations: mixed ? [operation, wow] : [wow] };
+            const m = { ...base, policy, policySha256: fundingPolicySha256(policy) };
+            const path = join(directory, mixed ? 'mixed.json' : 'wow.json');
+            const text = canonical(m);
+            writeFileSync(path, text, { mode: 0o600 });
+            await assert.rejects(run(['--execute', '--review', path, '--expect-review', hash(text)]),
+                (error: any) => error.code === 'wow_operator_browser_storage_unqualified');
+            assert.equal('chrome' in globalThis, false);
+        }
+        assert.equal(requests, 0);
+    } finally {
+        globalThis.fetch = priorFetch;
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
 test('core-dump admission requires an affirmative zero limit and preserves a safe probe cause', () => {
     const result = { pid: 1, output: [], stdout: '0\n', stderr: '', signal: null, status: 0 };
     assert.doesNotThrow(() => assertCoreDumpDisabled(() => result));

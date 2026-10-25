@@ -528,7 +528,11 @@ check reads public review inputs only. Explicit execution uses existing-account
 authentication and the production keystore, WASM signer and send handler. One live
 encrypted outbox retains reservations and exact signed wire before each permitted
 submission; reopening permits recovery only. Unknown outcomes retain intent and
-cannot retry or rebuild automatically.
+cannot retry or rebuild automatically. The Node operator lane cannot provide the
+browser storage required by WOW inventory admission. Execution rejects any policy
+containing WOW before custody or dispatch, including mixed LTC/WOW batches. The
+metadata-only check remains available. Synthetic unit storage adapters do not
+qualify operator execution.
 
 The manifest also binds a reviewed input assessment. Its source addresses,
 backend receipt, amounts, maturity evidence and full input-row commitments must

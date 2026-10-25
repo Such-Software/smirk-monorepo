@@ -558,6 +558,9 @@ export async function run(args: string[]) {
     const m = validateManifest(read.value, fundingPolicySha256);
     if (options.mode === 'execute') {
         need(read.sha256 === options.expected, 'exact_review_required');
+        // This Node lane cannot provide the browser's WOW inventory storage.
+        // Refuse the whole policy before a mixed batch can submit its LTC leg.
+        need(m.policy.operations.every(operation => operation.asset !== 'wow'), 'wow_operator_browser_storage_unqualified');
         need(process.platform === 'darwin' && typeof process.getuid === 'function', 'macos_operator_scope_only');
         assertCoreDumpDisabled();
         preflightStorage(m);
