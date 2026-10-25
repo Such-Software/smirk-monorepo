@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { transform } from 'esbuild';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, createProtocolFollowerSibling, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
@@ -275,4 +280,50 @@ test('backup component labels or an ordinary protocol owner cannot select an ori
   assert.throws(() => leaderSettlementBackupComponents({ type: 'native-settlement-backup-components' }));
   assert.throws(() => leaderSettlementBackupSnapshot({ type: 'native-settlement-backup-components' }));
   await quiesceAndRelease(original.host, 0n);
+});
+
+
+/** Compile the exact private cleanup body only, never a host constructor or capability. */
+async function privateSettlementClose() {
+  const source = await readFile(new URL('../protocol-bridge-host.ts', import.meta.url), 'utf8');
+  const first = source.indexOf('function closeSettlementState('), end = source.indexOf('\nexport function closeLeaderSettlement(', first);
+  if (first < 0 || end <= first) throw Error('Private settlement retirement body unavailable');
+  const result = await transform(source.slice(first, end) + '\nexport { closeSettlementState };', { loader: 'ts', format: 'esm', target: 'node22' });
+  const directory = await mkdtemp(join(tmpdir(), 'smirk-settlement-retirement-unit-')), path = join(directory, 'cleanup.mjs');
+  try {
+    await writeFile(path, result.code, { flag: 'wx', mode: 0o600 });
+    const api = await import(pathToFileURL(path).href);
+    return { close: api.closeSettlementState as (state: object) => Promise<void>, cleanup: () => rm(directory, { recursive: true }) };
+  } catch (error) { await rm(directory, { recursive: true }); throw error; }
+}
+function terminalGate() { let resolve!: () => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; }
+const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('private settlement close publishes before revoke reentry and joins runtime and store before success', async () => {
+  const helper = await privateSettlementClose(), runtime = terminalGate(), store = terminalGate();
+  let reentered: Promise<void> | undefined, runtimeCalls = 0, storeCalls = 0;
+  const state = { closed: false, runtime: { revoke() { reentered = helper.close(state); }, close() { runtimeCalls++; return runtime.promise; } }, store: { close() { storeCalls++; return store.promise; } } };
+  try {
+    const closing = helper.close(state); assert.equal(closing, reentered); assert.equal(helper.close(state), closing); assert.equal(state.closed, true);
+    let done = false; const outcome = closing.then(() => { done = true; }); await nextTurn();
+    assert.equal(runtimeCalls, 1); assert.equal(storeCalls, 1); assert.equal(done, false);
+    runtime.resolve(); await nextTurn(); assert.equal(done, false); store.resolve(); await outcome; assert.equal(done, true);
+  } finally { runtime.resolve(); store.resolve(); await helper.cleanup(); }
+});
+
+test('private host retirement independently attempts sync failures and holds its failure until the other terminal', async () => {
+  for (const failing of ['runtime', 'store']) {
+    const helper = await privateSettlementClose(), gate = terminalGate();
+    const revokeCause = new Error('PRIVATE_CANARY revoke'), closeCause = new Error('PRIVATE_CANARY close');
+    let runtimeCalls = 0, storeCalls = 0;
+    const state = { closed: false, runtime: { revoke() { throw revokeCause; }, close() { runtimeCalls++; if (failing === 'runtime') throw closeCause; return gate.promise; } },
+      store: { close() { storeCalls++; if (failing === 'store') throw closeCause; return gate.promise; } } };
+    try {
+      const closing = helper.close(state); assert.equal(helper.close(state), closing); let done = false;
+      const outcome = assert.rejects(closing, error => { assert.ok(error instanceof AggregateError); assert.ok(!error.message.includes('PRIVATE_CANARY'));
+        assert.ok(error.errors.includes(revokeCause)); assert.ok(error.errors.includes(closeCause)); return true; }).then(() => { done = true; });
+      await nextTurn(); assert.equal(runtimeCalls, 1); assert.equal(storeCalls, 1); assert.equal(done, false);
+      gate.resolve(); await outcome; assert.equal(done, true);
+    } finally { gate.resolve(); await helper.cleanup(); }
+  }
 });

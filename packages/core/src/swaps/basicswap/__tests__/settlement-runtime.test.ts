@@ -38,8 +38,16 @@ async function fixture(storage = new InMemoryStorage()) {
   const captures: InstanceType<typeof SettlementRuntime>[] = [];
   return { storage, keystore, wallet, codec, store,
     async capture() { const runtime = await SettlementRuntime.capture(store, settlementBackendIdentity(selected, 'namespaced')); captures.push(runtime); return runtime; },
-    async close() { for (const runtime of captures) await runtime.close(); await store.close(); await keystore.lock();
-      chainProviders.setUtxo('ltc', oldLtc); chainProviders.setLws('wow', oldWow); api.setBaseUrl(oldUrl); api.setWalletApiStyle(oldStyle); } };
+    async close() {
+      const failures: unknown[] = [];
+      try {
+        for (const work of [...captures.map(runtime => () => runtime.close()), () => store.close(), () => keystore.lock()])
+          try { await work(); } catch (error) { failures.push(error); }
+      } finally {
+        chainProviders.setUtxo('ltc', oldLtc); chainProviders.setLws('wow', oldWow); api.setBaseUrl(oldUrl); api.setWalletApiStyle(oldStyle);
+      }
+      if (failures.length) throw new AggregateError(failures, 'Synthetic fixture retirement failed.');
+    } };
 }
 
 test('actual LWS registry epochs include A-B-A without advancing on a no-op', () => {
@@ -133,4 +141,91 @@ test('abort closes admission immediately but actual terminal drain includes late
     first.resolve(); await turn(); assert.equal(closed, false);
     late.resolve(); await closing; assert.equal(closed, true);
   } finally { first.resolve(); late.resolve(); await f.close(); }
+});
+
+
+class RetirementStorage extends InMemoryStorage {
+  onSubscribe: ((listener: (key: string) => void) => void) | undefined;
+  onDetach: (() => void) | undefined;
+  detaches = 0;
+  override subscribe(listener: (key: string) => void): () => void {
+    this.onSubscribe?.(listener);
+    const release = super.subscribe(listener);
+    return () => { this.detaches++; release(); this.onDetach?.(); };
+  }
+}
+function causes(error: unknown): unknown[] {
+  return error instanceof AggregateError ? [error, ...error.errors.flatMap(causes)] : [error];
+}
+function retirement(error: unknown, expected: unknown[]): boolean {
+  assert.ok(error instanceof AggregateError); assert.ok(!error.message.includes('PRIVATE_CANARY'));
+  for (const cause of expected) assert.ok(causes(error).includes(cause));
+  return true;
+}
+
+test('close publishes once before abort or unsubscribe reentry and joins every late terminal after detach failure', async () => {
+  const storage = new RetirementStorage(), f = await fixture(storage), first = deferred(), late = deferred();
+  const detachCause = new Error('PRIVATE_CANARY detach'); let reentered: Promise<void> | undefined, aborts = 0;
+  try {
+    const runtime = await f.capture(); runtime.trackTerminal(first.promise);
+    runtime.signal.addEventListener('abort', () => { aborts++; reentered = runtime.close(); runtime.trackTerminal(late.promise); });
+    storage.onDetach = () => { assert.equal(runtime.close(), reentered); throw detachCause; };
+    const baseline = storage.detaches, closing = runtime.close(); assert.equal(closing, reentered); assert.equal(runtime.close(), closing);
+    assert.equal(aborts, 1); assert.equal(storage.detaches, baseline + 1); assert.throws(() => runtime.observe());
+    let settled = false; const outcome = assert.rejects(closing, error => retirement(error, [detachCause])).then(() => { settled = true; });
+    await turn(); assert.equal(settled, false); first.resolve(); await turn(); assert.equal(settled, false);
+    late.resolve(); await outcome; assert.equal(settled, true); assert.equal(storage.detaches, baseline + 1);
+  } finally { first.resolve(); late.resolve(); storage.onDetach = undefined; await f.close().catch(error => { assert.ok(causes(error).includes(detachCause)); }); }
+});
+
+test('abort failure still revokes current observation and cannot skip detach, listener retirement or held drain', async () => {
+  const storage = new RetirementStorage(), f = await fixture(storage), gate = deferred();
+  const abortCause = new Error('PRIVATE_CANARY abort'), listenerCause = new Error('PRIVATE_CANARY listener');
+  let restoreAbort: (() => void) | undefined, restoreRemove: (() => void) | undefined, removals = 0;
+  try {
+    const runtime = await f.capture(); runtime.trackTerminal(gate.promise);
+    const abort = runtime.controller.abort, remove = runtime.store.signal.removeEventListener;
+    runtime.controller.abort = () => { throw abortCause; }; restoreAbort = () => { runtime.controller.abort = abort; };
+    runtime.store.signal.removeEventListener = function(...args) { removals++; remove.apply(this, args); throw listenerCause; };
+    restoreRemove = () => { runtime.store.signal.removeEventListener = remove; };
+    const baseline = storage.detaches, closing = runtime.close(); assert.equal(runtime.close(), closing);
+    assert.equal(runtime.signal.aborted, false); assert.throws(() => runtime.assertCurrent()); assert.throws(() => runtime.observe());
+    assert.equal(storage.detaches, baseline + 1); assert.equal(removals, 1);
+    let settled = false; const outcome = assert.rejects(closing, error => retirement(error, [abortCause, listenerCause])).then(() => { settled = true; });
+    await turn(); assert.equal(settled, false); gate.resolve(); await outcome; assert.equal(settled, true);
+  } finally { gate.resolve(); restoreAbort?.(); restoreRemove?.(); await f.close().catch(error => { assert.ok(causes(error).includes(abortCause)); }); }
+});
+
+test('capture setup primary refusal survives listener cleanup failure after a throwing subscription', async () => {
+  const storage = new RetirementStorage(), f = await fixture(storage);
+  const primary = new Error('PRIVATE_CANARY subscribe'), cleanup = new Error('PRIVATE_CANARY remove');
+  const remove = f.store.signal.removeEventListener; let removed = 0;
+  try {
+    storage.onSubscribe = () => { throw primary; };
+    f.store.signal.removeEventListener = function(...args) { removed++; remove.apply(this, args); throw cleanup; };
+    await assert.rejects(f.capture(), error => retirement(error, [primary, cleanup])); assert.ok(removed > 0);
+  } finally { storage.onSubscribe = undefined; f.store.signal.removeEventListener = remove; await f.close(); }
+});
+
+test('synchronous setup close owns the late detach once and cannot settle before setup and its real terminal', async () => {
+  for (const detachFails of [false, true]) {
+    const storage = new RetirementStorage(), f = await fixture(storage), gate = deferred();
+    const original = SettlementRuntime.prototype.revoke, detachCause = new Error('PRIVATE_CANARY late detach');
+    let runtime: InstanceType<typeof SettlementRuntime> | undefined, closing: Promise<void> | undefined, entered = false, detached = 0;
+    try {
+      SettlementRuntime.prototype.revoke = function() {
+        runtime = this;
+        if (!entered) { entered = true; this.trackTerminal(gate.promise); closing = this.close(); }
+        return original.call(this);
+      };
+      storage.onSubscribe = listener => { listener(BACKEND_CONFIG_KEY); };
+      storage.onDetach = () => { detached++; assert.ok(closing); assert.equal(runtime!.close(), closing); if (detachFails) throw detachCause; };
+      let settled = false; const outcome = assert.rejects(f.capture(), error => {
+        if (detachFails) return retirement(error, [detachCause]);
+        assert.ok(error instanceof Error && !(error instanceof AggregateError)); return true;
+      }).then(() => { settled = true; });
+      await turn(); assert.equal(detached, 1); assert.equal(settled, false); assert.equal(runtime!.close(), closing);
+      gate.resolve(); await outcome; assert.equal(settled, true); assert.equal(detached, 1);
+    } finally { gate.resolve(); SettlementRuntime.prototype.revoke = original; storage.onSubscribe = undefined; storage.onDetach = undefined; await f.close(); }
+  }
 });

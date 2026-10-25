@@ -519,6 +519,7 @@ interface SettlementHostState {
   readonly descriptorJson: string;
   readonly descriptor: SettlementDescriptor;
   closed: boolean;
+  closing?: Promise<void>;
   committed?: string;
   readback?: string;
   revision?: number;
@@ -686,10 +687,26 @@ function settlementOwnerFromState(state: SettlementHostState): void {
   if (state.closed) throw refused();
   WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
 }
-export async function closeLeaderSettlement(host: NativeSettlementHost): Promise<void> {
-  const state = settlementHosts.get(host); if (!state) throw refused();
-  state.closed = true; state.runtime.revoke();
-  await Promise.all([state.runtime.close(), state.store.close()]);
+function closeSettlementState(state: Pick<SettlementHostState, 'closed' | 'closing' | 'runtime' | 'store'>): Promise<void> {
+  if (state.closing) return state.closing;
+  let yes!: () => void, no!: (error: unknown) => void;
+  state.closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
+  state.closed = true;
+  const failures: unknown[] = [];
+  try { state.runtime.revoke(); } catch (error) { failures.push(error); }
+  void Promise.allSettled([
+    Promise.resolve().then(() => state.runtime.close()),
+    Promise.resolve().then(() => state.store.close()),
+  ]).then(results => {
+    for (const result of results) if (result.status === 'rejected') failures.push(result.reason);
+    if (failures.length) no(new AggregateError(failures, 'Native settlement host retirement failed.'));
+    else yes();
+  });
+  return state.closing;
+}
+export function closeLeaderSettlement(host: NativeSettlementHost): Promise<void> {
+  const state = settlementHosts.get(host); if (!state) return Promise.reject(refused());
+  return closeSettlementState(state);
 }
 
 export type SettlementAction = 'register-wow-watch' | 'fund-lock' | 'publish-msg4' | 'observe-wow'
