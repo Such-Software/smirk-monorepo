@@ -567,6 +567,10 @@ impl<'a> Reader<'a> {
 }
 struct BoundedWriter<'a>(&'a mut [u8]);
 impl std_shims::io::Write for BoundedWriter<'_> {
+    fn flush(&mut self) -> std_shims::io::Result<()> {
+        Ok(())
+    }
+
     fn write(&mut self, bytes: &[u8]) -> std_shims::io::Result<usize> {
         if bytes.len() > self.0.len() {
             return Err(std_shims::io::Error::other("private writer bound"));
@@ -1568,10 +1572,16 @@ mod tests {
         let pointer = storage.as_ptr();
         let mut writer = BoundedWriter(storage.as_mut_slice());
         std_shims::io::Write::write_all(&mut writer, &[1, 2]).unwrap();
+        let remaining_pointer = writer.0.as_ptr();
+        std_shims::io::Write::flush(&mut writer).unwrap();
+        assert!(writer.0.len() == 1 && writer.0.as_ptr() == remaining_pointer);
         assert!(std_shims::io::Write::write_all(&mut writer, &[3, 4]).is_err());
         std_shims::io::Write::write_all(&mut writer, &[3]).unwrap();
-        assert!(writer.0.is_empty());
+        let remaining = writer.0.len();
+        std_shims::io::Write::flush(&mut writer).unwrap();
+        assert!(writer.0.len() == remaining && writer.0.is_empty());
         assert!(storage.as_ptr() == pointer && storage.capacity() == storage.len());
+        assert!(storage.as_slice() == [1, 2, 3]);
         let (context, view, spend) = fixture(false);
         let c = checked(&context, &view, &spend).unwrap();
         for input in &c.inputs {

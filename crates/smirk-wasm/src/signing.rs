@@ -489,6 +489,10 @@ pub(crate) fn build_output_with_decoys(
 
     struct BoundedWriter<'a>(&'a mut [u8]);
     impl std_shims::io::Write for BoundedWriter<'_> {
+        fn flush(&mut self) -> std_shims::io::Result<()> {
+            Ok(())
+        }
+
         fn write(&mut self, bytes: &[u8]) -> std_shims::io::Result<usize> {
             if bytes.len() > self.0.len() {
                 return Err(std_shims::io::Error::other("private input writer bound"));
