@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {claimHistoricalPrepared,openHistoricalPrepared,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
+import {claimHistoricalPrepared,openHistoricalPrepared,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -73,6 +73,22 @@ test('copied historical labels cannot import custody and malformed locator refus
  for(const value of [{},{type:'historical-prepared-observation'},{approved:true,descriptor:'{}'}])assert.throws(()=>claimHistoricalPrepared(value),check('capability'));
  await assert.rejects(openHistoricalPrepared('PRIVATE_CANARY'),check('arguments'));
  assert.equal(body.childNodes.length,0);
+});
+test('maker factory rejects noncanonical relay and recipient input before wallet capture or a prompt',async()=>{
+ for(const relays of [[],['https://relay.example.invalid'],['wss://relay.example.invalid','wss://relay.example.invalid']])
+   await assert.rejects(createNativeMaker(p(),relays,'02'+'11'.repeat(32)));
+ await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'PRIVATE_CANARY'),check('arguments'));
+ assert.equal(body.childNodes.length,0);
+});
+test('maker factory uses the original saved backend and actual pending wallet confirmation',async()=>{
+ await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+ const refused=assert.rejects(opening,check('canceled'));const cancel=await prompt();click(cancel);await refused;
+ assert.equal(body.childNodes.length,0);
+});
+test('maker confirmation cannot revive the original backend after an A-B-A generation change',async()=>{
+ await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+ const refused=assert.rejects(opening,check('backend'));await prompt();advanceBackendGeneration();
+ const confirm=byTestId(body,'protocol-owner-confirm');assert.ok(confirm);click(confirm);await refused;
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;

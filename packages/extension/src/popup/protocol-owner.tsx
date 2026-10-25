@@ -1,6 +1,9 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /** Closed foreground owned-journal prerequisite. No app entrypoint imports this module. */
 import { render } from 'preact';
+import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
+import { NativeMakerCoordinator, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
+import { NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
@@ -111,6 +114,7 @@ const issued=new Set<string>();
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
   readonly trade: boolean;
+  trackTerminal(terminal:Promise<unknown>):void;
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
@@ -126,6 +130,8 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
   const generation=++ownerGeneration, controller=new AbortController(); let last=-1, lastMono=-1, monoUntil=Infinity, until=deadline ?? Number.MAX_SAFE_INTEGER;
   let stage:Readonly<{action:string;binding:string;until:number;monoUntil:number}>|undefined;
   let stageConsumed=false;let stageTimer:ReturnType<typeof setTimeout>|undefined;
+  const terminals=new Set<Promise<unknown>>();
+  const trackTerminal=(terminal:Promise<unknown>)=>{terminals.add(terminal);void terminal.finally(()=>terminals.delete(terminal)).catch(()=>{});};
   let heldLedger:LtcSpendLease|undefined;
   let ledgerAcquisition:Promise<LtcSpendLease>|undefined;
   const abort=() => controller.abort();signal.addEventListener('abort',abort,{once:true});
@@ -170,7 +176,7 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,signal,controller,generation,trade,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,signal,controller,generation,trade,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       beginStage(action,binding){
         if(!trade||stage)return fail('capability');const now=check(false);
         stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
@@ -197,7 +203,14 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
         });
         return ledgerAcquisition;
       },
-      drain:releaseLedger,
+      async drain(){
+        let ledgerFailure:unknown;
+        try{await releaseLedger();}catch(error){ledgerFailure=error;}
+        // Abort may expose a resource acquired late. Join every registration,
+        // including those made while an earlier terminal is settling.
+        while(terminals.size){const batch=[...terminals];await Promise.allSettled(batch);for(const terminal of batch)terminals.delete(terminal);}
+        if(ledgerFailure!==undefined)throw ledgerFailure;
+      },
       narrow(deadline:number){
       const now=check();if(!Number.isSafeInteger(deadline)||deadline<=now||deadline>until)return fail('clock');
       until=deadline;monoUntil=Math.min(monoUntil,lastMono+Math.max(0,until*1000-last));if(timer!==undefined)clearTimeout(timer);
@@ -328,13 +341,87 @@ export interface OwnedJournalHandle extends PublicResult {
   materializeLeader?():Promise<OwnedLeaderMessages>;
   prepareLeaderRecovery?(frame:Uint8Array):Promise<OwnedLeaderRecovery>;
   enrollRecoveryCatalog?():Promise<void>;
+  openExistingRecoveryCatalog?():Promise<void>;
+  openExistingSettlementStore?():Promise<void>;
   enrollSettlementStore?():Promise<void>;
   prepareFundedLeader?(policyJson:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>;
 }
 export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,false); }
 /** New initial policy only. Existing narrowed owners cannot be upgraded. */
 export function createTradeOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,true); }
-async function createJournal(input:unknown,trade:boolean):Promise<OwnedJournalHandle> {
+function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMakerIo{
+  const operations=new Set<Promise<unknown>>(),publishers=new Set<NativeMakerRelay>(),listeners=new Set<NativeMakerRelayListener>();
+  let receiver:NativeMakerRelay|undefined,closing:Promise<void>|undefined,publishing=false;
+  const current=()=>{foreground();if(closing)return fail('canceled');return s.checkOwner();};
+  const track=(terminal:Promise<unknown>)=>{s.trackTerminal(terminal);operations.add(terminal);void terminal.finally(()=>operations.delete(terminal)).catch(()=>{});};
+  const scope=(publication?:Readonly<{action:string;binding:string;frames:readonly NativeMakerCachedFrame[]}>)=>({
+    signal:s.controller.signal,historyStart:cache.historyStart,
+    assertCurrent(){const now=current();if(publication){s.assertStage(publication.action,publication.binding);for(const frame of publication.frames)if(now>=frame.expires||now>=frame.semanticDeadline)return fail('clock');}},
+    trackTerminal(terminal:Promise<void>){track(terminal);},
+  });
+  const io:NativeMakerIo={signal:s.controller.signal,relays,assertCurrent:current,
+    publish(stage,requested){
+      if(publishing||closing)return Promise.reject(new ProtocolOwnerRefusal('busy'));
+      let frames:readonly NativeMakerCachedFrame[];
+      try{frames=cache.take(stage,requested,current());}catch(error){return Promise.reject(error);}
+      publishing=true;
+      // Register ownership before consent can synchronously call back into close.
+      const task=Promise.resolve().then(async()=>{
+        const action=`publish-${stage}`;
+        const commitments=frames.map(frame=>({eventId:frame.eventId,digest32:bytesToHex(sha256(frame.wire)),expires:frame.expires,semanticDeadline:frame.semanticDeadline}));
+        const binding=bytesToHex(sha256(encoder.encode(JSON.stringify({stage,relays,commitments}))));
+        try{
+          current();await confirmTradeStage(`Publish the cached ${stage} messages`,s,
+            `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`);
+          current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,s.controller.signal);current();
+          cache.take(stage,frames,current());s.beginStage(action,binding);s.consumeStage(action,binding);
+          // Independent ephemeral publishers keep all five fixed ACCEPT frames
+          // within one eight-second relay deadline, never five serial deadlines.
+          const results=await Promise.all(frames.map(async frame=>{
+            s.assertStage(action,binding);const relay=new NativeMakerRelay(scope({action,binding,frames}),relays);publishers.add(relay);
+            try{return await relay.publish(frame.wire);}
+            finally{const terminal=relay.close();track(terminal);void terminal.finally(()=>publishers.delete(relay)).catch(()=>{});}
+          }));
+          current();s.assertStage(action,binding);return Object.freeze(results);
+        }finally{s.endStage();publishing=false;for(const frame of frames)frame.wire.fill(0);}
+      });
+      track(task);return task;
+    },
+    listen(onMessage){
+      current();receiver??=new NativeMakerRelay(scope(),relays);
+      const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();});
+      listeners.add(listener);
+      // Outward elapsed/unknown is not physical socket termination.
+      void listener.done.finally(()=>{const terminal=listener.close();track(terminal);void terminal.finally(()=>listeners.delete(listener)).catch(()=>{});}).catch(()=>{});
+      current();return listener;
+    },
+    close(){
+      if(closing)return closing;
+      let resolve!:()=>void;closing=new Promise<void>(done=>{resolve=done;});
+      // Never recurse into the owner. Its Session abort and drain own custody.
+      void (async()=>{
+        await Promise.allSettled([...listeners].map(listener=>listener.close()));
+        await Promise.allSettled([...publishers].map(relay=>relay.close()));
+        await receiver?.close();
+        while(operations.size)await Promise.allSettled([...operations]);
+      })().finally(()=>{cache.clear();resolve();}).catch(()=>{});
+      return closing;
+    },
+  };
+  s.controller.signal.addEventListener('abort',()=>{void io.close();},{once:true});
+  return Object.freeze(io);
+}
+
+export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string):Promise<NativeMakerCoordinator>{
+  const relays=nativeMakerRelaySelection(relayUrls);
+  if(typeof discoveryRecipient!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(discoveryRecipient))return fail('arguments');
+  let coordinator:NativeMakerCoordinator|undefined;
+  await createJournal(input,true,(owner,s,cache)=>{
+    coordinator=new NativeMakerCoordinator(owner,makerIo(s,cache,relays),discoveryRecipient);
+  });
+  return coordinator??fail('capability');
+}
+async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void):Promise<OwnedJournalHandle> {
   const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
   try {
     await confirmTerms(p,s);s.check();
@@ -354,10 +441,12 @@ async function createJournal(input:unknown,trade:boolean):Promise<OwnedJournalHa
     }
     const raw=await actor.initialize();s.check();const publicResult=result(raw,capability.descriptor,'initialized');s.check();
     s.endStage();
+    const cache=maker?new MakerFrames():undefined;
     const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
-      ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host) : {};
-    return Object.freeze({...publicResult,close:life.close,...messaging});
-  }catch(error){s.dispose();if(life)void life.close().catch(()=>{});throw refusal(error);}
+      ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host,cache) : {};
+    const owner=Object.freeze({...publicResult,close:life.close,...messaging});
+    maker?.(owner,s,cache!);foreground();s.checkOwner();return owner;
+  }catch(error){s.dispose();if(life)await life.close().catch(()=>{});throw refusal(error);}
 }
 export async function observeOwnedJournal(input:unknown):Promise<PublicResult> {
   const old=descriptor(input),s=await capture(undefined);let life:ReturnType<typeof manage>|undefined;
@@ -417,9 +506,10 @@ function messagingFrame(value:unknown,tag:'offer'|'ack',s:Session,until:number):
   if(v.validUntil!==Math.min(until,Number(v.semanticDeadline)) || Number(v.validUntil)>s.deadline)return fail('storage');
   return Object.freeze({...v,wire:new Uint8Array(v.wire)}) as unknown as OwnedMessagingFrame;
 }
-function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string,parent:ProtocolBridgeHost) {
+function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string,parent:ProtocolBridgeHost,cache?:MakerFrames) {
   let busy=false,prepared=false,answered=false,until=0,leaderUsed=false;
   let continuationReady=false;
+  let peerDeadline:number|undefined;
   let retainedLeader:{operation?:LtcSpendOperation;reference?:ProtocolUnsignedRef;preview:OwnedLeaderFundingPreview}|undefined;
   const current=()=>{foreground();const now=s.check();if(!s.trade && until && now>=until){s.dispose();return fail('clock');}return now;};
   const expose=(result:OwnedMessagingFrame)=>{const now=current();if(now>=result.validUntil||now>=result.semanticDeadline||now>=result.transportExpiresAt){s.dispose();return fail('clock');}return result;};
@@ -491,7 +581,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         preparations.set(capability,{session:s,actor,descriptor:desc,session32,recipient,deadline:until});
         prepared=true;
         let raw:unknown;try{raw=await actor.prepareOfferOnce!(capability);}finally{preparations.delete(capability);}
-        current();const result=messagingFrame(raw,'offer',s,until);return expose(result);
+        current();const result=expose(messagingFrame(raw,'offer',s,until));cache?.remember('offer',[{wire:result.wire,eventId:result.eventId,expires:result.transportExpiresAt,semanticDeadline:result.semanticDeadline}]);return result;
       }catch(error){if(prepared)s.dispose();throw refusal(error);}finally{if(s.trade)s.endStage();busy=false;}
     })();
   };
@@ -509,7 +599,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.');current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
         }
         const raw=await actor.answerConnectOnce!(owned);current();
-        const result=messagingFrame(raw,'ack',s,until);answered=true;return expose(result);
+        const result=expose(messagingFrame(raw,'ack',s,until));answered=true;cache?.remember('ack',[{wire:result.wire,eventId:result.eventId,expires:result.transportExpiresAt,semanticDeadline:result.semanticDeadline}]);return result;
       }catch(error){
         const typed=refusal(error);
         if(typed.storage?.cause==='messaging peer rejected'||typed.cause==='arguments'||typed.cause==='peer'){current();throw new ProtocolOwnerRefusal('peer');}
@@ -520,7 +610,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
   const leaderMethods=typeof actor.prepareLeaderOnce==='function'&&typeof actor.observeLeaderPreparation==='function'?{
     prepareLeaderOnce:async(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>=>{
       if(busy)return fail('busy');if(!answered||leaderUsed)return fail('capability');
-      if(typeof actor.inspectFollowerCandidate==='function')inspectPeer('bid',bid,splits);
+      if(typeof actor.inspectFollowerCandidate==='function')peerDeadline=inspectPeer('bid',bid,splits).validUntil;
       busy=true;
       let lease:LtcSpendLease|undefined;let stageSucceeded=false;let exposureUntil:number|undefined;let creationBinding:string|undefined;
       const capability=Object.freeze({type:'foreground-leader-preparation'});
@@ -616,12 +706,21 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       const exposedAt=s.assertStage(action,binding);
       if(exposedAt>=result.validUntil||exposedAt>=retainedLeader.preview.validUntil
         ||('envelopes' in result&&result.envelopes.some(frame=>exposedAt>=frame.validUntil||exposedAt>=frame.expires)))return fail('clock');
+      if('envelopes' in result&&cache){
+        if(peerDeadline===undefined)return fail('capability');
+        cache.remember('accept',result.envelopes.map(frame=>({wire:frame.wire,eventId:frame.eventId,expires:frame.expires,
+          semanticDeadline:Math.min(peerDeadline!,result.validUntil,frame.validUntil)})));
+      }
       return result;
     }catch(error){s.dispose();throw refusal(error);}
     finally{s.endStage();busy=false;}
   };
   const continuation=s.trade&&typeof actor.completeInitialLeader==='function'&&typeof actor.materializeLeader==='function'&&typeof actor.prepareLeaderRecovery==='function'?{
-    ...(s.catalog?{enrollRecoveryCatalog:async()=>{
+    ...(s.catalog?{openExistingRecoveryCatalog:async()=>{
+      if(busy)return fail('busy');busy=true;
+      try{foreground();s.checkOwner();await s.catalog!.list(null,1);foreground();s.checkOwner();}
+      finally{busy=false;}
+    },enrollRecoveryCatalog:async()=>{
       if(busy)return fail('busy');busy=true;
       try {
         foreground();s.checkOwner();await confirmTradeStage('Enroll local swap recovery storage',s);s.checkOwner();
@@ -632,6 +731,12 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       finally{s.endStage();busy=false;}
     }}:{}),
     ...(s.settlementStore&&typeof actor.prepareFundedLeader==='function'&&typeof actor.previewFundedLeader==='function'?{
+      openExistingSettlementStore:async()=>{
+        if(busy)return fail('busy');busy=true;
+        try{foreground();s.checkOwner();const result=await s.settlementStore!.readRecoverySummaries();foreground();s.checkOwner();
+          if(result.state!=='ready')throw new NativeRecoveryRefusal(result.reason==='locked'?'wallet_changed':result.reason==='conflict'?'busy':result.reason==='corrupt'?'authentication':'unavailable');
+        }finally{busy=false;}
+      },
       enrollSettlementStore:async()=>{
         if(busy)return fail('busy');busy=true;
         try{
@@ -860,13 +965,13 @@ function confirmLeaderTemplate(template:LeaderTemplate,p:OwnedJournalProposal,s:
   });
 }
 
-async function confirmTradeStage(label:string,s:Session):Promise<void>{
+async function confirmTradeStage(label:string,s:Session,description?:string):Promise<void>{
   foreground();s.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
   const root=document.createElement('div');root.className='modal-root';document.body.appendChild(root);
   try{await new Promise<void>((resolve,reject)=>{
     const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));s.controller.signal.addEventListener('abort',abort,{once:true});
     const finish=(accepted:boolean)=>{s.controller.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
-    render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>This authorizes one local action for at most 30 seconds. Funding remains disabled.</p>
+    render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
       <button data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div>,root);
   });foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
