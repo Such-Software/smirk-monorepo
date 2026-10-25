@@ -55,6 +55,14 @@ fn main() {
     if !qualification {
         builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
     }
+    #[cfg(feature = "native-ready-backup-file")]
+    {
+        #[cfg(unix)]
+        {
+            builder = builder.plugin(tauri_plugin_dialog::init());
+        }
+        builder = builder.plugin(smirk_desktop::native_ready_backup::plugin());
+    }
     builder
         // Embedded-browser plugin state. Commands registered in the
         // invoke_handler below. See browser_plugin.rs file header for

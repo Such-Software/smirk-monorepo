@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-ready-backup",
+  "description": "Only the bundled main wallet webview may request or cancel its purpose-specific encrypted backup save/readback. The plugin is absent without the explicit build feature. No generic dialog or filesystem permission is granted.",
+  "webviews": ["main"],
+  "permissions": ["native-ready-backup:allow-save-readback", "native-ready-backup:allow-cancel-readback"]
+}
