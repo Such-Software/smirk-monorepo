@@ -10,7 +10,7 @@ const RECORDS = 'records';
 export type StoreFailure = 'Conflict' | 'LeaseLost' | 'ConfirmedNotWritten' | 'OutcomeUnknown';
 export type StoreCause = 'arguments' | 'busy' | 'revoked' | 'clock' | 'session' | 'unsupported'
   | 'deadline' | 'database' | 'schema' | 'durability' | 'fence' | 'orphan' | 'revision'
-  | 'quota' | 'aborted' | 'message' | 'operation' | 'worker';
+  | 'backup_missing' | 'backup_undefined' | 'backup_held' | 'quota' | 'aborted' | 'message' | 'operation' | 'worker';
 
 export class ProtocolStoreError extends Error {
   constructor(readonly kind: StoreFailure, readonly operation: bigint, readonly cause: StoreCause,
@@ -225,6 +225,46 @@ export class ProtocolDatabase {
       a.onsuccess = ready;
       b.onsuccess = ready;
     }, cleanup);
+  }
+
+  /** Read a released child under its own lock, without claiming or rotating any fence. */
+  async snapshotReleasedForBackup(op: StorageOperation, signal: AbortSignal): Promise<Readonly<{
+    namespace32: string; fence: Readonly<{ present: true; value: Readonly<{ version: 1; token32: string; state: 'released' }> }>;
+    record: Readonly<{ present: true; ciphertext: Uint8Array }>;
+  }>> {
+    this.current();
+    if (!(signal instanceof AbortSignal) || signal.aborted || !globalThis.navigator?.locks)
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    const abort = () => this.revoke();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      return await navigator.locks.request(`${PROTOCOL_DB}:${this.key}`, { mode: 'exclusive', ifAvailable: true }, async grant => {
+        if (!grant) throw new ProtocolStoreError('Conflict', op.id, 'busy');
+        try {
+          this.current(); if (signal.aborted) throw new ProtocolStoreError('LeaseLost', op.id, 'revoked');
+          await this.open(false, op);
+          return await this.transact(op, 'readonly', (tx, done, fail) => {
+            const a = tx.objectStore(FENCES).get(this.key), ak = tx.objectStore(FENCES).getKey(this.key);
+            const b = tx.objectStore(RECORDS).get(this.key), bk = tx.objectStore(RECORDS).getKey(this.key);
+            let left = 4;
+            const ready = () => {
+              if (--left) return;
+              try {
+                if (ak.result === undefined || bk.result === undefined) throw new ProtocolStoreError('Conflict', op.id, 'backup_missing');
+                if (a.result === undefined || b.result === undefined) throw new ProtocolStoreError('Conflict', op.id, 'backup_undefined');
+                const saved = fence(a.result, op), bytes = record(b.result, op);
+                if (!saved || !bytes) throw new ProtocolStoreError('Conflict', op.id, 'schema');
+                if (saved.state !== 'released') throw new ProtocolStoreError('Conflict', op.id, 'backup_held');
+                done(Object.freeze({ namespace32: this.key, fence: Object.freeze({ present: true as const,
+                  value: Object.freeze({ version: 1 as const, token32: bytesToHex(saved.token), state: 'released' as const }) }),
+                  record: Object.freeze({ present: true as const, ciphertext: new Uint8Array(bytes) }) }));
+              } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('Conflict', op.id, 'schema')); }
+            };
+            a.onsuccess = ready; ak.onsuccess = ready; b.onsuccess = ready; bk.onsuccess = ready;
+          });
+        } finally { this.revoke(); await this.drain(); this.close(); }
+      });
+    } finally { signal.removeEventListener('abort', abort); }
   }
 
   create(op: StorageOperation, token: Uint8Array): Promise<void> {

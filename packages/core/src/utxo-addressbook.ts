@@ -140,6 +140,29 @@ function validState(value: unknown): value is UtxoAddressBookState {
     && s.usedReceiveHigh >= -1 && s.receiveHigh >= Math.max(0, s.usedReceiveHigh) && s.changeNext >= Math.max(0, s.changeUsedHigh + 1)
     && s.changeUsedHigh >= -1 && Math.max(s.receiveHigh, s.changeNext) < 0x80000000;
 }
+/** Fixed read-only inventory helper. No defaults, legacy healing, locks or writes. */
+export async function snapshotLtcBookForBackup(storage: PlatformStorage, fingerprint: string): Promise<Readonly<{
+  present: true; value: Readonly<UtxoAddressBookState>;
+}>> {
+  if (!/^[0-9a-f]{64}$/.test(fingerprint) || typeof storage.readPresence !== 'function')
+    throw new LtcLedgerRefusal('backup_book_presence');
+  let result: Awaited<ReturnType<NonNullable<PlatformStorage['readPresence']>>>;
+  try { result = await storage.readPresence(storageKey(fingerprint, 'ltc')); }
+  catch { throw new LtcLedgerRefusal('backup_book_read'); }
+  if (!result || result.present !== true) throw new LtcLedgerRefusal('backup_book_missing');
+  if (!Object.hasOwn(result, 'value') || result.value === undefined) throw new LtcLedgerRefusal('backup_book_undefined');
+  const raw = result.value;
+  if (!raw || typeof raw !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(raw)))
+    throw new LtcLedgerRefusal('backup_book_corrupt');
+  const fields = ['version', 'usedReceiveHigh', 'receiveHigh', 'changeNext', 'changeUsedHigh'];
+  const properties = Object.getOwnPropertyDescriptors(raw);
+  if (Reflect.ownKeys(raw).length !== fields.length || fields.some(key => !properties[key] || !('value' in properties[key]!)))
+    throw new LtcLedgerRefusal('backup_book_corrupt');
+  const value = Object.fromEntries(fields.map(key => [key, properties[key]!.value]));
+  if (!validState(value)) throw new LtcLedgerRefusal('backup_book_corrupt');
+  return Object.freeze({ present: true, value: Object.freeze({ version: 1, usedReceiveHigh: value.usedReceiveHigh,
+    receiveHigh: value.receiveHigh, changeNext: value.changeNext, changeUsedHigh: value.changeUsedHigh }) });
+}
 /** Internal installer operation; raw labels cannot authorize a book write. */
 export async function prepareLtcBookInstallation(storage: PlatformStorage, fingerprint: string, permit: unknown): Promise<void> {
   const current = () => assertLtcBookInstallationPermit(permit, storage, fingerprint);

@@ -332,10 +332,10 @@ function catalogReadyFixture(codec: NativeRecoveryCatalogCodec): NativeRecoveryL
       checkpointRevision: '3', checkpointDigest32: hash(9) }) });
 }
 async function catalogCodecFixture() {
-  const keystore = new WalletKeystore(new InMemoryStorage()), password = crypto.randomUUID();
+  const storage = new InMemoryStorage(), keystore = new WalletKeystore(storage), password = crypto.randomUUID();
   const wallet = await keystore.createWallet({ mnemonic: SESSION_TEST_MNEMONIC, password, iterations: 1000 });
   const codec = await keystore.captureNativeRecoveryCatalogCodec(wallet);
-  return { keystore, wallet, codec, password };
+  return { keystore, wallet, codec, password, storage };
 }
 
 test('native recovery codec opens frozen Ready records across fresh full and scoped custody of the same wallet', async () => {
@@ -415,5 +415,124 @@ test('native recovery codec cannot outlive captured finite custody after setting
       assert.throws(() => codec.open(envelope), NativeRecoveryRefusal);
       assert.throws(() => codec.seal(record), NativeRecoveryRefusal);
     } finally { context.mock.restoreAll(); await f.keystore.lock(); }
+  }
+});
+
+
+// Fixed backup encryption is not a complete-capture or recovery admission.
+test('backup codec requires full original custody and never accepts a scoped session as recovery custody', async () => {
+  const f = await catalogCodecFixture();
+  try {
+    const codec = await f.keystore.captureNativeSettlementBackupCodec(f.wallet); codec.assertCurrent();
+    const cache = sessionCacheFixture(f.wallet.fingerprint); await f.keystore.lock();
+    assert.throws(() => codec.assertCurrent());
+    const scoped = restoreUnlockedFromCache({ keys: cache.keys, addresses: cache.addresses, fingerprint: cache.fingerprint,
+      sessionSecrets: cache.sessionSecrets, sessionExpiresAtMs: Date.now() + 60000 });
+    f.keystore.admitRestoredSession(scoped, f.keystore.captureSessionGeneration(), scoped.fingerprint, true);
+    await assert.rejects(f.keystore.captureNativeSettlementBackupCodec(scoped));
+  } finally { await f.keystore.lock(); }
+});
+
+test('backup codec captured deadline survives later extension/deletion using actual elapsed monotonic time', async () => {
+  for (const mode of ['extend', 'remove']) {
+    const f = await catalogCodecFixture();
+    try {
+      const expiry = Date.now() + 900; f.wallet.sessionExpiresAtMs = expiry;
+      const codec = await f.keystore.captureNativeSettlementBackupCodec(f.wallet);
+      if (mode === 'extend') f.wallet.sessionExpiresAtMs = expiry + 60000; else delete f.wallet.sessionExpiresAtMs;
+      await new Promise<void>(resolve => setTimeout(resolve, 1000));
+      assert.throws(() => codec.assertCurrent()); codec.close();
+    } finally { await f.keystore.lock(); }
+  }
+});
+
+test('backup codec binds current encrypted wallet record and closes without retaining a usable key', async () => {
+  const f = await catalogCodecFixture();
+  try {
+    const codec = await f.keystore.captureNativeSettlementBackupCodec(f.wallet);
+    const storage = f.storage;
+    const encrypted = await storage.get<Record<string, unknown>>('smirk_keystore_v1'); assert.ok(encrypted);
+    await storage.set('smirk_keystore_v1', { ...encrypted, createdAt: Number(encrypted.createdAt) + 1 });
+    assert.throws(() => codec.assertCurrent()); codec.close(); codec.close();
+    assert.throws(() => codec.open(new Uint8Array(100)));
+  } finally { await f.keystore.lock(); }
+});
+
+
+test('backup codec expires on advancing monotonic time even while the wall clock remains stationary', async context => {
+  const f = await catalogCodecFixture();
+  try {
+    f.wallet.sessionExpiresAtMs = Date.now() + 900;
+    const codec = await f.keystore.captureNativeSettlementBackupCodec(f.wallet), capturedWall = Date.now();
+    context.mock.method(Date, 'now', () => capturedWall);
+    await new Promise<void>(resolve => setTimeout(resolve, 1100));
+    assert.throws(() => codec.assertCurrent()); codec.close();
+  } finally { context.mock.restoreAll(); await f.keystore.lock(); }
+});
+
+
+import { NativeSettlementBackupRefusal } from '../swaps/basicswap/settlement-backup';
+function traceBackupAbortObserver(signal: AbortSignal, failRemoval = false) {
+  const added: unknown[] = [], removed: unknown[] = [];
+  const priorAdd = Object.getOwnPropertyDescriptor(signal, 'addEventListener'), priorRemove = Object.getOwnPropertyDescriptor(signal, 'removeEventListener');
+  const add = signal.addEventListener.bind(signal), remove = signal.removeEventListener.bind(signal);
+  Object.defineProperty(signal, 'addEventListener', { configurable: true, value(type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions) {
+    if (type === 'abort') added.push(listener); add(type, listener, options);
+  } });
+  Object.defineProperty(signal, 'removeEventListener', { configurable: true, value(type: string, listener: EventListenerOrEventListenerObject, options?: EventListenerOptions) {
+    if (type === 'abort') removed.push(listener); remove(type, listener, options);
+    if (type === 'abort' && failRemoval) throw new Error('PRIVATE_CANARY');
+  } });
+  return { assertDetached() { assert.ok(added.every(listener => removed.includes(listener)), 'every acquired abort observer was detached'); },
+    restore() { if (priorAdd) Object.defineProperty(signal, 'addEventListener', priorAdd); else Reflect.deleteProperty(signal, 'addEventListener');
+      if (priorRemove) Object.defineProperty(signal, 'removeEventListener', priorRemove); else Reflect.deleteProperty(signal, 'removeEventListener'); } };
+}
+
+test('backup capture retires abort observation when actual storage subscription throws or revokes synchronously', async () => {
+  for (const mode of ['throw', 'revoke']) {
+    const f = await catalogCodecFixture(), trace = traceBackupAbortObserver(f.keystore.captureSessionSignal(f.wallet));
+    const subscribe = f.storage.subscribe.bind(f.storage); let lateDetached = false;
+    try {
+      f.storage.subscribe = listener => {
+        if (mode === 'throw') throw new Error('PRIVATE_CANARY');
+        const detach = subscribe(listener); listener('smirk_keystore_v1');
+        return () => { lateDetached = true; detach(); };
+      };
+      await assert.rejects(f.keystore.captureNativeSettlementBackupCodec(f.wallet), error => error instanceof NativeSettlementBackupRefusal && !error.message.includes('PRIVATE_CANARY'));
+      trace.assertDetached(); if (mode === 'revoke') assert.equal(lateDetached, true);
+    } finally { f.storage.subscribe = subscribe; trace.restore(); await f.keystore.lock(); }
+  }
+});
+
+test('backup close clears detach handles before reentry and reports unsubscribe retirement separately', async () => {
+  for (const mode of ['reenter', 'throw', 'abort-remove']) {
+    const f = await catalogCodecFixture(), trace = traceBackupAbortObserver(f.keystore.captureSessionSignal(f.wallet), mode === 'abort-remove');
+    const subscribe = f.storage.subscribe.bind(f.storage); let codec: Awaited<ReturnType<WalletKeystore['captureNativeSettlementBackupCodec']>> | undefined;
+    let detachCalls = 0;
+    try {
+      f.storage.subscribe = listener => { const detach = subscribe(listener); return () => {
+        detachCalls++; if (mode === 'reenter') codec!.close(); detach(); if (mode === 'throw') throw new Error('PRIVATE_CANARY');
+      }; };
+      codec = await f.keystore.captureNativeSettlementBackupCodec(f.wallet);
+      if (mode !== 'reenter') {
+        assert.throws(() => codec!.close(), error => error instanceof NativeSettlementBackupRefusal && error.cause === 'retirement');
+        assert.throws(() => codec!.assertCurrent(), error => error instanceof NativeSettlementBackupRefusal && error.cause === 'retirement');
+      } else { codec.close(); codec.close(); }
+      assert.equal(detachCalls, 1); trace.assertDetached(); assert.throws(() => codec!.assertCurrent());
+    } finally { f.storage.subscribe = subscribe; trace.restore(); await f.keystore.lock(); }
+  }
+});
+
+test('backup capture preserves its original refusal only when every retirement succeeds', async () => {
+  for (const failRetirement of [false, true]) {
+    const f = await catalogCodecFixture(), trace = traceBackupAbortObserver(f.keystore.captureSessionSignal(f.wallet));
+    const subscribe = f.storage.subscribe.bind(f.storage), read = f.storage.readPresence.bind(f.storage);
+    try {
+      f.storage.readPresence = async () => ({ present: true, value: undefined });
+      f.storage.subscribe = listener => { const detach = subscribe(listener); return () => { detach(); if (failRetirement) throw new Error('PRIVATE_CANARY'); }; };
+      await assert.rejects(f.keystore.captureNativeSettlementBackupCodec(f.wallet), error => error instanceof NativeSettlementBackupRefusal
+        && error.cause === (failRetirement ? 'retirement' : 'keystore_undefined') && !error.message.includes('PRIVATE_CANARY'));
+      trace.assertDetached();
+    } finally { f.storage.subscribe = subscribe; f.storage.readPresence = read; trace.restore(); await f.keystore.lock(); }
   }
 });

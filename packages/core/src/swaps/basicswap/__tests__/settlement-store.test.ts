@@ -213,3 +213,12 @@ test('only an authenticated empty catalog reports no records; unavailable, busy,
     } finally { await store.close(); db.restore(); f.keystore.lock(); }
   }
 });
+
+
+test('backup snapshot never treats unsupported storage or a revoked actual wallet as empty', async () => {
+  const f = await fixture(), restore = install('indexedDB', undefined), store = new SettlementStore(f.wallet, f.codec);
+  try {
+    await assert.rejects(store.snapshotCiphertextsForBackup(), refused);
+    f.keystore.lock(); await assert.rejects(store.snapshotCiphertextsForBackup(), refused);
+  } finally { await store.close(); restore(); f.keystore.lock(); }
+});

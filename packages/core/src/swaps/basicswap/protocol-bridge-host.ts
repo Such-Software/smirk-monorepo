@@ -1,3 +1,8 @@
+import { ProtocolDatabase } from './protocol-indexeddb';
+import { canonicalJson } from '../../state/session-state';
+import { assertLtcBackupInventoryAssociation, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
+import { backupFail, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, type NativeSettlementBackupComponents } from './settlement-backup';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
@@ -501,6 +506,8 @@ export interface NativeSettlementAcknowledgement {
   readonly capsuleDigest32: string; readonly checkpointDigest32: string; readonly checkpointRevision: string;
   readonly unsignedLockTxid: string; readonly watchReceiptDigest32: string; readonly ltcPreflightDigest32: string;
 }
+/** Components came from an original host and two coherent reads, not a completed archive. */
+export interface NativeSettlementBackupComponentRef { readonly type: 'native-settlement-backup-components' }
 interface SettlementHostState {
   readonly original?: State;
   readonly runtime: SettlementRuntime;
@@ -915,4 +922,98 @@ function settlementRelaySnapshot(input:readonly string[]):readonly string[] {
     return url.href;
   });
   if(new Set(result).size!==result.length)throw refused();return Object.freeze(result);
+}
+
+
+const backupComponentRefs = new WeakMap<NativeSettlementBackupComponentRef, {
+  host: NativeSettlementHost; checkpoint: string; originalV6: Uint8Array; components: NativeSettlementBackupComponents;
+}>();
+/** No caller descriptor, metadata, namespace, callback or historical host may select a backup case. */
+export async function collectLeaderSettlementBackupComponents(host: NativeSettlementHost): Promise<NativeSettlementBackupComponentRef> {
+  const state = settlementOwner(host), original = state.original, terms = original?.leader?.trade;
+  if (!original || !terms?.recoveryCatalog || !original.recoveryReadyAcknowledged || !original.recoveryReady
+    || !original.initialCompletion || !original.reservation || !original.recoveryDescriptor
+    || !original.readbackDigest || !original.committedDigest || !sameBytes(original.readbackDigest, original.committedDigest) || !state.readback
+    || state.readback !== state.committed || state.runtime.hasPendingIo()) return backupFail('original_ready_required');
+  const checkpoint = state.readback, descriptor = validateSettlementDescriptor(state.descriptorJson);
+  const recovery = validateRecoveryDescriptor(original.recoveryDescriptor);
+  const originalV6 = new Uint8Array(original.readbackDigest);
+  if (bytesToHex(original.namespace) !== recovery.protocolNamespace32) return backupFail('original_child_namespace');
+  if (descriptor.recoveryDescriptorJson !== original.recoveryDescriptor || descriptor.readyLocatorId !== original.recoveryReady.locatorId
+    || descriptor.sourceV5Digest32 !== original.recoveryReady.checkpointDigest32
+    || descriptor.readyPreparedDigest32 !== original.recoveryReady.preparedDigest32
+    || descriptor.reservationOperation32 !== original.reservation.operationId || descriptor.planDigest32 !== original.reservation.planDigest
+    || descriptor.authorityHistory32 !== original.reservation.authorityHistory) return backupFail('original_association');
+  const current = () => {
+    if (settlementOwner(host) !== state || state.readback !== checkpoint || state.committed !== checkpoint || state.runtime.hasPendingIo()
+      || !original.readbackDigest || !original.committedDigest || !sameBytes(original.readbackDigest, originalV6) || !sameBytes(original.committedDigest, originalV6))
+      return backupFail('changed');
+    state.runtime.observe();
+  };
+  current();
+  let inventory: LtcBackupSnapshotSession | undefined;
+  try {
+    inventory = await WalletKeystore.ltcSpendGateFor(state.wallet).openBackupSnapshot(state.wallet); current();
+    const catalog = recoveryStore(terms.recoveryCatalog, state.wallet);
+    const collect = async (): Promise<NativeSettlementBackupComponents> => {
+      current(); inventory!.assertCurrent();
+      const ltc = await inventory!.read(); current();
+      assertLtcBackupInventoryAssociation(ltc, descriptor);
+      const catalogRows = await catalog.snapshotCiphertextsForBackup(); current();
+      if (catalogRows.locators.length !== 1 || catalogRows.locators[0]!.id !== descriptor.readyLocatorId) return backupFail('additional_catalog_case');
+      const locator = await catalog.read(descriptor.readyLocatorId); current();
+      if (locator.phase !== 'Ready' || locator.descriptor !== original.recoveryDescriptor || !locator.prepared
+        || canonicalJson(locator.prepared) !== canonicalJson(original.recoveryReady)) return backupFail('catalog_association');
+      const settlementRows = await state.store.snapshotCiphertextsForBackup(); current();
+      if (settlementRows.cases.length !== 1 || settlementRows.cases[0]!.id !== state.id) return backupFail('additional_settlement_case');
+      const selected = await state.store.readCase(state.id); current();
+      if (selected.phase !== 'Ready' || selected.descriptor !== state.descriptorJson || !selected.capsule || selected.capsule.digest32 !== checkpoint)
+        return backupFail('settlement_association');
+      const database = new ProtocolDatabase(hexToBytes(recovery.protocolNamespace32), current, () => { /* The reader never mints a live protocol grant. */ });
+      let child: Awaited<ReturnType<ProtocolDatabase['snapshotReleasedForBackup']>>;
+      try { child = await database.snapshotReleasedForBackup({ id: 1n, submitted: false }, state.runtime.signal); }
+      finally { database.revoke(); await database.drain(); database.close(); }
+      current(); inventory!.assertCurrent();
+      if (!sameBytes(sha256(child.record.ciphertext), originalV6)) return backupFail('original_child_digest');
+      const allRows = [ltc.ledger, catalogRows.anchor, catalogRows.index, ...catalogRows.locators,
+        settlementRows.anchor, settlementRows.index, ...settlementRows.cases];
+      const bytes = allRows.reduce((n, row) => n + row.ciphertext.length, child.record.ciphertext.length);
+      if (!Number.isSafeInteger(bytes) || bytes * 2 > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+      const digestObject = (value: unknown) => bytesToHex(sha256(new TextEncoder().encode(canonicalJson(value))));
+      const { ciphertext, ...ledgerHeader } = ltc.ledger;
+      return backupComponents({ ltc: { namespace32: ltc.namespace32, ledger: { ...ledgerHeader, ciphertextHex: bytesToHex(ciphertext) },
+          latch: { ...ltc.latch, digest32: digestObject(ltc.latch.value) }, addressBook: { ...ltc.addressBook, digest32: digestObject(ltc.addressBook.value) } },
+        catalog: { namespace32: catalogRows.anchor.namespace, anchor: serializeBackupEnvelope(catalogRows.anchor),
+          index: serializeBackupEnvelope(catalogRows.index), locators: catalogRows.locators.map(serializeBackupEnvelope) },
+        settlement: { namespace32: settlementRows.anchor.namespace, anchor: serializeBackupEnvelope(settlementRows.anchor),
+          index: serializeBackupEnvelope(settlementRows.index), cases: settlementRows.cases.map(serializeBackupEnvelope) },
+        child: { namespace32: child.namespace32, fence: child.fence,
+          record: { present: true, ciphertextHex: bytesToHex(child.record.ciphertext), digest32: bytesToHex(sha256(child.record.ciphertext)) } } }, state.wallet.fingerprint);
+    };
+    const first = await collect(); current();
+    const second = await collect(); current();
+    assertBackupComponentsUnchanged(first, second, state.wallet.fingerprint);
+    await inventory.close(); current();
+    const reference: NativeSettlementBackupComponentRef = Object.freeze({ type: 'native-settlement-backup-components' });
+    backupComponentRefs.set(reference, { host, checkpoint, originalV6, components: first });
+    return reference;
+  } catch (error) {
+    try { await inventory?.close(); } catch { return backupFail('retirement'); }
+    throw error;
+  }
+}
+/** Relative fixed controller consumer only. These are ciphertext components, never native effects or an admission. */
+export function leaderSettlementBackupComponents(reference: NativeSettlementBackupComponentRef): NativeSettlementBackupComponents {
+  const saved = backupComponentRefs.get(reference);
+  if (!saved) return backupFail('components_required');
+  const current = () => {
+    const state = settlementOwner(saved.host);
+    if (!state.original || state.readback !== saved.checkpoint || state.committed !== saved.checkpoint
+      || !state.original.readbackDigest || !state.original.committedDigest
+      || !sameBytes(state.original.readbackDigest, saved.originalV6) || !sameBytes(state.original.committedDigest, saved.originalV6)) return backupFail('changed');
+    state.runtime.observe(); return state;
+  };
+  const state = current(), components = backupComponents(saved.components, state.wallet.fingerprint);
+  if (current() !== state) return backupFail('changed');
+  return components;
 }

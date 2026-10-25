@@ -1,4 +1,5 @@
 /** Internal catalog I/O only. The private native host owns producer/acknowledgement admission. */
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { bytesToHex } from '@noble/hashes/utils';
 import { WalletKeystore, type UnlockedWallet } from '../../keystore';
 import {
@@ -164,29 +165,56 @@ export class NativeRecoveryCatalog {
   }
   private key(id: string): IDBValidKey { return [this.codec.namespace, id]; }
   private range(): IDBKeyRange { return IDBKeyRange.bound([this.codec.namespace], [this.codec.namespace + '\u0000'], false, true); }
-  private snapshot(tx: IDBTransaction, done: (raw: RawSnapshot) => void, guard: (action: () => void) => () => void): void {
+  private snapshot(tx: IDBTransaction, done: (raw: RawSnapshot) => void, guard: (action: () => void) => () => void, maximumBytes?: number): void {
     const raw: RawSnapshot = { anchor: undefined, index: undefined, rows: [] };
-    let left = 4;
-    const ready = () => { if (--left === 0) done(raw); };
+    const authorityKeys = new Set<string>();
+    let left = 4, bytes = 0;
+    const account = (value: unknown) => {
+      if (maximumBytes === undefined || value === undefined) return;
+      const ciphertext = value && typeof value === 'object' ? (value as { ciphertext?: unknown }).ciphertext : undefined;
+      if (!(ciphertext instanceof Uint8Array)) return recoveryFail('backup_envelope');
+      bytes += ciphertext.byteLength;
+      if (bytes > maximumBytes) recoveryFail('backup_capacity');
+    };
+    const ready = () => {
+      if (--left !== 0) return;
+      if (maximumBytes !== undefined) for (const field of ['anchor', 'index'] as const) {
+        if (!authorityKeys.has(field)) return recoveryFail(`backup_missing_${field}`);
+        if (raw[field] === undefined) return recoveryFail(`backup_undefined_${field}`);
+      }
+      done(raw);
+    };
     const authority = tx.objectStore(AUTHORITY);
     const anchor = authority.get(this.key('anchor')), index = authority.get(this.key('index'));
-    anchor.onsuccess = guard(() => { raw.anchor = anchor.result; ready(); });
-    index.onsuccess = guard(() => { raw.index = index.result; ready(); });
+    anchor.onsuccess = guard(() => { account(anchor.result); raw.anchor = anchor.result; ready(); });
+    index.onsuccess = guard(() => {
+      account(index.result);
+      if (maximumBytes !== undefined && index.result !== undefined) {
+        const decoded = this.codec.open(validateRecoveryEnvelope(index.result, this.codec.namespace));
+        if (decoded.kind !== 'index') return recoveryFail('backup_index');
+        if (decoded.entries.length > 1) return recoveryFail('backup_additional_case');
+      }
+      raw.index = index.result; ready();
+    });
     const authorityCursor = authority.openCursor(this.range());
     let authorityRows = 0;
     authorityCursor.onsuccess = guard(() => {
       const row = authorityCursor.result;
       if (!row) { ready(); return; }
       if (++authorityRows > 2 || !Array.isArray(row.key) || row.key.length !== 2 || row.key[0] !== this.codec.namespace
-        || !['anchor', 'index'].includes(String(row.key[1]))) recoveryFail('authority');
+        || !['anchor', 'index'].includes(String(row.key[1]))) return recoveryFail('authority');
+      if (maximumBytes !== undefined) {
+        if (typeof row.key[1] !== 'string') return recoveryFail('backup_authority_key');
+        authorityKeys.add(row.key[1]);
+      }
       row.continue();
     });
     const cursor = tx.objectStore(LOCATORS).openCursor(this.range());
     cursor.onsuccess = guard(() => {
       const row = cursor.result;
       if (!row) { ready(); return; }
-      if (raw.rows.length >= MAX_RECOVERY_ENTRIES) recoveryFail('capacity');
-      raw.rows.push({ key: row.key, value: row.value }); row.continue();
+      if (raw.rows.length >= (maximumBytes === undefined ? MAX_RECOVERY_ENTRIES : 1)) recoveryFail('capacity');
+      account(row.value); raw.rows.push({ key: row.key, value: row.value }); row.continue();
     });
   }
   private authenticated(raw: RawSnapshot): Snapshot {
@@ -217,6 +245,17 @@ export class NativeRecoveryCatalog {
   }
   private readSnapshot(db: IDBDatabase): Promise<Snapshot> {
     return this.transaction(db, 'readonly', (tx, done, guard) => this.snapshot(tx, raw => done(this.authenticated(raw)), guard));
+  }
+  /** Complete authenticated ciphertext only. This is not a completed backup or an admission. */
+  async snapshotCiphertextsForBackup(): Promise<Readonly<{ anchor: NativeRecoveryEnvelope;
+    index: NativeRecoveryEnvelope; locators: readonly NativeRecoveryEnvelope[] }>> {
+    return this.locked(false, async db => {
+      const value = await this.transaction<Snapshot>(db, 'readonly', (tx, done, guard) =>
+        this.snapshot(tx, raw => done(this.authenticated(raw)), guard, MAX_NATIVE_SETTLEMENT_BACKUP_BYTES));
+      return Object.freeze({ anchor: validateRecoveryEnvelope(value.anchorEnvelope, this.codec.namespace),
+        index: validateRecoveryEnvelope(value.indexEnvelope, this.codec.namespace),
+        locators: Object.freeze(value.index.entries.map(row => validateRecoveryEnvelope(value.envelopes.get(row.id), this.codec.namespace))) });
+    });
   }
   /** Explicit create-only enrollment. A missing authority is never recreated by reads or writes. */
   async enroll(): Promise<void> {

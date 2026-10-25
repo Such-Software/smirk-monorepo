@@ -8,9 +8,11 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type Storage
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
+import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
+import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
 import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
-import { prepareLtcBookInstallation } from '../utxo-addressbook';
+import { prepareLtcBookInstallation, snapshotLtcBookForBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;
 export const LTC_LEDGER_DB = 'smirk-wallet-ltc-spend-ledger-v1';
@@ -381,13 +383,13 @@ function databaseCause(prefix: string, error: unknown): string {
 class Database {
   private constructor(private db: IDBDatabase) { }
   private pending = new Set<Promise<unknown>>();
-  static async open(signal: AbortSignal): Promise<Database> {
+  static async open(signal: AbortSignal, existingOnly = false): Promise<Database> {
     if (!globalThis.indexedDB)
       return fail('indexeddb_required');
     if (signal.aborted)
       return fail('wallet_changed');
     return new Promise((resolve, reject) => {
-      let refused = false, settled = false;
+      let refused = false, settled = false, pendingCause: string | undefined;
       let request: IDBOpenDBRequest;
       try {
         request = indexedDB.open(LTC_LEDGER_DB, 1);
@@ -409,25 +411,30 @@ class Database {
         else
           resolve(database!);
       };
-      const abort = () => finish('database_open_revoked');
-      const timer = setTimeout(() => finish('database_open_timeout'), 10000);
+      const refuse = (cause: string) => {
+        if (existingOnly) { refused = true; pendingCause ??= cause; }
+        else finish(cause);
+      };
+      const abort = () => refuse('database_open_revoked');
+      const timer = setTimeout(() => refuse('database_open_timeout'), 10000);
       signal.addEventListener('abort', abort, {
         once: true
       });
       request.onupgradeneeded = () => {
-        if (refused || signal.aborted) {
+        if (existingOnly || refused || signal.aborted) {
+          if (existingOnly) pendingCause ??= 'backup_database_missing';
           request.transaction?.abort();
           return;
         }
         request.result.createObjectStore(STORE);
       };
-      request.onerror = () => finish(databaseCause('database_open', request.error));
-      request.onblocked = () => finish('database_blocked');
+      request.onerror = () => finish(pendingCause ?? databaseCause('database_open', request.error));
+      request.onblocked = () => refuse('database_blocked');
       request.onsuccess = () => {
         const db = request.result;
         if (refused || signal.aborted) {
           db.close();
-          finish('database_open_revoked');
+          finish(pendingCause ?? 'database_open_revoked');
           return;
         }
         if (db.version !== 1 || !db.objectStoreNames.contains(STORE)) {
@@ -481,6 +488,32 @@ class Database {
         cause = databaseCause('database_read', error);
         tx.abort();
       }
+    }));
+  }
+  /** Presence and ciphertext are read in the same terminal readonly transaction. */
+  readBackup(namespace: string): Promise<WalletLtcLedgerEnvelope> {
+    return this.track(new Promise((resolve, reject) => {
+      let tx: IDBTransaction;
+      try { tx = this.db.transaction(STORE, 'readonly'); }
+      catch (error) { reject(new LtcLedgerRefusal(databaseCause('backup_database', error))); return; }
+      let cause: string | undefined, result: unknown, key: unknown, ready = 0;
+      tx.onerror = event => { cause ??= databaseCause('backup_database', (event.target as IDBRequest | null)?.error ?? tx.error); };
+      tx.onabort = () => reject(new LtcLedgerRefusal(cause ?? databaseCause('backup_database', tx.error)));
+      tx.oncomplete = () => {
+        try {
+          if (cause || ready !== 2) return fail(cause ?? 'backup_database_result');
+          if (key === undefined) return fail('backup_ledger_missing');
+          if (result === undefined) return fail('backup_ledger_undefined');
+          resolve(envelope(result, namespace));
+        } catch (error) { reject(error); }
+      };
+      try {
+        const store = tx.objectStore(STORE);
+        if (store.keyPath !== null || store.autoIncrement || store.indexNames.length) return fail('backup_database_schema');
+        const row = store.get(namespace), presence = store.getKey(namespace);
+        row.onsuccess = () => { result = row.result; ready++; };
+        presence.onsuccess = () => { key = presence.result; ready++; };
+      } catch (error) { cause = error instanceof LtcLedgerRefusal ? error.cause : databaseCause('backup_database', error); tx.abort(); }
     }));
   }
   write(namespace: string, expected: WalletLtcLedgerEnvelope | null, next: WalletLtcLedgerEnvelope): Promise<void> {
@@ -975,8 +1008,123 @@ export function assertLtcBookInstallationPermit(permit: unknown, storage: Platfo
   grant.owner.assertUnlockedWallet(grant.wallet);
   grant.assertCurrent();
 }
+/** Read-only inventory ownership, relative Core use only. Never a spend or installation permit. */
+export interface LtcBackupInventory {
+  readonly fingerprint: string;
+  readonly namespace32: string;
+  readonly ledger: WalletLtcLedgerEnvelope;
+  readonly latch: Readonly<{ present: true; value: Readonly<Latch> }>;
+  readonly addressBook: Readonly<{ present: true; value: Readonly<UtxoAddressBookState> }>;
+}
+const backupInventories = new WeakMap<LtcBackupInventory, { state: WalletLtcLedgerSnapshot; current(): void }>();
+/** Relative fixed collector check. Copied inventory labels cannot pass this authentication seam. */
+export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventory, descriptor: SettlementDescriptor): void {
+  const value = backupInventories.get(inventory);
+  if (!value) return fail('backup_inventory_required');
+  value.current(); assertNativeBackupReservation(value.state, descriptor); value.current();
+}
+export interface LtcBackupSnapshotSession {
+  assertCurrent(): void;
+  read(): Promise<LtcBackupInventory>;
+  close(): Promise<void>;
+}
+async function backupLock(name: string, signal: AbortSignal): Promise<LockLease> {
+  if (!globalThis.navigator?.locks || signal.aborted) return fail('backup_locks_unavailable');
+  let release!: () => void, acquired!: () => void, refuse!: (error: unknown) => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ready = new Promise<void>((resolve, reject) => { acquired = resolve; refuse = reject; });
+  const terminal = navigator.locks.request(name, { mode: 'exclusive', ifAvailable: true }, async grant => {
+    if (!grant || signal.aborted) return fail('backup_busy');
+    acquired(); await held;
+  });
+  void terminal.catch(refuse);
+  await ready;
+  return { async close() { release(); await terminal; } };
+}
 export class WalletLtcSpendGate {
   constructor(private owner: WalletKeystore, private storage: PlatformStorage) { }
+  /** Fixed actual-wallet snapshot. Holds the exclusive profile lock across all read passes. */
+  async openBackupSnapshot(wallet: UnlockedWallet): Promise<LtcBackupSnapshotSession> {
+    if (WalletKeystore.ltcSpendGateFor(wallet) !== this || storageAuthority(this.storage) !== 'persistent')
+      return fail('backup_wallet_authority');
+    const generation = this.owner.captureSessionGeneration(), signal = this.owner.captureSessionSignal(wallet);
+    const fingerprint = wallet.fingerprint, originalExpiry = wallet.sessionExpiresAtMs;
+    const initialWall = Date.now(), initialMono = performance.now();
+    let lastWall = -1, lastMono = -1, closed = false, closing: Promise<void> | undefined;
+    const pending = new Set<Promise<unknown>>();
+    const current = () => {
+      this.owner.assertUnlockedWallet(wallet);
+      const now = Date.now(), mono = performance.now();
+      if (closed || signal.aborted || this.owner.captureSessionGeneration() !== generation
+        || this.owner.captureSessionSignal(wallet) !== signal || wallet.fingerprint !== fingerprint
+        || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64
+        || digest(sha256(wallet.seed)) !== fingerprint || !Number.isSafeInteger(now) || now < 0 || now < lastWall
+        || !Number.isFinite(initialMono) || !Number.isSafeInteger(initialWall) || !Number.isFinite(mono) || mono < 0 || mono < lastMono
+        || (originalExpiry !== undefined && (!Number.isSafeInteger(originalExpiry) || now >= originalExpiry
+          || mono - initialMono >= originalExpiry - initialWall)))
+        return fail('backup_wallet_changed');
+      lastWall = now; lastMono = mono;
+    };
+    current();
+    const profile = await backupLock(PROFILE_LOCK, signal);
+    let ownerLock: LockLease | undefined, database: Database | undefined;
+    const close = (): Promise<void> => {
+      if (closing) return closing;
+      let yes!: () => void, no!: (error: unknown) => void;
+      closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
+      closed = true; signal.removeEventListener('abort', abort);
+      void (async () => {
+        const results = await Promise.allSettled([...pending]);
+        const cleanup = await Promise.allSettled([Promise.resolve().then(() => database?.close())]);
+        const locks = await Promise.allSettled([Promise.resolve().then(() => ownerLock?.close()), Promise.resolve().then(() => profile.close())]);
+        if (cleanup.some(r => r.status === 'rejected') || locks.some(r => r.status === 'rejected')) return fail('backup_retirement');
+        // Failed reads are operation refusals, not proof that their native terminal remains live.
+        void results;
+      })().then(yes, no);
+      return closing;
+    };
+    const abort = () => { void close().catch(() => { /* The owner collector also awaits the shared retirement. */ }); };
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      current();
+      const capturing = Promise.resolve().then(() => this.owner.captureLtcLedgerCodec(wallet)); pending.add(capturing);
+      let codec: WalletLtcLedgerCodec;
+      try { codec = await capturing; } finally { pending.delete(capturing); }
+      current();
+      const ownerAcquisition = Promise.resolve().then(() => backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, signal)).then(value => { ownerLock = value; });
+      pending.add(ownerAcquisition);
+      try { await ownerAcquisition; } finally { pending.delete(ownerAcquisition); }
+      current();
+      const opened = Promise.resolve().then(() => Database.open(signal, true)).then(value => { database = value; }); pending.add(opened);
+      try { await opened; } finally { pending.delete(opened); }
+      current();
+      const read = async (): Promise<LtcBackupInventory> => {
+        current();
+        const marker = await presence(this.storage, ltcLedgerLatchKey(fingerprint)); current();
+        if (!marker.present) return fail('backup_latch_missing');
+        if (marker.value === undefined) return fail('backup_latch_undefined');
+        const markerFields = ['schema', 'fingerprint', 'namespace', 'genesis', 'state'];
+        const markerProperties = marker.value && typeof marker.value === 'object' ? Object.getOwnPropertyDescriptors(marker.value) : {};
+        if (!marker.value || typeof marker.value !== 'object' || Reflect.ownKeys(marker.value).length !== markerFields.length
+          || markerFields.some(key => !markerProperties[key] || !('value' in markerProperties[key]!))) return fail('backup_latch_corrupt');
+        const enrolled = latch(Object.fromEntries(markerFields.map(key => [key, markerProperties[key]!.value])), fingerprint, codec.namespace);
+        if (enrolled.state !== 'Enrolled') return fail('backup_latch_corrupt');
+        const book = await snapshotLtcBookForBackup(this.storage, fingerprint); current();
+        const encrypted = await database!.readBackup(codec.namespace); current();
+        const state = codec.open(encrypted); current();
+        if (state.genesis !== enrolled.genesis) return fail('backup_ledger_genesis');
+        const inventory: LtcBackupInventory = Object.freeze({ fingerprint, namespace32: codec.namespace, ledger: encrypted,
+          latch: Object.freeze({ present: true, value: Object.freeze({ schema: 1, fingerprint,
+            namespace: codec.namespace, genesis: enrolled.genesis, state: 'Enrolled' }) }), addressBook: book });
+        backupInventories.set(inventory, { state, current }); return inventory;
+      };
+      return Object.freeze({ assertCurrent: current,
+        read: () => { current(); const job = Promise.resolve().then(read); pending.add(job); void job.then(() => pending.delete(job), () => pending.delete(job)); return job; }, close });
+    } catch (error) {
+      try { await close(); } catch { return fail('backup_retirement'); }
+      throw error;
+    }
+  }
   async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
     const authority = storageAuthority(this.storage);
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet), fingerprint = codec.fingerprint;
@@ -1186,4 +1334,25 @@ function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protoco
     if(digest(encode({authority:operation.authority,protocol:{association:protocol.association,adoptions:protocol.adoptions.slice(0,length)}}))===expected)return true;
   }
   return false;
+}
+
+/** Fixed data check only; no hold mutation or permission is returned. */
+export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+  const retained = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string };
+  const selected = state.operations.find(operation => operation.id === descriptor.reservationOperation32);
+  if (!selected?.protocol || selected.state === 'ReleasedBeforeIntent' || selected.planDigest !== descriptor.planDigest32
+    || !protocolAuthorityIncludes(selected, descriptor.authorityHistory32)) return fail('backup_protocol_reservation');
+  const association = selected.protocol.association;
+  if (association.ownerScope !== original.storeNamespace32 || association.makerApproval !== original.approvalCommitment32
+    || association.session !== retained.session32 || association.graph !== retained.graphDigest32
+    || association.template !== retained.templateCommitment32 || association.namespace !== retained.protocolNamespace32
+    || association.checkpoint !== retained.createdCheckpointDigest32 || association.checkpointRevision !== retained.createdCheckpointRevision)
+    return fail('backup_protocol_association');
+  if (state.operations.some(operation => operation.protocol && operation.id !== selected.id && operation.state !== 'ReleasedBeforeIntent'))
+    return fail('backup_additional_protocol_hold');
+  const tx = new Transaction({ version: selected.plan.version, lockTime: selected.plan.lockTime, allowUnknownOutputs: true });
+  for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
+  for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
+  if (bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
 }

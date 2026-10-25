@@ -132,3 +132,15 @@ test('a fresh wallet lock revokes catalog access and copied labels cannot restor
   assert.throws(() => new NativeRecoveryCatalog(f.wallet, f.codec), refused);
   assert.throws(() => new NativeRecoveryCatalog(f.wallet, {} as NativeRecoveryCatalogCodec), refused);
 });
+
+
+test('backup snapshot close still owns a blocked native open until its real terminal', async () => {
+  const f = await walletFixture(), events = nativeEvents(), catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  try {
+    const read = assert.rejects(catalog.snapshotCiphertextsForBackup(), refused); await events.openStarted;
+    let retired = false; const close = catalog.close().then(() => { retired = true; });
+    await turn(); assert.equal(retired, false); assert.equal(events.held(), true);
+    events.request.result = events.db; events.request.onsuccess!(); await read; await close;
+    assert.equal(events.held(), false); assert.equal(retired, true);
+  } finally { events.restore(); await f.keystore.lock(); }
+});

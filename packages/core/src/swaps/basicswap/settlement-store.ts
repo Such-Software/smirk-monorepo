@@ -1,4 +1,5 @@
 /** Fixed-purpose IndexedDB storage for encrypted native settlement capsules. */
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { WalletKeystore, type UnlockedWallet } from '../../keystore';
 import { bytesToHex } from '@noble/hashes/utils';
 import {
@@ -194,6 +195,63 @@ export class SettlementStore {
     return this.transaction<Snapshot>(db, 'readonly', (tx, done, guard) => {
       this.read(tx, value => { if (!value) settlementFail('authority_missing'); done(value); }, guard, id);
     });
+  }
+  /** One terminal read authenticates the entire namespace, including authority key presence. */
+  async snapshotCiphertextsForBackup(): Promise<Readonly<{ anchor: SettlementEnvelope;
+    index: SettlementEnvelope; cases: readonly SettlementEnvelope[] }>> {
+    return this.locked(false, db => this.transaction(db, 'readonly', (tx, done, guard) => {
+      const ns = this.codec.namespace;
+      let authorityDone = false, casesDone = false, bytes = 0;
+      const authority = new Map<string, unknown>(), rows = new Map<string, unknown>();
+      const complete = () => {
+        if (!authorityDone || !casesDone) return;
+        if (!authority.has('anchor') || !authority.has('index')) settlementFail('backup_missing_authority');
+        if (authority.get('anchor') === undefined || authority.get('index') === undefined) settlementFail('backup_undefined_authority');
+        const anchor = validateSettlementEnvelope(authority.get('anchor'), ns);
+        const index = validateSettlementEnvelope(authority.get('index'), ns);
+        const a = this.codec.open(anchor), i = this.codec.open(index);
+        if (a.kind !== 'anchor' || i.kind !== 'index' || a.fingerprint !== this.codec.fingerprint || a.genesis !== i.genesis)
+          settlementFail('authority');
+        if (rows.size !== i.entries.length || i.entries.reduce((n, row) => n + row.byteLength, 0) > MAX_WALLET_BYTES)
+          settlementFail('backup_index');
+        const cases = i.entries.map(entry => {
+          if (!rows.has(entry.id)) settlementFail('backup_missing_case');
+          if (rows.get(entry.id) === undefined) settlementFail('backup_undefined_case');
+          const envelope = validateSettlementEnvelope(rows.get(entry.id), ns), value = this.codec.open(envelope);
+          if (envelope.id !== entry.id || envelope.ciphertext.length !== entry.byteLength
+            || settlementEnvelopeDigest(envelope) !== entry.envelopeDigest32 || value.kind !== 'case'
+            || value.id !== entry.id || value.genesis !== a.genesis) settlementFail('backup_index');
+          return envelope;
+        });
+        done(Object.freeze({ anchor, index, cases: Object.freeze(cases) }));
+      };
+      const range = IDBKeyRange.bound(`${ns}:`, `${ns};`, false, true);
+      const read = (name: string, target: Map<string, unknown>, maximum: number, authorityStore: boolean) => {
+        const request = tx.objectStore(name).openCursor(range);
+        request.onsuccess = guard(() => {
+          const row = request.result;
+          if (!row) { if (authorityStore) authorityDone = true; else casesDone = true; complete(); return; }
+          if (typeof row.key !== 'string' || !row.key.startsWith(`${ns}:`) || target.size >= maximum)
+            settlementFail('backup_key_set');
+          const id = row.key.slice(ns.length + 1);
+          if ((authorityStore ? !['anchor', 'index'].includes(id) : !/^[0-9a-f]{64}$/.test(id)) || target.has(id))
+            settlementFail('backup_key_set');
+          const raw = row.value;
+          if (raw !== undefined) {
+            if (!raw || !(raw.ciphertext instanceof Uint8Array)) settlementFail('backup_envelope');
+            bytes += raw.ciphertext.byteLength;
+            if (bytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) settlementFail('backup_capacity');
+          }
+          if (authorityStore && id === 'index' && raw !== undefined) {
+            const decoded = this.codec.open(validateSettlementEnvelope(raw, ns));
+            if (decoded.kind !== 'index') settlementFail('backup_index');
+            if (decoded.entries.length > 1) settlementFail('backup_additional_case');
+          }
+          target.set(id, raw); row.continue();
+        });
+      };
+      read(AUTHORITY, authority, 2, true); read(CASES, rows, 1, false);
+    }));
   }
   /** Explicit creation only. No observation path creates authority or repairs missing rows. */
   async enroll(): Promise<void> {

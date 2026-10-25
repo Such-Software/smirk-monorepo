@@ -66,6 +66,10 @@ import {
   wowAddress,
   xmrAddress,
 } from './address';
+import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
+  encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
+  type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './swaps/basicswap/settlement-backup-format';
 import { HDKey } from '@scure/bip32';
 import type { NostrSessionRoots } from './nostr/session-roots';
 import type { PlatformStorage } from './state/platform';
@@ -108,6 +112,15 @@ export interface WalletWowLedgerCodec {
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
 
+/** Fixed encrypted archive primitive only. Never a completed-backup or funding admission. */
+export interface NativeSettlementBackupCodec {
+  readonly fingerprint: string;
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  seal(bundle: NativeSettlementBackupBundle): Uint8Array;
+  open(archive: Uint8Array): NativeSettlementBackupBundle;
+  close(): void;
+}
 export interface NativeUnlockAdmission { readonly type: 'native-unlock-admission' }
 export class NativeUnlockRefusal extends Error {
   constructor(readonly cause: 'admission' | 'canceled' | 'session' | 'backend' | 'clock') {
@@ -726,6 +739,106 @@ export class WalletKeystore {
         }
       }),
     });
+  }
+
+  /** Separate fixed backup purpose, full actual seed custody only, with immutable two-clock TTL. */
+  async captureNativeSettlementBackupCodec(wallet: UnlockedWallet): Promise<NativeSettlementBackupCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
+    const expiry = wallet.sessionExpiresAtMs, initialWall = Date.now(), initialMono = performance.now();
+    let lastWall = -1, lastMono = -1, closed = false, retired = false, retirementFailed = false;
+    let abortAttached = false, unsubscribe: (() => void) | undefined;
+    const close = () => {
+      closed = true;
+      const detach = unsubscribe, attached = abortAttached;
+      unsubscribe = undefined; abortAttached = false;
+      if (!retired) {
+        retired = true;
+        try { if (attached) signal.removeEventListener('abort', stop); } catch { retirementFailed = true; }
+        try { detach?.(); } catch { retirementFailed = true; }
+      }
+      if (retirementFailed) return backupFail('retirement');
+    };
+    const stop = () => { try { close(); } catch { /* Retained retirement failure is exposed by close/assertCurrent. */ } };
+    const check = () => {
+      if (retirementFailed) return backupFail('retirement');
+      this.assertUnlockedWallet(wallet);
+      const now = Date.now(), mono = performance.now();
+      if (closed || signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
+        || wallet.fingerprint !== fingerprint || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64
+        || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint || !Number.isSafeInteger(initialWall)
+        || !Number.isFinite(initialMono) || !Number.isSafeInteger(now) || now < 0 || now < lastWall
+        || !Number.isFinite(mono) || mono < 0 || mono < lastMono
+        || (expiry !== undefined && (!Number.isSafeInteger(expiry) || now >= expiry || mono - initialMono >= expiry - initialWall)))
+        return backupFail('wallet_changed');
+      lastWall = now; lastMono = mono;
+    };
+    try {
+      check(); abortAttached = true;
+      signal.addEventListener('abort', stop, { once: true });
+      const acquired = this.storage.subscribe(key => { if (key === KEYSTORE_KEY) stop(); });
+      if (typeof acquired !== 'function') { retirementFailed = true; return backupFail('retirement'); }
+      if (closed) {
+        // A synchronous subscription callback can retire before its detach handle is returned.
+        try { acquired(); } catch { retirementFailed = true; }
+        if (retirementFailed) return backupFail('retirement');
+        return backupFail('wallet_changed');
+      }
+      unsubscribe = acquired; check();
+      if (typeof this.storage.readPresence !== 'function') return backupFail('keystore_presence');
+      const presence = await this.storage.readPresence(KEYSTORE_KEY); check();
+      if (!presence.present) return backupFail('keystore_missing');
+      if (!Object.hasOwn(presence, 'value') || presence.value === undefined) return backupFail('keystore_undefined');
+      const encryptedKeystoreJson = backupEncryptedKeystore(presence.value);
+      if ((presence.value as EncryptedKeystore).fingerprint !== fingerprint) return backupFail('wallet_identity');
+      const ledger = await this.captureLtcLedgerCodec(wallet); check();
+      const catalog = await this.captureNativeRecoveryCatalogCodec(wallet); check();
+      const settlement = await this.captureSettlementCodec(wallet); check();
+      const use = <T>(operation: (key: Uint8Array) => T): T => {
+        check();
+        const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-settlement-backup/v1', 'BasicSwap/LTC-WOW/mainnet/leader');
+        let key: Uint8Array | undefined;
+        try {
+          key = hkdf(sha256, app.privateKey, hexToBytes(fingerprint),
+            new TextEncoder().encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/settlement-backup-key/v1\0'), 32);
+          const result = operation(key); check(); return result;
+        } finally { key?.fill(0); app.privateKey.fill(0); }
+      };
+      return Object.freeze({ fingerprint, signal, assertCurrent: check, close,
+        seal: (input: NativeSettlementBackupBundle) => {
+          check();
+          const body = encodeBackupBody(input);
+          try {
+            const bundle = decodeBackupBody(body);
+            if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
+            authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check();
+            // Header always comes from the actual captured encrypted wallet record, never caller data.
+            const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40), aad = backupAad(header);
+            if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+            return use(key => encodeNativeBackup(header, encryptWithAad(body, key, aad)));
+          } finally { body.fill(0); }
+        },
+        open: (archive: Uint8Array) => {
+          check();
+          const { header, ciphertext } = decodeNativeBackup(archive);
+          if (header.fingerprint !== fingerprint) return backupFail('wallet_identity');
+          return use(key => {
+            let bytes: Uint8Array;
+            try { bytes = decryptWithAad(ciphertext, key, backupAad(header)); }
+            catch { return backupFail('authentication'); }
+            try {
+              const bundle = decodeBackupBody(bytes);
+              if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
+              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check(); return bundle;
+            } finally { bytes.fill(0); }
+          });
+        },
+      });
+    } catch (error) {
+      try { close(); } catch { return backupFail('retirement'); }
+      if (error instanceof NativeSettlementBackupRefusal) throw error;
+      return backupFail('capture');
+    }
   }
 
   /** Fixed catalog purpose. Native protocol roots and producer material are not returned. */

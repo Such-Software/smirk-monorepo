@@ -12,7 +12,7 @@ import { ensureSessionSecrets } from '../../../../extension/src/popup/session-si
 import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCache } from '../../keystore';
 import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
-import { UtxoAddressBook } from '../../utxo-addressbook';
+import { UtxoAddressBook, snapshotLtcBookForBackup } from '../../utxo-addressbook';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
@@ -230,4 +230,27 @@ test('authenticated unsigned protocol associations preserve original authority a
   (s:typeof snapshot)=>{s.operations[0]!.wire='00';},
   ...['ExactBroadcastIntent','Unknown','Submitted','Consumed'].map(state=>(s:typeof snapshot)=>{s.operations[0]!.state=state;}),
  ]){const changed=structuredClone(snapshot);modify(changed);assert.throws(()=>validateLtcLedgerSnapshot(changed,snapshot.namespace));}
+});
+
+
+test('backup inventory cannot upgrade memory storage or a copied wallet into profile ownership', async () => {
+  const { owner, wallet } = await fixture();
+  try {
+    const gate = WalletKeystore.ltcSpendGateFor(wallet);
+    await assert.rejects(gate.openBackupSnapshot(wallet), LtcLedgerRefusal);
+    await assert.rejects(gate.openBackupSnapshot({ ...wallet }), LtcLedgerRefusal);
+  } finally { await owner.lock(); }
+});
+
+
+test('backup address book retains explicit presence and rejects getters rather than healing malformed inventory', async () => {
+  const storage = new InMemoryStorage(), fingerprint = 'a'.repeat(64), key = `smirk:utxo-addressbook:v1:${fingerprint}:ltc`;
+  await assert.rejects(snapshotLtcBookForBackup(storage, fingerprint), error => error instanceof LtcLedgerRefusal && error.cause === 'backup_book_missing');
+  await storage.set(key, undefined);
+  await assert.rejects(snapshotLtcBookForBackup(storage, fingerprint), error => error instanceof LtcLedgerRefusal && error.cause === 'backup_book_undefined');
+  let touched = false;
+  await storage.set(key, { version: 1, usedReceiveHigh: -1, receiveHigh: 0, changeNext: 0,
+    get changeUsedHigh() { touched = true; throw new Error('PRIVATE_CANARY'); } });
+  await assert.rejects(snapshotLtcBookForBackup(storage, fingerprint), error => error instanceof LtcLedgerRefusal && !error.message.includes('PRIVATE_CANARY'));
+  assert.equal(touched, false);
 });
