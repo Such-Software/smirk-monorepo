@@ -707,20 +707,59 @@ mod tests {
     }
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     #[test]
+    fn continuation_stage_budget_is_closed_by_actual_dispatch_and_action() {
+        use leader_materializer::ContinuationDispatch::{Cached, InitialMaterialization};
+        assert!(InitialMaterialization.permits_deadline("materialize-leader", 100, 220, 1000));
+        assert!(!InitialMaterialization.permits_deadline("materialize-leader", 100, 221, 1000));
+        assert!(!InitialMaterialization.permits_deadline("materialize-leader", 100, 220, 219));
+        assert!(!InitialMaterialization.permits_deadline("materialize-leader", u64::MAX - 1, u64::MAX, u64::MAX));
+        for action in ["prepare-v5", "fund-lock", "initialize", "publish-msg4"] {
+            assert!(!InitialMaterialization.permits_deadline(action, 100, 131, 1000));
+            assert!(InitialMaterialization.permits_deadline(action, 100, 130, 1000));
+        }
+        assert!(Cached.permits_deadline("materialize-leader", 100, 130, 1000));
+        assert!(!Cached.permits_deadline("materialize-leader", 100, 131, 1000));
+        assert!(!Cached.permits_deadline("materialize-leader", 100, 100, 1000));
+    }
+    #[cfg(feature = "basicswap-owned-leader-continuation")]
+    #[test]
     fn owned_continuation_same_original_owner_and_peer_reach_prepared_without_reconstruction() {
         let started = std::time::Instant::now();
         let (actor, life, backend, outbox) = actor_with_peer(true, true);
         run(&backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let PublicResult::LeaderPreview(before) = run(&backend, actor.begin(Request::LeaderPreview).unwrap()).unwrap() else { panic!("preview"); };
+        let draws = actor.0.engine.borrow().as_ref().unwrap().rng.calls.clone();
+        {
+            let mut borrowed = actor.0.engine.borrow_mut(); let engine = borrowed.as_mut().unwrap();
+            assert_eq!(leader_materializer::continuation_dispatch(engine).unwrap(), leader_materializer::ContinuationDispatch::InitialMaterialization);
+        }
+        for stage in [state_leader::Stage::ProofStarted, state_leader::Stage::ProofCommitted, state_leader::Stage::RefundStarted, state_leader::Stage::RefundCommitted] {
+            { let mut borrowed = actor.0.engine.borrow_mut(); let engine = borrowed.as_mut().unwrap(); let StateEngine::LeaderV3(v) = &mut engine.flavor else { panic!("V3"); }; v.state.as_mut().unwrap().stage = stage; }
+            assert!(leader_materializer::continuation_dispatch(actor.0.engine.borrow().as_ref().unwrap()).is_err());
+        }
+        let workspace = { let mut borrowed = actor.0.engine.borrow_mut(); let engine = borrowed.as_mut().unwrap(); let StateEngine::LeaderV3(v) = &mut engine.flavor else { panic!("V3"); }; v.state.as_mut().unwrap().stage = state_leader::Stage::Created; v.workspace.take() };
+        assert!(leader_materializer::continuation_dispatch(actor.0.engine.borrow().as_ref().unwrap()).is_err());
+        { let mut borrowed = actor.0.engine.borrow_mut(); let engine = borrowed.as_mut().unwrap(); let StateEngine::LeaderV3(v) = &mut engine.flavor else { panic!("V3"); }; v.workspace = workspace; }
         #[cfg(feature = "basicswap-owned-leader-recovery")]
         let created = { let engine = actor.0.engine.borrow(); let engine = engine.as_ref().unwrap();
             let StateEngine::LeaderV3(v) = &engine.flavor else { panic!("original V3"); };
             (engine.revision.unwrap(), v.state.as_ref().unwrap().revision) };
+        let activity_before = leader_materializer::activity();
         let PublicResult::LeaderCommitted(messages) = run(&backend, actor.begin(Request::MaterializeLeader).unwrap()).unwrap() else { panic!("committed"); };
         let writes = backend.borrow().writes.len();
+        let ciphertext = backend.borrow().record.clone();
+        let revision = actor.0.engine.borrow().as_ref().unwrap().revision;
+        let rng_draws = draws.get();
+        let production = leader_materializer::activity();
+        assert!(production.proof > activity_before.proof && production.refund_signature > activity_before.refund_signature
+            && production.message_prepare > activity_before.message_prepare && production.message_finish > activity_before.message_finish);
+        assert_eq!(leader_materializer::continuation_dispatch(actor.0.engine.borrow().as_ref().unwrap()).unwrap(), leader_materializer::ContinuationDispatch::Cached);
         let PublicResult::LeaderCommitted(cached) = run(&backend, actor.begin(Request::ObserveLeaderCommitted).unwrap()).unwrap() else { panic!("cached"); };
-        assert_eq!(cached.envelopes.iter().map(|v| &v.bytes).collect::<Vec<_>>(), messages.envelopes.iter().map(|v| &v.bytes).collect::<Vec<_>>());
-        assert_eq!(backend.borrow().writes.len(), writes);
+        assert!(cached.envelopes.iter().map(|v| (&v.bytes, v.id, v.event_id, v.sent, v.expires, v.valid_until)).collect::<Vec<_>>() == messages.envelopes.iter().map(|v| (&v.bytes, v.id, v.event_id, v.sent, v.expires, v.valid_until)).collect::<Vec<_>>(), "cached envelopes and exact bounds differ");
+        assert_eq!(cached.proof_digest, messages.proof_digest); assert_eq!(cached.graph_digest, messages.graph_digest);
+        assert_eq!(backend.borrow().writes.len(), writes); assert!(backend.borrow().record == ciphertext);
+        assert_eq!(actor.0.engine.borrow().as_ref().unwrap().revision, revision);
+        assert_eq!(draws.get(), rng_draws); assert_eq!(leader_materializer::activity(), production);
         let destination = hash(b"fixed-leader-destination")[..20].try_into().unwrap();
         let frame = continuation::msg3(messages.envelopes.iter().map(|v| v.bytes.clone()).collect(), messages.graph_digest, destination, 100).unwrap();
         #[cfg(feature = "basicswap-owned-leader-recovery")]
@@ -740,6 +779,7 @@ mod tests {
         assert_eq!(cached.prepared, prepared.prepared); assert_eq!(backend.borrow().writes.len(), writes);
         let borrowed = actor.0.engine.borrow(); let engine = borrowed.as_ref().unwrap();
         let StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { panic!("retained V5"); };
+        assert_eq!(leader_materializer::continuation_dispatch(engine).unwrap(), leader_materializer::ContinuationDispatch::Cached);
         assert_eq!(before.kal, v.state.own.public); assert_eq!(before.graph_digest32, hex::encode(v.state.own.graph.digest));
         assert_eq!(before.session32, hex::encode(engine.session.digest())); assert_eq!(before.store_namespace32, hex::encode(engine.namespace().0));
         #[cfg(feature = "basicswap-owned-leader-recovery")]
@@ -788,7 +828,13 @@ mod tests {
         }
 
         assert!(started.elapsed() < std::time::Duration::from_secs(30), "actual native producer elapsed budget");
-        drop(borrowed); life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
+        drop(borrowed);
+        let before_tamper_draws = draws.get(); let before_tamper_activity = leader_materializer::activity(); let before_tamper_writes = backend.borrow().writes.len();
+        backend.borrow_mut().record.as_mut().unwrap()[0] ^= 1;
+        assert!(run(&backend, actor.begin(Request::ObserveLeaderCommitted).unwrap()).is_err());
+        assert_eq!(draws.get(), before_tamper_draws); assert_eq!(leader_materializer::activity(), before_tamper_activity);
+        assert_eq!(backend.borrow().writes.len(), before_tamper_writes);
+        life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
     }
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     fn recovery_ready() -> (ActorSetup, Vec<u8>) {

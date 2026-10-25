@@ -275,6 +275,38 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  assert.equal(owner.fixtureFailureRecords.get(fallback).normalizationFailed,true);assert.equal(owner.fixtureFailureRecords.get(fallback).normalization,undefined);
  assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(fallback),{firstSubcause:'unknown',cleanupFailed:false});
 
+ phase='bounded-local-materialization';
+ const binding='11'.repeat(32),baseMono=performance.now.bind(performance);let materialSession;
+ const local=async(deadline=Math.floor(Date.now()/1000)+600)=>{const value=await owner.fixtureCapture(deadline,true);cleanupSession=value;value.beginMaterialization(binding);return value;};
+ const closeLocal=async value=>{Object.defineProperty(performance,'now',{configurable:true,value:baseMono});value.dispose();await value.drain();};
+ materialSession=await local();materialSession.consumeStage('materialize-leader',binding);
+ Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+31000});assert.doesNotThrow(()=>materialSession.assertStage('materialize-leader',binding));
+ Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+120001});assert.throws(()=>materialSession.assertStage('materialize-leader',binding),e=>e.cause==='clock');await closeLocal(materialSession);
+ materialSession=await local(Math.floor(Date.now()/1000)+60);assert(materialSession.consumeStage('materialize-leader',binding)<=materialSession.deadline);
+ Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+61000});assert.throws(()=>materialSession.requireStage(),e=>e.cause==='clock');await closeLocal(materialSession);
+ materialSession=await local();materialSession.consumeStage('materialize-leader',binding);Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()-1});assert.throws(()=>materialSession.requireStage(),e=>e.cause==='clock');await closeLocal(materialSession);
+ for(const action of ['materialize-leader','prepare-v5','fund-lock']){const value=await owner.fixtureCapture(Math.floor(Date.now()/1000)+600,true);cleanupSession=value;value.beginStage(action,binding);value.consumeStage(action,binding);Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+31000});assert.throws(()=>value.requireStage(),e=>e.cause==='clock');await closeLocal(value);}
+ const originalExpiry=wallet.sessionExpiresAtMs;wallet.sessionExpiresAtMs=Date.now()+61000;
+ materialSession=await local(Math.floor(wallet.sessionExpiresAtMs/1000));assert(materialSession.consumeStage('materialize-leader',binding)<=Math.floor(wallet.sessionExpiresAtMs/1000));await closeLocal(materialSession);if(originalExpiry===undefined)delete wallet.sessionExpiresAtMs;else wallet.sessionExpiresAtMs=originalExpiry;
+ phase='private-materialization-result';
+ const now=Math.floor(Date.now()/1000),preview={graphDigest32:'31'.repeat(32),session32:'32'.repeat(32),storeNamespace32:'33'.repeat(32),validUntil:now+500};
+ const message=()=>({schema:1,tag:'leader-committed',...preview,checkpointDigest32:'34'.repeat(32),fundingReady:false,proofDigest32:'35'.repeat(32),envelopes:Array.from({length:5},(_,i)=>({wire:[i+1,2,3],id:(i+1).toString(16).padStart(2,'0').repeat(28),eventId:(i+11).toString(16).padStart(2,'0').repeat(32),sent:now,expires:now+500,validUntil:now+500}))});
+ const guarded=async(value,actor,initial=true)=>{try{return await owner.fixtureMaterializeResult(value,actor,preview,binding,value.foregroundEpoch.capture(),initial);}catch(error){return owner.fixtureRetainFailure(error,value.firstFailure(),()=>value.dispose());}};
+ materialSession=await local();let ownerCalls=0,secondEntered,releaseSecond;
+ const enteredSecond=new Promise(resolve=>{secondEntered=resolve;});const secondHeld=new Promise(resolve=>{releaseSecond=resolve;});
+ const actualReceiver={async materializeLeader(){assert.equal(this,actualReceiver);const until=materialSession.consumeStage('materialize-leader',binding);ownerCalls++;if(ownerCalls===1){assert(until>Math.floor(Date.now()/1000)+30);return message();}assert(until<=Math.floor(Date.now()/1000)+30);secondEntered();await secondHeld;return message();}};
+ let exposed=false;const privateResult=guarded(materialSession,actualReceiver).then(result=>{exposed=true;return result;});await enteredSecond;assert.equal(exposed,false);releaseSecond();const released=await privateResult;assert.equal(released.checkpointDigest32,'34'.repeat(32));assert.equal(ownerCalls,2);await closeLocal(materialSession);
+ for(const mutation of ['checkpoint','wire','deadline','second-failure','blur','expiry','first-failure','first-copy-expiry','second-copy-expiry']){
+  materialSession=await local();let calls=0;const marker=new owner.ProtocolOwnerRefusal('canceled');let rawEnd;
+  if(mutation==='blur'||mutation==='expiry'){rawEnd=materialSession.endStage;materialSession.endStage=()=>{rawEnd();if(mutation==='blur')window.dispatchEvent(new Event('blur'));else Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+700000});};}
+  const actor={async materializeLeader(){assert.equal(this,actor);materialSession.consumeStage('materialize-leader',binding);calls++;if(calls===1&&mutation==='first-failure')throw undefined;if(calls===2&&mutation==='second-failure')throw marker;const raw=message();
+   if((calls===1&&mutation==='first-copy-expiry')||(calls===2&&mutation==='second-copy-expiry')){const wire=raw.envelopes[0].wire,original=wire.some;Object.defineProperty(wire,'some',{value:function(...args){Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+(calls===1?121001:31001)});return original.apply(wire,args);}});}
+   if(calls===1)return raw;if(mutation==='checkpoint')raw.checkpointDigest32='36'.repeat(32);if(mutation==='wire')raw.envelopes[0].wire[0]^=1;if(mutation==='deadline')raw.validUntil--;return raw;}};
+  let refused=false;try{await guarded(materialSession,actor);}catch(error){refused=true;if(mutation==='second-failure')assert.equal(error,marker);}assert.equal(refused,true);assert.equal(materialSession.controller.signal.aborted,true);if(['blur','expiry','first-failure','first-copy-expiry'].includes(mutation))assert.equal(calls,1);if(rawEnd)materialSession.endStage=rawEnd;await closeLocal(materialSession);
+ }
+ materialSession=await owner.fixtureCapture(Math.floor(Date.now()/1000)+600,true);cleanupSession=materialSession;materialSession.beginStage('materialize-leader',binding);let cacheReads=0;
+ const cachedActor={async materializeLeader(){assert.equal(this,cachedActor);assert(materialSession.consumeStage('materialize-leader',binding)<=Math.floor(Date.now()/1000)+30);cacheReads++;return message();}};
+ await guarded(materialSession,cachedActor,false);assert.equal(cacheReads,1);await closeLocal(materialSession);
  phase='unmarked';let current=await create();await assert.rejects(owner.fixtureTip(current.session,current.grant),e=>e.cause==='capability');assert.equal(calls,0);current.session.dispose();await current.session.drain();
  phase='positive';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));
  assert.equal(await owner.fixtureTip(current.session,current.grant),200);assert.deepEqual(await owner.fixtureQuote(current.session,current.grant),{feePerWeight:'4',feeMask:'1000'});current.session.dispose();await current.session.drain();
@@ -382,7 +414,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords};\n',loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult};\n',loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));

@@ -271,8 +271,26 @@ impl super::owned_messaging::MessagingContext for Lifetime {
         else { self.deadline.get() }
     }
 }
+#[derive(Clone, Copy)]
+enum StageBudget {
+    Short,
+    #[cfg(feature = "browser-owned-leader-continuation")]
+    Continuation(super::leader_materializer::ContinuationDispatch),
+}
+impl StageBudget {
+    fn permits_deadline(&self, _action: &str, now: u64, until: u64, owner: u64) -> bool {
+        match self {
+            Self::Short => until > now && until <= owner && now.checked_add(30).is_some_and(|maximum| until <= maximum),
+            #[cfg(feature = "browser-owned-leader-continuation")]
+            Self::Continuation(dispatch) => dispatch.permits_deadline(_action, now, until, owner),
+        }
+    }
+}
 impl Lifetime {
     fn consume_stage(&self, action: &str, binding: &str) -> Result<()> {
+        self.consume_stage_budget(action, binding, StageBudget::Short)
+    }
+    fn consume_stage_budget(&self, action: &str, binding: &str, budget: StageBudget) -> Result<()> {
         if !self.binding.is_initial_trade() { return Ok(()); }
         if self.stage_deadline.get().is_some() { return Err(Error("trade stage already active")); }
         let now = self.observe()?.now;
@@ -285,8 +303,8 @@ impl Lifetime {
         let receipt: Receipt = serde_json::from_str(&value).map_err(|_| Error("trade stage refused"))?;
         let until = receipt.deadline.parse::<u64>().map_err(|_| Error("trade stage refused"))?;
         if receipt.session != hex::encode(self.binding.session()) || receipt.generation != self.binding.generation().to_string()
-            || receipt.action != action || receipt.deadline != until.to_string() || until <= now
-            || until > now.checked_add(30).ok_or(Error("trade stage refused"))? || until > self.deadline.get() {
+            || receipt.action != action || receipt.deadline != until.to_string()
+            || !budget.permits_deadline(action, now, until, self.deadline.get()) {
             return Err(Error("trade stage refused"));
         }
         self.stage_deadline.set(Some(until));
@@ -1014,21 +1032,42 @@ impl Control {
         if self.abort.borrow().is_some() { return Promise::reject(&refused("leader busy", None)); }
         let prepared = (|| {
             self.observe().map_err(super::Failure::Protocol)?;
-            let completion = self.completion.borrow();
-            let completion = completion.as_ref().ok_or(super::Failure::Identity)?;
-            let base = completion.action_binding();
+            let base = {
+                let completion = self.completion.borrow();
+                completion.as_ref().ok_or(super::Failure::Identity)?.action_binding()
+            };
             let (action, binding) = if let Some(frame) = &frame {
                 let digest = super::hash(frame);
                 if self.recovery_input.get().is_some_and(|prior| prior != digest) { return Err(super::Failure::Identity); }
                 ("prepare-v5", format!("{base}{}", hex::encode(digest)))
-            } else { ("materialize-leader", base) };
-            self.lifetime.consume_stage(action, &binding).map_err(super::Failure::Protocol)?;
+            } else { ("materialize-leader", base.clone()) };
             let actor = self.leader.borrow().clone().ok_or(super::Failure::NotInitialized)?;
+            let frozen = if frame.is_none() {
+                if actor.0.status.get() != super::Status::Idle { return Err(super::Failure::Busy); }
+                let borrowed = actor.0.engine.try_borrow().map_err(|_| super::Failure::Busy)?;
+                let engine = borrowed.as_ref().ok_or(super::Failure::NotInitialized)?;
+                Some((super::leader_materializer::continuation_dispatch(engine)?, engine.revision, engine.session.digest(), engine.generation))
+            } else { None };
+            let budget = frozen.map_or(StageBudget::Short, |value| StageBudget::Continuation(value.0));
+            self.lifetime.consume_stage_budget(action, &binding, budget).map_err(super::Failure::Protocol)?;
+            self.observe().map_err(super::Failure::Protocol)?;
+            if self.leader.borrow().as_ref().is_none_or(|current| !Rc::ptr_eq(current, &actor))
+                || self.completion.borrow().as_ref().is_none_or(|completion| completion.action_binding() != base) {
+                return Err(super::Failure::Identity);
+            }
+            if let Some(expected) = frozen {
+                if actor.0.status.get() != super::Status::Idle { return Err(super::Failure::Busy); }
+                let borrowed = actor.0.engine.try_borrow().map_err(|_| super::Failure::Busy)?;
+                let engine = borrowed.as_ref().ok_or(super::Failure::NotInitialized)?;
+                if (super::leader_materializer::continuation_dispatch(engine)?, engine.revision, engine.session.digest(), engine.generation) != expected {
+                    return Err(super::Failure::Identity);
+                }
+            }
             if let Some(frame) = &frame { self.recovery_input.set(Some(super::hash(frame))); }
-            Ok(actor)
+            Ok((actor, frozen.map(|value| value.0)))
         })();
-        let actor = match prepared {
-            Ok(actor) => actor,
+        let (actor, dispatch) = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => { self.stop(); return Promise::reject(&leader_failure(error)); }
         };
         let (abort, registration) = AbortHandle::new_pair();
@@ -1072,12 +1111,11 @@ impl Control {
                         actor.begin(super::Request::MaterializeLeaderRecovery)?.await
                     }
                 } else {
-                    let cached = actor.0.engine.borrow().as_ref().is_some_and(|e| match &e.flavor {
-                        super::StateEngine::LeaderV3(v) => v.state.as_ref().is_some_and(|s| s.stage == super::state_leader::Stage::Committed),
-                        super::StateEngine::LeaderRecoveryV5(_) => true,
-                        _ => false,
-                    });
-                    actor.begin(if cached { super::Request::ObserveLeaderCommitted } else { super::Request::MaterializeLeader })?.await
+                    let request = match dispatch.ok_or(super::Failure::Identity)? {
+                        super::leader_materializer::ContinuationDispatch::InitialMaterialization => super::Request::MaterializeLeader,
+                        super::leader_materializer::ContinuationDispatch::Cached => super::Request::ObserveLeaderCommitted,
+                    };
+                    actor.begin(request)?.await
                 }
             };
             let work = async {

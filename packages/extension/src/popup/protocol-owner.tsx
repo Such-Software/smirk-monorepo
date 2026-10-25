@@ -135,7 +135,7 @@ interface Session {
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
-  beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
+  beginMaterialization(binding:string):number; beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
 async function capture(deadline: number | undefined, trade=false): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
@@ -225,6 +225,12 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
         if(!trade||stage)return fail('capability');const now=check(false);
         stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
         stageConsumed=false;stageTimer=setTimeout(()=>{remember('stage-timer-fired');controller.abort();},Math.max(0,Math.min(30000,stage.until*1000-last)));
+        return stage.until;
+      },
+      beginMaterialization(binding){
+        if(!trade||stage)return fail('capability');const now=check(false);
+        stage=Object.freeze({action:'materialize-leader',binding,until:Math.min(until,now+120),monoUntil:lastMono+Math.min(120000,until*1000-last)});
+        stageConsumed=false;stageTimer=setTimeout(()=>{remember('stage-timer-fired');controller.abort();},Math.max(0,Math.min(120000,stage.until*1000-last)));
         return stage.until;
       },
       captureMakerRead(action,binding){
@@ -667,7 +673,7 @@ function messagingFrame(value:unknown,tag:'offer'|'ack',s:Session,until:number):
 }
 function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:JournalDescriptor,session32:string,parent:ProtocolBridgeHost,cache?:MakerFrames) {
   let busy=false,prepared=false,answered=false,until=0,leaderUsed=false;
-  let continuationReady=false;
+  let continuationReady=false,localMaterialized=false;
   let peerDeadline:number|undefined;
   let retainedLeader:{operation?:LtcSpendOperation;reference?:ProtocolUnsignedRef;preview:OwnedLeaderFundingPreview}|undefined;
   const current=()=>{foreground();const now=s.check();if(!s.trade && until && now>=until){s.dispose();return fail('clock');}return now;};
@@ -856,15 +862,16 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
     try{
       foreground();s.checkOwner();
       const binding=continuationBinding()+(owned?bytesToHex(sha256(owned)):'');
-      const foregroundScope=s.foregroundEpoch.capture();
-      await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s,
-        !owned&&cache?'Read the selected WOW daemon height and retain it as this swap restore origin, then prepare the original encrypted Accept messages. No relay is contacted.':undefined,foregroundScope);
+      const foregroundScope=s.foregroundEpoch.capture(),initialMaterialization=!owned&&!localMaterialized;
+      const description=owned?undefined:initialMaterialization?`${cache?'Read the selected WOW height under a 30-second preflight, then ':''}Allow up to 120 seconds for local proof production, retained refund signing and encrypted messages. A fresh 30-second read validates the exact result before release. No relay is contacted. Funding remains disabled.`:'Read the retained encrypted messages under a fresh 30-second stage. No new proof or signature is produced. No relay is contacted. Funding remains disabled.';
+      await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s,description,foregroundScope);
       foregroundScope.assertCurrent();s.checkOwner();
       await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.',foregroundScope.signal);
       foregroundScope.assertCurrent();s.checkOwner();
       const action=owned?'prepare-v5':'materialize-leader';
-      s.beginStage(action,binding);
+      let shortStage=false;
       if(!owned&&cache){
+        s.beginStage(action,binding);shortStage=true;
         const state=makerPolicyState(s),preview=retainedLeader.preview,reference=retainedLeader.reference;
         const linked=state.leader;
         if(linked&&(linked.reference!==reference||linked.session32!==preview.session32||linked.graphDigest32!==preview.graphDigest32
@@ -875,9 +882,12 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         if(state.origin){if(state.origin.leader!==state.leader)return fail('capability');assertMakerOrigin(state.origin.tip,tip,state.lastTip);}
         else state.origin=Object.freeze({tip,leader:state.leader,observedAt:now});
         state.lastTip=tip;grant.assertCurrent();assertMakerAccept(s);
+        if(initialMaterialization){s.endStage();shortStage=false;foregroundScope.assertCurrent();s.checkOwner();}
       }
-      const raw=owned?await actor.prepareLeaderRecovery!(owned):await actor.materializeLeader!();
-      const result=continuationResult(raw,retainedLeader.preview,s.assertStage(action,binding),owned!==undefined);
+      if(initialMaterialization)s.beginMaterialization(binding);else if(!shortStage)s.beginStage(action,binding);
+      const result=owned?continuationResult(await actor.prepareLeaderRecovery!(owned),retainedLeader.preview,s.assertStage(action,binding),true)
+        :await materializeLeaderResult(s,actor,retainedLeader.preview,binding,foregroundScope,initialMaterialization);
+      if(initialMaterialization)localMaterialized=true;
       const exposedAt=s.assertStage(action,binding);
       if(exposedAt>=result.validUntil||exposedAt>=retainedLeader.preview.validUntil
         ||('envelopes' in result&&result.envelopes.some(frame=>exposedAt>=frame.validUntil||exposedAt>=frame.expires)))return fail('clock');
@@ -1015,6 +1025,29 @@ function continuationResult(value:unknown,preview:OwnedLeaderFundingPreview,now:
     return Object.freeze({...frame,wire:publicBytes(frame.wire,1,72*1024)}) as unknown as OwnedLeaderEnvelope;
   });
   return Object.freeze({...v,envelopes:Object.freeze(envelopes)}) as unknown as OwnedLeaderMessages;
+}
+
+
+/** First local production stays private until the same actor proves its exact committed cache. */
+async function materializeLeaderResult(s:Session,actor:Actor,preview:OwnedLeaderFundingPreview,binding:string,scope:NativeSwapForegroundScope,initial:boolean):Promise<OwnedLeaderMessages> {
+  const materialize=actor.materializeLeader;if(typeof materialize!=='function')return fail('capability');
+  const first=continuationResult(await materialize.call(actor),preview,s.assertStage('materialize-leader',binding),false);
+  if(!('envelopes' in first))return fail('storage');
+  scope.assertCurrent();const firstAt=s.assertStage('materialize-leader',binding);
+  if(firstAt>=first.validUntil||firstAt>=preview.validUntil||first.envelopes.some(frame=>firstAt>=frame.validUntil||firstAt>=frame.expires))return fail('clock');
+  if(!initial)return first;
+  s.endStage();scope.assertCurrent();s.checkOwner();
+  s.beginStage('materialize-leader',binding);
+  const second=continuationResult(await materialize.call(actor),preview,s.assertStage('materialize-leader',binding),false);
+  if(!('envelopes' in second))return fail('storage');
+  const fields=['schema','tag','graphDigest32','session32','storeNamespace32','checkpointDigest32','validUntil','fundingReady','proofDigest32'] as const;
+  if(fields.some(key=>first[key]!==second[key])||first.envelopes.length!==second.envelopes.length)return fail('storage');
+  for(let i=0;i<first.envelopes.length;i++){
+    const a=first.envelopes[i]!,b=second.envelopes[i]!;
+    if(a.id!==b.id||a.eventId!==b.eventId||a.sent!==b.sent||a.expires!==b.expires||a.validUntil!==b.validUntil
+      ||a.wire.length!==b.wire.length||a.wire.some((byte,index)=>byte!==b.wire[index]))return fail('storage');
+  }
+  scope.assertCurrent();s.assertStage('materialize-leader',binding);return second;
 }
 
 interface LeaderInput { readonly txid:string; readonly vout:number; readonly sequence:number; readonly value:string }

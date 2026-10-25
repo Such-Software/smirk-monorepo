@@ -4,6 +4,54 @@ use super::super::{
     MessageDraft, PreparedEnvelope, WorkProgress,
 };
 use super::*;
+/// Closed dispatch from the retained engine, never a caller-selected duration.
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContinuationDispatch {
+    InitialMaterialization,
+    Cached,
+}
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+impl ContinuationDispatch {
+    pub(super) fn permits_deadline(self, action: &str, now: u64, until: u64, owner: u64) -> bool {
+        let seconds = if self == Self::InitialMaterialization && action == "materialize-leader" { 120 } else { 30 };
+        until > now && until <= owner && now.checked_add(seconds).is_some_and(|maximum| until <= maximum)
+    }
+}
+#[cfg(feature = "basicswap-owned-leader-continuation")]
+pub(super) fn continuation_dispatch<R>(engine: &Engine<R>) -> Result<ContinuationDispatch> {
+    match &engine.flavor {
+        StateEngine::LeaderV3(v) => {
+            let state = v.state.as_ref().ok_or(Failure::NotInitialized)?;
+            match &state.stage {
+                state_leader::Stage::Created if v.workspace.is_some() => Ok(ContinuationDispatch::InitialMaterialization),
+                state_leader::Stage::Committed if v.workspace.is_none() => Ok(ContinuationDispatch::Cached),
+                _ => Err(Failure::Reserved),
+            }
+        }
+        #[cfg(feature = "basicswap-native-leader-recovery")]
+        StateEngine::LeaderRecoveryV5(v) if v.state.own.stage == state_leader::Stage::Committed => Ok(ContinuationDispatch::Cached),
+        _ => Err(Failure::Identity),
+    }
+}
+#[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MaterializationActivity {
+    pub proof: usize,
+    pub refund_signature: usize,
+    pub message_prepare: usize,
+    pub message_finish: usize,
+}
+#[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+std::thread_local! {
+    static ACTIVITY: std::cell::Cell<MaterializationActivity> = const { std::cell::Cell::new(MaterializationActivity { proof: 0, refund_signature: 0, message_prepare: 0, message_finish: 0 }) };
+}
+#[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+pub(super) fn activity() -> MaterializationActivity { ACTIVITY.with(std::cell::Cell::get) }
+#[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+fn record_activity(update: impl FnOnce(&mut MaterializationActivity)) {
+    ACTIVITY.with(|value| { let mut next = value.get(); update(&mut next); value.set(next); });
+}
 pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
@@ -158,6 +206,8 @@ async fn finish<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
     let StateEngine::LeaderV3(v) = &mut e.flavor else {
         return Err(Failure::Identity);
     };
+    #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+    record_activity(|value| value.message_prepare += 1);
     let mut draft = v
         .messaging
         .prepare(&payload, now, &mut e.rng)
@@ -174,6 +224,8 @@ async fn finish<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
     let StateEngine::LeaderV3(v) = &mut e.flavor else {
         return Err(Failure::Identity);
     };
+    #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+    record_activity(|value| value.message_finish += 1);
     let p = v
         .messaging
         .finish(session, draft, now, &mut e.rng)
@@ -242,6 +294,8 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
     let v = e.v3_mut()?;
     let workspace = v.workspace.take().ok_or(Failure::Reserved)?;
     let s = v.state.as_mut().ok_or(Failure::NotInitialized)?;
+    #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+    record_activity(|value| value.proof += 1);
     s.proof = workspace
         .produce_leader(state_leader::StartedLeaderProof::new(s)?)
         .map_err(Failure::Protocol)?;
@@ -254,6 +308,8 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
     persist(a, e).await?;
     a.guard(e)?;
     let s = e.v3_mut()?.state.as_mut().ok_or(Failure::NotInitialized)?;
+    #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
+    record_activity(|value| value.refund_signature += 1);
     s.signature = plain_refund::sign(state_leader::StartedLeaderRefund::new(s, &session)?)?;
     s.stage = state_leader::Stage::RefundCommitted;
     persist(a, e).await?;
