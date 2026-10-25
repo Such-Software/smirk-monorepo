@@ -1,3 +1,4 @@
+import { readNativeRestartLtc, assertNativeRestartCurrent, assertNativeRestartStorage, nativeRestartSignal, type NativeSettlementRestartRef } from '../swaps/basicswap/settlement-restore';
 import { claimNativeRestoreLtc, readNativeRestoreLtc, assertNativeRestoreCurrent, assertNativeRestoreStorage, nativeRestoreSignal, type NativeSettlementRestoreRef } from '../swaps/basicswap/settlement-restore';
 /** Wallet-wide LTC holds and exact, single-attempt signed intents. Installation is closed. */
 import { sha256 } from '@noble/hashes/sha256';
@@ -1198,18 +1199,25 @@ export class WalletLtcSpendGate {
   }
   async verifyNativeBackupRows(wallet: UnlockedWallet, ref: NativeSettlementRestoreRef): Promise<void> {
     const expected = readNativeRestoreLtc(ref, this.owner, wallet); assertNativeRestoreStorage(ref, this.storage, wallet);
-    const codec = await this.owner.captureLtcLedgerCodec(wallet); assertNativeRestoreCurrent(ref);
-    const held = await backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, nativeRestoreSignal(ref));
+    await this.verifyNativeRows(wallet, expected, () => assertNativeRestoreCurrent(ref), nativeRestoreSignal(ref));
+  }
+  async verifyNativeRestartRows(wallet: UnlockedWallet, ref: NativeSettlementRestartRef): Promise<void> {
+    const expected = readNativeRestartLtc(ref, this.owner, wallet); assertNativeRestartStorage(ref, this.storage, wallet);
+    await this.verifyNativeRows(wallet, expected, () => assertNativeRestartCurrent(ref), nativeRestartSignal(ref));
+  }
+  private async verifyNativeRows(wallet: UnlockedWallet, expected: ReturnType<typeof readNativeRestoreLtc>, current: () => void, signal: AbortSignal): Promise<void> {
+    const codec = await this.owner.captureLtcLedgerCodec(wallet); current();
+    const held = await backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, signal);
     let database: Database | undefined, failure: unknown;
     try {
-      database = await Database.open(nativeRestoreSignal(ref), true, true); assertNativeRestoreCurrent(ref);
-      await database.assertExactBackupKey(codec.namespace); assertNativeRestoreCurrent(ref);
-      const actual = await database.readBackup(codec.namespace); assertNativeRestoreCurrent(ref); codec.open(actual);
+      database = await Database.open(signal, true, true); current();
+      await database.assertExactBackupKey(codec.namespace); current();
+      const actual = await database.readBackup(codec.namespace); current(); codec.open(actual);
       if (envelopeDigest(actual) !== envelopeDigest(validateLtcLedgerEnvelope({ schema: expected.ledger.schema, namespace: expected.ledger.namespace,
         genesis: expected.ledger.genesis, revision: expected.ledger.revision, fence: expected.ledger.fence, ciphertext: hexToBytes(expected.ledger.ciphertextHex) }, codec.namespace))) return fail('restore_ledger_readback');
-      const marker = await presence(this.storage, ltcLedgerLatchKey(wallet.fingerprint)); assertNativeRestoreCurrent(ref);
+      const marker = await presence(this.storage, ltcLedgerLatchKey(wallet.fingerprint)); current();
       if (!marker.present || JSON.stringify(marker.value) !== JSON.stringify(expected.latch.value)) return fail('restore_latch_readback');
-      const book = await snapshotLtcBookForBackup(this.storage, wallet.fingerprint); assertNativeRestoreCurrent(ref);
+      const book = await snapshotLtcBookForBackup(this.storage, wallet.fingerprint); current();
       if (JSON.stringify(book.value) !== JSON.stringify(expected.addressBook.value)) return fail('restore_book_readback');
     } catch (error) { failure = error; }
     const retired = await Promise.allSettled([Promise.resolve().then(() => database?.close()), Promise.resolve().then(() => held.close())]);

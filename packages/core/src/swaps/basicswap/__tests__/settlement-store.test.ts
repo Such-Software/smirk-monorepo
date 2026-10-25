@@ -228,3 +228,7 @@ test('settlement import refuses caller labels without recreating missing authori
  try{await assert.rejects(store.restoreNativeBackupRows({type:'native-settlement-restore'}));await assert.rejects(store.verifyNativeBackupRows({type:'native-settlement-restore'}));}
  finally{await store.close();restore();await f.keystore.lock();}
 });
+
+test('readonly restart labels cannot bypass the SettlementStore actual wallet codec',async()=>{
+ const f=await fixture(),store=new SettlementStore(f.wallet,f.codec);try{await assert.rejects(store.verifyNativeRestartRows({type:'native-settlement-restart'}));}finally{await store.close();await f.keystore.lock();}
+});

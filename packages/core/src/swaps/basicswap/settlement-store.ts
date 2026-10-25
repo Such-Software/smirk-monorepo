@@ -1,3 +1,4 @@
+import { readNativeRestartSettlement, assertNativeRestartCurrent, type NativeSettlementRestartRef } from './settlement-restore';
 import { claimNativeRestoreSettlement, readNativeRestoreSettlement, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
 import { canonicalJson } from '../../state/session-state';
 import { serializeBackupEnvelope } from './settlement-backup';
@@ -230,12 +231,19 @@ export class SettlementStore {
   }
   async verifyNativeBackupRows(ref: NativeSettlementRestoreRef): Promise<void> {
     const expected = readNativeRestoreSettlement(ref, this.wallet, this.codec.namespace);
+    await this.verifyNativeRows(expected, () => assertNativeRestoreCurrent(ref));
+  }
+  async verifyNativeRestartRows(ref: NativeSettlementRestartRef): Promise<void> {
+    const expected = readNativeRestartSettlement(ref, this.wallet, this.codec.namespace);
+    await this.verifyNativeRows(expected, () => assertNativeRestartCurrent(ref));
+  }
+  private async verifyNativeRows(expected: ReturnType<typeof readNativeRestoreSettlement>, current: () => void): Promise<void> {
     await this.locked(false, db => this.transaction<void>(db, 'readonly', (tx, done, guard) => {
       const authority = tx.objectStore(AUTHORITY).count(), rows = tx.objectStore(CASES).count(); let left = 2;
-      const complete = guard(() => { if (--left) return; assertNativeRestoreCurrent(ref); if (authority.result !== 2 || rows.result !== expected.cases.length) { throw new SettlementRefusal('restore_key_set', 'Conflict'); }; done(undefined); });
+      const complete = guard(() => { if (--left) return; current(); if (authority.result !== 2 || rows.result !== expected.cases.length) { throw new SettlementRefusal('restore_key_set', 'Conflict'); }; done(undefined); });
       authority.onsuccess = complete; rows.onsuccess = complete;
     }));
-    const actual = await this.snapshotCiphertextsForBackup(); assertNativeRestoreCurrent(ref);
+    const actual = await this.snapshotCiphertextsForBackup(); current();
     const serialized = { namespace32: this.codec.namespace, anchor: serializeBackupEnvelope(actual.anchor),
       index: serializeBackupEnvelope(actual.index), cases: actual.cases.map(serializeBackupEnvelope) };
     if (canonicalJson(serialized) !== canonicalJson(expected)) { throw new SettlementRefusal('restore_readback', 'OutcomeUnknown'); };

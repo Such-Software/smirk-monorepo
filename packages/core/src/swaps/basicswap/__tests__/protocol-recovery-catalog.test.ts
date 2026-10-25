@@ -150,3 +150,7 @@ test('catalog restore refuses caller labels before any database or enrollment wo
  try{await assert.rejects(catalog.restoreNativeBackupRows({type:'native-settlement-restore'}));await assert.rejects(catalog.verifyNativeBackupRows({type:'native-settlement-restore'}));}
  finally{await catalog.close();restore();await f.keystore.lock();}
 });
+
+test('readonly restart labels cannot bypass the NativeRecoveryCatalog actual wallet codec',async()=>{
+ const f=await walletFixture(),store=new NativeRecoveryCatalog(f.wallet,f.codec);try{await assert.rejects(store.verifyNativeRestartRows({type:'native-settlement-restart'}));}finally{await store.close();await f.keystore.lock();}
+});

@@ -1,15 +1,17 @@
+import { LTC_LEDGER_DB } from '../../payments/utxo-spend-ledger';
+import { NATIVE_RECOVERY_DB } from './protocol-recovery';
 /** Fixed recovery-only import. Labels and copied objects never mint restore authority. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
-import { WalletKeystore, type UnlockedWallet, type NativeSettlementRestoreTarget } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet, type NativeSettlementRestoreTarget, type NativeSettlementRestartLease } from '../../keystore';
 import { canonicalJson } from '../../state/session-state';
 import type { PlatformStorage } from '../../state/platform';
 import { NativeRecoveryCatalog } from './protocol-recovery-catalog';
 import { SettlementStore } from './settlement-store';
-import { ProtocolDatabase } from './protocol-indexeddb';
-import { validateSettlementDescriptor } from './settlement-record';
+import { ProtocolDatabase, PROTOCOL_DB } from './protocol-indexeddb';
+import { SETTLEMENT_DB, validateSettlementDescriptor } from './settlement-record';
 import { settlementBackendIdentity } from './settlement-runtime';
-import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, backupFail, type NativeSettlementBackupBundle, type NativeSettlementBackupComponents } from './settlement-backup';
+import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, backupMetadata, backupFail, type NativeSettlementBackupBundle, type NativeSettlementBackupComponents } from './settlement-backup';
 
 export interface NativeSettlementRestoreRef { readonly type: 'native-settlement-restore' }
 export interface NativeSettlementRestoreExpected {
@@ -230,4 +232,128 @@ export async function restoreNativeSettlement(owner: WalletKeystore, wallet: Unl
  if (failure) throw new NativeSettlementRestoreFailure(failure);
  if (!result) return backupFail('restore_result_unknown');
  return result;
+}
+
+/** Readonly comparison input only, never import or initialized-module authority. */
+export function nativeSettlementRestartExpected(input: NativeSettlementRestoreExpected): NativeSettlementRestoreExpected { return expectedContext(input); }
+export interface NativeSettlementRestartRef { readonly type: 'native-settlement-restart' }
+export interface NativeSettlementRestartProjection {
+ readonly caseId: string; readonly archiveDigest32: string; readonly metadataDigest32: string;
+ readonly metadata: NativeSettlementBackupBundle['nativeMetadata']; readonly source: NativeSettlementBackupBundle['source'];
+}
+type RestartState = {
+ owner: WalletKeystore; wallet: UnlockedWallet; lease: NativeSettlementRestartLease; archiveDigest: string; bundle: NativeSettlementBackupBundle;
+ phase: 'authenticating' | 'ready' | 'probing' | 'verified' | 'completed' | 'failed'; secondPassStarted: boolean; current(): void;
+};
+const restartReferences = new WeakMap<NativeSettlementRestartRef, RestartState>();
+function restart(ref: NativeSettlementRestartRef, allowed: readonly RestartState['phase'][] = ['authenticating', 'ready', 'probing']): RestartState {
+ const value = ref && typeof ref === 'object' ? restartReferences.get(ref) : undefined;
+ if (!value || !allowed.includes(value.phase)) return backupFail('restart_reference'); value.current(); return value;
+}
+export function assertNativeRestartCurrent(ref: NativeSettlementRestartRef): void { restart(ref); }
+export function nativeRestartSignal(ref: NativeSettlementRestartRef): AbortSignal { const value = restart(ref); return WalletKeystore.nativeSettlementRestartSignal(value.lease); }
+export function assertNativeRestartStorage(ref: NativeSettlementRestartRef, storage: PlatformStorage, wallet: UnlockedWallet): void {
+ const value = restart(ref); if (value.wallet !== wallet) return backupFail('restart_wallet_identity'); WalletKeystore.assertNativeSettlementRestartStorage(value.lease, storage);
+}
+export function readNativeRestartLtc(ref: NativeSettlementRestartRef, owner: WalletKeystore, wallet: UnlockedWallet) {
+ const value = restart(ref); if (value.owner !== owner || value.wallet !== wallet) return backupFail('restart_wallet_identity'); return value.bundle.components.ltc;
+}
+export function readNativeRestartCatalog(ref: NativeSettlementRestartRef, wallet: UnlockedWallet, namespace: string) {
+ const value = restart(ref); if (value.wallet !== wallet || value.bundle.components.catalog.namespace32 !== namespace) return backupFail('restart_catalog_identity'); return value.bundle.components.catalog;
+}
+export function readNativeRestartSettlement(ref: NativeSettlementRestartRef, wallet: UnlockedWallet, namespace: string) {
+ const value = restart(ref); if (value.wallet !== wallet || value.bundle.components.settlement.namespace32 !== namespace) return backupFail('restart_settlement_identity'); return value.bundle.components.settlement;
+}
+export function readNativeRestartChild(ref: NativeSettlementRestartRef, namespace: string) {
+ const value = restart(ref); if (value.bundle.components.child.namespace32 !== namespace) return backupFail('restart_child_identity'); return value.bundle.components.child;
+}
+async function compareNativeRestartRows(ref: NativeSettlementRestartRef): Promise<void> {
+ const value = restart(ref), signal = nativeRestartSignal(ref);
+ let catalog: NativeRecoveryCatalog | undefined, store: SettlementStore | undefined, protocol: ProtocolDatabase | undefined;
+ const pending = new Set<Promise<unknown>>();
+ const run = async <T>(work: () => Promise<T>): Promise<T> => {
+  const job = Promise.resolve().then(() => { value.current(); return work(); }); pending.add(job);
+  try { const result = await job; value.current(); return result; } finally { pending.delete(job); }
+ };
+ const abort = () => { void catalog?.close().catch(() => {}); void store?.close().catch(() => {}); protocol?.revoke(); };
+ let failure: unknown;
+ signal.addEventListener('abort', abort, { once: true });
+ try {
+  if (typeof globalThis.indexedDB?.databases !== 'function') return backupFail('restart_inventory_unsupported');
+  const inventory = await run(() => indexedDB.databases());
+  const names = new Set([LTC_LEDGER_DB, NATIVE_RECOVERY_DB, SETTLEMENT_DB, PROTOCOL_DB]);
+  if (!Array.isArray(inventory) || inventory.length !== names.size) return backupFail('restart_database_inventory');
+  for (const item of inventory) {
+   if (!item || typeof item.name !== 'string' || item.version !== 1 || !names.delete(item.name)) return backupFail('restart_database_inventory');
+  }
+  if (names.size) return backupFail('restart_database_inventory');
+  await run(() => value.owner.verifyNativeSettlementRestartLocal(value.lease));
+  await run(() => WalletKeystore.ltcSpendGateFor(value.wallet).verifyNativeRestartRows(value.wallet, ref));
+  catalog = new NativeRecoveryCatalog(value.wallet, await run(() => value.owner.captureNativeRecoveryCatalogCodec(value.wallet)));
+  await run(() => catalog!.verifyNativeRestartRows(ref));
+  store = new SettlementStore(value.wallet, await run(() => value.owner.captureSettlementCodec(value.wallet)));
+  await run(() => store!.verifyNativeRestartRows(ref));
+  protocol = new ProtocolDatabase(hexToBytes(value.bundle.components.child.namespace32), value.current, abort);
+  await run(() => protocol!.verifyReleasedFromRestart(ref));
+  await run(() => value.owner.verifyNativeSettlementRestartLocal(value.lease));
+ } catch (error) { failure = error; }
+ const results = await Promise.allSettled([Promise.allSettled([...pending]), Promise.resolve().then(() => catalog?.close()),
+  Promise.resolve().then(() => store?.close()), Promise.resolve().then(async () => { if (protocol) { protocol.revoke(); await protocol.drain(); protocol.close(); } })]);
+ try { signal.removeEventListener('abort', abort); } catch (error) { failure = new AggregateError([...(failure ? [failure] : []), error], 'Native restart comparison or retirement failed.'); }
+ const cleanup = results.flatMap(row => row.status === 'rejected' ? [row.reason] : []);
+ if (cleanup.length) failure = new AggregateError([...(failure ? [failure] : []), ...cleanup], 'Native restart comparison or retirement failed.');
+ if (failure) throw failure;
+ value.current();
+}
+/** Keystore-only private delegation. All decoded components remain in this module. */
+export async function authenticateNativeSettlementRestart(owner: WalletKeystore, wallet: UnlockedWallet, lease: NativeSettlementRestartLease,
+ archive: Uint8Array, expectedInput: NativeSettlementRestoreExpected, nonce: object): Promise<NativeSettlementRestartRef> {
+ const expected = expectedContext(expectedInput), archiveDigest = hash(archive);
+ WalletKeystore.consumeNativeSettlementRestartCapture(owner, wallet, lease, archiveDigest, nonce);
+ const codec = await owner.captureNativeSettlementBackupCodec(wallet);
+ let ref: NativeSettlementRestartRef | undefined, failure: unknown;
+ try {
+  WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, archiveDigest);
+  const bundle = codec.open(archive), descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
+  if (bundle.selected.caseId !== expected.caseId || bundle.selected.descriptorDigest32 !== expected.descriptorDigest32 || canonicalJson(bundle.source) !== canonicalJson(expected.source)
+    || jsonHash(bundle.nativeMetadata) !== expected.metadataDigest32 || descriptor.backendIdentity32 !== settlementBackendIdentity(expected.backendUrl, expected.apiStyle)) return backupFail('restart_expected_case');
+  ref = Object.freeze({ type: 'native-settlement-restart' });
+  const current = () => WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, archiveDigest);
+  restartReferences.set(ref, { owner, wallet, lease, archiveDigest, bundle, phase: 'authenticating', secondPassStarted: false, current });
+  await compareNativeRestartRows(ref);
+ } catch (error) { failure = error; }
+ try { codec.close(); } catch (cleanup) { failure = new AggregateError([...(failure ? [failure] : []), cleanup], 'Native restart authentication or retirement failed.'); }
+ if (failure) { if (ref) restartReferences.get(ref)!.phase = 'failed'; throw failure; }
+ if (!ref) return backupFail('restart_authentication_unknown');
+ const value = restart(ref); value.current(); value.phase = 'ready'; return ref;
+}
+/** One fixed probe, actual original owner identity, no caller-selected case or metadata. */
+export function consumeNativeSettlementRestartProbe(ref: NativeSettlementRestartRef, owner: WalletKeystore, wallet: UnlockedWallet): NativeSettlementRestartProjection {
+ const value = restart(ref, ['ready']); if (value.owner !== owner || value.wallet !== wallet) return backupFail('restart_wallet_identity');
+ value.phase = 'probing';
+ return Object.freeze({ caseId: value.bundle.selected.caseId, archiveDigest32: value.archiveDigest, metadataDigest32: jsonHash(value.bundle.nativeMetadata),
+  metadata: backupMetadata(value.bundle.nativeMetadata), source: Object.freeze({ ...value.bundle.source }) });
+}
+export function trackNativeSettlementRestartProbe(ref: NativeSettlementRestartRef, owner: WalletKeystore, wallet: UnlockedWallet, task: Promise<unknown>): void {
+ const value = restart(ref, ['probing']); if (value.owner !== owner || value.wallet !== wallet) return backupFail('restart_wallet_identity'); WalletKeystore.trackNativeSettlementRestartLease(owner, value.lease, task);
+}
+/** Fresh owner-local instances, after the historical native/store instance has closed. */
+export async function verifyNativeSettlementRestartRows(ref: NativeSettlementRestartRef): Promise<void> {
+ const value = restart(ref, ['probing']); if (value.secondPassStarted) return backupFail('restart_verification_repeated'); value.secondPassStarted = true;
+ try { await compareNativeRestartRows(ref); value.current(); value.phase = 'verified'; }
+ catch (error) { value.phase = 'failed'; throw error; }
+}
+export function assertNativeSettlementRestartCompleted(ref: NativeSettlementRestartRef, owner: WalletKeystore, lease: NativeSettlementRestartLease): void {
+ const value = restartReferences.get(ref);
+ if (!value || value.owner !== owner || value.lease !== lease || value.phase !== 'completed') return backupFail('restart_completion'); value.current();
+}
+/** Readonly lifetime completion only. This does not attest a native probe or grant funding. */
+export async function completeNativeSettlementRestart(ref: NativeSettlementRestartRef): Promise<void> {
+ const value = restart(ref, ['verified']); value.phase = 'completed';
+ try { await value.owner.completeNativeSettlementRestartLease(value.lease, ref); }
+ catch (error) { value.phase = 'failed'; try { await value.owner.closeNativeSettlementRestartLease(value.lease); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native restart completion or retirement failed.'); } throw error; }
+}
+export async function closeNativeSettlementRestart(ref: NativeSettlementRestartRef): Promise<void> {
+ const value = ref && typeof ref === 'object' ? restartReferences.get(ref) : undefined;
+ if (!value) return backupFail('restart_reference'); value.phase = 'failed'; await value.owner.closeNativeSettlementRestartLease(value.lease);
 }

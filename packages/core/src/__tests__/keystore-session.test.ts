@@ -542,3 +542,10 @@ test('restore staging refuses unsupported storage and malformed framing before a
  const owner=new WalletKeystore(storage);await assert.rejects(owner.stageNativeSettlementRestoreHeader(new Uint8Array(64),'0'.repeat(64),new AbortController().signal));assert.equal(writes,0);
  await assert.rejects(owner.prepareNativeSettlementRestore({} as never,{type:'native-settlement-restore-target'},{} as never));assert.equal(writes,0);
 });
+
+test('readonly restart capture requires genuine full persistent custody and cannot adopt caller labels',async()=>{
+ const {InMemoryStorage}=await import('../state/platform');const {generateMnemonic}=await import('@scure/bip39');const {wordlist}=await import('@scure/bip39/wordlists/english.js');
+ const owner=new WalletKeystore(new InMemoryStorage()),wallet=await owner.createWallet({mnemonic:generateMnemonic(wordlist),password:crypto.randomUUID(),iterations:1000});
+ try{await assert.rejects(owner.captureNativeSettlementRestart(wallet,new Uint8Array(64),'0'.repeat(64),{} as never,new AbortController().signal));}
+ finally{await owner.lock();}
+});

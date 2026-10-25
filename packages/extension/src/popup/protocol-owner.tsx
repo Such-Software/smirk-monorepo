@@ -1,4 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+/// <reference path="./native-swap-product-config.d.ts" />
 /** Foreground-owned native swap journals and settlement operations. */
 import { render } from 'preact';
 import { readyBackupMetadata, assertBackupMetadataUnchanged, nativeBackupArtifactSource } from './native-settlement-backup-export';
@@ -22,6 +23,8 @@ import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
 import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
+
+import { consumeNativeSettlementRestartProbe, trackNativeSettlementRestartProbe, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, lwsProviderGeneration, type NativeSettlementRestartRef, type NativeSettlementRestartProjection } from '@smirk/core/internal/wallet-authority';
 
 type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
 export class ProtocolOwnerRefusal extends Error {
@@ -2142,4 +2145,96 @@ export async function createOwnedFollower(input:Uint8Array,cancelSignal?:AbortSi
     throw followerRefusal(error);
   }
   finally{if(state)state.root.fill(0);}
+}
+
+export interface NativeSettlementRestartProbeResult {
+  readonly schema:1;readonly state:'historical-readonly-verified';readonly caseId:string;
+  readonly archiveDigest32:string;readonly metadataDigest32:string;
+  readonly initialFundingBindingRefused:true;readonly fundingWindowRefused:true;readonly resourcesRetired:true;
+}
+/** The exact historical refusal is required; arbitrary errors do not prove a closed funding path. */
+function requireHistoricalFundingRefusal(native:NativeSettlement,kind:'binding'|'window'):void {
+  let rejected=false;
+  try{if(kind==='binding')native.takeFundingBinding();else native.assertFundingWindow();}
+  catch(error){const checked=refusal(error);rejected=checked.cause==='storage'&&checked.storage?.kind==='Refused'
+    &&checked.storage.cause==='historical initial funding refused'&&checked.storage.operation===0n&&checked.storage.notWritten===null;}
+  if(!rejected)return fail('capability');
+}
+/** Dedicated read-only probe. No ordinary opener/action handle, relay, chain read or signer is used. */
+export async function probeNativeSettlementRestart(ref:NativeSettlementRestartRef):Promise<NativeSettlementRestartProbeResult> {
+  const wallet=walletKeystore.getUnlocked();walletKeystore.assertUnlockedWallet(wallet);
+  let projection:NativeSettlementRestartProjection;
+  try{projection=consumeNativeSettlementRestartProbe(ref,walletKeystore,wallet);}catch{return fail('capability');}
+  try{
+  const signal=walletKeystore.captureSessionSignal(wallet),generation=walletKeystore.captureSessionGeneration(),expiry=wallet.sessionExpiresAtMs;
+  const url=api.getBaseUrl(),style=api.getWalletApiStyle(),epoch=api.getBackendGeneration();
+  const ltc=chainProviders.utxo('ltc'),wow=chainProviders.lws('wow'),ltcBinding=smirkBackendBinding(ltc),wowBinding=smirkBackendBinding(wow);
+  const ltcEpoch=utxoProviderGeneration(chainProviders,'ltc'),wowEpoch=lwsProviderGeneration(chainProviders,'wow');
+  const startWall=clock(),startMono=performance.now();let lastWall=startWall,lastMono=startMono,deadline=Math.min(startWall+30000,expiry??Infinity);
+  let source:Awaited<ReturnType<typeof settlementBackupArtifact>>|undefined;
+  const current=()=>{
+    const now=clock(),mono=performance.now();foreground();walletKeystore.assertUnlockedWallet(wallet);
+    if(signal.aborted||walletKeystore.getUnlocked()!==wallet||walletKeystore.captureSessionSignal(wallet)!==signal||walletKeystore.captureSessionGeneration()!==generation)return fail('wallet');
+    if(!Number.isSafeInteger(startWall)||startWall<0||!Number.isSafeInteger(now)||now<lastWall||now>=deadline||!Number.isFinite(startMono)||startMono<0||!Number.isFinite(mono)||mono<lastMono||mono-startMono>=deadline-startWall)return fail('clock');
+    lastWall=now;lastMono=mono;
+    if(style!=='namespaced'||api.getBaseUrl()!==url||api.getWalletApiStyle()!==style||api.getBackendGeneration()!==epoch
+      ||chainProviders.utxo('ltc')!==ltc||chainProviders.lws('wow')!==wow||ltcEpoch===undefined||wowEpoch===undefined
+      ||utxoProviderGeneration(chainProviders,'ltc')!==ltcEpoch||lwsProviderGeneration(chainProviders,'wow')!==wowEpoch
+      ||!ltcBinding||!wowBinding||smirkBackendBinding(ltc)!==ltcBinding||smirkBackendBinding(wow)!==wowBinding
+      ||ltcBinding.client!==api||wowBinding.client!==api||ltcBinding.asset!=='ltc'||wowBinding.asset!=='wow')return fail('backend');
+    source?.assertCurrent();return Math.floor(now/1000);
+  };
+  let registered=false;
+  const task=Promise.resolve().then(async()=>{
+    if(!registered)return fail('capability');
+    let session:Session|undefined,store:SettlementStore|undefined,host:NativeSettlementHost|undefined,capability:object|undefined,native:NativeSettlement|undefined;
+    let result:NativeSettlementRestartProbeResult|undefined,failure:unknown;
+    try{
+      current();
+      const expected=readyBackupMetadata(JSON.stringify(projection.metadata));
+      session=await capture(undefined,true);deadline=Math.min(deadline,session.deadline*1000);current();session.checkOwner();
+      source=await settlementBackupArtifact();current();
+      if(canonicalJson(source.value)!==canonicalJson(projection.source))return fail('artifact');
+      const codec=await walletKeystore.captureSettlementCodec(wallet);current();session.checkOwner();store=new SettlementStore(wallet,codec);
+      const opening=await openHistoricalLeaderSettlement(wallet,store,projection.caseId,Object.freeze([]));host=opening.host;current();session.checkOwner();
+      const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)return fail('wallet');
+      const scope=h32(opening.wallet32),root=hkdf(sha256,seed,scope,concatBytes(d('Smirk/native-wallet-root/v1'),scope),32);
+      try{
+        const wasm=await artifact();current();session.checkOwner();
+        capability=Object.freeze({type:'historical-readonly-restart'});
+        historicalSettlements.set(capability,{session,host,descriptor:opening.descriptor,wallet32:opening.wallet32,root});
+        native=await wasm.PlatformLeaderSettlement.open(capability);current();session.checkOwner();
+      }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);}
+      assertBackupMetadataUnchanged(expected,native.metadata());current();
+      requireHistoricalFundingRefusal(native,'binding');current();
+      requireHistoricalFundingRefusal(native,'window');current();
+      assertBackupMetadataUnchanged(expected,native.metadata());current();
+      result=Object.freeze({schema:1,state:'historical-readonly-verified',caseId:projection.caseId,archiveDigest32:projection.archiveDigest32,
+        metadataDigest32:projection.metadataDigest32,initialFundingBindingRefused:true,fundingWindowRefused:true,resourcesRetired:true});
+    }catch(error){failure=error;}
+    const retired=await Promise.allSettled([Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
+      Promise.resolve().then(()=>store?.close()),Promise.resolve().then(()=>session?.dispose()),Promise.resolve().then(()=>session?.drain())]);
+    const cleanup=retired.flatMap(value=>value.status==='rejected'?[value.reason]:[]);
+    try{native?.free();}catch(error){cleanup.push(error);}
+    if(cleanup.length)failure=new AggregateError([...(failure?[failure]:[]),...cleanup],'Native historical probe or retirement failed.');
+    if(failure)throw failure;
+    if(!result)return fail('storage');
+    current();
+    // Fresh readonly instances after the historical store has retired, same profile lease.
+    await verifyNativeSettlementRestartRows(ref);current();
+    return result;
+  });
+  let result:NativeSettlementRestartProbeResult|undefined,failure:unknown;
+  try{trackNativeSettlementRestartProbe(ref,walletKeystore,wallet,task);registered=true;result=await task;}
+  catch(error){failure=error;if(!registered)await Promise.allSettled([task]);}
+  try{if(failure)await closeNativeSettlementRestart(ref);else await completeNativeSettlementRestart(ref);}
+  catch(error){failure=new AggregateError([...(failure?[failure]:[]),error],'Native historical probe or restart retirement failed.');
+    try{await closeNativeSettlementRestart(ref);}catch(cleanup){failure=new AggregateError([failure,cleanup],'Native historical probe or restart retirement failed.');}}
+  if(failure)throw failure;
+  current();
+  if(!result)return fail('storage');return result;
+  }catch(error){
+    try{await closeNativeSettlementRestart(ref);}catch(cleanup){throw new AggregateError([error,cleanup],'Native historical probe setup or retirement failed.');}
+    throw error;
+  }
 }

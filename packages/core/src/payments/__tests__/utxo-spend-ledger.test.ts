@@ -273,3 +273,9 @@ test('restore labels do not bypass the wallet-owned persistent gate',async()=>{
  try{const gate=WalletKeystore.ltcSpendGateFor(wallet);await assert.rejects(gate.restoreNativeBackupRows(wallet,{type:'native-settlement-restore'}));await assert.rejects(gate.verifyNativeBackupRows(wallet,{type:'native-settlement-restore'}));}
  finally{await owner.lock();}
 });
+
+test('readonly restart labels cannot enter the ledger verification owner',async()=>{
+ const {InMemoryStorage}=await import('../../state/platform');const owner=new WalletKeystore(new InMemoryStorage()),wallet=await owner.createWallet({mnemonic:generateMnemonicPhrase(),password:crypto.randomUUID(),iterations:1000});
+ try{await assert.rejects(WalletKeystore.ltcSpendGateFor(wallet).verifyNativeRestartRows(wallet,{type:'native-settlement-restart'}));}
+ finally{await owner.lock();}
+});

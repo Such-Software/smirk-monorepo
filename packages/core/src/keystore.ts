@@ -1,3 +1,4 @@
+import { canonicalJson } from './state/session-state';
 /**
  * Wallet keystore: encrypted seed storage + unlock state machine.
  *
@@ -69,7 +70,9 @@ import {
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
-import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
+import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported,
+  authenticateNativeSettlementRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
+  type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './swaps/basicswap/settlement-backup-format';
@@ -134,6 +137,13 @@ interface RestoreTargetState {
  current(): void; expose(): void; close(completed?: boolean): Promise<void>; pending: Set<Promise<unknown>>;
 }
 const nativeRestoreTargets = new WeakMap<NativeSettlementRestoreTarget, RestoreTargetState>();
+export interface NativeSettlementRestartLease { readonly type: 'native-settlement-restart-lease' }
+interface RestartLeaseState {
+ owner: WalletKeystore; storage: PlatformStorage; wallet: UnlockedWallet; archive: Uint8Array; archiveDigest: string;
+ controller: AbortController; pending: Set<Promise<unknown>>; nonce?: object; closed: boolean;
+ current(): void; expose(): void; readLocal(): Promise<void>; close(completed?: boolean): Promise<void>;
+}
+const nativeRestartLeases = new WeakMap<NativeSettlementRestartLease, RestartLeaseState>();
 export interface NativeUnlockAdmission { readonly type: 'native-unlock-admission' }
 export class NativeUnlockRefusal extends Error {
   constructor(readonly cause: 'admission' | 'canceled' | 'session' | 'backend' | 'clock') {
@@ -574,6 +584,7 @@ export class WalletKeystore {
   private ltcLedger: WalletLtcSpendGate | undefined;
   private wowLedger: WalletWowSpendGate | undefined;
   private nativeRestoreTarget: NativeSettlementRestoreTarget | undefined;
+  private nativeRestartActive = false;
 
   constructor(private storage: PlatformStorage) {}
 
@@ -921,6 +932,165 @@ export class WalletKeystore {
   closeNativeSettlementRestoreTarget(target: NativeSettlementRestoreTarget): Promise<void> {
     const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return Promise.reject(new NativeSettlementBackupRefusal('restore_target_identity'));
     return state.close();
+  }
+
+  /** New read-only lifetime over a previously imported quarantine. Never an R0 import ref. */
+  async captureNativeSettlementRestart(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
+    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal): Promise<NativeSettlementRestartRef> {
+    this.assertUnlockedWallet(wallet);
+    if (this.nativeRestartActive || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
+      || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== wallet.fingerprint
+      || !(signal instanceof AbortSignal) || signal.aborted || !(input instanceof Uint8Array) || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES
+      || typeof diskDigest32 !== 'string' || !/^[0-9a-f]{64}$/.test(diskDigest32)) return backupFail('restart_admission');
+    const expected = nativeSettlementRestartExpected(expectedInput), archive = new Uint8Array(input);
+    if (bytesToHex(sha256(archive)) !== diskDigest32) { archive.fill(0); return backupFail('restart_archive_digest'); }
+    let decoded: ReturnType<typeof decodeNativeBackup>;
+    try { decoded = decodeNativeBackup(archive); } catch (error) { archive.fill(0); throw error; }
+    if (decoded.header.fingerprint !== wallet.fingerprint) { archive.fill(0); return backupFail('restart_wallet_identity'); }
+    const headerJson = decoded.header.encryptedKeystoreJson, generation = this.lockGeneration, resources = this.captureSessionSignal(wallet);
+    const originalExpiry = wallet.sessionExpiresAtMs, startWall = Date.now(), startMono = performance.now();
+    const apiEpoch = api.getBackendGeneration(), url = api.getBaseUrl(), style = api.getWalletApiStyle();
+    let lastWall = startWall, lastMono = startMono, backendJson: string | undefined;
+    let closing: Promise<void> | undefined, externalRevoked = false, completedClose = false, timer: ReturnType<typeof setTimeout> | undefined;
+    let walletAttached = false, inputAttached = false, detach: (() => void) | undefined, detachApi: (() => void) | undefined;
+    let release: (() => void) | undefined, lockTerminal: Promise<unknown> | undefined;
+    let finishSetup!: () => void; const setup = new Promise<void>(resolve => { finishSetup = resolve; });
+    const pending = new Set<Promise<unknown>>([setup]), failures: unknown[] = [];
+    const lease: NativeSettlementRestartLease = Object.freeze({ type: 'native-settlement-restart-lease' });
+    const observe = () => {
+      try {
+      const now = Date.now(), mono = performance.now();
+      this.assertUnlockedWallet(wallet);
+      if (externalRevoked || failures.length || signal.aborted || resources.aborted || this.cached !== wallet || this.lockGeneration !== generation
+        || this.sessionResources.signal !== resources || api.getBackendGeneration() !== apiEpoch || api.getBaseUrl() !== url || api.getWalletApiStyle() !== style
+        || url !== expected.backendUrl || style !== expected.apiStyle || !Number.isSafeInteger(startWall) || startWall < 0 || !Number.isSafeInteger(now) || now < lastWall
+        || now - startWall >= RESTORE_LIFETIME_MS || !Number.isFinite(startMono) || startMono < 0 || !Number.isFinite(mono) || mono < lastMono
+        || mono - startMono >= RESTORE_LIFETIME_MS || (originalExpiry !== undefined && (!Number.isSafeInteger(originalExpiry) || now >= originalExpiry || mono - startMono >= originalExpiry - startWall)))
+        return backupFail('restart_revoked');
+      lastWall = now; lastMono = mono;
+      } catch (error) {
+        externalRevoked = true;
+        // Retirement owns pending work; observation must never await its own drain.
+        void state.close().catch(() => {});
+        throw error;
+      }
+    };
+    const plainFields = (raw: unknown, keys: readonly string[]) => {
+      if (!raw || typeof raw !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) return backupFail('restart_local_schema');
+      const fields = Object.getOwnPropertyDescriptors(raw);
+      if (Reflect.ownKeys(raw).length !== keys.length || keys.some(key => !fields[key] || !('value' in fields[key]!))) return backupFail('restart_local_schema');
+      return Object.fromEntries(keys.map(key => [key, fields[key]!.value]));
+    };
+    const state: RestartLeaseState = { owner: this, storage: this.storage, wallet, archive, archiveDigest: diskDigest32,
+      controller: new AbortController(), pending, closed: false,
+      current: () => { if (state.closed) return backupFail('restart_closed'); observe(); },
+      expose: () => { observe(); if (!completedClose || !state.closed) return backupFail('restart_not_completed'); },
+      readLocal: async () => {
+        state.current();
+        if (typeof this.storage.readPresence !== 'function') return backupFail('restart_presence');
+        const header = await this.storage.readPresence(KEYSTORE_KEY); state.current();
+        if (!header.present || backupEncryptedKeystore(header.value) !== headerJson) return backupFail('restart_header');
+        const markerRaw = await this.storage.readPresence(RESTORE_MARKER); state.current();
+        if (!markerRaw.present) return backupFail('restart_marker_missing');
+        const marker = plainFields(markerRaw.value, ['schema', 'state', 'archiveDigest32', 'caseId']);
+        if (marker.schema !== 1 || marker.state !== 'imported-awaiting-historical-verification' || marker.archiveDigest32 !== diskDigest32 || marker.caseId !== expected.caseId) return backupFail('restart_marker');
+        const backendRaw = await this.storage.readPresence(BACKEND_CONFIG_KEY); state.current();
+        if (!backendRaw.present) return backupFail('restart_backend_missing');
+        const backend = plainFields(backendRaw.value, ['url', 'apiStyle', 'chosenAt']);
+        if (backend.url !== expected.backendUrl || backend.apiStyle !== expected.apiStyle || !Number.isSafeInteger(backend.chosenAt) || (backend.chosenAt as number) < 0) return backupFail('restart_backend');
+        const currentJson = canonicalJson(backend);
+        if (backendJson !== undefined && backendJson !== currentJson) return backupFail('restart_backend_changed');
+        backendJson = currentJson;
+      },
+      close: (completed = false) => {
+        if (!completed) externalRevoked = true;
+        if (closing) return closing;
+        let yes!: () => void, no!: (error: unknown) => void;
+        closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
+        state.closed = true; completedClose = completed;
+        const oldDetach = detach, oldApi = detachApi, inputWasAttached = inputAttached, walletWasAttached = walletAttached;
+        detach = undefined; detachApi = undefined; inputAttached = false; walletAttached = false;
+        for (const work of [() => state.controller.abort(), () => { if (timer) clearTimeout(timer); },
+          () => { if (inputWasAttached) signal.removeEventListener('abort', abort); }, () => { if (walletWasAttached) resources.removeEventListener('abort', abort); },
+          () => oldDetach?.(), () => oldApi?.()]) { try { work(); } catch (error) { failures.push(error); } }
+        void (async () => {
+          await Promise.allSettled([...pending]);
+          try { release?.(); } catch (error) { failures.push(error); }
+          const locks = await Promise.allSettled(lockTerminal ? [lockTerminal] : []);
+          for (const lock of locks) if (lock.status === 'rejected') failures.push(lock.reason);
+          try { archive.fill(0); } catch (error) { failures.push(error); }
+          this.nativeRestartActive = false;
+          if (failures.length) throw new AggregateError(failures, 'Native settlement restart retirement failed.');
+        })().then(yes, no);
+        return closing;
+      } };
+    const abort = () => { void state.close().catch(() => {}); };
+    nativeRestartLeases.set(lease, state); this.nativeRestartActive = true;
+    const run = async <T>(work: () => Promise<T>): Promise<T> => {
+      const task = Promise.resolve().then(() => { state.current(); return work(); }); pending.add(task);
+      try { const result = await task; state.current(); return result; } finally { pending.delete(task); }
+    };
+    try {
+      timer = setTimeout(abort, RESTORE_LIFETIME_MS);
+      inputAttached = true;
+      try { signal.addEventListener('abort', abort, { once: true }); }
+      finally { if (state.closed) { try { signal.removeEventListener('abort', abort); } catch (error) { failures.push(error); } } }
+      walletAttached = true;
+      try { resources.addEventListener('abort', abort, { once: true }); }
+      finally { if (state.closed) { try { resources.removeEventListener('abort', abort); } catch (error) { failures.push(error); } } }
+      state.current();
+      const acquired = this.storage.subscribe(abort);
+      if (typeof acquired !== 'function') return backupFail('restart_observer');
+      if (state.closed) { try { acquired(); } catch (error) { failures.push(error); } } else detach = acquired;
+      state.current();
+      const acquiredApi = api.subscribeBackendChanges(abort);
+      if (typeof acquiredApi !== 'function') return backupFail('restart_observer');
+      if (state.closed) { try { acquiredApi(); } catch (error) { failures.push(error); } } else detachApi = acquiredApi;
+      state.current();
+      if (!globalThis.navigator?.locks) return backupFail('restart_locks');
+      let ready!: () => void, refuse!: (error: unknown) => void;
+      const granted = new Promise<void>((yes, no) => { ready = yes; refuse = no; }), held = new Promise<void>(resolve => { release = resolve; });
+      lockTerminal = Promise.resolve().then(() => { state.current(); return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock || state.closed) return backupFail('restart_profile_busy'); ready(); await held;
+      }); });
+      void lockTerminal.catch(refuse); await run(() => granted);
+      await run(state.readLocal);
+      const nonce = Object.freeze({}); state.nonce = nonce;
+      const ref = await run(() => authenticateNativeSettlementRestart(this, wallet, lease, archive, expected, nonce));
+      state.current(); return ref;
+    } catch (error) {
+      pending.delete(setup); finishSetup();
+      try { await state.close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native settlement restart capture or retirement failed.'); }
+      throw error;
+    } finally { pending.delete(setup); finishSetup(); }
+  }
+  static assertNativeSettlementRestartLease(owner: WalletKeystore, wallet: UnlockedWallet, lease: NativeSettlementRestartLease, digest: string): void {
+    const state = nativeRestartLeases.get(lease);
+    if (!state || state.owner !== owner || state.wallet !== wallet || state.archiveDigest !== digest) return backupFail('restart_lease_identity'); state.current();
+  }
+  static consumeNativeSettlementRestartCapture(owner: WalletKeystore, wallet: UnlockedWallet, lease: NativeSettlementRestartLease, digest: string, nonce: object): void {
+    WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, digest);
+    const state = nativeRestartLeases.get(lease)!; if (state.nonce !== nonce) return backupFail('restart_capture_identity'); delete state.nonce;
+  }
+  static assertNativeSettlementRestartStorage(lease: NativeSettlementRestartLease, storage: PlatformStorage): void {
+    const state = nativeRestartLeases.get(lease); if (!state || state.storage !== storage) return backupFail('restart_storage_identity'); state.current();
+  }
+  static nativeSettlementRestartSignal(lease: NativeSettlementRestartLease): AbortSignal {
+    const state = nativeRestartLeases.get(lease); if (!state) return backupFail('restart_lease_identity'); state.current(); return state.controller.signal;
+  }
+  static trackNativeSettlementRestartLease(owner: WalletKeystore, lease: NativeSettlementRestartLease, task: Promise<unknown>): void {
+    const state = nativeRestartLeases.get(lease); if (!state || state.owner !== owner) return backupFail('restart_lease_identity'); state.current();
+    state.pending.add(task); void task.then(() => state.pending.delete(task), () => state.pending.delete(task));
+  }
+  async verifyNativeSettlementRestartLocal(lease: NativeSettlementRestartLease): Promise<void> {
+    const state = nativeRestartLeases.get(lease); if (!state || state.owner !== this) return backupFail('restart_lease_identity'); await state.readLocal(); state.current();
+  }
+  async completeNativeSettlementRestartLease(lease: NativeSettlementRestartLease, ref: NativeSettlementRestartRef): Promise<void> {
+    const state = nativeRestartLeases.get(lease); if (!state || state.owner !== this) return backupFail('restart_lease_identity');
+    assertNativeSettlementRestartCompleted(ref, this, lease); state.current(); await state.close(true); state.expose();
+  }
+  closeNativeSettlementRestartLease(lease: NativeSettlementRestartLease): Promise<void> {
+    const state = nativeRestartLeases.get(lease); if (!state || state.owner !== this) return Promise.reject(new NativeSettlementBackupRefusal('restart_lease_identity')); return state.close();
   }
 
   /** Separate fixed backup purpose, full actual seed custody only, with immutable two-clock TTL. */
