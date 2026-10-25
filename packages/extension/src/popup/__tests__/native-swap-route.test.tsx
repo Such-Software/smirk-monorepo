@@ -20,7 +20,7 @@ const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: 
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element);
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
- const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[], maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
+ const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
  return { manager, calls, view };
 }
@@ -103,5 +103,21 @@ test('both settlement views wire explicit foreground resume to the retained mana
   const resume = byTestId(root, 'native-settlement-resume')!; assert.ok(resume);
   assert.equal(isDisabled(resume), false); assert.ok(!actual.calls.includes('resume'));
   click(resume); await flush(); assert.ok(actual.calls.includes('resume')); assert.ok(!actual.calls.includes('close'));
+ }
+});
+
+
+test('both settlement routes preserve synchronous file gestures and reject detached manager callbacks',async()=>{
+ let inClick=false;
+ for(const section of ['my-offers','saved']){
+  await router.navigate('swap/native/'+section);const first=presentation(section);
+  Object.assign(first.view,{settlement:{state:'ready',value:{schema:1,tag:'leader-settlement',session32:hash(1),graphDigest32:hash(2),preparationDigest32:hash(3),capsuleDigest32:hash(4),checkpointDigest32:hash(5),unsignedLockTxid:hash(6),checkpointRevision:'2',fundingReady:false,fundingObserved:false,watchAcknowledged:true,messageExpiresAt:{msg4:'2000000000',msg5:'2000000000'},fundingValidUntil:'1999999900',wowWatchAddress:'SyntheticAddress1',wowRestoreOrigin:'10',effects:[]}},backupFile:{phase:'ready-to-save',platform:'browser'}});
+  Object.assign(first.manager,{saveReadyBackupFile(){assert(inClick);first.calls.push('file-save');return Promise.resolve();},reopenReadyBackupFile(){assert(inClick);first.calls.push('file-reopen');return Promise.resolve();}});
+  const props={...base(),manager:first.manager,availability:{state:'ready' as const}};show(props);await flush();const old=byTestId(root,'native-settlement-backup-save')!;
+  inClick=true;click(old);inClick=false;assert(first.calls.includes('file-save'));await flush();
+  Object.assign(first.view,{revision:2,backupFile:{phase:'needs-reopen',platform:'browser'}});show({...props});await flush();
+  inClick=true;click(byTestId(root,'native-settlement-backup-reopen')!);inClick=false;assert(first.calls.includes('file-reopen'));await flush();
+  const replacement=presentation('replacement');show({...props,manager:replacement.manager});await flush();inClick=true;click(old);inClick=false;
+  assert.equal(first.calls.filter(value=>value==='file-save').length,1);assert(!replacement.calls.includes('file-save'));
  }
 });

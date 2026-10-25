@@ -16,8 +16,8 @@ beforeEach(()=>{restore=installMiniDom();root=miniDocument.createElement('div');
 afterEach(()=>{render(null,root as unknown as Element);restore();});
 test('mounting or updating valid metadata never registers, observes, funds, publishes or refreshes',async()=>{
  const requests:NativeSwapSettlementRequest[]=[];let refreshes=0;
- show({enabledActions:all,onAction:request=>{requests.push(request);},onRefresh:()=>{refreshes++;}});await flush();assert.deepEqual(requests,[]);assert.equal(refreshes,0);
- show({revision:2,metadata:{state:'ready',value:metadata({watchAcknowledged:true,fundingObserved:true})},enabledActions:all,onAction:request=>{requests.push(request);}});await flush();assert.deepEqual(requests,[]);assert.match(root.textContent,/does not prove funding or completion/);assert.match(root.textContent,/not independent confirmation/);
+ show({enabledActions:all,onAction:request=>{requests.push(request);},onRefresh:()=>{refreshes++;}});await flush();assert.equal(requests.length,0);assert.equal(refreshes,0);
+ show({revision:2,metadata:{state:'ready',value:metadata({watchAcknowledged:true,fundingObserved:true})},enabledActions:all,onAction:request=>{requests.push(request);}});await flush();assert.equal(requests.length,0);assert.match(root.textContent,/does not prove funding or completion/);assert.match(root.textContent,/not independent confirmation/);
 });
 test('default gates, Pending and unavailable remain unknown and never enable effects',async()=>{
  const requests:NativeSwapSettlementRequest[]=[];
@@ -85,6 +85,38 @@ test('refresh is explicit metadata-only, and unmount/Close view never invoke ano
 
 test('long addresses and effect digests wrap without replacing their full technical values',()=>{
  const value=metadata({wowWatchAddress:'W'.repeat(200)});show({metadata:{state:'ready',value}});
- const surface=byTestId(root,'native-swap-settlement')!;assert.equal(surface.style.overflowWrap,'anywhere');assert.equal(Number.parseFloat(surface.style.minWidth),0);assert.equal(surface.style.maxWidth,'100%');
+ const surface=byTestId(root,'native-swap-settlement')!;assert.equal(surface.style.overflowWrap,'anywhere');assert.equal(Number.parseFloat(surface.style.minWidth!),0);assert.equal(surface.style.maxWidth,'100%');
  assert.ok(root.textContent.includes(value.wowWatchAddress));assert.ok(root.textContent.includes(value.effects[0]!.digest32));assert.match(root.textContent,/Effect details/);
+});
+
+
+test('backup download and reopen callbacks run in the click stack, including expected paused state',async()=>{
+ let inClick=false,saves=0,reopens=0;
+ show({backupFile:{phase:'ready-to-save',platform:'browser'},foregroundSuspended:true,onSaveBackupFile:()=>{assert(inClick);saves++;}});
+ const save=element('backup-save');assert(!isDisabled(save));inClick=true;click(save);inClick=false;assert.equal(saves,1);await flush();
+ show({revision:2,backupFile:{phase:'needs-reopen',platform:'browser'},foregroundSuspended:true,onReopenBackupFile:()=>{assert(inClick);reopens++;}});
+ inClick=true;click(element('backup-reopen'));inClick=false;assert.equal(reopens,1);await flush();
+});
+test('backup preparation requires original not-prepared view, source preparation and actual watch snapshot',async()=>{
+ let prepares=0;
+ for(const extra of [
+  {backupFile:{phase:'not-prepared',platform:null},backupPreparationAvailable:false,metadata:{state:'ready',value:metadata({watchAcknowledged:true})}},
+  {backupFile:{phase:'not-prepared',platform:null},backupPreparationAvailable:true},
+ ] as const){show({...extra,onPrepareBackupFile:()=>{prepares++;}});const button=element('backup-prepare');assert(isDisabled(button));button.removeAttribute('disabled');click(button);button.setAttribute('disabled','');await flush();}
+ assert.equal(prepares,0);show({backupFile:{phase:'unavailable',platform:null},backupPreparationAvailable:true,onPrepareBackupFile:()=>{prepares++;}});
+ assert.equal(byTestId(root,'native-settlement-backup-prepare'),null);await flush();assert.equal(prepares,0);
+ show({revision:2,metadata:{state:'ready',value:metadata({watchAcknowledged:true})},backupFile:{phase:'not-prepared',platform:null},backupPreparationAvailable:true,onPrepareBackupFile:()=>{prepares++;}});
+ click(element('backup-prepare'));await flush();assert.equal(prepares,1);
+});
+test('saved readback requires explicit verification even without blur and never changes funding gates',async()=>{
+ let verifies=0;show({backupFile:{phase:'pending-verification',platform:'desktop'},onVerifyBackupFile:()=>{verifies++;}});await flush();assert.equal(verifies,0);
+ click(element('backup-verify'));await flush();assert.equal(verifies,1);assert(isDisabled(element('fund')));
+ show({revision:2,backupFile:{phase:'verified',platform:'desktop'}});assert(isDisabled(element('fund')));
+});
+test('backup gesture ignores detached scope/revision and busy clicks, while owning a pending callback',async()=>{
+ const pending=gate();let saves=0;
+ show({backupFile:{phase:'ready-to-save',platform:'browser'},onSaveBackupFile:()=>{saves++;return pending.promise;}});const old=element('backup-save');click(old);click(old);assert.equal(saves,1);
+ render(null,root as unknown as Element);show({scopeKey:'replacement',backupFile:{phase:'ready-to-save',platform:'browser'},onSaveBackupFile:()=>{saves++;}});click(old);assert.equal(saves,1);
+ show({scopeKey:'replacement',revision:2,busy:true,backupFile:{phase:'ready-to-save',platform:'browser'},onSaveBackupFile:()=>{saves++;}});const busy=element('backup-save');busy.removeAttribute('disabled');click(busy);assert.equal(saves,1);
+ pending.reject(new Error('PRIVATE_ARCHIVE_CANARY'));await flush();assert(!root.textContent.includes('PRIVATE_ARCHIVE_CANARY'));
 });

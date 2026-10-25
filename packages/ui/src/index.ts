@@ -285,6 +285,6 @@ export type { ImportRestorePolicy } from './components/ImportRestore';
 export {NativeSwapMaker} from './components/NativeSwapMaker';
 export type {NativeSwapMakerProps,NativeSwapMakerView,NativeSwapMakerPhase,NativeSwapMakerCandidate,NativeSwapMakerBid,NativeSwapMakerActions,NativeSwapAvailability,NativeSwapNotice} from './components/NativeSwapMaker';
 export {NativeSwapSettlement} from './components/NativeSwapSettlement';
-export type {NativeSwapSettlementProps,NativeSwapSettlementMetadata,NativeSwapSettlementResult,NativeSwapSettlementRequest,NativeSwapSettlementActionName,NativeSwapSettlementReason,NativeSwapEffectKind,NativeSwapEffectState} from './components/NativeSwapSettlement';
+export type {NativeSwapBackupFileView,NativeSwapSettlementProps,NativeSwapSettlementMetadata,NativeSwapSettlementResult,NativeSwapSettlementRequest,NativeSwapSettlementActionName,NativeSwapSettlementReason,NativeSwapEffectKind,NativeSwapEffectState} from './components/NativeSwapSettlement';
 export {NativeSwapRecovery} from './components/NativeSwapRecovery';
 export type {NativeSwapRecoveryProps,NativeSwapRecoveryResult,NativeSwapRecoverySummary} from './components/NativeSwapRecovery';

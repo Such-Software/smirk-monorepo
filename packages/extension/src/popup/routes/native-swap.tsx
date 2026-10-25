@@ -90,6 +90,11 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   onPrepareRecovery: digest => invoke(manager => manager.prepareRecovery(digest))(), onOpenExistingStore: invoke(manager => manager.openExistingStore()),
   onCreateStore: invoke(manager => manager.createStore()), onStopLocalOffer: invoke(manager => manager.stopLocalOffer()), onCloseView: closeView,
  };
+ const backupActions={backupFile:view?.backupFile??{phase:'unavailable' as const,platform:null},backupPreparationAvailable:sourcePolicy.settlementPreparation==='available',
+  onPrepareBackupFile:invoke(manager=>manager.prepareReadyBackupFile()),
+  // invoke calls the manager synchronously before its first await; no report/Promise.then on file gestures.
+  onSaveBackupFile:invoke(manager=>manager.saveReadyBackupFile()),onReopenBackupFile:invoke(manager=>manager.reopenReadyBackupFile()),
+  onVerifyBackupFile:invoke(manager=>manager.resumeForeground())};
  const section = route.current.split('/')[2] ?? 'my-offers';
  const edit = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
  const field = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
@@ -118,7 +123,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     }} />
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
-    onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+    {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
    {!view?.maker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
@@ -146,7 +151,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    </div>}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
-    onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+    {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
   </div>}
  </section>;
 }

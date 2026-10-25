@@ -1,7 +1,7 @@
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import { api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
-import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
+import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
 import { backendScope, type BackendScope } from './backend-generation';
 import { storage, walletKeystore } from './singletons';
 import { isActionPopup } from './surface';
@@ -26,6 +26,7 @@ export interface NativeSwapSessionView {
   readonly settlementActions:readonly NativeSwapSettlementActionName[];
   readonly maker: NativeMakerView | null;
   readonly settlement: NativeSwapSettlementResult;
+  readonly backupFile: NativeSwapBackupFileView;
   readonly recoveries: Recovery;
   readonly relays: readonly string[];
   readonly proposal: OwnedJournalProposal | null;
@@ -67,6 +68,7 @@ export class NativeSwapSession {
   #busy = false;
   #recoveries: Recovery = Object.freeze({ state: 'not-loaded' });
   #settlementView: NativeSwapSettlementResult = Object.freeze({ state: 'unavailable', reason: 'not-prepared' });
+  #backupFile: NativeSwapBackupFileView = Object.freeze({ phase: 'unavailable', platform: null });
   #relays: readonly string[] = Object.freeze([]);
   #proposal: OwnedJournalProposal | null = null;
   #notice: NativeSwapNotice | null = null;
@@ -116,10 +118,17 @@ export class NativeSwapSession {
     return this.#snapshot();
   }
   #snapshot(): NativeSwapSessionView {
+    const maker = this.#maker?.view() ?? null;
+    if (!this.#closing && this.#settlement) {
+      try { this.#readBackupFile(this.#settlement); }
+      catch { this.#backupFile = Object.freeze({phase: 'failed', platform: this.#backupFile.platform}); }
+    }
+    if (maker?.phase === 'closed' && this.#backupFile.phase !== 'unavailable')
+      this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
     return Object.freeze({ scopeKey: this.#scopeKey, revision: this.#revision, closed: Boolean(this.#closing), busy: this.#busy,
       backendLabel: this.#backend.url, backendIdentity32: settlementBackendIdentity(this.#backend.url, this.#style), availability: this.#availability(),
       settlementPreparation:readNativeSwapSourcePolicy().settlementPreparation,settlementActions:readNativeSwapSourcePolicy().settlementActions,
-      maker: this.#maker?.view() ?? null, settlement: this.#settlementView, recoveries: this.#recoveries,
+      maker, settlement: this.#settlementView, backupFile: this.#backupFile, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
   }
   #emit(): number {
@@ -140,12 +149,67 @@ export class NativeSwapSession {
     this.#busy = true; this.#notice = null;
     let queuedRevision:number|undefined;
     const pending = Promise.resolve().then(() => { this.#check();if(queuedRevision===undefined)return refuse('changed');return operation(queuedRevision); }).then(() => { this.#check(); })
-      .catch(error => { if (error instanceof ProtocolOwnerRefusal && error.cause === 'retirement') this.#cleanupFailed = true; if (!this.#closing) this.#notice = error instanceof NativeSwapSessionRefusal&&error.cause==='outcome-unknown'?'outcome-unknown':error instanceof NativeSwapSessionRefusal || error instanceof NativeMakerSettlementPolicyRefusal ? 'unavailable' : 'outcome-unknown'; throw error; });
+      .catch(error => { this.#recordFailure(error); throw error; });
     const completed = pending.finally(() => { this.#busy = false; this.#emit(); }).then(() => { this.#check(); });
     const retirement = completed.then(() => {}, () => {});
     this.#jobs.add(retirement); void retirement.then(() => { this.#jobs.delete(retirement); });
     queuedRevision=this.#emit(); return completed;
   }
+  #recordFailure(error: unknown): void {
+    if (error instanceof ProtocolOwnerRefusal && error.cause === 'retirement') this.#cleanupFailed = true;
+    if (!this.#closing) this.#notice = error instanceof NativeSwapSessionRefusal && error.cause === 'outcome-unknown' ? 'outcome-unknown'
+      : error instanceof NativeSwapSessionRefusal || error instanceof NativeMakerSettlementPolicyRefusal ? 'unavailable' : 'outcome-unknown';
+  }
+  #readBackupFile(handle: OwnedSettlementHandle): void {
+    if (this.#settlement !== handle) return refuse('changed');
+    const input = handle.readyBackupFileView(), fields = Object.getOwnPropertyDescriptors(input);
+    if (Reflect.ownKeys(input).length !== 2 || !fields.phase || !('value' in fields.phase) || !fields.platform || !('value' in fields.platform)) return refuse('record');
+    const phase = fields.phase.value, platform = fields.platform.value;
+    if (!['unavailable','not-prepared','ready-to-save','needs-reopen','pending-verification','verifying','verified','failed','closed'].includes(phase)
+      || ![null,'browser','desktop'].includes(platform) || ['unavailable','not-prepared'].includes(phase) && platform !== null
+      || ['ready-to-save','needs-reopen','pending-verification','verifying','verified'].includes(phase) && platform === null) return refuse('record');
+    this.#backupFile = Object.freeze({phase, platform});
+  }
+  #backupFailureView(handle: OwnedSettlementHandle): void {
+    if (!this.#closing && this.#settlement === handle) try { this.#readBackupFile(handle); } catch { /* Original operation cause remains primary. */ }
+  }
+  #backupHandle(): OwnedSettlementHandle {
+    this.#check();
+    if (readNativeSwapSourcePolicy().settlementPreparation !== 'available') return refuse('unavailable');
+    if (this.#maker?.view().phase === 'closed') return refuse('closed');
+    const handle = this.#settlement; if (!handle) return refuse('record'); this.#readBackupFile(handle); return handle;
+  }
+  /** Publish ownership before the fixed call, preserving the browser's current gesture stack. */
+  #fileGesture(action: 'save' | 'reopen'): Promise<void> {
+    const handle = this.#backupHandle();
+    if (this.#busy) return Promise.reject(new NativeSwapSessionRefusal('busy'));
+    if (this.#backupFile.phase !== (action === 'save' ? 'ready-to-save' : 'needs-reopen')) { this.#emit(); return Promise.reject(new NativeSwapSessionRefusal('phase')); }
+    let resolve!: () => void, reject!: (error: unknown) => void;
+    const started = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    this.#busy = true; this.#notice = null;
+    const completed = started.then(() => { this.#check(); this.#readBackupFile(handle); })
+      .catch(error => { this.#backupFailureView(handle); this.#recordFailure(error); throw error; })
+      .finally(() => { this.#busy = false; this.#emit(); }).then(() => { this.#check(); });
+    const terminal = completed.then(() => {}, () => {}); this.#jobs.add(terminal);
+    void terminal.then(() => this.#jobs.delete(terminal));
+    try {
+      this.#check(); if (this.#settlement !== handle) return refuse('changed');
+      const operation = action === 'save' ? handle.saveReadyBackupFile() : handle.reopenReadyBackupFile();
+      void Promise.resolve(operation).then(resolve, reject);
+    } catch (error) { reject(error); }
+    this.#emit(); return completed;
+  }
+  prepareReadyBackupFile(): Promise<void> {
+    const handle = this.#backupHandle();
+    if (this.#backupFile.phase !== 'not-prepared') { this.#emit(); return Promise.reject(new NativeSwapSessionRefusal('phase')); }
+    return this.#run(async revision => {
+      if (this.#revision !== revision || this.#settlement !== handle) return refuse('changed');
+      try { await handle.prepareReadyBackupFile(); this.#check(); this.#readBackupFile(handle); }
+      catch (error) { this.#backupFailureView(handle); throw error; }
+    });
+  }
+  saveReadyBackupFile(): Promise<void> { return this.#fileGesture('save'); }
+  reopenReadyBackupFile(): Promise<void> { return this.#fileGesture('reopen'); }
   #retire(handle: { close(): Promise<void> }): Promise<void> {
     const terminal = Promise.resolve().then(() => handle.close()).catch(error => { this.#cleanupFailed = true; throw error; });
     this.#cleanups.add(terminal);
@@ -186,7 +250,7 @@ export class NativeSwapSession {
     if(readNativeSwapSourcePolicy().settlementPreparation!=='available')return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     return this.#run(async () => {
       const handle = await this.#owner().prepareSettlement(maxWowSweepFeeAtoms); this.#settlement = handle;
-      try { this.#check(); this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); }
+      try { this.#check(); this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); this.#readBackupFile(handle); }
       catch (error) { await this.#retire(handle); throw error; }
     });
   }
@@ -214,13 +278,13 @@ export class NativeSwapSession {
     const relays = nativeMakerRelaySelection(relayUrls);
     return this.#run(async () => {
       const handle = await openNativeSettlement(id, relays, this.#controller.signal); this.#settlement = handle;
-      try { this.#check(); this.#relays = relays; this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); }
+      try { this.#check(); this.#relays = relays; this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); this.#readBackupFile(handle); }
       catch (error) { await this.#retire(handle); throw error; }
     });
   }
   /** Exact public labels reject stale callbacks; only the retained handle carries authority. */
   requestSettlement(input: NativeSwapSettlementRequest, expected:MakerSettlementViewContext): Promise<void> {
-    this.#check();
+    this.#check(); if (this.#busy) return Promise.reject(new NativeSwapSessionRefusal('busy'));
     const request=makerSettlementRequest(input),context=makerSettlementViewContext(expected);
     const handle=this.#settlement;if(!handle)return Promise.reject(new NativeSwapSessionRefusal('record'));
     const matches=(expectedContext:MakerSettlementViewContext)=>{
@@ -254,7 +318,23 @@ export class NativeSwapSession {
     if (this.#closing) return this.#closing;
     if (this.#maker) await this.#maker.suspendForeground();
   }
-  resumeForeground(): void { this.#owner().resumeForeground(); this.#check(); }
+  resumeForeground(): Promise<void> {
+    const maker = this.#owner();
+    return this.#run(async revision => {
+      if (this.#revision !== revision || this.#maker !== maker) return refuse('changed');
+      const suspended = maker.view().foregroundSuspended;
+      if (suspended) {
+        await maker.suspendForeground(); this.#check(); if (this.#maker !== maker) return refuse('changed');
+        maker.resumeForeground(); this.#check();
+      }
+      const handle = this.#settlement;
+      if (handle && this.#backupFile.phase === 'pending-verification') {
+        if (readNativeSwapSourcePolicy().settlementPreparation !== 'available') return refuse('unavailable');
+        try { await handle.verifyReadyBackupFile(); this.#check(); this.#readBackupFile(handle); }
+        catch (error) { this.#backupFailureView(handle); throw error; }
+      } else if (!suspended) return refuse('phase');
+    });
+  }
   stopLocalOffer(): Promise<void> {
     return this.#run(async () => {
       const maker = this.#owner();
@@ -266,6 +346,7 @@ export class NativeSwapSession {
     if (this.#closing) return this.#closing;
     let resolve!: () => void, reject!: (error: unknown) => void;
     this.#closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
     this.#controller.abort(); this.#removeMakerListener?.(); this.#removeBackendListener();
     this.#walletSignal.removeEventListener('abort', this.#revoked);
     if (typeof window !== 'undefined') window.removeEventListener('blur', this.#blur);

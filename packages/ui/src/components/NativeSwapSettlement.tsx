@@ -19,6 +19,10 @@ export type NativeSwapSettlementRequest=
  |Readonly<{action:'publish-msg4'|'release-msg5';retry:boolean}>
  |Readonly<{action:'publish-recovery';kind:'refund'|'refund-spend'|'wow-sweep';retry:boolean}>;
 export type NativeSwapSettlementActionName=Exclude<NativeSwapSettlementRequest['action'],'publish-recovery'>|`publish-recovery:${'refund'|'refund-spend'|'wow-sweep'}`;
+export interface NativeSwapBackupFileView {
+ readonly phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'verified'|'failed'|'closed';
+ readonly platform:'browser'|'desktop'|null;
+}
 type Callback=()=>void|Promise<void>;
 export interface NativeSwapSettlementProps {
  readonly scopeKey:string;readonly revision:number;readonly metadata:NativeSwapSettlementResult;readonly backendLabel:string;
@@ -26,6 +30,8 @@ export interface NativeSwapSettlementProps {
  readonly refusalReasons?:Readonly<Partial<Record<NativeSwapSettlementActionName,NativeSwapSettlementReason>>>;
  readonly wowTransaction32?:string;readonly onWowTransactionChange?:(candidate:string)=>void;
  readonly onAction?:(request:NativeSwapSettlementRequest)=>void|Promise<void>;
+ readonly backupFile?:NativeSwapBackupFileView;readonly backupPreparationAvailable?:boolean;
+ readonly onPrepareBackupFile?:Callback;readonly onSaveBackupFile?:Callback;readonly onReopenBackupFile?:Callback;readonly onVerifyBackupFile?:Callback;
  readonly onRefresh?:Callback;readonly onCloseView?:Callback;readonly onResumeForeground?:Callback;readonly notice?:NativeSwapSettlementReason;
 }
 const kinds:readonly string[]=['msg4','msg5','refund','refund-spend','wow-sweep'];
@@ -73,6 +79,21 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
    .finally(()=>{if(navigate){if(navigation.current?.token===token)navigation.current=null;}else if(pending.current?.token===token)pending.current=null;
     if(alive.current&&latest.current.scopeKey===props.scopeKey)refresh(n=>n+1);});
  };
+ // Save/reopen must stay in the genuine click stack. Normal protocol actions keep their queued path.
+ const filePermitted=(phase:'ready-to-save'|'needs-reopen',current=props)=>current.metadata.state==='ready'&&valid(current.metadata.value)
+  &&!current.busy&&current.backupFile?.phase===phase&&Boolean(current.backupFile.platform)
+  &&Boolean(phase==='ready-to-save'?current.onSaveBackupFile:current.onReopenBackupFile);
+ const fileGesture=(phase:'ready-to-save'|'needs-reopen')=>{
+  if(!context||!stillRendered()||props.busy||pending.current?.scope===props.scopeKey||navigation.current?.scope===props.scopeKey||!filePermitted(phase))return;
+  const callback=phase==='ready-to-save'?props.onSaveBackupFile:props.onReopenBackupFile;if(!callback)return;
+  const token={};pending.current={scope:props.scopeKey,token};
+  let operation:void|Promise<void>;
+  try{if(!stillRendered()||!filePermitted(phase,latest.current))throw Error('Backup file view changed.');operation=callback();}
+  catch(error){operation=Promise.reject(error);}
+  refresh(n=>n+1);
+  void Promise.resolve(operation).catch(()=>{if(alive.current&&latest.current.scopeKey===props.scopeKey)setFailure({scope:props.scopeKey,revision:latest.current.revision});})
+   .finally(()=>{if(pending.current?.token===token)pending.current=null;if(alive.current&&latest.current.scopeKey===props.scopeKey)refresh(n=>n+1);});
+ };
  const action=(id:string,label:string,request:NativeSwapSettlementRequest)=>{
   const name=control(request),enabled=context&&permitted(request),reason=props.refusalReasons?.[name];
   return <div><Button testid={`native-settlement-${id}`} variant="secondary" disabled={!enabled||busy} onClick={()=>run(props.onAction?()=>props.onAction!(Object.freeze({...request})):undefined,enabled,false,()=>permitted(request,latest.current))}>{label}</Button>
@@ -103,6 +124,30 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
    <h3>Recorded effects</h3><p>Submitted is not confirmed. An unknown result may already have reached its destination; retry only the exact saved bytes.</p>
    <ul>{metadata.effects.map(value=><li key={value.kind}>{value.kind}: {states[value.state]}. Attempts: {value.attempts}. <details><summary>Effect details</summary><code>{value.digest32}</code></details></li>)}</ul>
   </div>}
+  <section data-testid="native-settlement-backup-file">
+   <h3>Recovery file</h3>
+   {(props.backupFile?.phase??'unavailable')==='unavailable'&&<p>Recovery file actions are unavailable in this session.</p>}
+   {props.backupFile?.phase==='not-prepared'&&<div><p>Prepare an encrypted recovery file, then save it privately.</p>
+    <Button testid="native-settlement-backup-prepare" variant="secondary" disabled={!context||busy||props.foregroundSuspended||!metadata?.watchAcknowledged||!props.backupPreparationAvailable||!props.onPrepareBackupFile}
+     onClick={()=>run(props.onPrepareBackupFile,Boolean(metadata?.watchAcknowledged&&props.backupPreparationAvailable&&!props.foregroundSuspended),false,
+      ()=>latest.current.backupFile?.phase==='not-prepared'&&Boolean(latest.current.backupPreparationAvailable)&&!latest.current.foregroundSuspended&&!latest.current.busy)}>Prepare recovery file</Button>
+    {!props.backupPreparationAvailable&&<p>Recovery file preparation is unavailable in this build.</p>}
+    {!metadata?.watchAcknowledged&&<p>Register the swap watch before preparing this recovery file.</p>}
+   </div>}
+   {props.backupFile?.phase==='ready-to-save'&&<div><p>Choose where to save the encrypted recovery file.</p>
+    <Button testid="native-settlement-backup-save" variant="secondary" disabled={!context||busy||!filePermitted('ready-to-save')} onClick={()=>fileGesture('ready-to-save')}>
+     {props.backupFile.platform==='browser'?'Download recovery file':'Save recovery file'}</Button></div>}
+   {props.backupFile?.phase==='needs-reopen'&&<div><p>A download was requested. Reopen the saved recovery file to check it.</p>
+    <Button testid="native-settlement-backup-reopen" variant="secondary" disabled={!context||busy||!filePermitted('needs-reopen')} onClick={()=>fileGesture('needs-reopen')}>Reopen saved recovery file</Button></div>}
+   {props.backupFile?.phase==='pending-verification'&&<div><p>Verify the saved recovery file for this swap.</p>
+    <Button testid="native-settlement-backup-verify" variant="secondary" disabled={!context||busy||!metadata||!props.onVerifyBackupFile}
+     onClick={()=>run(props.onVerifyBackupFile,Boolean(metadata),false,()=>latest.current.backupFile?.phase==='pending-verification'&&latest.current.metadata.state==='ready'&&valid(latest.current.metadata.value)&&!latest.current.busy)}>
+     {props.foregroundSuspended?'Resume and verify file':'Verify recovery file'}</Button></div>}
+   {props.backupFile?.phase==='verifying'&&<p role="status">Verifying the saved recovery file.</p>}
+   {props.backupFile?.phase==='verified'&&<p>Saved recovery file verified. Funding remains unavailable.</p>}
+   {props.backupFile?.phase==='failed'&&<p role="alert">The recovery file action did not complete. Keep any saved file and review this swap.</p>}
+   {props.backupFile?.phase==='closed'&&<p>Recovery file actions are closed.</p>}
+  </section>
   <h3>Explicit actions</h3><p>Every action still requires the wallet's current custody, source and recovery checks.</p>
   <p>Watch registration shares a view-only credential for this swap with the selected backend after confirmation.</p>
   {action('watch','Review joint-address watch registration',{action:'register-wow-watch'})}
