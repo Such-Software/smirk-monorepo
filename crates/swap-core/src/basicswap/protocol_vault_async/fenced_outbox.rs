@@ -135,7 +135,12 @@ impl<S: AsyncFencedStore> FencedOutboxStore<S> {
             finished: false,
         })
     }
-    #[cfg(feature = "basicswap-owned-messaging")]
+    #[cfg(feature = "basicswap-owned-follower")]
+    pub(super) fn new_follower(store:S,binding:&super::requester_owner_keys::RequesterBinding)->Self {
+        Self(Rc::new(Shared{store,namespace:Namespace(binding.namespace()),author:true,
+            grant:RefCell::new(None),sequence:Cell::new(0),phase:Cell::new(Phase::Idle),last_error:Cell::new(None)}))
+    }
+    #[cfg(any(feature = "basicswap-owned-messaging",feature = "basicswap-owned-follower"))]
     pub(super) fn check_authority(&self) -> Result<()> {
         if self.0.phase.get() == Phase::Revoked { return Err(self.0.fail(StoreError::LeaseLost)); }
         let grant = self.0.grant.borrow().clone().ok_or_else(|| self.0.fail(StoreError::LeaseLost))?;

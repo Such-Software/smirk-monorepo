@@ -101,7 +101,7 @@ pub(super) async fn admit<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>
     let proof = super::super::verification::verify_negotiated_dleag(&mut assembly, &parent, now)
         .map_err(Failure::Protocol)?;
     let v = e.v2_mut()?;
-    let bound = refund_admission::BoundRefund::new(v, approval, parent, proof, frames, now)?;
+    let bound = refund_admission::BoundRefund::new(v, &approval, parent, proof, frames, now)?;
     let previous = e.revision.ok_or(Failure::Revision)?;
     // The replacement is synchronous and cannot yield with the temporary flavor.
     // Any error poisons the operation; no legacy operation can acquire this engine.
@@ -403,4 +403,33 @@ mod tests {
         }
         assert!(!incoming_lock_spend_lifetime(0, u64::MAX));
     }
+}
+
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) struct InspectedAccept {
+    pub(super) digest:[u8;32],pub(super) graph:[u8;32],pub(super) valid_until:u64,
+    pub(super) approval:FollowerRefundApproval,
+}
+/// Full original-peer admission without checkpoint/RNG access or an operation reservation.
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn inspect_candidate(v:&mut state_v2::V2Engine,original:&super::super::ReceivedMessage,
+    frames:&[Vec<u8>],approval_id:[u8;32],deadline:u64,now:u64)->Result<InspectedAccept>{
+    if frames.len()!=5 || frames.iter().any(|f|f.is_empty() || f.len()>super::super::MAX_EVENT_BYTES){return Err(Failure::Identity);}
+    let expected=refund_admission::expected(v)?;let session=v.admission.session.digest();
+    let parent=v.messaging.receive_refund_parent(session,&frames[0],now).map_err(Failure::Protocol)?;
+    let mut assembly=ProofAssembly::new(expected,&parent,now).map_err(Failure::Protocol)?;
+    for wire in &frames[1..]{let part=v.messaging.receive_refund_parent(session,wire,now).map_err(Failure::Protocol)?;
+        assembly.push(&part,now).map_err(Failure::Protocol)?;}
+    let proof=super::super::verification::verify_negotiated_dleag(&mut assembly,&parent,now).map_err(Failure::Protocol)?;
+    let approval=FollowerRefundApproval::from_authenticated_accept(v,original,&parent,approval_id,deadline,now)?;
+    let bound=refund_admission::BoundRefund::new(v,&approval,parent,proof,frames.to_vec(),now)?;
+    Ok(InspectedAccept{digest:candidate_digest(session,frames)?,graph:bound.graph,valid_until:bound.deadline,approval})
+}
+
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn candidate_digest(session:[u8;32],frames:&[Vec<u8>])->Result<[u8;32]>{
+    if frames.len()!=5 || frames.iter().any(|f|f.is_empty() || f.len()>super::super::MAX_EVENT_BYTES){return Err(Failure::Identity);}
+    let mut h=Sha256::new();h.update(b"Smirk/native-follower/accept-candidate/v1\0");h.update(session);
+    for frame in frames{h.update(u64::try_from(frame.len()).map_err(|_|Failure::Encoding)?.to_be_bytes());h.update(frame);}
+    Ok(h.finalize().into())
 }

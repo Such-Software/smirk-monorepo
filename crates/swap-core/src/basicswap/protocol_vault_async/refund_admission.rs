@@ -197,7 +197,7 @@ impl BoundRefund {
     #[allow(clippy::needless_pass_by_value)] // Consume the checked admission bundle once.
     pub(super) fn new(
         v: &state_v2::V2Engine,
-        approval: FollowerRefundApproval,
+        approval: &FollowerRefundApproval,
         parent: AuthenticatedNegotiation,
         proof: VerifiedNegotiatedDleag,
         frames: Vec<Vec<u8>>,
@@ -231,28 +231,7 @@ impl BoundRefund {
         {
             return Err(Failure::Identity);
         }
-        let lock = SuppliedLockTransaction::decode(&a.lock_tx).map_err(Failure::Protocol)?;
-        let delay = CsvDelay::seconds(
-            u32::try_from(v.admission.terms.lock_value).map_err(|_| Failure::Identity)?,
-        )
-        .map_err(Failure::Protocol)?;
-        if v.admission.terms.lock_type != 2 {
-            return Err(Failure::Identity);
-        }
-        let terms = Terms::new(
-            a.pkal,
-            own.key,
-            own.amount,
-            delay,
-            delay,
-            FeeRate::sat_per_kvb(approval.fees.from).map_err(Failure::Protocol)?,
-            Destination::p2wpkh(approval.leader_destination),
-            Destination::p2wpkh(own.destination),
-        )
-        .map_err(Failure::Protocol)?;
-        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
-        let digest = super::super::otves_statement::graph_digest(&lock, &terms, &graph)
-            .map_err(Failure::Protocol)?;
+        let (lock, terms, graph, digest) = graph_for_accept(v, &own, a, approval.leader_destination, approval.fees.from)?;
         if digest != approval.graph
             || serialize(&graph.refund_spend) != a.refund_spend_tx.as_slice()
         {
@@ -341,4 +320,49 @@ pub(super) fn expected(v: &state_v2::V2Engine) -> Result<ExpectedContext> {
         expected_route_signer: s.leader_route,
         deadline: s.deadline,
     })
+}
+
+fn graph_for_accept(v:&state_v2::V2Engine,own:&CommittedFollowerParent,
+    a:&super::super::negotiation::Accept,leader_destination:[u8;20],fee_from:u64)
+    ->Result<(SuppliedLockTransaction,Terms,Graph,[u8;32])>{
+        let lock = SuppliedLockTransaction::decode(&a.lock_tx).map_err(Failure::Protocol)?;
+        let delay = CsvDelay::seconds(
+            u32::try_from(v.admission.terms.lock_value).map_err(|_| Failure::Identity)?,
+        )
+        .map_err(Failure::Protocol)?;
+        if v.admission.terms.lock_type != 2 {
+            return Err(Failure::Identity);
+        }
+        let terms = Terms::new(
+            a.pkal,
+            own.key,
+            own.amount,
+            delay,
+            delay,
+            FeeRate::sat_per_kvb(fee_from).map_err(Failure::Protocol)?,
+            Destination::p2wpkh(leader_destination),
+            Destination::p2wpkh(own.destination),
+        )
+        .map_err(Failure::Protocol)?;
+        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
+        let digest = super::super::otves_statement::graph_digest(&lock, &terms, &graph)
+            .map_err(Failure::Protocol)?;
+    Ok((lock,terms,graph,digest))
+}
+#[cfg(feature="basicswap-owned-follower")]
+impl FollowerRefundApproval {
+    pub(super) fn from_authenticated_accept(v:&state_v2::V2Engine,original:&ReceivedMessage,
+        parent:&AuthenticatedNegotiation,approval:[u8;32],deadline:u64,now:u64)->Result<Self>{
+        let fees=CheckedOfferFeePolicy::from_received(original,now)?;
+        if fees.event!=v.admission.offer_event || fees.terms!=v.admission.terms {return Err(Failure::Identity);}
+        let NegotiationPayload::Accept(a)=parent.payload() else{return Err(Failure::Identity);};
+        let tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&a.refund_spend_tx).map_err(|_|Failure::Encoding)?;
+        if tx.output.len()!=1 {return Err(Failure::Identity);}
+        let script=tx.output[0].script_pubkey.as_bytes();
+        if script.len()!=22 || script[..2]!=[0,20] {return Err(Failure::Identity);}
+        let destination:[u8;20]=script[2..].try_into().map_err(|_|Failure::Identity)?;
+        let own=CommittedFollowerParent::from_v2(v)?;
+        let (_,_,_,graph)=graph_for_accept(v,&own,a,destination,fees.from)?;
+        Self::new(fees,v.admission.session.digest(),approval,destination,graph,deadline)
+    }
 }

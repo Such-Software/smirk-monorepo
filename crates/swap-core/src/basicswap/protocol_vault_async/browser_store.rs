@@ -261,6 +261,17 @@ impl BrowserFencedStore {
     pub(super) fn claim_historical(host: JsValue, namespace: Namespace, session: [u8;32], deadline: u64, generation: u64) -> StoreResult<Self> {
         Self::claim_bound(host, namespace, session, deadline, Some(generation))
     }
+    #[cfg(feature = "browser-owned-follower")]
+    pub(super) fn claim_follower_outbox(host:JsValue,binding:&super::requester_owner_keys::RequesterBinding)->StoreResult<Self>{
+        Self::claim_bound(host,Namespace(binding.namespace()),binding.session(),binding.deadline(),Some(binding.generation()))
+    }
+    #[cfg(feature = "browser-owned-follower")]
+    pub(super) fn claim_follower_protocol(host:JsValue,session:&super::ImmutableSession,generation:u64)->StoreResult<Self>{
+        // ImmutableSession supports only Mainnet at construction.
+        if session.role!=crate::basicswap::protocol_vault::SignerRole::Follower
+            || session.direction!=crate::basicswap::negotiation::Direction::LtcForWow{return Err(StoreError::LeaseLost);}
+        Self::claim_bound(host,super::state_v2::namespace(session),session.digest(),session.deadline,Some(generation))
+    }
     fn claim_bound(
         host: JsValue,
         namespace: Namespace,

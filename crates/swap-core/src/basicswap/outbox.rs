@@ -17,6 +17,8 @@ const HEADER: &[u8] = b"smirk-basicswap-outbox-v1";
 #[cfg(feature = "basicswap-own-offer")]
 #[allow(dead_code)] // Closed private maker prerequisite, no application caller.
 pub(super) mod owned_offer;
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) mod owned_requester;
 #[cfg(feature = "basicswap-own-offer")]
 use owned_offer::OwnerFormat;
 

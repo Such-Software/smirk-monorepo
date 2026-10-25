@@ -59,6 +59,12 @@ pub(super) use owner_keys::InitialTradePolicy;
 mod fenced_outbox;
 #[cfg(feature = "basicswap-owned-messaging")]
 mod owned_messaging;
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) mod requester_owner_keys;
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) mod owned_follower;
+#[cfg(all(feature = "browser-owned-follower",target_arch = "wasm32"))]
+mod browser_follower;
 #[cfg(feature = "basicswap-owned-leader-preparation")]
 mod owned_leader_preparation;
 #[cfg(feature = "basicswap-owned-leader-recovery")]

@@ -180,7 +180,7 @@ fn aad(scope: &[u8; 32]) -> Vec<u8> {
     b.extend_from_slice(scope);
     b
 }
-fn secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
+pub(super) fn secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
     let mut raw = Zeroizing::new([0; 32]);
     for _ in 0..128 {
         rng.try_fill_bytes(raw.as_mut())

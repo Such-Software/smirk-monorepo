@@ -1045,3 +1045,7 @@ pub(super) mod owned_messaging;
 #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
 #[path = "owned_leader_preparation_fixture.rs"]
 pub(super) mod owned_leader_preparation;
+
+#[cfg(all(test,feature = "basicswap-owned-follower"))]
+#[path = "owned_follower_fixture.rs"]
+mod owned_follower;

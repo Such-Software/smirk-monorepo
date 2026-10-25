@@ -16,7 +16,7 @@ pub(in crate::basicswap) struct LocalTradeIntent {
     deadline: u64,
 }
 impl LocalTradeIntent {
-    fn commitment(&self) -> [u8; 32] {
+    pub(in crate::basicswap) fn commitment(&self) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(b"Smirk/native-follower/local-approval/v1\0");
         h.update(self.wallet);

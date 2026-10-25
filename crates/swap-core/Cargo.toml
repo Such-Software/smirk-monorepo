@@ -70,6 +70,11 @@ browser-protocol-store = ["browser-interop", "basicswap-protocol-vault"]
 browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol-vault-async-fixtures"]
 # Closed foreground journal constructor, without delivery or protocol producers.
 basicswap-fenced-outbox = ["basicswap-own-offer"]
+# Fixed original ordinary requester, without funding or authoring reopen.
+basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund"]
+basicswap-owned-follower-fixtures = ["basicswap-owned-follower", "basicswap-native-refund-fixtures"]
+browser-owned-follower = ["browser-protocol-store", "basicswap-owned-follower"]
+browser-owned-follower-fixtures = ["browser-owned-follower", "browser-protocol-store-fixtures", "basicswap-owned-follower-fixtures"]
 browser-protocol-owner = ["browser-protocol-store", "basicswap-fenced-outbox"]
 browser-protocol-owner-fixtures = ["browser-protocol-owner"]
 # Closed same-owner offer and responder continuation, without transport or actors.
