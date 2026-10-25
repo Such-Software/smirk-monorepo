@@ -82,3 +82,26 @@ test('detached old-scope field callback cannot patch a newly selected backend', 
  show({...props,draftScope:current,onDraftPatch:callback});await flush();const fresh=byTestId(root,'native-draft-sendLtc')!;
  input(fresh,'0.002');assert.equal(writes,1);
 });
+
+
+test('both settlement views wire explicit foreground resume to the retained manager', async () => {
+ for (const section of ['my-offers', 'saved']) {
+  await router.navigate('swap/native/' + section);
+  const actual = presentation(section);
+  Object.assign(actual.manager, { resumeForeground() { actual.calls.push('resume'); } });
+  Object.assign(actual.view, {
+   maker: { ...actual.view.maker!, phase: 'settlement-ready', foregroundSuspended: true },
+   settlement: { state: 'ready', value: {
+    schema: 1, tag: 'leader-settlement', session32: hash(1), graphDigest32: hash(2), preparationDigest32: hash(3),
+    capsuleDigest32: hash(4), checkpointDigest32: hash(5), unsignedLockTxid: hash(6), checkpointRevision: '2',
+    fundingReady: false, fundingObserved: false, watchAcknowledged: true,
+    messageExpiresAt: { msg4: '2000000000', msg5: '2000000000' }, fundingValidUntil: '1999999900',
+    wowWatchAddress: 'SyntheticJointWowAddress1', wowRestoreOrigin: '10', effects: [],
+   } },
+  });
+  show({ ...base(), manager: actual.manager, availability: { state: 'ready' } }); await flush();
+  const resume = byTestId(root, 'native-settlement-resume')!; assert.ok(resume);
+  assert.equal(isDisabled(resume), false); assert.ok(!actual.calls.includes('resume'));
+  click(resume); await flush(); assert.ok(actual.calls.includes('resume')); assert.ok(!actual.calls.includes('close'));
+ }
+});
