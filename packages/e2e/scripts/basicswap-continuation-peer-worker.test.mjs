@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { PUBLIC_PEER_LIMITS as ORIGINAL_LIMITS } from './basicswap-owned-peer-worker.mjs';
-import { createContinuationSequence, validateContinuationJob, validateContinuationResult, PUBLIC_PEER_LIMITS as LIMITS, publicPeerCause } from './basicswap-continuation-peer-worker.mjs';
+import { CONTINUATION_BID_DIAGNOSTIC, validateContinuationPolicy, continuationJobMs, validateContinuationElapsed, createContinuationSequence, validateContinuationJob, validateContinuationResult, PUBLIC_PEER_LIMITS as LIMITS, publicPeerCause } from './basicswap-continuation-peer-worker.mjs';
 const wire = () => new Uint8Array([1]);
 const jobs = () => [
   {schema:1,id:1,kind:'connect',offer:wire(),now:'100'},
@@ -46,9 +46,9 @@ test('own-data validation rejects getters, unknown fields and bounded public sha
  const {native}=nativeFixture();native.owned_leader_continuation_public=()=> 'public';const dispatch=createContinuationSequence(native);jobs().slice(0,3).forEach(dispatch);assert.throws(()=>dispatch(jobs()[3]));
 });
 const digest=value=>createHash('sha256').update(value).digest('hex');
-async function child(source,work){
+async function child(source,work,extra={}){
  const wasm=new Uint8Array([0,97,115,109,1,0,0,0]);
- const worker=new Worker(new URL('./basicswap-continuation-peer-worker.mjs',import.meta.url),{workerData:{schema:1,moduleSource:source,moduleDigest32:digest(source),wasm,wasmDigest32:digest(wasm)},env:{},execArgv:[],stdout:true,stderr:true});
+ const worker=new Worker(new URL('./basicswap-continuation-peer-worker.mjs',import.meta.url),{workerData:{schema:1,moduleSource:source,moduleDigest32:digest(source),wasm,wasmDigest32:digest(wasm),...extra},env:{},execArgv:[],stdout:true,stderr:true});
  let terminal=false;const exit=new Promise((resolve,reject)=>{worker.once('exit',code=>{terminal=true;resolve(code);});worker.once('error',reject);});
  const queue=[],waiters=[];worker.on('message',value=>{const next=waiters.shift();if(next)next(value);else queue.push(value);});
  const next=()=>queue.length?Promise.resolve(queue.shift()):new Promise(resolve=>waiters.push(resolve));
@@ -74,4 +74,25 @@ test('actual worker refuses host/network use without leaking thrown values',asyn
 
 test('stateful peer retains original fixed initialization, job, transport and retirement bounds',()=>{
  for(const key of ['frameBytes','frames','requests','initializeMs','jobMs','closeMs','moduleBytes','wasmBytes'])assert.equal(LIMITS[key],ORIGINAL_LIMITS[key]);
+});
+
+test('only the fixed diagnostic BID gets its strict completed-call bound',()=>{
+ for(const kind of ['connect','bid','msg3','public']){
+  assert.equal(continuationJobMs(kind),20000);assert.equal(validateContinuationElapsed(kind,19999),19999);assert.throws(()=>validateContinuationElapsed(kind,20000));
+  const bound=kind==='bid'?120000:20000;
+  assert.equal(continuationJobMs(kind,CONTINUATION_BID_DIAGNOSTIC),bound);
+  assert.equal(validateContinuationElapsed(kind,bound-1,CONTINUATION_BID_DIAGNOSTIC),bound-1);assert.throws(()=>validateContinuationElapsed(kind,bound,CONTINUATION_BID_DIAGNOSTIC));
+ }
+ for(const selector of [null,true,120000,'firefox',{},'chromium-continuation-bid-extra'])assert.throws(()=>validateContinuationPolicy(selector));
+ assert.throws(()=>continuationJobMs('anything',CONTINUATION_BID_DIAGNOSTIC));
+ for(const elapsed of [-1,NaN,Infinity,1.5,'1'])assert.throws(()=>validateContinuationElapsed('bid',elapsed,CONTINUATION_BID_DIAGNOSTIC));
+});
+test('actual inert worker admits only exact diagnostic initialization, never caller duration or job policy',async()=>{
+ await child(inertModule,async(worker,next)=>{
+  assert.equal((await next()).type,'ready');
+  for(const job of jobs()){worker.postMessage(job);assert.equal((await next()).type,'continuation');}
+ },{diagnosticSelector:CONTINUATION_BID_DIAGNOSTIC});
+ for(const extra of [{diagnosticSelector:null},{diagnosticSelector:undefined},{diagnosticSelector:'anything'},{jobMs:120000},{diagnosticSelector:CONTINUATION_BID_DIAGNOSTIC,jobMs:120000}])
+  await child(inertModule,async(_worker,next)=>{const value=await next();assert.equal(value.type,'failure');assert.ok(['encoding','arguments'].includes(value.stage));},extra);
+ await child(inertModule,async(worker,next)=>{assert.equal((await next()).type,'ready');worker.postMessage({...jobs()[0],diagnosticSelector:CONTINUATION_BID_DIAGNOSTIC});assert.equal((await next()).type,'failure');},{diagnosticSelector:CONTINUATION_BID_DIAGNOSTIC});
 });

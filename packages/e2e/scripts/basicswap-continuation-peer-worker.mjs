@@ -20,6 +20,20 @@ function wire(value) {
   return new Uint8Array(value);
 }
 const kinds = Object.freeze(['connect','bid','msg3','public']);
+export const CONTINUATION_BID_DIAGNOSTIC = 'chromium-continuation-bid';
+export function validateContinuationPolicy(value) {
+  if (value !== undefined && value !== CONTINUATION_BID_DIAGNOSTIC) fail('arguments');
+  return value;
+}
+export function continuationJobMs(kind, selector) {
+  validateContinuationPolicy(selector);
+  if (!kinds.includes(kind)) fail('sequence');
+  return kind === 'bid' && selector === CONTINUATION_BID_DIAGNOSTIC ? 120_000 : PUBLIC_PEER_LIMITS.jobMs;
+}
+export function validateContinuationElapsed(kind, elapsedMs, selector) {
+  if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs >= continuationJobMs(kind, selector)) fail('deadline');
+  return elapsedMs;
+}
 export function validateContinuationJob(value) {
   // Own data fields only, before any value reads or native work.
   const fields = Object.getOwnPropertyDescriptors(value ?? {}), kind = fields.kind?.value;
@@ -71,13 +85,16 @@ export function createContinuationSequence(native) {
   };
 }
 function initialization(value) {
-  data(value, ['schema','moduleSource','moduleDigest32','wasm','wasmDigest32']);
+  const fields = Object.getOwnPropertyDescriptors(value ?? {}), diagnostic = Object.hasOwn(fields, 'diagnosticSelector');
+  data(value, ['schema','moduleSource','moduleDigest32','wasm','wasmDigest32', ...(diagnostic ? ['diagnosticSelector'] : [])]);
+  const diagnosticSelector = validateContinuationPolicy(diagnostic ? value.diagnosticSelector : undefined);
+  if (diagnostic && diagnosticSelector === undefined) fail('arguments');
   if (value.schema !== 1 || typeof value.moduleSource !== 'string' || !value.moduleSource.length
     || Buffer.byteLength(value.moduleSource) > PUBLIC_PEER_LIMITS.moduleBytes || !(value.wasm instanceof Uint8Array)
     || !value.wasm.byteLength || value.wasm.byteLength > PUBLIC_PEER_LIMITS.wasmBytes) fail('bounds');
   const moduleSource = value.moduleSource, wasm = new Uint8Array(value.wasm);
   if (digest(moduleSource) !== hash(value.moduleDigest32) || digest(wasm) !== hash(value.wasmDigest32)) fail('identity');
-  return { moduleSource, wasm, moduleDigest32: value.moduleDigest32, wasmDigest32: value.wasmDigest32 };
+  return { moduleSource, wasm, moduleDigest32: value.moduleDigest32, wasmDigest32: value.wasmDigest32, diagnosticSelector };
 }
 async function run(port, input) {
   let failed = false, hostCalls = 0, networkCalls = 0;
@@ -105,7 +122,7 @@ async function run(port, input) {
         const result = dispatch(request);
         if (hostCalls || networkCalls) fail('forbidden-import');
         const elapsedMs = Math.floor(performance.now() - started);
-        if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs >= PUBLIC_PEER_LIMITS.jobMs) fail('deadline');
+        validateContinuationElapsed(request.kind, elapsedMs, captured.diagnosticSelector);
         port.postMessage({ schema: 1, type: 'continuation', id: request.id, kind: request.kind, result, elapsedMs });
       } catch (error) { refuse(error); }
     });

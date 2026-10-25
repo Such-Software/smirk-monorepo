@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { PUBLIC_PEER_LIMITS as PEER, PUBLIC_PEER_HOST_IMPORTS, validatePublicPeerJob, validatePublicPeerFrames, publicPeerCause } from './basicswap-owned-peer-worker.mjs';
-import { validateContinuationJob, validateContinuationResult, publicPeerCause as continuationPeerCause } from './basicswap-continuation-peer-worker.mjs';
+import { validateContinuationJob, validateContinuationResult, validateContinuationPolicy, continuationJobMs, CONTINUATION_BID_DIAGNOSTIC, publicPeerCause as continuationPeerCause } from './basicswap-continuation-peer-worker.mjs';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -150,7 +150,7 @@ async function preserveOwnerProfilePrimary(run) {
   }
 }
 export function ownerExecutionPlan(options) {
-  return Object.freeze({browsers:options.diagnostic?['firefox']:options.browsers,
+  return Object.freeze({browsers:options.diagnosticBid?['chromium']:options.diagnostic?['firefox']:options.browsers,
     scenarios:options.diagnostic?['complete']:options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined],
     caseMs:options.diagnostic?420000:options.continuation?240000:120000,
     supervisorMs:options.diagnostic?480000:options.recovery?1200000:options.continuation?720000:360000,
@@ -159,7 +159,8 @@ export function ownerExecutionPlan(options) {
 
 export function admit(args, env = process.env) {
   storageAdmission([], env);
-  const diagnostic=args.length===10 && args[9]==='--diagnostic-firefox-complete';
+  const diagnosticBid=args.length===10 && args[9]==='--diagnostic-chromium-continuation-bid';
+  const diagnostic=diagnosticBid||(args.length===10 && args[9]==='--diagnostic-firefox-complete');
   if(diagnostic)args=args.slice(0,9);
   const recovery=args.length===5&&args[4]==='--prepared-recovery';
   const continuation=recovery||((args.length===5||args.length===9)&&args[4]==='--leader-continuation');
@@ -171,7 +172,7 @@ export function admit(args, env = process.env) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
   if(diagnostic&&(!peerReference||recovery))throw new Error('Diagnostic requires continuation and stock reference.');
-  return { ...(diagnostic?{diagnostic:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
+  return { ...(diagnostic?{diagnostic:true}:{}),...(diagnosticBid?{diagnosticBid:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 const childEngineFlag='--owned-continuation-engine';
 const ordinaryContinuation=options=>options.continuation===true&&!options.recovery&&!options.diagnostic;
@@ -327,6 +328,7 @@ async function serve(script, wasm, walletWasm) {
 const publicPeerPhases = new Set(['leader_bid','leader_late_bid','trade_close_expiry','trade_admission']);
 const peerFailures = new WeakMap();
 const peerMetadataReaders = new WeakMap();
+const peerPolicies = new WeakMap();
 const continuationBindingObservations = new WeakMap();
 const peerFailureStages = new Set(['encoding','bounds','identity','arguments','output','sequence','peer','exports','host-import','network','forbidden-import','deadline','unexpected','closed','artifact','module-import','module-build','busy','phase','frame','post-message','worker-error','worker-exit','worker-output','worker-response','initialize-deadline','termination','terminal-unknown','retirement']);
 function peerError(stage, errors = []) { const error = Object.assign(new Error('Public peer worker refused: ' + stage + '.'), { kind: 'Refused', cause: 'peer' }); peerFailures.set(error, { stage, errors }); return error; }
@@ -387,7 +389,9 @@ async function publicPeerModule(admitted) {
 function needsPublicPeer(options) { return (!!options.continuation&&!options.recovery)||(!!options.leaderPreparation&&!options.continuation); }
 async function preflightPublicPeer(options,admitted) { if(needsPublicPeer(options))await publicPeerModule(admitted); }
 
-async function createPublicPeerWith(captured, spawnWorker, continuation = false) {
+async function createPublicPeerWith(captured, spawnWorker, continuation = false, diagnosticSelector) {
+  const selector = validateContinuationPolicy(diagnosticSelector);
+  if (!continuation && selector !== undefined) throw peerError('arguments');
   const ready = peerDeferred(), exit = peerDeferred(), setup = peerDeferred(); let worker, pending, closed = false, failed, closing, ended = false, workerExitCode = null, retirementState = 'open', requests = 0;
   let initializationTimer, jobTimer, initializationElapsedMs; const started = performance.now(), jobs = [], retirementErrors = []; void ready.promise.catch(() => {});
   const stop = (stage, error) => {
@@ -395,8 +399,9 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false)
     clearTimeout(initializationTimer); clearTimeout(jobTimer); void owner.close().catch(() => {});
   };
   const send = async request => {
-    requests++; pending = { ...peerDeferred(), started: performance.now(), kind: request.kind }; const work = pending.promise;
-    jobTimer = setTimeout(() => stop('deadline'), PEER.jobMs);
+    requests++; pending = { ...peerDeferred(), started: performance.now(), kind: request.kind,
+      jobMs: continuation ? continuationJobMs(request.kind, selector) : PEER.jobMs }; const work = pending.promise;
+    jobTimer = setTimeout(() => stop('deadline'), pending.jobMs);
     try { worker.postMessage(request); } catch (error) { stop('post-message', error); }
     try { return await work; } catch (error) { try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
   };
@@ -439,12 +444,13 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false)
     },
     assertHealthy() { if (failed) throw failed; },
     metadata() { return Object.freeze({ realm: 'node-worker', browserFollowerPerformanceQualified: false,
-      initializationElapsedMs, workerTerminal: ended, workerExitCode, retirementState, failureStage: failed ? peerFailures.get(failed)?.stage ?? 'unknown' : null, moduleDigest32: captured.moduleDigest32, wasmDigest32: captured.wasmDigest32, workerSourceDigest32: captured.workerSourceDigest32, jobs: Object.freeze([...jobs]) }); },
+      ...(selector ? { diagnosticSelector: selector } : {}), initializationElapsedMs, workerTerminal: ended, workerExitCode, retirementState, failureStage: failed ? peerFailures.get(failed)?.stage ?? 'unknown' : null, moduleDigest32: captured.moduleDigest32, wasmDigest32: captured.wasmDigest32, workerSourceDigest32: captured.workerSourceDigest32, jobs: Object.freeze([...jobs]) }); },
   });
   peerMetadataReaders.set(owner,owner.metadata);
+  peerPolicies.set(owner, Object.freeze({ continuation, selector }));
   ownedPublicPeers.add(owner);
   try {
-    worker = spawnWorker({ schema: 1, moduleSource: captured.moduleSource, moduleDigest32: captured.moduleDigest32, wasm: new Uint8Array(captured.wasm), wasmDigest32: captured.wasmDigest32 });
+    worker = spawnWorker({ schema: 1, moduleSource: captured.moduleSource, moduleDigest32: captured.moduleDigest32, wasm: new Uint8Array(captured.wasm), wasmDigest32: captured.wasmDigest32, ...(selector ? { diagnosticSelector: selector } : {}) });
     worker.on('error', error => { if (closed) retirementErrors.push(error); else stop('worker-error', error); });
     worker.on('exit', code => { ended = true; workerExitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : null; exit.resolve(code); if (!closed) stop('worker-exit'); });
     for (const output of [worker.stdout, worker.stderr]) output?.on('data', () => { if (closed) retirementErrors.push(peerError('worker-output')); else stop('worker-output'); });
@@ -462,7 +468,7 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false)
           if (value.schema !== 1 || !stages.includes(value.stage)) throw peerError('encoding'); stop(value.stage); return;
         }
         peerObject(value, continuation ? ['schema','type','id','kind','result','elapsedMs'] : ['schema','type','id','frames','elapsedMs']);
-        if (value.schema !== 1 || value.type !== (continuation ? 'continuation' : 'frames') || !pending || value.id !== requests || !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || value.elapsedMs >= PEER.jobMs || performance.now() - pending.started >= PEER.jobMs) throw peerError('sequence');
+        if (value.schema !== 1 || value.type !== (continuation ? 'continuation' : 'frames') || !pending || value.id !== requests || !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || value.elapsedMs >= pending.jobMs || performance.now() - pending.started >= pending.jobMs) throw peerError('sequence');
         if (continuation && value.kind !== pending.kind) throw peerError('sequence');
         const result = continuation ? validateContinuationResult(value.kind, value.result) : validatePublicPeerFrames(value.frames), completed = pending;
         pending = undefined; clearTimeout(jobTimer);
@@ -476,7 +482,7 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false)
     await ready.promise; return owner;
   } catch (error) { setup.resolve(); failed ??= error; try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
 }
-async function createPublicPeer(admitted, continuation = false) {
+async function createPublicPeer(admitted, continuation = false, diagnosticSelector) {
   if (interrupted) throw peerError('closed');
   const captured = await publicPeerModule(admitted);
   const workerUrl = new URL(continuation ? './basicswap-continuation-peer-worker.mjs' : './basicswap-owned-peer-worker.mjs', import.meta.url);
@@ -485,7 +491,7 @@ async function createPublicPeer(admitted, continuation = false) {
   return createPublicPeerWith(captured, workerData => new Worker(workerUrl, {
     workerData, execArgv: [], argv: [], env: {}, stdout: true, stderr: true,
     resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
-  }), continuation);
+  }), continuation, diagnosticSelector);
 }
 async function installPublicPeer(page, origin, tracker, peer, engineName) {
   await page.exposeBinding('__smirkOwnerPeerBid', async ({ frame }, offer, ack, now) => {
@@ -505,7 +511,7 @@ async function installPublicPeer(page, origin, tracker, peer, engineName) {
 }
 
 function continuationPeerMetadata(peer) {
-  const reader=peerMetadataReaders.get(peer);if(!reader)throw peerError('identity');
+  const reader=peerMetadataReaders.get(peer),policy=peerPolicies.get(peer);if(!reader||!policy?.continuation)throw peerError('identity');
   // Only the constructor-owned reader can supply this state. No structural metadata method is called.
   const raw=reader.call(peer),integer=(value,max)=>{if(!Number.isSafeInteger(value)||value<0||value>max)throw peerError('encoding');return value;};
   const digest=value=>{if(typeof value!=='string'||!/^[0-9a-f]{64}$/.test(value))throw peerError('identity');return value;};
@@ -513,7 +519,7 @@ function continuationPeerMetadata(peer) {
     ||!Array.isArray(raw.jobs)||raw.jobs.length>PEER.requests)throw peerError('encoding');
   const jobs=raw.jobs.map(row=>{
     if(!['connect','bid','msg3','public'].includes(row.kind))throw peerError('encoding');
-    const result={kind:row.kind,elapsedMs:integer(row.elapsedMs,PEER.jobMs-1)};
+    const result={kind:row.kind,elapsedMs:integer(row.elapsedMs,continuationJobMs(row.kind,policy.selector)-1)};
     if(row.kind==='public'){
       if(row.secondUseRefused!==true)throw peerError('encoding');
       return Object.freeze({...result,packetBytes:integer(row.packetBytes,128*1024),secondUseRefused:true});
@@ -521,7 +527,7 @@ function continuationPeerMetadata(peer) {
     if(!Array.isArray(row.frameBytes)||row.frameBytes.length!==(row.kind==='bid'?5:1))throw peerError('encoding');
     return Object.freeze({...result,frameBytes:Object.freeze(row.frameBytes.map(value=>integer(value,PEER.frameBytes)))});
   });
-  return Object.freeze({realm:'node-worker',failureStage:raw.failureStage===null?null:peerFailureStages.has(raw.failureStage)?raw.failureStage:'unknown',
+  return Object.freeze({realm:'node-worker',...(policy.selector?{diagnosticSelector:policy.selector}:{}),failureStage:raw.failureStage===null?null:peerFailureStages.has(raw.failureStage)?raw.failureStage:'unknown',
     workerTerminal:raw.workerTerminal,workerExitCode:raw.workerExitCode===null?null:integer(raw.workerExitCode,255),retirementState:raw.retirementState,
     moduleDigest32:digest(raw.moduleDigest32),wasmDigest32:digest(raw.wasmDigest32),workerSourceDigest32:digest(raw.workerSourceDigest32),jobs:Object.freeze(jobs)});
 }
@@ -712,7 +718,7 @@ export async function main(args=process.argv.slice(2)) {
       let result;
       await preserveOwnerRetirement(capture=>withProfile(engine(name),async(context,restart)=>capture(async()=>{
         const continuationPeer=!!options.continuation&&!options.recovery;
-        const publicPeer=needsPublicPeer(options)?await createPublicPeer(admitted,continuationPeer):undefined;
+        const publicPeer=needsPublicPeer(options)?await createPublicPeer(admitted,continuationPeer,options.diagnosticBid?CONTINUATION_BID_DIAGNOSTIC:undefined):undefined;
         await withPublicPeerFinalization(publicPeer,async()=>{
         const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer,continuationPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));

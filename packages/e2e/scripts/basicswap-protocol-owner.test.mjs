@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { CONTINUATION_BID_DIAGNOSTIC } from './basicswap-continuation-peer-worker.mjs';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
 import ts from 'typescript';
 import { boundedContinuationDiagnostic, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
@@ -354,7 +355,7 @@ async function privatePeerSource(){
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
  for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
- await writeFile(path,source+'\nexport {admitOwnerChild as __childOptions,ownerChildInvocations as __childInvocations,withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations};\n');
+ await writeFile(path,source+'\nexport {admitOwnerChild as __childOptions,ownerChildInvocations as __childInvocations,withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations,continuationPeerMetadata as __peerMetadata};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
 }
 const peerHash=value=>createHash('sha256').update(value).digest('hex');
@@ -622,7 +623,7 @@ test('fixture cleanup-only failure records diagnostics and rethrows exact falsy 
  fixture.seed(false);fixture.retainContinuationCleanup([null]);assert.equal(fixture.inspect().record.primary,false);assert.deepEqual(fixture.inspect().record.cleanup,[null]);assert.equal(fixture.inspect().snapshot.cleanupFailed,true);
 });
 
-async function openContinuationPeer(api){const captured=inertPeerCapture(),worker=new InertPeerWorker(captured),opening=api.__createPeer(captured,()=>worker,true);worker.ready();return {owner:await opening,worker};}
+async function openContinuationPeer(api,selector){const captured=inertPeerCapture(),worker=new InertPeerWorker(captured);let workerData;const opening=api.__createPeer(captured,value=>{workerData=value;return worker;},true,selector);worker.ready();return {owner:await opening,worker,workerData};}
 const continuationJobs=()=>[
  {schema:1,id:1,kind:'connect',offer:new Uint8Array([1]),now:'100'},
  {schema:1,id:2,kind:'bid',ack:new Uint8Array([2]),now:'100'},
@@ -909,4 +910,50 @@ test('actual main selection uses admitted child engine and creates profile/peer 
   const profiles=[];function findProfile(n){if(ts.isCallExpression(n)&&n.expression.getText(tree)==='withProfile')profiles.push(n);ts.forEachChild(n,findProfile);}findProfile(inner.statement);assert.ok(profiles.length>0);
   const peerCalls=[];function findPeer(n){if(ts.isCallExpression(n)&&n.expression.getText(tree)==='createPublicPeer')peerCalls.push(n);ts.forEachChild(n,findPeer);}for(const call of profiles)findPeer(call.arguments[1]);assert.ok(peerCalls.length>0);
  }finally{await f.close();}
+});
+
+const bidDiagnosticFlag='--diagnostic-chromium-continuation-bid';
+test('fixed Chromium BID measurement is one existing complete case and cannot widen ordinary selection',async()=>{
+ const f=await privatePeerSource();try{
+  const args=[...ordinaryArgs(),bidDiagnosticFlag],options=admit(args,{}),plan=ownerExecutionPlan(options);
+  assert.deepEqual(plan.browsers,['chromium']);assert.deepEqual(plan.scenarios,['complete']);assert.equal(plan.caseMs,420000);assert.equal(plan.supervisorMs,480000);assert.equal(plan.diagnosticOnly,true);
+  const children=f.api.__childInvocations(args,options);assert.equal(children.length,1);assert.equal(children[0].job.args.includes(engineFlag),false);assert.equal(children[0].timeoutMs,480000);
+  assert.deepEqual(ownerExecutionPlan(f.api.__childOptions(children[0].job.args.slice(2),{})),plan);
+  let calls=0;await (await actualParentScheduler(f.api,async()=>{calls++;}))(args,options);assert.equal(calls,1);
+  for(const bad of [[...args,bidDiagnosticFlag],[...args,'--diagnostic-firefox-complete'],[...ordinaryArgs(),'--diagnostic-firefox-complete',bidDiagnosticFlag],[bidDiagnosticFlag,...ordinaryArgs()],['--pkg','/fixture','--wallet-pkg','/wallet',bidDiagnosticFlag],[...ordinaryArgs().slice(0,5),bidDiagnosticFlag],[...ordinaryArgs(),bidDiagnosticFlag+'-extra'],[...ordinaryArgs(),'--job-ms','120000']])assert.throws(()=>admit(bad,{}),safe);
+  assert.throws(()=>f.api.__childOptions([engineFlag,'firefox',...args],{}),safe);
+  const previous=ownerExecutionPlan(admit([...ordinaryArgs(),'--diagnostic-firefox-complete'],{}));assert.deepEqual(previous.browsers,['firefox']);assert.equal(previous.caseMs,420000);
+  const ordinary=ownerExecutionPlan(admit(ordinaryArgs(),{}));assert.deepEqual(ordinary.browsers,['chromium','firefox']);assert.equal(ordinary.caseMs,240000);assert.equal(ordinary.supervisorMs,720000);
+ }finally{await f.close();}
+});
+test('constructor pins diagnostic workerData and accepts completed BID over ordinary limit only under selected policy',async context=>{
+ const f=await privatePeerSource(),descriptor=Object.getOwnPropertyDescriptor(globalThis,'performance');let now=0;
+ context.mock.timers.enable({apis:['setTimeout']});Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+ try{
+  const {owner,worker,workerData}=await openContinuationPeer(f.api,CONTINUATION_BID_DIAGNOSTIC);assert.equal(workerData.diagnosticSelector,CONTINUATION_BID_DIAGNOSTIC);
+  const jobs=continuationJobs(),connect=owner.continuation(jobs[0],'leader_connect');continuationReply(worker,jobs[0]);await connect;
+  const bid=owner.continuation(jobs[1],'leader_bid');now=119999;context.mock.timers.tick(119999);assert.equal(worker.terminateCalls,0);
+  continuationReply(worker,jobs[1],{elapsedMs:119999});await bid;
+  const metadata=f.api.__peerMetadata(owner);assert.equal(metadata.diagnosticSelector,CONTINUATION_BID_DIAGNOSTIC);assert.equal(metadata.jobs.at(-1).elapsedMs,119999);assert.equal(owner.metadata().browserFollowerPerformanceQualified,false);
+  const msg=owner.continuation(jobs[2],'continuation_msg3'),denied=assert.rejects(msg,safe);context.mock.timers.tick(20000);await promptTurn();assert.equal(worker.terminateCalls,1);worker.finish();await denied;assert.equal(owner.metadata().jobs.at(-1).kind,'bid');
+  assert.equal(f.api.__peerMetadata(owner).retirementState,'known');
+ }finally{context.mock.timers.reset();Object.defineProperty(globalThis,'performance',descriptor);await f.close();}
+});
+test('ordinary BID, exact diagnostic deadline and malformed timing refuse with joined terminal and no completed row',async context=>{
+ const f=await privatePeerSource(),descriptor=Object.getOwnPropertyDescriptor(globalThis,'performance');let now=0;
+ context.mock.timers.enable({apis:['setTimeout']});Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
+ try{
+  for(const fault of ['ordinary','deadline','returned','fraction','negative','wrong-kind','spoof-policy','observed']){
+   now=0;const selected=fault==='ordinary'?undefined:CONTINUATION_BID_DIAGNOSTIC,{owner,worker,workerData}=await openContinuationPeer(f.api,selected);
+   assert.equal(Object.hasOwn(workerData,'diagnosticSelector'),selected!==undefined);
+   const jobs=continuationJobs(),connect=owner.continuation(jobs[0],'leader_connect');continuationReply(worker,jobs[0]);await connect;
+   const work=owner.continuation(jobs[1],'leader_bid'),denied=assert.rejects(work,safe);
+   if(fault==='ordinary'||fault==='deadline')context.mock.timers.tick(fault==='ordinary'?20000:120000);
+   else {if(fault==='observed')now=120000;continuationReply(worker,jobs[1],fault==='returned'?{elapsedMs:120000}:fault==='fraction'?{elapsedMs:1.5}:fault==='negative'?{elapsedMs:-1}:fault==='wrong-kind'?{kind:'connect'}:fault==='spoof-policy'?{diagnosticSelector:CONTINUATION_BID_DIAGNOSTIC}:{elapsedMs:1});}
+   await promptTurn();assert.equal(worker.terminateCalls,1);assert.deepEqual(owner.metadata().jobs.map(row=>row.kind),['connect']);worker.finish();await denied;
+   assert.equal(owner.metadata().workerTerminal,true);assert.equal(owner.metadata().retirementState,'known');assert.throws(()=>owner.assertHealthy(),safe);
+  }
+  let spawned=0;await assert.rejects(f.api.__createPeer(inertPeerCapture(),()=>{spawned++;},false,CONTINUATION_BID_DIAGNOSTIC),safe);assert.equal(spawned,0);
+  await assert.rejects(f.api.__createPeer(inertPeerCapture(),()=>{spawned++;},true,{jobMs:120000}),safe);assert.equal(spawned,0);
+ }finally{context.mock.timers.reset();Object.defineProperty(globalThis,'performance',descriptor);await f.close();}
 });
