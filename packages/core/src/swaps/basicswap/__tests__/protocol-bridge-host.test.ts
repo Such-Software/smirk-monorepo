@@ -481,3 +481,66 @@ test('file close retains a falsy verified-resource cleanup failure after all own
   try {await assert.rejects(helper.api.closeBackupFile(file), error => error instanceof AggregateError && error.errors.includes(undefined) && error.errors.includes(false));}
   finally {await helper.cleanup();}
 });
+
+/** Actual private transition bodies with inert owners/store rows; never a genuine host or release admission. */
+async function privateFundingContinuityModel() {
+  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');const ast=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const names=['claimFundingWatch','fundingWatchCall','completeFundingWatchCall','beginFundingWatchCas','finishFundingWatchCas','settlementComponentFacts','assertInitialFundingRelease','compareReplaceLeaderSettlement','settlementSafeRevision','settlementSnapshot','checkedSettlementAcknowledgement','completeLeaderSettlement','fundingContinuity','finishLeaderFundingWatch','readyBackupNativeMetadata','assertReadyBackupMetadataBinding','backupJob','consumeNativeFundingBinding'];
+  const bodies=names.map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast).replace(/^export /,'');});
+  const declarations=ast.statements.filter(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='initialFundingReleases')).map(node=>node.getText(ast));
+  const compiled=await transform([...declarations,...bodies].join('\n'),{loader:'ts',format:'esm',target:'node22'});
+  const {canonicalJson}=await import('../../../state/session-state');const {serializeBackupEnvelope}=await import('../settlement-backup');
+  const refusal=()=>new ProtocolStoreError('ConfirmedNotWritten',0n,'arguments','NotSubmitted');
+  const {settlementObject,settlementHash,settlementDigest,validateSettlementPolicy,MAX_SETTLEMENT_CAPSULE}=await import('../settlement-record');
+  const {copyBytes}=await import('../protocol-indexeddb'),{backupMetadata}=await import('../settlement-backup');
+  let leaseConsumptions=0;const model:{state?:unknown}={},host={},references=new WeakMap(),bindings=new WeakMap();
+  const api=new Function('canonicalJson','serializeBackupEnvelope','bytesToHex','hexToBytes','sha256','refused','fundingContinuityOwner','readyBackupFilePlatform','settlementOwner','settlementObject','settlementHash','settlementDigest','validateSettlementPolicy','copyBytes','MAX_SETTLEMENT_CAPSULE','fundingContinuities','fundingBindings','backupMetadata','backupFail','concatBytes','consumeLtcFundingLeaseContinuity','assertLtcSpendLease','assertLtcFundingLeaseContinuity',compiled.code+`;return {${names.join(',')}};`)(canonicalJson,serializeBackupEnvelope,bytesToHex,hexToBytes,sha256,refusal,(saved:{failed:boolean;state:{fundingContinuity:unknown}})=>{if(saved.failed||saved.state.fundingContinuity!==saved)throw refusal();},()=> 'browser',()=>model.state,settlementObject,settlementHash,settlementDigest,validateSettlementPolicy,copyBytes,MAX_SETTLEMENT_CAPSULE,references,bindings,backupMetadata,()=>{throw refusal();},concatBytes,()=>{leaseConsumptions++;},()=>{},()=>{});
+  const h=publicHash,envelope=(kind:string,id:string,revision:number,byte:number)=>({schema:1,kind,namespace:h(90),genesis:h(91),id,revision,ciphertext:new Uint8Array(80).fill(byte)});
+  let rows={anchor:envelope('anchor','anchor',1,1),index:envelope('index','index',5,2),cases:[envelope('case',h(92),7,3)]};
+  const state:{id:string;store:{snapshotCiphertextsForBackup:()=>Promise<typeof rows>};fundingContinuity?:unknown;watchCurrent?:()=>void;capabilitiesCurrent?:()=>void;ltcPreflightCurrent?:()=>void;watchReceiptDigest32?:string;ltcPreflightDigest32?:string}={id:h(92),store:{snapshotCiphertextsForBackup:async()=>structuredClone(rows)}};
+  const capability={},consent={action:'register-wow-watch'},grant={};
+  const saved={state,capability,consent,phase:'watching',failed:false,watchCalls:0,ltcCalls:0,casCalls:0,readbacks:0,completions:0,
+    facts:{schema:1,file:{flow:{}},stamp:{revision:7,checkpoint:h(20),sourceDigest:h(21),source:{algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'}},components:{settlement:api.settlementComponentFacts(rows)}}};state.fundingContinuity=saved;model.state=state;const reference={};references.set(reference,saved);
+  return{api,state,saved,capability,consent,grant,host,reference,rows,get leaseConsumptions(){return leaseConsumptions;},prepareConsumption(){const binding={},lease={},proof={};Object.assign(saved,{phase:'ready',lease,leaseProof:proof,binding});Object.assign(state,{fundingBinding:binding});const original={leader:{trade:{assertFundingAction:()=>100}},createdPlan:{},createdAssociation:{}};Object.assign(state,{original});bindings.set(binding,{state,acknowledgement:{}});return{binding,lease};},setupCase(){const data=publicBackupData();const metadata={...data.metadata,checkpointDigest32:h(20),checkpointRevision:'7'};const acknowledgement={...data.acknowledgement,schema:1,tag:'leader-settlement-prepared',v6PreparedDigest32:h(58),checkpointDigest32:h(20),checkpointRevision:'7',watchReceiptDigest32:h(59),ltcPreflightDigest32:h(60)};Object.assign(saved.facts.stamp,{metadata});Object.assign(saved.facts,{acknowledgement});const descriptorJson=JSON.stringify(data.descriptor);Object.assign(state,{descriptor:data.descriptor,descriptorJson,original:{leader:{trade:{assertFundingAction:()=>100}}},preparationDigest32:metadata.preparationDigest32,originWatchReceiptDigest32:acknowledgement.originWatchReceiptDigest32,revision:7,committed:h(20),readback:h(20)});let capsule=h(20),capsuleHex='00'.repeat(80);Object.assign(state.store,{readCase:async()=>({descriptor:descriptorJson,phase:'Ready',revision:rows.cases[0]!.revision,capsule:{digest32:capsule,ciphertextHex:capsuleHex}}),compareReplace:async(_id:string,expected:number,digest:string,bytes:Uint8Array)=>{assert.equal(expected,7);assert.equal(digest,h(20));rows={anchor:rows.anchor,index:envelope('index','index',6,4),cases:[envelope('case',h(92),8,5)]};capsule=bytesToHex(sha256(bytes));capsuleHex=bytesToHex(bytes);return{descriptor:descriptorJson,phase:'Ready',revision:8,capsule:{digest32:capsule}};}});return{metadata,acknowledgement,get capsule(){return capsule;}};},next(){rows={anchor:rows.anchor,index:envelope('index','index',6,4),cases:[envelope('case',h(92),8,5)]};},get current(){return rows;}};
+}
+test('funding continuity rejects copied foreign and historical data labels before reading attacker properties',async()=>{
+  const api=await import('../protocol-bridge-host');let touched=false;const forged=Object.defineProperty({},'type',{get(){touched=true;throw Error('PRIVATE_CANARY');}});
+  assert.throws(()=>api.beginLeaderFundingWatch(forged as never,forged as never,forged as never));
+  assert.throws(()=>api.finishLeaderFundingWatch(forged as never,'PRIVATE_CANARY'));
+  assert.throws(()=>api.bindLeaderFundingLease(forged as never,forged as never));
+  assert.throws(()=>api.consumeNativeFundingBinding(forged as never,forged as never));api.abandonLeaderFundingContinuity(forged as never);assert.equal(touched,false);
+});
+test('funding continuity private transition requires one genuine-slot Watch and positive reads before its exact case/index successor',async()=>{
+  const f=await privateFundingContinuityModel();f.api.claimFundingWatch(f.state,f.capability,f.consent,f.grant);
+  f.api.fundingWatchCall(f.state,f.grant,'watch');Object.assign(f.state,{watchCurrent:()=>{},capabilitiesCurrent:()=>{},watchReceiptDigest32:publicHash(30)});f.api.completeFundingWatchCall(f.state,f.grant,'watch');
+  f.api.fundingWatchCall(f.state,f.grant,'ltc');Object.assign(f.state,{ltcPreflightCurrent:()=>{},ltcPreflightDigest32:publicHash(31)});f.api.completeFundingWatchCall(f.state,f.grant,'ltc');
+  assert.equal(await f.api.beginFundingWatchCas(f.state,7,8,publicHash(20)),f.saved);f.next();await f.api.finishFundingWatchCas(f.saved,8);assert.equal(f.saved.phase,'cas-committed');assert.equal(f.saved.failed,false);
+  // Correctly observed data remains independently ineligible for release admission.
+  assert.throws(()=>f.api.assertInitialFundingRelease(f.saved));
+});
+test('funding continuity missing repeated foreign callbacks and changed index or anchor poison the same path',async()=>{
+  for(const fault of ['missing-positive-watch','repeat-grant','foreign-grant','second-watch','index','anchor']as const){
+    const f=await privateFundingContinuityModel();f.api.claimFundingWatch(f.state,f.capability,f.consent,f.grant);
+    if(fault==='repeat-grant'){assert.throws(()=>f.api.claimFundingWatch(f.state,f.capability,f.consent,f.grant));assert.equal(f.saved.failed,true);continue;}
+    if(fault==='foreign-grant'){assert.throws(()=>f.api.fundingWatchCall(f.state,{},'watch'));assert.equal(f.saved.failed,true);continue;}
+    f.api.fundingWatchCall(f.state,f.grant,'watch');
+    if(fault==='missing-positive-watch'){assert.throws(()=>f.api.fundingWatchCall(f.state,f.grant,'ltc'));assert.equal(f.saved.failed,true);continue;}
+    if(fault==='second-watch'){assert.throws(()=>f.api.fundingWatchCall(f.state,f.grant,'watch'));assert.equal(f.saved.failed,true);continue;}
+    Object.assign(f.state,{watchCurrent:()=>{},capabilitiesCurrent:()=>{},watchReceiptDigest32:publicHash(30)});f.api.completeFundingWatchCall(f.state,f.grant,'watch');f.api.fundingWatchCall(f.state,f.grant,'ltc');Object.assign(f.state,{ltcPreflightCurrent:()=>{},ltcPreflightDigest32:publicHash(31)});f.api.completeFundingWatchCall(f.state,f.grant,'ltc');
+    await f.api.beginFundingWatchCas(f.state,7,8,publicHash(20));f.next();
+    if(fault==='index')f.current.index.revision++;else f.current.anchor.ciphertext.fill(99);
+    await assert.rejects(f.api.finishFundingWatchCas(f.saved,8));assert.equal(f.saved.failed,true);
+  }
+});
+
+test('funding continuity actual CAS readback and checked acknowledgement permit only the observed metadata successor',async()=>{
+  const f=await privateFundingContinuityModel(),data=f.setupCase();f.api.claimFundingWatch(f.state,f.capability,f.consent,f.grant);f.api.fundingWatchCall(f.state,f.grant,'watch');Object.assign(f.state,{watchCurrent:()=>{},capabilitiesCurrent:()=>{},watchReceiptDigest32:publicHash(30)});f.api.completeFundingWatchCall(f.state,f.grant,'watch');f.api.fundingWatchCall(f.state,f.grant,'ltc');Object.assign(f.state,{ltcPreflightCurrent:()=>{},ltcPreflightDigest32:publicHash(31)});f.api.completeFundingWatchCall(f.state,f.grant,'ltc');
+  await f.api.compareReplaceLeaderSettlement(f.host,'7',publicHash(20),'8',new Uint8Array(80).fill(8));assert.equal(f.saved.phase,'cas-committed');await f.api.settlementSnapshot(f.host,true);assert.equal(f.saved.phase,'readback');
+  const ack={...data.acknowledgement,checkpointDigest32:data.capsule,checkpointRevision:'8',watchReceiptDigest32:publicHash(30),ltcPreflightDigest32:publicHash(31)};await f.api.completeLeaderSettlement(f.host,JSON.stringify(ack));assert.equal(f.saved.phase,'completed');
+  const metadata={...data.metadata,checkpointDigest32:data.capsule,checkpointRevision:'8'};await f.api.finishLeaderFundingWatch(f.reference,JSON.stringify(metadata));assert.equal(f.saved.phase,'finished');
+  await assert.rejects(f.api.completeLeaderSettlement(f.host,JSON.stringify(ack)));assert.equal(f.saved.failed,true);
+});
+
+test('funding continuity independent empty Core gate spends the genuine-slot attempt before refusing and never rearms',async()=>{
+ const f=await privateFundingContinuityModel(),context=f.prepareConsumption();assert.throws(()=>f.api.consumeNativeFundingBinding(context.binding,context.lease));assert.equal(f.saved.phase,'consumed');assert.equal(f.saved.failed,true);assert.equal(f.leaseConsumptions,1);assert.throws(()=>f.api.consumeNativeFundingBinding(context.binding,context.lease));assert.equal(f.leaseConsumptions,1);
+});

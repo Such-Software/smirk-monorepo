@@ -85,11 +85,26 @@ The manager retains the settlement handle and dispatches only closed, explicit
 requests bound to the current case and view revision. Source action admission
 remains closed. A new maker LTC signature or funding intent requires a complete
 current archive, user-selected durable backup save and fresh readback, and actual
-wallet-codec authentication. The exact source, complete native metadata and unsigned
-reservation must remain unchanged. A private backup-ready admission must bind that
+wallet-codec authentication. Initial verification binds the exact source, complete native metadata and unsigned
+reservation; only the specific observed successors below may follow it. A private backup-ready admission must bind that
 evidence to the live original controller before normal informed funding consent.
 Inventory, monitoring, chain-window, case-budget and 48-hour refund guards still
-apply. Unknown funding outcomes permit only the retained exact intent retry.
+apply. After saved-file authentication, private continuity permits exactly one observed
+Watch grant and its case/index CAS, readback and checked acknowledgement. The saved
+archive stamp is immutable; the observed successor is separate. A genuine acquired
+LTC lease must prove that its predecessor is the archived ledger and that acquisition
+changed only the fence and revision. Under its already-held locks, two complete
+inventory reads must match every other archived component and the observed Watch
+successor. No profile lock is reacquired inside that funding lease.
+
+Initial consumption spends this file-associated path before one signer invocation.
+The private ledger cursor can follow only this exact signed intent and its Submitted
+or Unknown outcome after authenticated readback. Unrelated mutations, uncertain
+writes or submission cannot rearm it. The independent Core source/platform release
+table is empty, the maker funding policy still refuses, and source action admission
+remains closed. These source checks do not establish an activated funding path. They neither rewrite
+the saved archive nor qualify later MSG5, WOW sweep or refund-state backup barriers.
+Unknown funding outcomes permit only the retained exact intent retry.
 Complete backup is not required merely to publish ACCEPT in the normal stock flow: stock sends MSG3, then waits for authenticated
 MSG4 and the required LTC depth before scheduling WOW funding. This does not
 claim recovery for an arbitrary peer deposit made prematurely. Native watch,

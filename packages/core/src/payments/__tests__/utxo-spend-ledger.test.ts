@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import type {Block,Node} from 'typescript';
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
 import { Transaction, p2wpkh } from '@scure/btc-signer';
@@ -278,4 +279,107 @@ test('readonly restart labels cannot enter the ledger verification owner',async(
  const {InMemoryStorage}=await import('../../state/platform');const owner=new WalletKeystore(new InMemoryStorage()),wallet=await owner.createWallet({mnemonic:generateMnemonicPhrase(),password:crypto.randomUUID(),iterations:1000});
  try{await assert.rejects(WalletKeystore.ltcSpendGateFor(wallet).verifyNativeRestartRows(wallet,{type:'native-settlement-restart'}));}
  finally{await owner.lock();}
+});
+
+/** Actual Session class, authenticated wallet codec, inert database and route. No genuine lease/host admission. */
+async function fundingSessionModel() {
+  const ts=(await import('typescript')).default;const {transform}=await import('esbuild');const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const session=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Session');assert(session);
+  const helperNames=['copyLedgerState','ledgerStateIdentity','randomID'];const helpers=ast.statements.filter(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&helperNames.includes(item.name.text))).map(node=>node.getText(ast));
+  const authorityHelper=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='protocolAuthorityIncludes');assert(authorityHelper);
+  const readHelpers=['readOwnedLtcBackupInventory','presence','latch','plain'].map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast);});
+  const compiled=await transform([...helpers,...readHelpers,authorityHelper.getText(ast),session.getText(ast)].join('\n'),{loader:'ts',format:'esm',target:'node22'});
+  let acquisition:Block|undefined;
+  const findAcquisition=(node:Node)=>{if(ts.isBlock(node)&&node.statements.some(statement=>ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='predecessor')))acquisition=node;ts.forEachChild(node,findAcquisition);};findAcquisition(ast);assert(acquisition);
+  const first=acquisition.statements.findIndex(statement=>ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='predecessor'));
+  const acquisitionCode=(await transform('async function acquireActual(){let session;'+acquisition.statements.slice(first).map(node=>node.getText(ast)).join('\n')+';return session;}',{loader:'ts',format:'esm',target:'node22'})).code;
+
+  const actual=await import('../utxo-spend-ledger');const h=(n:number)=>n.toString(16).padStart(64,'0'),hash=(value:Uint8Array)=>createHash('sha256').update(value).digest('hex'),encode=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
+  const retryBindings=new WeakMap<object,unknown>();
+  const constructor=new Function('validateLtcLedgerSnapshot','assertNativeBackupReservation','assertNativeBackupUnsignedOperation','validateLtcSpendPlan','validateSignedProtocolLtcPlan','envelopeDigest','digest','encode','fail','consumeNativeFundingBinding','consumeExactFundingRetry','bounded','HEX32','bytesToHex','ltcLedgerLatchKey','snapshotLtcBookForBackup','backupInventories',compiled.code+';return Session;')(
+    actual.validateLtcLedgerSnapshot,actual.assertNativeBackupReservation,actual.assertNativeBackupUnsignedOperation,actual.validateLtcSpendPlan,actual.validateSignedProtocolLtcPlan,
+    (value:Parameters<typeof actual.ltcLedgerAad>[0]&{ciphertext:Uint8Array})=>hash(new Uint8Array([...actual.ltcLedgerAad(value),...value.ciphertext])),hash,encode,(cause:string)=>{throw new actual.LtcLedgerRefusal(cause);},()=>{throw Error('No model Core admission');},(binding:object)=>{const value=retryBindings.get(binding);if(!value)throw new actual.LtcLedgerRefusal('exact_intent_required');retryBindings.delete(binding);return value;},(work:Promise<unknown>)=>work,
+    /^[0-9a-f]{64}$/,bytesToHex,actual.ltcLedgerLatchKey,snapshotLtcBookForBackup,new WeakMap());
+  const f=await fixture(),codec=await f.owner.captureLtcLedgerCodec(f.wallet);const key=secp256k1.utils.randomPrivateKey();
+  const payment=p2wpkh(secp256k1.getPublicKey(key,true),network),ownerScript=bytesToHex(payment.script),plan=actual.validateLtcSpendPlan({schema:1,version:2,lockTime:0,
+    inputs:[{txid:h(17),vout:0,valueAtoms:'11000',ownerScript,sequence:0xfffffffd}],outputs:[{script:'0020'+h(19),valueAtoms:'10000'}],amountAtoms:'10000',feeAtoms:'1000',feeRate:2});
+  const tx=new Transaction({version:2,lockTime:0,allowUnknownOutputs:true});for(const row of plan.inputs)tx.addInput({txid:row.txid,index:row.vout,sequence:row.sequence,witnessUtxo:{script:payment.script,amount:BigInt(row.valueAtoms)}});for(const row of plan.outputs)tx.addOutput({script:Uint8Array.from(Buffer.from(row.script,'hex')),amount:BigInt(row.valueAtoms)});
+  const unsignedLockTxid=createHash('sha256').update(createHash('sha256').update(tx.unsignedTx).digest()).digest().reverse().toString('hex');const scope=h(10),session32=h(11),graph=h(12),namespace=hash(new Uint8Array([...new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v3\0'),...Buffer.from(session32,'hex')]));
+  const authority={session:h(20),generation:0,providerGeneration:0,clientGeneration:0,url:'http://127.0.0.1:12345',dialect:'namespaced' as const,fence:h(21),reservationRevision:1,validUntil:2000000000000};
+  const association={ownerScope:h(13),makerApproval:h(14),session:session32,graph,template:h(16),namespace,checkpoint:h(22),checkpointRevision:'1'},protocol={association,adoptions:[]},id=h(23),planDigest=hash(encode(plan)),history=hash(encode({authority,protocol}));
+  const ownerDescriptorJson=JSON.stringify({schema:1,kdfVersion:1,codec:'owned-offer-v2',network:'mainnet',role:'leader',direction:'ltc-for-wow',walletScope32:scope,approvalID32:h(24),approvalCommitment32:h(14),backendIdentity32:h(15),storeNamespace32:h(13)});
+  const recoveryDescriptorJson=JSON.stringify({schema:1,ownerDescriptorJson,session:{walletScope32:scope,scope32:h(25),offerId28:'01'.repeat(28),leaderMessaging33:'02'+h(26),followerMessaging33:'03'+h(27),leaderRoute32:h(28),followerRoute32:h(29),deadline:'2000000000'},publicContextJson:'{}',session32,protocolNamespace32:namespace,graphDigest32:graph,templateCommitment32:h(16),peerViewCommitment32:h(30),createdCheckpointDigest32:h(22),createdCheckpointRevision:'1',sourceV3Digest32:h(31),sourceV3Revision:'1',msg3Digest32:h(32),reservation:{operationId:id,planDigest,authorityHistory:history}});
+  const descriptor={recoveryDescriptorJson,reservationOperation32:id,planDigest32:planDigest,authorityHistory32:history,unsignedLockTxid};
+  const otherPlan=actual.validateLtcSpendPlan({...plan,inputs:plan.inputs.map(input=>({...input,txid:h(88)}))});
+  const predecessor=actual.validateLtcLedgerSnapshot({schema:1,namespace:codec.namespace,genesis:h(40),revision:1,fence:h(41),operations:[{authority,protocol,id,state:'ReservedUnsigned',plan,planDigest,attempted:false,wire:null,txid:null,wireDigest:null},{authority:{...authority,session:h(87)},id:h(86),state:'ReservedUnsigned',plan:otherPlan,planDigest:hash(encode(otherPlan)),attempted:false,wire:null,txid:null,wireDigest:null}]},codec.namespace);
+  const before=codec.seal(predecessor);let stored=before,live=true,signs=0,posts=0,readbackMismatch=false,readThrown=false,readFailure:unknown,broadcastUnknown=false;
+  const envelopeIdentity=(value:typeof before)=>hash(new Uint8Array([...actual.ltcLedgerAad(value),...value.ciphertext]));
+  const database={async write(_namespace:string,expected:typeof before,next:typeof before){assert.equal(envelopeIdentity(expected),envelopeIdentity(stored));stored=next;},async readBackup(){return stored;},async read(){if(readThrown)throw readFailure;return readbackMismatch?{...stored,ciphertext:new Uint8Array(stored.ciphertext).fill(0)}:stored;},async close(){}};
+  const route={url:authority.url,dialect:authority.dialect,signal:new AbortController().signal,async broadcast(wire:string){posts++;const saved=codec.open(stored).operations[0]!;assert.ok(['ExactBroadcastIntent','Submitted','Unknown'].includes(saved.state));assert.equal(saved.wire,wire);if(broadcastUnknown)throw undefined;return{data:{txid:unsignedLockTxid}};}};
+  const clone=(value:Parameters<typeof actual.validateLtcLedgerSnapshot>[0])=>actual.validateLtcLedgerSnapshot(JSON.parse(JSON.stringify(value)),codec.namespace);
+  const stateIdentity=(value:Parameters<typeof clone>[0])=>hash(encode(clone(value)));
+  const acquire=new Function('codec','stored','database','current','Session','url','dialect','signal','fundingMethod','client','copyLedgerState','randomID','ledgerStateIdentity','envelopeDigest','fail',acquisitionCode+';return acquireActual;');
+  const instance=await acquire(codec,before,database,()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},constructor,route.url,route.dialect,route.signal,(_asset:string,wire:string)=>route.broadcast(wire),{},clone,()=>bytesToHex(crypto.getRandomValues(new Uint8Array(32))),stateIdentity,envelopeIdentity,(cause:string)=>{throw new LtcLedgerRefusal(cause);})();
+  let instanceClosed=false;const closeInstance=async()=>{if(instanceClosed)return;instanceClosed=true;await instance.close();};
+  const proof={type:'ltc-funding-lease-continuity'},claim=()=>instance.claimFundingContinuity(proof,envelopeIdentity(before),descriptor);
+  const native={operationId:id,planDigest,authorityHistory:history,association,plan,unsignedLockTxid,capsuleDigest32:h(55),continuity:proof,assertCurrent(){instance.assertFundingContinuity(instance.fundingCursor);}};
+  const sign=()=>{signs++;tx.sign(key);tx.finalize();return bytesToHex(tx.extract());};
+  return{instance,claim,native,sign,plan,descriptor,predecessor,proof,storage:f.storage,wallet:f.wallet,codec,get signs(){return signs;},get posts(){return posts;},get stored(){return codec.open(stored);},mismatch(){readbackMismatch=true;},readThrow(value:unknown){readThrown=true;readFailure=value;},uncertain(){broadcastUnknown=true;},revoke(){live=false;},async retry(){await closeInstance();const next=new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route);const binding={};retryBindings.set(binding,{...native,continuity:undefined,assertCurrent(){codec.assertCurrent();if(!live)throw new LtcLedgerRefusal('lease_closed');}});try{const operation=next.reserveProtocolFundingRetry(binding,{});assert.equal('signAndSubmit'in operation,false);return await operation.submitExact();}finally{await next.close();}},async close(){key.fill(0);await closeInstance();await f.owner.lock();}};
+}
+test('funding continuity real Session accepts only its fence-only acquisition and a one-use cursor',async()=>{
+  const f=await fundingSessionModel();try{const cursor=f.claim();assert.equal(cursor.phase,'acquired');assert.throws(()=>f.claim());f.instance.consumeFundingContinuity(cursor);assert.throws(()=>f.instance.consumeFundingContinuity(cursor));f.revoke();assert.throws(()=>f.instance.assertFundingContinuity(cursor));}finally{await f.close();}
+});
+test('funding continuity real Session follows only its exact durable intent and outcome before a second sign is refused',async()=>{
+  const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);const operation=f.instance.protocolFunding(f.native,true);const result=await operation.signAndSubmit(f.sign);assert.equal(result.ok,true);assert.equal(f.signs,1);assert.equal(f.posts,1);assert.equal(f.stored.operations[0]!.state,'Submitted');assert.deepEqual(f.stored.operations[1],f.predecessor.operations[1]);assert.equal(cursor.phase,'outcome');assert.equal(f.stored.fence,f.instance.acquisition.successor.fence);assert.notEqual(f.stored.fence,f.predecessor.fence);await assert.rejects(operation.signAndSubmit(f.sign));assert.equal(f.signs,1);}finally{await f.close();}
+});
+test('funding continuity unrelated mutation and uncertain readback never rearm a signer',async()=>{
+  for(const mode of ['mutation','readback']as const){const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);const operation=f.instance.protocolFunding(f.native,true);
+    if(mode==='mutation')await assert.rejects(f.instance.reserve(f.plan,async()=>({}),{}),(error:unknown)=>error instanceof LtcLedgerRefusal&&error.cause==='funding_continuity_changed');else f.mismatch();
+    await assert.rejects(operation.signAndSubmit(f.sign));await assert.rejects(operation.signAndSubmit(f.sign));assert.equal(f.posts,0);assert.equal(f.signs,mode==='readback'?1:0);assert.equal(cursor.dead,true);
+  }finally{await f.close();}}
+});
+test('funding continuity foreign lease proofs refuse before accessing caller identity fields',async()=>{
+  const actual=await import('../utxo-spend-ledger');let invoked=false;const fake=Object.defineProperty({},'assertCurrent',{get(){invoked=true;throw Error('PRIVATE_CANARY');}});
+  assert.throws(()=>actual.readLtcFundingLeaseInventory(fake as never));assert.throws(()=>actual.consumeLtcFundingLeaseContinuity(fake as never,fake as never));assert.throws(()=>actual.assertLtcFundingLeaseContinuity(fake as never,fake as never));assert.equal(invoked,false);
+});
+
+test('funding continuity acquisition proof rejects changed predecessor history and any later ledger cursor change',async()=>{
+ for(const fault of ['predecessor-history','revision','fence','reservation','adoption']as const){const f=await fundingSessionModel();try{
+  if(fault==='predecessor-history'){f.instance.acquisition.predecessor.operations[0].authority.session='9'.repeat(64);assert.throws(()=>f.claim());continue;}
+  const cursor=f.claim();if(fault==='revision')f.instance.state.revision++;else if(fault==='fence')f.instance.state.fence='9'.repeat(64);else if(fault==='reservation')f.instance.state.operations[0].authority.session='9'.repeat(64);else f.instance.state.operations[0].protocol.adoptions.push({...f.instance.state.operations[0].authority,reservationRevision:2});
+  assert.throws(()=>f.instance.assertFundingContinuity(cursor));
+ }finally{await f.close();}}
+});
+
+test('funding continuity held-session inventory uses fixed authenticated readers without requesting profile locks',async()=>{
+ const f=await fundingSessionModel(),original=Object.getOwnPropertyDescriptor(globalThis,'navigator');let locks=0;
+ try{const cursor=f.claim();await f.storage.set(ltcLedgerLatchKey(f.wallet.fingerprint),{schema:1,fingerprint:f.wallet.fingerprint,namespace:f.codec.namespace,genesis:f.predecessor.genesis,state:'Enrolled'});
+  await f.storage.set(`smirk:utxo-addressbook:v1:${f.wallet.fingerprint}:ltc`,{version:1,usedReceiveHigh:-1,receiveHigh:0,changeNext:0,changeUsedHigh:-1});
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks:{request(){locks++;throw Error('Unexpected nested profile lock');}}}});
+  const inventory=await f.instance.readFundingInventory(f.storage,f.wallet.fingerprint,cursor);assert.equal(locks,0);assert.equal(inventory.ledger.fence,f.instance.acquisition.successor.fence);assert.equal(inventory.latch.value.genesis,f.predecessor.genesis);
+  // Local extraction registry is not the product's genuine inventory registry.
+  assert.throws(()=>assertLtcBackupInventoryUnfunded(inventory,f.descriptor as never));
+ }finally{if(original)Object.defineProperty(globalThis,'navigator',original);else Reflect.deleteProperty(globalThis,'navigator');await f.close();}
+});
+
+test('funding continuity nonfunding mutation while readiness is still acquired permanently spends it',async()=>{
+ const f=await fundingSessionModel();try{const cursor=f.claim(),other={...f.plan,inputs:f.plan.inputs.map(input=>({...input,txid:'9'.repeat(64)}))};
+  await assert.rejects(f.instance.reserve(other,async()=>({}),f.predecessor.operations[0]!.authority),(error:unknown)=>error instanceof LtcLedgerRefusal&&error.cause==='funding_continuity_changed');
+  assert.equal(cursor.dead,true);assert.throws(()=>f.instance.consumeFundingContinuity(cursor));assert.throws(()=>f.claim());assert.equal(f.signs,0);assert.equal(f.posts,0);
+ }finally{await f.close();}
+});
+test('funding continuity falsy readback failures preserve the exact unsubmitted intent and cannot sign again',async()=>{
+ for(const value of [undefined,false]){const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);const operation=f.instance.protocolFunding(f.native,true);f.readThrow(value);
+  await assert.rejects(operation.signAndSubmit(f.sign),(error:unknown)=>error===value);assert.equal(cursor.dead,true);assert.equal(f.posts,0);assert.equal(f.signs,1);assert.equal(f.stored.operations[0]!.state,'ExactBroadcastIntent');await assert.rejects(operation.signAndSubmit(f.sign));assert.equal(f.signs,1);
+ }finally{await f.close();}}
+});
+test('funding continuity uncertain submission retains only the same exact signed intent and never rearms',async()=>{
+ const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);const operation=f.instance.protocolFunding(f.native,true);f.uncertain();const result=await operation.signAndSubmit(f.sign);
+  assert.equal(result.ok,false);assert.equal(f.posts,1);assert.equal(f.signs,1);assert.equal(f.stored.operations[0]!.state,'Unknown');assert.equal(f.stored.operations[0]!.attempted,true);assert.equal(f.stored.operations[0]!.txid,f.native.unsignedLockTxid);assert.deepEqual(f.stored.operations[1],f.predecessor.operations[1]);await assert.rejects(operation.signAndSubmit(f.sign));assert.throws(()=>f.instance.protocolFunding(f.native,true));assert.equal(f.signs,1);
+ }finally{await f.close();}
+});
+
+test('funding continuity exact retry cannot upgrade unsigned state or invoke a signer and retains identical bytes',async()=>{
+ const unsigned=await fundingSessionModel();try{await assert.rejects(unsigned.retry(),(error:unknown)=>error instanceof LtcLedgerRefusal&&error.cause==='exact_intent_required');assert.equal(unsigned.signs,0);assert.equal(unsigned.posts,0);}finally{await unsigned.close();}
+ const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);await f.instance.protocolFunding(f.native,true).signAndSubmit(f.sign);const saved=f.stored.operations[0]!;assert.equal((await f.retry()).ok,true);assert.equal(f.signs,1);assert.equal(f.posts,2);assert.equal(f.stored.operations[0]!.wire,saved.wire);assert.equal(f.stored.operations[0]!.wireDigest,saved.wireDigest);assert.equal(f.stored.operations[0]!.txid,saved.txid);}finally{await f.close();}
 });

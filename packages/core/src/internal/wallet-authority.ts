@@ -66,3 +66,7 @@ export { captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discar
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile,
   verifyLeaderReadyBackupFile, leaderReadyBackupFileView, closeLeaderReadyBackupFile } from '../swaps/basicswap/protocol-bridge-host';
 export type { LeaderReadyBackupExport, LeaderReadyBackupFile, LeaderReadyBackupVerifiedData } from '../swaps/basicswap/protocol-bridge-host';
+
+// Fixed original-controller funding continuity; release admission remains independently closed.
+export {beginLeaderFundingWatch,finishLeaderFundingWatch,bindLeaderFundingLease,abandonLeaderFundingContinuity} from '../swaps/basicswap/protocol-bridge-host';
+export type {LeaderFundingContinuity} from '../swaps/basicswap/protocol-bridge-host';

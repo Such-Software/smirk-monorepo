@@ -744,6 +744,7 @@ const leases = new WeakMap<LtcSpendLease, {
   wallet: UnlockedWallet;
   gate: WalletLtcSpendGate;
   storage: PlatformStorage;
+  session?: Session;
 }>();
 const retainedCleanup = new Set<Promise<void>>();
 export function assertLtcSpendLease(value: LtcSpendLease | undefined, wallet: UnlockedWallet): LtcSpendLease {
@@ -772,40 +773,110 @@ async function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
     clearTimeout(timer);
   }
 }
+interface LtcLedgerAcquisition {
+  readonly predecessorDigest32: string;
+  readonly predecessor: WalletLtcLedgerSnapshot;
+  readonly successorDigest32: string;
+  readonly successor: WalletLtcLedgerSnapshot;
+}
+const copyLedgerState = (value: WalletLtcLedgerSnapshot): WalletLtcLedgerSnapshot => validateLtcLedgerSnapshot(JSON.parse(JSON.stringify(value)), value.namespace);
+const ledgerStateIdentity = (value: WalletLtcLedgerSnapshot): string => digest(encode(copyLedgerState(value)));
+interface FundingLedgerCursor {
+  readonly proof: LtcFundingLeaseContinuity;
+  readonly operationId: string;
+  phase: 'acquired' | 'consumed' | 'intent' | 'outcome';
+  dead: boolean; signingUsed: boolean; mutating: boolean;
+  recordDigest32: string;
+  snapshot: WalletLtcLedgerSnapshot;
+}
+/** Relative Core identity only. Its public label never grants a signer or a reservation. */
+export interface LtcFundingLeaseContinuity { readonly type: 'ltc-funding-lease-continuity' }
+const fundingLeaseProofs = new WeakMap<LtcFundingLeaseContinuity, {lease:LtcSpendLease;wallet:UnlockedWallet;session:Session;cursor:FundingLedgerCursor;storage:PlatformStorage}>();
 class Session {
   private tail: Promise<unknown> = Promise.resolve();
+  private mutations = 0;
+  private fundingCursor?: FundingLedgerCursor;
   private readonly fundingAbort = new AbortController();
   private readonly fundingIo = new Set<Promise<void>>();
   private readonly stopFunding = () => this.fundingAbort.abort();
   constructor(readonly codec: WalletLtcLedgerCodec, readonly database: Database, private record: WalletLtcLedgerEnvelope,
     private state: WalletLtcLedgerSnapshot, private current: () => void,
     private readonly fundingRoute: { url: string; dialect: 'flat' | 'namespaced'; signal: AbortSignal;
-      broadcast: (wire: string, read: BoundedReadOptions) => ReturnType<LtcSpendLease['provider']['broadcast']> }) {
+      broadcast: (wire: string, read: BoundedReadOptions) => ReturnType<LtcSpendLease['provider']['broadcast']> },
+    private readonly acquisition?: LtcLedgerAcquisition) {
     fundingRoute.signal.addEventListener('abort', this.stopFunding, { once: true });
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
   excluded(): Set<string> { return new Set(this.state.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
-  private mutate(change: (s: WalletLtcLedgerSnapshot) => void): Promise<void> {
+  claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor): FundingLedgerCursor {
+    this.current();const acquired=this.acquisition;
+    if(!acquired||this.fundingCursor||this.mutations||!HEX32.test(predecessorDigest32)
+      ||predecessorDigest32!==acquired.predecessorDigest32||envelopeDigest(this.record)!==acquired.successorDigest32
+      ||ledgerStateIdentity(this.state)!==ledgerStateIdentity(acquired.successor))return fail('funding_acquisition_differs');
+    const expected=copyLedgerState(acquired.predecessor);expected.fence=acquired.successor.fence;
+    if(!Number.isSafeInteger(expected.revision+1))return fail('ledger_capacity');expected.revision++;
+    if(ledgerStateIdentity(expected)!==ledgerStateIdentity(acquired.successor))return fail('funding_acquisition_differs');
+    assertNativeBackupReservation(acquired.predecessor,descriptor);
+    const operation=acquired.predecessor.operations.find(row=>row.id===descriptor.reservationOperation32);
+    if(!operation)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(operation);
+    const cursor:FundingLedgerCursor={proof,operationId:descriptor.reservationOperation32,phase:'acquired',dead:false,signingUsed:false,mutating:false,
+      recordDigest32:acquired.successorDigest32,snapshot:copyLedgerState(acquired.successor)};
+    this.fundingCursor=cursor;this.assertFundingContinuity(cursor);return cursor;
+  }
+  assertFundingContinuity(cursor:FundingLedgerCursor):void {
+    this.current();
+    if(cursor!==this.fundingCursor||cursor.dead||this.fundingAbort.signal.aborted||this.mutations!==(cursor.mutating?1:0)
+      ||envelopeDigest(this.record)!==cursor.recordDigest32||ledgerStateIdentity(this.state)!==ledgerStateIdentity(cursor.snapshot))return fail('funding_continuity_changed');
+  }
+  async readFundingInventory(storage:PlatformStorage,fingerprint:string,cursor:FundingLedgerCursor):Promise<LtcBackupInventory> {
+    this.assertFundingContinuity(cursor);if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_changed');
+    const current=()=>{this.assertFundingContinuity(cursor);if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_changed');};
+    const inventory=await readOwnedLtcBackupInventory(storage,fingerprint,this.codec,this.database,current);current();
+    if(envelopeDigest(inventory.ledger)!==cursor.recordDigest32)return fail('funding_continuity_changed');
+    return inventory;
+  }
+  consumeFundingContinuity(cursor:FundingLedgerCursor):void {
+    this.assertFundingContinuity(cursor);
+    if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_used');cursor.phase='consumed';
+  }
+  private mutate(change: (s: WalletLtcLedgerSnapshot) => void, funding?:Readonly<{cursor:FundingLedgerCursor;expected:WalletLtcLedgerSnapshot;phase:'intent'|'outcome'}>): Promise<void> {
+    const cursor=this.fundingCursor;
+    if(cursor){
+      if(!funding||funding.cursor!==cursor){cursor.dead=true;return fail('funding_continuity_changed');}
+      this.assertFundingContinuity(cursor);if(cursor.mutating)return fail('funding_continuity_changed');cursor.mutating=true;
+    }else if(funding)return fail('funding_continuity_required');
+    this.mutations++;
     const work = this.tail.then(async () => {
-      this.current();
-      const next = validateLtcLedgerSnapshot(JSON.parse(JSON.stringify(this.state)), this.codec.namespace);
-      if (!Number.isSafeInteger(next.revision + 1))
-        return fail('ledger_capacity');
-      next.revision++;
-      change(next);
-      const sealed = this.codec.seal(next);
-      this.current();
-      await this.database.write(this.codec.namespace, this.record, sealed);
-      this.current();
-      const readback = await this.database.read(this.codec.namespace);
-      this.current();
-      if (!readback || envelopeDigest(readback) !== envelopeDigest(sealed))
-        return fail('exact_readback_required');
-      this.state = this.codec.open(readback);
-      this.record = readback;
-    });
-    this.tail = work;
-    return work;
+      this.current();if(cursor)this.assertFundingContinuity(cursor);
+      const next = copyLedgerState(this.state);
+      if (!Number.isSafeInteger(next.revision + 1)) return fail('ledger_capacity');
+      next.revision++;change(next);
+      if(funding&&ledgerStateIdentity(next)!==ledgerStateIdentity(funding.expected))return fail('funding_successor_differs');
+      const sealed = this.codec.seal(next);this.current();if(cursor)this.assertFundingContinuity(cursor);
+      await this.database.write(this.codec.namespace, this.record, sealed);this.current();
+      const readback = await this.database.read(this.codec.namespace);this.current();
+      if (!readback || envelopeDigest(readback) !== envelopeDigest(sealed)) return fail('exact_readback_required');
+      const decoded=copyLedgerState(this.codec.open(readback));
+      if(ledgerStateIdentity(decoded)!==ledgerStateIdentity(next))return fail('exact_readback_required');
+      this.state=decoded;this.record=readback;
+      if(funding){funding.cursor.snapshot=copyLedgerState(decoded);funding.cursor.recordDigest32=envelopeDigest(readback);funding.cursor.phase=funding.phase;}
+    }).catch(error=>{if(cursor)cursor.dead=true;throw error;}).finally(()=>{this.mutations--;if(cursor)cursor.mutating=false;});
+    this.tail=work;return work;
+  }
+  private fundingSuccessor(cursor:FundingLedgerCursor, native:ReturnType<typeof consumeNativeFundingBinding>, wire:string,
+    actual:Readonly<{txid:string;wireDigest:string}>, submitted?:boolean):Readonly<{cursor:FundingLedgerCursor;expected:WalletLtcLedgerSnapshot;phase:'intent'|'outcome'}> {
+    this.assertFundingContinuity(cursor);const expected=copyLedgerState(cursor.snapshot);
+    if(!Number.isSafeInteger(expected.revision+1))return fail('ledger_capacity');expected.revision++;
+    const operation=expected.operations.find(row=>row.id===cursor.operationId);if(!operation)return fail('protocol_funding_association');
+    if(submitted===undefined){
+      if(cursor.phase!=='consumed'||!cursor.signingUsed)return fail('funding_continuity_used');assertNativeBackupUnsignedOperation(operation);
+      Object.assign(operation,{state:'ExactBroadcastIntent',attempted:true,wire,txid:actual.txid,wireDigest:actual.wireDigest,
+        funding:{capsuleDigest32:native.capsuleDigest32,authorityHistory32:native.authorityHistory,unsignedLockTxid:native.unsignedLockTxid}});
+      return {cursor,expected,phase:'intent'};
+    }
+    if(cursor.phase!=='intent'||!operation.funding||operation.state!=='ExactBroadcastIntent'||!operation.attempted
+      ||operation.wire!==wire||operation.txid!==actual.txid||operation.wireDigest!==actual.wireDigest)return fail('intent_retained');
+    operation.state=submitted?'Submitted':'Unknown';return {cursor,expected,phase:'outcome'};
   }
   reserveProtocol(binding: CreatedLeaderBinding, lease: LtcSpendLease, gate: WalletLtcSpendGate,
     authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): ProtocolUnsignedReservation {
@@ -874,8 +945,10 @@ class Session {
     return Object.freeze({id:operation.id,planDigest:operation.planDigest,unsignedLockTxid:operation.unsignedLockTxid,
       submitExact:()=>operation.signAndSubmit(()=>fail('funding_retry_cannot_sign'))});
   }
-  private protocolFunding(native:ReturnType<typeof consumeNativeFundingBinding>,allowSignature:boolean):ProtocolFundingOperation {
-    const check = () => { this.current(); native.assertCurrent(); };
+  private protocolFunding(native:Omit<ReturnType<typeof consumeNativeFundingBinding>,'continuity'>&{continuity?:LtcFundingLeaseContinuity},allowSignature:boolean):ProtocolFundingOperation {
+    const cursor=allowSignature?this.fundingCursor:undefined;
+    if(allowSignature&&(!cursor||cursor.proof!==native.continuity||cursor.phase!=='consumed')||!allowSignature&&this.fundingCursor)return fail('funding_continuity_required');
+    const check = () => { this.current();if(cursor)this.assertFundingContinuity(cursor); native.assertCurrent(); };
     const operation = () => {
       check();
       const op = this.state.operations.find(row => row.id === native.operationId);
@@ -896,7 +969,7 @@ class Session {
     let used = false;
     return Object.freeze({ id: admitted.id, planDigest: admitted.planDigest, unsignedLockTxid: native.unsignedLockTxid,
       signAndSubmit: async (sign: (plan: LtcSpendPlan) => string) => {
-        check(); if (used) return fail('submission_already_reserved'); used = true;
+        if (used) return fail('submission_already_reserved'); used = true;check();
         let op = operation();
         let wire: string;
         if (op.attempted) {
@@ -906,9 +979,11 @@ class Session {
         } else {
           if (!allowSignature || op.state !== 'ReservedUnsigned' || op.funding || typeof sign !== 'function') return fail('intent_retained');
           // The fixed caller signs only this frozen plan. No transaction leaves before exact readback.
+          if(!cursor||cursor.signingUsed)return fail('funding_continuity_used');cursor.signingUsed=true;
           wire = sign(plan); check();
           const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
           if (actual.txid !== native.unsignedLockTxid) return fail('protocol_funding_txid');
+          const intent=this.fundingSuccessor(cursor!,native as ReturnType<typeof consumeNativeFundingBinding>,wire,actual);
           await this.mutate(snapshot => {
             check(); const retained = snapshot.operations.find(row => row.id === native.operationId);
             if (!retained || !retained.protocol || retained.state !== 'ReservedUnsigned' || retained.attempted || retained.funding
@@ -919,7 +994,7 @@ class Session {
               txid: actual.txid, wireDigest: actual.wireDigest,
               funding: { capsuleDigest32: native.capsuleDigest32, authorityHistory32: native.authorityHistory,
                 unsignedLockTxid: native.unsignedLockTxid } });
-          });
+          },intent);
           check(); op = operation();
         }
         const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
@@ -937,13 +1012,14 @@ class Session {
           check(); submitted = !response.error && response.data?.txid === actual.txid;
         } catch { /* Every uncertain submission retains the identical signed intent and all inputs. */ }
         try {
+          const outcome=cursor?this.fundingSuccessor(cursor,native as ReturnType<typeof consumeNativeFundingBinding>,wire,actual,submitted):undefined;
           await bounded(this.mutate(snapshot => {
             check(); const retained = snapshot.operations.find(row => row.id === native.operationId);
             if (!retained?.funding || !retained.attempted || retained.wire !== wire || retained.txid !== actual.txid
               || retained.wireDigest !== actual.wireDigest || retained.funding.capsuleDigest32 !== native.capsuleDigest32)
               return fail('intent_retained');
             retained.state = submitted ? 'Submitted' : 'Unknown';
-          }), 10000);
+          },outcome), 10000);
         } catch { return { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' }; }
         return submitted ? { ok: true, txid: actual.txid }
           : { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' };
@@ -1073,6 +1149,47 @@ export function assertLtcBackupInventoryUnfunded(inventory: LtcBackupInventory, 
   if (!operation) return fail('backup_protocol_reservation');
   assertNativeBackupUnsignedOperation(operation); value.current();
 }
+
+async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint: string, codec: WalletLtcLedgerCodec, database: Database, current: () => void): Promise<LtcBackupInventory> {
+        current();
+        const marker = await presence(storage, ltcLedgerLatchKey(fingerprint)); current();
+        if (!marker.present) return fail('backup_latch_missing');
+        if (marker.value === undefined) return fail('backup_latch_undefined');
+        const markerFields = ['schema', 'fingerprint', 'namespace', 'genesis', 'state'];
+        const markerProperties = marker.value && typeof marker.value === 'object' ? Object.getOwnPropertyDescriptors(marker.value) : {};
+        if (!marker.value || typeof marker.value !== 'object' || Reflect.ownKeys(marker.value).length !== markerFields.length
+          || markerFields.some(key => !markerProperties[key] || !('value' in markerProperties[key]!))) return fail('backup_latch_corrupt');
+        const enrolled = latch(Object.fromEntries(markerFields.map(key => [key, markerProperties[key]!.value])), fingerprint, codec.namespace);
+        if (enrolled.state !== 'Enrolled') return fail('backup_latch_corrupt');
+        const book = await snapshotLtcBookForBackup(storage, fingerprint); current();
+        const encrypted = await database.readBackup(codec.namespace); current();
+        const state = codec.open(encrypted); current();
+        if (state.genesis !== enrolled.genesis) return fail('backup_ledger_genesis');
+        const inventory: LtcBackupInventory = Object.freeze({ fingerprint, namespace32: codec.namespace, ledger: encrypted,
+          latch: Object.freeze({ present: true, value: Object.freeze({ schema: 1, fingerprint,
+            namespace: codec.namespace, genesis: enrolled.genesis, state: 'Enrolled' }) }), addressBook: book });
+        backupInventories.set(inventory, { state, current }); return inventory;
+}
+/** Fixed held-lease lane, relative Core only. It never acquires another profile or owner lock. */
+export function claimLtcFundingLeaseContinuity(lease:LtcSpendLease,wallet:UnlockedWallet,predecessorDigest32:string,descriptor:SettlementDescriptor):LtcFundingLeaseContinuity {
+  assertLtcSpendLease(lease,wallet);const held=leases.get(lease);
+  if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent')return fail('funding_lease_required');
+  const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
+  const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor);
+  fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
+}
+function fundingLease(proof:LtcFundingLeaseContinuity,lease?:LtcSpendLease) {
+  const saved=proof&&typeof proof==='object'?fundingLeaseProofs.get(proof):undefined;
+  if(!saved||lease&&saved.lease!==lease||leases.get(saved.lease)?.session!==saved.session)return fail('funding_lease_required');
+  assertLtcSpendLease(saved.lease,saved.wallet);saved.session.assertFundingContinuity(saved.cursor);return saved;
+}
+export function assertLtcFundingLeaseContinuity(proof:LtcFundingLeaseContinuity,lease:LtcSpendLease):void {fundingLease(proof,lease);}
+export function consumeLtcFundingLeaseContinuity(proof:LtcFundingLeaseContinuity,lease:LtcSpendLease):void {
+  const saved=fundingLease(proof,lease);saved.session.consumeFundingContinuity(saved.cursor);
+}
+export function readLtcFundingLeaseInventory(proof:LtcFundingLeaseContinuity):Promise<LtcBackupInventory> {
+  const saved=fundingLease(proof);return saved.session.readFundingInventory(saved.storage,saved.wallet.fingerprint,saved.cursor);
+}
 export interface LtcBackupSnapshotSession {
   assertCurrent(): void;
   read(): Promise<LtcBackupInventory>;
@@ -1148,26 +1265,7 @@ export class WalletLtcSpendGate {
       const opened = Promise.resolve().then(() => Database.open(signal, true)).then(value => { database = value; }); pending.add(opened);
       try { await opened; } finally { pending.delete(opened); }
       current();
-      const read = async (): Promise<LtcBackupInventory> => {
-        current();
-        const marker = await presence(this.storage, ltcLedgerLatchKey(fingerprint)); current();
-        if (!marker.present) return fail('backup_latch_missing');
-        if (marker.value === undefined) return fail('backup_latch_undefined');
-        const markerFields = ['schema', 'fingerprint', 'namespace', 'genesis', 'state'];
-        const markerProperties = marker.value && typeof marker.value === 'object' ? Object.getOwnPropertyDescriptors(marker.value) : {};
-        if (!marker.value || typeof marker.value !== 'object' || Reflect.ownKeys(marker.value).length !== markerFields.length
-          || markerFields.some(key => !markerProperties[key] || !('value' in markerProperties[key]!))) return fail('backup_latch_corrupt');
-        const enrolled = latch(Object.fromEntries(markerFields.map(key => [key, markerProperties[key]!.value])), fingerprint, codec.namespace);
-        if (enrolled.state !== 'Enrolled') return fail('backup_latch_corrupt');
-        const book = await snapshotLtcBookForBackup(this.storage, fingerprint); current();
-        const encrypted = await database!.readBackup(codec.namespace); current();
-        const state = codec.open(encrypted); current();
-        if (state.genesis !== enrolled.genesis) return fail('backup_ledger_genesis');
-        const inventory: LtcBackupInventory = Object.freeze({ fingerprint, namespace32: codec.namespace, ledger: encrypted,
-          latch: Object.freeze({ present: true, value: Object.freeze({ schema: 1, fingerprint,
-            namespace: codec.namespace, genesis: enrolled.genesis, state: 'Enrolled' }) }), addressBook: book });
-        backupInventories.set(inventory, { state, current }); return inventory;
-      };
+      const read = (): Promise<LtcBackupInventory> => readOwnedLtcBackupInventory(this.storage, fingerprint, codec, database!, current);
       return Object.freeze({ assertCurrent: current,
         read: () => { current(); const job = Promise.resolve().then(read); pending.add(job); void job.then(() => pending.delete(job), () => pending.delete(job)); return job; }, close });
     } catch (error) {
@@ -1285,7 +1383,9 @@ export class WalletLtcSpendGate {
         current();
         if (!stored || stored.genesis !== marker.genesis)
           return fail('ledger_genesis_missing');
-        const state = codec.open(stored);
+        const predecessor = copyLedgerState(codec.open(stored));
+        const state = copyLedgerState(predecessor);
+        if (!Number.isSafeInteger(state.revision + 1)) return fail('ledger_capacity');
         state.fence = randomID();
         state.revision++;
         const next = codec.seal(state);
@@ -1295,8 +1395,11 @@ export class WalletLtcSpendGate {
         current();
         if (!readback || envelopeDigest(readback) !== envelopeDigest(next))
           return fail('exact_readback_required');
-        session = new Session(codec, database, readback, codec.open(readback), current, { url: url!, dialect: dialect!, signal,
-          broadcast: (wire, read) => fundingMethod!.call(client!, 'ltc', wire, read) });
+        const successor = copyLedgerState(codec.open(readback));
+        if (ledgerStateIdentity(successor) !== ledgerStateIdentity(state)) return fail('exact_readback_required');
+        session = new Session(codec, database, readback, successor, current, { url: url!, dialect: dialect!, signal,
+          broadcast: (wire, read) => fundingMethod!.call(client!, 'ltc', wire, read) },
+          {predecessorDigest32:envelopeDigest(stored),predecessor,successorDigest32:envelopeDigest(readback),successor:copyLedgerState(successor)});
       }
       const lease: LtcSpendLease = Object.freeze({
         mode: required ? 'ledger' : 'legacy', walletFingerprint: fingerprint, provider, assertCurrent: current,
@@ -1351,7 +1454,7 @@ export class WalletLtcSpendGate {
         },
       });
       leases.set(lease, {
-        wallet, gate: this, storage: this.storage
+        wallet, gate: this, storage: this.storage, ...(session?{session}:{})
       });
       return lease;
     }
