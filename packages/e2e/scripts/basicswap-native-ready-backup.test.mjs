@@ -231,3 +231,24 @@ test('failed attempt scope never independently claims archive authentication', a
   await assert.rejects(finalizeReadyBackupReport({status:'failed',result:null,scope:READY_BACKUP_RUN_SCOPE},[{stage:'primary',error:primary}],async report=>{written=report;}));
   assert.equal(written.scope.archiveAuthenticationClaim,false);assert.equal(written.result,null);assert.ok(Object.isFrozen(written.scope));
 });
+
+test('case association uses the wallet store namespace and rejects the native protocol namespace', async () => {
+  const { assertReadyBackupCaseIdentity, projectReadyBackupRefusal } = await fixtureHelper();
+  const { tsImport } = await import('tsx/esm/api');
+  const { settlementCaseId, settlementNamespace } = await tsImport(new URL('../../core/dist/swaps/basicswap/settlement-record.js', import.meta.url).href, import.meta.url);
+  const walletNamespace = settlementNamespace(hash('public synthetic wallet identity'));
+  const nativeNamespace = hash('separate public native protocol namespace');
+  assert.notEqual(walletNamespace, nativeNamespace);
+  const policy = JSON.stringify({ schema: 1, wowDestination: 'W'.repeat(97), wowMaxFee: '1000000000', wowFeePerWeight: '260000', wowFeeMask: '10000', wowRestoreOrigin: '883200', fundingValidUntil: '2000000000', wowMinConfirmations: 10, ltcLockMinConfirmations: 6, ltcReleaseMarginSeconds: 3600, refundSpendMinConfirmations: 6 });
+  const recovery = JSON.stringify({ schema: 1 });
+  const descriptorJson = JSON.stringify({ schema: 1, session32: hash('session'), graphDigest32: hash('graph'), sourceV5Digest32: hash('source'), readyLocatorId: hash('locator'), readyPreparedDigest32: hash('prepared'), settlementNamespace32: nativeNamespace, readyAcknowledgementDigest32: hash('acknowledgment'), reservationOperation32: hash('reservation'), planDigest32: hash('plan'), authorityHistory32: hash('history'), backendIdentity32: hash('backend'), unsignedLockTxid: hash('unsigned transaction'), policyJson: policy, policyDigest32: hash(policy), recoveryDescriptorJson: recovery, recoveryDescriptorDigest32: hash(recovery) });
+  const caseId = settlementCaseId(walletNamespace, descriptorJson);
+  const bundle = { selected: { caseId, descriptorJson }, components: { settlement: { namespace32: walletNamespace } } };
+  assert.equal(assertReadyBackupCaseIdentity(bundle), undefined);
+  const nativeCaseId = settlementCaseId(nativeNamespace, descriptorJson);
+  assert.notEqual(caseId, nativeCaseId);
+  for (const changed of [
+    { ...bundle, selected: { caseId: nativeCaseId, descriptorJson } },
+    { ...bundle, components: { settlement: { namespace32: hash('another wallet store') } } },
+  ]) assert.throws(() => assertReadyBackupCaseIdentity(changed), error => projectReadyBackupRefusal(error).cause === 'fixture-guard:archive-association');
+});

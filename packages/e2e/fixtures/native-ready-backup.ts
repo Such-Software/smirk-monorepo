@@ -7,6 +7,8 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
 import type { NativeMakerCoordinator } from '../../extension/src/popup/native-maker-coordinator';
 import type { OwnedSettlementHandle } from '../../extension/src/popup/protocol-owner';
+import type { NativeSettlementBackupBundle } from '@smirk/core/internal/wallet-authority';
+import { settlementCaseId } from '../../core/dist/swaps/basicswap/settlement-record.js';
 
 const backupRefusalLabels = ["address_book", "association", "authentication", "bounds", "capacity", "capture", "catalog_association", "catalog_index", "changed_between_passes", "ciphertext", "digest", "effects", "encoding", "encrypted_keystore", "envelope", "header", "integer", "key_order", "keystore_missing", "keystore_presence", "keystore_undefined", "latch", "ledger", "metadata", "released_child", "retirement", "schema", "settlement_association", "settlement_index", "source", "u64", "wallet_changed", "wallet_identity"] as const;
 const backupRefusalCauses = new Set<string>(backupRefusalLabels);
@@ -42,6 +44,10 @@ export function projectReadyBackupRefusal(error: unknown): Readonly<{cause:strin
   } catch { return unknown; }
 }
 export const currentPhase = (): string => phase;
+/** Case records use the wallet store namespace; the native protocol namespace is separate. */
+export function assertReadyBackupCaseIdentity(bundle: NativeSettlementBackupBundle): void {
+  check(bundle.selected.caseId === settlementCaseId(bundle.components.settlement.namespace32, bundle.selected.descriptorJson), 'archive-association');
+}
 const wait = async (predicate: () => boolean, signal: AbortSignal, cause: FixtureGuard): Promise<void> => {
   const deadline = performance.now() + 20_000;
   while (!predicate()) { check(!signal.aborted && performance.now() < deadline, cause); await new Promise(resolve => setTimeout(resolve, 5)); }
@@ -133,7 +139,6 @@ export async function runReadyBackup(input: { password: string; relay: string; b
   const { ensureSessionSecrets } = await import('../../extension/src/popup/session-signing');
   const { createNativeMaker } = await import('../../extension/src/popup/protocol-owner');
   const { backupMetadata, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM } = await import('@smirk/core/internal/wallet-authority');
-  const { settlementCaseId } = await import('../../core/dist/swaps/basicswap/settlement-record.js');
   const { LTC_LEDGER_DB } = await import('../../core/dist/payments/utxo-spend-ledger.js');
   const { Address, OutScript, Transaction } = await import('@scure/btc-signer'); const originalSign = Transaction.prototype.signIdx; let signs = 0;
   Transaction.prototype.signIdx = function (...args: Parameters<typeof originalSign>) { signs++; return originalSign.apply(this, args); };
@@ -206,8 +211,8 @@ export async function runReadyBackup(input: { password: string; relay: string; b
     phase = 'export-returned'; check(archive instanceof Uint8Array && archive.byteLength > 0 && archive.byteLength <= 32 * 1024 * 1024, 'archive-bounds');
     phase = 'archive-open'; codec = await walletKeystore.captureNativeSettlementBackupCodec(wallet); decoded = await codec.open(archive); codec.assertCurrent(); current();
     const bundle = decoded as Awaited<ReturnType<typeof codec.open>>, descriptor = JSON.parse(bundle.selected.descriptorJson);
-    phase = 'archive-association'; check(bundle.fingerprint === wallet.fingerprint && canonicalJson(bundle.nativeMetadata) === canonicalJson(metadata) && descriptor.session32 === metadata.session32 && descriptor.graphDigest32 === metadata.graphDigest32
-      && bundle.selected.caseId === settlementCaseId(descriptor.settlementNamespace32, bundle.selected.descriptorJson) && descriptor.unsignedLockTxid === metadata.unsignedLockTxid && descriptor.readyLocatorId === bundle.selected.locatorId && bytesToHex(sha256(new TextEncoder().encode(bundle.selected.descriptorJson))) === bundle.selected.descriptorDigest32, 'archive-association');
+    phase = 'archive-association'; assertReadyBackupCaseIdentity(bundle); check(bundle.fingerprint === wallet.fingerprint && canonicalJson(bundle.nativeMetadata) === canonicalJson(metadata) && descriptor.session32 === metadata.session32 && descriptor.graphDigest32 === metadata.graphDigest32
+      && descriptor.unsignedLockTxid === metadata.unsignedLockTxid && descriptor.readyLocatorId === bundle.selected.locatorId && bytesToHex(sha256(new TextEncoder().encode(bundle.selected.descriptorJson))) === bundle.selected.descriptorDigest32, 'archive-association');
     phase = 'archive-source'; const proof = walletWasmArtifactDigest(); check(proof.state === 'ready' && configuration.enabled && bundle.source.productWasmDigest32 === configuration.metadata.wasmSha256
       && bundle.source.sourceCommit40 === configuration.metadata.buildSourceCommit && bundle.source.nativeInputsDigest32 === configuration.metadata.sourceManifestSha256 && bundle.source.algorithmId === NATIVE_SETTLEMENT_BACKUP_ALGORITHM
       && bundle.source.productGlueDigest32 === configuration.metadata.moduleSha256 && bundle.source.walletWasmDigest32 === (proof.state === 'ready' ? proof.digest32 : ''), 'archive-source');
