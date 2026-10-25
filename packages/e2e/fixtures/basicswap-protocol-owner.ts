@@ -183,6 +183,14 @@ export async function run(stock?:StockPacket):Promise<string[]>{
  }finally{offset=0;walletKeystore.lock();password='';}
 }
 
+async function fixedPublicPeerBid(offer:Uint8Array,ack:Uint8Array,now:bigint):Promise<Uint8Array[]>{
+ const sink=(globalThis as typeof globalThis&{__smirkOwnerPeerBid?:(offer:number[],ack:number[],now:string)=>Promise<unknown>}).__smirkOwnerPeerBid;
+ check(typeof sink==='function'&&offer instanceof Uint8Array&&ack instanceof Uint8Array&&offer.length>0&&offer.length<=72*1024&&ack.length>0&&ack.length<=72*1024,'Fixed public peer unavailable.');
+ const result=await sink!(Array.from(offer),Array.from(ack),String(now));
+ check(Array.isArray(result)&&result.length===5,'Fixed public peer frames refused.');
+ return Array.from(result as unknown[],value=>{check(Array.isArray(value)&&value.length>0&&value.length<=72*1024&&value.every(byte=>Number.isInteger(byte)&&byte>=0&&byte<=255),'Fixed public peer frame bounds refused.');return Uint8Array.from(value as number[]);});
+}
+
 /** Actual disposable custody through Created and durable unsigned reservation only. */
 export function runTradeLifetime():Promise<string[]> { return runLeaderPreparation(true); }
 let continuationVerification:string|undefined;
@@ -263,7 +271,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   await checkpoint('leader_connect');const connect=(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
   check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
   if(trade&&!continuation)offset+=31000;
-  await checkpoint('leader_bid');const frames=continuation?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):native.owned_leader_peer_bid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_bid');const frames=continuation?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):await fixedPublicPeerBid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
   await checkpoint('leader_bid_ready');
   check(frames.length===5,'Authenticated Bid split count differs.');
   if(continuation&&mode==='reservation-unknown'){
@@ -493,7 +501,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const closeOfferWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const closeOffer=await closeOfferWork;
    const closeAckWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(closeOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const closeAck=await closeAckWork;
-   const closeFrames=native.owned_leader_peer_bid(closeOffer.wire,closeAck.wire,BigInt(Math.floor(Date.now()/1000)));
+   const closeFrames=await fixedPublicPeerBid(closeOffer.wire,closeAck.wire,BigInt(Math.floor(Date.now()/1000)));
    frozen=wall();offset=Math.min(closeOffer.semanticDeadline,closeOffer.transportExpiresAt,closeAck.semanticDeadline,closeAck.transportExpiresAt)*1000-frozen-1000;
    const requestLock=navigator.locks.request.bind(navigator.locks),lockDescriptor=Object.getOwnPropertyDescriptor(navigator.locks,'request');
    const closeArrived=deferred(),closeDelivered=deferred();let closePaused=false,exposed=false;
@@ -519,7 +527,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    opening=owner.createTradeOwnedJournal(proposal());await button('protocol-owner-confirm');await approvePassword();handle=await opening;
    const offerWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const expiringOffer=await offerWork;
    const ackWork=handle.answerConnectOnce!(native.owned_messaging_peer_request(expiringOffer.wire,BigInt(Math.floor(Date.now()/1000))));await button('protocol-stage-confirm');await approvePassword();const expiringAck=await ackWork;
-   const expiringFrames=native.owned_leader_peer_bid(expiringOffer.wire,expiringAck.wire,BigInt(Math.floor(Date.now()/1000)));
+   const expiringFrames=await fixedPublicPeerBid(expiringOffer.wire,expiringAck.wire,BigInt(Math.floor(Date.now()/1000)));
    frozen=wall();offset=Math.min(expiringOffer.semanticDeadline,expiringOffer.transportExpiresAt,expiringAck.semanticDeadline,expiringAck.transportExpiresAt)*1000-frozen-1000;
    const complete=Object.getOwnPropertyDescriptor(IDBTransaction.prototype,'oncomplete')!,putRecord=IDBObjectStore.prototype.put,getRecord=IDBObjectStore.prototype.get;
    let siblingKey:IDBValidKey|undefined,paused=false;const reads=new WeakSet<IDBTransaction>(),gate=deferred(),terminalDelivery=deferred();
@@ -577,7 +585,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   const offerLateWork=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offerLate=await offerLateWork;
   const ackLate=await handle.answerConnectOnce!(native.owned_messaging_peer_request(offerLate.wire,BigInt(Math.floor(Date.now()/1000))));
   await checkpoint('leader_late_bid');
-  const lateFrames=native.owned_leader_peer_bid(offerLate.wire,ackLate.wire,BigInt(Math.floor(Date.now()/1000)));
+  const lateFrames=await fixedPublicPeerBid(offerLate.wire,ackLate.wire,BigInt(Math.floor(Date.now()/1000)));
   await checkpoint('leader_late_bid_ready');
   const beforeKeys=await records(),beforePreparations=nativePreparations,acquired=deferred(),handoff=deferred();
   const begin=walletKeystore.beginLtcSpend;

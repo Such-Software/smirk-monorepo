@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
+import { PUBLIC_PEER_LIMITS as PEER, PUBLIC_PEER_HOST_IMPORTS, validatePublicPeerJob, validatePublicPeerFrames, publicPeerCause } from './basicswap-owned-peer-worker.mjs';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -11,9 +13,11 @@ import ts from 'typescript';
 import { chromium, firefox } from '@playwright/test';
 import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 import { runCheck } from './basicswap-suite.mjs';
+import { chromiumCleanupCause } from './basicswap-native-maker-session.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();
+const ownedPublicPeers = new Set();
 let interrupted = false;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const phases = new Set(['not_started','wallet_create','cancel','deferred_artifact_focus','password_create','observation','entropy','commit_then_lock','observation_cancel','rollback','messaging','messaging_revocation','leader_artifacts','leader_late_initialize','leader_late_bid','leader_late_bid_ready','leader_late_handoff','leader_late_acquired','leader_late_closing','leader_late_native_drained','leader_late_handoff_released','leader_late_closed','leader_wallet','leader_initialize','leader_offer','leader_connect','leader_bid','leader_bid_ready','leader_create','leader_native_started','leader_native_committed','leader_native_refusal','leader_native_reobserved','leader_close','trade_adoption','trade_unknown','trade_backend','trade_backend_initialized','trade_backend_revoked','trade_provider','trade_admission','trade_close_expiry','trade_monotonic','trade_rollback','trade_lock','continuation_wait','continuation_materialize','continuation_msg3','continuation_prepare','recovery_prepare','recovery_unlock','recovery_ledger_restart','recovery_discovery','recovery_catalog_orphan','recovery_catalog_missing','recovery_catalog_capacity','recovery_catalog_named','recovery_catalog_pages','recovery_catalog_overflow','recovery_open','complete']);
@@ -204,10 +208,153 @@ async function serve(script, wasm, walletWasm) {
   await bounded(new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes); }), 'bridge fixture listen');
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
-async function pageAt(context,origin,engineName) {
+const publicPeerPhases = new Set(['leader_bid','leader_late_bid','trade_close_expiry','trade_admission']);
+const peerFailures = new WeakMap();
+function peerError(stage, errors = []) { const error = Object.assign(new Error('Public peer worker refused: ' + stage + '.'), { kind: 'Refused', cause: 'peer' }); peerFailures.set(error, { stage, errors }); return error; }
+function peerRetirement(primary, cleanup) { return peerError('retirement', [primary, cleanup]); }
+async function withPublicPeerFinalization(peer, work, recheck) {
+  if (!peer) return work();
+  let primaryCaught = false, primary, result;
+  try { result = await work(); } catch (error) { primaryCaught = true; primary = error; }
+  const settled = await Promise.allSettled([Promise.resolve().then(() => peer.close()), Promise.resolve().then(recheck)]);
+  const cleanup = settled.filter(value => value.status === 'rejected').map(value => value.reason);
+  try { peer.assertHealthy(); } catch (error) { cleanup.push(error); }
+  if (cleanup.length) throw peerError('retirement', primaryCaught ? [primary, ...cleanup] : cleanup);
+  if (primaryCaught) throw primary;
+  return result;
+}
+function peerDeferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
+function peerObject(value, keys) {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw peerError('encoding');
+  const fields = Object.getOwnPropertyDescriptors(value);
+  if (Reflect.ownKeys(fields).length !== keys.length || keys.some(key => !Object.hasOwn(fields, key) || !Object.hasOwn(fields[key], 'value'))) throw peerError('encoding');
+}
+async function publicPeerModule(admitted) {
+  if (sha256(admitted.js) !== admitted.manifest.javascript.sha256 || sha256(admitted.wasm) !== admitted.manifest.wasm.sha256) throw peerError('artifact');
+  const source = admitted.js.toString('utf8'), tree = ts.createSourceFile('admitted-public-peer.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const inspect = node => { if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) throw peerError('module-import'); ts.forEachChild(node, inspect); };
+  inspect(tree);
+  for (const statement of tree.statements) if (ts.isImportDeclaration(statement)) {
+    const specifier = statement.moduleSpecifier.text, allowed = Object.hasOwn(PUBLIC_PEER_HOST_IMPORTS, specifier) ? PUBLIC_PEER_HOST_IMPORTS[specifier] : undefined, clause = statement.importClause;
+    if (!allowed || !clause || clause.name || !clause.namedBindings || !ts.isNamedImports(clause.namedBindings)
+      || clause.namedBindings.elements.some(item => !allowed.includes((item.propertyName ?? item.name).text))) throw peerError('host-import');
+  }
+  let result;
+  try { result = await build({ stdin: { contents: source, sourcefile: 'admitted-public-peer.js', loader: 'js', resolveDir: root },
+    bundle: true, write: false, format: 'esm', platform: 'node', metafile: true, logLevel: 'silent',
+    plugins: [{ name: 'public-peer-denied-hosts', setup(builder) {
+      builder.onResolve({ filter: /.*/ }, args => {
+        if (!Object.hasOwn(PUBLIC_PEER_HOST_IMPORTS, args.path)) throw peerError('host-import');
+        return { path: args.path, namespace: 'throw-only-host' };
+      });
+      builder.onLoad({ filter: /.*/, namespace: 'throw-only-host' }, args => ({ contents:
+        'const deny=()=>globalThis.__smirkPublicPeerForbiddenImport();\n' + PUBLIC_PEER_HOST_IMPORTS[args.path].map(name => `export const ${name}=deny;`).join('\n'), loader: 'js' }));
+    } }] });
+  } catch (error) { throw peerError('module-build', [error]); }
+  if (Object.values(result.metafile.outputs).some(output => output.imports.length)) throw peerError('module-import');
+  const moduleSource = result.outputFiles[0].text;
+  if (Buffer.byteLength(moduleSource) > PEER.moduleBytes) throw peerError('bounds');
+  return { moduleSource, moduleDigest32: sha256(moduleSource), wasm: new Uint8Array(admitted.wasm), wasmDigest32: sha256(admitted.wasm) };
+}
+async function createPublicPeerWith(captured, spawnWorker) {
+  const ready = peerDeferred(), exit = peerDeferred(), setup = peerDeferred(); let worker, pending, closed = false, failed, closing, ended = false, workerExitCode = null, retirementState = 'open', requests = 0;
+  let initializationTimer, jobTimer, initializationElapsedMs; const started = performance.now(), jobs = [], retirementErrors = []; void ready.promise.catch(() => {});
+  const stop = (stage, error) => {
+    failed ??= peerError(stage, error === undefined ? [] : [error]); ready.reject(failed); pending?.reject(failed); pending = undefined;
+    clearTimeout(initializationTimer); clearTimeout(jobTimer); void owner.close().catch(() => {});
+  };
+  const owner = Object.freeze({
+    async bid(offer, ack, now, phase) {
+      if (closed || failed || !worker || ended) throw failed ?? peerError('closed');
+      if (pending) { stop('busy'); await owner.close(); throw peerError('busy'); }
+      let request;
+      try { if (!publicPeerPhases.has(phase)) throw peerError('phase'); request = validatePublicPeerJob({ schema: 1, id: requests + 1, offer, ack, now }); }
+      catch (error) { stop(publicPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'arguments', error); try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+      requests++; pending = { ...peerDeferred(), started: performance.now() }; const work = pending.promise;
+      jobTimer = setTimeout(() => stop('deadline'), PEER.jobMs);
+      try { worker.postMessage(request); } catch (error) { stop('post-message', error); }
+      try { return await work; } catch (error) { try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+    },
+    close() {
+      if (closing) return closing;
+      const done = peerDeferred(); closing = done.promise; closed = true;
+      clearTimeout(initializationTimer); clearTimeout(jobTimer);
+      ready.reject(failed ?? peerError('closed')); pending?.reject(failed ?? peerError('closed')); pending = undefined;
+      const actual = setup.promise.then(async () => {
+        const terminating = Promise.resolve().then(() => worker?.terminate());
+        const results = await Promise.allSettled([terminating, worker ? exit.promise : Promise.resolve()]);
+        const errors = [...retirementErrors, ...results.filter(result => result.status === 'rejected').map(result => result.reason)];
+        if (errors.length) throw peerError('termination', errors);
+      });
+      void actual.then(() => ownedPublicPeers.delete(owner), () => { if (ended || !worker) ownedPublicPeers.delete(owner); });
+      void bounded(actual, 'public peer worker terminal unknown', PEER.closeMs).then(() => { retirementState = 'known'; done.resolve(); }, error => { retirementState = peerFailures.has(error) ? 'failed' : 'unknown'; done.reject(peerFailures.has(error) ? error : peerError('terminal-unknown', [error])); });
+      return closing;
+    },
+    assertHealthy() { if (failed) throw failed; },
+    metadata() { return Object.freeze({ realm: 'node-worker', browserFollowerPerformanceQualified: false,
+      initializationElapsedMs, workerTerminal: ended, workerExitCode, retirementState, failureStage: failed ? peerFailures.get(failed)?.stage ?? 'unknown' : null, moduleDigest32: captured.moduleDigest32, wasmDigest32: captured.wasmDigest32, workerSourceDigest32: captured.workerSourceDigest32, jobs: Object.freeze([...jobs]) }); },
+  });
+  ownedPublicPeers.add(owner);
+  try {
+    worker = spawnWorker({ schema: 1, moduleSource: captured.moduleSource, moduleDigest32: captured.moduleDigest32, wasm: new Uint8Array(captured.wasm), wasmDigest32: captured.wasmDigest32 });
+    worker.on('error', error => { if (closed) retirementErrors.push(error); else stop('worker-error', error); });
+    worker.on('exit', code => { ended = true; workerExitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : null; exit.resolve(code); if (!closed) stop('worker-exit'); });
+    for (const output of [worker.stdout, worker.stderr]) output?.on('data', () => { if (closed) retirementErrors.push(peerError('worker-output')); else stop('worker-output'); });
+    worker.on('message', value => {
+      if (closed || failed) return;
+      try {
+        if (value?.type === 'ready') {
+          peerObject(value, ['schema','type','moduleDigest32','wasmDigest32']);
+          if (value.schema !== 1 || value.moduleDigest32 !== captured.moduleDigest32 || value.wasmDigest32 !== captured.wasmDigest32 || initializationTimer === undefined || performance.now() - started >= PEER.initializeMs) throw peerError('identity');
+          clearTimeout(initializationTimer); initializationTimer = undefined; initializationElapsedMs = Math.floor(performance.now() - started); ready.resolve(); return;
+        }
+        if (value?.type === 'failure') {
+          peerObject(value, ['schema','type','stage']);
+          const stages = ['encoding','bounds','identity','arguments','output','sequence','peer','exports','host-import','network','forbidden-import','deadline','unexpected'];
+          if (value.schema !== 1 || !stages.includes(value.stage)) throw peerError('encoding'); stop(value.stage); return;
+        }
+        peerObject(value, ['schema','type','id','frames','elapsedMs']);
+        if (value.schema !== 1 || value.type !== 'frames' || !pending || value.id !== requests || !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || value.elapsedMs >= PEER.jobMs || performance.now() - pending.started >= PEER.jobMs) throw peerError('sequence');
+        const frames = validatePublicPeerFrames(value.frames), completed = pending; pending = undefined; clearTimeout(jobTimer);
+        jobs.push(Object.freeze({ elapsedMs: value.elapsedMs, frameBytes: Object.freeze(frames.map(frame => frame.byteLength)) })); completed.resolve(frames);
+      } catch (error) { stop(publicPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'worker-response', error); }
+    });
+    if (!closed) initializationTimer = setTimeout(() => stop('initialize-deadline'), PEER.initializeMs);
+    setup.resolve(); if (closed) throw failed ?? peerError('closed');
+    await ready.promise; return owner;
+  } catch (error) { setup.resolve(); failed ??= error; try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+}
+async function createPublicPeer(admitted) {
+  if (interrupted) throw peerError('closed');
+  const captured = await publicPeerModule(admitted);
+  captured.workerSourceDigest32 = sha256(await bytes(fileURLToPath(new URL('./basicswap-owned-peer-worker.mjs', import.meta.url)), 64 * 1024));
+  if (interrupted) throw peerError('closed');
+  return createPublicPeerWith(captured, workerData => new Worker(new URL('./basicswap-owned-peer-worker.mjs', import.meta.url), {
+    workerData, execArgv: [], argv: [], env: {}, stdout: true, stderr: true,
+    resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
+  }));
+}
+async function installPublicPeer(page, origin, tracker, peer, engineName) {
+  await page.exposeBinding('__smirkOwnerPeerBid', async ({ frame }, offer, ack, now) => {
+    try {
+      if (frame !== page.mainFrame() || page.url() !== origin + '/' || frame.url() !== origin + '/') throw peerError('frame');
+      const wire = value => { if (!Array.isArray(value) || !value.length || value.length > PEER.frameBytes || value.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) throw peerError('bounds'); return Uint8Array.from(value); };
+      const phase = tracker.snapshot().phase;
+      const frames = await peer.bid(wire(offer), wire(ack), now, phase);
+      if (frame !== page.mainFrame() || page.url() !== origin + '/' || frame.url() !== origin + '/' || tracker.snapshot().phase !== phase) throw peerError('frame');
+      return frames.map(value => Array.from(value));
+    } catch (error) {
+      console.error(JSON.stringify({ engine: engineName, phase: tracker.snapshot().phase, result: 'public-peer-failed', realm: 'node-worker', cause: peerFailures.get(error)?.stage ?? publicPeerCause(error) ?? 'unknown', diagnostic: chromiumCleanupCause('public-peer-worker', peerFailures.get(error)?.errors[0] ?? error) }));
+      try { await peer.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error;
+    }
+  });
+  page.once('close', () => { void peer.close().catch(() => {}); });
+}
+
+async function pageAt(context,origin,engineName,peer) {
   let blocked=0;
   await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
-  const page=await context.newPage();const phaseTracker=await installOwnerPhaseSink(page,engineName);await page.goto(origin);await page.bringToFront();
+  const page=await context.newPage();const phaseTracker=await installOwnerPhaseSink(page,engineName);if(peer)await installPublicPeer(page,origin,phaseTracker,peer,engineName);await page.goto(origin);await page.bringToFront();
   await bounded(page.waitForFunction(()=>!!globalThis.protocolOwnerFixture),'owner module ready');
   return {page,blocked:()=>blocked,phaseTracker};
 }
@@ -334,7 +481,9 @@ export async function main(args=process.argv.slice(2)) {
     for(const name of options.browsers) for(const scenario of (options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined])) {
       let result;
       await withProfile(engine(name),async(context,restart)=>{
-        const {page,blocked,phaseTracker}=await pageAt(context,origin,name);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
+        const publicPeer=options.leaderPreparation&&!options.continuation?await createPublicPeer(admitted):undefined;
+        await withPublicPeerFinalization(publicPeer,async()=>{
+        const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
         let properties;
         if(options.recovery){
@@ -365,8 +514,13 @@ export async function main(args=process.argv.slice(2)) {
         const peerVerification=!options.recovery&&options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
         assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
-        result={engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:true,physicalDurabilityQualified:false,
+        result={engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
           automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
+        },async()=>{
+          assert.deepEqual((await artifacts(options.pkg,options.walletPkg)).manifest,admitted.manifest,'Public peer artifacts changed.');
+          if(sha256(await bytes(fileURLToPath(new URL('./basicswap-owned-peer-worker.mjs',import.meta.url)),64*1024))!==publicPeer.metadata().workerSourceDigest32)throw peerError('artifact');
+        });
+        if(result&&publicPeer)result.publicPeer=publicPeer.metadata();
       });
       results.push(result);console.log(JSON.stringify(result));
     }
@@ -377,7 +531,7 @@ export async function main(args=process.argv.slice(2)) {
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2);
   if (args[0] === '--owned-browser-child') {
-    const stop = () => { interrupted = true; for (const context of owned) void bounded(context.close(), 'interrupted cleanup unknown', 5000).catch(() => {}); };
+    const stop = () => { interrupted = true; for(const peer of ownedPublicPeers)void peer.close().catch(()=>{}); for (const context of owned) void bounded(context.close(), 'interrupted cleanup unknown', 5000).catch(() => {}); };
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
     main(args.slice(1)).catch(error => { console.error(error instanceof Error ? error.message : 'Owner runner failed.'); process.exitCode = 1; })
       .finally(() => { process.off('SIGINT', stop); process.off('SIGTERM', stop); });

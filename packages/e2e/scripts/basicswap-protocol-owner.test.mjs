@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
 import { admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
@@ -340,4 +344,194 @@ test('rejection while a real fixture button becomes available prevents the click
   await assert.rejects(awaitOwnerConsent(operation.promise,signal=>__promptButton('protocol-leader-confirm',signal)),error=>error===cause);
   assert.equal(clicks,0);
  }finally{if(descriptor)Object.defineProperty(globalThis,'document',descriptor);else delete globalThis.document;}
+});
+
+
+async function privatePeerSource(){
+ const sourcePath=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url));
+ let source=await readFile(sourcePath,'utf8');
+ for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
+ for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
+ const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
+ await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
+ try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
+}
+const peerHash=value=>createHash('sha256').update(value).digest('hex');
+const inertPeerCapture=()=>({moduleSource:'public inert source marker',moduleDigest32:peerHash('public inert source marker'),wasm:new Uint8Array([0,97,115,109,1,0,0,0]),wasmDigest32:peerHash(new Uint8Array([0,97,115,109,1,0,0,0])),workerSourceDigest32:'1'.repeat(64)});
+class InertPeerWorker extends EventEmitter{
+ constructor(captured){super();this.captured=captured;this.stdout=new EventEmitter();this.stderr=new EventEmitter();this.messages=[];this.termination=promptDeferred();this.terminateCalls=0;}
+ ready(){this.emit('message',{schema:1,type:'ready',moduleDigest32:this.captured.moduleDigest32,wasmDigest32:this.captured.wasmDigest32});}
+ postMessage(value){this.messages.push(structuredClone(value));}
+ frames(changes={}){this.emit('message',{schema:1,type:'frames',id:this.messages.at(-1).id,frames:Array.from({length:5},()=>new Uint8Array([7])),elapsedMs:1,...changes});}
+ terminate(){this.terminateCalls++;this.onTerminate?.();return this.termination.promise;}
+ finish(){this.emit('exit',1);this.termination.resolve(1);}
+}
+async function openInertPeer(api){const captured=inertPeerCapture(),worker=new InertPeerWorker(captured),opening=api.__createPeer(captured,()=>worker);worker.ready();return {owner:await opening,worker,captured};}
+
+test('public peer module admits only reviewed throw-only imports and refuses mutation or unknown loading',async()=>{
+ const f=await privatePeerSource();
+ try{
+  const source="import {claimOwner} from '@smirk/internal/protocol-owner'; export const attemptedHost=()=>claimOwner(); export default async()=>{}; export const owned_leader_peer_bid=()=>[];";
+  const admitted=code=>({js:Buffer.from(code),wasm:new Uint8Array([0,97,115,109,1,0,0,0]),manifest:{javascript:{sha256:peerHash(code)},wasm:{sha256:peerHash(new Uint8Array([0,97,115,109,1,0,0,0]))}}});
+  const compiled=await f.api.__module(admitted(source));
+  const old=Object.getOwnPropertyDescriptor(globalThis,'__smirkPublicPeerForbiddenImport');let calls=0;
+  Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',{configurable:true,value:()=>{calls++;throw Error('Fixed public host denial');}});
+  try{const module=await import('data:text/javascript;base64,'+Buffer.from(compiled.moduleSource).toString('base64'));assert.throws(()=>module.attemptedHost());assert.equal(calls,1);}
+  finally{if(old)Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',old);else delete globalThis.__smirkPublicPeerForbiddenImport;}
+  for(const code of ["import 'node:fs';","import {unknownHost} from '@smirk/internal/protocol-owner';","export const load=()=>import('node:fs');"])
+   await assert.rejects(f.api.__module(admitted(code)),safe);
+  const changed=admitted(source);changed.wasm[0]=9;await assert.rejects(f.api.__module(changed),safe);
+ }finally{await f.close();}
+});
+
+test('public peer job and five-frame guards bound copies and canonical clocks before work',()=>{
+ const request={schema:1,id:1,offer:new Uint8Array([1]),ack:new Uint8Array([2]),now:'100'};
+ const copy=validatePublicPeerJob(request);request.offer[0]=9;assert.equal(copy.offer[0],1);
+ for(const changed of [{now:'00'},{now:'18446744073709551616'},{now:'+1'},{id:5},{offer:new Uint8Array(PEER.frameBytes+1)},{method:'arbitrary'}])assert.throws(()=>validatePublicPeerJob({...request,...changed}),safe);
+ for(const value of [[],new Array(5),Array.from({length:4},()=>new Uint8Array([1])),Array.from({length:5},()=>new Uint8Array()),Array.from({length:5},()=>new Uint8Array(PEER.frameBytes+1))])assert.throws(()=>validatePublicPeerFrames(value),safe);
+ const frames=Array.from({length:5},()=>new Uint8Array([3])),owned=validatePublicPeerFrames(frames);frames[0][0]=8;assert.equal(owned[0][0],3);
+ let getters=0;const poison={...request};Object.defineProperty(poison,'now',{get(){getters++;throw Error(canary);}});assert.throws(()=>validatePublicPeerJob(poison),safe);assert.equal(getters,0);
+});
+
+test('inert worker needs exact ready, copies one request/result and labels Node peer scope',async()=>{
+ const f=await privatePeerSource();
+ try{
+  const {owner,worker,captured}=await openInertPeer(f.api);
+  const offer=new Uint8Array([1]),job=owner.bid(offer,new Uint8Array([2]),'100','leader_bid');offer[0]=8;
+  assert.equal(worker.messages[0].offer[0],1);assert.equal(worker.messages[0].now,'100');assert.equal(worker.messages[0].id,1);
+  worker.frames();const result=await job;assert.equal(result.length,5);
+  const metadata=owner.metadata();assert.equal(metadata.realm,'node-worker');assert.equal(metadata.browserFollowerPerformanceQualified,false);
+  assert.equal(metadata.wasmDigest32,captured.wasmDigest32);assert.ok(Object.isFrozen(metadata.jobs));assert.ok(Object.isFrozen(metadata.jobs[0]));
+  const closing=owner.close();assert.equal(owner.close(),closing);worker.finish();await closing;
+  assert.equal(worker.terminateCalls,1);assert.equal(f.api.__peers.has(owner),false);assert.equal(owner.metadata().retirementState,'known');assert.equal(owner.metadata().workerTerminal,true);await assert.rejects(owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),safe);
+ }finally{await f.close();}
+});
+
+test('worker close is published before terminate reentry and waits actual exit after terminate resolves',async()=>{
+ const f=await privatePeerSource();
+ try{
+  const {owner,worker}=await openInertPeer(f.api);let closing,reentered,closed=false;
+  worker.onTerminate=()=>{reentered=owner.close();};closing=owner.close();const observed=closing.then(()=>{closed=true;});
+  await promptTurn();assert.equal(reentered,closing);worker.termination.resolve(1);await promptTurn();assert.equal(closed,false);assert.equal(f.api.__peers.has(owner),true);
+  worker.emit('exit',1);await observed;assert.equal(closed,true);assert.equal(f.api.__peers.has(owner),false);
+ }finally{await f.close();}
+});
+
+test('job timeout cancels and joins exact inert worker, rejecting late frames without retry',async context=>{
+ const f=await privatePeerSource();context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const {owner,worker}=await openInertPeer(f.api);const raw=owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid');let exposed=false;
+  const denied=assert.rejects(raw,safe).then(()=>{exposed=true;});context.mock.timers.tick(PEER.jobMs+1);await promptTurn();
+  assert.equal(worker.terminateCalls,1);assert.equal(exposed,false);worker.frames();assert.equal(owner.metadata().jobs.length,0);
+  worker.finish();await denied;assert.equal(exposed,true);await assert.rejects(owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),safe);assert.equal(worker.messages.length,1);
+ }finally{context.mock.timers.reset();await f.close();}
+});
+
+test('initialization timeout, response faults, output and busy overlap all terminate rather than reopen',async context=>{
+ const f=await privatePeerSource();context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const captured=inertPeerCapture(),worker=new InertPeerWorker(captured),opening=f.api.__createPeer(captured,()=>worker),denied=assert.rejects(opening,safe);
+  context.mock.timers.tick(PEER.initializeMs+1);await promptTurn();worker.ready();worker.finish();await denied;assert.equal(worker.messages.length,0);
+  for(const mode of ['wrong-id','oversized','output','busy']){
+   const value=await openInertPeer(f.api),raw=value.owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),first=assert.rejects(raw,safe);let second;
+   if(mode==='wrong-id')value.worker.frames({id:99});
+   if(mode==='oversized')value.worker.frames({frames:Array.from({length:5},()=>new Uint8Array(PEER.frameBytes+1))});
+   if(mode==='output')value.worker.stderr.emit('data',Buffer.from(canary));
+   if(mode==='busy')second=assert.rejects(value.owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),safe);
+   await promptTurn();value.worker.finish();await first;if(second)await second;assert.equal(value.owner.metadata().jobs.length,0);assert.equal(value.worker.terminateCalls,1);
+  }
+ }finally{context.mock.timers.reset();await f.close();}
+});
+
+test('unknown worker termination stays refused after a late actual exit and retains first failure',async context=>{
+ const f=await privatePeerSource();context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const {owner,worker}=await openInertPeer(f.api),raw=owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid'),denied=assert.rejects(raw,safe);
+  worker.emit('error',Error(canary));await promptTurn();const closing=assert.rejects(owner.close(),safe);
+  context.mock.timers.tick(PEER.closeMs+1);await promptTurn();await denied;await closing;
+  assert.equal(f.api.__peers.has(owner),true);worker.finish();await promptTurn();assert.equal(f.api.__peers.has(owner),false);await assert.rejects(owner.close(),safe);assert.equal(owner.metadata().retirementState,'unknown');
+ }finally{context.mock.timers.reset();await f.close();}
+});
+
+test('fixed binding rejects foreign frame and phase changes before exposing peer frames',async()=>{
+ const f=await privatePeerSource(),oldError=console.error;console.error=()=>{};
+ try{
+  for(const mode of ['foreign','phase-change']){
+   const page=new EventEmitter(),frame={url:()=> 'http://127.0.0.1:12345/'};let binding,phase='leader_bid',closes=0,calls=0;
+   page.mainFrame=()=>frame;page.url=frame.url;page.exposeBinding=async(_name,callback)=>{binding=callback;};
+   const gate=promptDeferred(),peer={bid:async()=>{calls++;return gate.promise;},close:async()=>{closes++;}};
+   await f.api.__installPeer(page,'http://127.0.0.1:12345',{snapshot:()=>({phase})},peer,'firefox');
+   const run=assert.rejects(binding({frame:mode==='foreign'?{}:frame},[1],[2],'100'),safe);
+   if(mode==='phase-change'){await promptTurn();phase='leader_create';gate.resolve(Array.from({length:5},()=>new Uint8Array([1])));}
+   await run;assert.equal(calls,mode==='foreign'?0:1);assert.equal(closes,1);
+  }
+ }finally{console.error=oldError;await f.close();}
+});
+
+
+test('termination rejection still joins actual exit and normal-close errors remain retirement failures',async()=>{
+ const f=await privatePeerSource();
+ try{
+  for(const mode of ['terminate-reject','error-during-close','output-during-close']){
+   const {owner,worker}=await openInertPeer(f.api);let exposed=false;const closing=assert.rejects(owner.close(),safe).then(()=>{exposed=true;});await promptTurn();
+   if(mode==='terminate-reject')worker.termination.reject(Error(canary));else{if(mode==='error-during-close')worker.emit('error',Error(canary));else worker.stdout.emit('data',Buffer.from(canary));worker.termination.resolve(1);}
+   await promptTurn();assert.equal(exposed,false);assert.equal(f.api.__peers.has(owner),true);
+   worker.emit('exit',1);await closing;assert.equal(f.api.__peers.has(owner),false);await assert.rejects(owner.close(),safe);
+  }
+ }finally{await f.close();}
+});
+
+
+test('close during worker acquisition owns the late worker and waits both termination and exit',async()=>{
+ const f=await privatePeerSource();
+ try{
+  const captured=inertPeerCapture(),worker=new InertPeerWorker(captured);let closing,owner,settled=false;
+  const opening=f.api.__createPeer(captured,()=>{owner=[...f.api.__peers][0];closing=owner.close();return worker;});
+  const denied=assert.rejects(opening,safe);const observed=closing.then(()=>{settled=true;});
+  await promptTurn();assert.equal(worker.terminateCalls,1);assert.equal(settled,false);worker.termination.resolve(1);
+  await promptTurn();assert.equal(settled,false);worker.emit('exit',1);await observed;await denied;assert.equal(f.api.__peers.has(owner),false);
+ }finally{await f.close();}
+});
+
+
+test('actual case finalizer preserves exact first ceremony cause and joins both cleanup failures',async()=>{
+ const f=await privatePeerSource();
+ try{
+  for(const primary of [Object.freeze({cause:'clock'}),undefined]){
+   const terminal=promptDeferred(),closeCause=Object.freeze({cause:'close'}),artifactCause=Object.freeze({cause:'artifact'});
+   let closeCalled=false,recheckCalled=false,exposed=false;
+   const peer={close(){closeCalled=true;return terminal.promise;},assertHealthy(){}};
+   const run=f.api.__finalize(peer,async()=>{throw primary;},()=>{recheckCalled=true;throw artifactCause;});
+   const denied=assert.rejects(run,error=>{
+    const record=f.api.__failures.get(error);assert.equal(record.stage,'retirement');
+    assert.equal(record.errors[0],primary);assert.equal(record.errors[1],closeCause);assert.equal(record.errors[2],artifactCause);return true;
+   }).then(()=>{exposed=true;});
+   await promptTurn();assert.equal(closeCalled,true);assert.equal(recheckCalled,true);assert.equal(exposed,false);
+   terminal.reject(closeCause);await denied;
+   let caught=false;try{await f.api.__finalize({close:async()=>{},assertHealthy(){}},async()=>{throw primary;},async()=>{});}
+   catch(error){caught=true;assert.equal(error,primary);}assert.equal(caught,true);
+  }
+  const success=await f.api.__finalize({close:async()=>{},assertHealthy(){}},async()=>'public-result',async()=>{});
+  assert.equal(success,'public-result');
+ }finally{await f.close();}
+});
+
+test('last successful job cannot publish after an idle worker error, exit or output even with known retirement',async()=>{
+ const f=await privatePeerSource();
+ try{
+  for(const mode of ['error','exit','output']){
+   const {owner,worker}=await openInertPeer(f.api),job=owner.bid(new Uint8Array([1]),new Uint8Array([2]),'100','leader_bid');
+   worker.frames();await job;
+   if(mode==='error')worker.emit('error',Error(canary));
+   if(mode==='exit')worker.emit('exit',0);
+   if(mode==='output')worker.stdout.emit('data',Buffer.from(canary));
+   const stage=owner.metadata().failureStage;assert.ok(['worker-error','worker-exit','worker-output'].includes(stage));
+   let rechecked=false;const denied=assert.rejects(f.api.__finalize(owner,async()=>'otherwise-successful-case',async()=>{rechecked=true;}),error=>{
+    const record=f.api.__failures.get(error);return record.stage==='retirement'&&record.errors.some(cause=>f.api.__failures.get(cause)?.stage===stage);
+   });
+   await promptTurn();worker.finish();await denied;assert.equal(rechecked,true);
+   assert.equal(owner.metadata().retirementState,'known');assert.equal(owner.metadata().failureStage,stage);
+   assert.throws(()=>owner.assertHealthy(),error=>f.api.__failures.get(error)?.stage===stage);
+  }
+ }finally{await f.close();}
 });
