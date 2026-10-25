@@ -5,10 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { transform } from 'esbuild';
+import ts from 'typescript';
+import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
+import type { NativeSettlementBackupMetadata } from '../settlement-backup';
+import type { NativeSettlementAcknowledgement } from '../protocol-bridge-host';
+import type { SettlementDescriptor } from '../settlement-record';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
 import { createProtocolBridgeHost, createProtocolFollowerSibling, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
-  collectLeaderSettlementBackupComponents, leaderSettlementBackupComponents, leaderSettlementBackupSnapshot, registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
+  captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport, prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile, closeLeaderReadyBackupFile, leaderReadyBackupFileView, collectLeaderSettlementBackupComponents, leaderSettlementBackupComponents, leaderSettlementBackupSnapshot, registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
 const bytes = (n = 1): Uint8Array => new Uint8Array(32).fill(n);
 function make(generation = 1n) {
@@ -326,4 +331,123 @@ test('private host retirement independently attempts sync failures and holds its
       gate.resolve(); await outcome; assert.equal(done, true);
     } finally { gate.resolve(); await helper.cleanup(); }
   }
+});
+
+
+/** Actual private data/retirement bodies only. This never creates a genuine host or backup capability. */
+async function privateBackupDataAndRetirement() {
+  const source = await readFile(new URL('../protocol-bridge-host.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const names = ['readyBackupSource', 'readyBackupNativeMetadata', 'assertReadyBackupMetadataBinding', 'backupJob', 'backupFileJob', 'closeBackupFile'];
+  const bodies = names.map(name => {
+    const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert(node); return node.getText(ast);
+  });
+  const imports = `import {backupFail,backupMetadata,NATIVE_SETTLEMENT_BACKUP_ALGORITHM} from ${JSON.stringify(new URL('../settlement-backup.ts', import.meta.url).href)};
+import {settlementObject,settlementHash,validateSettlementPolicy} from ${JSON.stringify(new URL('../settlement-record.ts', import.meta.url).href)};
+import {closeReadyBackupFileFlow} from ${JSON.stringify(new URL('../settlement-backup-file-flow.ts', import.meta.url).href)};
+import {sha256} from ${JSON.stringify(import.meta.resolve('@noble/hashes/sha256'))};
+import {bytesToHex,concatBytes,hexToBytes} from ${JSON.stringify(import.meta.resolve('@noble/hashes/utils'))};`;
+  const output = await transform(imports + bodies.join('\n') + `\nexport {${names.join(',')}};`, {loader: 'ts', format: 'esm', target: 'node22'});
+  const directory = await mkdtemp(join(tmpdir(), 'smirk-backup-data-unit-')), path = join(directory, 'actual-private-bodies.mjs');
+  try {
+    await writeFile(path, output.code, {flag: 'wx', mode: 0o600}); const api = await import(pathToFileURL(path).href);
+    return {api, cleanup: () => rm(directory, {recursive: true})};
+  } catch (error) {await rm(directory, {recursive: true}); throw error;}
+}
+const publicHash = (n: number) => n.toString(16).padStart(64, '0');
+function publicBackupData() {
+  const h = publicHash, prep = h(31), origin = h(32);
+  const capsule = bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-leader/funding-origin/v1\0'), hexToBytes(prep), hexToBytes(origin))));
+  const fields = {session32: h(1), graphDigest32: h(2), reservationOperation32: h(3), planDigest32: h(4), authorityHistory32: h(5),
+    sourceV5Digest32: h(6), readyPreparedDigest32: h(7), unsignedLockTxid: h(8)};
+  const descriptor = {...fields, policyJson: JSON.stringify({schema: 1, wowDestination: 'W'.repeat(97), wowMaxFee: '1000', wowFeePerWeight: '100', wowFeeMask: '10',
+    wowRestoreOrigin: '10', fundingValidUntil: '2000000000', wowMinConfirmations: 10, ltcLockMinConfirmations: 6, ltcReleaseMarginSeconds: 3600, refundSpendMinConfirmations: 6})} as SettlementDescriptor;
+  const acknowledgement = {...fields, preparationDigest32: prep, originWatchReceiptDigest32: origin, capsuleDigest32: capsule,
+    checkpointDigest32: h(11), checkpointRevision: '4'} as NativeSettlementAcknowledgement;
+  const metadata: NativeSettlementBackupMetadata = {schema: 1, tag: 'leader-settlement', session32: fields.session32, graphDigest32: fields.graphDigest32,
+    preparationDigest32: prep, capsuleDigest32: capsule, checkpointDigest32: h(11), checkpointRevision: '4', unsignedLockTxid: fields.unsignedLockTxid,
+    fundingReady: false, fundingObserved: false, watchAcknowledged: true, messageExpiresAt: {msg4: '2000000000', msg5: '2000000000'},
+    fundingValidUntil: '2000000000', wowWatchAddress: 'W'.repeat(97), wowRestoreOrigin: '10',
+    effects: ['msg4', 'msg5', 'refund', 'refund-spend'].map((kind, n) => ({kind, digest32: h(20 + n), attempts: 0, state: 'prepared'}))};
+  return {descriptor, acknowledgement, metadata};
+}
+test('backup API labels, wrong host and hostile codec getters cannot create any original data reference', async () => {
+  const f = make(); claimHost(f.host);
+  const host = {type: 'native-leader-settlement-host'} as const, exportRef = {type: 'leader-ready-backup-export'} as const, file = {type: 'leader-ready-backup-file'} as const;
+  let touched = false;
+  const codec = Object.defineProperties({}, Object.fromEntries(['seal', 'open', 'signal', 'assertCurrent', 'fingerprint'].map(key => [key, {get() {touched = true; throw Error('PRIVATE_CANARY');}}]))) as never;
+  try {
+    for (const candidate of [host, f.host as never, {...host}]) {
+      assert.throws(() => captureLeaderReadyBackupExport(candidate, codec, {} as never, 'PRIVATE_CANARY'));
+      assert.throws(() => prepareLeaderReadyBackupFile(candidate, exportRef));
+      assert.throws(() => verifyLeaderReadyBackupFile(candidate, file, codec, {} as never, 'PRIVATE_CANARY'));
+    }
+    assert.throws(() => consumeLeaderReadyBackupArchive(exportRef)); discardLeaderReadyBackupExport(exportRef);
+    assert.throws(() => saveLeaderReadyBackupFile(file)); assert.throws(() => reopenLeaderReadyBackupFile(file)); assert.throws(() => leaderReadyBackupFileView(file));
+    await assert.rejects(closeLeaderReadyBackupFile(file)); assert.equal(touched, false);
+  } finally {await quiesceAndRelease(f.host, 0n);}
+});
+test('actual pure metadata binding requires retained acknowledgement, origin capsule, graph, tx, policy and exact checkpoint', async () => {
+  const helper = await privateBackupDataAndRetirement(), f = publicBackupData();
+  const check = (metadata: NativeSettlementBackupMetadata, acknowledgement = f.acknowledgement) => helper.api.assertReadyBackupMetadataBinding(metadata, f.descriptor, publicHash(11), 4, acknowledgement);
+  try {
+    const parsed = helper.api.readyBackupNativeMetadata(JSON.stringify(f.metadata)); check(parsed);
+    for (const key of ['session32', 'graphDigest32', 'unsignedLockTxid', 'preparationDigest32', 'capsuleDigest32', 'checkpointDigest32'] as const)
+      assert.throws(() => check({...f.metadata, [key]: publicHash(99)}));
+    for (const key of ['fundingValidUntil', 'wowRestoreOrigin', 'checkpointRevision'] as const) assert.throws(() => check({...f.metadata, [key]: '9'}));
+    for (const key of ['session32', 'graphDigest32', 'reservationOperation32', 'planDigest32', 'authorityHistory32', 'sourceV5Digest32', 'readyPreparedDigest32', 'unsignedLockTxid', 'preparationDigest32', 'originWatchReceiptDigest32', 'capsuleDigest32', 'checkpointDigest32'] as const)
+      assert.throws(() => check(f.metadata, {...f.acknowledgement, [key]: publicHash(99)}));
+    assert.throws(() => check(f.metadata, {...f.acknowledgement, checkpointRevision: '5'}));
+    for (const metadata of [{...f.metadata, watchAcknowledged: false}, {...f.metadata, fundingObserved: true},
+      {...f.metadata, effects: f.metadata.effects.map((row, i) => i ? row : {...row, attempts: 1})},
+      {...f.metadata, effects: f.metadata.effects.map((row, i) => i ? row : {...row, state: 'intent'})}])
+      assert.throws(() => helper.api.readyBackupNativeMetadata(JSON.stringify(metadata)));
+    assert.throws(() => helper.api.readyBackupNativeMetadata('PRIVATE_CANARY'));
+  } finally {await helper.cleanup();}
+});
+test('source data uses closed own fields and never invokes a copied source accessor', async () => {
+  const helper = await privateBackupDataAndRetirement();
+  const source = {sourceCommit40: '01'.repeat(20), nativeInputsDigest32: publicHash(1), productWasmDigest32: publicHash(2),
+    productGlueDigest32: publicHash(3), walletWasmDigest32: publicHash(4), algorithmId: 'BasicSwap/LTC-WOW/leader-settlement/v1'};
+  try {
+    assert.deepEqual(helper.api.readyBackupSource(source), source);
+    let touched = false; assert.throws(() => helper.api.readyBackupSource({...source, get walletWasmDigest32() {touched = true; throw Error('PRIVATE_CANARY');}})); assert.equal(touched, false);
+    for (const changed of [{...source, extra: true}, {...source, algorithmId: 'other'}, {...source, sourceCommit40: 'short'}, {...source, walletWasmDigest32: 'bad'}])
+      assert.throws(() => helper.api.readyBackupSource(changed));
+  } finally {await helper.cleanup();}
+});
+test('file jobs are published before synchronous work/reentry and retain falsy primary after terminal', async () => {
+  const helper = await privateBackupDataAndRetirement();
+  const file = {stamp: {state: {}}, jobs: new Set<Promise<unknown>>(), failures: [] as unknown[], closed: false, phase: 'ready-to-save'};
+  try {
+    let sawPending = false;
+    const task = helper.api.backupFileJob(file, async () => {sawPending = file.jobs.size > 0; throw undefined;});
+    let caught = false; try {await task;} catch (error) {caught = true; assert.equal(error, undefined);}
+    assert(caught); assert.equal(sawPending, true); assert.deepEqual(file.failures, [undefined]); assert.equal(file.phase, 'failed'); assert.equal(file.jobs.size, 0);
+  } finally {await helper.cleanup();}
+});
+test('file close joins setup and actual jobs, is reentrant, and preserves operation plus independent cleanup failure', async () => {
+  const helper = await privateBackupDataAndRetirement(), setup = terminalGate(), pending = terminalGate(), resources = new Set();
+  let reentered: Promise<void> | undefined;
+  const file = {stamp: {state: {backupResources: resources}}, controller: {abort() {reentered = helper.api.closeBackupFile(file); throw false;}},
+    phase: 'pending-verification', closed: false, setup: setup.promise, jobs: new Set([pending.promise]), failures: [undefined], proof: {}, bundle: {ciphertext: 'public inert fixture'}};
+  resources.add(file);
+  try {
+    const closing = helper.api.closeBackupFile(file) as Promise<void>; assert.equal(closing, reentered); assert.equal(file.closed, true); assert.equal(file.phase, 'closed');
+    let done = false; const outcome = assert.rejects(closing, error => error instanceof AggregateError && error.errors[0] === undefined && error.errors[1] === false).then(() => {done = true;});
+    await nextTurn(); assert.equal(done, false); setup.resolve(); await nextTurn(); assert.equal(done, false);
+    pending.resolve(); await outcome; assert.equal(resources.has(file), false); assert.equal(Object.hasOwn(file, 'proof'), false); assert.equal(Object.hasOwn(file, 'bundle'), false);
+  } finally {setup.resolve(); pending.resolve(); await helper.cleanup();}
+});
+test('host close independently joins enumerable resource failures, pending backup work and store/runtime terminals', async () => {
+  const helper = await privateSettlementClose(), job = terminalGate(), store = terminalGate(), resource = terminalGate();
+  const calls: string[] = [], state = {closed: false, runtime: {revoke() {calls.push('revoke');}, close() {calls.push('runtime');}}, store: {close() {calls.push('store'); return store.promise;}},
+    backupJobs: new Set([job.promise]), backupResources: new Set([{close() {calls.push('resource'); return resource.promise;}}, {close() {calls.push('failed-resource'); throw undefined;}}])};
+  try {
+    const closing = helper.close(state); let done = false;
+    const outcome = assert.rejects(closing, error => error instanceof AggregateError && error.errors.includes(undefined)).then(() => {done = true;});
+    assert(calls.includes('runtime')); assert(calls.includes('store')); assert(calls.includes('resource')); assert(calls.includes('failed-resource'));
+    resource.resolve(); store.resolve(); await nextTurn(); assert.equal(done, false); job.resolve(); await outcome;
+  } finally {resource.resolve(); store.resolve(); job.resolve(); await helper.cleanup();}
 });

@@ -2,14 +2,15 @@ import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
 import { assertLtcBackupInventoryUnfunded, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
-import { backupFail, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, type NativeSettlementBackupComponents } from './settlement-backup';
+import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM, type NativeSettlementBackupBundle, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
+import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
 import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
-import { WalletKeystore, type UnlockedWallet } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
@@ -99,6 +100,7 @@ export interface CreatedLeaderTerms {
   assertSettlementAction?(binding: string): number;
   assertFundingAction?(binding: string): number;
   assertRecoveryAction?(binding:string): number;
+  assertBackupAction?(action: 'export-ready-backup' | 'verify-ready-backup', capsule32: string, metadataDigest32: string, sourceDigest32: string): number;
 }
 export interface CreatedLeaderBinding { readonly type: 'committed-created-leader' }
 interface CreatedBindingState {
@@ -532,6 +534,11 @@ interface SettlementHostState {
   ltcPreflightDigest32?: string;
   completed: boolean;
   fundingBinding?: NativePreparedFundingBinding;
+  readonly backupAction?: CreatedLeaderTerms['assertBackupAction'];
+  readonly backupOwner?: () => void;
+  backupResources?: Set<LeaderBackupResource>;
+  backupJobs?: Set<Promise<unknown>>;
+  backupAbort?: () => void;
 }
 const settlementHosts = new WeakMap<NativeSettlementHost, SettlementHostState>();
 const fundingBindings = new WeakMap<NativePreparedFundingBinding, {
@@ -555,6 +562,7 @@ export async function openLeaderSettlement(host: ProtocolBridgeHost, descriptorJ
   if (!terms?.settlementStore || !terms.assertSettlementAction || !terms.captureSettlementRelays || !ready || !original.recoveryReadyAcknowledged
     || !original.recoveryDescriptor || !association || !reservation || !original.createdPlan || !original.createdLockTxid
     || original.settlementOpened || original.stopped) throw refused();
+  const backupAction = terms.assertBackupAction;
   const descriptor = validateSettlementDescriptor(descriptorJson), policy = validateSettlementPolicy(descriptor.policyJson);
   const recovery = validateRecoveryDescriptor(original.recoveryDescriptor);
   const ownerDescriptor = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string; walletScope32: string };
@@ -580,7 +588,9 @@ export async function openLeaderSettlement(host: ProtocolBridgeHost, descriptorJ
     const opaque: NativeSettlementHost = Object.freeze({ type: 'native-leader-settlement-host' });
     settlementHosts.set(opaque, { original, runtime, wallet32: settlementHash(ownerDescriptor.walletScope32),
       relayUrls, wallet: terms.wallet, store: terms.settlementStore, id: record.id,
-      descriptorJson, descriptor, closed: false, revision: record.revision, completed: false });
+      descriptorJson, descriptor, closed: false, revision: record.revision, completed: false,
+      backupOwner: terms.assertOwner.bind(terms),
+      ...(backupAction ? { backupAction: backupAction.bind(terms) } : {}) });
     terms.onSettlementOpened?.(opaque);
     return opaque;
   } catch (error) { await runtime.close(); throw error; }
@@ -687,19 +697,22 @@ function settlementOwnerFromState(state: SettlementHostState): void {
   if (state.closed) throw refused();
   WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
 }
-function closeSettlementState(state: Pick<SettlementHostState, 'closed' | 'closing' | 'runtime' | 'store'>): Promise<void> {
+function closeSettlementState(state: Pick<SettlementHostState, 'closed' | 'closing' | 'runtime' | 'store' | 'backupResources' | 'backupJobs' | 'backupAbort'>): Promise<void> {
   if (state.closing) return state.closing;
   let yes!: () => void, no!: (error: unknown) => void;
   state.closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
   state.closed = true;
-  const failures: unknown[] = [];
+  const failures: unknown[] = [], retiring: Promise<unknown>[] = [];
+  const attempt = (work: () => unknown) => { try { retiring.push(Promise.resolve(work())); } catch (error) { retiring.push(Promise.reject(error)); } };
+  const abort = state.backupAbort; delete state.backupAbort;
+  if (abort) attempt(() => state.runtime.signal.removeEventListener('abort', abort));
   try { state.runtime.revoke(); } catch (error) { failures.push(error); }
-  void Promise.allSettled([
-    Promise.resolve().then(() => state.runtime.close()),
-    Promise.resolve().then(() => state.store.close()),
-  ]).then(results => {
+  for (const resource of state.backupResources ?? []) attempt(() => resource.close());
+  attempt(() => state.runtime.close()); attempt(() => state.store.close());
+  // Backup jobs are not runtime transport IO, so a job never waits for itself through runtime.close.
+  void Promise.allSettled([...retiring, ...(state.backupJobs ?? [])]).then(results => {
     for (const result of results) if (result.status === 'rejected') failures.push(result.reason);
-    if (failures.length) no(new AggregateError(failures, 'Native settlement host retirement failed.'));
+    if (failures.length) no(new AggregateError(failures, 'Native settlement host operation or retirement failed.'));
     else yes();
   });
   return state.closing;
@@ -1044,4 +1057,232 @@ export function leaderSettlementBackupSnapshot(reference: NativeSettlementBackup
 /** Ciphertext-only compatibility projection, with the same genuine-reference checks. */
 export function leaderSettlementBackupComponents(reference: NativeSettlementBackupComponentRef): NativeSettlementBackupComponents {
   return leaderSettlementBackupSnapshot(reference).components;
+}
+
+
+/** Data provenance only. No export/file/verified reference is a funding or restore admission. */
+export interface LeaderReadyBackupExport { readonly type: 'leader-ready-backup-export' }
+export interface LeaderReadyBackupFile { readonly type: 'leader-ready-backup-file' }
+export interface LeaderReadyBackupVerifiedData { readonly type: 'leader-ready-backup-verified-data' }
+interface LeaderBackupResource { close(): Promise<void> }
+type BackupSource = NativeSettlementBackupBundle['source'];
+type BackupStamp = {
+  host: NativeSettlementHost; state: SettlementHostState; checkpoint: string; revision: number; originalV6: string;
+  metadata: NativeSettlementBackupMetadata; source: BackupSource; metadataDigest: string; sourceDigest: string;
+};
+type BackupExport = LeaderBackupResource & { stamp: BackupStamp; bundle: NativeSettlementBackupBundle; archive?: Uint8Array; claimed: boolean };
+type BackupFilePhase = 'ready-to-save' | 'needs-reopen' | 'pending-verification' | 'verifying' | 'verified' | 'failed' | 'closed';
+type BackupFile = LeaderBackupResource & {
+  stamp: BackupStamp; bundle?: NativeSettlementBackupBundle; controller: AbortController; flow?: ReadyBackupFileFlow; proof?: ReadyBackupFileProof;
+  phase: BackupFilePhase; closed: boolean; closing?: Promise<void>; setup: Promise<void>; jobs: Set<Promise<unknown>>; failures: unknown[];
+};
+const leaderBackupExports = new WeakMap<LeaderReadyBackupExport, BackupExport>();
+const leaderBackupFiles = new WeakMap<LeaderReadyBackupFile, BackupFile>();
+const leaderBackupVerified = new WeakMap<LeaderReadyBackupVerifiedData, { host: NativeSettlementHost; stamp: BackupStamp; bundle: NativeSettlementBackupBundle }>();
+const backupDataDigest = (value: unknown): string => bytesToHex(sha256(new TextEncoder().encode(canonicalJson(value))));
+function readyBackupSource(input: BackupSource): BackupSource {
+  const value = settlementObject(input, ['sourceCommit40', 'nativeInputsDigest32', 'productWasmDigest32', 'productGlueDigest32', 'walletWasmDigest32', 'algorithmId']);
+  if (typeof value.sourceCommit40 !== 'string' || !/^[0-9a-f]{40}$/.test(value.sourceCommit40) || value.algorithmId !== NATIVE_SETTLEMENT_BACKUP_ALGORITHM) return backupFail('source');
+  return Object.freeze({ sourceCommit40: value.sourceCommit40, nativeInputsDigest32: settlementHash(value.nativeInputsDigest32),
+    productWasmDigest32: settlementHash(value.productWasmDigest32), productGlueDigest32: settlementHash(value.productGlueDigest32),
+    walletWasmDigest32: settlementHash(value.walletWasmDigest32), algorithmId: NATIVE_SETTLEMENT_BACKUP_ALGORITHM });
+}
+function readyBackupNativeMetadata(text: string): NativeSettlementBackupMetadata {
+  if (typeof text !== 'string' || text.length < 1 || text.length > 64 * 1024) return backupFail('metadata');
+  let input: unknown; try { input = JSON.parse(text); } catch { return backupFail('metadata'); }
+  const metadata = backupMetadata(input);
+  if (!metadata.watchAcknowledged || metadata.fundingObserved || metadata.effects.some(row => row.kind === 'wow-sweep' || row.state !== 'prepared' || row.attempts !== 0)) return backupFail('metadata');
+  return metadata;
+}
+/** Pure data relation. The caller must obtain acknowledgement from the actual private host map. */
+function assertReadyBackupMetadataBinding(metadata: NativeSettlementBackupMetadata, descriptor: SettlementDescriptor,
+  checkpoint: string, revision: number, acknowledgement: NativeSettlementAcknowledgement): void {
+  const policy = validateSettlementPolicy(descriptor.policyJson);
+  const capsule = bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-leader/funding-origin/v1\0'),
+    hexToBytes(acknowledgement.preparationDigest32), hexToBytes(acknowledgement.originWatchReceiptDigest32))));
+  if (metadata.session32 !== descriptor.session32 || metadata.graphDigest32 !== descriptor.graphDigest32
+    || metadata.unsignedLockTxid !== descriptor.unsignedLockTxid || metadata.fundingValidUntil !== policy.fundingValidUntil
+    || metadata.wowRestoreOrigin !== policy.wowRestoreOrigin || metadata.checkpointDigest32 !== checkpoint
+    || metadata.checkpointRevision !== String(revision) || metadata.preparationDigest32 !== acknowledgement.preparationDigest32
+    || metadata.capsuleDigest32 !== capsule || acknowledgement.capsuleDigest32 !== capsule
+    || acknowledgement.checkpointDigest32 !== checkpoint || acknowledgement.checkpointRevision !== String(revision)) return backupFail('original_association');
+  for (const key of ['session32', 'graphDigest32', 'reservationOperation32', 'planDigest32', 'authorityHistory32', 'sourceV5Digest32', 'readyPreparedDigest32', 'unsignedLockTxid'] as const)
+    if (acknowledgement[key] !== descriptor[key]) return backupFail('original_association');
+}
+function readyBackupOwner(host: NativeSettlementHost, stamp?: BackupStamp): SettlementHostState {
+  const state = settlementOwner(host), original = state.original;
+  if (!original || !state.backupOwner || !state.backupAction || original.leader?.trade?.wallet !== state.wallet
+    || !original.initialCompletion || !original.readbackDigest || !original.committedDigest
+    || !sameBytes(original.readbackDigest, original.committedDigest) || !state.completed || !state.readback || state.readback !== state.committed
+    || state.revision === undefined) return backupFail('original_ready_required');
+  state.backupOwner(); state.runtime.observe();
+  if (stamp && (state !== stamp.state || state.readback !== stamp.checkpoint || state.revision !== stamp.revision
+    || bytesToHex(original.readbackDigest) !== stamp.originalV6 || bytesToHex(original.committedDigest) !== stamp.originalV6)) return backupFail('changed');
+  if (state.closed) return backupFail('closed'); return state;
+}
+function registerBackupLifetime(host: NativeSettlementHost, state: SettlementHostState): void {
+  state.backupResources ??= new Set(); state.backupJobs ??= new Set();
+  if (!state.backupAbort) {
+    const abort = () => { void closeLeaderSettlement(host).catch(() => {}); }; state.backupAbort = abort;
+    try { state.runtime.signal.addEventListener('abort', abort, { once: true }); }
+    catch (error) {
+      delete state.backupAbort;
+      try { state.runtime.signal.removeEventListener('abort', abort); }
+      catch (cleanup) { throw new AggregateError([error, cleanup], 'Backup lifetime setup and retirement failed.'); }
+      throw error;
+    }
+  }
+  readyBackupOwner(host);
+}
+function backupJob<T>(state: SettlementHostState, work: () => Promise<T>): Promise<T> {
+  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
+  const pending = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  state.backupJobs ??= new Set(); state.backupJobs.add(pending);
+  void pending.then(() => state.backupJobs!.delete(pending), () => state.backupJobs!.delete(pending));
+  try { void work().then(resolve, reject); } catch (error) { reject(error); } return pending;
+}
+function backupStamp(host: NativeSettlementHost, state: SettlementHostState, source: BackupSource, text: string): BackupStamp {
+  const saved = state.fundingBinding && fundingBindings.get(state.fundingBinding);
+  if (!saved || saved.state !== state || !state.preparationDigest32 || !state.originWatchReceiptDigest32
+    || saved.acknowledgement.preparationDigest32 !== state.preparationDigest32
+    || saved.acknowledgement.originWatchReceiptDigest32 !== state.originWatchReceiptDigest32) return backupFail('original_ready_required');
+  const metadata = readyBackupNativeMetadata(text), actualSource = readyBackupSource(source);
+  assertReadyBackupMetadataBinding(metadata, state.descriptor, state.readback!, state.revision!, saved.acknowledgement);
+  return { host, state, checkpoint: state.readback!, revision: state.revision!, originalV6: bytesToHex(state.original!.readbackDigest!),
+    metadata, source: actualSource, metadataDigest: backupDataDigest(metadata), sourceDigest: backupDataDigest(actualSource) };
+}
+function backupAction(stamp: BackupStamp, codec: NativeSettlementBackupCodec, action: 'export-ready-backup' | 'verify-ready-backup',
+  started?: Readonly<{ now: bigint; monotonicMs: bigint }>): Readonly<{ now: bigint; monotonicMs: bigint }> {
+  const state = readyBackupOwner(stamp.host, stamp);
+  WalletKeystore.assertNativeSettlementBackupCodec(codec, state.wallet);
+  const now = state.backupAction!(action, stamp.metadata.capsuleDigest32, stamp.metadataDigest, stamp.sourceDigest);
+  const observed = state.runtime.observe();
+  if (!Number.isSafeInteger(now) || now < 0 || BigInt(now) >= BigInt(stamp.metadata.fundingValidUntil)
+    || started && (observed.now - started.now >= 30n || observed.monotonicMs - started.monotonicMs >= 30_000n)) return backupFail('clock');
+  readyBackupOwner(stamp.host, stamp); WalletKeystore.assertNativeSettlementBackupCodec(codec, state.wallet); return observed;
+}
+/** Original host only. Root's canonical action callback must independently observe actual native/source state. */
+export function captureLeaderReadyBackupExport(host: NativeSettlementHost, codec: NativeSettlementBackupCodec,
+  source: BackupSource, nativeMetadataText: string): Promise<LeaderReadyBackupExport> {
+  const state = readyBackupOwner(host);
+  // Authenticate the actual codec stamp before touching codec properties or caller data.
+  WalletKeystore.assertNativeSettlementBackupCodec(codec, state.wallet); registerBackupLifetime(host, state);
+  return backupJob(state, async () => {
+    let archive: Uint8Array | undefined;
+    try {
+      const stamp = backupStamp(host, state, source, nativeMetadataText), started = backupAction(stamp, codec, 'export-ready-backup');
+      const components = await collectLeaderSettlementBackupComponents(host); backupAction(stamp, codec, 'export-ready-backup', started);
+      const snapshot = leaderSettlementBackupSnapshot(components);
+      const bundle = validateNativeSettlementBackupBundle({ schema: 1, kind: 'ready-maker-backup', fingerprint: state.wallet.fingerprint,
+        selected: snapshot.selected, source: stamp.source, nativeMetadata: stamp.metadata, components: snapshot.components });
+      archive = codec.seal(bundle); backupAction(stamp, codec, 'export-ready-backup', started);
+      const reference: LeaderReadyBackupExport = Object.freeze({ type: 'leader-ready-backup-export' });
+      const saved: BackupExport = { stamp, bundle, archive, claimed: false, close: async () => discardLeaderReadyBackupExport(reference) };
+      backupAction(stamp, codec, 'export-ready-backup', started);
+      leaderBackupExports.set(reference, saved); state.backupResources!.add(saved); archive = undefined; return reference;
+    } finally { archive?.fill(0); }
+  });
+}
+export function consumeLeaderReadyBackupArchive(reference: LeaderReadyBackupExport): Uint8Array {
+  const saved = leaderBackupExports.get(reference); if (!saved || saved.claimed || !saved.archive) return backupFail('export_required');
+  readyBackupOwner(saved.stamp.host, saved.stamp); saved.claimed = true; leaderBackupExports.delete(reference);
+  const bytes = saved.archive; delete saved.archive; saved.stamp.state.backupResources?.delete(saved); return bytes;
+}
+export function discardLeaderReadyBackupExport(reference: LeaderReadyBackupExport): void {
+  const saved = leaderBackupExports.get(reference); if (!saved) return;
+  leaderBackupExports.delete(reference); saved.claimed = true; saved.archive?.fill(0); delete saved.archive; saved.stamp.state.backupResources?.delete(saved);
+}
+function backupFile(reference: LeaderReadyBackupFile, live = true): BackupFile {
+  const file = leaderBackupFiles.get(reference); if (!file) return backupFail('file_required');
+  if (live) { if (file.closed || file.phase === 'failed') return backupFail('closed'); readyBackupOwner(file.stamp.host, file.stamp); }
+  return file;
+}
+export function prepareLeaderReadyBackupFile(host: NativeSettlementHost, reference: LeaderReadyBackupExport): Promise<LeaderReadyBackupFile> {
+  const saved = leaderBackupExports.get(reference);
+  if (!saved || saved.claimed || !saved.archive || saved.stamp.host !== host) return backupFail('export_required');
+  const state = readyBackupOwner(host, saved.stamp);
+  saved.claimed = true; leaderBackupExports.delete(reference); state.backupResources?.delete(saved);
+  const archive = saved.archive; delete saved.archive;
+  const fileRef: LeaderReadyBackupFile = Object.freeze({ type: 'leader-ready-backup-file' });
+  let setup!: () => void;
+  const file: BackupFile = { stamp: saved.stamp, bundle: saved.bundle, controller: new AbortController(), phase: 'ready-to-save', closed: false,
+    setup: new Promise<void>(yes => { setup = yes; }), jobs: new Set(), failures: [], close: () => closeLeaderReadyBackupFile(fileRef) };
+  leaderBackupFiles.set(fileRef, file); state.backupResources!.add(file);
+  return backupJob(state, async () => {
+    let caught = false, primary: unknown;
+    try { file.flow = await createReadyBackupFileFlow(archive, file.controller.signal); backupFile(fileRef); }
+    catch (error) { caught = true; primary = error; }
+    finally { archive.fill(0); setup(); }
+    if (caught) {
+      try { await closeLeaderReadyBackupFile(fileRef); } catch (cleanup) { throw new AggregateError([primary, cleanup], 'Backup file preparation and retirement failed.'); }
+      throw primary;
+    }
+    return fileRef;
+  });
+}
+function backupFileJob<T>(file: BackupFile, work: () => Promise<T>): Promise<T> {
+  if (file.jobs.size) return backupFail('busy');
+  let resolve!: (value: T) => void, reject!: (error: unknown) => void;
+  const pending = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); file.jobs.add(pending);
+  void pending.then(() => file.jobs.delete(pending), error => { file.jobs.delete(pending); file.failures.push(error); if (!file.closed) file.phase = 'failed'; });
+  void backupJob(file.stamp.state, work).then(resolve, reject); return pending;
+}
+export function saveLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Promise<'needs-reopen' | 'pending-verification'> {
+  const file = backupFile(reference); if (file.phase !== 'ready-to-save' || !file.flow) return backupFail('busy');
+  return backupFileJob(file, async () => {
+    const proof = await saveReadyBackupFile(file.flow!); backupFile(reference);
+    if (proof) { file.proof = proof; file.phase = 'pending-verification'; } else file.phase = 'needs-reopen'; return file.phase;
+  });
+}
+export function reopenLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Promise<void> {
+  const file = backupFile(reference); if (file.phase !== 'needs-reopen' || !file.flow) return backupFail('busy');
+  return backupFileJob(file, async () => { const proof = await reopenReadyBackupFile(file.flow!); backupFile(reference); file.proof = proof; file.phase = 'pending-verification'; });
+}
+export function verifyLeaderReadyBackupFile(host: NativeSettlementHost, reference: LeaderReadyBackupFile, codec: NativeSettlementBackupCodec,
+  source: BackupSource, nativeMetadataText: string): Promise<LeaderReadyBackupVerifiedData> {
+  const file = backupFile(reference); if (file.stamp.host !== host || file.phase !== 'pending-verification' || !file.flow || !file.proof) return backupFail('file_required');
+  const state = readyBackupOwner(host, file.stamp); WalletKeystore.assertNativeSettlementBackupCodec(codec, state.wallet);
+  return backupFileJob(file, async () => {
+    let bytes: Uint8Array | undefined;
+    try {
+      const stamp = backupStamp(host, state, source, nativeMetadataText);
+      if (stamp.metadataDigest !== file.stamp.metadataDigest || stamp.sourceDigest !== file.stamp.sourceDigest) return backupFail('changed');
+      const started = backupAction(stamp, codec, 'verify-ready-backup');
+      const proof = file.proof!; delete file.proof; file.phase = 'verifying';
+      bytes = consumeReadyBackupFileReadback(file.flow!, proof);
+      const bundle = codec.open(bytes); backupAction(stamp, codec, 'verify-ready-backup', started);
+      if (!file.bundle || canonicalJson(bundle) !== canonicalJson(file.bundle)) return backupFail('changed');
+      const fresh = await collectLeaderSettlementBackupComponents(host); backupAction(stamp, codec, 'verify-ready-backup', started);
+      const snapshot = leaderSettlementBackupSnapshot(fresh);
+      if (canonicalJson(snapshot.selected) !== canonicalJson(bundle.selected) || canonicalJson(snapshot.components) !== canonicalJson(bundle.components)) return backupFail('changed');
+      backupAction(stamp, codec, 'verify-ready-backup', started); backupFile(reference);
+      const verified: LeaderReadyBackupVerifiedData = Object.freeze({ type: 'leader-ready-backup-verified-data' });
+      leaderBackupVerified.set(verified, { host, stamp, bundle });
+      const resource: LeaderBackupResource = { close: async () => { leaderBackupVerified.delete(verified); state.backupResources?.delete(resource); } };
+      state.backupResources!.add(resource); file.phase = 'verified'; return verified;
+    } finally { bytes?.fill(0); }
+  });
+}
+/** Presentation only. Neither phase nor platform is readiness or financial authority. */
+export function leaderReadyBackupFileView(reference: LeaderReadyBackupFile): Readonly<{ phase: BackupFilePhase; platform: 'browser' | 'desktop' | null }> {
+  const file = backupFile(reference, false); return Object.freeze({ phase: file.phase, platform: file.flow ? readyBackupFilePlatform(file.flow) : null });
+}
+function closeBackupFile(file: BackupFile): Promise<void> {
+  if (file.closing) return file.closing;
+  let resolve!: () => void, reject!: (error: unknown) => void;
+  file.closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); file.closed = true; file.phase = 'closed';
+  const cleanup: unknown[] = [];
+  try { file.controller.abort(); } catch (error) { cleanup.push(error); }
+  void (async () => {
+    await file.setup;
+    await Promise.allSettled([...file.jobs]);
+    if (file.flow) try { await closeReadyBackupFileFlow(file.flow); } catch (error) { cleanup.push(error); }
+    delete file.proof; delete file.bundle; file.stamp.state.backupResources?.delete(file);
+    if (file.failures.length || cleanup.length) throw new AggregateError([...file.failures, ...cleanup], 'Backup file operation or retirement failed.');
+  })().then(resolve, reject); return file.closing;
+}
+
+export function closeLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Promise<void> {
+  const file = leaderBackupFiles.get(reference); if (!file) return Promise.reject(new NativeSettlementBackupRefusal('file_required'));
+  return closeBackupFile(file);
 }
