@@ -262,7 +262,8 @@ import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
 import { NativeSwapSession } from './native-swap-session';
 import { readNativeSwapSourcePolicy } from './native-swap-policy';
-import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff, type NativeSwapDraft } from './native-swap-intent';
+import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
 import { RefreshIconButton, ScanProgressBanner } from './routes/misc';
@@ -818,14 +819,30 @@ function App() {
     nativeRetirement.current = terminal; void terminal.catch(() => {}); return terminal;
   };
   const [nativeManager, setNativeManager] = useState<NativeSwapSession | null>(null);
-  const [nativeDraft, setNativeDraft] = useState<NativeSwapDraft>(emptyNativeSwapDraft);
-  const nativeDraftRef = useRef(nativeDraft); nativeDraftRef.current = nativeDraft;
+  const [nativeDraftState, setNativeDraftState] = useState(initialNativeDraftState);
+  const nativeDraftRef = useRef(nativeDraftState);
+  const writeNativeDraft = (next: NativeSwapDraftState) => { nativeDraftRef.current = next; setNativeDraftState(next); };
+  const nativeManagerOwner = useRef<NativeSwapContextOwner | null>(null);
+  const nativeUnlockOwner = useRef<NativeSwapContextOwner | null>(null);
+  const nativeResolvedRef = useRef(backendSelectionResolved); nativeResolvedRef.current = backendSelectionResolved;
+  const [nativeRouting, setNativeRouting] = useState(() => ({ backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() }));
+  const nativeScopeNow = (): NativeSwapDraftScope | null => {
+    const state = walletStateRef.current;
+    return nativeResolvedRef.current && state && state.kind !== 'empty' ? { fingerprint: state.keystore.fingerprint, backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() } : null;
+  };
+  // Public identity is not custody. Locked context reads never call getUnlocked().
+  const nativeOwnerNow = (): NativeSwapContextOwner => {
+    const state = walletStateRef.current;
+    return { wallet: state?.kind === 'unlocked' ? state.wallet : null, generation: walletKeystore.captureSessionGeneration(), fingerprint: state && state.kind !== 'empty' ? state.keystore.fingerprint : null,
+      backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration(), resolved: nativeResolvedRef.current };
+  };
+  const nativeTransferOrigin = useRef<{ id: string; snapshot: NativeSwapDraftState } | null>(null);
   const nativeUnlockEpoch = useRef(0), nativeTransferRead = useRef(false);
   const nativeUnlockAbort = useRef<AbortController | null>(null), nativeAppAlive = useRef(true);
   const nativeUnlockIntent = useRef<string | null>(null);
   const cancelNativeUnlock = () => {
     nativeUnlockEpoch.current++;
-    const pending = nativeUnlockAbort.current, intent = nativeUnlockIntent.current; nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; pending?.abort();
+    const pending = nativeUnlockAbort.current, intent = nativeUnlockIntent.current; nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; pending?.abort();
     if (pending && intent && new URL(window.location.href).searchParams.get('nativeIntent') === intent) {
       nativeTransferRead.current = true;
       const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
@@ -838,23 +855,61 @@ function App() {
     return () => { nativeAppAlive.current = false; cancelNativeUnlock(); window.removeEventListener('blur', cancelNativeUnlock); document.removeEventListener('visibilitychange', hidden); };
   }, []);
   const nativeWallet = walletState?.kind === 'unlocked' ? walletState.wallet : null;
-  const nativeBackendEpoch = api.getBackendGeneration();
-  const nativePublicContext = useRef<{ fingerprint: string; backend: string; style: string; epoch: number } | null>(null);
-  useEffect(() => {
-    cancelNativeUnlock();
-    if (nativeWallet) {
-      const next = { fingerprint: nativeWallet.fingerprint, backend: api.getBaseUrl(), style: api.getWalletApiStyle(), epoch: nativeBackendEpoch }, prior = nativePublicContext.current;
-      if (prior && (prior.fingerprint !== next.fingerprint || prior.backend !== next.backend || prior.style !== next.style || prior.epoch !== next.epoch)) setNativeDraft(emptyNativeSwapDraft());
-      nativePublicContext.current = next;
-    }
-    const old = nativeManagerRef.current; nativeManagerRef.current = null; setNativeManager(null);
-    if (old) void retireNativeManager(old).catch(() => {});
-    return () => {
-      cancelNativeUnlock();
-      const held = nativeManagerRef.current; nativeManagerRef.current = null;
-      if (held) void retireNativeManager(held).catch(() => {});
+  const detachNativeManager = (manager: NativeSwapSession, owner: NativeSwapContextOwner) => {
+    if (nativeManagerRef.current !== manager || !nativeManagerOwner.current || !sameNativeContextOwner(nativeManagerOwner.current, owner)) return;
+    nativeManagerRef.current = null; nativeManagerOwner.current = null; setNativeManager(null);
+    void retireNativeManager(manager).catch(() => {});
+  };
+  const reconcileNativeContext = () => {
+    const scope = nativeScopeNow(), next = reconcileNativeDraftState(nativeDraftRef.current, scope);
+    if (next !== nativeDraftRef.current) writeNativeDraft(next);
+    const current = nativeOwnerNow(), pending = nativeUnlockOwner.current;
+    if (pending && !sameNativeContextOwner(pending, current)) cancelNativeUnlock();
+    const held = nativeManagerRef.current, owner = nativeManagerOwner.current;
+    if (held && owner && !sameNativeContextOwner(owner, current)) detachNativeManager(held, owner);
+    const id = new URL(window.location.href).searchParams.get('nativeIntent');
+    if (id && scope && !nativeTransferOrigin.current) nativeTransferOrigin.current = { id, snapshot: nativeDraftRef.current };
+  };
+  useLayoutEffect(() => {
+    const changed = () => {
+      reconcileNativeContext();
+      setNativeRouting({ backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() });
     };
-  }, [nativeWallet, backendSelectionResolved, nativeBackendEpoch]);
+    const unsubscribe = api.subscribeBackendChanges(changed);
+    changed(); // Subscribe before capture, including changes during setup.
+    return unsubscribe;
+  }, []);
+  useLayoutEffect(() => {
+    reconcileNativeContext();
+    const owner = nativeOwnerNow();
+    return () => {
+      if (nativeUnlockOwner.current && sameNativeContextOwner(nativeUnlockOwner.current, owner)) cancelNativeUnlock();
+      const held = nativeManagerRef.current;
+      if (held) detachNativeManager(held, owner);
+    };
+  }, [nativeWallet, backendSelectionResolved, nativeRouting]);
+  useLayoutEffect(() => () => {
+    const held = nativeManagerRef.current, owner = nativeManagerOwner.current;
+    if (held && owner) detachNativeManager(held, owner);
+  }, []);
+  const renderedNativeScope = nativeScopeNow();
+  const nativeDraft = sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope) ? nativeDraftState.draft : initialNativeDraftState().draft;
+  const patchNativeDraft = (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => {
+    reconcileNativeContext();
+    const current = nativeScopeNow();
+    if (!scope || !current || !sameNativeDraftScope(scope, current)) return;
+    writeNativeDraft(patchNativeDraftState(nativeDraftRef.current, current, patch));
+  };
+  const captureNativeDraft = () => {
+    reconcileNativeContext();
+    const scope = nativeScopeNow();
+    if (!scope || !sameNativeDraftScope(renderedNativeScope, scope)) throw Error('The public draft context changed. Review the current fields.');
+    return { scope, snapshot: nativeDraftRef.current };
+  };
+  const assertNativeDraft = (captured: ReturnType<typeof captureNativeDraft>) => {
+    const scope = nativeScopeNow();
+    if (!scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, captured.snapshot, scope)) throw Error('The public draft changed while this action was pending. Review it again.');
+  };
   const nativeCurrentWallet = () => {
     const state = walletStateRef.current;
     if (!backendSelectionResolved || state?.kind !== 'unlocked' || walletKeystore.getUnlocked() !== state.wallet) throw new Error('Unlock this wallet and resolve the selected backend before continuing.');
@@ -862,19 +917,19 @@ function App() {
   };
   const ensureNativeManager = async () => {
     if (nativeUnlockAbort.current) throw new Error('Finish or cancel the pending native wallet unlock before opening a session.');
-    const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    const wallet = nativeCurrentWallet(), owner = nativeOwnerNow(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     const existing = nativeManagerRef.current;
-    if (existing && !existing.view().closed) return existing;
+    if (existing && nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !existing.view().closed) return existing;
     if (existing) await retireNativeManager(existing);
     if (nativeRetirement.current) await nativeRetirement.current;
-    if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The wallet or backend changed. Reopen the native swap view.');
+    if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The wallet or backend changed. Reopen the native swap view.');
     if (nativeUnlockAbort.current) throw new Error('A native wallet unlock started while session acquisition was pending.');
     const acquired = nativeManagerRef.current;
     if (acquired && acquired !== existing) {
-      if (!acquired.view().closed) return acquired;
+      if (nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !acquired.view().closed) return acquired;
       throw new Error('A replacement native session closed while acquisition was pending. Review the current state.');
     }
-    const manager = new NativeSwapSession(wallet); nativeManagerRef.current = manager; setNativeManager(manager); return manager;
+    const manager = new NativeSwapSession(wallet); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
   };
   const openNativeView = async () => { await ensureNativeManager(); await router.navigate('swap/native/my-offers'); };
   const unlockNativeWallet = async (password: string) => {
@@ -885,7 +940,8 @@ function App() {
     if (origin.kind === 'unlocked' ? originActual !== origin.wallet : originActual !== null) throw new Error('The actual wallet changed before native full unlock.');
     cancelNativeUnlock();
     const controller = new AbortController(), intentAtStart = new URL(window.location.href).searchParams.get('nativeIntent');
-    nativeUnlockAbort.current = controller; nativeUnlockIntent.current = intentAtStart;
+    const originOwner = nativeOwnerNow();
+    nativeUnlockAbort.current = controller; nativeUnlockIntent.current = intentAtStart; nativeUnlockOwner.current = originOwner;
     const token = ++nativeUnlockEpoch.current, selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     const check = () => {
       // The genuine permit checks cold cached-null custody and resources before
@@ -916,22 +972,21 @@ function App() {
       if (Number.isFinite(capturedExpiry)) unlocked.sessionExpiresAtMs = Math.min(unlocked.sessionExpiresAtMs ?? Infinity, capturedExpiry);
       const continuation = nativeAppAlive.current && walletStateRef.current === origin && !controller.signal.aborted && token === nativeUnlockEpoch.current && selected.current() && api.getBackendGeneration() === epoch && api.getWalletApiStyle() === style;
       const ownsPresentation = nativeAppAlive.current && walletStateRef.current === origin && token === nativeUnlockEpoch.current;
-      if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; }
+      if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; }
       if (nativeAppAlive.current && walletStateRef.current === origin && walletKeystore.captureSessionGeneration() === generation) {
         const adopted: WalletState = { kind: 'unlocked', keystore: origin.keystore, wallet: unlocked };
         walletStateRef.current = adopted; setWalletState(adopted);
-        const retiring = nativeManagerRef.current; if (retiring) void retireNativeManager(retiring).catch(() => {});
-        nativeManagerRef.current = null; setNativeManager(null);
+        const retiring = nativeManagerRef.current; if (retiring) detachNativeManager(retiring, originOwner);
       }
       if (!continuation) {
         if (ownsPresentation && new URL(window.location.href).searchParams.get('nativeIntent') === intentAtStart) {
           nativeTransferRead.current = true;
           const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
-          setNativeDraft(emptyNativeSwapDraft());
+          const scope = nativeScopeNow(); if (scope) writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, initialNativeDraftState().draft));
         }
         throw new Error('Wallet unlock completed; the native continuation was canceled. Review the current wallet before choosing another action.');
       }
-    } finally { if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; } controller.abort(); }
+    } finally { if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; } controller.abort(); }
   };
   const readNativeBackendChoice = async () => {
     const saved = await readBackendConfig(storage);
@@ -946,33 +1001,46 @@ function App() {
     if (!ACTION_POPUP) return;
     const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     if (nativeManagerRef.current?.view().maker) throw new Error('An original native actor cannot be transferred to another surface.');
-    const chosenAt = await readNativeBackendChoice();
+    const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
+    const chosenAt = await readNativeBackendChoice(); assertNativeDraft(captured);
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
     const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
-      backendChosenAt: chosenAt, expiresAtMs: Date.now() + 300000, action: 'draft', savedId: null, draft: nativeDraftRef.current }, Date.now());
+      backendChosenAt: chosenAt, expiresAtMs, action: 'draft', savedId: null, draft }, Date.now());
     const id = crypto.randomUUID();
-    await writeNativeSwapIntent(sessionStorage, id, intent, Date.now());
+    await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); assertNativeDraft(captured);
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The wallet or backend changed before opening the persistent surface.'); }
     // Native entry transfers public preferences only, never the scoped signing handoff.
-    const confirmedChoice = await readNativeBackendChoice();
+    const confirmedChoice = await readNativeBackendChoice(); assertNativeDraft(captured);
     if (confirmedChoice !== chosenAt || nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The saved backend changed before opening the public draft.'); }
-    await chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?ctx=tab&nativeIntent=${id}`) }); window.close();
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?ctx=tab&nativeIntent=${id}`) });
+    assertNativeDraft(captured);
+    if (nativeCurrentWallet() !== wallet || !selected.current()) throw Error('The source context changed while opening the persistent surface. Review the target independently.');
+    window.close();
   };
   useEffect(() => {
     if (!nativeWallet || !backendSelectionResolved || nativeTransferRead.current) return;
     const id = new URL(window.location.href).searchParams.get('nativeIntent');
     if (!id) return; nativeTransferRead.current = true;
     if (!/^[0-9a-f-]{36}$/.test(id)) return;
+    const baseline = nativeTransferOrigin.current;
+    if (!baseline || baseline.id !== id) return;
+    const captured = { scope: baseline.snapshot.scope, snapshot: baseline.snapshot };
+    const targetScope = captured.scope; if (!targetScope) return;
+    const currentDraft = () => { const scope = nativeScopeNow(); return Boolean(scope && nativeDraftSnapshotCurrent(nativeDraftRef.current, captured.snapshot, scope)); };
     let canceled = false; const selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     void (async () => {
       const text = await readNativeSwapHandoff(sessionStorage, id);
-      if (canceled || !text || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      if (canceled || !currentDraft() || !text || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
       const chosenAt = await readNativeBackendChoice();
-      if (canceled || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      if (canceled || !currentDraft() || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
       const intent = readNativeSwapIntent(text, { fingerprint: nativeWallet.fingerprint, backendUrl: selected.url, apiStyle: style, backendChosenAt: chosenAt }, Date.now());
       const confirmedChoice = await readNativeBackendChoice();
-      if (canceled || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
-      setNativeDraft(intent.draft); await router.navigate('swap/native/my-offers');
+      if (canceled || !currentDraft() || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      const adopted = replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft);
+      writeNativeDraft(adopted); await router.navigate('swap/native/my-offers');
+      const scope = nativeScopeNow();
+      if (canceled || !scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, adopted, scope) || nativeCurrentWallet() !== nativeWallet || !selected.current()) return;
+      if (new URL(window.location.href).searchParams.get('nativeIntent') !== id) return;
       const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
     })().catch(() => { /* A public transfer refusal never opens an actor or adopts custody. */ });
     return () => { canceled = true; };
@@ -2794,14 +2862,15 @@ function App() {
           ),
           swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current} onOpenPeerToPeer={openNativeView}
             nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapSourcePolicy().historicalRecovery === 'available',
-              recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
+              recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, draftScope: renderedNativeScope, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
               availability: ACTION_POPUP ? { state: 'needs-persistent-window' } : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? { state: 'needs-full-unlock' }
                 : { state: readNativeSwapSourcePolicy().makerAuthoring === 'available' ? 'ready' : 'unavailable' },
-              onDraftChange: setNativeDraft, onInitialize: async () => {
-                const wallet = nativeCurrentWallet();
+              onDraftPatch: patchNativeDraft, onInitialize: async () => {
+                const wallet = nativeCurrentWallet(), owner = nativeOwnerNow();
                 if (ACTION_POPUP || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64) throw new Error('Open a persistent surface and unlock this wallet fully before initializing.');
-                const draft = nativeSwapDraft(nativeDraftRef.current), proposal = nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
-                if (nativeCurrentWallet() !== wallet) throw new Error('The wallet changed before native initialization.');
+                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), proposal = nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
+                assertNativeDraft(captured);
+                if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
                 await manager.initializeMaker(proposal, draft.relays);
               }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
               onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },

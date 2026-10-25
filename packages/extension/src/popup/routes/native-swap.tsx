@@ -3,6 +3,7 @@ import { Button, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSett
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeSwapProposal, type NativeSwapDraft } from '../native-swap-intent';
+import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
@@ -14,7 +15,8 @@ export interface NativeSwapRouteProps {
  readonly recoveryOpeningReason: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
  readonly walletExpiryMs?: number;
  readonly backendLabel: string;
- readonly onDraftChange: (draft: NativeSwapDraft) => void;
+ readonly draftScope: NativeSwapDraftScope | null;
+ readonly onDraftPatch: (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => void;
  readonly onLoadRecoveries: () => Promise<void>;
  readonly onInitialize: () => Promise<void>;
  readonly onFullUnlock: (password: string) => Promise<void>;
@@ -89,8 +91,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   onCreateStore: invoke(manager => manager.createStore()), onStopLocalOffer: invoke(manager => manager.stopLocalOffer()), onCloseView: closeView,
  };
  const section = route.current.split('/')[2] ?? 'my-offers';
- const edit = (key: keyof Omit<NativeSwapDraft, 'relays'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftChange(Object.freeze({ ...props.draft, [key]: value })); };
- const field = (key: keyof Omit<NativeSwapDraft, 'relays'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
+ const edit = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
+ const field = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
   <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
    onInput={event => edit(key, event.currentTarget.value)} style={{ boxSizing: 'border-box', width: '100%', minWidth: 0, padding: 10 }} /></label>;
  return <section data-testid="native-swap-route" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -124,7 +126,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('sendLtc', 'LTC to send')}{field('receiveWow', 'WOW to receive')}{field('feeLtc', 'LTC fee rate, sat/vB (up to 3 decimal places)')}{field('feeWow', 'WOW fee, WOW per 1000 bytes')}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one WSS URL per line (1 to 3)
      <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}
-      onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftChange(Object.freeze({ ...props.draft, relays: Object.freeze(lines) })); }}
+      onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
       style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0 }} />
     </label>
     {draftError && <p role="status">{draftError}</p>}

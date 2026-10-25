@@ -81,6 +81,7 @@ export type WalletApiStyle = 'flat' | 'namespaced';
 export class ApiClient {
   protected baseUrl: string;
   private backendGeneration = 0;
+  private readonly backendListeners = new Set<() => void>();
   protected walletApiStyle: WalletApiStyle = 'flat';
 
   constructor(baseUrl: string = DEFAULT_API_BASE) {
@@ -92,8 +93,12 @@ export class ApiClient {
    *  the production default and can target staging, local, or a self-hosted
    *  backend. */
   setBaseUrl(baseUrl: string): void {
-    if (baseUrl !== this.baseUrl) this.backendGeneration++;
+    if (baseUrl === this.baseUrl) return;
+    // Revoke old-route authentication before any observer can use the new route.
+    setGlobalToken(null); setRejectedToken(null);
     this.baseUrl = baseUrl;
+    this.backendGeneration++;
+    this.notifyBackendChanges();
   }
 
   /** The configured backend base URL. Callers that must build an absolute URL
@@ -107,12 +112,32 @@ export class ApiClient {
   /** Select the wallet UTXO route dialect (see {@link WalletApiStyle}). Set
    *  once at startup when targeting a smirk-backend-core instance. */
   setWalletApiStyle(style: WalletApiStyle): void {
-    if (style !== this.walletApiStyle) this.backendGeneration++;
+    if (style === this.walletApiStyle) return;
+    setGlobalToken(null); setRejectedToken(null);
     this.walletApiStyle = style;
+    this.backendGeneration++;
+    this.notifyBackendChanges();
   }
 
   getWalletApiStyle(): WalletApiStyle {
     return this.walletApiStyle;
+  }
+
+  /** Synchronous readonly routing notification. Subscribers read the current tuple. */
+  subscribeBackendChanges(listener: () => void): () => void {
+    if (typeof listener !== 'function') throw new TypeError('Backend observer must be a function.');
+    this.backendListeners.add(listener);
+    return () => { this.backendListeners.delete(listener); };
+  }
+
+  private notifyBackendChanges(): void {
+    const failures: unknown[] = [];
+    for (const listener of [...this.backendListeners]) {
+      if (!this.backendListeners.has(listener)) continue;
+      try { listener(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures,
+      'Backend configuration changed, but observation failed. The change was not rolled back.');
   }
 
   /** Install the session token (or clear it with `null`). A new token is

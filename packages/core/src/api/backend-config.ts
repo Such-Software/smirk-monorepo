@@ -53,9 +53,13 @@ export function applyBackendConfig(cfg: {
   url: string;
   apiStyle: WalletApiStyle;
 }): void {
-  api.setBaseUrl(cfg.url);
-  api.setWalletApiStyle(cfg.apiStyle);
+  const failures: unknown[] = [];
+  // Observer failure cannot leave a compound configuration half applied.
+  try { api.setBaseUrl(cfg.url); } catch (error) { failures.push(error); }
+  try { api.setWalletApiStyle(cfg.apiStyle); } catch (error) { failures.push(error); }
   api.setAccessToken(null);
+  if (failures.length) throw new AggregateError(failures,
+    'Backend configuration changed, but observation failed. The change was not rolled back.');
 }
 
 /** The backend a context should be talking to, and whether the user chose it. */
