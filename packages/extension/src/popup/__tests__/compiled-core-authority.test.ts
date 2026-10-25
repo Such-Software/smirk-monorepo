@@ -175,7 +175,7 @@ console.log(JSON.stringify({ok:true,scope:'controlled actual private cleanup fun
 `;
     const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,
       format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
-      external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'test-private-retirement-access',setup(builder){
+      external:['@smirk/internal/protocol-owner-wasm','@smirk/internal/native-swap-product-config'],plugins:[{name:'test-private-retirement-access',setup(builder){
         builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
           assert.equal(args.path,source);
           // Test compilation alone exposes the actual helper; the shipped source has no such export.

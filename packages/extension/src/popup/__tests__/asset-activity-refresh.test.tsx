@@ -213,6 +213,9 @@ test('render after an A-B-A backend transition starts a fresh owner and rejects 
   api.setBaseUrl('https://activity.test.invalid/api/v1');
   reads = async () => response(106, 'bb'.repeat(32));
   show(); await tick();
+  assert.equal(historyCalls, 1, 'A changed backend must not start activity reads with retired authentication');
+  api.setAccessToken(crypto.randomUUID());
+  show(); await tick();
   late.resolve(response(999)); await tick();
   assert.equal(historyCalls, 2);
   assert.match(root.textContent, /bbbbbb/);
