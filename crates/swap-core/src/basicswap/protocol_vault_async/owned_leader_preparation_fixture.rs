@@ -24,6 +24,7 @@ const PUBLIC: &[u8] = include_bytes!(concat!(
     "/tests/fixtures/basicswap-verification/public-fixture.bin"
 ));
 type OutboxStore = FencedOutboxStore<FakeStore>;
+type ObservationHook = (usize, Box<dyn FnOnce()>);
 struct Lifetime {
     binding: OwnedStoreBinding,
     store: OutboxStore,
@@ -34,7 +35,7 @@ struct Lifetime {
     initialized: Cell<bool>,
     observations: Cell<usize>,
     messaging_deadline: Cell<u64>,
-    observe_hook: RefCell<Option<(usize, Box<dyn FnOnce()>)>>,
+    observe_hook: RefCell<Option<ObservationHook>>,
 }
 impl OwnerContext for Lifetime {
     fn observe(&self) -> b::Result<OwnerObservation> {
@@ -155,6 +156,7 @@ fn bid_frames_with(offer: &[u8], ack: &[u8], now: u64, signer: &SecretKey, chang
     let sender = taker();
     bid_frames_changed(offer, ack, now, PeerFrameSource { sender: &sender, signer, sent: now }, change, |_| {})
 }
+#[derive(Clone, Copy)]
 struct PeerFrameSource<'a> { sender: &'a SecretKey, signer: &'a SecretKey, sent: u64 }
 fn bid_frames_changed(offer: &[u8], ack: &[u8], now: u64, source: PeerFrameSource<'_>, change: impl FnOnce(&mut Bid), mut change_split: impl FnMut(&mut Split)) -> b::Result<Vec<Vec<u8>>> {
     let received = b::receive(offer, &discovery(), now)?;
