@@ -262,6 +262,18 @@ async function preparePage(state, phase) {
   phase.pageUrl = `${phase.origin}/${NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH}?phase=${phase.name}`;
   await tracked(phase, () => page.goto(phase.pageUrl)); current(state, phase);
   if (page.url() !== phase.pageUrl || phase.violation) throw failure('navigation');
+  await tracked(phase, () => page.bringToFront()); current(state, phase);
+  await tracked(phase, async () => {
+    let ready;
+    try {
+      ready = await page.waitForFunction(() => document.visibilityState === 'visible' && document.hasFocus(), undefined, { timeout: START_MS });
+      current(state, phase);
+    } finally {
+      if (ready) try { await ready.dispose(); }
+      catch (error) { if (phase.closing) phase.cleanupErrors.push(error); throw error; }
+    }
+  }); current(state, phase);
+  if (page.url() !== phase.pageUrl || phase.violation) throw failure('navigation');
   return page;
 }
 async function runPhase(state, name, work, observeTerminal) {

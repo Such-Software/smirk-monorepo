@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 const sourceUrl = new URL('../lib/native-settlement-recovery-browser.mjs', import.meta.url);
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 const turn = () => new Promise(resolve => setImmediate(resolve));
@@ -29,6 +30,23 @@ function model(api) {
     const page = new EventEmitter(); let url = 'about:blank'; const frame = { url: () => url };
     page.url = () => url; page.mainFrame = () => frame;
     page.goto = async value => { assert.ok(state.http && state.ws, 'application denial must precede navigation'); url = value; page.emit('framenavigated', frame); };
+    page.bringToFront = async () => {
+      assert.match(url, /recovery\.html\?phase=(import|verify)$/); state.activationEntered = true;
+      if (state.activationGate) await state.activationGate.promise;
+      if (state.activationReject) throw Error('PRIVATE_CANARY activation');
+      state.activated = true;
+    };
+    page.waitForFunction = async (predicate, argument, options) => {
+      assert.equal(state.activated, true); assert.equal(argument, undefined); assert.equal(options.timeout, 10_000);
+      const evaluate = (visibility, focus) => runInNewContext(`(${predicate.toString()})()`, { document: { visibilityState: visibility, hasFocus: () => focus } });
+      assert.equal(evaluate('hidden', true), false); assert.equal(evaluate('visible', false), false); assert.equal(evaluate('visible', true), true);
+      state.readinessEntered = true; if (state.readinessGate) await state.readinessGate.promise;
+      if (state.readinessReject) throw Error('PRIVATE_CANARY readiness');
+      return { dispose: async () => { state.disposeEntered = true; state.disposed = (state.disposed ?? 0) + 1;
+        if (state.disposeGate) await state.disposeGate.promise;
+        if (state.disposeReject) throw Error('PRIVATE_CANARY handle disposal');
+      } };
+    };
     page.close = async () => {};
     const context = new EventEmitter(); context.setDefaultTimeout = () => {};
     context.route = async (_all, handler) => { state.http = handler; };
@@ -363,5 +381,66 @@ test('an undefined caught primary cannot be replaced by a later branded cleanup 
     let caught; try { await owner.runPhase('import', async () => { throw undefined; }, m.observe); } catch (error) { caught = error; }
     assert.deepEqual(f.api.nativeSettlementRecoveryBrowserRefusal(caught), { stage: 'phase-retired', wrapperStage: 'phase-retired' });
     assert.equal(m.state.receipts[0].ok, false);
+  } finally { await f.close(); }
+});
+
+
+test('trusted work follows actual activation, visible focus readiness and handle disposal', async () => {
+  const f = await privateSource(), m = model(f.api), activation = deferred(), readiness = deferred(), disposal = deferred(); let work = false;
+  try {
+    m.state.activationGate = activation; m.state.readinessGate = readiness; m.state.disposeGate = disposal;
+    const owner = await f.api.__create(m.options, m.ops);
+    const run = owner.runPhase('import', async () => { work = true; assert.equal(m.state.disposed, 1); }, m.observe);
+    await until(() => m.state.activationEntered); assert.equal(m.state.readinessEntered, undefined); assert.equal(work, false);
+    activation.resolve(); await until(() => m.state.readinessEntered); assert.equal(work, false);
+    readiness.resolve(); await until(() => m.state.disposeEntered); assert.equal(work, false);
+    disposal.resolve(); assert.equal((await run).ok, true); assert.equal(work, true); await owner.close();
+  } finally { activation.resolve(); readiness.resolve(); disposal.resolve(); await f.close(); }
+});
+
+test('rejected activation, readiness or handle disposal refuses before trusted work', async () => {
+  const f = await privateSource();
+  try {
+    for (const where of ['activationReject', 'readinessReject', 'disposeReject']) {
+      const m = model(f.api); m.state[where] = true; let work = false;
+      const owner = await f.api.__create(m.options, m.ops);
+      await assert.rejects(owner.runPhase('import', async () => { work = true; }, m.observe), safeRefusal);
+      assert.equal(work, false); assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.alive, false);
+      assert.equal(m.state.disposed ?? 0, where === 'disposeReject' ? 1 : 0);
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+test('close joins held activation and never proceeds to readiness or trusted work', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred(); let work = false;
+  try {
+    m.state.activationGate = gate; const owner = await f.api.__create(m.options, m.ops);
+    const run = assert.rejects(owner.runPhase('import', async () => { work = true; }, m.observe), safeRefusal);
+    await until(() => m.state.activationEntered); let closed = false; const closing = owner.close().then(() => { closed = true; });
+    await turn(); assert.equal(closed, false); assert.equal(work, false); assert.ok(m.state.interrupt);
+    gate.resolve(); await closing; await run;
+    assert.equal(m.state.readinessEntered, undefined); assert.equal(work, false); assert.equal(m.state.interrupt, null);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test('late readiness handle is disposed before close resolves and its disposal failure is retained', async () => {
+  const f = await privateSource();
+  try {
+    for (const reject of [false, true]) {
+      const m = model(f.api), readiness = deferred(), disposal = deferred(); let work = false;
+      m.state.readinessGate = readiness; m.state.disposeGate = disposal; m.state.disposeReject = reject;
+      const owner = await f.api.__create(m.options, m.ops);
+      const run = assert.rejects(owner.runPhase('import', async () => { work = true; }, m.observe), safeRefusal);
+      await until(() => m.state.readinessEntered); let closed = false;
+      const rawClosing = owner.close();
+      const closing = reject ? assert.rejects(rawClosing, safeRefusal).then(() => { closed = true; }) : rawClosing.then(() => { closed = true; });
+      await turn(); assert.equal(closed, false); readiness.resolve(); await until(() => m.state.disposeEntered);
+      assert.equal(closed, false); assert.equal(m.state.disposed, 1); assert.ok(m.state.interrupt);
+      disposal.resolve(); await closing; await run;
+      assert.equal(m.state.disposed, 1); assert.equal(work, false); assert.equal(m.state.receipts[0].ok, false);
+      assert.equal(m.state.receipts[0].pendingTasks, 0); assert.equal(m.state.interrupt, null);
+      if (reject) await assert.rejects(owner.close(), safeRefusal);
+    }
   } finally { await f.close(); }
 });
