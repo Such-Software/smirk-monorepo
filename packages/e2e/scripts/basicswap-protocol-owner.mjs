@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { PUBLIC_PEER_LIMITS as PEER, PUBLIC_PEER_HOST_IMPORTS, validatePublicPeerJob, validatePublicPeerFrames, publicPeerCause } from './basicswap-owned-peer-worker.mjs';
+import { validateContinuationJob, validateContinuationResult, publicPeerCause as continuationPeerCause } from './basicswap-continuation-peer-worker.mjs';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -341,24 +342,40 @@ async function publicPeerModule(admitted) {
   if (Buffer.byteLength(moduleSource) > PEER.moduleBytes) throw peerError('bounds');
   return { moduleSource, moduleDigest32: sha256(moduleSource), wasm: new Uint8Array(admitted.wasm), wasmDigest32: sha256(admitted.wasm) };
 }
-async function createPublicPeerWith(captured, spawnWorker) {
+async function createPublicPeerWith(captured, spawnWorker, continuation = false) {
   const ready = peerDeferred(), exit = peerDeferred(), setup = peerDeferred(); let worker, pending, closed = false, failed, closing, ended = false, workerExitCode = null, retirementState = 'open', requests = 0;
   let initializationTimer, jobTimer, initializationElapsedMs; const started = performance.now(), jobs = [], retirementErrors = []; void ready.promise.catch(() => {});
   const stop = (stage, error) => {
     failed ??= peerError(stage, error === undefined ? [] : [error]); ready.reject(failed); pending?.reject(failed); pending = undefined;
     clearTimeout(initializationTimer); clearTimeout(jobTimer); void owner.close().catch(() => {});
   };
+  const send = async request => {
+    requests++; pending = { ...peerDeferred(), started: performance.now(), kind: request.kind }; const work = pending.promise;
+    jobTimer = setTimeout(() => stop('deadline'), PEER.jobMs);
+    try { worker.postMessage(request); } catch (error) { stop('post-message', error); }
+    try { return await work; } catch (error) { try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+  };
   const owner = Object.freeze({
     async bid(offer, ack, now, phase) {
       if (closed || failed || !worker || ended) throw failed ?? peerError('closed');
       if (pending) { stop('busy'); await owner.close(); throw peerError('busy'); }
       let request;
-      try { if (!publicPeerPhases.has(phase)) throw peerError('phase'); request = validatePublicPeerJob({ schema: 1, id: requests + 1, offer, ack, now }); }
+      try { if (continuation || !publicPeerPhases.has(phase)) throw peerError('phase'); request = validatePublicPeerJob({ schema: 1, id: requests + 1, offer, ack, now }); }
       catch (error) { stop(publicPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'arguments', error); try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
-      requests++; pending = { ...peerDeferred(), started: performance.now() }; const work = pending.promise;
-      jobTimer = setTimeout(() => stop('deadline'), PEER.jobMs);
-      try { worker.postMessage(request); } catch (error) { stop('post-message', error); }
-      try { return await work; } catch (error) { try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+      return send(request);
+    },
+    async continuation(value, phase) {
+      if (closed || failed || !worker || ended) throw failed ?? peerError('closed');
+      try {
+        if (!continuation || pending) throw peerError(pending ? 'busy' : 'phase');
+        const request = validateContinuationJob(value);
+        const expectedPhase = { connect: 'leader_connect', bid: 'leader_bid', msg3: 'continuation_msg3', public: 'continuation_msg3' }[request.kind];
+        if (phase !== expectedPhase || request.id !== requests + 1) throw peerError('sequence');
+        return await send(request);
+      } catch (error) {
+        stop(continuationPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'arguments', error);
+        try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error;
+      }
     },
     close() {
       if (closing) return closing;
@@ -395,29 +412,34 @@ async function createPublicPeerWith(captured, spawnWorker) {
         }
         if (value?.type === 'failure') {
           peerObject(value, ['schema','type','stage']);
-          const stages = ['encoding','bounds','identity','arguments','output','sequence','peer','exports','host-import','network','forbidden-import','deadline','unexpected'];
+          const stages = ['encoding','bounds','identity','arguments','output','sequence','peer','exports','host-import','network','forbidden-import','deadline','unexpected','closed'];
           if (value.schema !== 1 || !stages.includes(value.stage)) throw peerError('encoding'); stop(value.stage); return;
         }
-        peerObject(value, ['schema','type','id','frames','elapsedMs']);
-        if (value.schema !== 1 || value.type !== 'frames' || !pending || value.id !== requests || !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || value.elapsedMs >= PEER.jobMs || performance.now() - pending.started >= PEER.jobMs) throw peerError('sequence');
-        const frames = validatePublicPeerFrames(value.frames), completed = pending; pending = undefined; clearTimeout(jobTimer);
-        jobs.push(Object.freeze({ elapsedMs: value.elapsedMs, frameBytes: Object.freeze(frames.map(frame => frame.byteLength)) })); completed.resolve(frames);
-      } catch (error) { stop(publicPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'worker-response', error); }
+        peerObject(value, continuation ? ['schema','type','id','kind','result','elapsedMs'] : ['schema','type','id','frames','elapsedMs']);
+        if (value.schema !== 1 || value.type !== (continuation ? 'continuation' : 'frames') || !pending || value.id !== requests || !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || value.elapsedMs >= PEER.jobMs || performance.now() - pending.started >= PEER.jobMs) throw peerError('sequence');
+        if (continuation && value.kind !== pending.kind) throw peerError('sequence');
+        const result = continuation ? validateContinuationResult(value.kind, value.result) : validatePublicPeerFrames(value.frames), completed = pending;
+        pending = undefined; clearTimeout(jobTimer);
+        jobs.push(Object.freeze({ ...(continuation ? { kind: value.kind } : {}), elapsedMs: value.elapsedMs,
+          ...(value.kind === 'public' ? { packetBytes: Buffer.byteLength(result.packet), secondUseRefused: true } : { frameBytes: Object.freeze((Array.isArray(result) ? result : [result]).map(frame => frame.byteLength)) }) }));
+        completed.resolve(result);
+      } catch (error) { stop(publicPeerCause(error) ?? continuationPeerCause(error) ?? peerFailures.get(error)?.stage ?? 'worker-response', error); }
     });
     if (!closed) initializationTimer = setTimeout(() => stop('initialize-deadline'), PEER.initializeMs);
     setup.resolve(); if (closed) throw failed ?? peerError('closed');
     await ready.promise; return owner;
   } catch (error) { setup.resolve(); failed ??= error; try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
 }
-async function createPublicPeer(admitted) {
+async function createPublicPeer(admitted, continuation = false) {
   if (interrupted) throw peerError('closed');
   const captured = await publicPeerModule(admitted);
-  captured.workerSourceDigest32 = sha256(await bytes(fileURLToPath(new URL('./basicswap-owned-peer-worker.mjs', import.meta.url)), 64 * 1024));
+  const workerUrl = new URL(continuation ? './basicswap-continuation-peer-worker.mjs' : './basicswap-owned-peer-worker.mjs', import.meta.url);
+  captured.workerSourceDigest32 = sha256(await bytes(fileURLToPath(workerUrl), 64 * 1024));
   if (interrupted) throw peerError('closed');
-  return createPublicPeerWith(captured, workerData => new Worker(new URL('./basicswap-owned-peer-worker.mjs', import.meta.url), {
+  return createPublicPeerWith(captured, workerData => new Worker(workerUrl, {
     workerData, execArgv: [], argv: [], env: {}, stdout: true, stderr: true,
     resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 },
-  }));
+  }), continuation);
 }
 async function installPublicPeer(page, origin, tracker, peer, engineName) {
   await page.exposeBinding('__smirkOwnerPeerBid', async ({ frame }, offer, ack, now) => {
@@ -436,10 +458,38 @@ async function installPublicPeer(page, origin, tracker, peer, engineName) {
   page.once('close', () => { void peer.close().catch(() => {}); });
 }
 
-async function pageAt(context,origin,engineName,peer) {
+async function installContinuationPeer(page, origin, tracker, peer) {
+  const caseIdentity = Symbol('continuation case'); let currentCase = caseIdentity;
+  page.once('close', () => { currentCase = undefined; void peer.close().catch(() => {}); });
+  await page.exposeBinding('__smirkContinuationPeer', async ({ frame }, value) => {
+    const phase = tracker.snapshot().phase;
+    const current = () => currentCase === caseIdentity && !page.isClosed() && frame === page.mainFrame()
+      && page.url() === origin + '/' && frame.url() === origin + '/' && tracker.snapshot().phase === phase;
+    try {
+      if (!current()) throw peerError('frame');
+      // Only bounded public wire arrays cross the browser serialization boundary.
+      const kind = Object.getOwnPropertyDescriptors(value ?? {}).kind?.value;
+      peerObject(value, kind === 'connect' ? ['schema','id','kind','offer','now'] : kind === 'bid' ? ['schema','id','kind','ack','now']
+        : kind === 'msg3' ? ['schema','id','kind','frames','graphDigest32','destination20','now'] : ['schema','id','kind']);
+      const wire = bytes => {
+        if (!Array.isArray(bytes) || !bytes.length || bytes.length > PEER.frameBytes || bytes.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) throw peerError('bounds');
+        return Uint8Array.from(bytes);
+      };
+      const request = { ...value };
+      if (request.kind === 'connect') request.offer = wire(request.offer);
+      if (request.kind === 'bid') request.ack = wire(request.ack);
+      if (request.kind === 'msg3') { if (!Array.isArray(request.frames) || request.frames.length !== 5) throw peerError('bounds'); request.frames = request.frames.map(wire); }
+      const result = await peer.continuation(request, phase);
+      if (!current()) throw peerError('frame');
+      return result instanceof Uint8Array ? Array.from(result) : Array.isArray(result) ? result.map(frame => Array.from(frame)) : result;
+    } catch (error) { currentCase = undefined; try { await peer.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
+  });
+}
+
+async function pageAt(context,origin,engineName,peer,continuationPeer=false) {
   let blocked=0;
   await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
-  const page=await context.newPage();const phaseTracker=await installOwnerPhaseSink(page,engineName);if(peer)await installPublicPeer(page,origin,phaseTracker,peer,engineName);await page.goto(origin);await page.bringToFront();
+  const page=await context.newPage();const phaseTracker=await installOwnerPhaseSink(page,engineName);if(peer){if(continuationPeer)await installContinuationPeer(page,origin,phaseTracker,peer);else await installPublicPeer(page,origin,phaseTracker,peer,engineName);}await page.goto(origin);await page.bringToFront();
   await bounded(page.waitForFunction(()=>!!globalThis.protocolOwnerFixture),'owner module ready');
   return {page,blocked:()=>blocked,phaseTracker};
 }
@@ -552,7 +602,7 @@ export function admitRecoveryPublic(value) {
 }
 
 export const recoveryScenarios=Object.freeze(['recovery-ready','recovery-pending-readback','recovery-ready-readback','recovery-prepared-readback','recovery-before-ready']);
-export const continuationScenarios=Object.freeze(['complete','completion-expiry','result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion']);
+export const continuationScenarios=Object.freeze(['complete','completion-expiry','result-expiry','cached-result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion']);
 export async function main(args=process.argv.slice(2)) {
   const options=admit(args), execution=ownerExecutionPlan(options);
   if(process.platform!=='linux')throw new Error('Owner real-browser qualification requires headless Linux.');
@@ -567,9 +617,10 @@ export async function main(args=process.argv.slice(2)) {
     for(const name of execution.browsers) for(const scenario of execution.scenarios) {
       let result;
       await preserveOwnerRetirement(capture=>withProfile(engine(name),async(context,restart)=>capture(async()=>{
-        const publicPeer=options.leaderPreparation&&!options.continuation?await createPublicPeer(admitted):undefined;
+        const continuationPeer=!!options.continuation&&!options.recovery;
+        const publicPeer=continuationPeer||options.leaderPreparation&&!options.continuation?await createPublicPeer(admitted,continuationPeer):undefined;
         await withPublicPeerFinalization(publicPeer,async()=>{
-        const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
+        const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer,continuationPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
         let properties;
         if(options.recovery){
@@ -605,7 +656,7 @@ export async function main(args=process.argv.slice(2)) {
           automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
         },async()=>{
           assert.deepEqual((await artifacts(options.pkg,options.walletPkg)).manifest,admitted.manifest,'Public peer artifacts changed.');
-          if(sha256(await bytes(fileURLToPath(new URL('./basicswap-owned-peer-worker.mjs',import.meta.url)),64*1024))!==publicPeer.metadata().workerSourceDigest32)throw peerError('artifact');
+          if(sha256(await bytes(fileURLToPath(new URL(continuationPeer?'./basicswap-continuation-peer-worker.mjs':'./basicswap-owned-peer-worker.mjs',import.meta.url)),64*1024))!==publicPeer.metadata().workerSourceDigest32)throw peerError('artifact');
         });
         if(result&&publicPeer)result.publicPeer=publicPeer.metadata();
       })));

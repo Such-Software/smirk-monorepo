@@ -299,7 +299,7 @@ const promptTurn=()=>new Promise(resolve=>setImmediate(resolve));
 
 test('actual prompt helper observes immediate rejection before consent and retains undefined causes',async()=>{
  const {awaitOwnerConsent}=await promptFixture();
- for(const cause of [Object.freeze({cause:'clock'}),undefined]){
+ for(const cause of [Object.freeze({cause:'clock'}),undefined,false]){
   let consentCalls=0,caught=false;
   try{await awaitOwnerConsent(Promise.reject(cause),async()=>{consentCalls++;});}
   catch(error){caught=true;assert.equal(error,cause);}
@@ -352,9 +352,9 @@ async function privatePeerSource(){
  const sourcePath=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url));
  let source=await readFile(sourcePath,'utf8');
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
- for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
+ for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
- await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
+ await writeFile(path,source+'\nexport {withPublicPeerFinalization as __finalize,publicPeerModule as __module,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
 }
 const peerHash=value=>createHash('sha256').update(value).digest('hex');
@@ -498,7 +498,7 @@ test('close during worker acquisition owns the late worker and waits both termin
 test('actual case finalizer preserves exact first ceremony cause and joins both cleanup failures',async()=>{
  const f=await privatePeerSource();
  try{
-  for(const primary of [Object.freeze({cause:'clock'}),undefined]){
+  for(const primary of [Object.freeze({cause:'clock'}),undefined,false]){
    const terminal=promptDeferred(),closeCause=Object.freeze({cause:'close'}),artifactCause=Object.freeze({cause:'artifact'});
    let closeCalled=false,recheckCalled=false,exposed=false;
    const peer={close(){closeCalled=true;return terminal.promise;},assertHealthy(){}};
@@ -620,4 +620,92 @@ test('fixture cleanup-only failure records diagnostics and rethrows exact falsy 
  let caught=false;try{fixture.retainContinuationCleanup([undefined,false]);}catch(error){caught=true;assert.equal(error,undefined);}assert.equal(caught,true);
  assert.deepEqual(fixture.inspect().snapshot,{firstSubcause:'unknown',cleanupFailed:true});assert.equal(fixture.inspect().record.primary,undefined);assert.deepEqual(fixture.inspect().record.cleanup,[undefined,false]);
  fixture.seed(false);fixture.retainContinuationCleanup([null]);assert.equal(fixture.inspect().record.primary,false);assert.deepEqual(fixture.inspect().record.cleanup,[null]);assert.equal(fixture.inspect().snapshot.cleanupFailed,true);
+});
+
+async function openContinuationPeer(api){const captured=inertPeerCapture(),worker=new InertPeerWorker(captured),opening=api.__createPeer(captured,()=>worker,true);worker.ready();return {owner:await opening,worker};}
+const continuationJobs=()=>[
+ {schema:1,id:1,kind:'connect',offer:new Uint8Array([1]),now:'100'},
+ {schema:1,id:2,kind:'bid',ack:new Uint8Array([2]),now:'100'},
+ {schema:1,id:3,kind:'msg3',frames:Array.from({length:5},()=>new Uint8Array([3])),graphDigest32:'1'.repeat(64),destination20:'2'.repeat(40),now:'100'},
+ {schema:1,id:4,kind:'public'},
+];
+const continuationPhase=kind=>({connect:'leader_connect',bid:'leader_bid',msg3:'continuation_msg3',public:'continuation_msg3'})[kind];
+function continuationReply(worker,job,changes={}){
+ const result=job.kind==='public'?{packet:'{"public":true}',secondUseRefused:true}:job.kind==='bid'?Array.from({length:5},()=>new Uint8Array([4])):new Uint8Array([4]);
+ worker.emit('message',{schema:1,type:'continuation',id:job.id,kind:job.kind,result,elapsedMs:1,...changes});
+}
+test('continuation parent claims fixed sequence and permits intentional partial-case retirement',async()=>{
+ const f=await privatePeerSource();try{
+  const {owner,worker}=await openContinuationPeer(f.api);
+  for(const job of continuationJobs()){const work=owner.continuation(job,continuationPhase(job.kind));assert.equal(worker.messages.at(-1).id,job.id);continuationReply(worker,job);await work;}
+  assert.deepEqual(owner.metadata().jobs.map(row=>row.kind),['connect','bid','msg3','public']);assert.equal(owner.metadata().jobs.at(-1).secondUseRefused,true);
+  const closing=owner.close();worker.finish();await closing;
+  const partial=await openContinuationPeer(f.api),job=continuationJobs()[0],work=partial.owner.continuation(job,'leader_connect');continuationReply(partial.worker,job);await work;
+  const stop=partial.owner.close();partial.worker.finish();await stop;partial.owner.assertHealthy();
+ }finally{await f.close();}
+});
+test('continuation parent poisons overlap, out-of-order, wrong phase and late response before retry',async()=>{
+ const f=await privatePeerSource();try{
+  for(const mode of ['overlap','order','phase','late']){
+   const {owner,worker}=await openContinuationPeer(f.api),jobs=continuationJobs();let first,second;
+   if(mode==='order')first=assert.rejects(owner.continuation(jobs[1],'leader_bid'),safe);
+   else if(mode==='phase')first=assert.rejects(owner.continuation(jobs[0],'leader_bid'),safe);
+   else{const work=owner.continuation(jobs[0],'leader_connect');if(mode==='late'){continuationReply(worker,jobs[0]);await work;continuationReply(worker,jobs[0]);}else{first=assert.rejects(work,safe);second=assert.rejects(owner.continuation(jobs[0],'leader_connect'),safe);}}
+   await promptTurn();worker.finish();if(first)await first;if(second)await second;await assert.rejects(owner.continuation(jobs[0],'leader_connect'),safe);assert.ok(worker.messages.length<=1);
+  }
+ }finally{await f.close();}
+});
+test('continuation binding rechecks exact case page/frame/phase after awaited worker output',async()=>{
+ const f=await privatePeerSource();try{
+  for(const mode of ['foreign','phase','closed']){
+   const page=new EventEmitter(),frame={url:()=> 'http://127.0.0.1:12345/'};let binding,phase='leader_connect',closed=false,calls=0,closes=0;
+   page.mainFrame=()=>frame;page.url=frame.url;page.isClosed=()=>closed;page.exposeBinding=async(_name,callback)=>{binding=callback;};
+   const gate=promptDeferred(),peer={continuation:async()=>{calls++;return gate.promise;},close:async()=>{closes++;}};
+   await f.api.__installContinuationPeer(page,'http://127.0.0.1:12345',{snapshot:()=>({phase})},peer);
+   const denied=assert.rejects(binding({frame:mode==='foreign'?{}:frame},{schema:1,id:1,kind:'connect',offer:[1],now:'100'}),safe);
+   if(mode!=='foreign'){await promptTurn();if(mode==='phase')phase='leader_bid';else{closed=true;page.emit('close');}gate.resolve(new Uint8Array([1]));}
+   await denied;assert.equal(calls,mode==='foreign'?0:1);assert.ok(closes>=1);
+  }
+ }finally{await f.close();}
+});
+test('copy-expiry properties use separate actual purpose budgets and retain all existing scenarios',async()=>{
+ const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const declaration=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='continuationCopyExpiryOffset');assert.ok(declaration);
+ const output=ts.transpile(declaration.getText(tree).replace('export ',''),{target:ts.ScriptTarget.ES2022});
+ const offset=Function(output+';return continuationCopyExpiryOffset;')();
+ const owner=await readFile(new URL('../../extension/src/popup/protocol-owner.tsx',import.meta.url),'utf8');
+ // Read the actual monotonic cap of each named owner purpose, rather than a shared override.
+ const ownerTree=ts.createSourceFile('owner.tsx',owner,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ function budget(name){let value;function visit(node){if(ts.isMethodDeclaration(node)&&node.name.getText(ownerTree)===name){function property(child){if(ts.isPropertyAssignment(child)&&child.name.getText(ownerTree)==='monoUntil'){const expression=child.initializer;if(ts.isBinaryExpression(expression)&&ts.isCallExpression(expression.right)){const cap=expression.right.arguments[0];if(cap&&ts.isNumericLiteral(cap))value=Number(cap.text);}}ts.forEachChild(child,property);}property(node);}ts.forEachChild(node,visit);}visit(ownerTree);assert.ok(Number.isSafeInteger(value)&&value>0);return value;}
+ const initial=budget('beginMaterialization'),cached=budget('beginStage');assert.ok(initial>cached);
+ assert.ok(offset('result-expiry',1)>initial);assert.equal(offset('result-expiry',2),0);
+ assert.equal(offset('cached-result-expiry',1),0);assert.ok(offset('cached-result-expiry',2)>cached);
+ for(const mode of ['complete','provider','anything'])for(const call of [1,2,3])assert.equal(offset(mode,call),0);
+ const {continuationScenarios}=await import('./basicswap-protocol-owner.mjs');
+ for(const mode of ['complete','completion-expiry','result-expiry','provider','wallet-lock','backend','expired-peer','reservation-unknown','forged-completion','late-completion','cached-result-expiry'])assert.ok(continuationScenarios.includes(mode));
+ const plan=ownerExecutionPlan(admit(['--pkg','/fixture','--wallet-pkg','/wallet','--leader-continuation','--python','/python','--reference','/reference'],{}));
+ for(const engine of ['chromium','firefox'])for(const mode of continuationScenarios){assert.ok(plan.browsers.includes(engine));assert.ok(plan.scenarios.includes(mode));}
+});
+
+test('continuation job deadline owns termination, while idle peer survives the unchanged real-wait budget',async context=>{
+ const f=await privatePeerSource();context.mock.timers.enable({apis:['setTimeout']});
+ try{
+  const first=await openContinuationPeer(f.api),jobs=continuationJobs();const connecting=first.owner.continuation(jobs[0],'leader_connect');continuationReply(first.worker,jobs[0]);await connecting;
+  context.mock.timers.tick(91000);first.owner.assertHealthy();assert.equal(first.worker.terminateCalls,0);
+  const bid=first.owner.continuation(jobs[1],'leader_bid'),denied=assert.rejects(bid,safe);context.mock.timers.tick(PEER.jobMs+1);await promptTurn();
+  assert.equal(first.worker.terminateCalls,1);assert.equal(first.owner.metadata().jobs.length,1);continuationReply(first.worker,jobs[1]);first.worker.finish();await denied;
+  await assert.rejects(first.owner.continuation(jobs[1],'leader_bid'),safe);assert.equal(first.worker.messages.length,2);
+ }finally{context.mock.timers.reset();await f.close();}
+});
+
+test('continuation binding refuses accessors without reading or invoking peer authority',async()=>{
+ const f=await privatePeerSource();try{
+  const page=new EventEmitter(),frame={url:()=> 'http://127.0.0.1:12345/'};let binding,reads=0,calls=0;
+  page.mainFrame=()=>frame;page.url=frame.url;page.isClosed=()=>false;page.exposeBinding=async(_name,callback)=>{binding=callback;};
+  const peer={continuation:async()=>{calls++;},close:async()=>{}};
+  await f.api.__installContinuationPeer(page,'http://127.0.0.1:12345',{snapshot:()=>({phase:'leader_connect'})},peer);
+  const value={schema:1,id:1,offer:[1],now:'100'};Object.defineProperty(value,'kind',{enumerable:true,get(){reads++;throw Error(canary);}});
+  await assert.rejects(binding({frame},value),safe);assert.equal(reads,0);assert.equal(calls,0);
+ }finally{await f.close();}
 });

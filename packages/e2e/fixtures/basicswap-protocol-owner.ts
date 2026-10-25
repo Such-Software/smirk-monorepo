@@ -191,6 +191,22 @@ async function fixedPublicPeerBid(offer:Uint8Array,ack:Uint8Array,now:bigint):Pr
  return Array.from(result as unknown[],value=>{check(Array.isArray(value)&&value.length>0&&value.length<=72*1024&&value.every(byte=>Number.isInteger(byte)&&byte>=0&&byte<=255),'Fixed public peer frame bounds refused.');return Uint8Array.from(value as number[]);});
 }
 
+async function fixedContinuationPeer(kind:'connect'|'bid'|'msg3'|'public',input:Record<string,unknown>):Promise<unknown>{
+ const sink=(globalThis as typeof globalThis&{__smirkContinuationPeer?:(job:Record<string,unknown>)=>Promise<unknown>}).__smirkContinuationPeer;
+ check(typeof sink==='function','Fixed continuation peer unavailable.');
+ return sink!({schema:1,id:{connect:1,bid:2,msg3:3,public:4}[kind],kind,...input});
+}
+function continuationWire(value:unknown):Uint8Array{
+ check(Array.isArray(value)&&value.length>0&&value.length<=72*1024&&value.every(byte=>Number.isInteger(byte)&&byte>=0&&byte<=255),'Continuation peer wire bounds refused.');
+ return Uint8Array.from(value as number[]);
+}
+/** Fixed negative seams aligned to the two actual owner purposes, never a runtime override. */
+export function continuationCopyExpiryOffset(mode:string,invocation:number):number{
+ if(mode==='result-expiry'&&invocation===1)return 120001;
+ if(mode==='cached-result-expiry'&&invocation===2)return 30001;
+ return 0;
+}
+
 /** Actual disposable custody through Created and durable unsigned reservation only. */
 export function runTradeLifetime():Promise<string[]> { return runLeaderPreparation(true); }
 /** Fixed fixture call boundaries only, no native proof/store subphase or CPU claim. */
@@ -225,7 +241,7 @@ export function takeContinuationPublicVerification():string {
  const packet=continuationVerification;continuationVerification=undefined;
  if(!packet||new TextEncoder().encode(packet).length>128*1024)throw new Error('Public verification packet unavailable.');return packet;
 }
-type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
+type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'cached-result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
 export function runLeaderContinuation(mode:ContinuationCase='complete'):Promise<string[]> { return runLeaderPreparation(true,true,mode); }
 export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete',fixturePassword?:string):Promise<string[]> {
  continuationTiming=createContinuationTiming();continuationFailure=undefined;continuationPrivateFailure=undefined;
@@ -245,7 +261,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   owned_leader_continuation_public():string;
  };
  await native.default();
- let nativePreparations=0,nativeCompletions=0,nativeMaterializations=0;
+ let nativePreparations=0,nativeCompletions=0,nativeMaterializations=0;let materializedRecords:string|undefined;let materializationWrites=0,writesAtFirstResult:number|undefined;
  let completionReceiver:InstanceType<typeof native.PlatformOwnedJournal>|undefined,completionReference:object|undefined;
  const nativeComplete=native.PlatformOwnedJournal.prototype.completeInitialLeader,nativeMaterialize=native.PlatformOwnedJournal.prototype.materializeLeader;
  if(continuation){
@@ -257,9 +273,11 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   };
   native.PlatformOwnedJournal.prototype.materializeLeader=async function(){
    nativeMaterializations++;const raw=await continuationTiming.invoke('native',this,nativeMaterialize!,[]) as {envelopes:Array<{wire:number[]}>};
-   if(mode==='result-expiry'){
-    const wire=raw.envelopes[0]!.wire,original=wire.some;
-    Object.defineProperty(wire,'some',{value:function(...args:Parameters<typeof original>){monoOffset+=31000;return original.apply(wire,args);}});
+   if(nativeMaterializations===1&&!recovery){writesAtFirstResult=materializationWrites;if(mode==='result-expiry'||mode==='cached-result-expiry')materializedRecords=JSON.stringify(Array.from(await records()));}
+   const expiryOffset=continuationCopyExpiryOffset(mode,nativeMaterializations);
+   if(expiryOffset){
+    const wire=raw.envelopes[0]!.wire,original=wire.some;let injected=false;
+    Object.defineProperty(wire,'some',{value:function(...args:Parameters<typeof original>){if(!injected){injected=true;monoOffset+=expiryOffset;}return original.apply(wire,args);}});
    }
    return raw;
   };
@@ -296,10 +314,12 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
   await checkpoint('leader_offer');const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
   if(trade&&!continuation){await rejected(handle.answerConnectOnce!(new Uint8Array(72*1024+1)),owner,'peer');check(!document.querySelector('[data-testid="protocol-stage-confirm"]'),'Oversized peer input reached consent.');offset+=31000;}
-  await checkpoint('leader_connect');const connect=(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
+  await checkpoint('leader_connect');const connect=continuation&&!recovery?continuationWire(await fixedContinuationPeer('connect',{offer:Array.from(offer.wire),now:String(Math.floor(Date.now()/1000))})):(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
   check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
   if(trade&&!continuation)offset+=31000;
-  await checkpoint('leader_bid');const frames=continuation?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):await fixedPublicPeerBid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_bid');const peerFrames=continuation&&!recovery?await fixedContinuationPeer('bid',{ack:Array.from(ack.wire),now:String(Math.floor(Date.now()/1000))}):undefined;
+  if(continuation&&!recovery)check(Array.isArray(peerFrames)&&peerFrames.length===5,'Continuation Bid frame count differs.');
+  const frames=continuation?(recovery?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):(peerFrames as unknown[]).map(continuationWire)):await fixedPublicPeerBid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
   await checkpoint('leader_bid_ready');
   check(frames.length===5,'Authenticated Bid split count differs.');
   if(continuation&&mode==='reservation-unknown'){
@@ -378,28 +398,44 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    if(mode==='complete')check(wall()-startedWall>=90000&&mono()-startedMono>=90000,'Real lease lifetime did not elapse.');
    check(offset===0&&monoOffset===0&&frozen===undefined,'Continuation clocks were modified.');
    const lockState=await navigator.locks.query();check(!lockState.held?.some(v=>v.name===`smirk-ltc-ledger-owner:${codec.namespace}`),'Old selection lease remains held.');
-   await checkpoint('continuation_materialize');const materializing=continuationTiming.invoke('owner',handle,handle.materializeLeader!,[]);const resultRefusal=mode==='result-expiry'?rejected(materializing,owner,'clock'):undefined;
+   if(!recovery)IDBObjectStore.prototype.put=function(...args:Parameters<typeof originalLedgerPut>){
+    if(this.transaction.db.name===PROTOCOL_DB&&this.name==='records')materializationWrites++;
+    return originalLedgerPut.apply(this,args);
+   };
+   await checkpoint('continuation_materialize');let exposed=false,copyFailure:unknown;
+   const materializing=continuationTiming.invoke('owner',handle,handle.materializeLeader!,[]).then(result=>{exposed=true;return result;},error=>{copyFailure=error;throw error;});
+   const expiryMode=mode==='result-expiry'||mode==='cached-result-expiry';
+   const resultRefusal=expiryMode?rejected(materializing,owner,'clock'):undefined;
    await button('protocol-stage-confirm');await approvePassword();
    if(resultRefusal){
-    await resultRefusal;check(nativeMaterializations===1,'Result-copy seam did not reach a committed producer.');
+    await resultRefusal;
+    check(!exposed&&owner.ProtocolOwnerRefusal.continuationDiagnostic(copyFailure)?.firstSubcause==='stage-monotonic-expired','Copy expiry did not suppress the original stage result.');
+    check(nativeMaterializations===(mode==='result-expiry'?1:2),'Copy expiry reached an unexpected native read boundary.');
+    check(writesAtFirstResult!==undefined&&writesAtFirstResult>0&&materializationWrites===writesAtFirstResult,'Cached result or refusal wrote another protocol checkpoint.');
+    check(materializedRecords!==undefined&&JSON.stringify(Array.from(await records()))===materializedRecords,'Copy expiry changed the first committed checkpoint.');
     const lease=await walletKeystore.beginLtcSpend(wallet);try{check(lease.excludedInputs().has(`${inputTxid}:300`),'Expired messages lost their input hold.');}finally{await lease.close();}
-    properties.push('monotonic expiry during committed frame copying suppresses all public frames and retains durable inputs');await checkpoint('complete');return properties;
+    properties.push(mode==='result-expiry'?'initial 120-second result-copy expiry suppresses exposure before any cached read and retains the committed checkpoint/input hold':'fresh 30-second cached-result-copy expiry suppresses exposure without another checkpoint write and retains the original input hold');await checkpoint('complete');return properties;
    }
    const messages=await materializing;
    check(messages.envelopes.length===5&&messages.graphDigest32===preview.graphDigest32&&messages.session32===preview.session32&&!messages.fundingReady,'Same committed graph differs.');
    const beforeCache=await records();const caching=handle.materializeLeader!();await button('protocol-stage-confirm');await approvePassword();const cached=await caching;
    check(JSON.stringify(cached)===JSON.stringify(messages),'Committed encrypted message cache changed.');
    check(JSON.stringify(Array.from(await records()))===JSON.stringify(Array.from(beforeCache)),'Committed message replay wrote another checkpoint.');
+   if(!recovery){check(writesAtFirstResult!==undefined&&writesAtFirstResult>0&&materializationWrites===writesAtFirstResult,'Cached native reads wrote another protocol checkpoint.');IDBObjectStore.prototype.put=originalLedgerPut;}
    await checkpoint('continuation_msg3');
    const {Address,OutScript}=await import('@scure/btc-signer');
    const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
-   const msg3=native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)));
-   continuationVerification=native.owned_leader_continuation_public();
-   const packet=JSON.parse(continuationVerification) as {graph_digest:string;proof:string;leader:string;lock:string};
+   const msg3=recovery?native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)))
+    :continuationWire(await fixedContinuationPeer('msg3',{frames:messages.envelopes.map(v=>Array.from(v.wire)),graphDigest32:preview.graphDigest32,destination20:bytesToHex(destination),now:String(Math.floor(Date.now()/1000))}));
+   if(recovery)continuationVerification=native.owned_leader_continuation_public();
+   else{
+    const result=await fixedContinuationPeer('public',{}) as {packet?:unknown;secondUseRefused?:unknown};
+    check(typeof result?.packet==='string'&&new TextEncoder().encode(result.packet).length<=128*1024&&result.secondUseRefused===true,'Continuation public packet refused.');continuationVerification=result.packet as string;
+   }
+   const packet=JSON.parse(continuationVerification!) as {graph_digest:string;proof:string;leader:string;lock:string};
    check(packet.graph_digest===preview.graphDigest32&&packet.leader===bytesToHex(preview.kal)
     &&packet.lock===bytesToHex(preview.unsignedLock)&&bytesToHex(sha256(hexToBytes(packet.proof)))===messages.proofDigest32,'Public verification packet belongs to another actor.');
-   let stalePacket=false;try{native.owned_leader_continuation_public();stalePacket=true;}catch{}
-   check(!stalePacket,'Public peer packet was replayable.');
+   if(recovery){let stalePacket=false;try{native.owned_leader_continuation_public();stalePacket=true;}catch{}check(!stalePacket,'Public peer packet was replayable.');}
    if(recovery){
     const {NATIVE_RECOVERY_DB}=await import('../../core/src/swaps/basicswap/protocol-recovery');
     const recoveryCodec=await walletKeystore.captureNativeRecoveryCatalogCodec(wallet);
