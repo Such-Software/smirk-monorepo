@@ -222,3 +222,9 @@ test('backup snapshot never treats unsupported storage or a revoked actual walle
     f.keystore.lock(); await assert.rejects(store.snapshotCiphertextsForBackup(), refused);
   } finally { await store.close(); restore(); f.keystore.lock(); }
 });
+
+test('settlement import refuses caller labels without recreating missing authority',async()=>{
+ const f=await fixture(),store=new SettlementStore(f.wallet,f.codec),restore=install('indexedDB',undefined);
+ try{await assert.rejects(store.restoreNativeBackupRows({type:'native-settlement-restore'}));await assert.rejects(store.verifyNativeBackupRows({type:'native-settlement-restore'}));}
+ finally{await store.close();restore();await f.keystore.lock();}
+});

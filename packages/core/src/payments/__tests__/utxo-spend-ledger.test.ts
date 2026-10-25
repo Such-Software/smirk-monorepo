@@ -265,3 +265,11 @@ test('prefunding backup refuses every retained intent, signed wire and funding a
     assert.throws(() => assertNativeBackupUnsignedOperation(changed));
   assert.throws(() => assertLtcBackupInventoryUnfunded({} as never, {} as never));
 });
+
+test('restore labels do not bypass the wallet-owned persistent gate',async()=>{
+ const {WalletKeystore}=await import('../../keystore');const {InMemoryStorage}=await import('../../state/platform');
+ const {generateMnemonic}=await import('@scure/bip39');const {wordlist}=await import('@scure/bip39/wordlists/english.js');
+ const owner=new WalletKeystore(new InMemoryStorage()),wallet=await owner.createWallet({mnemonic:generateMnemonic(wordlist),password:crypto.randomUUID(),iterations:1000});
+ try{const gate=WalletKeystore.ltcSpendGateFor(wallet);await assert.rejects(gate.restoreNativeBackupRows(wallet,{type:'native-settlement-restore'}));await assert.rejects(gate.verifyNativeBackupRows(wallet,{type:'native-settlement-restore'}));}
+ finally{await owner.lock();}
+});

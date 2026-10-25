@@ -5,8 +5,8 @@ import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStor
 function chromeStorage() {
   const values = new Map<string, unknown>();
   const area = {
-    async get(keys: string | string[]): Promise<Record<string, unknown>> {
-      return Object.fromEntries((typeof keys === 'string' ? [keys] : keys)
+    async get(keys: string | string[] | null): Promise<Record<string, unknown>> {
+      return Object.fromEntries((keys === null ? [...values.keys()] : typeof keys === 'string' ? [keys] : keys)
         .filter(key => values.has(key)).map(key => [key, values.get(key)]));
     },
     async set(items: Record<string, unknown>) { for (const [key, value] of Object.entries(items)) values.set(key, value); },
@@ -90,3 +90,14 @@ for (const Adapter of [ChromeLocalStorage, ChromeSessionStorage]) {
     assert.deepEqual(await storage.readPresence('toString'), { present: false });
   });
 }
+
+
+test('Chrome local empty-target proof reads only the captured area and returns no inventory', async () => {
+ const captured=chromeStorage(),other=chromeStorage();await other.area.set({foreign:'not returned'});
+ const storage=new ChromeLocalStorage(captured.api);assert.equal(await storage.assertEmpty(),undefined);
+ for(const value of [undefined,null,false,0,'']){await captured.area.set({occupied:value});await assert.rejects(storage.assertEmpty());await captured.area.remove('occupied');}
+ assert.equal(await storage.assertEmpty(),undefined);
+ let requests=0;const failure=new Error('Synthetic captured-area refusal');
+ const bad=new ChromeLocalStorage({storage:{local:{...captured.area,async get(keys){assert.equal(keys,null);requests++;throw failure;}},onChanged:captured.api.storage.onChanged}});
+ await assert.rejects(bad.assertEmpty(),error=>error===failure);assert.equal(requests,1);
+});

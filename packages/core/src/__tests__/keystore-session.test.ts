@@ -536,3 +536,9 @@ test('backup capture preserves its original refusal only when every retirement s
     } finally { f.storage.subscribe = subscribe; f.storage.readPresence = read; trace.restore(); await f.keystore.lock(); }
   }
 });
+
+test('restore staging refuses unsupported storage and malformed framing before any write',async()=>{
+ const {InMemoryStorage}=await import('../state/platform');const storage=new InMemoryStorage();let writes=0;const set=storage.set.bind(storage);storage.set=async(key,value)=>{writes++;await set(key,value);};
+ const owner=new WalletKeystore(storage);await assert.rejects(owner.stageNativeSettlementRestoreHeader(new Uint8Array(64),'0'.repeat(64),new AbortController().signal));assert.equal(writes,0);
+ await assert.rejects(owner.prepareNativeSettlementRestore({} as never,{type:'native-settlement-restore-target'},{} as never));assert.equal(writes,0);
+});

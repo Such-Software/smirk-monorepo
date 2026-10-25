@@ -69,6 +69,9 @@ import {
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
+import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
+import { ChromeLocalStorage } from './state/platform';
+import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './swaps/basicswap/settlement-backup-format';
 import { HDKey } from '@scure/bip32';
 import type { NostrSessionRoots } from './nostr/session-roots';
@@ -121,6 +124,16 @@ export interface NativeSettlementBackupCodec {
   open(archive: Uint8Array): NativeSettlementBackupBundle;
   close(): void;
 }
+export interface NativeSettlementRestoreTarget { readonly type: 'native-settlement-restore-target' }
+const RESTORE_MARKER = 'smirk_native_settlement_quarantine_v1';
+const RESTORE_LIFETIME_MS = 300000;
+interface RestoreTargetState {
+ owner: WalletKeystore; storage: PlatformStorage; archive: Uint8Array; archiveDigest: string; headerJson: string;
+ generation: number; resources: AbortSignal; input: AbortSignal; wallet: UnlockedWallet | null;
+ controller: AbortController; phase: 'staging' | 'staged' | 'admitted' | 'installing' | 'bound' | 'closed'; prepareUsed?: boolean; captureToken?: object; admission?: NativeUnlockAdmission;
+ current(): void; expose(): void; close(completed?: boolean): Promise<void>; pending: Set<Promise<unknown>>;
+}
+const nativeRestoreTargets = new WeakMap<NativeSettlementRestoreTarget, RestoreTargetState>();
 export interface NativeUnlockAdmission { readonly type: 'native-unlock-admission' }
 export class NativeUnlockRefusal extends Error {
   constructor(readonly cause: 'admission' | 'canceled' | 'session' | 'backend' | 'clock') {
@@ -131,6 +144,7 @@ interface NativeUnlockState {
   readonly owner: WalletKeystore;
   readonly wallet: UnlockedWallet | null;
   readonly generation: number;
+  readonly restoreTarget?: NativeSettlementRestoreTarget;
   assertBeforeInstall(): void;
   assertSource(): void;
   close(): void;
@@ -559,6 +573,7 @@ export class WalletKeystore {
   private sessionResources = new AbortController();
   private ltcLedger: WalletLtcSpendGate | undefined;
   private wowLedger: WalletWowSpendGate | undefined;
+  private nativeRestoreTarget: NativeSettlementRestoreTarget | undefined;
 
   constructor(private storage: PlatformStorage) {}
 
@@ -739,6 +754,173 @@ export class WalletKeystore {
         }
       }),
     });
+  }
+
+  /** Provisional encrypted-header staging only, on a new quarantined persistent target. */
+  async stageNativeSettlementRestoreHeader(input: Uint8Array, diskDigest32: string, signal: AbortSignal): Promise<NativeSettlementRestoreTarget> {
+    if (this.cached !== null || this.nativeRestoreTarget || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
+      || !(signal instanceof AbortSignal) || signal.aborted || !(input instanceof Uint8Array) || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES
+      || typeof diskDigest32 !== 'string' || !/^[0-9a-f]{64}$/.test(diskDigest32)) return backupFail('restore_stage_admission');
+    const archive = new Uint8Array(input);
+    if (bytesToHex(sha256(archive)) !== diskDigest32) { archive.fill(0); return backupFail('restore_archive_digest'); }
+    let decoded: ReturnType<typeof decodeNativeBackup>;
+    try { decoded = decodeNativeBackup(archive); } catch (error) { archive.fill(0); throw error; }
+    const { header } = decoded;
+    const generation = this.lockGeneration, resources = this.sessionResources.signal, wall = Date.now(), mono = performance.now();
+    let lastWall = wall, lastMono = mono, timer: ReturnType<typeof setTimeout> | undefined;
+    let release: (() => void) | undefined, lockTerminal: Promise<unknown> | undefined, detach: (() => void) | undefined;
+    let closing: Promise<void> | undefined, retirementFailure = false, abortAttached = false, externalRevoked = false, normalRetirement = false;
+    const retirementErrors: unknown[] = [];
+    const recordRetirement = (error: unknown) => { retirementFailure = true; retirementErrors.push(error); };
+    let finishSetup!: () => void; const setupTerminal = new Promise<void>(resolve => { finishSetup = resolve; });
+    const pending = new Set<Promise<unknown>>([setupTerminal]);
+    const target: NativeSettlementRestoreTarget = Object.freeze({ type: 'native-settlement-restore-target' });
+    const observeLifetime = () => {
+        const now = Date.now(), currentMono = performance.now();
+        if (externalRevoked || retirementFailure || signal.aborted || this.lockGeneration !== generation
+          || !Number.isSafeInteger(now) || !Number.isSafeInteger(wall) || wall < 0 || now < 0 || now < lastWall || now - wall >= RESTORE_LIFETIME_MS
+          || !Number.isFinite(mono) || mono < 0 || !Number.isFinite(currentMono) || currentMono < 0 || currentMono < lastMono || currentMono - mono >= RESTORE_LIFETIME_MS)
+          return backupFail('restore_target_revoked');
+        lastWall = now; lastMono = currentMono;
+    };
+    const state: RestoreTargetState = { owner: this, storage: this.storage, archive, archiveDigest: diskDigest32,
+      headerJson: header.encryptedKeystoreJson, generation, resources, input: signal, wallet: null, controller: new AbortController(), phase: 'staging', pending,
+      current: () => {
+        if (state.phase === 'closed') return backupFail('restore_target_revoked');
+        observeLifetime();
+        if (state.phase === 'bound') {
+          if (!state.wallet || this.cached !== state.wallet || this.sessionResources.signal !== state.resources || state.resources.aborted) return backupFail('restore_target_wallet');
+          this.assertUnlockedWallet(state.wallet);
+        } else if (state.phase !== 'installing' && (this.cached !== null || this.sessionResources.signal !== resources || resources.aborted)) return backupFail('restore_target_cold');
+      },
+      expose: () => {
+        observeLifetime();
+        if (!normalRetirement || !closing || !state.wallet || this.cached !== state.wallet || this.lockGeneration !== generation
+          || this.sessionResources.signal !== state.resources || state.resources.aborted) return backupFail('restore_exposure_revoked');
+        this.assertUnlockedWallet(state.wallet);
+      },
+      close: (completed = false) => {
+        if (!completed) externalRevoked = true;
+        if (closing) return closing;
+        let yes!: () => void, no!: (error: unknown) => void;
+        closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
+        normalRetirement = completed; state.phase = 'closed';
+        const oldDetach = detach, attached = abortAttached; detach = undefined; abortAttached = false;
+        try { state.controller.abort(); } catch (error) { recordRetirement(error); }
+        try { if (timer) clearTimeout(timer); } catch (error) { recordRetirement(error); }
+        try { if (attached) signal.removeEventListener('abort', abort); } catch (error) { recordRetirement(error); }
+        try { oldDetach?.(); } catch (error) { recordRetirement(error); }
+        const admission = state.admission && nativeUnlockAdmissions.get(state.admission);
+        if (admission) { nativeUnlockAdmissions.delete(state.admission!); try { admission.close(); } catch (error) { recordRetirement(error); } }
+        void (async () => {
+          const tasks = await Promise.allSettled([...pending]); void tasks;
+          try { release?.(); } catch (error) { recordRetirement(error); }
+          const locks = await Promise.allSettled(lockTerminal ? [lockTerminal] : []);
+          for (const result of locks) if (result.status === 'rejected') recordRetirement(result.reason);
+          try { archive.fill(0); } catch (error) { recordRetirement(error); }
+          if (retirementErrors.length) throw new AggregateError(retirementErrors, 'Native restore target retirement failed.');
+        })().then(yes, no);
+        return closing;
+      } };
+    const abort = () => { void state.close().catch(error => { recordRetirement(error); }); };
+    nativeRestoreTargets.set(target, state); this.nativeRestoreTarget = target;
+    const run = async <T>(work: () => Promise<T>): Promise<T> => { const job = Promise.resolve().then(() => { state.current(); return work(); }); pending.add(job); try { const value = await job; state.current(); return value; } finally { pending.delete(job); } };
+    try {
+      timer = setTimeout(abort, RESTORE_LIFETIME_MS);
+      abortAttached = true;
+      try { signal.addEventListener('abort', abort, { once: true }); }
+      finally { if (state.phase === 'closed') { try { signal.removeEventListener('abort', abort); } catch (error) { recordRetirement(error); } } }
+      state.current();
+      if (!globalThis.navigator?.locks || typeof globalThis.indexedDB?.databases !== 'function') return backupFail('restore_inventory_unsupported');
+      let ready!: () => void, refuse!: (error: unknown) => void;
+      const granted = new Promise<void>((yes, no) => { ready = yes; refuse = no; });
+      const held = new Promise<void>(yes => { release = yes; });
+      lockTerminal = Promise.resolve().then(() => { state.current(); return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock || state.phase === 'closed') return backupFail('restore_profile_busy');
+        ready(); await held;
+      }); });
+      void lockTerminal.catch(refuse); await run(() => granted);
+      await run(() => (this.storage as ChromeLocalStorage).assertEmpty());
+      const inventory = await run(() => indexedDB.databases());
+      if (!Array.isArray(inventory) || inventory.length !== 0 || Reflect.ownKeys(inventory).length !== 1) return backupFail('restore_database_unknown_or_occupied');
+      for (const storage of [globalThis.localStorage, globalThis.sessionStorage]) {
+        if (!storage || !Number.isSafeInteger(storage.length) || storage.length !== 0) return backupFail('restore_origin_storage_unknown_or_occupied');
+      }
+      await run(() => this.storage.set(RESTORE_MARKER, { schema: 1, state: 'quarantined', archiveDigest32: diskDigest32, encryptedKeystoreDigest32: header.encryptedKeystoreDigest32 }));
+      const prior = await run(() => this.storage.readPresence!(KEYSTORE_KEY)); if (prior.present) return backupFail('restore_keystore_occupied');
+      await run(() => this.storage.set(KEYSTORE_KEY, JSON.parse(header.encryptedKeystoreJson)));
+      const back = await run(() => this.storage.readPresence!(KEYSTORE_KEY));
+      if (!back.present || backupEncryptedKeystore(back.value) !== header.encryptedKeystoreJson) return backupFail('restore_header_readback');
+      // Delayed self-notification may conservatively revoke. No notification is ignored.
+      const acquiredDetach = this.storage.subscribe(key => { if (key === KEYSTORE_KEY) abort(); });
+      if (typeof acquiredDetach !== 'function') return backupFail('restore_observer');
+      if (state.phase === 'closed') { try { acquiredDetach(); } catch (error) { recordRetirement(error); } } else detach = acquiredDetach;
+      state.current(); state.phase = 'staged'; return target;
+    } catch (error) {
+      pending.delete(setupTerminal); finishSetup();
+      try { await state.close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native restore staging or retirement failed.'); }
+      throw error;
+    } finally { pending.delete(setupTerminal); finishSetup(); }
+  }
+  static assertNativeSettlementRestoreTarget(owner: WalletKeystore, wallet: UnlockedWallet, target: NativeSettlementRestoreTarget, digest: string): void {
+    const state = nativeRestoreTargets.get(target);
+    if (!state || state.owner !== owner || state.wallet !== wallet || state.phase !== 'bound' || state.archiveDigest !== digest) return backupFail('restore_target_identity');
+    state.current();
+  }
+  /** One private named-delegation nonce, not a caller label or a write permit. */
+  static consumeNativeSettlementRestoreCapture(owner: WalletKeystore, wallet: UnlockedWallet, target: NativeSettlementRestoreTarget, digest: string, token: object): void {
+    WalletKeystore.assertNativeSettlementRestoreTarget(owner, wallet, target, digest);
+    const state = nativeRestoreTargets.get(target)!;
+    if (!state.prepareUsed || state.captureToken !== token) return backupFail('restore_capture_identity');
+    delete state.captureToken;
+  }
+  static assertNativeSettlementRestoreStorage(target: NativeSettlementRestoreTarget, storage: PlatformStorage): void {
+    const state = nativeRestoreTargets.get(target); if (!state || state.storage !== storage || state.phase !== 'bound') return backupFail('restore_storage_identity'); state.current();
+  }
+  /** Revocation only, fixed restore target, never a wallet or signing capability. */
+  static nativeSettlementRestoreSignal(target: NativeSettlementRestoreTarget): AbortSignal {
+    const state = nativeRestoreTargets.get(target); if (!state || state.phase !== 'bound') return backupFail('restore_target_identity'); state.current(); return state.controller.signal;
+  }
+  static trackNativeSettlementRestoreTarget(owner: WalletKeystore, target: NativeSettlementRestoreTarget, terminal: Promise<unknown>): void {
+    const state = nativeRestoreTargets.get(target); if (!state || state.owner !== owner || state.phase !== 'bound') return backupFail('restore_target_identity');
+    state.current(); state.pending.add(terminal); void terminal.then(() => state.pending.delete(terminal), () => state.pending.delete(terminal));
+  }
+  async prepareNativeSettlementRestore(wallet: UnlockedWallet, target: NativeSettlementRestoreTarget, expected: NativeSettlementRestoreExpected): Promise<NativeSettlementRestoreRef> {
+    const state = nativeRestoreTargets.get(target);
+    if (!state || state.owner !== this) return backupFail('restore_target_identity');
+    WalletKeystore.assertNativeSettlementRestoreTarget(this, wallet, target, state.archiveDigest);
+    if (state.prepareUsed) return backupFail('restore_prepare_repeated');
+    state.prepareUsed = true;
+    const token = Object.freeze({}); state.captureToken = token;
+    const job = Promise.resolve().then(() => captureNativeSettlementRestore(this, wallet, target, state.archive, expected, token));
+    state.pending.add(job);
+    try { return await job; }
+    catch (error) {
+      state.pending.delete(job);
+      try { await state.close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native restore authentication or retirement failed.'); }
+      throw error;
+    } finally { state.pending.delete(job); }
+  }
+  async completeNativeSettlementRestoreTarget(target: NativeSettlementRestoreTarget, ref: NativeSettlementRestoreRef): Promise<void> {
+    const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return backupFail('restore_target_identity'); state.current();
+    const value = nativeRestoreCompletion(ref, this, target);
+    const prior = await this.storage.readPresence!(BACKEND_CONFIG_KEY); state.current(); if (prior.present) return backupFail('restore_backend_occupied');
+    const expected = { url: value.backendUrl, apiStyle: value.apiStyle, chosenAt: Date.now() };
+    await this.storage.set(BACKEND_CONFIG_KEY, expected); state.current();
+    const back = await this.storage.readPresence!(BACKEND_CONFIG_KEY); state.current();
+    if (!back.present || JSON.stringify(back.value) !== JSON.stringify(expected)) return backupFail('restore_backend_readback');
+    await this.storage.set(RESTORE_MARKER, { schema: 1, state: 'imported-awaiting-historical-verification', archiveDigest32: state.archiveDigest, caseId: value.caseId }); state.current();
+    const marker = await this.storage.readPresence!(RESTORE_MARKER); state.current();
+    if (!marker.present || JSON.stringify(marker.value) !== JSON.stringify({ schema: 1, state: 'imported-awaiting-historical-verification', archiveDigest32: state.archiveDigest, caseId: value.caseId })) return backupFail('restore_marker_readback');
+  }
+  async closeNativeSettlementRestoreAfterImport(target: NativeSettlementRestoreTarget, ref: NativeSettlementRestoreRef): Promise<void> {
+    const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return backupFail('restore_target_identity');
+    assertNativeRestoreImported(ref, this, target); state.current();
+    await state.close(true); state.expose();
+  }
+  closeNativeSettlementRestoreTarget(target: NativeSettlementRestoreTarget): Promise<void> {
+    const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return Promise.reject(new NativeSettlementBackupRefusal('restore_target_identity'));
+    return state.close();
   }
 
   /** Separate fixed backup purpose, full actual seed custody only, with immutable two-clock TTL. */
@@ -1204,9 +1386,21 @@ export class WalletKeystore {
     try {
       assertBeforeInstall();
       const admission: NativeUnlockAdmission = Object.freeze({ type: 'native-unlock-admission' });
-      nativeUnlockAdmissions.set(admission, { owner: this, wallet: expectedWallet, generation, assertBeforeInstall, assertSource, close });
+      const restoreTarget = this.nativeRestoreTarget, staged = restoreTarget && nativeRestoreTargets.get(restoreTarget);
+      if (staged && staged.phase !== 'closed') {
+        staged.current();
+        if (expectedWallet !== null || staged.phase !== 'staged' || staged.input !== signal || staged.resources !== resources || staged.generation !== generation) return backupFail('restore_unlock_admission');
+        staged.phase = 'admitted'; staged.admission = admission;
+      }
+      nativeUnlockAdmissions.set(admission, { owner: this, wallet: expectedWallet, generation, assertBeforeInstall, assertSource, close,
+        ...(staged && staged.phase === 'admitted' ? { restoreTarget } : {}) });
       return admission;
-    } catch (error) { close(); throw error; }
+    } catch (error) {
+      const target = this.nativeRestoreTarget && nativeRestoreTargets.get(this.nativeRestoreTarget);
+      if (target && target.phase !== 'closed') void target.close().catch(() => { /* Shared close retains the retirement failure. */ });
+      try { close(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native unlock admission or retirement failed.'); }
+      throw error;
+    }
   }
 
   /** Refuse stale decrypted material before it can replace a newer wallet session. */
@@ -1215,23 +1409,38 @@ export class WalletKeystore {
     if (!state || state.owner !== this) throw new NativeUnlockRefusal('admission');
     nativeUnlockAdmissions.delete(admission);
     let wallet: UnlockedWallet | undefined, installed = false;
+    const restore = state.restoreTarget && nativeRestoreTargets.get(state.restoreTarget);
+    let finishRestoreUnlock: (() => void) | undefined;
+    let restoreUnlockTerminal: Promise<void> | undefined;
+    if (restore) { restoreUnlockTerminal = new Promise<void>(resolve => { finishRestoreUnlock = resolve; }); restore.pending.add(restoreUnlockTerminal); }
     try {
+      if (restore && (restore.phase !== 'admitted' || restore.admission !== admission)) return backupFail('restore_unlock_admission');
+      restore?.current();
       state.assertBeforeInstall();
       const stored = await this.loadKeystore(); state.assertBeforeInstall();
       if (!stored || state.wallet && stored.fingerprint !== state.wallet.fingerprint) throw new NativeUnlockRefusal('session');
       wallet = await unlockKeystore(stored, password); state.assertBeforeInstall();
       // Observer retirement must succeed before changing the live wallet.
       state.close(); state.assertBeforeInstall();
+      if (restore) { restore.current(); restore.phase = 'installing'; }
       const nextResources = this.revokeSessionResources();
       state.assertSource();
       // Abort listeners run synchronously and may install or lock another session.
       if (this.cached !== null || this.sessionResources.signal !== nextResources || nextResources.aborted
         || this.lockGeneration !== state.generation) throw new NativeUnlockRefusal('session');
       this.cached = wallet; ltcWalletOwners.set(wallet, this); installed = true;
+      if (restore) {
+        if (restore.phase !== 'installing' || restore.admission !== admission || restore.input.aborted || this.lockGeneration !== restore.generation || this.cached !== wallet || this.sessionResources.signal !== nextResources || nextResources.aborted) return backupFail('restore_unlock_transition');
+        restore.wallet = wallet; restore.resources = nextResources; restore.phase = 'bound'; restore.current();
+      }
       return wallet;
     } finally {
       try { state.close(); }
-      finally { if (wallet && !installed) clearUnlockedWallet(wallet); }
+      finally {
+        if (wallet && !installed) clearUnlockedWallet(wallet);
+        if (restore && restoreUnlockTerminal) { restore.pending.delete(restoreUnlockTerminal); finishRestoreUnlock!(); }
+        if (restore && restore.phase !== 'bound') await restore.close();
+      }
     }
   }
 

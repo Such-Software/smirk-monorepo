@@ -1,3 +1,4 @@
+import { claimNativeRestoreLtc, readNativeRestoreLtc, assertNativeRestoreCurrent, assertNativeRestoreStorage, nativeRestoreSignal, type NativeSettlementRestoreRef } from '../swaps/basicswap/settlement-restore';
 /** Wallet-wide LTC holds and exact, single-attempt signed intents. Installation is closed. */
 import { sha256 } from '@noble/hashes/sha256';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -12,7 +13,7 @@ import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery
 import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
 import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
-import { prepareLtcBookInstallation, snapshotLtcBookForBackup, type UtxoAddressBookState } from '../utxo-addressbook';
+import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;
 export const LTC_LEDGER_DB = 'smirk-wallet-ltc-spend-ledger-v1';
@@ -383,7 +384,7 @@ function databaseCause(prefix: string, error: unknown): string {
 class Database {
   private constructor(private db: IDBDatabase) { }
   private pending = new Set<Promise<unknown>>();
-  static async open(signal: AbortSignal, existingOnly = false): Promise<Database> {
+  static async open(signal: AbortSignal, existingOnly = false, terminalOnly = false): Promise<Database> {
     if (!globalThis.indexedDB)
       return fail('indexeddb_required');
     if (signal.aborted)
@@ -412,7 +413,7 @@ class Database {
           resolve(database!);
       };
       const refuse = (cause: string) => {
-        if (existingOnly) { refused = true; pendingCause ??= cause; }
+        if (existingOnly || terminalOnly) { refused = true; pendingCause ??= cause; }
         else finish(cause);
       };
       const abort = () => refuse('database_open_revoked');
@@ -437,7 +438,7 @@ class Database {
           finish(pendingCause ?? 'database_open_revoked');
           return;
         }
-        if (db.version !== 1 || !db.objectStoreNames.contains(STORE)) {
+        if (db.version !== 1 || !db.objectStoreNames.contains(STORE) || terminalOnly && db.objectStoreNames.length !== 1) {
           db.close();
           finish('database_schema');
           return;
@@ -514,6 +515,39 @@ class Database {
         row.onsuccess = () => { result = row.result; ready++; };
         presence.onsuccess = () => { key = presence.result; ready++; };
       } catch (error) { cause = error instanceof LtcLedgerRefusal ? error.cause : databaseCause('backup_database', error); tx.abort(); }
+    }));
+  }
+  /** Empty database only. add() preserves exact authenticated revision and fence. */
+  restoreBackup(namespace: string, expected: WalletLtcLedgerEnvelope, signal: AbortSignal, current: () => void): Promise<void> {
+    return this.track(new Promise((resolve, reject) => {
+      let tx: IDBTransaction;
+      try { current(); tx = this.db.transaction(STORE, 'readwrite', { durability: 'strict' }); }
+      catch (error) { reject(new LtcLedgerRefusal(databaseCause('restore_database', error))); return; }
+      let cause: string | undefined;
+      const abort = () => { cause ??= 'restore_revoked'; try { tx.abort(); } catch { /* Terminal event owns retirement. */ } };
+      signal.addEventListener('abort', abort, { once: true });
+      tx.onerror = event => { cause ??= databaseCause('restore_database', (event.target as IDBRequest | null)?.error ?? tx.error); };
+      tx.onabort = () => { signal.removeEventListener('abort', abort); reject(new LtcLedgerRefusal(cause ?? 'restore_terminal_abort')); };
+      tx.oncomplete = () => { signal.removeEventListener('abort', abort); try { current(); if (cause) return fail(cause); resolve(); } catch (error) { reject(error); } };
+      try {
+        if (tx.durability !== 'strict') return abort();
+        const store = tx.objectStore(STORE);
+        if (store.keyPath !== null || store.autoIncrement || store.indexNames.length) { cause = 'restore_schema'; return abort(); }
+        const count = store.count();
+        count.onsuccess = () => { try { current(); if (count.result !== 0) { cause = 'restore_occupied'; return abort(); } store.add(expected, namespace); } catch (error) { cause = databaseCause('restore_refused', error); abort(); } };
+        if (signal.aborted) abort();
+      } catch (error) { cause = databaseCause('restore_database', error); abort(); }
+    }));
+  }
+  assertExactBackupKey(namespace: string): Promise<void> {
+    return this.track(new Promise((resolve, reject) => {
+      let tx: IDBTransaction; try { tx = this.db.transaction(STORE, 'readonly'); } catch (error) { reject(error); return; }
+      let valid = false, failure: unknown;
+      tx.onerror = event => { failure ??= (event.target as IDBRequest | null)?.error ?? tx.error; };
+      tx.onabort = () => reject(failure ?? new LtcLedgerRefusal('restore_readback_abort'));
+      tx.oncomplete = () => valid && !failure ? resolve() : reject(new LtcLedgerRefusal('restore_key_set'));
+      try { const request = tx.objectStore(STORE).getAllKeys(undefined, 2); request.onsuccess = () => { valid = request.result.length === 1 && request.result[0] === namespace; }; }
+      catch (error) { failure = error; try { tx.abort(); } catch { /* Native terminal owns retirement. */ } }
     }));
   }
   write(namespace: string, expected: WalletLtcLedgerEnvelope | null, next: WalletLtcLedgerEnvelope): Promise<void> {
@@ -1138,6 +1172,49 @@ export class WalletLtcSpendGate {
       try { await close(); } catch { return fail('backup_retirement'); }
       throw error;
     }
+  }
+  /** Recovery import only, under the privately held existing profile-transition lock. */
+  async restoreNativeBackupRows(wallet: UnlockedWallet, ref: NativeSettlementRestoreRef): Promise<void> {
+    if (WalletKeystore.ltcSpendGateFor(wallet) !== this || storageAuthority(this.storage) !== 'persistent') return fail('restore_wallet_authority');
+    const expected = claimNativeRestoreLtc(ref, this.owner, wallet); assertNativeRestoreStorage(ref, this.storage, wallet);
+    const codec = await this.owner.captureLtcLedgerCodec(wallet); assertNativeRestoreCurrent(ref);
+    const { ciphertextHex, ...header } = expected.ledger;
+    const encrypted = validateLtcLedgerEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, codec.namespace);
+    codec.open(encrypted);
+    const signal = nativeRestoreSignal(ref), held = await backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, signal);
+    let database: Database | undefined, failure: unknown;
+    try {
+      database = await Database.open(signal, false, true); assertNativeRestoreCurrent(ref);
+      await database.restoreBackup(codec.namespace, encrypted, signal, () => assertNativeRestoreCurrent(ref)); assertNativeRestoreCurrent(ref);
+      const key = ltcLedgerLatchKey(wallet.fingerprint), prior = await presence(this.storage, key); assertNativeRestoreCurrent(ref);
+      if (prior.present) return fail('restore_latch_occupied');
+      await this.storage.set(key, expected.latch.value); assertNativeRestoreCurrent(ref);
+      await restoreLtcBookFromNativeBackup(this.storage, wallet, ref); assertNativeRestoreCurrent(ref);
+    } catch (error) { failure = error; }
+    const retired = await Promise.allSettled([Promise.resolve().then(() => database?.close()), Promise.resolve().then(() => held.close())]);
+    if (retired.some(row => row.status === 'rejected')) throw new AggregateError([...(failure ? [failure] : []), ...retired.flatMap(row => row.status === 'rejected' ? [row.reason] : [])], 'Native ledger restore or retirement failed.');
+    if (failure) throw failure;
+    await this.verifyNativeBackupRows(wallet, ref);
+  }
+  async verifyNativeBackupRows(wallet: UnlockedWallet, ref: NativeSettlementRestoreRef): Promise<void> {
+    const expected = readNativeRestoreLtc(ref, this.owner, wallet); assertNativeRestoreStorage(ref, this.storage, wallet);
+    const codec = await this.owner.captureLtcLedgerCodec(wallet); assertNativeRestoreCurrent(ref);
+    const held = await backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, nativeRestoreSignal(ref));
+    let database: Database | undefined, failure: unknown;
+    try {
+      database = await Database.open(nativeRestoreSignal(ref), true, true); assertNativeRestoreCurrent(ref);
+      await database.assertExactBackupKey(codec.namespace); assertNativeRestoreCurrent(ref);
+      const actual = await database.readBackup(codec.namespace); assertNativeRestoreCurrent(ref); codec.open(actual);
+      if (envelopeDigest(actual) !== envelopeDigest(validateLtcLedgerEnvelope({ schema: expected.ledger.schema, namespace: expected.ledger.namespace,
+        genesis: expected.ledger.genesis, revision: expected.ledger.revision, fence: expected.ledger.fence, ciphertext: hexToBytes(expected.ledger.ciphertextHex) }, codec.namespace))) return fail('restore_ledger_readback');
+      const marker = await presence(this.storage, ltcLedgerLatchKey(wallet.fingerprint)); assertNativeRestoreCurrent(ref);
+      if (!marker.present || JSON.stringify(marker.value) !== JSON.stringify(expected.latch.value)) return fail('restore_latch_readback');
+      const book = await snapshotLtcBookForBackup(this.storage, wallet.fingerprint); assertNativeRestoreCurrent(ref);
+      if (JSON.stringify(book.value) !== JSON.stringify(expected.addressBook.value)) return fail('restore_book_readback');
+    } catch (error) { failure = error; }
+    const retired = await Promise.allSettled([Promise.resolve().then(() => database?.close()), Promise.resolve().then(() => held.close())]);
+    if (retired.some(row => row.status === 'rejected')) throw new AggregateError([...(failure ? [failure] : []), ...retired.flatMap(row => row.status === 'rejected' ? [row.reason] : [])], 'Native ledger restore verification or retirement failed.');
+    if (failure) throw failure;
   }
   async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
     const authority = storageAuthority(this.storage);

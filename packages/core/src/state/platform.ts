@@ -103,7 +103,7 @@ export class InMemoryStorage implements PlatformStorage {
  * `@types/chrome` into `@smirk/core`'s dependencies.
  */
 interface ChromeStorageArea {
-  get(keys: string | string[]): Promise<Record<string, unknown>>;
+  get(keys: string | string[] | null): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string | string[]): Promise<void>;
 }
@@ -212,6 +212,13 @@ export class ChromeLocalStorage implements PlatformStorage {
     }
     this.area = chromeApi.storage.local;
     this.onChanged = chromeApi.storage.onChanged;
+  }
+
+  /** Fixed empty-target proof over this captured area. No keys or values escape. */
+  async assertEmpty(): Promise<void> {
+    const result = await this.area.get(null);
+    if (!result || typeof result !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(result))
+      || Reflect.ownKeys(result).length !== 0) throw new Error('Chrome local storage is unknown or occupied.');
   }
 
   async readPresence(key: string): Promise<StoragePresence> {

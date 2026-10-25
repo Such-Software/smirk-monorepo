@@ -144,3 +144,9 @@ test('backup snapshot close still owns a blocked native open until its real term
     assert.equal(events.held(), false); assert.equal(retired, true);
   } finally { events.restore(); await f.keystore.lock(); }
 });
+
+test('catalog restore refuses caller labels before any database or enrollment work',async()=>{
+ const f=await walletFixture(),catalog=new NativeRecoveryCatalog(f.wallet,f.codec);const restore=install('indexedDB',undefined);
+ try{await assert.rejects(catalog.restoreNativeBackupRows({type:'native-settlement-restore'}));await assert.rejects(catalog.verifyNativeBackupRows({type:'native-settlement-restore'}));}
+ finally{await catalog.close();restore();await f.keystore.lock();}
+});

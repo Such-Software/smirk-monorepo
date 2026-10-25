@@ -1,6 +1,9 @@
+import { claimNativeRestoreCatalog, readNativeRestoreCatalog, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
+import { canonicalJson } from '../../state/session-state';
+import { serializeBackupEnvelope } from './settlement-backup';
 /** Internal catalog I/O only. The private native host owns producer/acknowledgement admission. */
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { WalletKeystore, type UnlockedWallet } from '../../keystore';
 import {
   NATIVE_RECOVERY_DB, MAX_RECOVERY_ENTRIES, MAX_RECOVERY_PAGE,
@@ -39,9 +42,9 @@ export class NativeRecoveryCatalog {
   private readonly transactions = new Set<IDBTransaction>();
   private readonly connections = new Set<IDBDatabase>();
   private readonly jobs = new Set<Promise<unknown>>();
-  private readonly revoked = () => { void this.close(); };
+  private readonly revoked = () => { void this.close().catch(() => {}); };
 
-  constructor(wallet: UnlockedWallet, private readonly codec: NativeRecoveryCatalogCodec) {
+  constructor(private readonly wallet: UnlockedWallet, private readonly codec: NativeRecoveryCatalogCodec) {
     try { WalletKeystore.assertNativeRecoveryCatalogCodec(codec, wallet); }
     catch { recoveryFail('wallet_identity'); }
     if (nativeRecoveryNamespace(codec.fingerprint) !== codec.namespace) recoveryFail('wallet_identity');
@@ -57,11 +60,16 @@ export class NativeRecoveryCatalog {
   /** Resolves only after actual opens and native transactions retire and Web Locks release. */
   close(): Promise<void> {
     if (this.closing) return this.closing;
+    let yes!: () => void, no!: (error: unknown) => void;
+    this.closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
     this.closed = true;
-    this.codec.signal.removeEventListener('abort', this.revoked);
-    for (const tx of this.transactions) { try { tx.abort(); } catch { /* Native terminal event owns retirement. */ } }
-    for (const db of this.connections) db.close();
-    this.closing = Promise.allSettled([...this.jobs]).then(() => undefined);
+    const failures: unknown[] = [];
+    try { this.codec.signal.removeEventListener('abort', this.revoked); } catch (error) { failures.push(error); }
+    for (const tx of this.transactions) { try { tx.abort(); } catch { /* An abort invocation is not a terminal event. Jobs retain the transaction. */ } }
+    for (const db of this.connections) { try { db.close(); } catch (error) { failures.push(error); } }
+    void Promise.allSettled([...this.jobs]).then(() => {
+      if (failures.length) no(new AggregateError(failures, 'Native recovery storage retirement failed.')); else yes();
+    });
     return this.closing;
   }
   private open(create: boolean): Promise<IDBDatabase> {
@@ -98,8 +106,8 @@ export class NativeRecoveryCatalog {
             if (db.version !== 1 || db.objectStoreNames.length !== 2 || !db.objectStoreNames.contains(AUTHORITY)
               || !db.objectStoreNames.contains(LOCATORS)) recoveryFail('schema');
             this.connections.add(db);
-            db.onversionchange = () => { void this.close(); };
-            db.onclose = () => { this.connections.delete(db); void this.close(); };
+            db.onversionchange = () => { void this.close().catch(() => {}); };
+            db.onclose = () => { this.connections.delete(db); void this.close().catch(() => {}); };
             resolve(db);
           } catch (error) { db.close(); reject(error); }
         });
@@ -245,6 +253,41 @@ export class NativeRecoveryCatalog {
   }
   private readSnapshot(db: IDBDatabase): Promise<Snapshot> {
     return this.transaction(db, 'readonly', (tx, done, guard) => this.snapshot(tx, raw => done(this.authenticated(raw)), guard));
+  }
+  /** Exact create-only restoration, not enrollment or a new authority anchor. */
+  async restoreNativeBackupRows(ref: NativeSettlementRestoreRef): Promise<void> {
+    this.current(); const expected = claimNativeRestoreCatalog(ref, this.wallet, this.codec.namespace);
+    const envelopes = [expected.anchor, expected.index, ...expected.locators].map(row => {
+      const { ciphertextHex, ...header } = row;
+      return validateRecoveryEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, this.codec.namespace);
+    });
+    let committed = false;
+    await this.locked(true, async db => {
+      await this.transaction<void>(db, 'readwrite', (tx, done, guard) => {
+        let left = 2;
+        const empty = (request: IDBRequest<number>) => guard(() => {
+          if (request.result !== 0) recoveryFail('restore_occupied', 'Conflict');
+          if (--left) return;
+          assertNativeRestoreCurrent(ref);
+          for (const row of envelopes) tx.objectStore(row.kind === 'anchor' || row.kind === 'index' ? AUTHORITY : LOCATORS).add(row, this.key(row.id));
+          done(undefined);
+        });
+        for (const name of [AUTHORITY, LOCATORS]) { const count = tx.objectStore(name).count(); count.onsuccess = empty(count); }
+      }, () => { committed = true; });
+    }, () => committed);
+    await this.verifyNativeBackupRows(ref);
+  }
+  async verifyNativeBackupRows(ref: NativeSettlementRestoreRef): Promise<void> {
+    const expected = readNativeRestoreCatalog(ref, this.wallet, this.codec.namespace);
+    await this.locked(false, db => this.transaction<void>(db, 'readonly', (tx, done, guard) => {
+      const authority = tx.objectStore(AUTHORITY).count(), rows = tx.objectStore(LOCATORS).count(); let left = 2;
+      const complete = guard(() => { if (--left) return; assertNativeRestoreCurrent(ref); if (authority.result !== 2 || rows.result !== expected.locators.length) recoveryFail('restore_key_set', 'Conflict'); done(undefined); });
+      authority.onsuccess = complete; rows.onsuccess = complete;
+    }));
+    const actual = await this.snapshotCiphertextsForBackup(); assertNativeRestoreCurrent(ref);
+    const serialized = { namespace32: this.codec.namespace, anchor: serializeBackupEnvelope(actual.anchor),
+      index: serializeBackupEnvelope(actual.index), locators: actual.locators.map(serializeBackupEnvelope) };
+    if (canonicalJson(serialized) !== canonicalJson(expected)) recoveryFail('restore_readback', 'OutcomeUnknown');
   }
   /** Complete authenticated ciphertext only. This is not a completed backup or an admission. */
   async snapshotCiphertextsForBackup(): Promise<Readonly<{ anchor: NativeRecoveryEnvelope;

@@ -1,7 +1,10 @@
+import { claimNativeRestoreSettlement, readNativeRestoreSettlement, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
+import { canonicalJson } from '../../state/session-state';
+import { serializeBackupEnvelope } from './settlement-backup';
 /** Fixed-purpose IndexedDB storage for encrypted native settlement capsules. */
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { WalletKeystore, type UnlockedWallet } from '../../keystore';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   SETTLEMENT_DB, MAX_SETTLEMENT_CASES, MAX_SETTLEMENT_CAPSULE,
   SettlementRefusal, settlementFail, settlementHash, settlementRevision,
@@ -37,9 +40,9 @@ export class SettlementStore {
   private readonly transactions = new Set<IDBTransaction>();
   private readonly connections = new Set<IDBDatabase>();
   private readonly jobs = new Set<Promise<unknown>>();
-  private readonly revoked = () => { void this.close(); };
+  private readonly revoked = () => { void this.close().catch(() => {}); };
 
-  constructor(wallet: UnlockedWallet, private readonly codec: SettlementCodec) {
+  constructor(private readonly wallet: UnlockedWallet, private readonly codec: SettlementCodec) {
     WalletKeystore.assertSettlementCodec(codec, wallet);
     if (settlementNamespace(codec.fingerprint) !== codec.namespace) settlementFail('wallet_identity');
     this.current(); codec.signal.addEventListener('abort', this.revoked, { once: true });
@@ -58,10 +61,16 @@ export class SettlementStore {
   }
   close(): Promise<void> {
     if (this.closing) return this.closing;
-    this.closed = true; this.codec.signal.removeEventListener('abort', this.revoked);
-    for (const tx of this.transactions) { try { tx.abort(); } catch { /* Actual native completion owns retirement. */ } }
-    for (const db of this.connections) db.close();
-    this.closing = Promise.allSettled([...this.jobs]).then(() => undefined);
+    let yes!: () => void, no!: (error: unknown) => void;
+    this.closing = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
+    this.closed = true;
+    const failures: unknown[] = [];
+    try { this.codec.signal.removeEventListener('abort', this.revoked); } catch (error) { failures.push(error); }
+    for (const tx of this.transactions) { try { tx.abort(); } catch { /* An abort invocation is not a terminal event. Jobs retain the transaction. */ } }
+    for (const db of this.connections) { try { db.close(); } catch (error) { failures.push(error); } }
+    void Promise.allSettled([...this.jobs]).then(() => {
+      if (failures.length) no(new AggregateError(failures, 'Native recovery storage retirement failed.')); else yes();
+    });
     return this.closing;
   }
   private open(create: boolean): Promise<IDBDatabase> {
@@ -92,8 +101,8 @@ export class SettlementStore {
           this.current();
           if (db.version !== 1 || db.objectStoreNames.length !== 2 || !db.objectStoreNames.contains(AUTHORITY)
             || !db.objectStoreNames.contains(CASES)) settlementFail('schema');
-          this.connections.add(db); db.onversionchange = () => { void this.close(); };
-          db.onclose = () => { this.connections.delete(db); void this.close(); }; resolve(db);
+          this.connections.add(db); db.onversionchange = () => { void this.close().catch(() => {}); };
+          db.onclose = () => { this.connections.delete(db); void this.close().catch(() => {}); }; resolve(db);
         } catch (error) { db.close(); reject(error); }
       }); };
     });
@@ -195,6 +204,41 @@ export class SettlementStore {
     return this.transaction<Snapshot>(db, 'readonly', (tx, done, guard) => {
       this.read(tx, value => { if (!value) settlementFail('authority_missing'); done(value); }, guard, id);
     });
+  }
+  /** Exact create-only restoration, not enrollment or a new authority anchor. */
+  async restoreNativeBackupRows(ref: NativeSettlementRestoreRef): Promise<void> {
+    this.current(); const expected = claimNativeRestoreSettlement(ref, this.wallet, this.codec.namespace);
+    const envelopes = [expected.anchor, expected.index, ...expected.cases].map(row => {
+      const { ciphertextHex, ...header } = row;
+      return validateSettlementEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, this.codec.namespace);
+    });
+    let committed = false;
+    await this.locked(true, async db => {
+      await this.transaction<void>(db, 'readwrite', (tx, done, guard) => {
+        let left = 2;
+        const empty = (request: IDBRequest<number>) => guard(() => {
+          if (request.result !== 0) { throw new SettlementRefusal('restore_occupied', 'Conflict'); };
+          if (--left) return;
+          assertNativeRestoreCurrent(ref);
+          for (const row of envelopes) tx.objectStore(row.kind === 'anchor' || row.kind === 'index' ? AUTHORITY : CASES).add(row, `${this.codec.namespace}:${row.id}`);
+          done(undefined);
+        });
+        for (const name of [AUTHORITY, CASES]) { const count = tx.objectStore(name).count(); count.onsuccess = empty(count); }
+      }, () => { committed = true; });
+    }, () => committed);
+    await this.verifyNativeBackupRows(ref);
+  }
+  async verifyNativeBackupRows(ref: NativeSettlementRestoreRef): Promise<void> {
+    const expected = readNativeRestoreSettlement(ref, this.wallet, this.codec.namespace);
+    await this.locked(false, db => this.transaction<void>(db, 'readonly', (tx, done, guard) => {
+      const authority = tx.objectStore(AUTHORITY).count(), rows = tx.objectStore(CASES).count(); let left = 2;
+      const complete = guard(() => { if (--left) return; assertNativeRestoreCurrent(ref); if (authority.result !== 2 || rows.result !== expected.cases.length) { throw new SettlementRefusal('restore_key_set', 'Conflict'); }; done(undefined); });
+      authority.onsuccess = complete; rows.onsuccess = complete;
+    }));
+    const actual = await this.snapshotCiphertextsForBackup(); assertNativeRestoreCurrent(ref);
+    const serialized = { namespace32: this.codec.namespace, anchor: serializeBackupEnvelope(actual.anchor),
+      index: serializeBackupEnvelope(actual.index), cases: actual.cases.map(serializeBackupEnvelope) };
+    if (canonicalJson(serialized) !== canonicalJson(expected)) { throw new SettlementRefusal('restore_readback', 'OutcomeUnknown'); };
   }
   /** One terminal read authenticates the entire namespace, including authority key presence. */
   async snapshotCiphertextsForBackup(): Promise<Readonly<{ anchor: SettlementEnvelope;

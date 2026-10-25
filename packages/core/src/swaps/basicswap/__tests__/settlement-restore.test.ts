@@ -1,0 +1,228 @@
+import { captureNativeSettlementRestore, NativeSettlementRestoreFailure, restoreNativeSettlement, type NativeSettlementRestoreExpected } from '../settlement-restore';
+import { settlementBackendIdentity } from '../settlement-runtime';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { generateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
+import { Transaction } from '@scure/btc-signer';
+import { WalletKeystore } from '../../../keystore';
+import { NativeRecoveryCatalog } from '../protocol-recovery-catalog';
+import { SettlementStore } from '../settlement-store';
+import { ProtocolDatabase, PROTOCOL_DB, ProtocolStoreError } from '../protocol-indexeddb';
+import { NATIVE_RECOVERY_DB } from '../protocol-recovery';
+import { SETTLEMENT_DB } from '../settlement-record';
+import { LTC_LEDGER_DB, WALLET_SPEND_PROFILE_LOCK, ltcLedgerLatchKey } from '../../../payments/utxo-spend-ledger';
+import { ChromeLocalStorage, type PlatformStorage, InMemoryStorage } from '../../../state/platform';
+import { canonicalJson } from '../../../state/session-state';
+import { validateLtcSpendPlan } from '../../../payments/utxo-spend-ledger';
+import { NativeRecoveryRefusal, nativeRecoveryLocatorId, nativeRecoveryEnvelopeDigest } from '../protocol-recovery';
+import { settlementCaseId, settlementEnvelopeDigest } from '../settlement-record';
+import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, assertBackupComponentsUnchanged, decodeBackupBody, decodeNativeBackup, encodeBackupBody,
+  encodeNativeBackup, serializeBackupEnvelope, validateNativeSettlementBackupBundle } from '../settlement-backup';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../settlement-backup-format';
+
+const h = (n: number) => n.toString(16).padStart(64, '0');
+const enc = new TextEncoder();
+const digest = (value: Uint8Array) => bytesToHex(sha256(value));
+const jd = (value: unknown) => digest(enc.encode(JSON.stringify(value)));
+const cd = (value: unknown) => digest(enc.encode(canonicalJson(value)));
+const refused = (error: unknown) => { assert.ok(error instanceof Error); assert.ok(!error.message.includes('PRIVATE_CANARY')); return true; };
+
+/** Synthetic public bindings and opaque child bytes, not a native capsule or a completed backup proof. */
+async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
+  const ks = new WalletKeystore(storage);
+  const password = crypto.randomUUID();
+  const wallet = await ks.createWallet({ mnemonic: generateMnemonic(wordlist), password, iterations: 1000 });
+  const lc = await ks.captureLtcLedgerCodec(wallet), cc = await ks.captureNativeRecoveryCatalogCodec(wallet);
+  const sc = await ks.captureSettlementCodec(wallet), codec = await ks.captureNativeSettlementBackupCodec(wallet);
+  const scope = digest(concatBytes(enc.encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(wallet.fingerprint), new Uint8Array([1])));
+  const session = h(11), graph = h(12), namespace = digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(session)));
+  const plan = validateLtcSpendPlan({ schema: 1, version: 2, lockTime: 0,
+    inputs: [{ txid: h(17), vout: 0, valueAtoms: '1100', ownerScript: '0014' + h(18).slice(0, 40), sequence: 0xfffffffd }],
+    outputs: [{ script: '0020' + h(19), valueAtoms: '1000' }], amountAtoms: '1000', feeAtoms: '100', feeRate: 1 });
+  const tx = new Transaction({ version: 2, lockTime: 0, allowUnknownOutputs: true });
+  tx.addInput({ txid: h(17), index: 0, sequence: 0xfffffffd }); tx.addOutput({ script: hexToBytes(plan.outputs[0]!.script), amount: 1000n });
+  const unsignedTxid = bytesToHex(sha256(sha256(tx.unsignedTx)).reverse());
+  const authority = { session: h(20), generation: 0, providerGeneration: 0, clientGeneration: 0, url: 'http://127.0.0.1:12345',
+    dialect: 'namespaced' as const, fence: h(21), reservationRevision: 1, validUntil: 2000000000000 };
+  const association = { ownerScope: h(13), makerApproval: h(14), session, graph, template: h(16), namespace, checkpoint: h(22), checkpointRevision: '1' };
+  const protocol = { association, adoptions: [] }, op = h(23), planDigest = jd(plan), history = jd({ authority, protocol });
+  const ownerDescriptorJson = JSON.stringify({ schema: 1, kdfVersion: 1, codec: 'owned-offer-v2', network: 'mainnet', role: 'leader', direction: 'ltc-for-wow',
+    walletScope32: scope, approvalID32: h(24), approvalCommitment32: h(14), backendIdentity32: settlementBackendIdentity('http://127.0.0.1:12345', 'namespaced'), storeNamespace32: h(13) });
+  const descriptor = JSON.stringify({ schema: 1, ownerDescriptorJson,
+    session: { walletScope32: scope, scope32: h(25), offerId28: '01'.repeat(28), leaderMessaging33: '02' + h(26), followerMessaging33: '03' + h(27),
+      leaderRoute32: h(28), followerRoute32: h(29), deadline: '2000000000' }, publicContextJson: '{}', session32: session, protocolNamespace32: namespace,
+    graphDigest32: graph, templateCommitment32: h(16), peerViewCommitment32: h(30), createdCheckpointDigest32: h(22), createdCheckpointRevision: '1',
+    sourceV3Digest32: h(31), sourceV3Revision: '1', msg3Digest32: h(32), reservation: { operationId: op, planDigest, authorityHistory: history } });
+  const locatorId = nativeRecoveryLocatorId(descriptor);
+  const ack = { schema: 1, locatorId, descriptorDigest32: digest(enc.encode(descriptor)), session32: session, protocolNamespace32: namespace,
+    graphDigest32: graph, msg3Digest32: h(32), sourceV3Digest32: h(31), operation32: h(33), intent32: h(34), preparedDigest32: h(35),
+    checkpointRevision: '2', checkpointDigest32: h(36) };
+  const ch = { schema: 1 as const, namespace: cc.namespace, genesis: h(37), revision: 1 };
+  const locator = cc.seal({ ...ch, kind: 'locator', id: locatorId, revision: 2, phase: 'Ready', descriptor, descriptorDigest32: ack.descriptorDigest32, prepared: ack });
+  const ca = cc.seal({ ...ch, kind: 'anchor', id: 'anchor', fingerprint: wallet.fingerprint });
+  const ci = cc.seal({ ...ch, kind: 'index', id: 'index', entries: [{ id: locatorId, descriptorDigest32: ack.descriptorDigest32,
+    revision: 2, envelopeDigest32: nativeRecoveryEnvelopeDigest(locator) }] });
+  const policy = JSON.stringify({ schema: 1, wowDestination: 'W'.repeat(97), wowMaxFee: '1000', wowFeePerWeight: '100', wowFeeMask: '10', wowRestoreOrigin: '10',
+    fundingValidUntil: '2000000000', wowMinConfirmations: 10, ltcLockMinConfirmations: 6, ltcReleaseMarginSeconds: 3600, refundSpendMinConfirmations: 6 });
+  const sd = JSON.stringify({ schema: 1, session32: session, graphDigest32: graph, sourceV5Digest32: ack.checkpointDigest32, readyLocatorId: locatorId,
+    readyPreparedDigest32: ack.preparedDigest32, settlementNamespace32: h(38), readyAcknowledgementDigest32: jd(ack), reservationOperation32: op,
+    planDigest32: planDigest, authorityHistory32: history, backendIdentity32: settlementBackendIdentity('http://127.0.0.1:12345', 'namespaced'), unsignedLockTxid: unsignedTxid, policyJson: policy,
+    policyDigest32: digest(enc.encode(policy)), recoveryDescriptorJson: descriptor, recoveryDescriptorDigest32: digest(enc.encode(descriptor)) });
+  const caseId = settlementCaseId(sc.namespace, sd), inner = crypto.getRandomValues(new Uint8Array(80));
+  const sh = { schema: 1 as const, namespace: sc.namespace, genesis: h(39), revision: 1 };
+  const record = sc.seal({ ...sh, kind: 'case', id: caseId, revision: 2, descriptor: sd, phase: 'Ready', capsule: { ciphertextHex: bytesToHex(inner), digest32: digest(inner) } });
+  const sa = sc.seal({ ...sh, kind: 'anchor', id: 'anchor', fingerprint: wallet.fingerprint });
+  const si = sc.seal({ ...sh, kind: 'index', id: 'index', entries: [{ id: caseId, envelopeDigest32: settlementEnvelopeDigest(record), byteLength: record.ciphertext.length }] });
+  const state = { schema: 1 as const, namespace: lc.namespace, genesis: h(40), revision: 1, fence: h(41), operations: [{ authority, protocol,
+    id: op, state: 'ReservedUnsigned' as const, plan, planDigest, attempted: false, wire: null, txid: null, wireDigest: null }] };
+  const { ciphertext, ...lh } = lc.seal(state);
+  const latch = { schema: 1, fingerprint: wallet.fingerprint, namespace: lc.namespace, genesis: state.genesis, state: 'Enrolled' };
+  const book = { version: 1, usedReceiveHigh: -1, receiveHigh: 0, changeNext: 0, changeUsedHigh: -1 }, child = crypto.getRandomValues(new Uint8Array(80));
+  const bundle = validateNativeSettlementBackupBundle({ schema: 1, kind: 'ready-maker-backup', fingerprint: wallet.fingerprint,
+    selected: { caseId, descriptorJson: sd, descriptorDigest32: digest(enc.encode(sd)), locatorId, protocolNamespace32: namespace },
+    source: { sourceCommit40: '01'.repeat(20), nativeInputsDigest32: h(42), productWasmDigest32: h(43), productGlueDigest32: h(44), walletWasmDigest32: h(45), algorithmId: NATIVE_SETTLEMENT_BACKUP_ALGORITHM },
+    nativeMetadata: { schema: 1, tag: 'leader-settlement', session32: session, graphDigest32: graph, preparationDigest32: h(46), capsuleDigest32: h(47),
+      checkpointDigest32: digest(inner), checkpointRevision: '1', unsignedLockTxid: unsignedTxid, fundingReady: false, fundingObserved: false, watchAcknowledged: false,
+      messageExpiresAt: { msg4: '2000000000', msg5: '2000000000' }, fundingValidUntil: '2000000000', wowWatchAddress: 'W'.repeat(97), wowRestoreOrigin: '10',
+      effects: ['msg4', 'msg5', 'refund', 'refund-spend'].map((kind, n) => ({ kind, digest32: h(50 + n), attempts: 0, state: 'prepared' })) },
+    components: { ltc: { namespace32: lc.namespace, ledger: { ...lh, ciphertextHex: bytesToHex(ciphertext) },
+      latch: { present: true, value: latch, digest32: cd(latch) }, addressBook: { present: true, value: book, digest32: cd(book) } },
+      catalog: { namespace32: cc.namespace, anchor: serializeBackupEnvelope(ca), index: serializeBackupEnvelope(ci), locators: [serializeBackupEnvelope(locator)] },
+      settlement: { namespace32: sc.namespace, anchor: serializeBackupEnvelope(sa), index: serializeBackupEnvelope(si), cases: [serializeBackupEnvelope(record)] },
+      child: { namespace32: namespace, fence: { present: true, value: { version: 1, token32: h(60), state: 'released' } }, record: { present: true, ciphertextHex: bytesToHex(child), digest32: digest(child) } } } });
+  return { password, ks, wallet, storage, codec, bundle, lc, state, cc, sc, ca, ci, locator, sa, si, record, child, namespace, locatorId, caseId, close() { codec.close(); ks.lock(); } };
+}
+
+
+/** Inert event model only. It does not establish real Chrome storage, IDB durability or restart. */
+function targetModel() {
+ const rows = new Map<string, unknown>(), listeners = new Set<(change: Record<string, unknown>, area: string) => void>();
+ const databases = new Map<string, Record<string, Array<{ key: unknown; value: unknown }>>>();
+ const held = new Set<string>(), waiting: Array<() => void> = [], resets: Array<() => void> = [];
+ let writes = 0, adds = 0, hold = false, aborts = 0, missingReadback = false, synchronousSubscribe = false, throwingDetach = false;
+ let finalClose: (() => void) | undefined, nextDetach: (() => void) | undefined;
+ let holdGet: (() => Promise<void>) | undefined;
+ const putGlobal = (name: string, value: unknown) => { const prior = Object.getOwnPropertyDescriptor(globalThis, name); Object.defineProperty(globalThis,name,{configurable:true,value});resets.push(()=>{if(prior)Object.defineProperty(globalThis,name,prior);else Reflect.deleteProperty(globalThis,name);}); };
+ const clone = <T>(value: T): T => structuredClone(value);
+ const equal = (a: unknown,b: unknown) => canonicalJson(a)===canonicalJson(b);
+ const matches = (key: unknown,range: any) => !range || (Array.isArray(range.lower)?Array.isArray(key)&&key[0]===range.lower[0]:typeof key==='string'&&key.startsWith(range.lower));
+ const area={async get(keys:string|string[]|null){if(holdGet&&keys==='smirk_keystore_v1')await holdGet();return Object.fromEntries((keys===null?[...rows.keys()]:typeof keys==='string'?[keys]:keys).filter(key=>rows.has(key)).map(key=>[key,clone(rows.get(key))]));},async set(values:Record<string,unknown>){writes++;for(const [key,value]of Object.entries(values))rows.set(key,clone(value));for(const listener of listeners)listener(Object.fromEntries(Object.keys(values).map(key=>[key,{}])),'local');},async remove(){throw Error('Restore must not remove target rows');}};
+ const chrome={storage:{local:area,session:area,onChanged:{addListener(fn:any){if(synchronousSubscribe){synchronousSubscribe=false;fn({smirk_keystore_v1:{}},'local');}listeners.add(fn);},removeListener(fn:any){listeners.delete(fn);if(nextDetach){const work=nextDetach;nextDetach=undefined;work();}if(throwingDetach)throw Error('Synthetic detach refusal');}}}};
+ putGlobal('localStorage',{length:0});putGlobal('sessionStorage',{length:0});
+ putGlobal('navigator',{locks:{async request(name:string,_options:unknown,body:(grant:object|null)=>Promise<unknown>){if(held.has(name))return body(null);held.add(name);try{return await body({});}finally{held.delete(name);}}}});
+ putGlobal('IDBKeyRange',{bound(lower:unknown,upper:unknown){return{lower,upper};}});
+ putGlobal('indexedDB',{async databases(){return [...databases].map(([name])=>({name,version:1}));},open(name:string){
+  const request:any={};setImmediate(()=>{
+   const fresh=!databases.has(name), stores=databases.get(name)??{};databases.set(name,stores);
+   const names=()=>({length:Object.keys(stores).length,contains:(key:string)=>Object.hasOwn(stores,key)});
+   const db:any={version:1,get objectStoreNames(){return names();},close(){if((rows.get('smirk_native_settlement_quarantine_v1') as {state?:string}|undefined)?.state==='imported-awaiting-historical-verification'&&finalClose){const work=finalClose;finalClose=undefined;work();}},createObjectStore(key:string){stores[key]=[];},transaction(_names:unknown,mode:string){
+    const shadow=clone(stores);let pending=0,scheduled=false,aborted=false,terminal=false;const events=new Map<string,Set<()=>void>>();
+    const emit=(kind:string)=>{if(terminal||kind==='complete'&&aborted)return;terminal=true;if(kind==='complete'&&mode==='readwrite')for(const [key,value]of Object.entries(shadow))stores[key]=value;tx['on'+kind]?.();for(const fn of events.get(kind)??[])fn();};
+    const finish=(kind:string)=>{const action=()=>emit(kind);if(hold)waiting.push(action);else setImmediate(action);};
+    const complete=()=>{if(pending||scheduled||aborted)return;scheduled=true;finish('complete');};
+    const tx:any={durability:'strict',error:null,addEventListener(kind:string,fn:()=>void){let list=events.get(kind);if(!list)events.set(kind,list=new Set());list.add(fn);},abort(){if(terminal||aborted)return;aborted=true;aborts++;finish('abort');},objectStore(key:string){const data=shadow[key]!;
+     const read=(work:()=>unknown)=>{const r:any={};pending++;setImmediate(()=>{if(aborted)return;try{r.result=work();r.onsuccess?.();}catch(error){r.error=error;tx.error=error;tx.onerror?.({target:r});tx.abort();}pending--;complete();});return r;};
+     return{keyPath:null,autoIncrement:false,indexNames:{length:0},get(k:unknown){return read(()=>missingReadback?undefined:clone(data.find(row=>equal(row.key,k))?.value));},getKey(k:unknown){return read(()=>clone(data.find(row=>equal(row.key,k))?.key));},getAllKeys(range?:unknown,count?:number){return read(()=>data.filter(row=>matches(row.key,range)).slice(0,count??data.length).map(row=>clone(row.key)));},count(){return read(()=>data.length);},add(value:unknown,k:unknown){adds++;return read(()=>{if(data.some(row=>equal(row.key,k)))throw new DOMException('duplicate','ConstraintError');data.push({key:clone(k),value:clone(value)});return k;});},put(){throw Error('Restore must not put database rows');},openCursor(range?:unknown){const selected=data.filter(row=>matches(row.key,range)).sort((a,b)=>canonicalJson(a.key).localeCompare(canonicalJson(b.key)));const r:any={};let n=0;pending++;const next=()=>setImmediate(()=>{if(aborted)return;const row=selected[n++];r.result=row?{...clone(row),continue:next}:null;r.onsuccess?.();if(!row){pending--;complete();}});next();return r;}};}};return tx;}};
+   request.result=db;
+   if(fresh){const events=new Map<string,()=>void>();let aborted=false;request.transaction={addEventListener(kind:string,fn:()=>void){events.set(kind,fn);},abort(){aborted=true;}};request.onupgradeneeded?.();if(aborted){events.get('abort')?.();request.error=new DOMException('aborted','AbortError');request.onerror?.();return;}events.get('complete')?.();}
+   request.onsuccess?.();
+  });return request;
+ }});
+ return{storage:new ChromeLocalStorage(chrome),rows,databases,held,writes:()=>writes,adds:()=>adds,aborts:()=>aborts,hold(){hold=true;},release(){hold=false;for(const fn of waiting.splice(0))fn();},waiting:()=>waiting.length,missing(){missingReadback=true;},holdGet(work:()=>Promise<void>){holdGet=work;},clearGet(){holdGet=undefined;},notify(){for(const fn of listeners)fn({smirk_keystore_v1:{}},'local');},reenterSubscribe(){synchronousSubscribe=true;},throwDetach(){throwingDetach=true;},listenerCount(){return listeners.size;},onFinalClose(work:()=>void){finalClose=work;},onNextDetach(work:()=>void){nextDetach=work;},restore(){for(const fn of resets.reverse())fn();}};
+}
+async function staged() {
+ const original=await fixture(),archive=original.codec.seal(original.bundle),expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:original.bundle.selected.descriptorDigest32,source:original.bundle.source,metadataDigest32:cd(original.bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
+ const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();
+ const target=await owner.stageNativeSettlementRestoreHeader(archive,digest(archive),abort.signal);
+ return{original,archive,expected,model,owner,abort,target,async close(){let failure:unknown;try{await owner.closeNativeSettlementRestoreTarget(target);}catch(error){failure=error;}try{await owner.lock();}finally{model.restore();original.close();}if(failure)throw failure;}};
+}
+const turn=()=>new Promise<void>(resolve=>setImmediate(resolve));
+test('genuine codec-open restore retains exact encrypted authorities and released child in an inert event model',async()=>{
+ const f=await staged();try{
+  const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal),wallet=await f.owner.unlockForNative(f.original.password,admission);
+  await assert.rejects(captureNativeSettlementRestore(f.owner,wallet,f.target,f.archive,f.expected,{}));
+  const ref=await f.owner.prepareNativeSettlementRestore(wallet,f.target,f.expected);
+  await assert.rejects(restoreNativeSettlement(f.owner,wallet,{...ref}));assert.equal(f.model.adds(),0);
+  const importing=restoreNativeSettlement(f.owner,wallet,ref),repeated=assert.rejects(restoreNativeSettlement(f.owner,wallet,ref));
+  const result=await importing;await repeated;assert.equal(result.state,'imported-awaiting-historical-verification');
+  assert.equal(result.caseId,f.original.caseId);assert.equal(f.model.held.size,0);assert(f.model.adds()>0);
+  assert.equal((f.model.rows.get(ltcLedgerLatchKey(wallet.fingerprint)) as {state:string}).state,'Enrolled');
+  const ledger=f.model.databases.get(LTC_LEDGER_DB)!.wallets![0]!.value as {revision:number;fence:string};assert.equal(ledger.revision,f.original.state.revision);assert.equal(ledger.fence,f.original.state.fence);
+  const fence=f.model.databases.get(PROTOCOL_DB)!.fences![0]!.value as {state:string;token:Uint8Array};assert.equal(fence.state,'released');assert.equal(bytesToHex(fence.token),f.original.bundle.components.child.fence.value.token32);
+  assert.deepEqual(f.model.databases.get(PROTOCOL_DB)!.records![0]!.value,f.original.child);
+  await assert.rejects(restoreNativeSettlement(f.owner,wallet,ref));
+ }finally{await f.close();}
+});
+test('wrong password permanently closes staged authority and retains the provisional target',async()=>{
+ const f=await staged();try{const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal);await assert.rejects(f.owner.unlockForNative(crypto.randomUUID(),admission));assert.equal(f.model.adds(),0);assert(f.model.rows.has('smirk_keystore_v1'));assert(f.model.rows.has('smirk_native_settlement_quarantine_v1'));assert.equal(f.model.held.size,0);await assert.rejects(f.owner.stageNativeSettlementRestoreHeader(f.archive,digest(f.archive),f.abort.signal));}finally{await f.close();}
+});
+test('a second admission or ordinary unlock cannot bind the staged target',async()=>{
+ const f=await staged();try{const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal);assert.throws(()=>f.owner.captureNativeUnlockAdmission(f.abort.signal));await assert.rejects(f.owner.unlockForNative(f.original.password,admission));assert.equal(f.model.adds(),0);}finally{await f.close();}
+ const g=await staged();try{const wallet=await g.owner.unlock(g.original.password);await assert.rejects(g.owner.prepareNativeSettlementRestore(wallet,g.target,g.expected));assert.equal(g.model.adds(),0);}finally{await g.close();}
+});
+test('cancellation retains profile ownership until the actual held unlock read retires',async()=>{
+ const f=await staged();let release!:()=>void,entered!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+ try{const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal);f.model.holdGet(async()=>{entered();await gate;});const unlocking=assert.rejects(f.owner.unlockForNative(f.original.password,admission));await started;f.abort.abort();let closed=false;const closing=f.owner.closeNativeSettlementRestoreTarget(f.target).then(()=>{closed=true;});await turn();assert.equal(closed,false);assert(f.model.held.has(WALLET_SPEND_PROFILE_LOCK));f.model.clearGet();release();await unlocking;await closing;assert.equal(f.model.held.size,0);assert.equal(f.model.adds(),0);}finally{release?.();f.model.clearGet();await f.close();}
+});
+test('header mutation notification is never ignored and wrong expected case cannot import rows',async()=>{
+ const f=await staged();try{f.model.notify();const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal),wallet=await f.owner.unlockForNative(f.original.password,admission);await assert.rejects(f.owner.prepareNativeSettlementRestore(wallet,f.target,f.expected));assert.equal(f.model.adds(),0);}finally{await f.close();}
+ const g=await staged();try{const admission=g.owner.captureNativeUnlockAdmission(g.abort.signal),wallet=await g.owner.unlockForNative(g.original.password,admission);await assert.rejects(g.owner.prepareNativeSettlementRestore(wallet,g.target,{...g.expected,caseId:h(99)}));assert.equal(g.model.adds(),0);assert.equal(g.model.held.size,0);assert(g.model.rows.has('smirk_keystore_v1'));}finally{await g.close();}
+});
+
+async function prepared() { const f=await staged();const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal),wallet=await f.owner.unlockForNative(f.original.password,admission);const ref=await f.owner.prepareNativeSettlementRestore(wallet,f.target,f.expected);return{...f,wallet,ref}; }
+async function untilUnit(predicate:()=>boolean){for(let n=0;n<500;n++){if(predicate())return;await turn();}assert.fail('Expected inert native event phase was not reached');}
+test('held native abort stays owned until its terminal and partial target is never cleared',async()=>{
+ const f=await prepared();let release=false;
+ try{f.model.hold();const importing=assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref),error=>error instanceof NativeSettlementRestoreFailure&&error.outcome==='OutcomeUnknown');await untilUnit(()=>f.model.waiting()>0);let closed=false;const closing=f.owner.closeNativeSettlementRestoreTarget(f.target).then(()=>{closed=true;});await turn();assert.equal(closed,false);assert(f.model.held.has(WALLET_SPEND_PROFILE_LOCK));assert(f.model.rows.has('smirk_keystore_v1'));f.model.release();release=true;await importing;await closing;assert(f.model.aborts()>0);assert.equal(f.model.held.size,0);assert(f.model.rows.has('smirk_native_settlement_quarantine_v1'));}
+ finally{if(!release)f.model.release();await f.close();}
+});
+test('applied ledger commit with missing fresh readback is unknown and retained, never healed',async()=>{
+ const f=await prepared();try{f.model.missing();await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref),error=>error instanceof NativeSettlementRestoreFailure&&error.outcome==='OutcomeUnknown');assert.equal(f.model.databases.get(LTC_LEDGER_DB)!.wallets!.length,1);assert.equal((f.model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'quarantined');assert.equal(f.model.held.size,0);await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref));}finally{await f.close();}
+});
+
+test('synchronous staging subscription revocation retires its late detach and profile lock',async()=>{
+ const original=await fixture(),archive=original.codec.seal(original.bundle),model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();
+ try{model.reenterSubscribe();model.throwDetach();await assert.rejects(owner.stageNativeSettlementRestoreHeader(archive,digest(archive),abort.signal),error=>error instanceof AggregateError);assert.equal(model.listenerCount(),0);assert.equal(model.held.size,0);assert(model.rows.has('smirk_keystore_v1'));assert.equal(model.adds(),0);}finally{await owner.lock();model.restore();original.close();}
+});
+test('input observer removal failure still retires profile ownership and preserves the actual cleanup cause',async()=>{
+ const f=await staged(),cause=new Error('Synthetic input observer retirement failure'),remove=f.abort.signal.removeEventListener.bind(f.abort.signal);
+ Object.defineProperty(f.abort.signal,'removeEventListener',{configurable:true,value:(...args:Parameters<AbortSignal['removeEventListener']>)=>{remove(...args);throw cause;}});
+ try{await assert.rejects(f.owner.closeNativeSettlementRestoreTarget(f.target),error=>error instanceof AggregateError&&error.errors.includes(cause));assert.equal(f.model.held.size,0);assert.equal(f.model.listenerCount(),0);assert(f.model.rows.has('smirk_keystore_v1'));}finally{await f.close().catch(()=>{});}
+});
+test('external cancellation during final database cleanup cannot expose imported success',async()=>{
+ const f=await prepared();try{f.model.onFinalClose(()=>f.abort.abort());await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref),error=>error instanceof NativeSettlementRestoreFailure&&error.outcome==='OutcomeUnknown');assert.equal(f.model.held.size,0);assert(f.model.rows.has('smirk_keystore_v1'));}finally{await f.close();}
+});
+test('an owned archive snapshot cannot be replaced by later mutations of the supplied bytes',async()=>{
+ const f=await staged();try{const before=digest(f.archive);f.archive[f.archive.length-1]!^=1;assert.notEqual(digest(f.archive),before);const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal),wallet=await f.owner.unlockForNative(f.original.password,admission);const ref=await f.owner.prepareNativeSettlementRestore(wallet,f.target,f.expected);const result=await restoreNativeSettlement(f.owner,wallet,ref);assert.equal(result.archiveDigest32,before);}finally{await f.close();}
+});
+
+test('a reentrant revoke during actual backup-codec cleanup cannot expose a prepared reference',async()=>{
+ const f=await staged();try{const admission=f.owner.captureNativeUnlockAdmission(f.abort.signal),wallet=await f.owner.unlockForNative(f.original.password,admission);f.model.onNextDetach(()=>f.abort.abort());await assert.rejects(f.owner.prepareNativeSettlementRestore(wallet,f.target,f.expected));assert.equal(f.model.adds(),0);assert.equal(f.model.held.size,0);}finally{await f.close();}
+});
+test('unexpected and present-undefined database inventory is never overwritten or healed',async()=>{
+ const f=await prepared();try{const raw={key:'foreign',value:undefined};f.model.databases.set(LTC_LEDGER_DB,{wallets:[raw]});await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref),error=>error instanceof NativeSettlementRestoreFailure);assert.equal(f.model.adds(),0);assert.deepEqual(f.model.databases.get(LTC_LEDGER_DB)!.wallets,[raw]);assert.equal(f.model.held.size,0);}finally{await f.close();}
+ const g=await prepared();try{const key=[g.original.cc.namespace,7];g.model.databases.set(NATIVE_RECOVERY_DB,{authority:[{key,value:undefined}],locators:[]});await assert.rejects(restoreNativeSettlement(g.owner,g.wallet,g.ref),error=>error instanceof NativeSettlementRestoreFailure);assert.equal(g.model.databases.get(NATIVE_RECOVERY_DB)!.authority!.length,1);assert.deepEqual(g.model.databases.get(NATIVE_RECOVERY_DB)!.authority![0]!.key,key);assert.equal(g.model.held.size,0);}finally{await g.close();}
+});
+test('altered authenticated archive ciphertext cannot import any component rows',async()=>{
+ const original=await fixture(),archive=original.codec.seal(original.bundle);archive[archive.length-1]!^=1;
+ const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
+ try{target=await owner.stageNativeSettlementRestoreHeader(archive,digest(archive),abort.signal);const admission=owner.captureNativeUnlockAdmission(abort.signal),wallet=await owner.unlockForNative(original.password,admission);const expected={caseId:original.caseId,descriptorDigest32:original.bundle.selected.descriptorDigest32,source:original.bundle.source,metadataDigest32:cd(original.bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced' as const};await assert.rejects(owner.prepareNativeSettlementRestore(wallet,target,expected));assert.equal(model.adds(),0);assert(model.rows.has('smirk_keystore_v1'));assert.equal(model.held.size,0);}finally{if(target)await owner.closeNativeSettlementRestoreTarget(target);await owner.lock();model.restore();original.close();}
+});
+
+test('registration-time actual wallet revocation prevents scheduled work and joins target retirement',async()=>{
+ const f=await prepared(),original=WalletKeystore.trackNativeSettlementRestoreTarget;let invoked=false;
+ WalletKeystore.trackNativeSettlementRestoreTarget=(...args)=>{invoked=true;void f.owner.lock();return original(...args);};
+ try{await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref),error=>error instanceof NativeSettlementRestoreFailure);assert(invoked);assert.equal(f.model.adds(),0);assert.equal(f.model.databases.size,0);assert.equal(f.model.held.size,0);assert(f.model.rows.has('smirk_keystore_v1'));await assert.rejects(restoreNativeSettlement(f.owner,f.wallet,f.ref));}
+ finally{WalletKeystore.trackNativeSettlementRestoreTarget=original;await f.close();}
+});
+
+test('imported marker cannot be written before the independent final readback retires',async()=>{
+ const f=await prepared(),original=ProtocolDatabase.prototype.verifyReleasedFromNativeBackup;let initialPassComplete=false;
+ ProtocolDatabase.prototype.verifyReleasedFromNativeBackup=async function(...args){if(initialPassComplete)f.model.hold();const result=await original.apply(this,args);initialPassComplete=true;return result;};
+ let released=false;const importing=restoreNativeSettlement(f.owner,f.wallet,f.ref);
+ try{await untilUnit(()=>f.model.waiting()>0);const writes=f.model.writes();await assert.rejects(f.owner.completeNativeSettlementRestoreTarget(f.target,f.ref));assert.equal(f.model.writes(),writes);assert.equal((f.model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'quarantined');f.model.release();released=true;const result=await importing;assert.equal(result.state,'imported-awaiting-historical-verification');assert.equal((f.model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');assert.equal(f.model.held.size,0);}
+ finally{if(!released)f.model.release();await importing.catch(()=>{});ProtocolDatabase.prototype.verifyReleasedFromNativeBackup=original;await f.close();}
+});

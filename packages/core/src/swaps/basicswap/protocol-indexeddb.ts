@@ -1,5 +1,6 @@
+import { claimNativeRestoreChild, readNativeRestoreChild, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
 import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
 // This database is deliberately separate from the connection outbox.
 export const PROTOCOL_DB = 'smirk-protocol-ciphertext-v1';
@@ -263,6 +264,61 @@ export class ProtocolDatabase {
             a.onsuccess = ready; ak.onsuccess = ready; b.onsuccess = ready; bk.onsuccess = ready;
           });
         } finally { this.revoke(); await this.drain(); this.close(); }
+      });
+    } finally { signal.removeEventListener('abort', abort); }
+  }
+
+  /** Restores the exact released child without taking an authoring lease. */
+  async restoreReleasedFromNativeBackup(ref: NativeSettlementRestoreRef, signal: AbortSignal): Promise<void> {
+    this.current(); const expected = claimNativeRestoreChild(ref, this.key), op = { id: 0n, submitted: false };
+    if (signal.aborted || !globalThis.navigator?.locks) throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    const abort = () => this.revoke(); signal.addEventListener('abort', abort, { once: true });
+    try {
+      await navigator.locks.request(`${PROTOCOL_DB}:${this.key}`, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock) throw new ProtocolStoreError('Conflict', op.id, 'busy');
+        assertNativeRestoreCurrent(ref); await this.open(true, op); assertNativeRestoreCurrent(ref);
+        await this.transact<void>(op, 'readwrite', (tx, done, fail) => {
+          for (const name of [FENCES, RECORDS]) { const store = tx.objectStore(name); if (store.keyPath !== null || store.autoIncrement || store.indexNames.length) throw new ProtocolStoreError('Conflict', op.id, 'schema'); }
+          let left = 2;
+          const empty = (request: IDBRequest<number>) => () => {
+            try {
+              assertNativeRestoreCurrent(ref);
+              if (request.result !== 0) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+              if (--left) return;
+              tx.objectStore(FENCES).add({ version: 1, token: hexToBytes(expected.fence.value.token32), state: 'released' } satisfies Fence, this.key);
+              tx.objectStore(RECORDS).add(hexToBytes(expected.record.ciphertextHex), this.key); done(undefined);
+            } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('LeaseLost', op.id, 'revoked')); }
+          };
+          for (const name of [FENCES, RECORDS]) { const request = tx.objectStore(name).count(); request.onsuccess = empty(request); }
+        });
+        assertNativeRestoreCurrent(ref);
+      });
+      await this.verifyReleasedFromNativeBackup(ref, signal);
+    } finally { signal.removeEventListener('abort', abort); }
+  }
+  async verifyReleasedFromNativeBackup(ref: NativeSettlementRestoreRef, signal: AbortSignal): Promise<void> {
+    this.current(); const expected = readNativeRestoreChild(ref, this.key), op = { id: 0n, submitted: false };
+    if (signal.aborted || !globalThis.navigator?.locks) throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    const abort = () => this.revoke(); signal.addEventListener('abort', abort, { once: true });
+    try {
+      await navigator.locks.request(`${PROTOCOL_DB}:${this.key}`, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock) throw new ProtocolStoreError('Conflict', op.id, 'busy');
+        assertNativeRestoreCurrent(ref); await this.open(false, op); assertNativeRestoreCurrent(ref);
+        await this.transact<void>(op, 'readonly', (tx, done, fail) => {
+          for (const name of [FENCES, RECORDS]) { const store = tx.objectStore(name); if (store.keyPath !== null || store.autoIncrement || store.indexNames.length) throw new ProtocolStoreError('Conflict', op.id, 'schema'); }
+          const saved = tx.objectStore(FENCES).get(this.key), bytes = tx.objectStore(RECORDS).get(this.key);
+          const fc = tx.objectStore(FENCES).count(), rc = tx.objectStore(RECORDS).count(); let left = 4;
+          const ready = () => { if (--left) return; try {
+            assertNativeRestoreCurrent(ref);
+            const row = fence(saved.result, op), wire = record(bytes.result, op);
+            if (fc.result !== 1 || rc.result !== 1 || !row || !wire || row.state !== 'released'
+              || !sameBytes(row.token, hexToBytes(expected.fence.value.token32)) || !sameBytes(wire, hexToBytes(expected.record.ciphertextHex)))
+              throw new ProtocolStoreError('Conflict', op.id, 'schema');
+            done(undefined);
+          } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('LeaseLost', op.id, 'revoked')); } };
+          saved.onsuccess = ready; bytes.onsuccess = ready; fc.onsuccess = ready; rc.onsuccess = ready;
+        });
+        assertNativeRestoreCurrent(ref);
       });
     } finally { signal.removeEventListener('abort', abort); }
   }

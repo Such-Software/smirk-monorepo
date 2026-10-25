@@ -1,3 +1,5 @@
+import { assertNativeRestoreStorage, nativeRestoreBook, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
+import type { UnlockedWallet } from './keystore';
 import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withLtcBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
 /**
  * BTC/LTC HD gap-limit address book (Lane 5).
@@ -162,6 +164,17 @@ export async function snapshotLtcBookForBackup(storage: PlatformStorage, fingerp
   if (!validState(value)) throw new LtcLedgerRefusal('backup_book_corrupt');
   return Object.freeze({ present: true, value: Object.freeze({ version: 1, usedReceiveHigh: value.usedReceiveHigh,
     receiveHigh: value.receiveHigh, changeNext: value.changeNext, changeUsedHigh: value.changeUsedHigh }) });
+}
+/** Fixed authenticated restore component only. The actual profile lock is already owned. */
+export async function restoreLtcBookFromNativeBackup(storage: PlatformStorage, wallet: UnlockedWallet, ref: NativeSettlementRestoreRef): Promise<void> {
+  assertNativeRestoreStorage(ref, storage, wallet);
+  const expected = nativeRestoreBook(ref, storage, wallet), key = storageKey(wallet.fingerprint, 'ltc');
+  if (typeof storage.readPresence !== 'function') throw new LtcLedgerRefusal('restore_book_presence');
+  const prior = await storage.readPresence(key); assertNativeRestoreStorage(ref, storage, wallet);
+  if (prior.present) throw new LtcLedgerRefusal('restore_book_occupied');
+  await storage.set(key, expected); assertNativeRestoreStorage(ref, storage, wallet);
+  const back = await snapshotLtcBookForBackup(storage, wallet.fingerprint); assertNativeRestoreStorage(ref, storage, wallet);
+  if (JSON.stringify(back.value) !== JSON.stringify(expected)) throw new LtcLedgerRefusal('restore_book_readback');
 }
 /** Internal installer operation; raw labels cannot authorize a book write. */
 export async function prepareLtcBookInstallation(storage: PlatformStorage, fingerprint: string, permit: unknown): Promise<void> {
