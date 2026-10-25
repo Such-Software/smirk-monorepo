@@ -20,7 +20,7 @@ import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
 import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 
-type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy';
+type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
 export class ProtocolOwnerRefusal extends Error {
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
 }
@@ -498,7 +498,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host,cache) : {};
     const owner=Object.freeze({...publicResult,close:life.close,...messaging});
     maker?.(owner,s,cache!);foreground();s.checkOwner();return owner;
-  }catch(error){detach();s.controller.signal.removeEventListener('abort',detach);s.dispose();if(life)await life.close().catch(()=>{});throw refusal(error);}
+  }catch(error){detach();s.controller.signal.removeEventListener('abort',detach);s.dispose();if(life){try{await life.close();}catch{return fail('retirement');}}throw refusal(error);}
 }
 export async function observeOwnedJournal(input:unknown):Promise<PublicResult> {
   const old=descriptor(input),s=await capture(undefined);let life:ReturnType<typeof manage>|undefined;
@@ -1247,7 +1247,7 @@ function settlementMetadata(text:string):SettlementMetadata {
   if(uint(value.wowRestoreOrigin)===0n||typeof value.wowWatchAddress!=='string'||value.wowWatchAddress.length>256||!/^[A-Za-z0-9]+$/.test(value.wowWatchAddress))return fail('storage');
   return value as unknown as SettlementMetadata;
 }
-function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true):OwnedSettlementHandle {
+function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal):OwnedSettlementHandle {
   const expected=settlementMetadata(native.metadata());let busy=false,closed=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   const own=<T,>(work:()=>Promise<T>):Promise<T>=>{
@@ -1294,7 +1294,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       if(closing)return closing;
       let resolve!:()=>void,reject!:(error:unknown)=>void;
       closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
-      closed=true;walletSignal.removeEventListener('abort',onWalletLock);original.dispose();for(const session of activeSessions)session.dispose();
+      closed=true;walletSignal.removeEventListener('abort',onWalletLock);cancelSignal?.removeEventListener('abort',onWalletLock);original.dispose();for(const session of activeSessions)session.dispose();
       let nativeDrain:Promise<unknown>;try{nativeDrain=Promise.resolve(native.close());}catch(error){nativeDrain=Promise.reject(error);}
       const cleanup=[nativeDrain,original.releaseLedger(),
         ...[...activeSessions].map(session=>session.releaseLedger())];
@@ -1310,6 +1310,8 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   const onWalletLock=()=>{void closeOwned().catch(()=>{});};
   if(walletSignal.aborted)return fail('wallet');
   walletSignal.addEventListener('abort',onWalletLock,{once:true});
+  cancelSignal?.addEventListener('abort',onWalletLock,{once:true});
+  if(cancelSignal?.aborted)onWalletLock();
   return Object.freeze({
     metadata:()=>{current();return native.metadata();},
     registerWowWatch:()=>own(()=>run('register-wow-watch',cap=>native.registerWowWatch(cap))),
@@ -1399,33 +1401,63 @@ export async function listNativeSettlements():Promise<readonly string[]> {
   try{return await store.list();}finally{await store.close();}
 }
 /** Explicit readonly discovery. Closing the store precedes exposure of public metadata. */
-export async function listNativeSettlementSummaries():Promise<SettlementRecoverySummaryResult> {
+export async function listNativeSettlementSummaries(cancelSignal?:AbortSignal):Promise<SettlementRecoverySummaryResult> {
   foreground();
+  if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
+  if(cancelSignal?.aborted)return fail('canceled');
   let wallet:UnlockedWallet;
   try{wallet=walletKeystore.getUnlocked();}catch{return Object.freeze({state:'unknown',reason:'locked'});}
   let codec:Awaited<ReturnType<typeof walletKeystore.captureSettlementCodec>>|undefined;
   let result:SettlementRecoverySummaryResult;
   try{
     codec=await walletKeystore.captureSettlementCodec(wallet);
-    const store=new SettlementStore(wallet,codec);
-    try{result=await store.readRecoverySummaries();}finally{await store.close();}
-  }catch{
+    if(cancelSignal?.aborted)return fail('canceled');
+    const store=new SettlementStore(wallet,codec);let closing:Promise<void>|undefined;
+    const close=()=>{
+      if(closing)return closing;
+      let resolve!:()=>void,reject!:(error:unknown)=>void;closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+      try{Promise.resolve(store.close()).then(resolve,reject);}catch(error){reject(error);}
+      void closing.catch(()=>{});return closing;
+    };
+    const cancel=()=>{void close();};cancelSignal?.addEventListener('abort',cancel,{once:true});
+    try{
+      if(cancelSignal?.aborted){cancel();return fail('canceled');}
+      result=await store.readRecoverySummaries();
+    }finally{
+      cancelSignal?.removeEventListener('abort',cancel);
+      try{await close();}catch{return fail('retirement');}
+    }
+  }catch(error){
+    if(error instanceof ProtocolOwnerRefusal&&error.cause==='retirement')throw error;
+    if(cancelSignal?.aborted)return fail('canceled');
     try{if(walletKeystore.getUnlocked()!==wallet||codec?.signal.aborted)return Object.freeze({state:'unknown',reason:'locked'});}
     catch{return Object.freeze({state:'unknown',reason:'locked'});}
     return Object.freeze({state:'unknown',reason:'unavailable'});
   }
-  foreground();
+  if(cancelSignal?.aborted)return fail('canceled');foreground();
   try{codec.assertCurrent();if(walletKeystore.getUnlocked()!==wallet)return Object.freeze({state:'unknown',reason:'locked'});}
   catch{return Object.freeze({state:'unknown',reason:'locked'});}
   return result;
 }
 /** The historical handle resumes cached fixed effects; initial funding remains unavailable. */
-export async function openNativeSettlement(id:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle> {
+export async function openNativeSettlement(id:string,relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<OwnedSettlementHandle> {
+  if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
+  if(cancelSignal?.aborted)return fail('canceled');
   h32(id);const relays=settlementRelaySelection(relayUrls);
   const wallet=walletKeystore.getUnlocked();
   const session=await capture(Math.floor(wallet.sessionExpiresAtMs!==undefined?wallet.sessionExpiresAtMs/1000:clock()/1000+600),true);
-  let store:SettlementStore|undefined,host:NativeSettlementHost|undefined,capability:object|undefined,native:NativeSettlement|undefined;
+  let store:SettlementStore|undefined,host:NativeSettlementHost|undefined,capability:object|undefined,native:NativeSettlement|undefined,handle:OwnedSettlementHandle|undefined;
+  let cancellationDrain:Promise<void>|undefined;
+  const cancel=()=>{
+    session.dispose();
+    if(host)cancellationDrain=closeLeaderSettlement(host);
+    else if(store)cancellationDrain=store.close();
+    void cancellationDrain?.catch(()=>{});
+  };
+  const detach=()=>cancelSignal?.removeEventListener('abort',cancel);
+  cancelSignal?.addEventListener('abort',cancel,{once:true});
   try{
+    if(cancelSignal?.aborted){cancel();return fail('canceled');}
     foreground();session.checkOwner();
     await settlementConfirmation(session,'Resume saved P2P swap','Open encrypted recovery data for this swap. Each claim or refund requires a separate approval.',
       [['Saved swap',id],['Backend',api.getBaseUrl()],['Offer relays',relays.join(', ')]]);
@@ -1440,11 +1472,14 @@ export async function openNativeSettlement(id:string,relayUrls:readonly string[]
       historicalSettlements.set(capability,{session,host,descriptor:opening.descriptor,wallet32:opening.wallet32,root});
       native=await wasm.PlatformLeaderSettlement.open(capability);session.checkOwner();
     }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);}
-    const handle=ownedSettlement(native,host,session,false);session.dispose();return handle;
+    handle=ownedSettlement(native,host,session,false,cancelSignal);
+    if(cancelSignal?.aborted){await handle.close();return fail('canceled');}
+    detach();session.dispose();return handle;
   }catch(error){
-    session.dispose();
-    if(native){try{await native.close();}finally{native.free();}}
-    if(host)await closeLeaderSettlement(host);else await store?.close();
+    detach();session.dispose();
+    const nativeDrain=handle?handle.close():(async()=>{if(native){try{await native.close();}finally{native.free();}}})();
+    const results=await Promise.allSettled([nativeDrain,host?closeLeaderSettlement(host):store?.close(),cancellationDrain]);
+    if(results.some(result=>result.status==='rejected'))return fail('retirement');
     throw refusal(error);
   }
 }

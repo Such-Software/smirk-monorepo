@@ -6,7 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {claimHistoricalPrepared,openHistoricalPrepared,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
+import {claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -144,6 +144,16 @@ test('failed factory detaches its manager cancellation listener',async context=>
  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal);
  const refused=assert.rejects(pending,check('canceled'));const cancel=await prompt();click(cancel);await refused;
  assert.equal(detached,true);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
+});
+test('manager cancellation retires historical opening without waiting for a hidden prompt',async()=>{
+ await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
+ const controller=new AbortController();
+ const pending=openNativeSettlement('11'.repeat(32),['wss://relay.example.invalid'],controller.signal);
+ const refused=assert.rejects(pending,check('canceled'));let cancel:ReturnType<typeof byTestId>=null;
+ for(let n=0;n<200&&!cancel;n++){cancel=byTestId(body,'settlement-cancel');if(!cancel)await sleep(5);}
+ assert.ok(cancel);controller.abort();await refused;
+ assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
+ assert.equal(walletKeystore.captureSessionGeneration(),generation);
 });
 test('wallet lock synchronously cancels the pending real confirmation and refuses further creation',async()=>{
  await select();const pending=createOwnedJournal(p());const refused=assert.rejects(pending,check('canceled'));await prompt();walletKeystore.lock();await refused;

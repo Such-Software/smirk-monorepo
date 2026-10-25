@@ -15,7 +15,7 @@ export type {
 } from '../payments/grin-session';
 export { createProtocolBridgeHost, createProtocolLeaderSibling } from '../swaps/basicswap/protocol-bridge-host';
 export type { ProtocolBridgeHost } from '../swaps/basicswap/protocol-bridge-host';
-export { ltcLedgerNamespace } from '../payments/utxo-spend-ledger';
+export { ltcLedgerNamespace, LTC_SPEND_LEDGER_INSTALLATION_ENABLED } from '../payments/utxo-spend-ledger';
 
 export type { CreatedLeaderBinding, CreatedLeaderTerms } from '../swaps/basicswap/protocol-bridge-host';
 export type { ProtocolUnsignedRef, ProtocolUnsignedReceipt } from '../payments/utxo-spend-ledger';
@@ -40,3 +40,5 @@ export { previewLeaderFunding } from '../swaps/basicswap/protocol-bridge-host';
 
 export {completeExactFundingRetry,settlementFundingIdentity} from '../swaps/basicswap/protocol-bridge-host';
 export type {NativeExactFundingRetryBinding} from '../swaps/basicswap/protocol-bridge-host';
+
+export { settlementBackendIdentity } from '../swaps/basicswap/settlement-runtime';

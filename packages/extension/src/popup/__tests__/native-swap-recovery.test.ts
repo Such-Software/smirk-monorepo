@@ -100,3 +100,27 @@ test('locked wallet remains unknown and does not open a store', async context =>
   context.mock.method(SettlementStore.prototype, 'readRecoverySummaries', async () => { assert.fail('Locked discovery must not read.'); });
   assert.deepEqual(await listNativeSettlementSummaries(), unknown('locked'));
 });
+
+test('manager cancellation closes the real summary store before refusing a late ready result', async context => {
+  await unlock(); const controller = new AbortController();
+  let started!: () => void, release!: () => void, closed = false;
+  const reading = new Promise<void>(resolve => { started = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const close = SettlementStore.prototype.close;
+  context.mock.method(SettlementStore.prototype, 'readRecoverySummaries', async () => { started(); await held; return ready; });
+  context.mock.method(SettlementStore.prototype, 'close', async function(this: SettlementStore) {
+    await close.call(this); closed = true; release();
+  });
+  const pending = listNativeSettlementSummaries(controller.signal);
+  const refused = assert.rejects(pending, error => { assert(error instanceof ProtocolOwnerRefusal); assert.equal(error.cause, 'canceled'); return true; });
+  await reading; controller.abort(); await refused; assert.equal(closed, true);
+});
+test('a failed store retirement is reported rather than downgraded to unavailable history', async context => {
+  await unlock(); let store!: SettlementStore;
+  const close = SettlementStore.prototype.close;
+  context.mock.method(SettlementStore.prototype, 'readRecoverySummaries', async function(this: SettlementStore) { store = this; return ready; });
+  context.mock.method(SettlementStore.prototype, 'close', async () => { throw new Error('Synthetic resource retirement failure.'); });
+  try {
+    await assert.rejects(listNativeSettlementSummaries(), error => { assert(error instanceof ProtocolOwnerRefusal); assert.equal(error.cause, 'retirement'); return true; });
+  } finally { await close.call(store); }
+});

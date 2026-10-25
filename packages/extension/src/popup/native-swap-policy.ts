@@ -1,0 +1,24 @@
+/// <reference path="./native-swap-product-config.d.ts" />
+import { configuration } from '@smirk/internal/native-swap-product-config';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
+
+export interface NativeSwapSourcePolicy {
+  readonly productAvailable: boolean;
+  readonly makerAuthoring: 'available' | 'unavailable';
+  readonly takerAuthoring: 'unavailable';
+  readonly funding: 'unavailable';
+  readonly historicalRecovery: 'available' | 'unavailable';
+  readonly makerReason: 'product-unavailable' | 'installation-unavailable' | null;
+}
+/** Presentation only. Native owners, installers and fixed effects enforce their own admission. */
+export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
+  const productAvailable = configuration.enabled;
+  const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+  return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
+    takerAuthoring: 'unavailable', funding: 'unavailable',
+    historicalRecovery: productAvailable ? 'available' : 'unavailable',
+    makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
+}
+
+/** Public stock mainnet discovery recipient, pinned to BasicSwap 277b46b0. */
+export const NATIVE_SWAP_DISCOVERY_RECIPIENT = '035758c4a22d7dd59165db02a56156e790224361eb3191f02197addcb3bde903d2';
