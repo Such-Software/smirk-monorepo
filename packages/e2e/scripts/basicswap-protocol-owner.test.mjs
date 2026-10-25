@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, truncate, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, truncate, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -273,4 +273,71 @@ test('legacy configuration boundary refuses static, foreign and near-match impor
     plugins: [{ name: 'legacy-exact-configuration-boundary', setup(builder) {
       builder.onResolve({ filter: /^@smirk\/internal\/native-swap-product-config$/ }, legacyOwnerConfigurationExternal);
     } }] }));
+});
+
+
+async function promptFixture(){
+ const fixture=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url));
+ const result=await build({stdin:{contents:`export {awaitOwnerConsent,__promptButton} from ${JSON.stringify(fixture)};`,loader:'ts',resolveDir:tmpdir()},
+  bundle:true,write:false,format:'esm',platform:'browser',treeShaking:true,metafile:true,logLevel:'silent',
+  plugins:[{name:'pure-actual-fixture-prompt',setup(builder){
+   builder.onResolve({filter:/.*/},args=>args.importer===fixture?{path:args.path,external:true,sideEffects:false}:undefined);
+   builder.onLoad({filter:/basicswap-protocol-owner\.ts$/},async args=>{
+    assert.equal(args.path,fixture);return {contents:await readFile(fixture,'utf8')+'\nexport {button as __promptButton};',loader:'ts'};
+   });
+  }}]});
+ assert.ok(Object.values(result.metafile.outputs).every(value=>value.imports.length===0),'pure helper must load no wallet/native/runtime imports');
+ return await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+}
+const promptDeferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
+const promptTurn=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('actual prompt helper observes immediate rejection before consent and retains undefined causes',async()=>{
+ const {awaitOwnerConsent}=await promptFixture();
+ for(const cause of [Object.freeze({cause:'clock'}),undefined]){
+  let consentCalls=0,caught=false;
+  try{await awaitOwnerConsent(Promise.reject(cause),async()=>{consentCalls++;});}
+  catch(error){caught=true;assert.equal(error,cause);}
+  assert.equal(caught,true);assert.equal(consentCalls,0);
+ }
+});
+
+test('early owner rejection cancels polling with no later confirm click',async()=>{
+ const {awaitOwnerConsent,__promptButton}=await promptFixture(),operation=promptDeferred(),cause=Object.freeze({cause:'clock'});
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'document');let queries=0,clicks=0,available=false;
+ Object.defineProperty(globalThis,'document',{configurable:true,value:{querySelector(){queries++;return available?{click(){clicks++;}}:null;}}});
+ try{
+  const run=awaitOwnerConsent(operation.promise,signal=>__promptButton('protocol-leader-confirm',signal));
+  await promptTurn();assert.ok(queries>0);const refused=assert.rejects(run,error=>error===cause);operation.reject(cause);await refused;
+  const retiredQueries=queries;available=true;await new Promise(resolve=>setTimeout(resolve,15));
+  assert.equal(clicks,0);assert.equal(queries,retiredQueries);
+ }finally{if(descriptor)Object.defineProperty(globalThis,'document',descriptor);else delete globalThis.document;}
+});
+
+test('fulfilled operation still waits consent and rejected operation joins its prompt terminal',async()=>{
+ const {awaitOwnerConsent}=await promptFixture(),consent=promptDeferred();let completed=false;
+ const successful=awaitOwnerConsent(Promise.resolve('public-result'),async()=>consent.promise).then(()=>{completed=true;});
+ await promptTurn();assert.equal(completed,false);consent.resolve();await successful;assert.equal(completed,true);
+ const operation=promptDeferred(),terminal=promptDeferred(),cause=Object.freeze({cause:'storage'});let signal,exposed=false;
+ const run=awaitOwnerConsent(operation.promise,async captured=>{signal=captured;await terminal.promise;captured.throwIfAborted();});
+ const refused=assert.rejects(run,error=>error===cause).then(()=>{exposed=true;});
+ await promptTurn();operation.reject(cause);await promptTurn();assert.equal(signal.aborted,true);assert.equal(exposed,false);
+ terminal.resolve();await refused;assert.equal(exposed,true);
+});
+
+test('consent refusal stays primary and later producer rejection remains observed without waiting for it',async()=>{
+ const {awaitOwnerConsent}=await promptFixture(),operation=promptDeferred(),cause=Object.freeze({cause:'foreground'});let captured;
+ await assert.rejects(awaitOwnerConsent(operation.promise,async signal=>{captured=signal;throw cause;}),error=>error===cause);
+ assert.equal(captured.aborted,true);operation.reject(Object.freeze({cause:'wallet'}));await promptTurn();
+});
+
+
+test('rejection while a real fixture button becomes available prevents the click',async()=>{
+ const {awaitOwnerConsent,__promptButton}=await promptFixture(),operation=promptDeferred(),cause=Object.freeze({cause:'storage'});
+ const descriptor=Object.getOwnPropertyDescriptor(globalThis,'document');let clicks=0;
+ Object.defineProperty(globalThis,'document',{configurable:true,value:{querySelector(){operation.reject(cause);return {click(){clicks++;}};}}});
+ try{
+  await assert.rejects(awaitOwnerConsent(operation.promise,signal=>__promptButton('protocol-leader-confirm',signal)),error=>error===cause);
+  assert.equal(clicks,0);
+ }finally{if(descriptor)Object.defineProperty(globalThis,'document',descriptor);else delete globalThis.document;}
 });

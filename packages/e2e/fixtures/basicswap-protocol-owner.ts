@@ -8,7 +8,29 @@ import {hkdf} from '@noble/hashes/hkdf';
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils';
 type Owner = typeof import('../../extension/src/popup/protocol-owner');
 const check=(v:unknown,message:string):void=>{if(!v)throw new Error(message);};
-const wait=async(predicate:()=>boolean,label:string)=>{const end=performance.now()+10000;while(!predicate()){if(performance.now()>=end)throw new Error(label);await new Promise(r=>setTimeout(r,5));}};
+const wait=async(predicate:()=>boolean,label:string,signal?:AbortSignal)=>{
+ const end=performance.now()+10000;
+ for(;;){signal?.throwIfAborted();if(predicate())return;if(performance.now()>=end)throw new Error(label);
+  await new Promise<void>((resolve,reject)=>{
+   const finish=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);resolve();};
+   const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(signal?.reason);};
+   const timer=setTimeout(finish,5);signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+  });
+ }
+};
+/** Fixture diagnostics only. The genuine owner remains responsible for producer retirement. */
+export async function awaitOwnerConsent(operation:Promise<unknown>,consent:(signal:AbortSignal)=>Promise<void>):Promise<void>{
+ const controller=new AbortController();let caught=false,cause:unknown;
+ type Result={failed:boolean};
+ const refuse=(error:unknown):Result=>{if(!caught){caught=true;cause=error;}return {failed:true};};
+ const refused=operation.then(()=>new Promise<Result>(()=>{}),error=>{
+  const result=refuse(error);controller.abort();return result;
+ });
+ const prompt=Promise.resolve().then(()=>{controller.signal.throwIfAborted();return consent(controller.signal);}).then(
+  ():Result=>({failed:false}),refuse);
+ const result=await Promise.race([prompt,refused]);controller.abort();await prompt;
+ if(result.failed)throw cause;
+}
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return {promise,resolve};}
 function memoryChrome(){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
@@ -25,7 +47,7 @@ function memoryChrome(){
 }
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 async function rejected(work:Promise<unknown>,owner:Owner,cause?:string){try{await work;}catch(error){check(error instanceof owner.ProtocolOwnerRefusal,'Unexpected owner refusal type.');if(cause)check((error as InstanceType<Owner['ProtocolOwnerRefusal']>).cause===cause,'Unexpected owner refusal cause.');return error as InstanceType<Owner['ProtocolOwnerRefusal']>;}throw new Error('Owner operation unexpectedly succeeded.');}
-async function button(id:string){await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'Foreground control unavailable.');const button=document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;button.click();}
+async function button(id:string,signal?:AbortSignal){await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'Foreground control unavailable.',signal);signal?.throwIfAborted();const button=document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;signal?.throwIfAborted();button.click();}
 async function db():Promise<IDBDatabase>{return await new Promise((yes,no)=>{const r=indexedDB.open(PROTOCOL_DB,1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(new Error('Fixture database unavailable.'));});}
 async function records():Promise<Map<string,string>>{const d=await db();try{return await new Promise((yes,no)=>{const t=d.transaction('records');const keys=t.objectStore('records').getAllKeys(),values=t.objectStore('records').getAll();t.oncomplete=()=>{check(keys.result.length<=16,'Fixture record bound exceeded.');yes(new Map(keys.result.map((k,i)=>[String(k),bytesToHex(sha256(values.result[i] as Uint8Array))])));};t.onabort=()=>no(new Error('Fixture record observation aborted.'));});}finally{d.close();}}
 async function changeRecord(key:string,mutate:(raw:Uint8Array)=>Uint8Array):Promise<void>{const d=await db();try{await new Promise<void>((yes,no)=>{const t=d.transaction('records','readwrite',{durability:'strict'}),store=t.objectStore('records'),r=store.get(key);r.onsuccess=()=>store.put(mutate(new Uint8Array(r.result as Uint8Array)),key);t.oncomplete=()=>yes();t.onabort=()=>no(new Error('Fixture mutation aborted.'));});}finally{d.close();}}
@@ -220,10 +242,11 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
  let handle:Awaited<ReturnType<typeof owner.createOwnedJournal>>|undefined,signs=0,posts=0;
  const sign=bitcoin.signPsbt;const originalLedgerGet=IDBObjectStore.prototype.get,originalLedgerPut=IDBObjectStore.prototype.put;let reservationApplied=false,reservationReadAborted=false;
  bitcoin.signPsbt=((...args:Parameters<typeof sign>)=>{signs++;return sign(...args);}) as typeof sign;
- async function approvePassword(){
-  await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Operation password unavailable.');
+ async function approvePassword(signal?:AbortSignal){
+  await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Operation password unavailable.',signal);signal?.throwIfAborted();
   const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;
-  input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,0));await button('operation-password-confirm');
+  signal?.throwIfAborted();input.value=password;signal?.throwIfAborted();input.dispatchEvent(new Event('input',{bubbles:true}));
+  await new Promise(resolve=>setTimeout(resolve,0));signal?.throwIfAborted();await button('operation-password-confirm',signal);
  }
  try {
   await checkpoint('leader_wallet');const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password});await ensureSessionSecrets(wallet);
@@ -257,7 +280,8 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   }
   await checkpoint('leader_create');const building=handle.prepareLeaderOnce!(frames[0]!,frames.slice(1));
   const completionRefusal=continuation&&(mode==='completion-expiry'||mode==='reservation-unknown'||mode==='forged-completion')?rejected(building,owner,mode==='completion-expiry'?'clock':undefined):undefined;
-  await button('protocol-leader-confirm');await approvePassword();
+  if(completionRefusal){await button('protocol-leader-confirm');await approvePassword();}
+  else await awaitOwnerConsent(building,async signal=>{await button('protocol-leader-confirm',signal);await approvePassword(signal);});
   if(completionRefusal){
    await completionRefusal;
    IDBObjectStore.prototype.get=originalLedgerGet;IDBObjectStore.prototype.put=originalLedgerPut;
