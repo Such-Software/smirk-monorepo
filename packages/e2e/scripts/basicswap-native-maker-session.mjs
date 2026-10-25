@@ -3,10 +3,11 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, lstat, mkdtemp, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { tmpdir, constants as osConstants } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+const publicErrnoNames = new Set(Object.keys(osConstants.errno));
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 import {validateExports} from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 // Chromium's default Playwright focus emulation suppresses real DOM blur. This
@@ -71,57 +72,186 @@ const deadline=async(work,milliseconds,label)=>{
  let timer;try{return await Promise.race([Promise.resolve().then(work),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),milliseconds);})]);}
  finally{clearTimeout(timer);}
 };
-export async function withChromiumNativeFocus(chromium, work) {
- if(!['darwin','linux'].includes(process.platform))throw Error('Owned Chromium process-group cleanup requires Darwin or Linux');
- const profile=await mkdtemp(join(tmpdir(),'smirk-maker-focus-'));let child,browser,launchError,cleanupPromise;
- const groupAlive=()=>{
-  if(!child?.pid)return false;
-  try{process.kill(-child.pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}
- };
- const drain=()=>cleanupPromise??=(async()=>{
-  if(browser){
-   try{await deadline(async()=>{const session=await browser.newBrowserCDPSession();await session.send('Browser.close');},3000,'Owned Chromium CDP close timed out');}
-   catch{/* The owned process group below also covers failed or disconnected CDP. */}
-  }
-  // A detached child is the leader of this newly owned process group. Never
-  // signal a reused unrelated PID after its entire group has disappeared.
-  for(const signal of ['SIGTERM','SIGKILL']){
-   if(!groupAlive())break;
-   try{process.kill(-child.pid,signal);}catch(error){if(error.code!=='ESRCH')throw error;}
-   const until=performance.now()+2000;while(groupAlive()&&performance.now()<until)await delay(25);
-  }
-  if(groupAlive())throw Error('Owned Chromium process group did not terminate; private profile retained');
-  if(browser)await deadline(()=>browser.close(),1000,'Owned Chromium disconnect timed out').catch(()=>{});
-  await rm(profile,{recursive:true,force:true,maxRetries:2});
- })();
- const interrupt=signal=>{process.exitCode=signal==='SIGINT'?130:143;void drain().catch(error=>{console.error(error.message);});};
- const onInterrupt=()=>interrupt('SIGINT'),onTerminate=()=>interrupt('SIGTERM');
- process.on('SIGINT',onInterrupt);process.on('SIGTERM',onTerminate);
+function cleanupDataProperty(value, key) {
  try {
-  const executable=chromium.executablePath();
-  if(!isAbsolute(executable))throw Error('Installed Chromium executable unavailable');
-  child=spawn(executable,chromiumFocusArguments(profile),{stdio:['ignore','ignore','ignore'],detached:true});
-  child.once('error',error=>{launchError=error;});
-  let endpoint;
-  const until=performance.now()+10000;
-  while(performance.now()<until){
-   if(launchError)throw new Error('Owned Chromium launch failed',{cause:launchError});
-   if(child.exitCode!==null||child.signalCode!==null)throw Error('Owned Chromium exited before CDP admission');
-   try{endpoint=ownedChromiumEndpoint(await readFile(join(profile,'DevToolsActivePort'),'utf8'));break;}
-   catch(error){if(error.code!=='ENOENT')throw error;}
-   await delay(25);
+  let current = value;
+  for (let depth = 0; current && ['object', 'function'].includes(typeof current) && depth < 6; depth++) {
+   const descriptor = Object.getOwnPropertyDescriptor(current, key);
+   if (descriptor) return 'value' in descriptor ? { value: descriptor.value, unavailable: false } : { unavailable: true };
+   current = Object.getPrototypeOf(current);
   }
-  if(!endpoint)throw Error('Owned Chromium CDP endpoint did not become ready');
-  browser=await chromium.connectOverCDP(endpoint,{noDefaults:true,timeout:10000});
-  const contexts=browser.contexts();if(contexts.length!==1)throw Error('Owned Chromium default context unavailable');
-  const context=contexts[0];context.setDefaultTimeout(30000);
-  if(context.serviceWorkers().length)throw Error('New owned Chromium unexpectedly has service workers');
-  // noDefaults leaves media/download defaults untouched. Fixed route hooks and
-  // worker-src none admit only the reviewed fixture before any navigation.
-  return await work(context);
- } finally {
-  try{await drain();}finally{process.removeListener('SIGINT',onInterrupt);process.removeListener('SIGTERM',onTerminate);}
+  return { unavailable: false };
+ } catch { return { unavailable: true }; }
+}
+export function chromiumCleanupCause(stage, error) {
+ const fields = Object.fromEntries(['message', 'code', 'syscall', 'name'].map(key => [key, cleanupDataProperty(error, key)]));
+ const raw = typeof fields.message.value === 'string' ? fields.message.value.split('\n', 1)[0] : 'Diagnostic fields unavailable';
+ const code = typeof fields.code.value === 'string' && publicErrnoNames.has(fields.code.value) ? fields.code.value : null;
+ const calls = ['kill', 'rmdir', 'unlink', 'scandir', 'lstat', 'stat', 'fstat', 'open', 'close', 'read', 'write', 'mkdir', 'mkdtemp', 'spawn'];
+ const syscall = calls.includes(fields.syscall.value) ? fields.syscall.value : null;
+ const known = ['Owned Chromium CDP close timed out', 'Owned Chromium disconnect timed out', 'Owned Chromium cleanup result unavailable'];
+ const detail = known.includes(raw) ? raw : raw.includes('Target page, context or browser has been closed') ? 'Target page, context or browser has been closed' : null;
+ const names = ['Error', 'TypeError', 'TimeoutError', 'AggregateError', 'TargetClosedError'];
+ return { stage, name: names.includes(fields.name.value) ? fields.name.value : 'Unclassified', code, syscall, detail,
+  diagnosticFieldsUnavailable: Object.values(fields).some(value => value.unavailable), causeDigest: createHash('sha256').update(raw).digest('hex') };
+}
+export function createOwnedGroupObserver(probe) {
+ let absenceSeen = false, reappeared = false, uncertain = false;
+ return {
+  markAbsent() { absenceSeen = true; },
+  markUnknown() { uncertain = true; },
+  observe() {
+   let present;
+   try { present = probe(); if (typeof present !== 'boolean') throw Error('Owned process group observation unavailable'); }
+   catch (error) { uncertain = true; throw error; }
+   if (!present) absenceSeen = true; else if (absenceSeen) reappeared = true;
+   return { present, absenceSeen, reappeared, known: !uncertain && !reappeared, maySignal: present && !absenceSeen && !uncertain && !reappeared };
+  },
+ };
+}
+export function sameOwnedChromiumProfile(left, right) {
+ const valid = value => value && value.directory === true && value.symbolicLink === false
+  && typeof value.device === 'string' && /^(0|[1-9][0-9]{0,39})$/.test(value.device)
+  && typeof value.inode === 'string' && /^[1-9][0-9]{0,39}$/.test(value.inode)
+  && typeof value.birthNs === 'string' && /^(0|[1-9][0-9]{0,39})$/.test(value.birthNs);
+ return Boolean(valid(left) && valid(right) && left.device === right.device && left.inode === right.inode && left.birthNs === right.birthNs);
+}
+export async function retireChromiumResources(steps, profileIdentity, profile = '') {
+ const attempts = [], errors = [];
+ const attempt = async (stage, work) => {
+  try { const value = await work(); attempts.push({ stage, ok: true }); return value; }
+  catch (error) { errors.push(error); attempts.push({ stage, ok: false, cause: chromiumCleanupCause(stage, error, profile) }); return null; }
+ };
+ await attempt('cdp-close', steps.closeCdp);
+ const ownedProcess = await attempt('owned-process', steps.stopOwnedProcess);
+ const connection = await attempt('disconnect', steps.disconnect);
+ const finalProcess = connection?.processAfterDisconnect ? { ...ownedProcess, ...connection.processAfterDisconnect, notes: [...(ownedProcess?.notes ?? []), ...(connection.processAfterDisconnect.notes ?? [])] } : ownedProcess;
+ const terminal = Boolean(finalProcess?.groupAbsent && finalProcess?.directChildTerminal && connection?.disconnected);
+ const ownedProfile = await attempt('owned-profile', () => steps.retireProfile(terminal));
+ const failed = !terminal || ownedProfile?.state !== 'absent';
+ return { receipt: { schema: 1, profileIdentity, process: finalProcess, connection, profile: ownedProfile, attempts, cleanupFailed: failed }, errors: failed ? errors : [] };
+}
+function chromiumCleanupSummary(receipt) {
+ const causes = [...(receipt.attempts ?? []).map(row => row.cause), ...(receipt.process?.notes ?? []), receipt.connection?.cause, receipt.profile?.removalCause, receipt.profile?.observationCause].filter(Boolean);
+ const detail = causes.map(cause => cause.stage + ':' + (cause.code ?? cause.detail ?? 'unknown-' + cause.causeDigest)).slice(0, 8).join(', ');
+ return 'Owned Chromium cleanup failed: profile=' + (receipt.profile?.state ?? 'unknown') + '; group=' + (receipt.process?.groupAbsent ? 'absent' : 'unproved') + '; child=' + (receipt.process?.directChildTerminal ? 'terminal' : 'unproved') + (detail ? '; ' + detail : '');
+}
+export async function settleOwnedChromium(work, cleanup, observe) {
+ let result, primary, primaryFailed = false;
+ try { result = await work(); } catch (error) { primary = error; primaryFailed = true; }
+ let settled;
+ try { settled = await cleanup(); if (!settled?.receipt || typeof settled.receipt.cleanupFailed !== 'boolean' || !Array.isArray(settled.errors)) throw Error('Owned Chromium cleanup result unavailable'); }
+ catch (error) { settled = { receipt: { schema: 1, cleanupFailed: true, attempts: [{ stage: 'cleanup', ok: false, cause: chromiumCleanupCause('cleanup', error) }] }, errors: [error] }; }
+ settled.receipt.primaryWorkFailed = primaryFailed; let cleanupFailed = settled.receipt.cleanupFailed;
+ const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } return value; };
+ try { if (observe) await observe(freeze(structuredClone(settled.receipt))); }
+ catch (error) {
+  cleanupFailed = true; settled.receipt.cleanupFailed = true; settled.errors.push(error);
+  const cause = chromiumCleanupCause('terminal-receipt', error);
+  (settled.receipt.attempts ??= []).push({ stage: 'terminal-receipt', ok: false, cause });
+  if (primaryFailed) process.stderr.write('Owned Chromium terminal receipt refused: ' + (cause.code ?? cause.detail ?? 'unclassified cause ' + cause.causeDigest) + '\n');
  }
+ if (cleanupFailed) process.stderr.write(chromiumCleanupSummary(settled.receipt) + '\n');
+ if (primaryFailed) throw primary;
+ if (cleanupFailed) throw Error(chromiumCleanupSummary(settled.receipt));
+ return result;
+}
+export async function withChromiumNativeFocus(chromium, work, observeTerminal) {
+ if (!['darwin', 'linux'].includes(process.platform)) throw Error('Owned Chromium process-group cleanup requires Darwin or Linux');
+ const profile = await mkdtemp(join(tmpdir(), 'smirk-maker-focus-'));
+ const identity = stat => ({ directory: stat.isDirectory(), symbolicLink: stat.isSymbolicLink(), device: stat.dev.toString(), inode: stat.ino.toString(), birthNs: stat.birthtimeNs.toString() });
+ let original = null, identityError;
+ try { original = identity(await lstat(profile, { bigint: true })); if (!sameOwnedChromiumProfile(original, original)) throw Error('Owned Chromium profile identity unavailable'); } catch (error) { identityError = error; }
+ const profileIdentity = { pathHash: createHash('sha256').update(profile).digest('hex'), ...(original ?? {}), captureCause: identityError ? chromiumCleanupCause('profile-identity', identityError) : null };
+ let child, browser, launchError, childClosed = false, cleanupPromise;
+ const groupAlive = () => {
+  if (!child?.pid) return false;
+  try { process.kill(-child.pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+ };
+ const ownedGroup = createOwnedGroupObserver(groupAlive);
+ const directTerminal = () => !child || childClosed;
+ const drain = () => cleanupPromise ??= retireChromiumResources({
+  closeCdp: async () => {
+   if (browser) await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out');
+  },
+  stopOwnedProcess: async () => {
+   const notes = [];
+   const observe = () => {
+    try { return ownedGroup.observe(); }
+    catch (error) { notes.push(chromiumCleanupCause('group-observe', error)); return { present: true, known: false, maySignal: false }; }
+   };
+   for (const signal of ['SIGTERM', 'SIGKILL']) {
+    let state = observe(); if (!state.known || !state.present && directTerminal()) break;
+    if (state.maySignal) {
+     try { process.kill(-child.pid, signal); }
+     catch (error) {
+      if (cleanupDataProperty(error, 'code').value === 'ESRCH') ownedGroup.markAbsent();
+      else { ownedGroup.markUnknown(); notes.push(chromiumCleanupCause('group-' + signal, error)); }
+     }
+    }
+    const until = performance.now() + 2000;
+    while (performance.now() < until) {
+     state = observe(); if (!state.known || !state.present && directTerminal()) break;
+     await delay(25);
+    }
+   }
+   const state = observe();
+   return { group: child?.pid ?? null, groupAbsent: state.known && !state.present, groupIdentity: !child?.pid ? 'not-started' : state.reappeared ? 'reappeared-unproved' : state.known ? 'owned' : 'unknown', directChildTerminal: Boolean(directTerminal()), notes };
+  },
+  disconnect: async () => {
+   let cause = null;
+   if (browser) {
+    try { await deadline(() => browser.close(), 1000, 'Owned Chromium disconnect timed out'); }
+    catch (error) { cause = chromiumCleanupCause('disconnect', error, profile); }
+   }
+   let finalGroup = { known: false }, observationCause = null;
+   try { finalGroup = ownedGroup.observe(); } catch (error) { observationCause = chromiumCleanupCause('final-group-observe', error); }
+   return { disconnected: !browser || !browser.isConnected(), cause, processAfterDisconnect: { group: child?.pid ?? null, groupAbsent: finalGroup.known && !finalGroup.present, groupIdentity: !child?.pid ? 'not-started' : finalGroup.reappeared ? 'reappeared-unproved' : finalGroup.known ? 'owned' : 'unknown', directChildTerminal: Boolean(directTerminal()), notes: observationCause ? [observationCause] : [] } };
+  },
+  retireProfile: async terminal => {
+   let current;
+   try { current = identity(await lstat(profile, { bigint: true })); }
+   catch (error) { if (error.code === 'ENOENT') return { state: 'absent', checkedAtMs: Date.now(), removalAttempted: false }; throw error; }
+   if (!original) return { state: 'identity-unknown', checkedAtMs: Date.now(), removalAttempted: false };
+   if (!sameOwnedChromiumProfile(original, current)) return { state: 'identity-changed', checkedAtMs: Date.now(), removalAttempted: false };
+   if (!terminal) return { state: 'retained-nonterminal', checkedAtMs: Date.now(), removalAttempted: false };
+   let removalCause = null;
+   try { await rm(profile, { recursive: true, force: true, maxRetries: 2 }); }
+   catch (error) { removalCause = chromiumCleanupCause('profile-remove', error, profile); }
+   try {
+    const after = identity(await lstat(profile, { bigint: true }));
+    return { state: sameOwnedChromiumProfile(original, after) ? 'retained' : 'recreated', checkedAtMs: Date.now(), removalAttempted: true, removalCause };
+   } catch (error) {
+    if (error.code === 'ENOENT') return { state: 'absent', checkedAtMs: Date.now(), removalAttempted: true, removalCause };
+    return { state: 'unknown', checkedAtMs: Date.now(), removalAttempted: true, removalCause, observationCause: chromiumCleanupCause('profile-observe', error, profile) };
+   }
+  },
+ }, profileIdentity, profile);
+ const interrupt = signal => { process.exitCode = signal === 'SIGINT' ? 130 : 143; void drain().catch(error => { const cause = chromiumCleanupCause('interrupted-cleanup', error, profile); process.stderr.write('Owned Chromium cleanup refused: ' + (cause.code ?? cause.detail ?? 'unclassified cause ' + cause.causeDigest) + '\n'); }); };
+ const onInterrupt = () => interrupt('SIGINT'), onTerminate = () => interrupt('SIGTERM');
+ process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate);
+ try {
+  return await settleOwnedChromium(async () => {
+   if (identityError) throw identityError;
+   const executable = chromium.executablePath(); if (!isAbsolute(executable)) throw Error('Installed Chromium executable unavailable');
+   child = spawn(executable, chromiumFocusArguments(profile), { stdio: ['ignore', 'ignore', 'ignore'], detached: true });
+   child.once('error', error => { launchError = error; }); child.once('close', () => { childClosed = true; });
+   let endpoint; const until = performance.now() + 10000;
+   while (performance.now() < until) {
+    if (launchError) throw new Error('Owned Chromium launch failed', { cause: launchError });
+    if (child.exitCode !== null || child.signalCode !== null) throw Error('Owned Chromium exited before CDP admission');
+    try { endpoint = ownedChromiumEndpoint(await readFile(join(profile, 'DevToolsActivePort'), 'utf8')); break; }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    await delay(25);
+   }
+   if (!endpoint) throw Error('Owned Chromium CDP endpoint did not become ready');
+   browser = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 10000 });
+   const contexts = browser.contexts(); if (contexts.length !== 1) throw Error('Owned Chromium default context unavailable');
+   const context = contexts[0]; context.setDefaultTimeout(30000);
+   if (context.serviceWorkers().length) throw Error('New owned Chromium unexpectedly has service workers');
+   return work(context);
+  }, drain, observeTerminal);
+ } finally { process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); }
 }
 
 export function admit(args, env=process.env) {
@@ -253,7 +383,7 @@ ws.on('connection',socket=>{state.relayConnections++;subscriptions.set(socket,ne
 await bounded(new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
 let password=randomBytes(32).toString('hex'),activePage,blocked=0;const started=performance.now();
 try{
- const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work):work=>withProfile(firefox,work);
+ const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work,receipt=>writeReport(q+'/browser-terminal.json',JSON.stringify(receipt,null,2)+'\n')):work=>withProfile(firefox,work);
  const result=await profileRunner(async(context)=>{
   let pageError='none';try{
    if(typeof context.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');

@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus} from './basicswap-native-maker-session.mjs';
+import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
 test('all artifact roles and exactly one supported browser must be explicit',()=>{
@@ -65,8 +65,64 @@ test('failed launcher setup removes only its new owned private profile and never
 });
 
 test('failed spawn preserves its cause and retires signal handlers without entering the case',async()=>{
- const before=new Set(await readdir(tmpdir())),signals=['SIGINT','SIGTERM'].map(name=>process.listenerCount(name));let called=false;
- await assert.rejects(withChromiumNativeFocus({executablePath:()=>join(tmpdir(),'missing-chromium-'+randomUUID())},()=>{called=true;}),error=>error.cause?.code==='ENOENT');
- assert.equal(called,false);assert.deepEqual(['SIGINT','SIGTERM'].map(name=>process.listenerCount(name)),signals);
+ const before=new Set(await readdir(tmpdir())),signals=['SIGINT','SIGTERM'].map(name=>process.listenerCount(name));let called=false,receipt;
+ await assert.rejects(withChromiumNativeFocus({executablePath:()=>join(tmpdir(),'missing-chromium-'+randomUUID())},()=>{called=true;},value=>{receipt=value;}),error=>error.cause?.code==='ENOENT');
+ assert.equal(called,false);assert.equal(receipt.process.directChildTerminal,true);assert.equal(receipt.profile.state,'absent');assert.deepEqual(['SIGINT','SIGTERM'].map(name=>process.listenerCount(name)),signals);
  assert.deepEqual((await readdir(tmpdir())).filter(name=>!before.has(name)&&name.startsWith('smirk-maker-focus-')),[]);
+});
+
+test('owned cleanup preserves the primary work failure and reports cleanup failure separately',async()=>{
+ const primary=new Error('Synthetic work refusal'),secondary=new Error('Synthetic cleanup refusal');let receipt;
+ await assert.rejects(settleOwnedChromium(async()=>{throw primary;},async()=>{throw secondary;},async value=>{receipt=value;}),error=>error===primary);
+ assert.equal(receipt.primaryWorkFailed,true);assert.equal(receipt.cleanupFailed,true);assert.ok(receipt.attempts.some(row=>row.stage==='cleanup'&&!row.ok));
+});
+test('cleanup attempts CDP, owned process, disconnect and profile observation despite an earlier refusal',async()=>{
+ const called=[];const result=await retireChromiumResources({closeCdp:async()=>{called.push('cdp');throw Object.assign(new Error('Synthetic CDP refusal'),{code:'EPIPE'});},stopOwnedProcess:async()=>{called.push('process');throw Object.assign(new Error('Synthetic group refusal'),{code:'EPERM'});},disconnect:async()=>{called.push('disconnect');return{disconnected:true};},retireProfile:async terminal=>{called.push('profile');assert.equal(terminal,false);return{state:'retained-nonterminal',removalAttempted:false};}},{});
+ for(const name of ['cdp','process','disconnect','profile'])assert.ok(called.includes(name));assert.equal(result.receipt.cleanupFailed,true);assert.equal(result.receipt.profile.removalAttempted,false);
+ assert.ok(result.receipt.attempts.some(row=>row.cause?.code==='EPERM'));
+});
+test('recovered CDP refusal cannot erase physical terminal proof or its caught cause',async()=>{
+ const result=await retireChromiumResources({closeCdp:async()=>{throw Object.assign(new Error('Synthetic already closed channel'),{code:'EPIPE'});},stopOwnedProcess:async()=>({groupAbsent:true,directChildTerminal:true}),disconnect:async()=>({disconnected:true}),retireProfile:async terminal=>{assert.equal(terminal,true);return{state:'absent'};}},{});
+ assert.equal(result.receipt.cleanupFailed,false);assert.ok(result.receipt.attempts.some(row=>row.cause?.code==='EPIPE'));
+});
+test('unknown direct-child or connection terminal prevents profile deletion and recreated profile fails qualification',async()=>{
+ for(const [processState,connection] of [[{groupAbsent:true,directChildTerminal:false},{disconnected:true}],[{groupAbsent:true,directChildTerminal:true},{disconnected:false}]]){
+  const result=await retireChromiumResources({closeCdp:async()=>{},stopOwnedProcess:async()=>processState,disconnect:async()=>connection,retireProfile:async terminal=>{assert.equal(terminal,false);return{state:'retained-nonterminal',removalAttempted:false};}},{});assert.equal(result.receipt.cleanupFailed,true);
+ }
+ const recreated=await retireChromiumResources({closeCdp:async()=>{},stopOwnedProcess:async()=>({groupAbsent:true,directChildTerminal:true}),disconnect:async()=>({disconnected:true}),retireProfile:async()=>({state:'recreated',removalAttempted:true})},{});assert.equal(recreated.receipt.cleanupFailed,true);
+});
+test('profile removal requires complete exact captured directory identity',()=>{
+ const original={directory:true,symbolicLink:false,device:'1',inode:'23',birthNs:'100'};assert.equal(sameOwnedChromiumProfile(original,{...original}),true);
+ for(const changed of [{...original,inode:'24'},{...original,birthNs:'101'},{...original,symbolicLink:true},{...original,directory:false},{}])assert.equal(sameOwnedChromiumProfile(original,changed),false);
+});
+test('cleanup cause retains actual errno and syscall without paths, arguments or arbitrary payload',()=>{
+ const opaque=randomUUID(),error=Object.assign(new Error('Failure '+opaque+' --argument='+opaque+' ws://127.0.0.1:19100/private'),{code:'ENOTEMPTY',syscall:'rmdir'}),cause=chromiumCleanupCause('profile-remove',error);
+ assert.equal(cause.code,'ENOTEMPTY');assert.equal(cause.syscall,'rmdir');assert.ok(!JSON.stringify(cause).includes(opaque));assert.ok(!JSON.stringify(cause).includes('127.0.0.1'));assert.match(cause.causeDigest,/^[0-9a-f]{64}$/);
+});
+test('receipt failure cannot replace the original work error or make successful work qualified',async()=>{
+ const primary=new Error('Synthetic primary refusal'),cleanup=async()=>({receipt:{cleanupFailed:false},errors:[]}),observer=async()=>{throw Object.assign(new Error('Synthetic receipt refusal'),{code:'EACCES'});};
+ await assert.rejects(settleOwnedChromium(async()=>{throw primary;},cleanup,observer),error=>error===primary);
+ await assert.rejects(settleOwnedChromium(async()=>true,cleanup,observer));
+});
+
+test('fresh process observation after disconnect controls deletion without another signal budget',async()=>{
+ const result=await retireChromiumResources({closeCdp:async()=>{},stopOwnedProcess:async()=>({groupAbsent:false,directChildTerminal:false}),disconnect:async()=>({disconnected:true,processAfterDisconnect:{groupAbsent:true,directChildTerminal:true}}),retireProfile:async terminal=>{assert.equal(terminal,true);return{state:'absent'};}},{});assert.equal(result.receipt.cleanupFailed,false);assert.equal(result.receipt.process.groupAbsent,true);
+});
+
+test('terminal observer cannot change cleanup authority or expose a mutable internal receipt',async()=>{
+ const cleanup=async()=>({receipt:{cleanupFailed:true,profile:{state:'retained'}},errors:[]});
+ await assert.rejects(settleOwnedChromium(async()=>true,cleanup,async receipt=>{assert.ok(Object.isFrozen(receipt));assert.ok(Object.isFrozen(receipt.profile));assert.throws(()=>{receipt.cleanupFailed=false;});}));
+ const primary=new Error('Synthetic original failure');await assert.rejects(settleOwnedChromium(async()=>{throw primary;},async()=>undefined),error=>error===primary);
+});
+
+test('observed group absence permanently removes signal authority and reappearance is unproved',()=>{
+ const values=[true,false,true,false],observer=createOwnedGroupObserver(()=>values.shift());assert.equal(observer.observe().maySignal,true);assert.equal(observer.observe().maySignal,false);const returned=observer.observe();assert.equal(returned.maySignal,false);assert.equal(returned.known,false);assert.equal(returned.reappeared,true);assert.equal(observer.observe().known,false);
+ const esrch=createOwnedGroupObserver(()=>true);assert.equal(esrch.observe().maySignal,true);esrch.markAbsent();assert.equal(esrch.observe().maySignal,false);assert.equal(esrch.observe().known,false);
+});
+test('cleanup diagnostics refuse private code/syscall strings and never invoke throwing accessors',async()=>{
+ const opaque=randomUUID(),unknown=chromiumCleanupCause('profile-remove',{message:opaque,code:'PRIVATE_CANARY',syscall:'private_call',name:'Error'});assert.equal(unknown.code,null);assert.equal(unknown.syscall,null);assert.ok(!JSON.stringify(unknown).includes(opaque));
+ let getters=0;const hostile={};for(const field of ['message','code','syscall','name'])Object.defineProperty(hostile,field,{get(){getters++;throw Error('Diagnostic getter must not execute');}});
+ const safe=chromiumCleanupCause('profile-remove',hostile);assert.equal(getters,0);assert.equal(safe.diagnosticFieldsUnavailable,true);
+ let later=false;const result=await retireChromiumResources({closeCdp:async()=>{throw hostile;},stopOwnedProcess:async()=>({groupAbsent:true,directChildTerminal:true}),disconnect:async()=>{later=true;return{disconnected:true};},retireProfile:async()=>({state:'absent'})},{});assert.equal(later,true);assert.equal(getters,0);assert.equal(result.receipt.cleanupFailed,false);
+ const primary=new Error('Synthetic primary');await assert.rejects(settleOwnedChromium(async()=>{throw primary;},async()=>{throw hostile;}),error=>error===primary);assert.equal(getters,0);
 });
