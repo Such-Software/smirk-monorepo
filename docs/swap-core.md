@@ -1,12 +1,18 @@
 # swap-core
 
-> Status: draft · Updated 2026-10-18 · Applies to: Smirk client source
+> Status: draft · Updated 2026-10-24 · Applies to: Smirk client source
 
-`swap-core` contains experimental BasicSwap messaging, public proof verification,
-unsigned Litecoin transaction graphs and encrypted effect records. All optional
-capabilities are disabled by default. Browser messaging artifacts are separate
-from graph and proof verification. No wallet settlement, signing or funding is
-enabled.
+`swap-core` contains experimental BasicSwap messaging, proof verification,
+Litecoin transaction graphs and encrypted protocol and settlement records. All
+optional capabilities are disabled by default. The separately gated native
+LTC/WOW leader implements cached settlement and fixed recovery; ordinary messaging
+artifacts do not enable it. Implemented library operations do not establish
+wallet release qualification.
+
+[Native settlement](SWAP_SETTLEMENT.md#implemented-leader-path) owns the current
+leader scope, active-message timing, selected-backend trust assumption and
+remaining activation criteria. Funded follower and reversed-role support require
+separate implementations and qualification.
 
 ## Implemented scope
 

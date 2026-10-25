@@ -10,6 +10,16 @@ settlement capability is enabled.
 The initial design supports both taking and publishing offers. Browse offers
 and My offers share the same settlement, progress and recovery contract.
 
+## Chain-view dependency
+
+Keys and signing remain in the wallet. Native swap safety also relies on the
+selected backend's honest confirmation and unspent-state reports; current native
+verification is not an independent consensus light client. The [settlement trust
+model](SWAP_SETTLEMENT.md#chain-view-trust) defines this boundary. Wallet review
+must identify the selected server and state this dependency before funding or
+claim authorization. Relay acknowledgement alone never proves peer acceptance
+or chain settlement.
+
 ## Entry and discovery
 
 Present one **Peer-to-peer** choice inside Swap. Messaging transports belong in

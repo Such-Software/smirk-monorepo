@@ -43,6 +43,72 @@ All four cells require qualification. A successful trade in one cell does not ad
 another. Start the integrated development case with Smirk as leader making an
 LTC-for-WOW offer, then complete the other three before wallet activation.
 
+## Implemented leader path
+
+The optional `basicswap-funded-leader` and `browser-funded-leader` selectors
+implement the ordinary LTC-for-WOW maker/leader cell. They retain one original
+wallet owner through OFFER, CONNECT/ACK, BID/proof validation, Accept, MSG3 and
+recovery preparation. The maker coordinator authenticates incoming candidates
+before grouping or admission. Receiving a message cannot start a producer or
+fund a transaction. Publication uses fresh consent and exact cached signed bytes.
+
+The settlement capsule retains the fixed LTC contract, cached MSG4/MSG5 and
+recovery material. Funding intent precedes broadcast; uncertain results retain
+the original bytes. Historical opening permits fixed settlement and recovery
+operations with fresh wallet custody, without reopening protocol authoring.
+Existing recovery stores require authenticated reads; explicit initialization is
+create-only and cannot repair missing or corrupt history.
+
+The product artifact loader, source-owned build admission and maker coordinator
+are implemented. Production route wiring, ledger activation, complete recovery
+navigation, restore-only backup, monitoring and packaged qualification remain
+release requirements. Funded follower settlement and the reversed offer cells
+are not implemented by the leader selector. Default builds remain closed.
+
+### Chain-view trust
+
+Native settlement relies on the selected backend's honest chain view. The wallet
+checks raw transaction identity, contracts, output ownership and amounts. LTC
+verification includes Merkle branches and linked median-time windows; WOW depth
+uses supplied block and tip metadata. These paths do not independently establish
+PoW, cumulative chainwork or canonical consensus membership. Route identity,
+endpoint generation, anchors and freshness bind a source, not its truth.
+
+A backend colluding with the counterparty can fabricate confirmation metadata
+for a valid but unmined or conflicting WOW deposit. Consistent fabricated evidence
+can satisfy deposit and MSG5 checks and induce a freshly consented LTC claim
+authorization. Keeping spending keys in the wallet does not remove this dependency.
+The separate public reconciliation fixtures do not establish native verification
+properties that the product does not implement.
+
+A dedicated funded case must independently observe the canonical LTC lock,
+unspent state, six confirmations and CSV median-time margin, plus a
+consensus-accepted joint WOW deposit with ten confirmations immediately before
+MSG5. Completion requires independent claim and intended sweep receipts with
+fee accounting. Such a case tests operation with honest sources; it does not
+establish resistance to a malicious backend.
+
+### Active messages and refund timing
+
+Funded MSG4 and MSG5 use the reference's 172,800-second active-bid lifetime.
+Wallet, original authoring, peer-semantic, short approval and initial funding
+deadlines remain separate. Cached messages are never re-signed to extend expiry.
+The nonfunded private lock-spend preparation selector retains its one-hour
+prototype lifetime.
+
+Initial funding requires more than 11,400 seconds remaining on both cached
+messages and a canonical decoded time-based CSV delay above 15,000 seconds.
+Included-lock retries also require that remaining CSV margin against freshly
+verified source median times. These are admission allowances, not proof-of-work
+confirmation guarantees. Existing release guards retain their separate one-hour
+margin. Historical observation and fixed recovery remain available after the
+initial funding cutoff.
+
+The first qualification requests a 172,800-second refund delay, encoded by BIP68
+as 173,056 seconds. Eligibility is measured against the current tip's median time
+for inclusion in the following block. Confirmation counts apply to the actual
+included transaction, not the earlier broadcast-eligibility tip.
+
 ## Public LTC reconciliation fixtures
 
 `packages/e2e/fixtures/basicswap-ltc-reconciliation-v2.py` provides pure bounded
@@ -1130,8 +1196,10 @@ compact ownership and lock-spend adaptor production. The three effective ordinar
 signature nonces and both adaptor nonces must differ modulo sign; any collision
 consumes the attempt without resampling. The existing B2 domains remain unchanged.
 
-A fixed 3600-second transport lifetime starts at the checked MSG4 sent time.
-It may outlast the unchanged semantic execution deadline, as transport retention
+In this nonfunded preparation selector, a fixed 3600-second transport lifetime
+starts at the checked MSG4 sent time. The separately gated funded selector uses
+the [active-message policy](#active-messages-and-refund-timing). Transport may
+outlast the unchanged semantic execution deadline, as transport retention
 does not extend signing authority. Reservation requires sent before that deadline;
 every later live guard, including final persistence and metadata exposure, requires
 now before both deadlines. The ordinary fixture advances original host clocks
