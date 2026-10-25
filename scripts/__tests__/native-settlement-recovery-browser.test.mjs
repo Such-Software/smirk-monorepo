@@ -1,0 +1,311 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFile, writeFile, mkdtemp, realpath, mkdir, symlink, link, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+const sourceUrl = new URL('../lib/native-settlement-recovery-browser.mjs', import.meta.url);
+const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
+const turn = () => new Promise(resolve => setImmediate(resolve));
+async function until(check) { for (let n = 0; n < 100 && !check(); n++) await turn(); assert.ok(check()); }
+async function privateSource() {
+  const directory = await mkdtemp(join(tmpdir(), 'smirk-recovery-browser-source-unit-'));
+  const helper = new URL('../../packages/e2e/scripts/basicswap-native-maker-session.mjs', sourceUrl);
+  const source = (await readFile(sourceUrl, 'utf8')).replace("'../../packages/e2e/scripts/basicswap-native-maker-session.mjs'", JSON.stringify(helper.href));
+  const path = join(directory, 'source.mjs');
+  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn };\n', { flag: 'wx', mode: 0o600 });
+  try { return { api: await import(pathToFileURL(path).href), close: () => rm(directory, { recursive: true }) }; }
+  catch (error) { await rm(directory, { recursive: true }); throw error; }
+}
+function model(api) {
+  const base = '/owned/Build', caseDirectory = base + '/case', extensionDirectory = base + '/extension', profile = caseDirectory + '/recovery-profile';
+  const id = inode => ({ directory: true, symbolicLink: false, device: '1', inode: String(inode), birthNs: '10' });
+  const state = { created: false, interrupt: null, detachedInterrupts: 0, exitStatuses: [], interruptReports: [], inventoryCalls: 0, toolCalls: 0, spawns: [], signals: [], receipts: [], denied: [], clock: 0, alive: false,
+    port: null, pid: 1000, extensionId: 'a'.repeat(32), profileIdentity: id(3), extensionIdentity: id(2), digest: '1'.repeat(64),
+    connectGate: null, disconnectGate: null, stalePort: false, cdpThrows: false, holdChildTerminal: false, reappear: false, probeCalls: 0 };
+  const browser = () => {
+    const page = new EventEmitter(); let url = 'about:blank'; const frame = { url: () => url };
+    page.url = () => url; page.mainFrame = () => frame;
+    page.goto = async value => { assert.ok(state.http && state.ws, 'application denial must precede navigation'); url = value; page.emit('framenavigated', frame); };
+    page.close = async () => {};
+    const context = new EventEmitter(); context.setDefaultTimeout = () => {};
+    context.route = async (_all, handler) => { state.http = handler; };
+    context.routeWebSocket = async (_all, handler) => { state.ws = handler; };
+    context.pages = () => [page]; context.serviceWorkers = () => [{ url: () => `chrome-extension://${state.extensionId}/recovery-identity.js`,
+      evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }];
+    let connected = true;
+    const value = { contexts: () => [context], isConnected: () => connected,
+      newBrowserCDPSession: async () => ({ send: async command => {
+        assert.equal(command, 'Browser.close'); if (state.cdpThrows) throw Error('PRIVATE_CANARY cdp');
+        state.alive = false; if (!state.holdChildTerminal) state.child.emit('close');
+      } }),
+      close: async () => { state.disconnectEntered = true; if (state.disconnectGate) await state.disconnectGate.promise; connected = false; },
+    };
+    state.page = page; state.browser = value; return value;
+  };
+  const ops = {
+    buildRoot: () => base,
+    directory: async path => path === caseDirectory ? id(1) : path === profile ? state.profileIdentity : state.extensionIdentity,
+    inventory: async () => { state.inventoryCalls++; return { root: state.extensionIdentity, digest32: state.digest, files: ['manifest.json', 'recovery-identity.js', 'recovery.html', 'recovery.js'].map(path => ({ path, bytes: 1, sha256: '3'.repeat(64) })) }; },
+    profileAbsent: async () => { if (state.created) throw Object.assign(Error('Already exists'), { code: 'EEXIST' }); },
+    createProfile: async path => { assert.equal(path, profile); assert.equal(state.created, false); state.created = true; },
+    tool: async () => { state.toolCalls++; return { executable: '/bundled/chromium-1/chrome', digest32: '2'.repeat(64), chromium: {
+      connectOverCDP: async endpoint => { assert.match(endpoint, /^ws:\/\/127\.0\.0\.1:/); state.connectEntered = true;
+        if (state.connectGate) await state.connectGate.promise; return browser(); },
+    } }; },
+    toolDigest: async () => '2'.repeat(64),
+    spawn: (executable, args) => {
+      assert.equal(executable, '/bundled/chromium-1/chrome'); state.spawns.push(args); state.alive = true; state.probeCalls = 0;
+      const child = new EventEmitter(); child.pid = ++state.pid; state.child = child;
+      if (!state.stalePort) state.port = { text: `${40000 + state.pid}\n/devtools/browser/aa-${state.pid}\n`, stamp: String(state.pid) };
+      state.onSpawn?.(); return child;
+    },
+    portFile: async () => state.port,
+    groupPresent: () => { if (state.reappear && !state.alive && ++state.probeCalls > 1) return true; return state.alive; },
+    signalGroup: (pid, signal) => { assert.equal(pid, state.child.pid); state.signals.push(signal); state.alive = false; if (!state.holdChildTerminal) state.child.emit('close'); },
+    observeInterrupt: handler => { state.interrupt = handler; return () => { state.interrupt = null; state.detachedInterrupts++; }; },
+    exitStatus: signal => { state.exitStatuses.push(signal === 'SIGINT' ? 130 : 143); }, reportInterrupt: error => { state.interruptReports.push(error.stage); },
+    now: () => state.clock, sleep: async ms => { state.clock += ms; },
+  };
+  return { state, ops, options: { caseDirectory, extensionDirectory, artifactDigest32: state.digest }, observe: async receipt => { state.receipts.push(receipt); } };
+}
+const safeRefusal = error => { assert.ok(error instanceof Error); assert.ok(!error.message.includes('PRIVATE_CANARY')); return true; };
+
+test('fixed ownership runs import then verify only after exact retained profile and terminal retirement', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    const first = await owner.runPhase('import', async ({ page }) => { assert.match(page.url(), /recovery\.html\?phase=import$/); return 'PRIVATE_CANARY ignored return'; }, m.observe);
+    assert.equal(first.ok, true); assert.equal(first.profile.retained, true); assert.equal(first.profileDeleted, false);
+    const second = await owner.runPhase('verify', async ({ page }) => { assert.match(page.url(), /phase=verify$/); }, m.observe);
+    assert.equal(second.ok, true); assert.equal(second.extensionId, first.extensionId); assert.deepEqual(second.profile, first.profile);
+    assert.equal(m.state.created, true); assert.equal(m.state.spawns.length, 2);
+    assert.ok(m.state.receipts.every(r => r.process.directChildTerminal && r.process.groupAbsent && r.process.cdpDisconnected));
+    assert.ok(!JSON.stringify(m.state.receipts).includes('PRIVATE_CANARY'));
+    for (const args of m.state.spawns) { assert.ok(args.includes('--headless=new')); assert.ok(!args.some(arg => /no-sandbox|disable-extensions$|headless-shell/.test(arg)));
+      assert.ok(args.includes('--remote-debugging-port=0')); assert.ok(args.includes('--load-extension=' + m.options.extensionDirectory)); }
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); await owner.close();
+  } finally { await f.close(); }
+});
+
+test('existing profile refuses before artifact work, and unexpected options cannot supply process or frame authority', async () => {
+  const f = await privateSource();
+  try {
+    const m = model(f.api); m.state.created = true; await assert.rejects(f.api.__create(m.options, m.ops));
+    assert.equal(m.state.inventoryCalls, 0); assert.equal(m.state.toolCalls, 0); assert.equal(m.state.spawns.length, 0);
+    for (const key of ['profile', 'executable', 'args', 'endpoint', 'frame', 'password', 'archive']) {
+      const other = model(f.api); await assert.rejects(f.api.__create({ ...other.options, [key]: 'PRIVATE_CANARY' }, other.ops), safeRefusal); assert.equal(other.state.spawns.length, 0);
+    }
+  } finally { await f.close(); }
+});
+
+test('second phase cannot race held CDP disconnect and a failed first phase never launches again', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred();
+  try {
+    m.state.disconnectGate = gate; const owner = await f.api.__create(m.options, m.ops);
+    const pending = assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal); await until(() => Boolean(m.state.browser) && !m.state.alive);
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); assert.equal(m.state.spawns.length, 1);
+    gate.resolve(); await pending; m.state.disconnectGate = null;
+    m.state.profileIdentity = { ...m.state.profileIdentity, inode: '99' };
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); assert.equal(m.state.spawns.length, 1);
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test('late CDP acquisition remains owned during close and copied owners cannot call methods', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred();
+  try {
+    m.state.connectGate = gate; const owner = await f.api.__create(m.options, m.ops); let worked = false;
+    const run = assert.rejects(owner.runPhase('import', async () => { worked = true; }, m.observe), safeRefusal);
+    await until(() => m.state.connectEntered); let done = false; const closing = owner.close(); assert.equal(owner.close(), closing);
+    const observed = closing.then(() => { done = true; }); await turn(); assert.equal(done, false);
+    gate.resolve(); await observed; await run; assert.equal(worked, false); assert.equal(m.state.browser.isConnected(), false);
+    await assert.rejects(({ ...owner }).close(), safeRefusal); await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test('stale port, changed extension identity and reappeared group remain refused without healing', async () => {
+  const f = await privateSource();
+  try {
+    for (const mode of ['port', 'extension', 'group', 'profile']) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops);
+      await owner.runPhase('import', async () => {}, m.observe);
+      if (mode === 'port') m.state.stalePort = true;
+      if (mode === 'extension') m.state.extensionId = 'b'.repeat(32);
+      if (mode === 'group') m.state.reappear = true;
+      if (mode === 'profile') m.state.profileIdentity = { ...m.state.profileIdentity, birthNs: '999' };
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+      assert.equal(m.state.created, true); assert.ok(m.state.receipts.every(r => r.profileDeleted === false));
+      if (mode === 'group') assert.equal(m.state.signals.length, 0);
+    }
+  } finally { await f.close(); }
+});
+
+test('application HTTP and WebSocket denial precede page work and prohibit successful continuation', async () => {
+  const f = await privateSource();
+  try {
+    for (const mode of ['http', 'ws']) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops); let denied = false;
+      await assert.rejects(owner.runPhase('import', async () => {
+        if (mode === 'http') await m.state.http({ request: () => ({ url: () => 'https://foreign.invalid/', isNavigationRequest: () => false }), abort: async () => { denied = true; }, continue: () => { throw Error('Unexpected allowance'); } });
+        else m.state.ws({ close: () => { denied = true; } });
+      }, m.observe), safeRefusal);
+      assert.equal(denied, true); assert.equal(m.state.receipts[0].deniedApplicationRequests, 1); assert.equal(m.state.receipts[0].ok, false);
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+    }
+  } finally { await f.close(); }
+});
+
+test('work and terminal observer failures retain profile and safe bounded causes', async () => {
+  const f = await privateSource();
+  try {
+    for (const where of ['work', 'observer', 'cdp']) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops);
+      if (where === 'cdp') m.state.cdpThrows = true;
+      await assert.rejects(owner.runPhase('import', async () => { if (where === 'work') throw Error('PRIVATE_CANARY work'); },
+        async receipt => { await m.observe(receipt); if (where === 'observer') throw Error('PRIVATE_CANARY observer'); }), safeRefusal);
+      assert.equal(m.state.created, true); assert.equal(m.state.receipts[0].profileDeleted, false); assert.ok(!JSON.stringify(m.state.receipts).includes('PRIVATE_CANARY'));
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+    }
+  } finally { await f.close(); }
+});
+
+test('actual inventory convention covers every regular artifact and refuses symlinks and hardlinks', async () => {
+  const f = await privateSource(), directory = await realpath(await mkdtemp(join(tmpdir(), 'smirk-recovery-artifact-unit-')));
+  try {
+    await writeFile(join(directory, 'manifest.json'), JSON.stringify(f.api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST));
+    await writeFile(join(directory, 'recovery-identity.js'), f.api.NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE);
+    await writeFile(join(directory, 'recovery.html'), '<!doctype html><script src="recovery.js"></script>');
+    await writeFile(join(directory, 'recovery.js'), 'void 0;');
+    const first = await f.api.__inventory(directory), expected = createHash('sha256').update(JSON.stringify({ schema: 1, files: first.files })).digest('hex');
+    assert.equal(first.digest32, expected); assert.deepEqual(first.files.map(r => r.path), first.files.map(r => r.path).sort());
+    await writeFile(join(directory, 'extra.js'), 'void 1;'); const extra = await f.api.__inventory(directory); assert.notEqual(extra.digest32, first.digest32); assert.ok(extra.files.some(r => r.path === 'extra.js'));
+    await mkdir(join(directory, 'empty')); await assert.rejects(f.api.__inventory(directory), safeRefusal); await rm(join(directory, 'empty'), { recursive: true });
+    await symlink(join(directory, 'recovery.js'), join(directory, 'linked.js')); await assert.rejects(f.api.__inventory(directory), safeRefusal); await rm(join(directory, 'linked.js'));
+    await link(join(directory, 'recovery.js'), join(directory, 'hard.js')); await assert.rejects(f.api.__inventory(directory), safeRefusal);
+  } finally { await rm(directory, { recursive: true }); await f.close(); }
+});
+
+
+test('out-of-order phase is permanently consumed without launching or resetting a profile', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+    await assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal);
+    assert.equal(m.state.spawns.length, 0); assert.equal(m.state.created, true); await owner.close();
+  } finally { await f.close(); }
+});
+
+test('close reentry during synchronous spawn still owns its late child and never reaches page work', async () => {
+  const f = await privateSource(), m = model(f.api); let closing;
+  try {
+    const owner = await f.api.__create(m.options, m.ops); m.state.onSpawn = () => { closing = owner.close(); };
+    await assert.rejects(owner.runPhase('import', async () => { throw Error('Unexpected page work'); }, m.observe), safeRefusal);
+    await closing; assert.equal(m.state.spawns.length, 1); assert.equal(m.state.alive, false);
+    assert.ok(m.state.receipts[0].process.directChildTerminal); assert.ok(m.state.receipts[0].profile.retained);
+  } finally { await f.close(); }
+});
+
+
+test('held source work is owned before invocation and close waits for its actual terminal', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred(); let entered = false;
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    const run = assert.rejects(owner.runPhase('import', async () => { entered = true; await gate.promise; }, m.observe), safeRefusal);
+    await until(() => entered); let closed = false; const closing = owner.close(); const terminal = closing.then(() => { closed = true; });
+    await turn(); assert.equal(closed, false); assert.equal(m.state.alive, false); assert.ok(m.state.interrupt);
+    gate.resolve(); await terminal; await run; assert.equal(closed, true); assert.equal(m.state.interrupt, null);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test('never-settling acquisition, disconnect or work has bounded unknown retirement and no later close success', async context => {
+  for (const where of ['connect', 'disconnect', 'work']) {
+    const f = await privateSource(), m = model(f.api), gate = deferred(); let entered = false;
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      if (where === 'connect') m.state.connectGate = gate;
+      if (where === 'disconnect') m.state.disconnectGate = gate;
+      const owner = await f.api.__create(m.options, m.ops);
+      const run = assert.rejects(owner.runPhase('import', async () => { entered = true; if (where === 'work') await gate.promise; }, m.observe), safeRefusal);
+      await until(() => where === 'connect' ? m.state.connectEntered : where === 'disconnect' ? m.state.disconnectEntered : entered);
+      let closing;
+      if (where !== 'disconnect') { closing = assert.rejects(owner.close(), safeRefusal); await turn(); }
+      context.mock.timers.tick(15_001); await turn(); await run; if (closing) await closing;
+      assert.equal(m.state.receipts[0].retirementUnknown, true); assert.equal(m.state.receipts[0].ok, false); assert.ok(m.state.interrupt);
+      await assert.rejects(owner.close(), safeRefusal); await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+      const spawns = m.state.spawns.length; gate.resolve(); await until(() => m.state.detachedInterrupts === 1);
+      assert.equal(m.state.receipts[0].retirementUnknown, true); assert.equal(m.state.spawns.length, spawns);
+      await assert.rejects(owner.close(), safeRefusal);
+    } finally { gate.resolve(); context.mock.timers.reset(); await f.close(); }
+  }
+});
+
+test('interrupt ownership is installed before launch and stays until held work and process retirement', async () => {
+  const f = await privateSource();
+  try {
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+      const m = model(f.api), gate = deferred(); const owner = await f.api.__create(m.options, m.ops); assert.ok(m.state.interrupt);
+      let entered = false; const run = assert.rejects(owner.runPhase('import', async () => { entered = true; await gate.promise; }, m.observe), safeRefusal);
+      await until(() => entered); m.state.interrupt(signal); await turn();
+      assert.deepEqual(m.state.exitStatuses, [signal === 'SIGINT' ? 130 : 143]); assert.ok(m.state.interrupt);
+      gate.resolve(); await run; await until(() => m.state.detachedInterrupts === 1); assert.equal(m.state.alive, false);
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+    }
+  } finally { await f.close(); }
+});
+
+test('only exact captured packaged assets are allowed, with no encoded or normalized alternatives', async () => {
+  const f = await privateSource();
+  try {
+    for (const path of ['unknown.js', '%72ecovery.js', 'x/../recovery.js', 'recovery.js?extra=1', 'recovery.js#fragment']) {
+      const m = model(f.api), owner = await f.api.__create(m.options, m.ops); let valid = false, denied = false;
+      await assert.rejects(owner.runPhase('import', async () => {
+        const origin = `chrome-extension://${m.state.extensionId}/`;
+        await m.state.http({ request: () => ({ url: () => origin + 'recovery.js', isNavigationRequest: () => false }), continue: async () => { valid = true; }, abort: () => { throw Error('Valid captured asset denied'); } });
+        await m.state.http({ request: () => ({ url: () => origin + path, isNavigationRequest: () => false }), abort: async () => { denied = true; }, continue: () => { throw Error('Unexpected asset allowed'); } });
+      }, m.observe), safeRefusal);
+      assert.equal(valid, true); assert.equal(denied, true);
+    }
+  } finally { await f.close(); }
+});
+
+test('private spawn umask is synchronous and restored even when spawn throws', async () => {
+  const f = await privateSource(), previous = process.umask();
+  try {
+    const result = f.api.__umaskSpawn(() => { assert.equal(process.umask(), 0o077); return 7; }); assert.equal(result, 7); assert.equal(process.umask(), previous);
+    const cause = Error('Synthetic spawn refusal'); assert.throws(() => f.api.__umaskSpawn(() => { assert.equal(process.umask(), 0o077); throw cause; }), error => error === cause);
+    assert.equal(process.umask(), previous);
+  } finally { process.umask(previous); await f.close(); }
+});
+
+
+test('interrupt after work completion cannot publish success while final disconnect is held', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred();
+  try {
+    m.state.disconnectGate = gate; const owner = await f.api.__create(m.options, m.ops);
+    const run = assert.rejects(owner.runPhase('import', async () => {}, m.observe), safeRefusal);
+    await until(() => m.state.disconnectEntered); assert.ok(m.state.interrupt); m.state.interrupt('SIGTERM');
+    await turn(); assert.ok(m.state.interrupt); assert.deepEqual(m.state.exitStatuses, [143]);
+    gate.resolve(); await run; assert.equal(m.state.receipts[0].workCompleted, true); assert.equal(m.state.receipts[0].ok, false);
+    assert.equal(m.state.detachedInterrupts, 1); await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test('diagnostic refusal projection requires private identity and never reads or trusts mutable properties', async () => {
+  const f = await privateSource(), m = model(f.api); let getterCalls = 0;
+  try {
+    const owner = await f.api.__create(m.options, m.ops); let genuine;
+    try { await owner.runPhase('verify', async () => {}, m.observe); } catch (error) { genuine = error; }
+    const projection = f.api.nativeSettlementRecoveryBrowserRefusal(genuine); assert.equal(projection.stage, 'phase'); assert.ok(Object.isFrozen(projection));
+    Object.defineProperty(genuine, 'stage', { configurable: true, get() { getterCalls++; throw Error('PRIVATE_CANARY stage'); } });
+    assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(genuine), projection);
+    const fake = { name: 'RecoveryBrowserRefusal', stage: 'PRIVATE_CANARY' };
+    const hostile = new Proxy({}, { get() { getterCalls++; throw Error('PRIVATE_CANARY'); }, getPrototypeOf() { getterCalls++; throw Error('PRIVATE_CANARY'); } });
+    for (const value of [fake, hostile, undefined, null, 1, 'PRIVATE_CANARY', Object.create(Object.getPrototypeOf(genuine))])
+      assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(value), undefined);
+    assert.equal(getterCalls, 0); await owner.close();
+  } finally { await f.close(); }
+});
