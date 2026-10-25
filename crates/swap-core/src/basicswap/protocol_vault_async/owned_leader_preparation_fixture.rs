@@ -249,11 +249,14 @@ type Setup = (
 );
 fn setup() -> Setup { setup_policy(false) }
 fn setup_policy(trade: bool) -> Setup { setup_counted(trade).0 }
-fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) {
+fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock(trade, None) }
+fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) {
     let binding = if trade {
         #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
-            claim["mode"] = "create-trade".into(); OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
-        #[cfg(not(test))] { panic!("initial trade scheduler is native test only") }
+            claim["mode"] = "create-trade".into();
+            if let Some(lock_value) = lock_value { claim["proposal"]["lock_value"] = lock_value.into(); }
+            OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
+        #[cfg(not(test))] { let _ = lock_value; panic!("initial trade scheduler is native test only") }
     } else { binding() };
     let backend = Rc::new(RefCell::new(Backend::new()));
     let store = OutboxStore::new(FakeStore(backend.clone()), &binding);
@@ -313,10 +316,11 @@ type ActorSetup = (
 );
 fn actor() -> ActorSetup { actor_policy(false) }
 fn actor_policy(trade: bool) -> ActorSetup { actor_with_peer(trade, false) }
-fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup {
+fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup { actor_with_peer_lock(trade, live_peer, None) }
+fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup {
     #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
     if live_peer { continuation::reset_independent_test(); }
-    let (bridge, life, outbox, sibling) = if trade { setup_policy(true) } else { setup() };
+    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock(true, lock_value).0 } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let request = if live_peer { continuation::connect(&offer.wire, 100).unwrap() } else { request(&offer.wire, 100).unwrap() };
@@ -1310,13 +1314,10 @@ mod funded_tests {
             Ok(())
         }
     }
-    fn flow() -> (
-        ActorSetup,
-        settlement::Association,
-        Zeroizing<[u8; 32]>,
-        String,
-    ) {
-        let setup = actor_with_peer(true, true);
+    type FundedFlow = (ActorSetup, settlement::Association, Zeroizing<[u8; 32]>, String);
+    fn flow() -> FundedFlow { flow_lock("172800") }
+    fn flow_lock(lock_value: &str) -> FundedFlow {
+        let setup = actor_with_peer_lock(true, true, Some(lock_value));
         let (actor, life, backend, _) = &setup;
         run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let created = {
@@ -1417,6 +1418,61 @@ mod funded_tests {
         let policy=format!("{{\"schema\":1,\"wowDestination\":\"{}\",\"wowMaxFee\":\"100000000\",\"wowFeePerWeight\":\"1\",\"wowFeeMask\":\"1\",\"wowRestoreOrigin\":\"10\",\"fundingValidUntil\":\"1000\",\"wowMinConfirmations\":10,\"ltcLockMinConfirmations\":6,\"ltcReleaseMarginSeconds\":3600,\"refundSpendMinConfirmations\":6}}",monero_base58::encode_check(address));
         (setup, association, key, policy)
     }
+    #[test]
+    fn funded_completion_reserve_refuses_old_hour_cache_equality_and_overflow() {
+        use bitcoin::Sequence;
+        use crate::basicswap::ltc_graph::CsvDelay;
+        let sequence = Sequence::from_consensus(CsvDelay::seconds(172800).unwrap().sequence());
+        let now = 100;
+        let boundary = now + settlement::COMPLETION_BUDGET_SECONDS;
+        assert!(settlement::check_completion_budget(now, boundary + 1, boundary + 1, sequence).is_ok());
+        for (msg4, msg5) in [(boundary, boundary + 1), (boundary + 1, boundary),
+            (now + 3600, now + 3600), (boundary - 1, boundary + 1)] {
+            assert!(matches!(settlement::check_completion_budget(now, msg4, msg5, sequence), Err(Failure::Clock)));
+        }
+        let last_safe_now = u64::MAX - settlement::COMPLETION_BUDGET_SECONDS - 1;
+        assert!(settlement::check_completion_budget(last_safe_now, u64::MAX, u64::MAX, sequence).is_ok());
+        for now in [last_safe_now + 1, last_safe_now + 2, u64::MAX] {
+            assert!(matches!(settlement::check_completion_budget(now, u64::MAX, u64::MAX, sequence), Err(Failure::Clock)));
+        }
+        let short = Sequence::from_consensus(CsvDelay::seconds(7680).unwrap().sequence());
+        assert!(matches!(settlement::check_completion_budget(100, 172900, 172900, short), Err(Failure::Clock)));
+        assert!(matches!(settlement::check_completion_budget(100, 172900, 172900, Sequence::from_consensus(1 << 31)), Err(Failure::Identity)));
+    }
+
+    #[test]
+    fn funded_short_csv_refuses_before_lock_spend_checkpoint() {
+        let ((actor, life, backend, outbox), _, _, _) = flow_lock("7680");
+        let protocol_before = backend.borrow().record.clone();
+        let outbox_before = outbox.borrow().record.clone();
+        assert!(matches!(run(&backend, actor.begin(Request::AdmitLockSpend).unwrap()), Err(Failure::Clock)));
+        assert!(backend.borrow().record == protocol_before, "protocol checkpoint changed before V6 refusal");
+        assert!(outbox.borrow().record == outbox_before, "original outbox checkpoint changed");
+        life.revoke();
+        let _ = run(&backend, actor.quiesce_and_release());
+        run(&outbox, life.store.close()).unwrap();
+    }
+
+    #[test]
+    fn funded_csv_budget_uses_decoded_bip68_time_and_refuses_disabled_or_block_delays() {
+        use bitcoin::Sequence;
+        use crate::basicswap::ltc_graph::CsvDelay;
+        let stock = Sequence::from_consensus(CsvDelay::seconds(172800).unwrap().sequence());
+        assert_eq!(sealed::csv_seconds(stock).unwrap(), 173056);
+        let old_fixture = Sequence::from_consensus(CsvDelay::seconds(7680).unwrap().sequence());
+        assert!(sealed::csv_seconds(old_fixture).unwrap() <= settlement::MINIMUM_FUNDING_CSV_SECONDS);
+        let below = Sequence::from_consensus((1 << 22) | 29);
+        let above = Sequence::from_consensus((1 << 22) | 30);
+        assert!(sealed::csv_seconds(below).unwrap() <= settlement::MINIMUM_FUNDING_CSV_SECONDS);
+        assert!(sealed::csv_seconds(above).unwrap() > settlement::MINIMUM_FUNDING_CSV_SECONDS);
+        assert!(matches!(sealed::csv_seconds(Sequence::from_consensus(1)), Err(Failure::Identity)));
+        for bit in (16..32).filter(|bit| *bit != 22) {
+            let raw = (1 << 22) | (1 << bit) | 338;
+            assert!(matches!(sealed::csv_seconds(Sequence::from_consensus(raw)), Err(Failure::Identity)));
+        }
+        assert!(CsvDelay::seconds(u32::MAX).is_err());
+    }
+
     #[test]
     fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
         let ((actor, life, backend, outbox), association, key, policy) = flow();
@@ -1525,6 +1581,27 @@ mod funded_tests {
         .unwrap();
         assert_ne!(next, digest);
         assert_eq!(origin_digest, reopened.capsule.digest());
+        reopened.capsule.check_funding_window(100).expect("fresh initial funding window with watch and viable lock");
+        assert!(matches!(reopened.capsule.check_funding_window(1500), Err(Failure::Clock)));
+        let retained_frames = [
+            hash(reopened.capsule.frame(false, 100).unwrap()),
+            hash(reopened.capsule.frame(true, 100).unwrap()),
+        ];
+        let retained_ciphertext = store.bytes.borrow().clone();
+        let retained_revision = store.revision.get();
+        // Synthetic elapsed clocks exercise fixed cached reads, not a proof-of-work forecast.
+        // Each read uses a fresh historical record after the original authoring owner was drained.
+        for elapsed_minutes in [65, 95, 111] {
+            let current = 100 + elapsed_minutes * 60;
+            let (fresh_context, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+            for (index, msg5) in [false, true].into_iter().enumerate() {
+                assert_eq!(hash(fresh_context.capsule.frame(msg5, current).unwrap()), retained_frames[index]);
+            }
+            assert!(fresh_context.capsule.check_funding_window(current).is_err());
+            assert!(store.bytes.borrow().as_ref() == retained_ciphertext.as_ref(), "retained encrypted checkpoint changed");
+            assert_eq!(store.revision.get(), retained_revision);
+            assert!(backend.borrow().record == protocol_before, "historical read changed protocol checkpoint");
+        }
         let pending_store = Store::new();
         assert!(run(
             &backend,
@@ -1541,6 +1618,20 @@ mod funded_tests {
         let info:serde_json::Value=serde_json::from_str(&source_case.metadata(next).unwrap()).unwrap();assert_eq!(info["fundingObserved"],false);
         source_case.funding_acknowledgement(next,101,1001).unwrap();
         assert!(source_case.funding_acknowledgement(next,130,1001).is_err());assert!(source_case.funding_acknowledgement(next,101,31000).is_err());
+        // The same acknowledgement gate protects initial funding and exact saved-intent retry.
+        // General watch/source refresh remains available after the initial funding deadline.
+        for (height, admitted) in [(1152, true), (1153, false)] {
+            let (mut retry_context, checkpoint) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+            let raw = retry_context.fixture_ltc_source(height, false, None);
+            retry_context.preflight_funding_source(&raw, 100, 1000).expect("fresh verified source observation");
+            assert_eq!(retry_context.funding_acknowledgement(checkpoint, 100, 1000).is_ok(), admitted);
+        }
+        let (mut expired_context, checkpoint) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let raw = expired_context.fixture_ltc_source(105, false, None);
+        expired_context.preflight_funding_source(&raw, 1500, 1000).expect("historical watch refresh after original funding cutoff");
+        assert!(matches!(expired_context.funding_acknowledgement(checkpoint, 1500, 1000), Err(Failure::Clock)));
+        assert!(store.bytes.borrow().as_ref() == retained_ciphertext.as_ref(), "retained encrypted checkpoint changed");
+        assert_eq!(store.revision.get(), retained_revision);
         let positive = source_case.fixture_ltc_source(105, false, None);
         source_case
             .authorize_frame(false, &positive, None, 1500)
@@ -1551,30 +1642,30 @@ mod funded_tests {
         assert!(source_case
             .authorize_frame(false, &serde_json::to_vec(&corrupted).unwrap(), None, 1500)
             .is_err());
-        let near = source_case.fixture_ltc_source(150, false, None);
+        let near = source_case.fixture_ltc_source(1230, false, None);
         assert!(matches!(
             source_case.authorize_frame(true, &near, None, 1500),
             Err(Failure::Clock)
         ));
         let (mut refund_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-        let early = refund_case.fixture_ltc_source(105, false, None);
+        let early = refund_case.fixture_ltc_source(1252, false, None);
         assert!(matches!(
             refund_case.authorize_refund(false, &early),
             Err(Failure::Clock)
         ));
-        let mature = refund_case.fixture_ltc_source(160, false, None);
+        let mature = refund_case.fixture_ltc_source(1253, false, None);
         refund_case
             .authorize_refund(false, &mature)
             .expect("actual lock CSV MTP maturity");
         let (mut spend_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
-        let early = spend_case.fixture_ltc_source(164, true, None);
+        let early = spend_case.fixture_ltc_source(1257, true, None);
         assert!(matches!(
             spend_case.authorize_refund(true, &early),
             Err(Failure::Clock)
         ));
-        let mature = spend_case.fixture_ltc_source(165, true, None);
+        let mature = spend_case.fixture_ltc_source(1258, true, None);
         spend_case
             .authorize_refund(true, &mature)
             .expect("confirmed refund plus one-block CSV");

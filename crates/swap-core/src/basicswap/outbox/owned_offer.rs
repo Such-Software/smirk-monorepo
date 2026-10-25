@@ -1141,7 +1141,7 @@ mod leader_owner {
             if now < payload.sent()
                 || now >= payload.expires()
                 || now >= payload.deadline()
-                || payload.sent().checked_add(3600) != Some(payload.expires())
+                || payload.sent().checked_add(u64::from(crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(payload.expires())
             {
                 return Err(Error("private MSG4 time differs"));
             }
@@ -1158,7 +1158,7 @@ mod leader_owner {
                 recipient: &recipient,
                 address_prefix: 118,
                 sent: payload.sent(),
-                ttl_seconds: 3600,
+                ttl_seconds: crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS,
             };
             let mut draft = crate::basicswap::outbound::encrypt_lock_spend(
                 payload,
@@ -1186,7 +1186,7 @@ mod leader_owner {
             if now < payload.sent()
                 || now >= payload.expires()
                 || now >= payload.deadline()
-                || payload.sent().checked_add(3600) != Some(payload.expires())
+                || payload.sent().checked_add(u64::from(crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(payload.expires())
             {
                 return Err(Error("private MSG5 time differs"));
             }
@@ -1203,7 +1203,7 @@ mod leader_owner {
                 recipient: &recipient,
                 address_prefix: 118,
                 sent: payload.sent(),
-                ttl_seconds: 3600,
+                ttl_seconds: crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS,
             };
             let mut draft = crate::basicswap::outbound::encrypt_release(
                 payload,
@@ -1221,7 +1221,7 @@ mod leader_owner {
             }
             Ok(draft)
         }
-        // Fixed stock-lifetime peer fixture only. Production preparation stays 3600.
+        // The stock peer fixture retains its existing wire lifetime in either producer profile.
         #[cfg(all(test, feature = "basicswap-native-lock-spend"))]
         fn prepare_stock_lock_spend_fixture(
             &mut self,
@@ -1231,7 +1231,7 @@ mod leader_owner {
             let now = LeaderProtocolMessaging::guard(self, payload.session())?;
             if now < payload.sent()
                 || now >= payload.deadline()
-                || payload.sent().checked_add(3600) != Some(payload.expires())
+                || payload.sent().checked_add(u64::from(crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(payload.expires())
             {
                 return Err(Error("fixed MSG4 fixture time differs"));
             }

@@ -25,6 +25,28 @@ mod wow_settlement;
 
 const DOMAIN: &[u8] = b"Smirk/native-leader/settlement-capsule/v1\0";
 pub(in crate::basicswap::protocol_vault_async) const RELEASE_MARGIN_SECONDS: u64 = 3600;
+// Conservative admission allowance, not a bound on proof-of-work confirmation time.
+pub(in crate::basicswap::protocol_vault_async) const COMPLETION_BUDGET_SECONDS: u64 =
+    2 * (6 * 150 + 10 * 300) + 3600;
+pub(in crate::basicswap::protocol_vault_async) const MINIMUM_FUNDING_CSV_SECONDS: u64 =
+    COMPLETION_BUDGET_SECONDS + RELEASE_MARGIN_SECONDS;
+
+
+pub(in crate::basicswap::protocol_vault_async) fn check_completion_budget(
+    now: u64,
+    msg4_until: u64,
+    msg5_until: u64,
+    sequence: bitcoin::Sequence,
+) -> Result<u64> {
+    let completion_until = now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?;
+    let delay = state_leader_settlement::csv_seconds(sequence)?;
+    if completion_until >= msg4_until || completion_until >= msg5_until
+        || delay <= MINIMUM_FUNDING_CSV_SECONDS
+    {
+        return Err(Failure::Clock);
+    }
+    Ok(delay)
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -386,7 +408,7 @@ impl SettlementCapsule {
             (&self.msg4, self.binding.sent, self.msg4_until),
             (
                 &self.msg5,
-                self.msg5_until.checked_sub(3600).ok_or(Failure::Clock)?,
+                self.msg5_until.checked_sub(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)).ok_or(Failure::Clock)?,
                 self.msg5_until,
             ),
         ] {
@@ -713,7 +735,7 @@ impl CachedRelease {
             || self.frame.len() > crate::basicswap::MAX_EVENT_BYTES
             || self.sent < binding.sent
             || self.sent >= binding.deadline
-            || self.sent.checked_add(3600) != Some(self.expires)
+            || self.sent.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(self.expires)
         {
             return Err(Failure::Clock);
         }
@@ -794,7 +816,7 @@ impl ReleaseStarted {
             || self.pending == [0; 32]
             || self.sent < state.binding.sent
             || self.sent >= state.binding.deadline
-            || self.sent.checked_add(3600) != Some(self.expires)
+            || self.sent.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(self.expires)
             || state.stage != state_leader_lock_spend::Stage::Prepared
         {
             return Err(Failure::Identity);
@@ -914,7 +936,7 @@ pub(in crate::basicswap::protocol_vault_async) async fn prepare_messages<
         session,
         pending,
         sent: now,
-        expires: now.checked_add(3600).ok_or(Failure::Clock)?,
+        expires: now.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)).ok_or(Failure::Clock)?,
         prepared: None,
     });
     persist(authority, engine).await?;
@@ -1315,13 +1337,10 @@ impl SettlementCapsule {
         &self,
         now: u64,
     ) -> Result<()> {
-        if !self.has_watch()
-            || now >= self.funding_valid_until
-            || now >= self.msg4_until
-            || now >= self.msg5_until
-        {
-            return Err(Failure::Clock);
-        }
+        if !self.has_watch() || now >= self.funding_valid_until { return Err(Failure::Clock); }
+        let refund: Transaction = deserialize(self.refund(false)).map_err(|_| Failure::Identity)?;
+        let sequence = refund.input.first().ok_or(Failure::Identity)?.sequence;
+        check_completion_budget(now, self.msg4_until, self.msg5_until, sequence)?;
         Ok(())
     }
 }

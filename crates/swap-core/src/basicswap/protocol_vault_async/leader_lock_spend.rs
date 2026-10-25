@@ -6,6 +6,9 @@ use super::super::{
 };
 use super::*;
 use bitcoin::consensus::serialize;
+// Funded settlement follows stock's active-bid lifetime. Authoring deadlines stay separate.
+pub(in crate::basicswap) const ACTIVE_MESSAGE_TTL_SECONDS: u32 =
+    if cfg!(feature = "basicswap-funded-leader") { 172_800 } else { 3600 };
 pub(super) const COMPACT_PROFILE: &[u8] = b"StockKalOwnershipCompactV1\0";
 pub(super) const COMPACT_MESSAGE: &[u8] = b"proof key owned for swap";
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -92,7 +95,7 @@ impl Binding {
         source: [u8; 32],
         now: u64,
     ) -> Result<Self> {
-        let expires = now.checked_add(3600).ok_or(Failure::Clock)?;
+        let expires = now.checked_add(u64::from(ACTIVE_MESSAGE_TTL_SECONDS)).ok_or(Failure::Clock)?;
         let deadline = previous.binding.deadline;
         if now < previous.binding.checked_at || now >= deadline {
             return Err(Failure::Clock);
@@ -101,6 +104,10 @@ impl Binding {
             return Err(Failure::Reserved);
         }
         let (lock, terms, g) = graph(previous)?;
+        #[cfg(feature = "basicswap-funded-leader")]
+        super::leader_settlement::check_completion_budget(
+            now, expires, expires, g.refund.input.first().ok_or(Failure::Identity)?.sequence,
+        )?;
         let graph = super::super::otves_statement::graph_digest(&lock, &terms, &g)
             .map_err(Failure::Protocol)?;
         let bound = StatementBinding {
@@ -236,7 +243,7 @@ impl Prepared {
         if data.len() <= 108
             || data[8..11] != [2, 1, 0]
             || u64::from_le_bytes(data[11..19].try_into().map_err(|_| Failure::Identity)?) != b.sent
-            || u32::from_le_bytes(data[19..23].try_into().map_err(|_| Failure::Identity)?) != 3600
+            || u32::from_le_bytes(data[19..23].try_into().map_err(|_| Failure::Identity)?) != ACTIVE_MESSAGE_TTL_SECONDS
             || u32::from_le_bytes(data[104..108].try_into().map_err(|_| Failure::Identity)?)
                 as usize
                 != data.len() - 108

@@ -89,7 +89,7 @@ async function retainedSignedFunding(wallet:import('../../core/src/keystore').Un
  const value=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const open=indexedDB.open(LTC_LEDGER_DB,1);open.onerror=()=>no(new Error('ledger_open'));open.onsuccess=()=>{const db=open.result,tx=db.transaction('wallets'),read=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{db.close();yes(read.result);};tx.onabort=()=>{db.close();no(new Error('ledger_read'));};};});
  return codec.open(value).operations.some(op=>op.attempted&&['Unknown','ExactBroadcastIntent','Submitted'].includes(op.state)&&typeof op.wire==='string'&&op.wire.length>0&&typeof op.txid==='string');
 }
-const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
+const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 export async function run(input:{password:string;mode:PublicCase['mode'];relay:string}):Promise<PublicCase>{
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await initializeFixture();
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
@@ -245,12 +245,12 @@ export async function reopen(input:{password:string;expected:PublicCase;relay:st
    properties.push('fresh password and selected-service preflight retry only the actual saved signed funding intent after restart, without calling the wallet signer');
  }
  if(input.expected.mode==='funding-unknown'){
-   check(nativeCase,'cold_native_fixture');phase='refund_source';await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(159n,empty,empty))),refundUnknown:true});
+   check(nativeCase,'cold_native_fixture');phase='refund_source';await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(1253n,empty,empty))),refundUnknown:true});
    phase='refund_unknown';const first=await approved(handle.publishRecovery('refund'),input.password,'settlement-approve');const outcome=JSON.parse(first) as {effects?:Array<{kind:string;state:string}>};check(outcome.effects?.some(e=>e.kind==='refund'&&e.state==='unknown'),'refund_unknown_missing');
    await control({refundUnknown:false});phase='refund_retry';const retried=await approved(handle.publishRecovery('refund',true),input.password,'settlement-approve');check((JSON.parse(retried) as {effects?:Array<{kind:string;state:string}>}).effects?.some(e=>e.kind==='refund'&&e.state==='submitted'),'refund_retry_not_submitted');
    const observed=await stats();check(observed.refundPosts===2,'refund_post_count');check(observed.wireDigests.length>=3&&observed.wireDigests.at(-1)===observed.wireDigests.at(-2),'refund_bytes_changed');
    const known=await fetch('/fixture/last-ltc');check(known.ok,'authorized_refund_source');const authorized=await known.json() as {wire:string};
-   await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(165n,hexToBytes(authorized.wire),empty)))});
+   await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(1258n,hexToBytes(authorized.wire),empty)))});
    phase='refund_spend';const spent=JSON.parse(await approved(handle.publishRecovery('refund-spend'),input.password,'settlement-approve')) as {effects?:Array<{kind:string;state:string}>};check(spent.effects?.some(e=>e.kind==='refund-spend'&&e.state==='submitted'),'refund_spend_not_submitted');check(walletSigns===0,'refund_wallet_signer');
    properties.push('cold fixed LTC refund persists Intent before real loopback POST; explicit fresh-password retry uses exactly the retained signed bytes after Unknown',
      'confirmed authorized refund advances the retained chain anchor and only the separately mature fixed refund-spend is broadcast, without wallet signing');

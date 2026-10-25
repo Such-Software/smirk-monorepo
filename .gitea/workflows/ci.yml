@@ -369,7 +369,7 @@ jobs:
       - name: Closed funded leader engine and fixed recovery (fundless)
         run: |
           ulimit -c 0
-          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib funded_original_owner
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib funded_tests::
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_candidate
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
           node scripts/basicswap-funded-leader-wasm.mjs --codec-vector

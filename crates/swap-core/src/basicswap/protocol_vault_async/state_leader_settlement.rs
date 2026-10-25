@@ -676,9 +676,9 @@ fn confirmed(tx: &LtcTransaction, tip: &LtcTip, minimum: u64) -> Result<(u64, u6
     }
     Ok((height, mtp))
 }
-fn csv_seconds(sequence: bitcoin::Sequence) -> Result<u64> {
+pub(super) fn csv_seconds(sequence: bitcoin::Sequence) -> Result<u64> {
     let raw = sequence.to_consensus_u32();
-    if raw & (1 << 31) != 0 || raw & (1 << 22) == 0 || raw & 0x003f_0000 != 0 {
+    if raw & (1 << 22) == 0 || raw & !((1 << 22) | 0xffff) != 0 {
         return Err(Failure::Identity);
     }
     u64::from(raw & 0xffff)
@@ -1128,12 +1128,15 @@ impl Record {
         let refund: bitcoin::Transaction = deserialize(self.capsule.refund(false)).unwrap();
         let spend: bitcoin::Transaction = deserialize(self.capsule.refund(true)).unwrap();
         let claim: bitcoin::Transaction = deserialize(self.capsule.claim_body()).unwrap();
+        // Lock height100 has parent MTP at height94; a tip's MTP is its height minus5.
+        // Place the synthetic refund only at the first tip satisfying that decoded delay.
+        let refund_height = 99 + csv_seconds(refund.input[0].sequence).unwrap().div_ceil(150);
         let mut all = Vec::new();
         let mut prior = BlockHash::all_zeros();
         for height in 0..=tip_height {
             let merkle = if height == 100 {
                 lock.compute_txid().to_byte_array()
-            } else if height == 160 && refund_seen {
+            } else if height == refund_height && refund_seen {
                 refund.compute_txid().to_byte_array()
             } else if height == 150 && claim_raw.is_some() {
                 claim.compute_txid().to_byte_array()
@@ -1158,8 +1161,8 @@ impl Record {
         let unspent = |tx: &bitcoin::Transaction, vout: u32, height: u64, present: bool| serde_json::json!({"script_pubkey":hex::encode(tx.output[vout as usize].script_pubkey.as_bytes()),"rows":if present{vec![serde_json::json!({"transaction":tx.compute_txid().to_string(),"index":vout.to_string(),"value":tx.output[vout as usize].value.to_sat().to_string(),"height":height.to_string()})]}else{Vec::new()}});
         let prior=self.ltc_anchor.as_ref().map(|anchor|serde_json::json!({"height":anchor.height.to_string(),"hash":BlockHash::from_byte_array(anchor.hash).to_string(),"hex":hex::encode(serialize(&all[anchor.height as usize]))}));
         serde_json::to_vec(&serde_json::json!({"schema_version":1,"source_id":hex::encode(hash(b"synthetic-selected-Fulcrum-source")),"tip":{"height":tip_height.to_string(),"hash":prior_hash(&all),"headers":batch(tip_height)},"prior_anchor":prior,
-            "lock":transaction(&lock,100,true),"refund":if refund_seen{Some(transaction(&refund,160,true))}else{None},"claim":claim_raw.map(|raw|transaction(&deserialize(raw).unwrap(),150,false)),
-            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,160,refund_seen)}})).unwrap()
+            "lock":transaction(&lock,100,true),"refund":if refund_seen{Some(transaction(&refund,refund_height,true))}else{None},"claim":claim_raw.map(|raw|transaction(&deserialize(raw).unwrap(),150,false)),
+            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,refund_height,refund_seen)}})).unwrap()
     }
 }
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
@@ -1247,6 +1250,10 @@ struct FundingPreflight {
     digest: [u8; 32],
     now: u64,
     monotonic: u64,
+    #[serde(default)]
+    source_mtp: Option<u64>,
+    #[serde(default)]
+    lock_maturity: Option<u64>,
 }
 impl Record {
     pub(super) fn preflight_funding_source(
@@ -1255,11 +1262,19 @@ impl Record {
         now: u64,
         monotonic: u64,
     ) -> Result<()> {
-        let (source, anchor, _) = inspect_ltc_source(raw, self.ltc_anchor.as_ref())?;
+        let (source, anchor, source_mtp) = inspect_ltc_source(raw, self.ltc_anchor.as_ref())?;
+        let mut lock_maturity = None;
         if source.lock.is_some() {
             let published = self.funding_seen;
-            self.observe_ltc(raw)?;
+            let observed = self.observe_ltc(raw)?;
             self.funding_seen = published;
+            if observed.lock.block_height.is_some() {
+                let (_, parent_mtp) = confirmed(&observed.lock, &observed.tip, 1)?;
+                let refund: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(false))
+                    .map_err(|_| Failure::Identity)?;
+                let delay = csv_seconds(refund.input.first().ok_or(Failure::Identity)?.sequence)?;
+                lock_maturity = Some(parent_mtp.checked_add(delay).ok_or(Failure::Clock)?);
+            }
         } else {
             // Null means unknown, never a proof that the transaction was not published.
             if source.refund.is_some() || source.claim.is_some() {
@@ -1294,6 +1309,8 @@ impl Record {
             digest: hash(raw),
             now,
             monotonic,
+            source_mtp: Some(source_mtp),
+            lock_maturity,
         });
         Ok(())
     }
@@ -1312,6 +1329,11 @@ impl Record {
             || preflight.digest == [0; 32]
         {
             return Err(Failure::Clock);
+        }
+        let source_mtp = preflight.source_mtp.ok_or(Failure::Reserved)?;
+        if let Some(maturity) = preflight.lock_maturity {
+            if source_mtp.checked_add(leader_settlement::MINIMUM_FUNDING_CSV_SECONDS)
+                .ok_or(Failure::Clock)? >= maturity { return Err(Failure::Clock); }
         }
         self.capsule
             .acknowledgement(checkpoint, self.revision, preflight.digest)
