@@ -188,7 +188,8 @@ class PassiveTests(unittest.TestCase):
             self.assertEqual(p.cause(SupportRefusal(value)), 'passive_result_unknown')
 
     def test_symlink_metadata_and_changed_contents_refuse(self):
-        with tempfile.TemporaryDirectory() as temp:
+        # Keep the fixture under owned source, outside world-writable temporary roots.
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as temp:
             root = Path(temp).resolve(); original = root / 'metadata.json'; original.write_bytes(b'{}'); original.chmod(0o600)
             link = root / 'link.json'; link.symlink_to(original)
             self.assertEqual(p.read_bytes(original), b'{}')
