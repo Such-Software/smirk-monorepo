@@ -1,3 +1,4 @@
+import { nativeSwapProductPlugin } from './native-swap-product-plugin';
 import { defineConfig } from 'vite';
 import { resolve } from 'path';
 import { copyFileSync, mkdirSync, readdirSync, statSync, existsSync, readFileSync } from 'fs';
@@ -225,7 +226,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [bundleClassicScripts(), copyMonorepoAssets()],
+  plugins: [nativeSwapProductPlugin(), bundleClassicScripts(), copyMonorepoAssets()],
   esbuild: {
     jsx: 'automatic',
     jsxImportSource: 'preact',

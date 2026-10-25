@@ -1,3 +1,4 @@
+import { nativeSwapProductPlugin } from '../extension/native-swap-product-plugin';
 import { defineConfig } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { resolve } from 'path';
@@ -295,7 +296,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [copyAssetsForDesktop()],
+  plugins: [nativeSwapProductPlugin(), copyAssetsForDesktop()],
   esbuild: {
     jsx: 'automatic',
     jsxImportSource: 'preact',

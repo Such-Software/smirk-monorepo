@@ -1,0 +1,57 @@
+/** Fixed ABI of the reviewed browser-funded-leader product, never fixture selectors. */
+const application = `
+__wbg_browseroutbox_free browseroutbox_accept_ack browseroutbox_advance_work
+browseroutbox_begin_ack browseroutbox_begin_request browseroutbox_close browseroutbox_commit_draft
+browseroutbox_discard_draft browseroutbox_initialize browseroutbox_messaging_public_key browseroutbox_new
+browseroutbox_next_delivery browseroutbox_prune_expired browseroutbox_relay_accepted browseroutbox_sessions
+__wbg_platformleadersettlement_free platformleadersettlement_admitObservedWowDeposit
+platformleadersettlement_assertFundingWindow platformleadersettlement_close platformleadersettlement_dispatchPreparedRecovery
+platformleadersettlement_metadata platformleadersettlement_observeClaimAndPrepareWowSweep platformleadersettlement_open
+platformleadersettlement_previewAction platformleadersettlement_previewExactFundingRetry platformleadersettlement_publishCachedMsg4
+platformleadersettlement_registerWowWatch platformleadersettlement_releaseCachedMsg5 platformleadersettlement_takeFundingBinding
+__wbg_platformhistoricalprepared_free __wbg_platformownedjournal_free platformhistoricalprepared_close
+platformhistoricalprepared_metadata platformhistoricalprepared_open platformownedjournal_answerConnectOnce
+platformownedjournal_close platformownedjournal_completeInitialLeader platformownedjournal_initialize
+platformownedjournal_materializeLeader platformownedjournal_new platformownedjournal_observe
+platformownedjournal_observeLeaderPreparation platformownedjournal_prepareFundedLeader platformownedjournal_prepareLeaderOnce
+platformownedjournal_prepareLeaderRecovery platformownedjournal_prepareOfferOnce platformownedjournal_previewFundedLeader
+platformownedjournal_recoveryCatalogSupported
+rustsecp256k1_v0_10_0_context_create rustsecp256k1_v0_10_0_default_error_callback_fn
+rustsecp256k1_v0_10_0_default_illegal_callback_fn rustsecp256k1_v0_10_0_context_destroy
+__wbindgen_malloc __wbindgen_realloc __wbindgen_exn_store __externref_table_alloc
+__wbindgen_destroy_closure __externref_table_dealloc __wbindgen_free __wbindgen_start
+`.trim().split(/\s+/);
+const closures = [
+  'wasm_bindgen_ade7d8587aca15c7___convert__closures_____invoke___wasm_bindgen_ade7d8587aca15c7___JsValue__core_9b3796e30d99ddb7___result__Result_____wasm_bindgen_ade7d8587aca15c7___JsError___true_',
+  'wasm_bindgen_ade7d8587aca15c7___convert__closures_____invoke___js_sys_f0828eb312317ece___Function_fn_wasm_bindgen_ade7d8587aca15c7___JsValue_____wasm_bindgen_ade7d8587aca15c7___sys__Undefined___js_sys_f0828eb312317ece___Function_fn_wasm_bindgen_ade7d8587aca15c7___JsValue_____wasm_bindgen_ade7d8587aca15c7___sys__Undefined_______true_',
+];
+export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExportKind>> = Object.freeze({
+  ...Object.fromEntries([...application, ...closures].map(name => [name, 'function' as const])),
+  memory: 'memory', __wbindgen_externrefs: 'table',
+});
+// Read-only candidate inspection, explicitly admitted as optional across product revisions.
+const optional = new Set(['platformownedjournal_inspectConnect',
+  'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectLeaderRecovery']);
+export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[]): void {
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (seen.has(entry.name) || (nativeProductExports[entry.name] !== entry.kind && !(optional.has(entry.name) && entry.kind === 'function')))
+      throw new Error('Native swap artifact has an unadmitted export.');
+    seen.add(entry.name);
+  }
+  for (const name of Object.keys(nativeProductExports)) {
+    if (!seen.has(name)) throw new Error('Native swap artifact is missing a required export.');
+  }
+}
+export interface NativeProductMetadata {
+  readonly schema: 1;
+  readonly selector: 'browser-funded-leader';
+  readonly bindingsVersion: '0.2.121';
+  readonly buildSourceCommit: string;
+  readonly admissionSha256: string;
+  readonly sourceManifestSha256: string;
+  readonly qualificationSha256: string;
+  readonly moduleSha256: string;
+  readonly wasmSha256: string;
+  readonly wasmBytes: number;
+}
