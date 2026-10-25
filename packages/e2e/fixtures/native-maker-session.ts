@@ -33,7 +33,7 @@ function memoryChrome(){
 }
 
 
-export async function run(input:{password:string;relay:string}):Promise<{schema:1;properties:string[];passwordApprovals:number;walletSigns:number}>{
+export async function run(input:{password:string;relay:string}):Promise<{schema:1;properties:string[];passwordApprovals:number;walletSigns:number;platformStorage:{local:'indexeddb-backed-e2e-adapter';session:'memory';privilegedChromeStorage:false}}>{
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');memoryChrome();
  const {Transaction,Address,OutScript}=await import('@scure/btc-signer');const originalSign=Transaction.prototype.signIdx;
  Transaction.prototype.signIdx=function(...args:Parameters<typeof originalSign>){walletSigns++;return originalSign.apply(this,args);};
@@ -114,6 +114,6 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
   await new Promise(resolve=>setTimeout(resolve,100));check(!closed&&nativeFrees===beforeFree,'physical_close_not_joined');await request('/fixture/release-close');await closing;maker=undefined;
   check(nativeFrees>beforeFree,'native_not_freed_after_terminal');properties.push('Real wallet lock stopped the original owner immediately; native free and close completion waited for actual delayed WebSocket termination.');
   check(walletSigns===0,'wallet_funding_signature');const stats=await request('/fixture/stats') as {fundingPosts:number;refundPosts:number};check(stats.fundingPosts===0&&stats.refundPosts===0,'unexpected_funding');
-  phase='complete';return{schema:1,properties,passwordApprovals,walletSigns};
+  phase='complete';return{schema:1,properties,passwordApprovals,walletSigns,platformStorage:{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false}};
  }finally{await maker?.close();walletKeystore.lock();Transaction.prototype.signIdx=originalSign;native.PlatformOwnedJournal.prototype.free=free;}
 }
