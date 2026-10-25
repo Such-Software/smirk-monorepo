@@ -13,6 +13,11 @@ import { assertNativeProductExports, nativeProductExports } from '../native-swap
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
   assertNativeProductExports(full());
+  for (const name of ['platformownedjournal_inspectConnect', 'platformownedjournal_inspectFollowerCandidate',
+    'platformownedjournal_inspectFollowerMessage', 'platformownedjournal_inspectLeaderRecovery']) {
+    assertNativeProductExports([...full(), { name, kind: 'function' }]);
+    assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'memory' }]));
+  }
   for (const name of ['owned_leader_funded_peer_claim', 'platformleadersettlement_fixtureWowEvidence',
     'platformleadersettlement_exportSpendKey', 'platformownedjournal_exportRoot'])
     assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'function' }]));

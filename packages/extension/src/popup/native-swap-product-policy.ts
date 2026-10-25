@@ -31,7 +31,8 @@ export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExp
 });
 // Read-only candidate inspection, explicitly admitted as optional across product revisions.
 const optional = new Set(['platformownedjournal_inspectConnect',
-  'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectLeaderRecovery']);
+  'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectFollowerMessage',
+  'platformownedjournal_inspectLeaderRecovery']);
 export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[]): void {
   const seen = new Set<string>();
   for (const entry of entries) {
