@@ -1,0 +1,199 @@
+/** Fixed no-custody extension build. Generated metadata is not recovery or funding authority. */
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { constants as osConstants } from 'node:os';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync, readdirSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nativeSwapProductPlugin, readNativeProductAdmission, nativeCompileInputs } from '../native-swap-product-plugin';
+import { NATIVE_SETTLEMENT_RECOVERY_MANIFEST, NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE,
+  NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH, NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH } from '../../../scripts/lib/native-settlement-recovery-browser.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const hash = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
+const need = (value: unknown, cause: string): void => { if (!value) throw new BuildRefusal(cause); };
+const admitted = new WeakSet<object>(), guardCauses = new WeakMap<object, string>();
+const ERRNOS = new Set(Object.keys(osConstants.errno));
+class BuildRefusal extends Error {
+  constructor(cause: string) { super('Recovery build refused: ' + cause + '.'); guardCauses.set(this, cause); }
+}
+const PUBLIC_NATIVE_CAUSES = new Set([
+  'Native product admission SHA-256 is required.', 'Native product admission digest differs.',
+  'Native product selector or build identity differs.', 'Native product artifact digest differs.',
+  'Native product input path is unsafe.', 'Native product input exceeds its bound.',
+  'Native product compile input is not a regular file.', 'Native product compiled source or lock differs.',
+  'Native product evidence changed during build.', 'Native product source inventory changed during build.',
+  'Native product verification source or guard digest differs from admission.',
+]);
+export function nativeRecoveryBuildFailure(error: unknown): Readonly<{ kind: string; cause: string; errno?: string }> {
+  try {
+    const own = error && typeof error === 'object' ? guardCauses.get(error) : undefined;
+    if (own) return Object.freeze({ kind: 'source-guard', cause: own });
+    const fields = error && typeof error === 'object' ? Object.getOwnPropertyDescriptors(error) : {};
+    const message = fields.message && 'value' in fields.message ? fields.message.value as unknown : undefined;
+    const code = fields.code && 'value' in fields.code ? fields.code.value as unknown : undefined;
+    const errno = typeof code === 'string' && ERRNOS.has(code) ? code : undefined;
+    return Object.freeze({ kind: typeof message === 'string' && PUBLIC_NATIVE_CAUSES.has(message) ? 'native-admission' : errno ? 'input' : 'unknown',
+      cause: typeof message === 'string' && PUBLIC_NATIVE_CAUSES.has(message) ? message : errno ?? 'diagnostic payload withheld', ...(errno ? { errno } : {}) });
+  } catch { return Object.freeze({ kind: 'unknown', cause: 'diagnostic payload withheld' }); }
+}
+interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string }
+function canonicalPath(path: string): boolean {
+  return typeof path === 'string' && isAbsolute(path) && resolve(path) === path && dirname(path) !== path
+    && path.length <= 4096 && !path.includes('\0');
+}
+function existing(path: string): boolean {
+  try { lstatSync(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+function privateDirectory(path: string): void {
+  const info = lstatSync(path);
+  need(realpathSync(path) === path && info.isDirectory() && !info.isSymbolicLink()
+    && info.uid === process.getuid?.() && (info.mode & 0o7777) === 0o700, 'private canonical directory required');
+}
+function read(path: string, maximum: number): Buffer {
+  const before = lstatSync(path);
+  need(realpathSync(path) === path && before.isFile() && !before.isSymbolicLink() && before.nlink === 1
+    && before.size > 0 && before.size <= maximum, 'bounded regular input required');
+  const bytes = readFileSync(path), after = lstatSync(path);
+  need(bytes.length === before.size && before.dev === after.dev && before.ino === after.ino
+    && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs, 'input changed while reading');
+  return bytes;
+}
+export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Options {
+  const flags = ['--admission', '--admission-sha256', '--wallet-pkg', '--out'];
+  need(Array.isArray(args) && args.length === 8 && flags.every((flag, i) => args[i * 2] === flag), 'exact four build options required');
+  const value = { admission: args[1]!, admissionSha256: args[3]!, walletPkg: args[5]!, out: args[7]! };
+  need(/^[0-9a-f]{64}$/.test(value.admissionSha256), 'admission digest required');
+  for (const path of [value.admission, value.walletPkg, value.out]) need(canonicalPath(path), 'canonical absolute paths required');
+  need(!Object.entries(env).some(([name, value]) => value && (name.startsWith('VITE_')
+    || ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].includes(name))),
+  'build environment override present');
+  need(!existing(value.out), 'output already exists'); privateDirectory(dirname(value.out));
+  need(value.out !== value.walletPkg && !value.out.startsWith(value.walletPkg + '/')
+    && !value.walletPkg.startsWith(value.out + '/') && !value.admission.startsWith(value.out + '/'), 'output overlaps input');
+  const wallet = lstatSync(value.walletPkg);
+  need(wallet.isDirectory() && !wallet.isSymbolicLink() && realpathSync(value.walletPkg) === value.walletPkg, 'wallet package directory differs');
+  read(value.admission, 128 * 1024);
+  read(join(value.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024);
+  read(join(value.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
+  const result = Object.freeze(value); admitted.add(result); return result;
+}
+/** Every consumed Core module must resolve to this worktree's compiled authority. */
+export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, root = ROOT): void {
+  const prefix = join(root, 'packages/core/dist') + '/';
+  const core = [...modules].filter(id => /\/packages\/core\/(src|dist)\//.test(id));
+  need(core.includes(join(prefix, 'state/platform.js')) && core.every(id => id.startsWith(prefix)), 'one own compiled Core required');
+  const wrapperPrefix = join(root, 'packages/wasm/dist') + '/';
+  const wrappers = [...modules].filter(id => /\/packages\/wasm\/(src|dist)\//.test(id));
+  need(wrappers.includes(join(wrapperPrefix, 'index.js')) && wrappers.every(id => id.startsWith(wrapperPrefix)),
+    'one own compiled wallet wrapper required');
+}
+export interface RecoveryInventoryFile { readonly path: string; readonly bytes: number; readonly sha256: string }
+export function nativeRecoveryInventoryDigest(files: readonly RecoveryInventoryFile[]): string {
+  need(Array.isArray(files) && files.length > 0 && files.length <= 4096, 'bounded inventory rows required');
+  const names = new Set<string>();
+  const rows = files.map(row => {
+    need(row && Object.getPrototypeOf(row) === Object.prototype, 'inventory file differs');
+    const descriptors = Object.getOwnPropertyDescriptors(row), fields = ['path', 'bytes', 'sha256'];
+    need(Reflect.ownKeys(row).length === fields.length && fields.every(key => descriptors[key] && 'value' in descriptors[key]!),
+      'inventory data fields required');
+    const path = descriptors.path!.value as unknown, bytes = descriptors.bytes!.value as unknown, sha256 = descriptors.sha256!.value as unknown;
+    need(typeof path === 'string' && path.length <= 512 && !path.includes('\\') && !path.includes('\0')
+      && !isAbsolute(path) && path.split('/').every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== '.' && part !== '..')
+      && Number.isSafeInteger(bytes) && (bytes as number) > 0 && (bytes as number) <= 16 * 1024 * 1024
+      && typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) && !names.has(path as string), 'inventory file differs');
+    names.add(path as string); return { path: path as string, bytes: bytes as number, sha256: sha256 as string };
+  }).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  need(rows.length > 0 && rows.length <= 4096 && rows.reduce((total, row) => total + row.bytes, 0) <= 128 * 1024 * 1024,
+    'inventory bound exceeded');
+  return hash(JSON.stringify({ schema: 1, files: rows }));
+}
+export async function buildNativeSettlementRecovery(options: Options): Promise<void> {
+  need(admitted.has(options), 'original build admission required'); admitted.delete(options);
+  need(!existing(options.out), 'output already exists'); privateDirectory(dirname(options.out));
+  const native = readNativeProductAdmission(options.admission, options.admissionSha256);
+  const walletJs = read(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024);
+  const walletWasm = read(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
+  const require = createRequire(import.meta.url);
+  const tools = [realpathSync(process.execPath), require.resolve('vite'), require.resolve('vite/package.json'), require.resolve('tsx/esm/api')]
+    .map(path => { const bytes = read(path, 256 * 1024 * 1024); return { path, bytes: bytes.length, sha256: hash(bytes) }; });
+  const inputs = new Map<string, string>(), expectedFiles = new Set<string>();
+  for (const path of nativeCompileInputs(ROOT)) inputs.set(join(ROOT, path), hash(read(join(ROOT, path), 16 * 1024 * 1024)));
+  for (const path of ['packages/extension/src/recovery/native-settlement-recovery.html',
+    'packages/extension/scripts/build-native-settlement-recovery.ts', 'scripts/lib/native-settlement-recovery-browser.mjs']) {
+    const full = join(ROOT, path); inputs.set(full, hash(read(full, 4 * 1024 * 1024)));
+  }
+  mkdirSync(options.out, { mode: 0o700 });
+  const extension = join(options.out, 'extension'), envDir = join(options.out, 'empty-environment');
+  mkdirSync(extension, { mode: 0o700 }); mkdirSync(envDir, { mode: 0o700 });
+  const { build } = await import('vite');
+  const previousPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION, previousDigest = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+  process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha256;
+  try {
+    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent',
+      plugins: [nativeSwapProductPlugin(), {
+        name: 'native-recovery-fixed-wallet', enforce: 'pre',
+        resolveId(id, importer) { return id.endsWith('smirk_wasm.js') && importer && resolve(importer) === join(ROOT, 'packages/wasm/dist/index.js')
+          ? '\0native-recovery-wallet' : null; },
+        load(id) { return id === '\0native-recovery-wallet' ? walletJs.toString('utf8') : null; },
+        transform(source, id) {
+          if (id.startsWith(ROOT + '/packages/') && !id.includes('?')) {
+            const bytes = read(id, 16 * 1024 * 1024); need(bytes.toString('utf8') === source, 'consumed source changed'); inputs.set(id, hash(bytes));
+          } return null;
+        },
+        buildStart() { this.emitFile({ type: 'asset', fileName: 'wasm/smirk_wasm_bg.wasm', source: walletWasm }); },
+      }],
+      build: { outDir: extension, emptyOutDir: false, minify: false, sourcemap: false,
+        rollupOptions: { input: join(ROOT, 'packages/extension/src/recovery/native-settlement-recovery.ts'),
+          preserveEntrySignatures: 'strict', output: { entryFileNames: 'recovery.js' } } } });
+    if (!Array.isArray(result) && !('output' in result)) throw new BuildRefusal('unexpected watched build');
+    const output = Array.isArray(result) ? result.flatMap(item => item.output) : result.output;
+    for (const file of output) expectedFiles.add(file.fileName);
+    const modules = new Set(output.filter(value => value.type === 'chunk').flatMap(value => Object.keys(value.modules)));
+    admitNativeRecoveryCoreIdentity(modules);
+  } finally {
+    for (const [name, value] of [['SMIRK_NATIVE_SWAP_ADMISSION', previousPath], ['SMIRK_NATIVE_SWAP_ADMISSION_SHA256', previousDigest]]) {
+      if (value === undefined) delete process.env[name!]; else process.env[name!] = value;
+    }
+  }
+  const write = (name: string, bytes: Uint8Array | string) => writeFileSync(join(extension, name), bytes, { flag: 'wx', mode: 0o600 });
+  write(NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH, read(join(ROOT, 'packages/extension/src/recovery/native-settlement-recovery.html'), 16 * 1024));
+  write('manifest.json', JSON.stringify(NATIVE_SETTLEMENT_RECOVERY_MANIFEST, null, 2) + '\n');
+  write(NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH, NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE);
+  native.check();
+  need(hash(read(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024)) === hash(walletJs)
+    && hash(read(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024)) === hash(walletWasm), 'wallet artifacts changed');
+  for (const [path, digest] of inputs) need(hash(read(path, 16 * 1024 * 1024)) === digest, 'source changed during build');
+  for (const path of [NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH, 'manifest.json', NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH]) expectedFiles.add(path);
+  for (const tool of tools) need(hash(read(tool.path, 256 * 1024 * 1024)) === tool.sha256, 'build tool changed');
+  const files: RecoveryInventoryFile[] = []; let nodes = 0;
+  const walk = (relative: string) => {
+    for (const name of readdirSync(join(extension, relative)).sort()) {
+      need(++nodes <= 4096, 'generated inventory exceeded');
+      const child = relative ? relative + '/' + name : name, path = join(extension, child), info = lstatSync(path);
+      need(!info.isSymbolicLink(), 'generated symlink refused');
+      if (info.isDirectory()) { need([...expectedFiles].some(path => path.startsWith(child + '/')), 'unexpected generated directory'); walk(child); }
+      else { need(expectedFiles.has(child), 'unexpected generated file'); const bytes = read(path, 16 * 1024 * 1024); files.push({ path: child, bytes: bytes.length, sha256: hash(bytes) }); }
+      need(files.length <= 4096, 'generated inventory exceeded');
+    }
+  }; walk('');
+  need(files.length === expectedFiles.size && files.every(row => expectedFiles.has(row.path)), 'generated output missing');
+  files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const metadata = { schema: 1, kind: 'native-settlement-recovery-smoke-build',
+    sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+    extensionDirectory: extension, artifactDigest32: nativeRecoveryInventoryDigest(files), files,
+    nativeAdmission: { path: options.admission, sha256: options.admissionSha256 }, product: native.metadata,
+    wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, tools,
+    inputs: [...inputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([path, sha256]) => ({ path, sha256 })),
+    scope: 'Code initialization and inert storage smoke only; no archive, wallet or native actor.' };
+  writeFileSync(join(options.out, 'build.json'), JSON.stringify(metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { await buildNativeSettlementRecovery(admitNativeRecoveryBuild(process.argv.slice(2))); }
+  catch (error) {
+    const failure = nativeRecoveryBuildFailure(error);
+    process.stderr.write('Recovery extension build refused: ' + failure.kind + ': ' + failure.cause
+      + '. Retain any output for inspection.\n'); process.exitCode = 1;
+  }
+}
