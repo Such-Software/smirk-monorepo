@@ -59,9 +59,9 @@ operations with fresh wallet custody, without reopening protocol authoring.
 Existing recovery stores require authenticated reads; explicit initialization is
 create-only and cannot repair missing or corrupt history.
 
-The product artifact loader, source-owned build admission and maker coordinator
-are implemented. Production route wiring, ledger activation, complete recovery
-navigation, restore-only backup, monitoring and packaged qualification remain
+The product artifact loader, source-owned build admission, App route wiring and
+maker coordinator are implemented. Ledger activation, complete recovery navigation,
+demonstrated isolated restoration, monitoring and packaged qualification remain
 release requirements. Funded follower settlement and the reversed offer cells
 are not implemented by the leader selector. Default builds remain closed.
 
@@ -92,6 +92,30 @@ claim recovery for an arbitrary peer deposit made prematurely. Native watch,
 confirmation, CSV/MTP and exact-byte recovery checks remain mandatory; missing
 restore coverage or required operator PoW cannot produce initial funding
 binding. No ordinary-wallet WOW signer is introduced by this maker path.
+
+### Encrypted recovery snapshots
+
+The original settlement handle can export an encrypted prefunding archive of at
+most 32 MiB. Export requires full wallet custody, explicit confirmation and
+password, an acknowledged WOW watch, unchanged complete native metadata and a
+genuine unsigned LTC reservation. It captures the ledger, installation marker,
+address book, recovery catalog, settlement ciphertext and released protocol record
+under a profile lease. Wallet-owned codecs authenticate the complete associations.
+Source identifiers record the admitted native build and actual initialized wallet
+module; they confer no restoration or funding authority.
+
+Create-only restore primitives stage the original encrypted keystore and import
+authenticated records into a quarantined target. They preserve recorded genesis,
+revision and fence values, refuse occupied application stores, and retain partial imports
+after uncertainty. Captured local-area emptiness is distinct from whole-profile,
+session and process isolation. An authentic older archive remains historical
+state and cannot authorize new funding or an unfinished signing round.
+
+Affected source tests cover synthetic custody, codec retirement, one-use admission
+and inert storage ordering. The dedicated supported-storage recovery process,
+process restart, actual historical-native verification and original-host evidence
+bridge remain unqualified. Complete backup requires those checks against a genuine
+current export. Source compilation or a decoded archive does not satisfy that gate.
 
 ### Wallet WOW spend storage
 
@@ -263,14 +287,17 @@ present compensation as an original-asset refund.
 | 5. Wallet lifecycle and UI | Take/publish flows, durable progress/recovery views and qualified monitoring | Exact packaged clients; popup/worker/browser/desktop lifecycle; locked-wallet behavior; accessibility and informed funding review |
 | 6. Pair admission | Explicit reviewed activation for one qualified protocol/pair/platform tuple | Complete release result and recovery evidence; unsupported tuples remain closed |
 
-The pinned crypto implementation is a compatibility reference. Native/WASM
-compilation and matching proof bytes do not admit secret-bearing wallet use.
-Initial review found secret-dependent control flow and variable-time scalar
-operations in the pinned C signer/prover. This is a source-level concern, not a
-measured exploit. Secret-bearing integration remains blocked pending independent
-side-channel review and a reviewed compatible implementation. Require that evidence
-before exposing a signer or prover; keep verification and process-local test
-construction separate from wallet authority.
+The pinned C crypto implementation is a compatibility reference. Its secret
+signer/prover paths contain secret-dependent control flow and variable-time scalar
+operations and remain outside wallet custody. Product secret producers use the
+separately gated [OtVES](../crates/swap-core/src/basicswap/otves_arithmetic.rs) and
+[DLEAG](../crates/swap-core/src/basicswap/dleag252_primitives/producer.rs) Rust
+arithmetic, selected by the [Cargo feature map](../crates/swap-core/Cargo.toml).
+Their fixed source schedules and zeroizing lifetimes do not establish compiled
+constant-time execution or complete erasure. Secret-bearing wallet use requires
+independent review of the exact product producer and its threat model. Native/WASM
+compilation and matching proof bytes do not replace protocol, custody and
+durable-state qualification.
 
 Milestones 2 and 3 may develop in parallel after their shared transcript contract is
 reviewed. No signing response or funding effect may bypass durable-state requirements. A
