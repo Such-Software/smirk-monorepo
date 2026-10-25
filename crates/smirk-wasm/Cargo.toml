@@ -6,6 +6,10 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+wallet-wow-spend-preparation = ["dep:hmac", "dep:sha2", "dep:rand_chacha", "dep:js-sys"]
+
 [dependencies]
 wasm-bindgen = "0.2"
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }
@@ -38,3 +42,12 @@ getrandom = { version = "0.2", features = ["js"] }
 
 # Profile config moved to workspace root (Cargo warns about non-root profiles).
 # WASM-specific opt settings inherited via [profile.release] in root Cargo.toml.
+
+# Fixed WOW preparation/replay, selected only by the reviewed private spend lane.
+hmac = { version = "0.12", default-features = false, features = ["reset"], optional = true }
+sha2 = { version = "0.10", default-features = false, optional = true }
+rand_chacha = { version = "0.3", default-features = false, optional = true }
+js-sys = { version = "0.3", optional = true }
+
+# Same no-std writer trait as the vendored transaction library.
+std-shims = { version = "0.1.5", default-features = false }

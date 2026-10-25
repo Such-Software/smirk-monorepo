@@ -98,3 +98,8 @@ pub fn version() -> String {
     // wow25: RctPrunable stores explicit rct_type for proper type 8 serialization
     format!("{}-wow25", env!("CARGO_PKG_VERSION"))
 }
+
+#[cfg(feature = "wallet-wow-spend-preparation")]
+mod wow_spend;
+#[cfg(feature = "wallet-wow-spend-preparation")]
+pub use wow_spend::{prepare_wallet_wow_spend, validate_wallet_wow_spend_preparation, sign_wallet_wow_spend_exact, validate_wallet_wow_spend_signed};

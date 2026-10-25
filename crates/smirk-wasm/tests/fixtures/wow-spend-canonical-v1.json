@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "scope": "Public canonical/hash dummy vectors only, not a valid wallet plan or recipe.",
+  "contextInput": {
+    "plan": {
+      "memo": null,
+      "network": "mainnet",
+      "schema": 1,
+      "asset": "wow",
+      "algorithm32": "ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8",
+      "walletPublicSpend32": "f506e9c2b1be6a8ebd0f54e0232093c421c4ddd7c71b96c97495a1d55e46f258",
+      "walletPublicView32": "008d7a76b1ab24afb4daf9bf1945797b4010fefd7e895af367281247e2a7ed52",
+      "inputs": [],
+      "recipient": {
+        "amount": "500",
+        "address": "PUBLIC-DUMMY-RECIPIENT"
+      },
+      "change": {
+        "subaddress": {
+          "minor": 0,
+          "major": 0
+        },
+        "address": "PUBLIC-DUMMY-CHANGE"
+      },
+      "feeRate": "1",
+      "feeMask": "1",
+      "maxFee": "10",
+      "unlockTime": "0"
+    },
+    "schema": 1,
+    "operation32": "4aeb1d5ecc2a10c5955bfba754ba95df75b59cd6a35eeb58f9f3462893e73f02",
+    "namespace32": "39c67a334c0f44480021d2b18577808dfb5aa0554f81cb2929bb78b62c2c7c6c",
+    "genesis32": "eb455d00c16b3cfc0905fa2c7e41446d6b12dfc81643623bf570f79f6ade7173",
+    "walletPublicIdentity32": "9861eba79778a7f5a2b5e79e8b3414624e5bf21553bdfd0d2f68d9e38ccd90c3",
+    "algorithm32": "ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8",
+    "planDigest32": "1529688c30b99acf03d2c531448f6204312e12167ecac82bc8f58260b71ebc25"
+  },
+  "canonicalPlanUtf8": "{\"algorithm32\":\"ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8\",\"asset\":\"wow\",\"change\":{\"address\":\"PUBLIC-DUMMY-CHANGE\",\"subaddress\":{\"major\":0,\"minor\":0}},\"feeMask\":\"1\",\"feeRate\":\"1\",\"inputs\":[],\"maxFee\":\"10\",\"memo\":null,\"network\":\"mainnet\",\"recipient\":{\"address\":\"PUBLIC-DUMMY-RECIPIENT\",\"amount\":\"500\"},\"schema\":1,\"unlockTime\":\"0\",\"walletPublicSpend32\":\"f506e9c2b1be6a8ebd0f54e0232093c421c4ddd7c71b96c97495a1d55e46f258\",\"walletPublicView32\":\"008d7a76b1ab24afb4daf9bf1945797b4010fefd7e895af367281247e2a7ed52\"}",
+  "canonicalContextUtf8": "{\"algorithm32\":\"ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8\",\"genesis32\":\"eb455d00c16b3cfc0905fa2c7e41446d6b12dfc81643623bf570f79f6ade7173\",\"namespace32\":\"39c67a334c0f44480021d2b18577808dfb5aa0554f81cb2929bb78b62c2c7c6c\",\"operation32\":\"4aeb1d5ecc2a10c5955bfba754ba95df75b59cd6a35eeb58f9f3462893e73f02\",\"plan\":{\"algorithm32\":\"ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8\",\"asset\":\"wow\",\"change\":{\"address\":\"PUBLIC-DUMMY-CHANGE\",\"subaddress\":{\"major\":0,\"minor\":0}},\"feeMask\":\"1\",\"feeRate\":\"1\",\"inputs\":[],\"maxFee\":\"10\",\"memo\":null,\"network\":\"mainnet\",\"recipient\":{\"address\":\"PUBLIC-DUMMY-RECIPIENT\",\"amount\":\"500\"},\"schema\":1,\"unlockTime\":\"0\",\"walletPublicSpend32\":\"f506e9c2b1be6a8ebd0f54e0232093c421c4ddd7c71b96c97495a1d55e46f258\",\"walletPublicView32\":\"008d7a76b1ab24afb4daf9bf1945797b4010fefd7e895af367281247e2a7ed52\"},\"planDigest32\":\"1529688c30b99acf03d2c531448f6204312e12167ecac82bc8f58260b71ebc25\",\"schema\":1,\"walletPublicIdentity32\":\"9861eba79778a7f5a2b5e79e8b3414624e5bf21553bdfd0d2f68d9e38ccd90c3\"}",
+  "algorithm32": "ae9d3a0c4cf5f83860042b99d08bdafb363b79f7b8a9426c35115b9067f32ba8",
+  "planDigest32": "1529688c30b99acf03d2c531448f6204312e12167ecac82bc8f58260b71ebc25",
+  "publicDummyHex": "7075626c696320626f756e646564206672616d696e672064756d6d792c206e6f74206120707265706172656420726563697065",
+  "publicDummyPreparationDigest32": "909041182833104f6c7b0f9455e128130ded4252960e222e317fc9079c930678",
+  "unsignedDummyHex": "7075626c696320756e7369676e65642064756d6d79",
+  "unsignedDigest32": "bc5ce1171144be184b8ea25d3d59133fd5e640babb4c8a7b49091ef50e586904",
+  "wireDummyHex": "7075626c696320776972652064756d6d79",
+  "wireDigest32": "8fd272e854edd38f5697f3d4f57e810b959706c32e7a2bfb124820551f98bc83"
+}

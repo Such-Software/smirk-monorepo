@@ -1143,3 +1143,40 @@ export const bitcoin = {
    */
   extractTx: (psbtBase64: string): string => wasm.btc_extract_tx(psbtBase64),
 };
+
+/** Fixed default-off WOW recipe operations on this package's initialized module.
+ * Private recipe/receipt bytes belong only in the authenticated wallet ledger.
+ * These crypto operations do not authorize a payment or submission.
+ */
+function assertWalletWowSpendInputs(context: string, view: Uint8Array, spend: Uint8Array, prepared?: Uint8Array, wire?: Uint8Array): void {
+  if (typeof context !== 'string' || context.length === 0 || context.length > 1_048_576 || /[^\x00-\x7f]/.test(context))
+    throw new Error('Wallet WOW context bounds or encoding refused.');
+  for (const key of [view, spend]) if (!(key instanceof Uint8Array) || key.byteLength !== 32 || !(key.buffer instanceof ArrayBuffer))
+    throw new Error('Wallet WOW custody bytes refused.');
+  for (const [bytes, limit] of [[prepared, 4_194_304], [wire, 1_000_000]] as const)
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > limit || !(bytes.buffer instanceof ArrayBuffer)))
+      throw new Error('Wallet WOW private byte bounds refused.');
+}
+export const walletWowSpend = Object.freeze({
+  prepare(contextJson: string, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; prepared: Uint8Array} {
+    if (!initialized || typeof wasm.prepare_wallet_wow_spend !== 'function') throw new Error('Wallet WOW preparation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey);
+    return wasm.prepare_wallet_wow_spend(contextJson, viewKey, spendKey);
+  },
+  validatePreparation(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    if (!initialized || typeof wasm.validate_wallet_wow_spend_preparation !== 'function') throw new Error('Wallet WOW preparation validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared);
+    return wasm.validate_wallet_wow_spend_preparation(contextJson, prepared, viewKey, spendKey);
+  },
+  signExact(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; wire: Uint8Array; paymentReceipt: Uint8Array} {
+    if (!initialized || typeof wasm.sign_wallet_wow_spend_exact !== 'function') throw new Error('Wallet WOW exact signing is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared);
+    return wasm.sign_wallet_wow_spend_exact(contextJson, prepared, viewKey, spendKey);
+  },
+  validateSigned(contextJson: string, prepared: Uint8Array, wire: Uint8Array, txid32: string, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    if (!initialized || typeof wasm.validate_wallet_wow_spend_signed !== 'function') throw new Error('Wallet WOW signed validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, wire);
+    if (typeof txid32 !== 'string' || !/^[0-9a-f]{64}$/.test(txid32)) throw new Error('Wallet WOW transaction identity refused.');
+    return wasm.validate_wallet_wow_spend_signed(contextJson, prepared, wire, txid32, viewKey, spendKey);
+  },
+});
