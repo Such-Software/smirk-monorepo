@@ -164,7 +164,7 @@ export function nativeSwapProductPlugin(): Plugin {
         : 'export const configuration=Object.freeze({enabled:false});export const loadProduct=()=>Promise.reject(new Error("Native swap product is disabled in this build."));';
       return null;
     },
-    generateBundle(_options, bundle) {
+    generateBundle: { order: 'post', handler(_options, bundle) {
       if (!admitted) return;
       admitted.check();
       const output = bundle['native-swap/swap_core.js'];
@@ -172,6 +172,6 @@ export function nativeSwapProductPlugin(): Plugin {
       this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata,
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
         bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), financialActivation: false }, null, 2) + '\n' });
-    },
+    } },
   };
 }

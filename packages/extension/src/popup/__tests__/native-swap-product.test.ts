@@ -1,12 +1,14 @@
 /** Build-boundary properties; genuine product execution has a separate required-input command. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, writeFile, rm, symlink, mkdir, realpath } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, symlink, mkdir, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { build } from 'vite';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { build, type Plugin } from 'vite';
+import { transform } from 'esbuild';
+import ts from 'typescript';
 import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs } from '../../../native-swap-product-plugin';
 import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames } from '../native-swap-product-policy';
 
@@ -112,4 +114,77 @@ test('follower product requires an explicit fixed selector and its complete clos
   for(const name of ['platformownedfollower_fund','platformownedfollower_exportKeys','owned_follower_fixture'])
     assert.throws(()=>assertNativeProductExports([...full(),...follower,{name,kind:'function'}],FOLLOWER_PRODUCT_SELECTOR));
   assert.throws(()=>assertNativeProductExports([...full(),...follower.map(entry=>entry.name==='platformownedfollower_new'?{...entry,kind:'memory' as const}:entry)],FOLLOWER_PRODUCT_SELECTOR));
+});
+
+
+/** Extracts only the actual metadata hook, not admission, native code or runtime authority. */
+async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): number }> {
+  const path = fileURLToPath(new URL('../../../native-swap-product-plugin.ts', import.meta.url));
+  const source = await readFile(path, 'utf8'), tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const owner = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'nativeSwapProductPlugin');
+  assert(owner && ts.isFunctionDeclaration(owner));
+  const hooks: ts.ObjectLiteralElementLike[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression)) {
+      for (const property of node.expression.properties)
+        if (property.name && ts.isIdentifier(property.name) && property.name.text === 'generateBundle') hooks.push(property);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(owner); assert.equal(hooks.length, 1, 'one source-owned provenance hook must be found');
+  // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
+  const diagnostic = `import {createHash} from 'node:crypto';
+    let checked=0;const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
+    const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+    function need(value,cause){if(!value)throw new Error(cause);}
+    export const plugin={name:'actual-source-provenance-hook',${hooks[0]!.getText(tree)}};
+    export const checks=()=>checked;`;
+  const compiled = await transform(diagnostic, { loader: 'ts', format: 'esm', target: 'es2022' });
+  return import('data:text/javascript;base64,' + Buffer.from(compiled.code).toString('base64') + '#' + Math.random());
+}
+
+test('actual provenance hook hashes final Vite dynamic-preload chunks and disk bytes', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'native-product-final-provenance-')));
+  const hash = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  try {
+    const input = join(directory, 'entry.js');
+    await writeFile(input, "export const load = () => import('./dynamic.js');\n");
+    await writeFile(join(directory, 'dynamic.js'), "import './dynamic.css'; export const publicValue = 'metadata-only';\n");
+    await writeFile(join(directory, 'dynamic.css'), '.public-metadata { color: green; }\n');
+    for (const control of [true, false]) {
+      const diagnostic = await actualProvenanceHook(), hook = diagnostic.plugin.generateBundle;
+      assert(hook);
+      // Same actual handler at its former normal order is the regression control.
+      if (control) diagnostic.plugin.generateBundle = typeof hook === 'function' ? hook : hook.handler;
+      const outDir = join(directory, control ? 'normal-control' : 'actual');
+      const generated = await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [diagnostic.plugin],
+        build: { outDir, emptyOutDir: true, minify: false, target: 'es2022', rollupOptions: {
+          input, preserveEntrySignatures: 'strict', output: { entryFileNames: 'native-swap/swap_core.js', chunkFileNames: 'chunks/[name]-[hash].js' },
+        } } });
+      assert(!Array.isArray(generated) && 'output' in generated); assert(diagnostic.checks() > 0);
+      const chunks = generated.output.filter(value => value.type === 'chunk');
+      assert(chunks.some(value => value.dynamicImports.length > 0), 'the entry must retain an actual dynamic import');
+      assert(generated.output.some(value => value.fileName.endsWith('.css')), 'the dynamic dependency must emit preloadable CSS');
+      const provenance = JSON.parse(await readFile(join(outDir, 'native-swap/provenance.json'), 'utf8'));
+      assert.equal(provenance.scope, 'inert-build-metadata-only'); assert.equal(provenance.financialActivation, false);
+      const product = chunks.find(value => value.fileName === 'native-swap/swap_core.js'); assert(product);
+      const emitted = generated.output.find(value => value.fileName === 'native-swap/provenance.json');
+      assert(emitted && emitted.type === 'asset');
+      assert.equal(await readFile(join(outDir, emitted.fileName), 'utf8'), Buffer.from(emitted.source).toString());
+      if (control) {
+        assert.notEqual(provenance.bundledModuleSha256, hash(product.code), 'normal hook must observe bytes before real Vite preload rewriting');
+        continue;
+      }
+      assert.deepEqual(provenance.bundledJavaScript.map((row: { fileName: string }) => row.fileName).sort(), chunks.map(value => value.fileName).sort());
+      for (const chunk of chunks) {
+        const row = provenance.bundledJavaScript.find((value: { fileName: string }) => value.fileName === chunk.fileName);
+        const disk = await readFile(join(outDir, chunk.fileName));
+        assert.equal(hash(disk), hash(chunk.code)); assert.equal(row.sha256, hash(disk));
+      }
+      const productBytes = await readFile(join(outDir, product.fileName));
+      assert.equal(provenance.bundledModuleSha256, hash(product.code));
+      assert.equal(provenance.bundledModuleSha256, hash(productBytes));
+      assert.equal(provenance.bundledModuleBytes, productBytes.byteLength);
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
