@@ -152,6 +152,11 @@ fn bid_frames(offer: &[u8], ack: &[u8], now: u64) -> b::Result<Vec<Vec<u8>>> {
     bid_frames_with(offer, ack, now, &route(), |_| {})
 }
 fn bid_frames_with(offer: &[u8], ack: &[u8], now: u64, signer: &SecretKey, change: impl FnOnce(&mut Bid)) -> b::Result<Vec<Vec<u8>>> {
+    let sender = taker();
+    bid_frames_changed(offer, ack, now, PeerFrameSource { sender: &sender, signer, sent: now }, change, |_| {})
+}
+struct PeerFrameSource<'a> { sender: &'a SecretKey, signer: &'a SecretKey, sent: u64 }
+fn bid_frames_changed(offer: &[u8], ack: &[u8], now: u64, source: PeerFrameSource<'_>, change: impl FnOnce(&mut Bid), mut change_split: impl FnMut(&mut Split)) -> b::Result<Vec<Vec<u8>>> {
     let received = b::receive(offer, &discovery(), now)?;
     let checked = CheckedOffer::from_received(&received, now)?;
     let received_ack = b::receive(ack, &taker(), now)?;
@@ -161,7 +166,6 @@ fn bid_frames_with(offer: &[u8], ack: &[u8], now: u64, signer: &SecretKey, chang
     {
         return Err(b::Error("fixed leader peer ACK differs"));
     }
-    let sender = taker();
     let recipient = PublicKey::from_sec1_bytes(&checked.advertisement.sender)
         .map_err(|_| b::Error("fixed leader peer recipient"))?;
     let mut rng = Rng::new(Rc::new(Cell::new(0)));
@@ -189,30 +193,32 @@ fn bid_frames_with(offer: &[u8], ack: &[u8], now: u64, signer: &SecretKey, chang
     change(&mut bid);
     let bid = NegotiationPayload::Bid(bid);
     let context = b::MessageContext {
-        sender: &sender,
+        sender: source.sender,
         recipient: &recipient,
-        event_signer: signer,
+        event_signer: source.signer,
         address_prefix: 118,
-        sent: now,
+        sent: source.sent,
         ttl_seconds: 3600,
     };
     let draft =
         b::outbound::encrypt_leader_preparation_fixture(&bid.encode()?, &context, &mut rng)?;
-    let parent = finish(draft, signer, now, &mut rng)?;
+    let parent = finish(draft, source.signer, now, &mut rng)?;
     let parent_id = *parent.id();
     let mut frames = vec![parent.as_bytes().to_vec()];
     let mut offset = PREFIX_BYTES;
     for (index, length) in CHUNK_LENGTHS.into_iter().enumerate() {
-        let split = NegotiationPayload::Split(Split {
+        let mut split = Split {
             bid_id: parent_id,
             parent_id,
             subtype: 1,
             sequence: index as u64 + 1,
             dleag: Zeroizing::new(PUBLIC[offset..offset + length].to_vec()),
-        });
+        };
+        change_split(&mut split);
+        let split = NegotiationPayload::Split(split);
         let draft =
             b::outbound::encrypt_leader_preparation_fixture(&split.encode()?, &context, &mut rng)?;
-        frames.push(finish(draft, signer, now, &mut rng)?.as_bytes().to_vec());
+        frames.push(finish(draft, source.signer, now, &mut rng)?.as_bytes().to_vec());
         offset += length;
     }
     if offset != PROOF_BYTES {
@@ -593,6 +599,105 @@ mod tests {
         assert!(preparation::admit(owner, maker, template, &valid[0], &valid[1..], life.as_ref()).is_ok());
         assert!(bridge.take_retained_for_leader().is_err());
         life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_follower_message_orphans_conflicts_and_invalids_do_not_admit_or_consume() {
+        use crate::basicswap::outbox::owned_offer::FollowerMessageKind;
+        let ((bridge, life, outbox, _), draws) = setup_counted(true);
+        life.messaging_deadline.set(5000);
+        let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+        assert!(bridge.inspect_follower_message(&[0]).is_err()); assert!(life.observe().is_ok());
+        let ack = run(&outbox, bridge.answer(request(&offer.wire, 100).unwrap())).unwrap();
+        let valid = bid_frames(&offer.wire, &ack.wire, 100).unwrap();
+        let sender = taker(); let signer = route(); let foreign = peer(b"fixed-follower-message-foreign-peer");
+        let conflict = bid_frames_changed(&offer.wire, &ack.wire, 100, PeerFrameSource { sender: &sender, signer: &signer, sent: 100 }, |_| {}, |split| { if split.sequence == 1 { split.dleag[0] ^= 1; } }).unwrap();
+        let bad_subtype = bid_frames_changed(&offer.wire, &ack.wire, 100, PeerFrameSource { sender: &sender, signer: &signer, sent: 100 }, |_| {}, |split| split.subtype = 2).unwrap();
+        let bad_parent = bid_frames_changed(&offer.wire, &ack.wire, 100, PeerFrameSource { sender: &sender, signer: &signer, sent: 100 }, |_| {}, |split| split.parent_id[0] ^= 1).unwrap();
+        let foreign_peer = bid_frames_changed(&offer.wire, &ack.wire, 100, PeerFrameSource { sender: &foreign, signer: &signer, sent: 100 }, |_| {}, |_| {}).unwrap();
+        let older = bid_frames_changed(&offer.wire, &ack.wire, 100, PeerFrameSource { sender: &sender, signer: &signer, sent: 0 }, |_| {}, |_| {}).unwrap();
+        let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len(); let before_record = outbox.borrow().record.clone();
+        let mut orphans = Vec::new();
+        for n in [4usize, 2, 3, 1] {
+            let inspected = bridge.inspect_follower_message(&valid[n]).unwrap();
+            assert_eq!(inspected.frame_digest, hash(&valid[n]));
+            assert_eq!(inspected.metadata.kind, FollowerMessageKind::Split);
+            assert_eq!(inspected.metadata.sequence, Some(u8::try_from(n).unwrap()));
+            assert_eq!(inspected.metadata.bid_id, inspected.metadata.parent_id);
+            assert!(inspected.metadata.valid_until <= offer.semantic_deadline);
+            orphans.push(inspected);
+        }
+        let parent = bridge.inspect_follower_message(&valid[0]).unwrap();
+        assert_eq!(parent.metadata.kind, FollowerMessageKind::Bid); assert_eq!(parent.metadata.sequence, None);
+        assert_eq!(parent.metadata.message_id, parent.metadata.bid_id); assert_eq!(parent.metadata.bid_id, parent.metadata.parent_id);
+        for orphan in orphans { assert_eq!(orphan.metadata.parent_id, parent.metadata.message_id); }
+        let first = bridge.inspect_follower_message(&valid[1]).unwrap();
+        assert_eq!(bridge.inspect_follower_message(&valid[1]).unwrap(), first);
+        assert_eq!(valid[0], conflict[0]);
+        let conflicting = bridge.inspect_follower_message(&conflict[1]).unwrap();
+        assert_eq!(conflicting.metadata.parent_id, first.metadata.parent_id); assert_eq!(conflicting.metadata.sequence, first.metadata.sequence);
+        assert_ne!(conflicting.frame_digest, first.frame_digest); assert_ne!(conflicting.metadata.message_id, first.metadata.message_id);
+        // Conflicting proof bytes are routing metadata, never a proof verdict or retained assembly.
+        assert_eq!(bridge.inspect_follower_message(&valid[1]).unwrap(), first);
+        for invalid in [&bad_subtype[1], &bad_parent[1], &foreign_peer[0], &foreign_peer[1], &vec![0]] {
+            assert!(bridge.inspect_follower_message(invalid).is_err()); assert!(bridge.retained()); assert!(life.observe().is_ok());
+        }
+        assert_eq!(bridge.inspect_follower_message(&older[1]).unwrap().metadata.valid_until, 3600);
+        life.now.set(3601);
+        assert!(bridge.inspect_follower_message(&older[0]).is_err()); assert!(bridge.inspect_follower_message(&older[1]).is_err());
+        assert!(bridge.retained()); assert!(life.observe().is_ok());
+        assert_eq!(bridge.inspect_follower_message(&valid[0]).unwrap(), parent);
+        assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+        // Only the separate complete candidate operation verifies the full proof and terms.
+        bridge.inspect_follower_candidate(&valid[0], &valid[1..]).unwrap();
+        let (owner, maker, _) = bridge.take_retained_for_leader().unwrap();
+        assert!(bridge.inspect_follower_message(&valid[0]).is_err());
+        let template = template_deadline(3690).approval(&maker).unwrap(); life.plan.set(template.commitment());
+        assert!(preparation::admit(owner, maker, template, &valid[0], &valid[1..], life.as_ref()).is_ok());
+        life.revoke(); run(&outbox, life.store.close()).unwrap();
+    }
+
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_follower_message_nested_busy_and_observer_close_do_not_restore_owner() {
+        for after_decode in [false, true] {
+            let ((bridge, life, outbox, _), draws) = setup_counted(true);
+            let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+            let ack = run(&outbox, bridge.answer(request(&offer.wire, 100).unwrap())).unwrap();
+            let frames = bid_frames(&offer.wire, &ack.wire, 100).unwrap();
+            let before = life.observations.get(); let original = bridge.inspect_follower_message(&frames[4]).unwrap();
+            let samples = life.observations.get() - before; assert!(samples > 2);
+            let nested = frames[4].clone(); let weak = Rc::downgrade(&bridge); let busy = Rc::new(Cell::new(false)); let seen = busy.clone();
+            life.observe_hook.replace(Some((life.observations.get() + 2, Box::new(move || {
+                seen.set(matches!(weak.upgrade().unwrap().inspect_follower_message(&nested), Err(crate::basicswap::protocol_vault_async::owned_messaging::Failure::Busy)));
+            }))));
+            let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len(); let before_record = outbox.borrow().record.clone();
+            assert_eq!(bridge.inspect_follower_message(&frames[4]).unwrap(), original); assert!(busy.get()); assert!(bridge.retained());
+            let weak = Rc::downgrade(&bridge);
+            life.observe_hook.replace(Some((life.observations.get() + if after_decode { samples } else { 2 }, Box::new(move || weak.upgrade().unwrap().close()))));
+            assert!(bridge.inspect_follower_message(&frames[4]).is_err());
+            assert!(life.observe_hook.borrow().is_none()); assert!(life.observe().is_err()); assert!(!bridge.retained());
+            assert!(bridge.take_retained_for_leader().is_err()); assert!(bridge.inspect_follower_message(&frames[4]).is_err());
+            assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes); assert_eq!(outbox.borrow().record, before_record);
+            run(&outbox, life.store.close()).unwrap();
+        }
+    }
+
+    #[cfg(feature = "basicswap-funded-leader")]
+    #[test]
+    fn native_follower_message_real_authority_loss_closes_without_entropy_or_write() {
+        for expired in [false, true] {
+            let ((bridge, life, outbox, _), draws) = setup_counted(true);
+            let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+            let ack = run(&outbox, bridge.answer(request(&offer.wire, 100).unwrap())).unwrap();
+            let frames = bid_frames(&offer.wire, &ack.wire, 100).unwrap();
+            let before_draws = draws.get(); let before_writes = outbox.borrow().writes.len();
+            if expired { life.now.set(10000); } else { outbox.borrow_mut().fence = Some(hash(b"fixed-frame-classifier-foreign-fence")); }
+            assert!(bridge.inspect_follower_message(&frames[0]).is_err()); assert!(!bridge.retained());
+            assert!(bridge.take_retained_for_leader().is_err()); assert!(life.observe().is_err());
+            assert_eq!(draws.get(), before_draws); assert_eq!(outbox.borrow().writes.len(), before_writes);
+            run(&outbox, life.store.close()).unwrap();
+        }
     }
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     #[test]

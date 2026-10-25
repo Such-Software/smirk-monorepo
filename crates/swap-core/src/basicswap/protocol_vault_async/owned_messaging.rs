@@ -17,6 +17,12 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FollowerMessageInspection {
+    pub frame_digest: [u8; 32],
+    pub metadata: crate::basicswap::outbox::owned_offer::FollowerMessageMetadata,
+}
 struct ReceiveProbe<'a, C: MessagingContext> {
     context: &'a C,
     authority_failed: Cell<bool>,
@@ -245,6 +251,35 @@ impl<S: CheckpointStore, C: MessagingContext, R: CryptoRngCore> Bridge<S, C, R> 
         statement.extend_from_slice(&super::hash(bid));
         for part in splits { statement.extend_from_slice(&super::hash(part)); }
         Ok(super::CandidateInspection { digest: super::hash(&statement), valid_until })
+    }
+    /// A routing observation never selects or verifies a complete follower candidate.
+    #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+    pub(super) fn inspect_follower_message(&self, bytes: &[u8]) -> Result<FollowerMessageInspection, Failure> {
+        if let Err(error) = self.current() { self.close(); return Err(error); }
+        let mut retained = {
+            let mut state = self.state.try_borrow_mut().map_err(|_| Failure::Busy)?;
+            if !matches!(*state, State::Retained(_)) {
+                return Err(if matches!(*state, State::Busy) { Failure::Busy } else { Failure::Repeated });
+            }
+            std::mem::replace(&mut *state, State::Busy)
+        };
+        let State::Retained(owner) = &mut retained else { unreachable!() };
+        let checked = owner.inspect_follower_message(bytes);
+        let deadline = self.context.deadline().min(self.approval.deadline);
+        let current = self.current();
+        if current.is_err() || checked.is_err() {
+            self.close(); return Err(Failure::Revoked);
+        }
+        if !matches!(*self.state.borrow(), State::Busy) { return Err(Failure::Revoked); }
+        let now = current?;
+        let metadata = checked.map_err(Failure::Protocol)?.map(|mut metadata| {
+            metadata.valid_until = metadata.valid_until.min(deadline);
+            metadata
+        });
+        self.state.replace(retained);
+        let metadata = metadata.ok_or(Failure::PeerRejected)?;
+        if now >= metadata.valid_until { return Err(Failure::FrameExpired); }
+        Ok(FollowerMessageInspection { frame_digest: super::hash(bytes), metadata })
     }
     #[cfg(feature = "basicswap-owned-leader-preparation")]
     pub(super) fn take_retained_for_leader(&self) -> Result<(OwnedResponderMessaging<S, C>, MakerApproval, R), Failure> {

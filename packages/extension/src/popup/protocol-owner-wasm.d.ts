@@ -9,6 +9,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     answerConnectOnce?(wire:Uint8Array):Promise<unknown>;
     inspectConnect?(wire:Uint8Array):string;
     inspectFollowerCandidate?(bid:Uint8Array,splits:readonly Uint8Array[]):string;
+    inspectFollowerMessage?(frame:Uint8Array):string;
     inspectLeaderRecovery?(wire:Uint8Array):string;
     prepareLeaderOnce?(capability:object,bid:Uint8Array,splits:readonly Uint8Array[]):Promise<unknown>;
     observeLeaderPreparation?():Promise<unknown>;

@@ -305,12 +305,23 @@ export interface NativePeerCandidate {
   readonly digest32:string;
   readonly validUntil:number;
 }
+/** Authenticated routing only. This is not proof or approval of a trade. */
+export interface NativeFollowerMessage {
+  readonly kind:'bid'|'split';
+  readonly frameDigest32:string;
+  readonly messageId28:string;
+  readonly bidId28:string;
+  readonly parentId28:string;
+  readonly sequence:null|1|2|3|4;
+  readonly validUntil:number;
+}
 export interface OwnedJournalHandle extends PublicResult {
   close():Promise<void>;
   prepareOfferOnce?(recipient:string):Promise<OwnedMessagingFrame>;
   answerConnectOnce?(wire:Uint8Array):Promise<OwnedMessagingFrame>;
   inspectConnect?(wire:Uint8Array):NativePeerCandidate;
   inspectFollowerCandidate?(bid:Uint8Array,splits:readonly Uint8Array[]):NativePeerCandidate;
+  inspectFollowerMessage?(frame:Uint8Array):NativeFollowerMessage;
   inspectLeaderRecovery?(wire:Uint8Array):NativePeerCandidate;
   prepareLeaderOnce?(bid:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedLeaderFundingPreview>;
   adoptReservedUnsigned?():Promise<ProtocolUnsignedReceipt>;
@@ -436,9 +447,34 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
       ||!Number.isSafeInteger(value.validUntil)||value.validUntil<=s.checkOwner()||value.validUntil>s.deadline)return fail('storage');
     return Object.freeze({schema:1,kind,digest32:expected,validUntil:value.validUntil});
   };
+  const inspectFollowerMessage=(input:Uint8Array):NativeFollowerMessage=>{
+    if(busy)return fail('busy');foreground();s.checkOwner();
+    if(!(input instanceof Uint8Array)||input.length===0||input.length>72*1024)return fail('arguments');
+    const owned=new Uint8Array(input);let raw:unknown;
+    try{
+      const text=actor.inspectFollowerMessage?.(owned);
+      if(typeof text!=='string'||text.length>512)return fail('artifact');raw=JSON.parse(text);
+    }catch(error){
+      const typed=refusal(error);s.checkOwner();
+      if(typed.storage?.cause==='messaging peer rejected')return fail('peer');
+      throw typed;
+    }
+    const now=s.checkOwner(),value=plain(raw,['kind','frameDigest32','messageId28','bidId28','parentId28','sequence','validUntil']);
+    const expected=bytesToHex(sha256(owned));
+    const id28=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{56}$/.test(value);
+    if((value.kind!=='bid'&&value.kind!=='split')||value.frameDigest32!==expected
+      ||!id28(value.messageId28)||!id28(value.bidId28)||!id28(value.parentId28)
+      ||typeof value.validUntil!=='number'||!Number.isSafeInteger(value.validUntil)||value.validUntil<=now||value.validUntil>s.deadline
+      ||value.bidId28!==value.parentId28
+      ||(value.kind==='bid'?(value.sequence!==null||value.messageId28!==value.bidId28)
+        :!([1,2,3,4] as unknown[]).includes(value.sequence)))return fail('storage');
+    return Object.freeze({kind:value.kind,frameDigest32:expected,messageId28:value.messageId28,bidId28:value.bidId28,
+      parentId28:value.parentId28,sequence:value.sequence as NativeFollowerMessage['sequence'],validUntil:value.validUntil});
+  };
   const candidateMethods={
     ...(typeof actor.inspectConnect==='function'?{inspectConnect:(wire:Uint8Array)=>inspectPeer('connect',wire)}:{}),
     ...(typeof actor.inspectFollowerCandidate==='function'?{inspectFollowerCandidate:(bid:Uint8Array,splits:readonly Uint8Array[])=>inspectPeer('bid',bid,splits)}:{}),
+    ...(typeof actor.inspectFollowerMessage==='function'?{inspectFollowerMessage}:{}),
     ...(typeof actor.inspectLeaderRecovery==='function'?{inspectLeaderRecovery:(wire:Uint8Array)=>inspectPeer('msg3',wire)}:{}),
   };
   const prepareOfferOnce=(recipient:string):Promise<OwnedMessagingFrame>=>{

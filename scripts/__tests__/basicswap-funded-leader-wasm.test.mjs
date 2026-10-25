@@ -14,7 +14,7 @@ const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_registerWowWatch','platformleadersettlement_releaseCachedMsg5',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
-  'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery'];
+  'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];
 const fixture=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
 const uint=value=>{const bytes=[];do{let part=value&127;value=Math.floor(value/128);if(value)part|=128;bytes.push(part);}while(value);return bytes;};
 const section=(kind,body)=>[kind,...uint(body.length),...body];
@@ -77,7 +77,7 @@ test('public non-signature MSG5 vector matches stock framing and rejects changed
 });
 
 test('candidate inspection cannot expose an unreviewed decrypt or key method',async t=>{
-  for(const name of ['platformownedjournal_inspectPrivateKey','platformownedjournal_inspectArbitraryPayload']){
+  for(const name of ['platformownedjournal_inspectPrivateKey','platformownedjournal_inspectArbitraryPayload','platformownedjournal_inspectFollowerPlaintext','platformownedjournal_inspectFollowerViewShare']){
     await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
     await assert.rejects(inspectArtifact('fixture',await artifact(t,[...funded,...fixture,name])),FundedGuardRefusal);
   }

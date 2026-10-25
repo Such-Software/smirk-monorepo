@@ -31,6 +31,20 @@ impl AuthenticatedRecoveryMessage {
         (self.metadata, self.message, self.checked_at)
     }
 }
+/// Routing metadata only. Complete proof and trade admission remain separate.
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::basicswap) enum FollowerMessageKind { Bid, Split }
+#[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::basicswap) struct FollowerMessageMetadata {
+    pub kind: FollowerMessageKind,
+    pub message_id: [u8; 28],
+    pub bid_id: [u8; 28],
+    pub parent_id: [u8; 28],
+    pub sequence: Option<u8>,
+    pub valid_until: u64,
+}
 const HEADER: &[u8] = b"smirk-basicswap-outbox-own-offer-v2";
 #[derive(Clone, Copy)]
 pub(in crate::basicswap) struct OwnerObservation {
@@ -759,6 +773,44 @@ mod leader_owner {
             })();
             self.guard()?;
             result
+        }
+        /// Authenticate one frame without retaining a parent, chunk, assembly or proof.
+        #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]
+        pub(in crate::basicswap) fn inspect_follower_message(&mut self, bytes: &[u8]) -> Result<Option<FollowerMessageMetadata>> {
+            self.guard()?;
+            let result = (|| {
+                if self.received || self.parent.is_some() || self.assembly.is_some() || self.verified.is_some()
+                    || bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
+                    return Err(Error("follower message bounds or phase differ"));
+                }
+                let received = self.receive(bytes)?;
+                let now = self.guard()?;
+                let message_id = *received.id();
+                let (kind, bid_id, parent_id, sequence, semantic_until) = match received.payload() {
+                    negotiation::NegotiationPayload::Bid(bid) => (
+                        FollowerMessageKind::Bid, message_id, message_id, None,
+                        received.sent().checked_add(bid.time_valid).ok_or(Error("follower message deadline overflow"))?,
+                    ),
+                    negotiation::NegotiationPayload::Split(split) => {
+                        if split.subtype != 1 || split.bid_id != split.parent_id || !(1..=4).contains(&split.sequence) {
+                            return Err(Error("follower split routing differs"));
+                        }
+                        let sequence = u8::try_from(split.sequence).map_err(|_| Error("follower split sequence differs"))?;
+                        if split.dleag.len() != negotiation::CHUNK_LENGTHS[usize::from(sequence) - 1] {
+                            return Err(Error("follower split size differs"));
+                        }
+                        // The parent's semantic/proof lifetime is unknown until complete admission.
+                        (FollowerMessageKind::Split, split.bid_id, split.parent_id, Some(sequence), u64::MAX)
+                    }
+                    _ => return Err(Error("follower Bid or Split required")),
+                };
+                let expected = self.context(bid_id);
+                received.check_binding(&expected, now)?;
+                let valid_until = expected.deadline.min(received.expires()).min(semantic_until);
+                Ok(FollowerMessageMetadata { kind, message_id, bid_id, parent_id, sequence, valid_until })
+            })();
+            let now = self.guard()?;
+            Ok(result.ok().filter(|metadata| now < metadata.valid_until))
         }
         /// Authenticate a complete candidate without consuming retained follower state.
         #[cfg(any(feature = "browser-funded-leader", all(test, feature = "basicswap-funded-leader")))]

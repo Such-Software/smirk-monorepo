@@ -530,6 +530,36 @@ impl PlatformOwnedJournal {
         }
     }
     #[cfg(feature = "browser-funded-leader")]
+    #[wasm_bindgen(js_name = inspectFollowerMessage)]
+    pub fn inspect_follower_message(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
+        let c = &self.control;
+        if c.abort.borrow().is_some() { return Err(refused("messaging busy", None)); }
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        let bytes = leader_bytes(input).map_err(|_| refused("messaging peer rejected", None))?;
+        let owner = c.messaging.borrow().clone().ok_or_else(|| refused("messaging phase", None))?;
+        let inspected = owner.inspect_follower_message(&bytes);
+        let Ok(observed) = c.observe() else {
+            c.stop(); return Err(refused("owner revoked", c.store.failure()));
+        };
+        match inspected {
+            Ok(inspected) => {
+                let metadata = inspected.metadata;
+                let valid_until = metadata.valid_until.min(c.deadline.get());
+                if observed.now >= valid_until { return Err(refused("messaging peer rejected", None)); }
+                let kind = match metadata.kind {
+                    crate::basicswap::outbox::owned_offer::FollowerMessageKind::Bid => "bid",
+                    crate::basicswap::outbox::owned_offer::FollowerMessageKind::Split => "split",
+                };
+                Ok(serde_json::json!({"kind":kind,"frameDigest32":hex::encode(inspected.frame_digest),
+                    "messageId28":hex::encode(metadata.message_id),"bidId28":hex::encode(metadata.bid_id),
+                    "parentId28":hex::encode(metadata.parent_id),"sequence":metadata.sequence,"validUntil":valid_until}).to_string())
+            }
+            Err(super::owned_messaging::Failure::PeerRejected | super::owned_messaging::Failure::FrameExpired) => Err(refused("messaging peer rejected", None)),
+            Err(error @ (super::owned_messaging::Failure::Busy | super::owned_messaging::Failure::Repeated)) => Err(messaging_failure(error)),
+            Err(error) => { c.stop(); Err(messaging_failure(error)) }
+        }
+    }
+    #[cfg(feature = "browser-funded-leader")]
     #[wasm_bindgen(js_name = inspectLeaderRecovery)]
     pub fn inspect_leader_recovery(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
         let c = &self.control;

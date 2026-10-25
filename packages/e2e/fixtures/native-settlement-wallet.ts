@@ -4,6 +4,7 @@ import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { generateMnemonicPhrase, api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
+import { NativeMakerInbox } from '../../extension/src/popup/native-maker-inbox';
 const check = (value:unknown,cause:string):void => {if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error(cause);await new Promise(r=>setTimeout(r,5));}};
 function memoryChrome(){
@@ -21,21 +22,26 @@ function memoryChrome(){
 }
 
 /** Instrument actual IDB entry points only during synchronous, authority-free inspection. */
-function inspectCandidateWithoutEffects(kind:'connect'|'bid'|'msg3',wires:readonly Uint8Array[],inspect:()=>import('../../extension/src/popup/protocol-owner').NativePeerCandidate,rejects:readonly (()=>unknown)[]):void {
+function withoutInspectionEffects<T>(work:()=>T):T {
  const prototype=IDBObjectStore.prototype;
  const descriptors=['put','add','delete','clear'].map(name=>{
   const descriptor=Object.getOwnPropertyDescriptor(prototype,name);if(!descriptor||typeof descriptor.value!=='function')throw new Error('candidate_idb_instrumentation');return{name,descriptor};
  });
- let writes=0;const signed=walletSigns;
+ let writes=0;const signed=walletSigns;let result!:T;
  try{
   for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,{...descriptor,value:function(this:IDBObjectStore,...args:unknown[]){writes++;return Reflect.apply(descriptor.value,this,args);}});
+  result=work();
+ }finally{for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,descriptor);}
+ check(writes===0&&walletSigns===signed,'candidate_side_effect');return result;
+}
+function inspectCandidateWithoutEffects(kind:'connect'|'bid'|'msg3',wires:readonly Uint8Array[],inspect:()=>import('../../extension/src/popup/protocol-owner').NativePeerCandidate,rejects:readonly (()=>unknown)[]):void {
+ withoutInspectionEffects(()=>{
   for(const reject of rejects){let refused=false;try{reject();}catch{refused=true;}check(refused,'candidate_bad_accepted');}
   const first=inspect(),second=inspect();
   check(first.schema===1&&first.kind===kind&&/^[0-9a-f]{64}$/.test(first.digest32)&&JSON.stringify(first)===JSON.stringify(second),'candidate_repeat_changed');
   const expiry=Math.min(...wires.map(wire=>{const event=JSON.parse(new TextDecoder().decode(wire)) as {tags:string[][]};const tags=event.tags.filter(tag=>tag[0]==='expiration');check(tags.length===1&&tags[0]!.length===2,'candidate_expiry_source');const value=Number(tags[0]![1]);check(Number.isSafeInteger(value),'candidate_expiry_source');return value;}));
   check(Number.isSafeInteger(first.validUntil)&&first.validUntil>Math.floor(Date.now()/1000)&&first.validUntil<=expiry,'candidate_expiry_widened');
- }finally{for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,descriptor);}
- check(writes===0&&walletSigns===signed,'candidate_side_effect');
+ });
 }
 
 let phase='initialize',walletSigns=0,nativeCloses=0,nativeFrees=0;let nativeAcquired=false;let lateAcquisition=false;let acquiredPublic:{session32:string;graphDigest32:string;capsuleDigest32:string}|undefined;
@@ -111,7 +117,25 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
   inspectCandidateWithoutEffects('bid',bid,()=>journal!.inspectFollowerCandidate!(bid[0]!,bid.slice(1)),[
    ()=>journal!.inspectFollowerCandidate!(new Uint8Array([0]),bid.slice(1)),()=>journal!.inspectFollowerCandidate!(bid[0]!,duplicate)]);
  }
- const preview=await approved(journal.prepareLeaderOnce!(bid[0]!,bid.slice(1)),input.password,'protocol-leader-confirm');
+ let selectedBid=bid[0]!,selectedSplits:readonly Uint8Array[]=bid.slice(1);
+ if(input.mode==='ready-only'){
+  phase='follower_message_inbox';check(typeof journal.inspectFollowerMessage==='function','follower_message_api_absent');
+  const bundle=withoutInspectionEffects(()=>{
+   const inbox=new NativeMakerInbox(journal!);
+   try{
+    let refused=false;try{inbox.receive(new Uint8Array([0]));}catch{refused=true;}check(refused&&inbox.summaries().length===0,'inbox_bad_frame_retained');
+    for(const index of [4,2,3,1]){const state=inbox.receive(bid[index]!);check(state.state==='incomplete'&&!state.hasBid,'inbox_orphan_admitted');}
+    const duplicate=inbox.receive(bid[1]!);check(duplicate.state==='incomplete'&&!duplicate.hasBid,'inbox_duplicate_admitted');
+    const grouped=inbox.receive(bid[0]!);check(grouped.state==='complete-unverified'&&grouped.hasBid,'inbox_missing_complete');
+    const verified=inbox.verify(grouped.parentId28);check(verified.kind==='bid'&&inbox.summaries()[0]?.state==='verified','inbox_not_verified');
+    const selected=inbox.verifiedBundle(grouped.parentId28);
+    check(bytesToHex(selected.bid)===bytesToHex(bid[0]!)&&selected.splits.every((frame,index)=>bytesToHex(frame)===bytesToHex(bid[index+1]!)),'inbox_wire_retargeted');
+    return selected;
+   }finally{inbox.close();}
+  });
+  selectedBid=bundle.bid;selectedSplits=bundle.splits;
+ }
+ const preview=await approved(journal.prepareLeaderOnce!(selectedBid,selectedSplits),input.password,'protocol-leader-confirm');
  phase='catalog';await approved(journal.enrollRecoveryCatalog!(),input.password);
  phase='materialize';const messages=await approved(journal.materializeLeader!(),input.password);
  const {Address,OutScript}=await import('@scure/btc-signer');const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
@@ -156,6 +180,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  phase='watch';await approved(settlement.registerWowWatch(),input.password,'settlement-approve');
  const properties=['actual WalletKeystore, ChromeLocalStorage, IndexedDB and original native Ready V5 produce the sealed settlement capsule','separate genuine foreground password approval registers only the joint swap watch before funding'];
  if(input.mode==='ready-only')properties.push('genuine public CONNECT/BID+splits/MSG3 inspection rejects bad traffic then repeats the valid SAME-owner digest with bounded peer expiry, no actual IDB write entry points or wallet funding signatures; original authority then reaches Ready capsule and watch');
+ if(input.mode==='ready-only')properties.push('actual same-owner follower frame routing feeds the bounded NativeMakerInbox with reordered orphan splits and duplicates before BID; complete groups remain unverified until explicit full R4 verification, exact copied frames revalidate then feed the original one-use producer without synchronous IDB writes or wallet funding signatures');
  if(input.mode.startsWith('late-funding-')){
    const ids=await owner.listNativeSettlements(),metadata=JSON.parse(settlement.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};check(ids.length===1,'case_discovery');
    await installPreflightSource();const delayed=delayedFundingDelivery(input.mode==='late-funding-headers'?'headers':'body');let operation:Promise<unknown>|undefined;
