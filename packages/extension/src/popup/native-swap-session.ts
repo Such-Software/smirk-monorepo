@@ -1,7 +1,7 @@
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
-import { api, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
-import { settlementBackendIdentity, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
-import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapSettlementResult, NativeSwapSettlementRequest } from '@smirk/ui';
+import { api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
+import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
+import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
 import { backendScope, type BackendScope } from './backend-generation';
 import { storage, walletKeystore } from './singletons';
 import { isActionPopup } from './surface';
@@ -10,6 +10,7 @@ import { type NativeMakerCoordinator, type NativeMakerView } from './native-make
 import { createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
   ProtocolOwnerRefusal, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
+import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
 
 type Recovery = SettlementRecoverySummaryResult | Readonly<{ state: 'not-loaded' | 'loading' }>;
@@ -21,6 +22,8 @@ export interface NativeSwapSessionView {
   readonly backendLabel: string;
   readonly backendIdentity32: string;
   readonly availability: NativeSwapAvailability;
+  readonly settlementPreparation:'available'|'unavailable';
+  readonly settlementActions:readonly NativeSwapSettlementActionName[];
   readonly maker: NativeMakerView | null;
   readonly settlement: NativeSwapSettlementResult;
   readonly recoveries: Recovery;
@@ -29,7 +32,7 @@ export interface NativeSwapSessionView {
   readonly notice: NativeSwapNotice | null;
 }
 export class NativeSwapSessionRefusal extends Error {
-  constructor(readonly cause: 'changed' | 'closed' | 'busy' | 'unavailable' | 'custody' | 'surface' | 'phase' | 'record') {
+  constructor(readonly cause: 'changed' | 'closed' | 'busy' | 'unavailable' | 'custody' | 'surface' | 'phase' | 'record' | 'outcome-unknown') {
     super(`Native swap session refused: ${cause}.`);
   }
 }
@@ -42,6 +45,9 @@ export class NativeSwapSession {
   readonly #walletGeneration: number;
   readonly #backend: BackendScope;
   readonly #backendGeneration: number;
+  readonly #provider:ReturnType<typeof chainProviders.utxo>;
+  readonly #providerEpoch:number|undefined;
+  readonly #providerBinding:ReturnType<typeof smirkBackendBinding>;
   readonly #style: ReturnType<typeof api.getWalletApiStyle>;
   readonly #controller = new AbortController();
   readonly #scopeKey = crypto.randomUUID();
@@ -75,6 +81,7 @@ export class NativeSwapSession {
     if (this.#walletExpiry !== undefined) this.#monoUntil = this.#lastMono + this.#walletExpiry - this.#lastWall;
     this.#wallet = wallet; this.#walletSignal = walletKeystore.captureSessionSignal(wallet);
     this.#walletGeneration = walletKeystore.captureSessionGeneration();
+    this.#provider=chainProviders.utxo('ltc');this.#providerEpoch=utxoProviderGeneration(chainProviders,'ltc');this.#providerBinding=smirkBackendBinding(this.#provider);
     this.#backend = backendScope(api); this.#backendGeneration = api.getBackendGeneration(); this.#style = api.getWalletApiStyle();
     this.#removeBackendListener = storage.subscribe(key => { if (key === BACKEND_CONFIG_KEY) this.#revoked(); });
     this.#walletSignal.addEventListener('abort', this.#revoked, { once: true });
@@ -93,7 +100,9 @@ export class NativeSwapSession {
       this.#lastWall = now; this.#lastMono = mono;
       if (this.#walletSignal.aborted || walletKeystore.captureSessionGeneration() !== this.#walletGeneration
         || walletKeystore.captureSessionSignal(this.#wallet) !== this.#walletSignal || !this.#backend.current()
-        || api.getBackendGeneration() !== this.#backendGeneration || api.getWalletApiStyle() !== this.#style) return refuse('changed');
+        || api.getBackendGeneration() !== this.#backendGeneration || api.getWalletApiStyle() !== this.#style
+        ||chainProviders.utxo('ltc')!==this.#provider||this.#providerEpoch===undefined||utxoProviderGeneration(chainProviders,'ltc')!==this.#providerEpoch
+        ||!this.#providerBinding||smirkBackendBinding(this.#provider)!==this.#providerBinding||this.#providerBinding.client!==api) return refuse('changed');
     } catch { this.#revoked(); return refuse('changed'); }
   }
   #availability(): NativeSwapAvailability {
@@ -109,10 +118,11 @@ export class NativeSwapSession {
   #snapshot(): NativeSwapSessionView {
     return Object.freeze({ scopeKey: this.#scopeKey, revision: this.#revision, closed: Boolean(this.#closing), busy: this.#busy,
       backendLabel: this.#backend.url, backendIdentity32: settlementBackendIdentity(this.#backend.url, this.#style), availability: this.#availability(),
+      settlementPreparation:readNativeSwapSourcePolicy().settlementPreparation,settlementActions:readNativeSwapSourcePolicy().settlementActions,
       maker: this.#maker?.view() ?? null, settlement: this.#settlementView, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
   }
-  #emit(): void {
+  #emit(): number {
     this.#revision++;
     const view = this.#snapshot();
     for (const listener of [...this.#listeners]) {
@@ -120,19 +130,21 @@ export class NativeSwapSession {
       if (!view.closed) { try { this.#check(); } catch { break; } }
       try { listener(view); } catch { /* Presentation does not own protocol outcomes. */ }
     }
+    return view.revision;
   }
   subscribe(listener: (view: NativeSwapSessionView) => void): () => void {
     this.#check(); this.#listeners.add(listener); return () => { this.#listeners.delete(listener); };
   }
-  #run(operation: () => Promise<void>): Promise<void> {
+  #run(operation: (queuedRevision:number) => Promise<void>): Promise<void> {
     this.#check(); if (this.#busy) return Promise.reject(new NativeSwapSessionRefusal('busy'));
     this.#busy = true; this.#notice = null;
-    const pending = Promise.resolve().then(() => { this.#check(); return operation(); }).then(() => { this.#check(); })
-      .catch(error => { if (error instanceof ProtocolOwnerRefusal && error.cause === 'retirement') this.#cleanupFailed = true; if (!this.#closing) this.#notice = error instanceof NativeSwapSessionRefusal ? 'unavailable' : 'outcome-unknown'; throw error; });
+    let queuedRevision:number|undefined;
+    const pending = Promise.resolve().then(() => { this.#check();if(queuedRevision===undefined)return refuse('changed');return operation(queuedRevision); }).then(() => { this.#check(); })
+      .catch(error => { if (error instanceof ProtocolOwnerRefusal && error.cause === 'retirement') this.#cleanupFailed = true; if (!this.#closing) this.#notice = error instanceof NativeSwapSessionRefusal&&error.cause==='outcome-unknown'?'outcome-unknown':error instanceof NativeSwapSessionRefusal || error instanceof NativeMakerSettlementPolicyRefusal ? 'unavailable' : 'outcome-unknown'; throw error; });
     const completed = pending.finally(() => { this.#busy = false; this.#emit(); }).then(() => { this.#check(); });
     const retirement = completed.then(() => {}, () => {});
     this.#jobs.add(retirement); void retirement.then(() => { this.#jobs.delete(retirement); });
-    this.#emit(); return completed;
+    queuedRevision=this.#emit(); return completed;
   }
   #retire(handle: { close(): Promise<void> }): Promise<void> {
     const terminal = Promise.resolve().then(() => handle.close()).catch(error => { this.#cleanupFailed = true; throw error; });
@@ -169,9 +181,11 @@ export class NativeSwapSession {
   prepareRecovery(digest32: string): Promise<void> { return this.#run(async () => { await this.#owner().prepareRecovery(digest32); }); }
   openExistingStore(): Promise<void> { return this.#run(async () => { await this.#owner().openExistingSettlementStore(); }); }
   createStore(): Promise<void> { return this.#run(async () => { await this.#owner().enrollSettlementStore(); }); }
-  prepareSettlement(policyJson: string): Promise<void> {
+  prepareSettlement(maxWowSweepFeeAtoms: string): Promise<void> {
+    this.#check();
+    if(readNativeSwapSourcePolicy().settlementPreparation!=='available')return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     return this.#run(async () => {
-      const handle = await this.#owner().prepareSettlement(policyJson); this.#settlement = handle;
+      const handle = await this.#owner().prepareSettlement(maxWowSweepFeeAtoms); this.#settlement = handle;
       try { this.#check(); this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); }
       catch (error) { await this.#retire(handle); throw error; }
     });
@@ -204,9 +218,37 @@ export class NativeSwapSession {
       catch (error) { await this.#retire(handle); throw error; }
     });
   }
-  /** Financial requests stay closed until the separate pair/platform release admission. */
-  requestSettlement(_request: NativeSwapSettlementRequest): Promise<void> {
-    this.#check(); return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+  /** Exact public labels reject stale callbacks; only the retained handle carries authority. */
+  requestSettlement(input: NativeSwapSettlementRequest, expected:MakerSettlementViewContext): Promise<void> {
+    this.#check();
+    const request=makerSettlementRequest(input),context=makerSettlementViewContext(expected);
+    const handle=this.#settlement;if(!handle)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    const matches=(expectedContext:MakerSettlementViewContext)=>{
+      this.#check();if(this.#settlement!==handle)return refuse('changed');
+      const metadata=nativeSwapSettlementView(handle.metadata());
+      assertMakerSettlementContext(expectedContext,makerSettlementContext(this.#scopeKey,this.#revision,metadata));return metadata;
+    };
+    matches(context);
+    const action=request.action==='publish-recovery'?`publish-recovery:${request.kind}` as const:request.action;
+    if(!readNativeSwapSourcePolicy().settlementActions.includes(action))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    return this.#run(async queuedRevision=>{
+      matches(Object.freeze({...context,revision:queuedRevision}));
+      if(!readNativeSwapSourcePolicy().settlementActions.includes(action))return refuse('unavailable');
+      let ok=true;
+      switch(request.action){
+        case 'register-wow-watch':await handle.registerWowWatch();break;
+        case 'fund-lock':ok=(await handle.fundLock()).ok;break;
+        case 'retry-funding-intent':ok=(await handle.retryFundingIntent()).ok;break;
+        case 'observe-wow':await handle.observeWowDeposit(request.transaction32);break;
+        case 'publish-msg4':await handle.publishMsg4(request.retry);break;
+        case 'release-msg5':await handle.releaseMsg5(request.retry);break;
+        case 'prepare-wow-sweep':await handle.prepareWowSweep();break;
+        case 'publish-recovery':await handle.publishRecovery(request.kind,request.retry);break;
+      }
+      this.#check();if(this.#settlement!==handle)return refuse('changed');
+      this.#settlementView=Object.freeze({state:'ready',value:nativeSwapSettlementView(handle.metadata())});
+      if(!ok)return refuse('outcome-unknown');
+    });
   }
   async suspendForeground(): Promise<void> {
     if (this.#closing) return this.#closing;

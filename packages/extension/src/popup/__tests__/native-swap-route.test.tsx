@@ -5,7 +5,7 @@ import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core
 import { StateProvider } from '@smirk/ui';
 import { NativeSwapRoute, type NativeSwapRouteProps } from '../routes/native-swap';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
-import { emptyNativeSwapDraft } from '../native-swap-intent';
+import { emptyNativeSwapDraft, nativeSwapProposal } from '../native-swap-intent';
 import { installMiniDom, miniDocument, byTestId, click, isDisabled, buttonsByText, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 const flush = () => new Promise(resolve => setTimeout(resolve, 50));
 let root: MiniElement, restore: () => void, store: SessionStateStore, router: RouteController;
@@ -14,7 +14,7 @@ const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: 
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', onDraftChange() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element);
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
- const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
+ const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[], maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
  return { manager, calls, view };
 }
@@ -48,4 +48,12 @@ test('Browse states unavailable without discovery; Saved loads only on explicit 
  click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Taker browsing is unavailable/); assert.equal(loads, 0);
  click(buttonsByText(root, /^Saved swaps$/)[0]!); await flush(); assert.equal(loads, 0); click(byTestId(root, 'native-recovery-refresh')!); await flush(); assert.equal(loads, 1);
  assert.ok(!root.textContent.includes('No recovery records were found'));
+});
+
+test('settlement fee input is a draft and cannot activate preparation in the normal source build',async()=>{
+ const actual=presentation();Object.assign(actual.view,{proposal:nativeSwapProposal(draft(),Date.now()),maker:{...actual.view.maker!,phase:'recovery-prepared'}});
+ const props={...base(),manager:actual.manager,availability:{state:'ready' as const}};show(props);await flush();
+ const input=byTestId(root,'native-maker-sweep-fee')!;assert(input);const button=byTestId(root,'native-maker-prepare-settlement')!;
+ assert(isDisabled(button));click(button);await flush();assert(!actual.calls.includes('settlement'));
+ assert.match(root.textContent,/Maximum total WOW sweep fee/);assert.match(root.textContent,/Settlement preparation is unavailable/);
 });

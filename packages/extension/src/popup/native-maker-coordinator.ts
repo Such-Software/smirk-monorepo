@@ -91,7 +91,7 @@ export class NativeMakerCoordinator {
     const methods = ['prepareOfferOnce', 'answerConnectOnce', 'inspectConnect', 'inspectFollowerMessage',
       'inspectFollowerCandidate', 'inspectLeaderRecovery', 'prepareLeaderOnce', 'materializeLeader',
       'enrollRecoveryCatalog', 'enrollSettlementStore', 'openExistingRecoveryCatalog', 'openExistingSettlementStore',
-      'prepareLeaderRecovery', 'prepareFundedLeader'] as const;
+      'prepareLeaderRecovery', 'prepareMakerSettlement'] as const;
     if (!owner || methods.some(name => typeof owner[name] !== 'function')
       || !/^[0-9a-f]{66}$/.test(discoveryRecipient)) throw new NativeMakerCoordinatorRefusal('owner');
     this.#owner = owner; this.#io = io; this.#discovery = discoveryRecipient;
@@ -351,11 +351,11 @@ export class NativeMakerCoordinator {
     this.#require('recovery-prepared'); if (this.#store) return Promise.reject(new NativeMakerCoordinatorRefusal('phase'));
     return this.#run(async () => { await this.#owner.enrollSettlementStore!(); this.#check(); this.#store = true; return this.view(); });
   }
-  prepareSettlement(policyJson: string): Promise<OwnedSettlementHandle> {
+  prepareSettlement(maxWowSweepFeeAtoms: string): Promise<OwnedSettlementHandle> {
     this.#require('recovery-prepared'); if (!this.#store || !this.#catalog) return Promise.reject(new NativeMakerCoordinatorRefusal('phase'));
     return this.#run(async producerStarted => {
       producerStarted();
-      const handle = await this.#owner.prepareFundedLeader!(policyJson, this.#io.relays);
+      const handle = await this.#owner.prepareMakerSettlement!(maxWowSweepFeeAtoms, this.#io.relays);
       this.#settlement = handle; this.#check(); this.#phase = 'settlement-ready'; return handle;
     }, 'handle');
   }

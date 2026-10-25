@@ -3,7 +3,8 @@ import { Button, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSett
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeSwapProposal, type NativeSwapDraft } from '../native-swap-intent';
-import { atomicToText } from '../format';
+import { atomicToText, parseAmount } from '../format';
+import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
 export interface NativeSwapRouteProps {
  readonly manager: NativeSwapSession | null;
@@ -27,6 +28,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const latest = useRef(props); latest.current = props;
  const alive = useRef(true);
  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
+ const [sweepFee,setSweepFee]=useState(''),[wowTransaction,setWowTransaction]=useState('');
  const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
  useEffect(() => {
   const manager = props.manager; setSnapshot({ manager, view: manager?.view() ?? null });
@@ -51,6 +53,15 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   });
  };
  const closeView = () => { props.onCancelUnlock(); void navigate('swap'); };
+ const sourcePolicy={settlementPreparation:view?.settlementPreparation??'unavailable',settlementActions:view?.settlementActions??[]};
+ const settlementRequest=(request:Parameters<NativeSwapSession['requestSettlement']>[0])=>{
+  if(!view||view.settlement.state!=='ready')return Promise.reject(Error('The settlement view changed.'));
+  const context=makerSettlementContext(view.scopeKey,view.revision,view.settlement.value);
+  return invoke(manager=>manager.requestSettlement(request,context))();
+ };
+ let maximumSweepFee:string|undefined;
+ try{const parsed=parseAmount('wow',sweepFee);if(parsed!==null&&view?.proposal)maximumSweepFee=makerSweepFeeCap(parsed.toString(),view.proposal.amount_to);}catch{/* A malformed fee cap never starts a quote. */}
+
  const availability = props.availability.state === 'ready' && view ? view.availability : props.availability;
  let preview: ReturnType<typeof nativeSwapProposal> | null = null, draftError: string | null = null;
  try { preview = nativeSwapProposal(props.draft, Date.now(), props.walletExpiryMs); }
@@ -104,7 +115,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
-    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={[]} onAction={request => props.manager!.requestSettlement(request)}
+    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
@@ -121,9 +132,18 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    </div>}
    <NativeSwapMaker scopeKey={view?.scopeKey ?? 'native-public-draft'} revision={view?.revision ?? 0} availability={availability} view={view?.maker ?? null}
     terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />
-   {view?.maker?.phase === 'recovery-prepared' && <p role="status">Settlement preparation is unavailable in this build. Keep the recovery checkpoint. No funding action is enabled.</p>}
+   {view?.maker?.phase === 'recovery-prepared' && <div>
+    <label>Maximum total WOW sweep fee
+     <input data-testid="native-maker-sweep-fee" inputMode="decimal" maxLength={32} value={sweepFee} disabled={view.busy}
+      onInput={event=>setSweepFee(event.currentTarget.value)} />
+    </label>
+    <p>This cap is separate from the offer fee rate. Preparing reads the selected WOW service with the wallet's view credential; no ordinary WOW inputs are selected.</p>
+    <Button data-testid="native-maker-prepare-settlement" disabled={view.busy||sourcePolicy.settlementPreparation!=='available'||!maximumSweepFee}
+     onClick={()=>{if(sourcePolicy.settlementPreparation==='available'&&maximumSweepFee&&!view.busy)report(invoke(manager=>manager.prepareSettlement(maximumSweepFee!)));}}>Prepare settlement</Button>
+    <p role="status">{sourcePolicy.settlementPreparation==='available'?'Review the fee cap before requesting the current quote. Funding remains unavailable until backup, monitoring and case admission are complete.':'Settlement preparation is unavailable in this build. Keep the recovery checkpoint. No funding action is enabled.'}</p>
+   </div>}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
-    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={[]} onAction={request => props.manager!.requestSettlement(request)}
+    foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
   </div>}
  </section>;

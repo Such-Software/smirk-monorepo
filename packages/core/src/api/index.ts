@@ -256,7 +256,7 @@ export class SmirkApi
       grin: number | null;
     }>
   > {
-    return this.request('/wallet/heights', { method: 'GET', ...(readOptions === undefined ? {} : { boundedRead: readOptions }) });
+    return this.request('/wallet/heights', { method: 'GET', ...(readOptions === undefined ? {} : { redirect: 'error', cache: 'no-store', boundedRead: readOptions }) });
   }
 
   /** Backend health check. */

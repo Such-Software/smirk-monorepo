@@ -2,7 +2,12 @@
 import './_chrome-stub';
 import {before,after,test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {build} from 'esbuild';
+import {spawnSync} from 'node:child_process';
+import {resolve,dirname,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
@@ -189,4 +194,100 @@ test('F1 malformed cancellation signals refuse before artifact loading or Sessio
  for(const value of [{aborted:false},{addEventListener(){throw new Error('Signal method must not run');}},{}])
    await assert.rejects(createOwnedFollower(new TextEncoder().encode('{}'),value as AbortSignal),check('arguments'));
  assert.equal(body.childNodes.length,0);
+});
+
+
+/** Actual private source-read functions with real synthetic custody, no native actor/grant/funding claim. */
+test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP work',async()=>{
+ const root=resolve(fileURLToPath(new URL('../../../../../',import.meta.url)));
+ const source=resolve(root,'packages/extension/src/popup/protocol-owner.tsx');
+ const before=await readFile(source),directory=await mkdtemp(join(homedir(),'Build','smirk-maker-policy-read-'));
+ try{
+  const entry=`
+import assert from 'node:assert/strict';import{readFile}from'node:fs/promises';import{randomBytes}from'node:crypto';
+const area=()=>{const values=new Map();return{async get(keys){return Object.fromEntries((keys===null?[...values.keys()]:typeof keys==='string'?[keys]:keys??[]).filter(k=>values.has(k)).map(k=>[k,values.get(k)]));},async set(items){for(const[k,v]of Object.entries(items))values.set(k,v);},async remove(keys){for(const k of typeof keys==='string'?[keys]:keys)values.delete(k);}};};
+globalThis.chrome={storage:{local:area(),session:area(),onChanged:{addListener(){},removeListener(){}}}};
+globalThis.document={currentScript:null,visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}};globalThis.window=new EventTarget();
+let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
+ const core=await import('@smirk/core'),wasm=await import('@smirk/wasm');
+ const {walletKeystore,storage}=await import(${JSON.stringify(resolve(root,'packages/extension/src/popup/singletons.ts'))});
+ cleanupWallet=walletKeystore;
+ const owner=await import(${JSON.stringify(source)});
+ await wasm.initialize(await readFile(process.argv[2]));
+ const wallet=await walletKeystore.createWallet({mnemonic:core.generateMnemonicPhrase(),password:randomBytes(32).toString('hex'),iterations:1000});
+ const url='https://maker-source.example.invalid/api/v1';core.api.setBaseUrl(url);core.api.setWalletApiStyle('namespaced');await core.writeBackendConfig(storage,{url,apiStyle:'namespaced',chosenAt:Date.now()});
+ let mode='positive',calls=0,entered,release;
+ const response=(input,value,status=200)=>{const r=new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});Object.defineProperty(r,'url',{value:String(input)});return r;};
+ globalThis.fetch=async(input,options)=>{
+  calls++;assert(String(input).startsWith(url+'/'));assert.equal(options.redirect,'error');
+  if(mode==='pending'){entered();return new Promise(resolve=>{release=()=>resolve(response(input,{btc:null,ltc:null,xmr:null,wow:202,grin:null}));finishFetch=release;});}
+  if(mode==='missing')return response(input,{error:'PRIVATE_CANARY'},404);
+  if(options.method==='POST'){
+   const body=JSON.parse(options.body);assert(body.asset==='wow'&&body.address===wallet.addresses.wow,'Quote wallet association differs');
+   const hex=Array.from(wallet.keys.wow.privateViewKey,b=>b.toString(16).padStart(2,'0')).join('');assert(body.view_key===hex,'Quote view association differs');
+   return response(input,{outputs:[],per_byte_fee:4,fee_mask:1000});
+  }
+  return response(input,{btc:null,ltc:null,xmr:null,wow:201,grin:null});
+ };
+ const create=async(deadline=Math.floor(Date.now()/1000)+120)=>{
+  const session=await owner.fixtureCapture(deadline,true);cleanupSession=session;session.beginStage('maker-read-test','11'.repeat(32));session.consumeStage('maker-read-test','11'.repeat(32));
+  return{session,grant:session.captureMakerRead('maker-read-test','11'.repeat(32))};
+ };
+ phase='unmarked';let current=await create();await assert.rejects(owner.fixtureTip(current.session,current.grant),e=>e.cause==='capability');assert.equal(calls,0);current.session.dispose();await current.session.drain();
+ phase='positive';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));
+ assert.equal(await owner.fixtureTip(current.session,current.grant),200);assert.deepEqual(await owner.fixtureQuote(current.session,current.grant),{feePerWeight:'4',feeMask:'1000'});current.session.dispose();await current.session.drain();
+ phase='closed-cause';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));mode='missing';
+ await assert.rejects(owner.fixtureTip(current.session,current.grant),e=>e.cause==='height'&&e.status===404&&e.sourceCode==='BOUNDED_HTTP_ERROR'&&!e.message.includes('PRIVATE_CANARY'));current.session.dispose();await current.session.drain();
+ phase='prepared-retirement';
+ for(const fault of ['none','dispose','native','store','drain','drain-sync','free']){
+  let nativeDone=false,storeDone=false,sessionDone=false,frees=0,earlyFree=false,releaseNative,releaseStore,releaseSession;
+  const nativeGate=new Promise(resolve=>{releaseNative=resolve;}),storeGate=new Promise(resolve=>{releaseStore=resolve;}),sessionGate=new Promise(resolve=>{releaseSession=resolve;});
+  const session={dispose(){if(fault==='dispose')throw Error('controlled disposal');},drain(){if(fault==='drain-sync'){sessionDone=true;throw Error('controlled session drain');}return sessionGate.then(()=>{sessionDone=true;if(fault==='drain')throw Error('controlled session drain');});},settlementStore:{async close(){await storeGate;storeDone=true;if(fault==='store')throw Error('controlled store');}}};
+  const native={async close(){await nativeGate;nativeDone=true;if(fault==='native')throw Error('controlled native');},free(){frees++;earlyFree=!nativeDone||!storeDone||!sessionDone;if(fault==='free')throw Error('controlled free');}};
+  const pending=owner.fixtureRetire(session,native,undefined),outcome=fault==='none'?pending:assert.rejects(pending,e=>e.cause==='retirement');
+  releaseNative();await Promise.resolve();assert.equal(frees,0);releaseStore();await Promise.resolve();assert.equal(frees,0);releaseSession();await outcome;assert.equal(frees,1);assert.equal(earlyFree,false);
+ }
+ phase='owned-retirement';
+ for(const fault of ['none','dispose','native','free']){
+  current=await create();const original=current.session,dispose=original.dispose,storageGet=storage.get.bind(storage);
+  let enteredCapture,releaseCapture;const captureBegan=new Promise(resolve=>{enteredCapture=resolve;}),captureGate=new Promise(resolve=>{releaseCapture=resolve;});
+  storage.get=async key=>{if(key===core.BACKEND_CONFIG_KEY){enteredCapture();await captureGate;}return storageGet(key);};
+  let releaseNative,nativeDone=false,frees=0,operationDone=false,earlyFree=false,reentered,handle,previewCalls=0,watchCalls=0;const readCalls=calls;
+  const nativeGate=new Promise(resolve=>{releaseNative=resolve;});
+  const future=String(Math.floor(Date.now()/1000)+600),metadata=JSON.stringify({schema:1,tag:'leader-settlement',session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),capsuleDigest32:'33'.repeat(32),unsignedLockTxid:'44'.repeat(32),watchAcknowledged:false,messageExpiresAt:{msg4:future,msg5:future},fundingValidUntil:future,wowWatchAddress:'W'.repeat(97),wowRestoreOrigin:'100'});
+  const native={metadata(){return metadata;},previewAction(){previewCalls++;throw Error('No producer preview admitted');},registerWowWatch(){watchCalls++;throw Error('No watch admitted');},async close(){await nativeGate;nativeDone=true;if(fault==='native')throw Error('controlled native');},free(){frees++;earlyFree=!nativeDone||!operationDone;if(fault==='free')throw Error('controlled free');}};
+  // No host is supplied: Core must refuse host closure. This proves cleanup attempts, never authority.
+  handle=owner.fixtureOwned(native,undefined,original,false);
+  original.dispose=()=>{dispose();reentered=handle.close();if(fault==='dispose')throw Error('controlled disposal');};
+  const operation=handle.registerWowWatch();operation.then(()=>{operationDone=true;},()=>{operationDone=true;});
+  const rejected=assert.rejects(operation,e=>e.cause==='wallet');await captureBegan;
+  const closing=handle.close(),retired=assert.rejects(closing,e=>e.cause==='retirement');assert.equal(closing,reentered);assert.equal(handle.close(),closing);
+  releaseNative();await Promise.resolve();assert.equal(frees,0);releaseCapture();await rejected;await retired;
+  assert.equal(frees,1);assert.equal(earlyFree,false);assert.equal(previewCalls,0);assert.equal(watchCalls,0);assert.equal(calls,readCalls);storage.get=storageGet;
+ }
+ phase='source-aba';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));mode='pending';let began=new Promise(resolve=>{entered=resolve;});
+ let pending=owner.fixtureTip(current.session,current.grant);await began;core.api.setBaseUrl('https://other-source.example.invalid/api/v1');core.api.setBaseUrl(url);release();finishFetch=undefined;await assert.rejects(pending);current.session.dispose();await current.session.drain();
+ phase='foreground-drain';current=await create();owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));began=new Promise(resolve=>{entered=resolve;});
+ pending=owner.fixtureTip(current.session,current.grant);await began;window.dispatchEvent(new Event('blur'));await assert.rejects(pending);
+ let drained=false;const drain=current.session.drain().then(()=>{drained=true;});await Promise.resolve();assert.equal(drained,false);release();finishFetch=undefined;await drain;assert.equal(drained,true);
+ current.session.foregroundEpoch.resume();assert.throws(()=>current.grant.assertCurrent());current.session.dispose();await current.session.drain();
+ phase='original-expiry';wallet.sessionExpiresAtMs=Date.now()+2000;const original=wallet.sessionExpiresAtMs;
+ current=await create(Math.floor(Date.now()/1000)+1);owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));assert.equal(current.session.walletExpiryMs,original);wallet.sessionExpiresAtMs=Date.now()+60000;
+ began=new Promise(resolve=>{entered=resolve;});pending=owner.fixtureTip(current.session,current.grant);const expired=assert.rejects(pending);await began;await new Promise(resolve=>setTimeout(resolve,1200));await expired;release();finishFetch=undefined;current.session.dispose();await current.session.drain();
+ await walletKeystore.lock();console.log(JSON.stringify({ok:true,scope:'actual private read/Session functions, synthetic wallet and inert HTTP; no native protocol authority'}));
+}catch{console.log(JSON.stringify({ok:false,phase}));process.exitCode=1;}
+finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drain();await cleanupWallet?.lock();}catch{process.exitCode=3;}}
+`;
+  const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
+   external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'private-maker-read-test',setup(builder){builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned};\n',loader:'tsx',resolveDir:dirname(args.path)};
+   });}}]});
+  const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
+  for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
+  const path=join(directory,'read.mjs');await writeFile(path,bundle.outputFiles[0]!.contents);
+  const result=spawnSync(process.execPath,[path,resolve(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')],{encoding:'utf8',timeout:20000,maxBuffer:65536});
+  let status:{ok?:boolean;phase?:string}={};try{status=JSON.parse(result.stdout);}catch{/* Metadata only. */}
+  assert(result.status===0&&status.ok,'Actual private maker reads refused at '+(status.phase??'startup'));
+  assert.deepEqual(await readFile(source),before);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });

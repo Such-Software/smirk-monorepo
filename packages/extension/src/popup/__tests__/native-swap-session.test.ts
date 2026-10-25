@@ -26,14 +26,26 @@ before(async () => {
   const authority = fileURLToPath(new URL('../../../../core/dist/internal/wallet-authority.js', import.meta.url));
   const wasm = fileURLToPath(new URL('../../../../wasm/dist/index.js', import.meta.url));
   await writeFile(input, [
-    `export { NativeSwapSession } from ${JSON.stringify(join(popup, 'native-swap-session.ts'))};`,
+    `export { NativeSwapSession, NativeSwapSessionRefusal } from ${JSON.stringify(join(popup, 'native-swap-session.ts'))};`,
     `export { walletKeystore, storage } from ${JSON.stringify(join(popup, 'singletons.ts'))};`,
-    `export { generateMnemonicPhrase, api, writeBackendConfig } from ${JSON.stringify(core)};`,
+    `export { generateMnemonicPhrase, api, chainProviders, createChainProviders, writeBackendConfig } from ${JSON.stringify(core)};`,
     `export { initialize } from ${JSON.stringify(wasm)};`,
     `export { SettlementStore } from ${JSON.stringify(authority)};`,
     `export { advanceBackendGeneration } from ${JSON.stringify(join(popup, 'backend-generation.ts'))};`,
   ].join('\n'));
-  await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin()],
+  await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin(),{name:'private-manager-revision-test',async load(id){
+    if(id!==join(popup,'native-swap-session.ts'))return;
+    const text=await readFile(id,'utf8'),marker='  /** Exact public labels reject stale callbacks;';
+    assert(text.includes(marker));
+    // Unit compilation alone accesses scheduling, never a settlement handle or source activation.
+    const methods=`  fixtureRevisionContext(context:MakerSettlementViewContext):Promise<void>{
+      return this.#run(async revision=>{assertMakerSettlementContext({...context,revision},{...context,scopeKey:this.#scopeKey,revision:this.#revision});});
+    }
+    fixtureEmitRevision():void{this.#emit();}
+    fixtureUnknownRefusal():Promise<void>{return this.#run(async()=>{throw new NativeSwapSessionRefusal('outcome-unknown');});}
+`;
+    return text.replace(marker,methods+marker);
+   }}],
     build: { outDir: out, emptyOutDir: true, minify: false, rollupOptions: { input, preserveEntrySignatures: 'strict',
       output: { format: 'es',
         entryFileNames: chunk => chunk.isEntry && !chunk.isDynamicEntry ? 'manager.mjs' : 'chunks/[name]-[hash].mjs',
@@ -62,7 +74,8 @@ test('normal manager construction and view subscriptions do not create an actor,
   const remove = manager.subscribe(() => {}); remove();
   const next = manager.subscribe(() => {}); assert.equal(manager.view().scopeKey, first.scopeKey); next();
   await assert.rejects(manager.initializeMaker({}, ['wss://relay.example.invalid/']), { cause: 'unavailable' });
-  await assert.rejects(manager.requestSettlement({ action: 'fund-lock' }), { cause: 'unavailable' });
+  assert.throws(()=>manager.requestSettlement({ action: 'fund-lock' }),error=>error instanceof Error);
+  await assert.rejects(manager.prepareSettlement('100'),{cause:'unavailable'});
   assert.equal(manager.view().maker, null); assert.equal(outbound, 0); await manager.close();
 });
 test('a structural wallet clone cannot construct a manager', async () => {
@@ -113,4 +126,33 @@ test('a resource cleanup failure remains visible after the operation retirement 
   context.mock.method(module.SettlementStore.prototype, 'close', async () => { throw new Error('Synthetic cleanup failure.'); });
   try { await assert.rejects(manager.loadRecoveries()); await assert.rejects(manager.close()); }
   finally { await close.call(store); }
+});
+
+test('closed manager requests reject arbitrary fields and cannot select a case from labels',async()=>{
+  const actual=await wallet(),manager=new module.NativeSwapSession(actual);
+  const hash='11'.repeat(32),context={scopeKey:manager.view().scopeKey,revision:manager.view().revision,session32:hash,graphDigest32:hash,capsuleDigest32:hash,checkpointDigest32:hash,checkpointRevision:'1',unsignedLockTxid:hash};
+  for(const request of [{action:'sign'},{action:'fund-lock',approved:true},{action:'observe-wow',transaction32:'x'}])assert.throws(()=>manager.requestSettlement(request,context));
+  for(const request of [{action:'register-wow-watch'},{action:'fund-lock'},{action:'retry-funding-intent'},{action:'prepare-wow-sweep'},{action:'observe-wow',transaction32:hash},{action:'publish-msg4',retry:false},{action:'release-msg5',retry:false},{action:'publish-recovery',kind:'refund',retry:false}])
+    await assert.rejects(manager.requestSettlement(request,context),{cause:'record'});
+  assert.equal(outbound,0);assert.equal(manager.view().settlement.state,'unavailable');await manager.close();
+  assert.throws(()=>manager.requestSettlement({action:'fund-lock'},context));
+});
+
+test('the same LTC provider cannot revive a manager after registry replacements',async()=>{
+ const actual=await wallet(),manager=new module.NativeSwapSession(actual),provider=module.chainProviders.utxo('ltc');
+ module.chainProviders.setUtxo('ltc',module.createChainProviders(module.api).utxo('ltc'));module.chainProviders.setUtxo('ltc',provider);
+ assert.equal(manager.view().closed,true);await manager.close();assert.equal(outbound,0);
+});
+
+test('actual queued manager scheduling rejects a revision changed by a reentrant presentation',async()=>{
+ const actual=await wallet(),manager=new module.NativeSwapSession(actual),hash='11'.repeat(32);
+ const context=()=>({scopeKey:manager.view().scopeKey,revision:manager.view().revision,session32:hash,graphDigest32:hash,capsuleDigest32:hash,checkpointDigest32:hash,checkpointRevision:'1',unsignedLockTxid:hash});
+ await manager.fixtureRevisionContext(context());
+ let changed=false;const detach=manager.subscribe((view:any)=>{if(view.busy&&!changed){changed=true;manager.fixtureEmitRevision();}});
+ await assert.rejects(manager.fixtureRevisionContext(context()));detach();assert.equal(changed,true);assert.equal(outbound,0);await manager.close();
+});
+test('an explicit unknown refusal remains unknown after actual manager rejection handling',async()=>{
+ const actual=await wallet(),manager=new module.NativeSwapSession(actual);
+ await assert.rejects(manager.fixtureUnknownRefusal(),{cause:'outcome-unknown'});
+ assert.equal(manager.view().notice,'outcome-unknown');assert.equal(outbound,0);await manager.close();
 });

@@ -57,7 +57,7 @@ function fixture() {
     })) }; },
     async prepareLeaderRecovery() { count('recovery'); return {}; },
     async enrollSettlementStore() { count('store'); },
-    async prepareFundedLeader(_policy: string, relays: readonly string[]) { count('settlement'); assert.deepEqual(relays, ['wss://selected.example/']); return settlement; },
+    async prepareMakerSettlement(maximum: string, relays: readonly string[]) { count('settlement'); assert.equal(maximum,'100'); assert.deepEqual(relays, ['wss://selected.example/']); return settlement; },
   } as unknown as OwnedJournalHandle;
   const io: NativeMakerIo = {
     signal: abort.signal, relays: Object.freeze(['wss://selected.example/']),
@@ -111,7 +111,7 @@ test('network input only authenticates and stages candidates; explicit verificat
 });
 test('maker transitions preserve the captured owner and fixed relays through recovery preparation', async () => {
   const f = fixture(); await recoveryReady(f); await f.coordinator.enrollSettlementStore();
-  const handle = await f.coordinator.prepareSettlement('{}'); assert.equal(handle, f.settlement);
+  const handle = await f.coordinator.prepareSettlement('100'); assert.equal(handle, f.settlement);
   for (const operation of ['offer', 'ack', 'leader', 'catalog', 'accept', 'recovery', 'store', 'settlement']) assert.equal(f.calls[operation], 1);
   assert.equal(f.coordinator.view().phase, 'settlement-ready');
   assert.equal(f.calls.funding, undefined); await f.coordinator.close(); assert.equal(f.calls.settlementClose, 1);
@@ -131,7 +131,7 @@ test('wallet revocation closes the original owner and prevents later relay input
 test('close owns a settlement handoff that arrives after retirement began', async () => {
   const f = fixture(); await recoveryReady(f); await f.coordinator.enrollSettlementStore();
   const handoff = deferred<OwnedSettlementHandle>(); f.owner.prepareFundedLeader = async () => handoff.promise;
-  const preparing = f.coordinator.prepareSettlement('{}'); await Promise.resolve();
+  const preparing = f.coordinator.prepareSettlement('100'); await Promise.resolve();
   const closing = f.coordinator.close(); handoff.resolve(f.settlement);
   await assert.rejects(preparing, NativeMakerCoordinatorRefusal); await closing;
   assert.equal(f.calls.settlementClose, 1); assert.equal(f.coordinator.view().phase, 'closed');
@@ -197,7 +197,7 @@ test('existing authenticated recovery stores are opened explicitly without enrol
   await f.coordinator.openExistingRecoveryCatalog(); await f.coordinator.materializeLeader(); await f.coordinator.stopListening();
   await f.coordinator.publish('accept'); f.coordinator.listen(); f.deliver(f.wire('msg3'));
   await f.coordinator.prepareRecovery(f.coordinator.view().recoveryReplies[0]!.digest32);
-  await f.coordinator.openExistingSettlementStore(); await f.coordinator.prepareSettlement('{}');
+  await f.coordinator.openExistingSettlementStore(); await f.coordinator.prepareSettlement('100');
   assert.equal(f.calls.openCatalog, 1); assert.equal(f.calls.openStore, 1); assert.equal(f.calls.catalog, undefined); assert.equal(f.calls.store, undefined);
   await f.coordinator.close();
 });
@@ -213,7 +213,7 @@ test('idle callbacks revoking custody prevent late settlement success exposure',
   const f = fixture(); await recoveryReady(f); await f.coordinator.enrollSettlementStore();
   let closing: Promise<void> | undefined;
   f.coordinator.subscribe(view => { if (!view.busy && view.phase === 'settlement-ready' && !closing) closing = f.coordinator.close(); });
-  await assert.rejects(f.coordinator.prepareSettlement('{}'), NativeMakerCoordinatorRefusal);
+  await assert.rejects(f.coordinator.prepareSettlement('100'), NativeMakerCoordinatorRefusal);
   await closing; assert.equal(f.calls.settlementClose, 1); assert.equal(f.coordinator.view().phase, 'closed');
 });
 

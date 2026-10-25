@@ -1,6 +1,6 @@
 # Native swap settlement
 
-> Status: draft · Updated 2026-10-24 · Applies to: Smirk native P2P settlement and qualification
+> Status: draft · Updated 2026-10-25 · Applies to: Smirk native P2P settlement and qualification
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
@@ -64,6 +64,34 @@ are implemented. Production route wiring, ledger activation, complete recovery
 navigation, restore-only backup, monitoring and packaged qualification remain
 release requirements. Funded follower settlement and the reversed offer cells
 are not implemented by the leader selector. Default builds remain closed.
+
+### Maker policy and dispatch boundary
+
+The normal pinned stock LTC-for-WOW maker path captures the selected WOW daemon
+height before ACCEPT is materialized, converting its block count to a tip index.
+That origin remains associated with the original wallet Session, terminal V3
+readback, unsigned reservation and graph. Later policy reads can check progress
+within 32 blocks; they cannot replace the origin or renew the owner lifetime.
+
+The application accepts a separate maximum total WOW sweep fee, not arbitrary
+settlement JSON. An explicit read approval permits the selected LWS to receive
+the ordinary wallet address and private view credential for its current fee
+quote. Empty owned-output lists are valid because the maker does not select or
+spend ordinary WOW outputs. The policy fixes the actual wallet return address,
+quote, cap, origin and funding cutoff. A cap below the negotiated WOW amount is
+structural validation, not proof of remaining case budget.
+
+The manager retains the settlement handle and dispatches only closed, explicit
+requests bound to the current case and view revision. Source action admission
+remains closed. A new maker LTC signature or funding intent additionally refuses
+until complete encrypted backup and demonstrated restore, inventory, monitoring
+and case admission exist. Complete backup is not required merely to publish
+ACCEPT in the normal stock flow: stock sends MSG3, then waits for authenticated
+MSG4 and the required LTC depth before scheduling WOW funding. This does not
+claim recovery for an arbitrary peer deposit made prematurely. Native watch,
+confirmation, CSV/MTP and exact-byte recovery checks remain mandatory; missing
+restore coverage or required operator PoW cannot produce initial funding
+binding. No ordinary-wallet WOW signer is introduced by this maker path.
 
 ### Wallet WOW spend storage
 

@@ -3,8 +3,9 @@
 import { render } from 'preact';
 import { NativeSwapForeground, NativeSwapForegroundRefusal, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
-import { NativeMakerCoordinator, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
+import { NativeMakerCoordinator, type NativeMakerPublication, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
 import { NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
+import { makerWowTip, makerWowFeeQuote, assertMakerOrigin, makerSweepFeeCap, makerSettlementPolicy, assertMakerInitialFundingAdmission, NativeMakerSettlementPolicyRefusal } from './native-maker-settlement-policy';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
@@ -112,9 +113,13 @@ const tradeOwners=new Map<string,Session>();
 let ownerGeneration=0n;
 let promptOpen=false;
 const issued=new Set<string>();
+interface MakerReadGrant {readonly signal:AbortSignal;assertCurrent():number}
+interface MakerLeaderAssociation {readonly reference:ProtocolUnsignedRef;readonly session32:string;readonly graphDigest32:string;readonly operation32:string;readonly planDigest32:string;readonly validUntil:number}
+interface MakerPolicyState {readonly relays:readonly string[];readonly wowAddress:string;leader?:MakerLeaderAssociation;origin?:Readonly<{tip:number;leader:MakerLeaderAssociation;observedAt:number}>;lastTip?:number}
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
-  readonly trade: boolean;
+  readonly trade: boolean;readonly walletExpiryMs?:number;makerPolicy?:MakerPolicyState;
+  captureMakerRead(action:string,binding:string):MakerReadGrant;
   readonly foregroundEpoch:NativeSwapForeground;
   trackTerminal(terminal:Promise<unknown>):void;
   catalog?:NativeRecoveryCatalogAccess;
@@ -125,6 +130,7 @@ interface Session {
 }
 async function capture(deadline: number | undefined, trade=false): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
+  const walletExpiryMs=wallet.sessionExpiresAtMs;
   const raw=walletKeystore.captureSessionGeneration(), signal=walletKeystore.captureSessionSignal(wallet), scope=backendScope(api), style=api.getWalletApiStyle();
   if (!Number.isSafeInteger(raw) || raw<0 || ownerGeneration===MAX_U64) return fail('wallet');
   const clientGeneration=trade?api.getBackendGeneration():0;
@@ -192,12 +198,20 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,signal,controller,generation,trade,foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,signal,controller,generation,trade,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       beginStage(action,binding){
         if(!trade||stage)return fail('capability');const now=check(false);
         stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
         stageConsumed=false;stageTimer=setTimeout(abort,Math.max(0,Math.min(30000,stage.until*1000-last)));
         return stage.until;
+      },
+      captureMakerRead(action,binding){
+        if(!stage||stage.action!==action||stage.binding!==binding)return fail('capability');
+        const original=stage,scope=foregroundEpoch!.capture();
+        return Object.freeze({signal:scope.signal,assertCurrent(){
+          if(stage!==original)return fail('capability');scope.assertCurrent();const now=check();
+          if(stage!==original)return fail('capability');scope.assertCurrent();return now;
+        }});
       },
       consumeStage(action,binding){
         if(!stage||stageConsumed||stage.action!==action||(binding!==undefined&&stage.binding!==binding))return fail('capability');
@@ -233,6 +247,55 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
       timer=setTimeout(abort,Math.max(0,Math.min(2147483647,until*1000-clock())));check();
     }};
   }catch(error){dispose();throw error instanceof ProtocolOwnerRefusal?error:new ProtocolOwnerRefusal('backend');}
+}
+function configureMakerPolicy(s:Session,relays:readonly string[]):void {
+  s.checkOwner();if(s.makerPolicy)return fail('capability');
+  s.makerPolicy={relays,wowAddress:s.wallet.addresses.wow};s.checkOwner();
+}
+function makerPolicyState(s:Session):MakerPolicyState {
+  s.checkOwner();const state=s.makerPolicy;
+  if(!state||state.wowAddress!==s.wallet.addresses.wow)return fail('capability');return state;
+}
+function assertMakerAccept(s:Session):void {
+  const state=makerPolicyState(s),leader=state.leader,origin=state.origin;
+  if(!leader||!origin||origin.leader!==leader||!state.lastTip)return fail('capability');
+  assertMakerOrigin(origin.tip,state.lastTip);if(s.checkOwner()>=leader.validUntil)return fail('clock');
+}
+async function readMakerWowTip(s:Session,grant:MakerReadGrant):Promise<number> {
+  grant.assertCurrent();makerPolicyState(s);
+  const response=await api.getBlockchainHeights({signal:grant.signal,timeoutMs:10000,maxResponseBytes:4096,
+    assertCurrent:()=>{grant.assertCurrent();makerPolicyState(s);},trackTerminal:terminal=>s.trackTerminal(terminal)});
+  grant.assertCurrent();makerPolicyState(s);
+  if(response.error||!response.data)throw new NativeMakerSettlementPolicyRefusal('height',response.status,response.code);
+  return makerWowTip(response.data.wow);
+}
+async function readMakerWowQuote(s:Session,grant:MakerReadGrant):Promise<Readonly<{feePerWeight:string;feeMask:string}>> {
+  const state=makerPolicyState(s);grant.assertCurrent();
+  const view=s.wallet.keys.wow.privateViewKey;if(!(view instanceof Uint8Array)||view.length!==32||!view.some(Boolean))return fail('wallet');
+  const response=await api.getUnspentOuts('wow',state.wowAddress,bytesToHex(view),{signal:grant.signal,timeoutMs:10000,maxResponseBytes:256*1024,
+    assertCurrent:()=>{grant.assertCurrent();makerPolicyState(s);},trackTerminal:terminal=>s.trackTerminal(terminal)});
+  grant.assertCurrent();makerPolicyState(s);
+  if(response.error||!response.data)throw new NativeMakerSettlementPolicyRefusal('fee',response.status,response.code);
+  return makerWowFeeQuote(response.data);
+}
+async function retireSettlementPreparation(s:Session,native:NativeSettlement|undefined,wrapped:OwnedSettlementHandle|undefined):Promise<void> {
+  let failed=false;try{s.dispose();}catch{failed=true;}
+  const jobs:Promise<unknown>[]=[];
+  const attempt=(work:()=>unknown)=>{try{jobs.push(Promise.resolve(work()));}catch(error){jobs.push(Promise.reject(error));}};
+  if(wrapped)attempt(()=>wrapped.close());
+  else{
+    attempt(()=>native?.close());
+    attempt(()=>s.settlementHost?closeLeaderSettlement(s.settlementHost):s.settlementStore?.close());
+  }
+  attempt(()=>s.drain());
+  const results=await Promise.allSettled(jobs);failed ||= results.some(result=>result.status==='rejected');
+  if(!wrapped&&native){try{native.free();}catch{failed=true;}}
+  if(failed)return fail('retirement');
+}
+function makerPolicyFailure(error:unknown):Error {
+  if(error instanceof NativeMakerSettlementPolicyRefusal)return error;
+  if(error instanceof NativeSwapForegroundRefusal)return new ProtocolOwnerRefusal('foreground');
+  return refusal(error);
 }
 function foreground():void {
   if (typeof document==='undefined' || document.visibilityState!=='visible' || !document.hasFocus()) fail('foreground');
@@ -372,13 +435,14 @@ export interface OwnedJournalHandle extends PublicResult {
   openExistingSettlementStore?():Promise<void>;
   enrollSettlementStore?():Promise<void>;
   prepareFundedLeader?(policyJson:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>;
+  prepareMakerSettlement?(maxWowSweepFeeAtoms:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>;
 }
 export function createOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,false); }
 /** New initial policy only. Existing narrowed owners cannot be upgraded. */
 export function createTradeOwnedJournal(input:unknown):Promise<OwnedJournalHandle> { return createJournal(input,true); }
 function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMakerIo{
   const operations=new Set<Promise<unknown>>(),publishers=new Set<NativeMakerRelay>(),listeners=new Set<NativeMakerRelayListener>();
-  type Publication={readonly scope:NativeSwapForegroundScope;readonly until:number;readonly monoUntil:number;readonly binding:string;readonly frames:readonly NativeMakerCachedFrame[]};
+  type Publication={readonly stage:NativeMakerPublication;readonly scope:NativeSwapForegroundScope;readonly until:number;readonly monoUntil:number;readonly binding:string;readonly frames:readonly NativeMakerCachedFrame[]};
   let receiver:NativeMakerRelay|undefined,closing:Promise<void>|undefined,publishing=false;
   let suspension:Promise<void>|undefined,retired=false,activePublication:Publication|undefined;
   const current=()=>{s.foregroundEpoch.assertCurrent();if(closing)return fail('canceled');return s.checkOwner();};
@@ -386,6 +450,7 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
   const publicationCurrent=(ticket:Publication)=>{
     ticket.scope.assertCurrent();const now=current(),mono=performance.now();
     if(activePublication!==ticket||!Number.isFinite(mono)||mono>=ticket.monoUntil||now>=ticket.until)return fail('clock');
+    if(ticket.stage==='accept')assertMakerAccept(s);
     for(const frame of ticket.frames)if(now>=frame.expires||now>=frame.semanticDeadline)return fail('clock');
   };
   const scope=(publication?:Publication)=>{
@@ -420,18 +485,18 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
     publish(stage,requested){
       if(publishing||closing||suspension)return Promise.reject(new ProtocolOwnerRefusal('busy'));
       let frames:readonly NativeMakerCachedFrame[],epoch:NativeSwapForegroundScope;
-      try{epoch=s.foregroundEpoch.capture();frames=cache.take(stage,requested,current());}catch(error){return Promise.reject(error);}
+      try{if(stage==='accept')assertMakerAccept(s);epoch=s.foregroundEpoch.capture();frames=cache.take(stage,requested,current());}catch(error){return Promise.reject(error);}
       publishing=true;
       const task=Promise.resolve().then(async()=>{
         const commitments=frames.map(frame=>({eventId:frame.eventId,digest32:bytesToHex(sha256(frame.wire)),expires:frame.expires,semanticDeadline:frame.semanticDeadline}));
         const binding=bytesToHex(sha256(encoder.encode(JSON.stringify({stage,relays,commitments}))));
         let ticket:Publication|undefined,timer:ReturnType<typeof setTimeout>|undefined;
         try{
-          epoch.assertCurrent();current();await confirmTradeStage(`Publish the cached ${stage} messages`,s,
+          epoch.assertCurrent();current();if(stage==='accept')assertMakerAccept(s);await confirmTradeStage(`Publish the cached ${stage} messages`,s,
             `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`,epoch);
           epoch.assertCurrent();current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,epoch.signal);
-          epoch.assertCurrent();const now=current();cache.take(stage,frames,now);
-          ticket=Object.freeze({scope:epoch,binding,frames,until:Math.min(s.deadline,now+30),monoUntil:performance.now()+Math.min(30000,s.deadline*1000-clock())});
+          epoch.assertCurrent();const now=current();if(stage==='accept')assertMakerAccept(s);cache.take(stage,frames,now);
+          ticket=Object.freeze({stage,scope:epoch,binding,frames,until:Math.min(s.deadline,now+30),monoUntil:performance.now()+Math.min(30000,s.deadline*1000-clock())});
           activePublication=ticket;const admitted=ticket;
           timer=setTimeout(()=>{if(activePublication===admitted)void io.suspendForeground().catch(()=>{});},Math.max(0,Math.min(30000,admitted.until*1000-clock())));
           const results=await Promise.all(frames.map(async frame=>{
@@ -474,6 +539,7 @@ export async function createNativeMaker(input:unknown,relayUrls:readonly string[
   if(typeof discoveryRecipient!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(discoveryRecipient))return fail('arguments');
   let coordinator:NativeMakerCoordinator|undefined;
   await createJournal(input,true,(owner,s,cache)=>{
+    configureMakerPolicy(s,relays);
     coordinator=new NativeMakerCoordinator(owner,makerIo(s,cache,relays),discoveryRecipient);
   },cancelSignal);
   if(cancelSignal?.aborted){await coordinator?.close();return fail('canceled');}
@@ -760,10 +826,26 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
     try{
       foreground();s.checkOwner();
       const binding=continuationBinding()+(owned?bytesToHex(sha256(owned)):'');
-      await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s);s.checkOwner();
-      await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.',s.foregroundEpoch.capture().signal);s.checkOwner();
+      const foregroundScope=s.foregroundEpoch.capture();
+      await confirmTradeStage(owned?'Prepare the retained recovery checkpoint':'Prepare the matching Accept and proof messages',s,
+        !owned&&cache?'Read the selected WOW daemon height and retain it as this swap restore origin, then prepare the original encrypted Accept messages. No relay is contacted.':undefined,foregroundScope);
+      foregroundScope.assertCurrent();s.checkOwner();
+      await authorizeOperation('send',s.wallet,owned?'Prepare only the original swap recovery checkpoint. Funding remains disabled.':'Prepare the original swap messages. No relay will be contacted.',foregroundScope.signal);
+      foregroundScope.assertCurrent();s.checkOwner();
       const action=owned?'prepare-v5':'materialize-leader';
       s.beginStage(action,binding);
+      if(!owned&&cache){
+        const state=makerPolicyState(s),preview=retainedLeader.preview,reference=retainedLeader.reference;
+        const linked=state.leader;
+        if(linked&&(linked.reference!==reference||linked.session32!==preview.session32||linked.graphDigest32!==preview.graphDigest32
+          ||linked.operation32!==preview.reservation.operationId||linked.planDigest32!==preview.reservation.planDigest))return fail('capability');
+        state.leader??=Object.freeze({reference,session32:preview.session32,graphDigest32:preview.graphDigest32,
+          operation32:preview.reservation.operationId,planDigest32:preview.reservation.planDigest,validUntil:preview.validUntil});
+        const grant=s.captureMakerRead(action,binding),tip=await readMakerWowTip(s,grant);const now=grant.assertCurrent();
+        if(state.origin){if(state.origin.leader!==state.leader)return fail('capability');assertMakerOrigin(state.origin.tip,tip,state.lastTip);}
+        else state.origin=Object.freeze({tip,leader:state.leader,observedAt:now});
+        state.lastTip=tip;grant.assertCurrent();assertMakerAccept(s);
+      }
       const raw=owned?await actor.prepareLeaderRecovery!(owned):await actor.materializeLeader!();
       const result=continuationResult(raw,retainedLeader.preview,s.assertStage(action,binding),owned!==undefined);
       const exposedAt=s.assertStage(action,binding);
@@ -775,9 +857,36 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           semanticDeadline:Math.min(peerDeadline!,result.validUntil,frame.validUntil)})));
       }
       return result;
-    }catch(error){s.dispose();throw refusal(error);}
+    }catch(error){s.dispose();throw makerPolicyFailure(error);}
     finally{s.endStage();busy=false;}
   };
+  const prepareFundedPolicy=async(policyJson:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>=>{
+        if(busy||s.settlementTransferred)return fail('busy');busy=true;let capability:object|undefined,acquired:NativeSettlement|undefined,wrapped:OwnedSettlementHandle|undefined;
+        try{
+          foreground();s.checkOwner();const policy=validateSettlementPolicy(policyJson);
+          if(policy.wowDestination!==s.wallet.addresses.wow)return fail('arguments');
+          if(cache){const state=makerPolicyState(s);assertMakerAccept(s);
+            if(relayUrls!==state.relays||policy.wowRestoreOrigin!==String(state.origin!.tip))return fail('capability');}
+          const relays=settlementRelaySelection(relayUrls);
+          const preview=settlementPreparationPreview(actor.previewFundedLeader!(policyJson));
+          const foregroundScope=s.foregroundEpoch.capture();
+          await confirmSettlementPreparation(s,policyJson,relays);foregroundScope.assertCurrent();s.checkOwner();
+          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',foregroundScope.signal);foregroundScope.assertCurrent();s.checkOwner();
+          s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
+          capability=Object.freeze({type:'foreground-leader-settlement-preparation'});
+          settlementPreparations.set(capability,{session:s,policyJson,preview});
+          acquired=await actor.prepareFundedLeader!(capability);s.assertStage('prepare-funded-leader',preview.stageBinding32);
+          const host=s.settlementHost??fail('capability');
+          wrapped=ownedSettlement(acquired,host,s);
+          s.assertStage('prepare-funded-leader',preview.stageBinding32);
+          if(s.assertStage('prepare-funded-leader',preview.stageBinding32)>=Number(uint(policy.fundingValidUntil)))return fail('clock');
+          s.settlementTransferred=true;acquired=undefined;return wrapped;
+        }catch(error){
+          await retireSettlementPreparation(s,acquired,wrapped);
+          throw cache?makerPolicyFailure(error):refusal(error);
+        }
+        finally{if(capability)settlementPreparations.delete(capability);s.endStage();busy=false;}
+      };
   const continuation=s.trade&&typeof actor.completeInitialLeader==='function'&&typeof actor.materializeLeader==='function'&&typeof actor.prepareLeaderRecovery==='function'?{
     ...(s.catalog?{openExistingRecoveryCatalog:async()=>{
       if(busy)return fail('busy');busy=true;
@@ -809,35 +918,33 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           await s.settlementStore!.enroll();s.assertStage('enroll-settlement',binding);
         }finally{s.endStage();busy=false;}
       },
-      prepareFundedLeader:async(policyJson:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>=>{
-        if(busy||s.settlementTransferred)return fail('busy');busy=true;let capability:object|undefined,acquired:NativeSettlement|undefined,wrapped:OwnedSettlementHandle|undefined;
+      prepareFundedLeader:(policyJson:string,relayUrls:readonly string[])=>cache?Promise.reject(new ProtocolOwnerRefusal('capability')):prepareFundedPolicy(policyJson,relayUrls),
+      ...(cache?{prepareMakerSettlement:async(maxWowSweepFeeAtoms:string,relayUrls:readonly string[]):Promise<OwnedSettlementHandle>=>{
+        if(busy||s.settlementTransferred)return fail('busy');
+        const state=makerPolicyState(s);assertMakerAccept(s);
+        if(relayUrls!==state.relays||!state.leader||!state.origin)return fail('capability');
+        const maximum=makerSweepFeeCap(maxWowSweepFeeAtoms,p.amount_to);busy=true;let policyJson:string;
         try{
-          foreground();s.checkOwner();const policy=validateSettlementPolicy(policyJson);
-          if(policy.wowDestination!==s.wallet.addresses.wow)return fail('arguments');
-          const relays=settlementRelaySelection(relayUrls);
-          const preview=settlementPreparationPreview(actor.previewFundedLeader!(policyJson));
-          await confirmSettlementPreparation(s,policyJson,relays);s.checkOwner();
-          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',s.foregroundEpoch.capture().signal);s.checkOwner();
-          s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
-          capability=Object.freeze({type:'foreground-leader-settlement-preparation'});
-          settlementPreparations.set(capability,{session:s,policyJson,preview});
-          acquired=await actor.prepareFundedLeader!(capability);s.assertStage('prepare-funded-leader',preview.stageBinding32);
-          const host=s.settlementHost??fail('capability');
-          wrapped=ownedSettlement(acquired,host,s);
-          s.assertStage('prepare-funded-leader',preview.stageBinding32);
-          s.settlementTransferred=true;acquired=undefined;return wrapped;
-        }catch(error){
-          s.dispose();
-          if(wrapped){await wrapped.close();}
-          else{
-            const native=acquired;
-            await Promise.allSettled([Promise.resolve().then(()=>native?.close()).finally(()=>native?.free()),
-              s.settlementHost?closeLeaderSettlement(s.settlementHost):s.settlementStore?.close()]);
-          }
-          throw refusal(error);
-        }
-        finally{if(capability)settlementPreparations.delete(capability);s.endStage();busy=false;}
-      },
+          await s.drain();s.checkOwner();const foregroundScope=s.foregroundEpoch.capture();
+          await confirmTradeStage('Read the WOW sweep fee quote',s,
+            'Contact the selected WOW service using this wallet address and private view credential to read fee rates. Owned outputs are not selected or spent. Maximum sweep fee: '+amount(maximum,11)+' WOW.',foregroundScope);
+          foregroundScope.assertCurrent();s.checkOwner();
+          await authorizeOperation('send',s.wallet,'Read the selected WOW fee quote for this exact maker swap.',foregroundScope.signal);
+          foregroundScope.assertCurrent();s.checkOwner();
+          const binding=bytesToHex(sha256(concatBytes(d('Smirk/native-maker/fee-quote/v1'),encoder.encode(state.leader.session32),encoder.encode(state.leader.graphDigest32),encoder.encode(maximum))));
+          s.beginStage('maker-fee-quote',binding);s.consumeStage('maker-fee-quote',binding);
+          const grant=s.captureMakerRead('maker-fee-quote',binding),tip=await readMakerWowTip(s,grant);grant.assertCurrent();
+          assertMakerOrigin(state.origin.tip,tip,state.lastTip);
+          const quote=await readMakerWowQuote(s,grant);const now=grant.assertCurrent();
+          policyJson=makerSettlementPolicy({destination:state.wowAddress,maxFeeAtoms:maximum,amountWowAtoms:p.amount_to,
+            feePerWeight:quote.feePerWeight,feeMask:quote.feeMask,restoreOrigin:state.origin.tip,currentTip:tip,
+            nowSeconds:now,ownerDeadlineSeconds:s.deadline,peerDeadlineSeconds:state.leader.validUntil,
+            ...(s.walletExpiryMs===undefined?{}:{originalWalletExpiryMs:s.walletExpiryMs})});
+          state.lastTip=tip;grant.assertCurrent();assertMakerAccept(s);
+        }catch(error){throw makerPolicyFailure(error);}
+        finally{s.endStage();busy=false;}
+        return prepareFundedPolicy(policyJson,relayUrls);
+      }}:{}),
     }:{}),
     materializeLeader:()=>continueLeader() as Promise<OwnedLeaderMessages>,
     prepareLeaderRecovery:(frame:Uint8Array)=>continueLeader(frame) as Promise<OwnedLeaderRecovery>,
@@ -1258,7 +1365,7 @@ function settlementMetadata(text:string):SettlementMetadata {
   return value as unknown as SettlementMetadata;
 }
 function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal):OwnedSettlementHandle {
-  const expected=settlementMetadata(native.metadata());let busy=false,closed=false,closing:Promise<void>|undefined;
+  const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   const own=<T,>(work:()=>Promise<T>):Promise<T>=>{
     const task=Promise.resolve().then(()=>{if(closed)return fail('wallet');return work();});
@@ -1291,7 +1398,11 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);
       const result=await execute(capability);active.assertStage(action,binding);return result;
     }catch(error){throw refusal(error);}
-    finally{session?.endStage();session?.dispose();try{await session?.drain();}finally{if(session)activeSessions.delete(session);busy=false;}}
+    finally{
+      let failed=false;try{session?.endStage();}catch{failed=true;}try{session?.dispose();}catch{failed=true;}
+      try{await session?.drain();}catch{failed=true;}finally{if(session)activeSessions.delete(session);busy=false;}
+      if(failed){retirementFailed=true;return fail('retirement');}
+    }
   };
   const refreshForFunding=async(session:Session,capsule:string)=>{
     const watch=plain(JSON.parse(native.previewAction('register-wow-watch')),['schema','session32','capsuleDigest32','action','bindingDigest32','fundingReady']);
@@ -1301,21 +1412,32 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     await native.registerWowWatch(capability);session.assertStage('fund-lock',capsule);
   };
   function closeOwned():Promise<void>{
-      if(closing)return closing;
-      let resolve!:()=>void,reject!:(error:unknown)=>void;
-      closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
-      closed=true;walletSignal.removeEventListener('abort',onWalletLock);cancelSignal?.removeEventListener('abort',onWalletLock);original.dispose();for(const session of activeSessions)session.dispose();
-      let nativeDrain:Promise<unknown>;try{nativeDrain=Promise.resolve(native.close());}catch(error){nativeDrain=Promise.reject(error);}
-      const cleanup=[nativeDrain,original.releaseLedger(),
-        ...[...activeSessions].map(session=>session.releaseLedger())];
-      void (async()=>{
-        const results=await Promise.allSettled([...cleanup,...operations]);
-        const late=await Promise.allSettled([...activeSessions].map(session=>session.drain()));
-        const failed=[...results.slice(0,cleanup.length),...late].find(result=>result.status==='rejected');
-        if(failed?.status==='rejected')throw failed.reason;
-      })().finally(()=>native.free()).then(resolve,reject);
-      return closing;
+    if(closing)return closing;
+    let resolve!:()=>void,reject!:(error:unknown)=>void;
+    closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
+    closed=true;let failed=false;
+    const synchronous=(work:()=>void)=>{try{work();}catch{failed=true;}};
+    synchronous(()=>walletSignal.removeEventListener('abort',onWalletLock));
+    synchronous(()=>cancelSignal?.removeEventListener('abort',onWalletLock));
+    synchronous(()=>original.dispose());for(const session of activeSessions)synchronous(()=>session.dispose());
+    const cleanup:Promise<unknown>[]=[];
+    const attempt=(work:()=>unknown)=>{try{cleanup.push(Promise.resolve(work()));}catch(error){cleanup.push(Promise.reject(error));}};
+    attempt(()=>native.close());attempt(()=>original.releaseLedger());
+    for(const session of activeSessions)attempt(()=>session.releaseLedger());
+    attempt(()=>closeLeaderSettlement(host));
+    void (async()=>{
+      const results=await Promise.allSettled([...cleanup,...operations]);
+      failed ||= results.slice(0,cleanup.length).some(result=>result.status==='rejected');
+      const late:Promise<unknown>[]=[];
+      const drain=(session:Session)=>{try{late.push(Promise.resolve(session.drain()));}catch(error){late.push(Promise.reject(error));}};
+      drain(original);for(const session of activeSessions)drain(session);
+      const drained=await Promise.allSettled(late);failed ||= retirementFailed||drained.some(result=>result.status==='rejected');
+      try{native.free();}catch{failed=true;}
+      if(failed)return fail('retirement');
+    })().then(resolve,reject);
+    return closing;
   }
+
   const walletSignal=walletKeystore.captureSessionSignal(original.wallet);
   const onWalletLock=()=>{void closeOwned().catch(()=>{});};
   if(walletSignal.aborted)return fail('wallet');
@@ -1334,6 +1456,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return own(()=>run(action[kind],cap=>native.dispatchPreparedRecovery(cap,kind,retry)));
     },
     fundLock:()=>own(async()=>{
+      if(original.makerPolicy)assertMakerInitialFundingAdmission();
       if(busy||closed)return fail('busy');if(!canFund)return fail('capability');busy=true;
       try{
         const metadata=current(),funding=previewLeaderFunding(host);foreground();const now=BigInt(original.checkOwner());

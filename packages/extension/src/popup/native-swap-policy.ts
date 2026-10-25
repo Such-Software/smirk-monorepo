@@ -1,5 +1,6 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration } from '@smirk/internal/native-swap-product-config';
+import type { NativeSwapSettlementActionName } from '@smirk/ui';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
 
 export interface NativeSwapSourcePolicy {
@@ -7,6 +8,8 @@ export interface NativeSwapSourcePolicy {
   readonly makerAuthoring: 'available' | 'unavailable';
   readonly takerAuthoring: 'unavailable';
   readonly funding: 'unavailable';
+  readonly settlementPreparation:'available'|'unavailable';
+  readonly settlementActions:readonly NativeSwapSettlementActionName[];
   readonly historicalRecovery: 'available' | 'unavailable';
   readonly makerReason: 'product-unavailable' | 'installation-unavailable' | null;
 }
@@ -15,7 +18,9 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const productAvailable = configuration.enabled;
   const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
   return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
-    takerAuthoring: 'unavailable', funding: 'unavailable',
+    takerAuthoring: 'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
+    // Complete backup/restore, inventory, monitor and case admission are still missing.
+    settlementActions:Object.freeze([]),
     historicalRecovery: productAvailable ? 'available' : 'unavailable',
     makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
 }

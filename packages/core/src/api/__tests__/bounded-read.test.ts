@@ -185,3 +185,18 @@ test('Scoped social lookup and funding methods are single bounded attempts and r
     }
   }, async () => { calls++; return response([bytes('{"error":"synthetic refusal"}')], 503); });
 });
+
+test('bounded selected-chain heights refuse redirects and caching while legacy GET options stay unchanged',async()=>{
+  const {SmirkApi}=await import('../index');
+  const client=new SmirkApi('https://public-test.invalid'),calls:RequestInit[]=[],controller=new AbortController();
+  await fakeFetch(async()=>{
+    const bounded=await client.getBlockchainHeights(options(controller));assert.equal(bounded.data?.wow,201);
+    const legacy=await client.getBlockchainHeights();assert.equal(legacy.data?.wow,201);
+  },async(url,init)=>{
+    assert.equal(String(url),'https://public-test.invalid/wallet/heights');calls.push(init!);
+    return response([bytes('{"btc":null,"ltc":null,"xmr":null,"wow":201,"grin":null}')]);
+  });
+  assert.equal(calls[0]!.method,'GET');assert.equal(calls[0]!.redirect,'error');assert.equal(calls[0]!.cache,'no-store');
+  assert.notEqual(calls[0]!.signal,controller.signal);assert.equal('boundedRead' in calls[0]!,false);
+  assert.equal(calls[1]!.method,'GET');assert.equal(calls[1]!.redirect,undefined);assert.equal(calls[1]!.cache,undefined);
+});

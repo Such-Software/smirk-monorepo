@@ -28,6 +28,7 @@ test('normal source policy remains closed without startup I/O or caller activati
     assert.equal(expected.productAvailable, false); assert.equal(expected.makerAuthoring, 'unavailable');
     assert.equal(expected.takerAuthoring, 'unavailable'); assert.equal(expected.funding, 'unavailable');
     assert.equal(expected.historicalRecovery, 'unavailable');
+    assert.equal(expected.settlementPreparation,'unavailable');assert.deepEqual(expected.settlementActions,[]);assert(Object.isFrozen(expected.settlementActions));
     assert.deepEqual(module.readNativeSwapSourcePolicy({ enabled: true, approved: true, installationEnabled: true }), expected);
     assert.equal(Object.isFrozen(expected), true); assert.equal(calls, 0);
   } finally {
