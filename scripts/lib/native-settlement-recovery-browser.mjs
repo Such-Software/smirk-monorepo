@@ -123,7 +123,7 @@ async function portFile(profile) {
 function chromiumArguments(profile, extension) {
   return ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-extensions-with-background-pages', '--disable-component-update', '--disable-sync',
     '--password-store=basic', '--use-mock-keychain', `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-    `--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', 'about:blank'];
+    `--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-startup-window'];
 }
 function withPrivateSpawn(work) {
   const previous = process.umask(0o077);
@@ -239,15 +239,17 @@ function admittedAsset(state, phase, url, navigation) {
 async function preparePage(state, phase) {
   const context = phase.browser.contexts(); if (context.length !== 1) throw failure('context');
   const owned = context[0]; phase.context = owned; owned.setDefaultTimeout(START_MS);
+  if (owned.pages().length) throw failure('initial-pages');
   await tracked(phase, () => owned.route('**/*', route => {
     const request = route.request();
     if (admittedAsset(state, phase, request.url(), request.isNavigationRequest())) return route.continue();
     phase.denied++; return route.abort();
   })); current(state, phase);
   await tracked(phase, () => owned.routeWebSocket('**/*', route => { phase.denied++; route.close(); })); current(state, phase);
-  const existing = owned.pages(); if (existing.some(page => page.url() !== 'about:blank')) throw failure('initial-navigation');
-  const page = existing[0] ?? await tracked(phase, () => owned.newPage()); current(state, phase);
-  if (existing.length > 1) throw failure('initial-pages');
+  if (owned.pages().length) throw failure('initial-pages');
+  const page = await tracked(phase, () => owned.newPage()); current(state, phase);
+  const pages = owned.pages();
+  if (pages.length !== 1 || pages[0] !== page || page.url() !== 'about:blank') throw failure('initial-pages');
   const violate = () => { phase.violation = true; state.failed = true; void settlePhase(state, phase); };
   owned.on('page', other => { if (other !== page) { void tracked(phase, () => other.close()).catch(() => {}); violate(); } });
   page.on('framenavigated', frame => { if (frame !== page.mainFrame() || !['about:blank', phase.pageUrl].includes(frame.url())) violate(); });
@@ -273,7 +275,8 @@ async function preparePage(state, phase) {
       catch (error) { if (phase.closing) phase.cleanupErrors.push(error); throw error; }
     }
   }); current(state, phase);
-  if (page.url() !== phase.pageUrl || phase.violation) throw failure('navigation');
+  const finalPages = owned.pages();
+  if (finalPages.length !== 1 || finalPages[0] !== page || page.url() !== phase.pageUrl || phase.violation) throw failure('navigation');
   return page;
 }
 async function runPhase(state, name, work, observeTerminal) {

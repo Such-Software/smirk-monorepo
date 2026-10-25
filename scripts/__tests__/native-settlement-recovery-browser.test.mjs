@@ -42,16 +42,24 @@ function model(api) {
       assert.equal(evaluate('hidden', true), false); assert.equal(evaluate('visible', false), false); assert.equal(evaluate('visible', true), true);
       state.readinessEntered = true; if (state.readinessGate) await state.readinessGate.promise;
       if (state.readinessReject) throw Error('PRIVATE_CANARY readiness');
-      return { dispose: async () => { state.disposeEntered = true; state.disposed = (state.disposed ?? 0) + 1;
+      return { dispose: async () => { state.disposeEntered = true; state.disposed = (state.disposed ?? 0) + 1; state.onDispose?.();
         if (state.disposeGate) await state.disposeGate.promise;
         if (state.disposeReject) throw Error('PRIVATE_CANARY handle disposal');
       } };
     };
-    page.close = async () => {};
+    page.close = async () => { state.pageCloseCalls = (state.pageCloseCalls ?? 0) + 1; };
     const context = new EventEmitter(); context.setDefaultTimeout = () => {};
-    context.route = async (_all, handler) => { state.http = handler; };
-    context.routeWebSocket = async (_all, handler) => { state.ws = handler; };
-    context.pages = () => [page]; context.serviceWorkers = () => Array.from({ length: state.workers }, (_item, index) => ({
+    state.pages = (state.initialUrls ?? []).map(value => ({ url: () => value, close: async () => { state.pageCloseCalls = (state.pageCloseCalls ?? 0) + 1; } }));
+    state.startupSteps = [];
+    context.route = async (_all, handler) => { state.http = handler; state.startupSteps.push('http'); state.onHttpRoute?.(); };
+    context.routeWebSocket = async (_all, handler) => { state.ws = handler; state.startupSteps.push('ws'); state.onWsRoute?.(); };
+    context.newPage = async () => {
+      assert.ok(state.http && state.ws, 'both application denial routes must precede owned page creation');
+      state.newPageCalls = (state.newPageCalls ?? 0) + 1; state.startupSteps.push('new-page');
+      if (state.newPageGate) await state.newPageGate.promise;
+      state.pages.push(page); state.onNewPage?.(); return page;
+    };
+    context.pages = () => [...state.pages]; context.serviceWorkers = () => Array.from({ length: state.workers }, (_item, index) => ({
       url: () => index ? `chrome-extension://${'p'.repeat(32)}/thunk.js` : `chrome-extension://${state.extensionId}/recovery-identity.js`,
       evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }));
     let connected = true;
@@ -443,4 +451,65 @@ test('late readiness handle is disposed before close resolves and its disposal f
       if (reject) await assert.rejects(owner.close(), safeRefusal);
     }
   } finally { await f.close(); }
+});
+
+
+test('controlled startup has no positional URL and creates one page only after both denial routes', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    const receipt = await owner.runPhase('import', async ({ page }) => {
+      assert.equal(m.state.newPageCalls, 1); assert.deepEqual(m.state.startupSteps, ['http', 'ws', 'new-page']);
+      assert.deepEqual(m.state.pages, [page]);
+    }, m.observe);
+    assert.equal(receipt.ok, true);
+    const args = m.state.spawns[0]; assert.ok(args.includes('--no-startup-window'));
+    assert.ok(args.every(arg => arg.startsWith('--'))); assert.ok(args.includes('--headless=new'));
+    assert.ok(!args.some(arg => /no-sandbox|disable-extensions$/.test(arg))); await owner.close();
+  } finally { await f.close(); }
+});
+
+test('any initial page refuses without creating or closing a tab to force admission', async () => {
+  const f = await privateSource();
+  try {
+    for (const initialUrls of [['about:blank'], ['https://example.invalid/'], ['about:blank', 'about:blank']]) {
+      const m = model(f.api); m.state.initialUrls = initialUrls; let entered = false;
+      const owner = await f.api.__create(m.options, m.ops);
+      await assert.rejects(owner.runPhase('import', async () => { entered = true; }, m.observe), safeRefusal);
+      assert.equal(entered, false); assert.equal(m.state.newPageCalls ?? 0, 0); assert.equal(m.state.pageCloseCalls ?? 0, 0);
+      assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.receipts[0].profile.retained, true);
+      await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal); await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+test('a page appearing during denial setup or a nonsole acquired page refuses before entry', async () => {
+  const f = await privateSource();
+  try {
+    for (const where of ['during-routes', 'extra-created', 'foreign-return', 'before-entry']) {
+      const m = model(f.api); let entered = false; const extra = { url: () => 'about:blank' };
+      if (where === 'during-routes') m.state.onWsRoute = () => { m.state.pages.push(extra); };
+      if (where === 'extra-created') m.state.onNewPage = () => { m.state.pages.push(extra); };
+      if (where === 'foreign-return') m.state.onNewPage = () => { m.state.pages = [extra]; };
+      if (where === 'before-entry') m.state.onDispose = () => { m.state.pages.push(extra); };
+      const owner = await f.api.__create(m.options, m.ops);
+      await assert.rejects(owner.runPhase('import', async () => { entered = true; }, m.observe), safeRefusal);
+      assert.equal(entered, false); assert.equal(m.state.newPageCalls ?? 0, where === 'during-routes' ? 0 : 1);
+      assert.equal(m.state.pageCloseCalls ?? 0, 0); assert.equal(m.state.receipts[0].ok, false); await owner.close();
+    }
+  } finally { await f.close(); }
+});
+
+
+test('late owned page creation remains joined through close without entering recovery', async () => {
+  const f = await privateSource(), m = model(f.api), gate = deferred(); let entered = false;
+  try {
+    m.state.newPageGate = gate; const owner = await f.api.__create(m.options, m.ops);
+    const run = assert.rejects(owner.runPhase('import', async () => { entered = true; }, m.observe), safeRefusal);
+    await until(() => m.state.newPageCalls === 1); let closed = false; const closing = owner.close().then(() => { closed = true; });
+    await turn(); assert.equal(closed, false); assert.ok(m.state.interrupt); assert.equal(entered, false);
+    gate.resolve(); await closing; await run;
+    assert.equal(m.state.page.url(), 'about:blank'); assert.equal(m.state.activationEntered, undefined);
+    assert.equal(m.state.receipts[0].pendingTasks, 0); assert.equal(m.state.receipts[0].ok, false); assert.equal(m.state.interrupt, null);
+  } finally { gate.resolve(); await f.close(); }
 });
