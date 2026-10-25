@@ -15,7 +15,7 @@ test('public handoff binds wallet, backend dialect and saved choice revision and
  const encoded = JSON.stringify(intent()); assert.equal(readNativeSwapIntent(encoded, context, now).draft.sendLtc, '0.002');
  for (const changed of [{ ...context, fingerprint: 'different' }, { ...context, backendUrl: 'https://other.example.invalid/api/v1' }, { ...context, apiStyle: 'flat' }, { ...context, backendChosenAt: now - 500 }]) assert.throws(() => readNativeSwapIntent(encoded, changed, now));
  assert.throws(() => readNativeSwapIntent(encoded, context, now + 300000)); assert.throws(() => nativeSwapIntent({ ...intent(), expiresAtMs: now + 300001 }, now));
- for (const value of [{ ...intent(), password: 'forbidden-field' }, { ...intent(), action: 'fund-lock' }, { ...intent(), savedId: 'f'.repeat(64) }, { ...intent(), backendUrl: 'https://user:public-placeholder@backend.example.invalid/api/v1' }]) assert.throws(() => nativeSwapIntent(value, now));
+ for (const value of [{ ...intent(), password: 'forbidden-field' }, { ...intent(), action: 'fund-lock' }, { ...intent(), savedId: 'f'.repeat(64) }, { ...intent(), backendUrl: 'https://u:p@backend.example.invalid/api/v1' }]) assert.throws(() => nativeSwapIntent(value, now));
  assert.throws(() => readNativeSwapIntent(' '.repeat(8193), context, now));
 });
 test('manual fees and amounts use exact decimal conversions, never fixture defaults', () => {

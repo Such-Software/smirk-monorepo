@@ -341,7 +341,7 @@ test('real memory-backed WalletKeystore, production WASM, actual send producer a
         rmSync(directory, { recursive: true, force: true });
     }
 });
-test('real WOW producer signs a self-consistent fictional owned output, parser accepts class/fee, corrupted ownership/commitment refuse', async () => {
+test('real WOW producer signs a self-consistent fictional owned output, parser accepts class/fee, corrupted ownership/commitment refuse', async (t) => {
     const { ed25519 } = await import('@noble/curves/ed25519');
     const { keccak_256 } = await import('@noble/hashes/sha3');
     const { monero } = await import('@smirk/wasm');
@@ -428,6 +428,10 @@ test('real WOW producer signs a self-consistent fictional owned output, parser a
     api.setBaseUrl(BASE);
     api.setWalletApiStyle('namespaced');
     api.setAccessToken('PUBLIC-FAKE-SESSION');
+    // Node supplies no browser durability. This test explicitly models terminal
+    // ledger absence and Web Locks; production admission still runs unchanged.
+    const { prepareSyntheticWowSpendFixture } = await import('../../packages/extension/src/popup/__tests__/_wow-spend-fixture');
+    await prepareSyntheticWowSpendFixture(t);
     try {
         await refusedRealListing(runtime, wallet, p, { asset: 'wow', outputs: [{ ...output, height: 2 }], per_byte_fee: 1, fee_mask: 1, fork_version: 16 }, testGuard(p, publicLtcRows, [output]));
         const result = await runtime.send(wallet, { fromAssetId: 'wow', amountAtomic: 100000000000n, toAddress: wallet.addresses.wow, feeRateSatPerVb: 1.1, sweep: false }, new Set(), { mode: 'durable-required', review: p.operations[0]!.review, sink: transport.wrapSink(outbox) });
