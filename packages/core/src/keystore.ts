@@ -87,6 +87,7 @@ import { SettlementRefusal, settlementNamespace, settlementAad, validateSettleme
   type SettlementCodec, type SettlementRecord, type SettlementEnvelope } from './swaps/basicswap/settlement-record';
 const settlementCodecs = new WeakMap<SettlementCodec, UnlockedWallet>();
 import { readBackendConfig, BACKEND_CONFIG_KEY } from './api/backend-config';
+import { api } from './api';
 
 export interface WalletLtcLedgerCodec {
   readonly fingerprint:string; readonly namespace:string;
@@ -95,6 +96,22 @@ export interface WalletLtcLedgerCodec {
   open(value:WalletLtcLedgerEnvelope):WalletLtcLedgerSnapshot;
 }
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
+
+export interface NativeUnlockAdmission { readonly type: 'native-unlock-admission' }
+export class NativeUnlockRefusal extends Error {
+  constructor(readonly cause: 'admission' | 'canceled' | 'session' | 'backend' | 'clock') {
+    super(`Wallet unlock refused: ${cause}.`);
+  }
+}
+interface NativeUnlockState {
+  readonly owner: WalletKeystore;
+  readonly wallet: UnlockedWallet | null;
+  readonly generation: number;
+  assertBeforeInstall(): void;
+  assertSource(): void;
+  close(): void;
+}
+const nativeUnlockAdmissions = new WeakMap<NativeUnlockAdmission, NativeUnlockState>();
 
 const KEYSTORE_KEY = 'smirk_keystore_v1';
 
@@ -840,13 +857,15 @@ export class WalletKeystore {
     return this.sessionResources.signal;
   }
 
-  private revokeSessionResources(): void {
+  private revokeSessionResources(): AbortSignal {
     const previous = this.sessionResources;
     // Listeners cannot acquire another lease for the session being revoked.
     if (this.cached) clearUnlockedWallet(this.cached);
     this.cached = null;
-    this.sessionResources = new AbortController();
+    const next = new AbortController();
+    this.sessionResources = next;
     previous.abort();
+    return next.signal;
   }
 
   /** Capture before asynchronous session reads so a later lock invalidates them. */
@@ -927,6 +946,81 @@ export class WalletKeystore {
     this.cached = wallet;
     ltcWalletOwners.set(wallet, this);
     return wallet;
+  }
+
+  /** One explicit native unlock attempt, bound to the original session and backend. */
+  captureNativeUnlockAdmission(signal: AbortSignal): NativeUnlockAdmission {
+    if (!(signal instanceof AbortSignal) || signal.aborted) throw new NativeUnlockRefusal('canceled');
+    const expectedWallet = this.cached;
+    if (expectedWallet) this.assertUnlockedWallet(expectedWallet);
+    const generation = this.lockGeneration, resources = this.sessionResources.signal;
+    const backendEpoch = api.getBackendGeneration(), url = api.getBaseUrl(), style = api.getWalletApiStyle();
+    const started = Date.now(), monoStarted = performance.now(), originalExpiry = expectedWallet?.sessionExpiresAtMs;
+    let last = started, monoLast = monoStarted, closed = false, revoked = false;
+    if (!Number.isSafeInteger(generation) || !Number.isSafeInteger(backendEpoch)
+      || !Number.isSafeInteger(started) || started < 0 || !Number.isFinite(monoStarted)
+      || (originalExpiry !== undefined && (!Number.isSafeInteger(originalExpiry) || originalExpiry <= started)))
+      throw new NativeUnlockRefusal('clock');
+    const unsubscribe = this.storage.subscribe(key => { if (key === KEYSTORE_KEY || key === BACKEND_CONFIG_KEY) revoked = true; });
+    const abort = () => { revoked = true; close(); };
+    const timer = setTimeout(abort, 30000);
+    const close = () => {
+      if (closed) return; closed = true; clearTimeout(timer);
+      try { unsubscribe(); } finally { signal.removeEventListener('abort', abort); }
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    const assertSource = () => {
+      if (revoked || signal.aborted) throw new NativeUnlockRefusal('canceled');
+      const now = Date.now(), mono = performance.now();
+      if (!Number.isSafeInteger(now) || now < last || now - started >= 30000 || !Number.isFinite(mono) || mono < monoLast
+        || mono - monoStarted >= 30000 || (originalExpiry !== undefined && (now >= originalExpiry || mono - monoStarted >= originalExpiry - started))) {
+        revoked = true; throw new NativeUnlockRefusal('clock');
+      }
+      last = now; monoLast = mono;
+      if (api.getBackendGeneration() !== backendEpoch || api.getBaseUrl() !== url || api.getWalletApiStyle() !== style) {
+        revoked = true; throw new NativeUnlockRefusal('backend');
+      }
+      if (generation !== this.lockGeneration) { revoked = true; throw new NativeUnlockRefusal('session'); }
+    };
+    const assertBeforeInstall = () => {
+      assertSource();
+      if (this.cached !== expectedWallet || this.sessionResources.signal !== resources || resources.aborted) {
+        revoked = true; throw new NativeUnlockRefusal('session');
+      }
+      if (expectedWallet) this.assertUnlockedWallet(expectedWallet);
+    };
+    try {
+      assertBeforeInstall();
+      const admission: NativeUnlockAdmission = Object.freeze({ type: 'native-unlock-admission' });
+      nativeUnlockAdmissions.set(admission, { owner: this, wallet: expectedWallet, generation, assertBeforeInstall, assertSource, close });
+      return admission;
+    } catch (error) { close(); throw error; }
+  }
+
+  /** Refuse stale decrypted material before it can replace a newer wallet session. */
+  async unlockForNative(password: string, admission: NativeUnlockAdmission): Promise<UnlockedWallet> {
+    const state = admission && typeof admission === 'object' ? nativeUnlockAdmissions.get(admission) : undefined;
+    if (!state || state.owner !== this) throw new NativeUnlockRefusal('admission');
+    nativeUnlockAdmissions.delete(admission);
+    let wallet: UnlockedWallet | undefined, installed = false;
+    try {
+      state.assertBeforeInstall();
+      const stored = await this.loadKeystore(); state.assertBeforeInstall();
+      if (!stored || state.wallet && stored.fingerprint !== state.wallet.fingerprint) throw new NativeUnlockRefusal('session');
+      wallet = await unlockKeystore(stored, password); state.assertBeforeInstall();
+      // Observer retirement must succeed before changing the live wallet.
+      state.close(); state.assertBeforeInstall();
+      const nextResources = this.revokeSessionResources();
+      state.assertSource();
+      // Abort listeners run synchronously and may install or lock another session.
+      if (this.cached !== null || this.sessionResources.signal !== nextResources || nextResources.aborted
+        || this.lockGeneration !== state.generation) throw new NativeUnlockRefusal('session');
+      this.cached = wallet; ltcWalletOwners.set(wallet, this); installed = true;
+      return wallet;
+    } finally {
+      try { state.close(); }
+      finally { if (wallet && !installed) clearUnlockedWallet(wallet); }
+    }
   }
 
   /** Decrypt the on-disk keystore and cache the result in memory. */
