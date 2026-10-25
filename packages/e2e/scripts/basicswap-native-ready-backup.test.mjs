@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, validateReadyBackupDiagnostic, main } from './basicswap-native-ready-backup.mjs';
+import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, validateReadyBackupDiagnostic, READY_BACKUP_RUN_SCOPE, main } from './basicswap-native-ready-backup.mjs';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = '/owned/worktree';
 const args = out => ['--admission', root + '/admission.json', '--admission-sha', hash('public admission'), '--peer-pkg', root + '/peer', '--wallet-pkg', root + '/wallet', '--out', out, '--browser', 'chromium'];
@@ -184,4 +184,50 @@ test('synthetic timing refuses expired, too-short, fractional, nonfinite and ove
   for (const value of [NaN,Infinity,-1,now+0.5,Number.MAX_SAFE_INTEGER,Math.floor(Number.MAX_SAFE_INTEGER/1000)]) assert.throws(()=>readyBackupSyntheticTiming(value));
   for (const value of [NaN,Infinity,-1,0,(now+840)*1000+0.5,Number.MAX_SAFE_INTEGER+1,(now-1)*1000,(now+839)*1000+999]) assert.throws(()=>readyBackupSyntheticTiming(now,value));
   assert.equal(readyBackupSyntheticTiming(now,(now+840)*1000).timeValid,720);
+});
+
+test('actual fixture guard branding projects only known local failures, never caller labels or copies', async () => {
+  const { approveReadyBackupOperation, projectReadyBackupRefusal } = await fixtureHelper(), original = globalThis.document;
+  let finish; const operation = new Promise(resolve => { finish = resolve; });
+  const button = { click() { throw new Error('Unexpected test click'); }, closest: () => ({ querySelector: () => ({ textContent:'Fixed' }) }) };
+  globalThis.document = { querySelector(selector) { return selector.includes('protocol-stage-confirm') || selector.includes('settlement-approve') ? button : null; } };
+  let failure;
+  try { await approveReadyBackupOperation(operation,'',[{control:'protocol-stage-confirm',title:'Fixed',passwordDescription:'Fixed'}]); } catch (error) { failure=error; }
+  finally { globalThis.document=original; finish(); }
+  const safe=projectReadyBackupRefusal(failure); assert.equal(safe.cause,'fixture-guard:unexpected-confirmation'); assert.equal(safe.causeDigest32,null);
+  for (const value of [new Error('archive-association'),Object.assign(new Error('Withheld'),{cause:'fixture-guard:archive-association'}),{cause:safe.cause},{...failure}])
+    assert.deepEqual(projectReadyBackupRefusal(value),{cause:'unknown-refusal',causeDigest32:null});
+  let invoked=false; const accessor={};Object.defineProperty(accessor,'cause',{get(){invoked=true;throw new Error('Withheld');}});
+  assert.deepEqual(projectReadyBackupRefusal(accessor),{cause:'unknown-refusal',causeDigest32:null});assert.equal(invoked,false);
+});
+test('export report accepts only declared guard labels and fixed export subphases', () => {
+  for(const phase of ['export-request','export-returned','archive-open','archive-association','archive-source','archive-final']) {
+    const safe=validateReadyBackupDiagnostic({phase,cause:'fixture-guard:archive-association',causeDigest32:null});assert.equal(safe.phase,phase);
+  }
+  assert.throws(()=>validateReadyBackupDiagnostic({phase:'archive-open',cause:'fixture-guard:arbitrary-caller-label',causeDigest32:null}));
+  assert.throws(()=>validateReadyBackupDiagnostic({phase:'arbitrary-export-phase',cause:'fixture-guard:archive-association',causeDigest32:null}));
+  assert.throws(()=>validateReadyBackupDiagnostic({phase:'archive-open',cause:'fixture-guard:archive-association',causeDigest32:hash('not applicable')}));
+});
+
+test('exact owning backup refusal class has only finite static cause projection', async () => {
+  const { register } = await import('tsx/esm/api');
+  const loader=register({namespace:'ready-backup-owning-refusal-test'});
+  try {
+  const { projectReadyBackupRefusal } = await loader.import(new URL('../fixtures/native-ready-backup.ts',import.meta.url).href,import.meta.url);
+  const { NativeSettlementBackupRefusal } = await loader.import(new URL('../../core/dist/swaps/basicswap/settlement-backup.js',import.meta.url).href,import.meta.url);
+  const actual=new NativeSettlementBackupRefusal('association');
+  assert.deepEqual(projectReadyBackupRefusal(actual),{cause:'backup-record:association',causeDigest32:null});
+  assert.equal(validateReadyBackupDiagnostic({phase:'archive-open',cause:'backup-record:authentication',causeDigest32:null}).cause,'backup-record:authentication');
+  for(const value of [new NativeSettlementBackupRefusal('arbitrary_private_cause'),Object.assign(new Error('Withheld'),{cause:'association'}),{cause:'association'}])
+    assert.deepEqual(projectReadyBackupRefusal(value),{cause:'unknown-refusal',causeDigest32:null});
+  let invoked=false;Object.defineProperty(actual,'cause',{get(){invoked=true;throw new Error('Withheld');}});
+  assert.deepEqual(projectReadyBackupRefusal(actual),{cause:'unknown-refusal',causeDigest32:null});assert.equal(invoked,false);
+  assert.throws(()=>validateReadyBackupDiagnostic({phase:'archive-open',cause:'backup-record:arbitrary_private_cause',causeDigest32:null}));
+  } finally { await loader.unregister(); }
+});
+
+test('failed attempt scope never independently claims archive authentication', async () => {
+  let written; const primary=new Error('Public inert refusal');
+  await assert.rejects(finalizeReadyBackupReport({status:'failed',result:null,scope:READY_BACKUP_RUN_SCOPE},[{stage:'primary',error:primary}],async report=>{written=report;}));
+  assert.equal(written.scope.archiveAuthenticationClaim,false);assert.equal(written.result,null);assert.ok(Object.isFrozen(written.scope));
 });
