@@ -2,7 +2,9 @@
 import '../../extension/src/popup/styles.css';
 import { initialize } from '@smirk/wasm';
 import { api, generateMnemonicPhrase, writeBackendConfig } from '@smirk/core';
+import { installPublicAmountObserver } from './native-public-amount-observer.mjs';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
+let publicAmounts: ReturnType<typeof installPublicAmountObserver> | undefined;
 let walletSigns = 0, publicWritesCompleted = 0, publicTabRequests = 0, publicWriteEpochChanged = false;
 let phase = 'setup', initializations = 0, preparations = 0, frees = 0, observedAcquisitions = 0;
 let holdKeystore = false, holdClose = false, observeAcquisitions = false, nativeUnlockInFlight = 0, nativeUnlocks = 0, nativePermits = 0;
@@ -34,7 +36,7 @@ function chromeAdapter() {
   },
   async set(values: Record<string, unknown>) {
    for (const [key, value] of Object.entries(values)) {
-    if (key === publicKey) { const before = api.getBackendGeneration(); await control('/fixture/public-session', value); publicWriteEpochChanged = api.getBackendGeneration() !== before; publicWritesCompleted++; }
+    if (key === publicKey) { publicAmounts?.markSlot(value); const before = api.getBackendGeneration(); await control('/fixture/public-session', value); publicWriteEpochChanged = api.getBackendGeneration() !== before; publicWritesCompleted++; publicAmounts?.markDOM('write-terminal'); }
     else session.set(key, structuredClone(value));
    }
    emit(Object.keys(values), 'session');
@@ -110,6 +112,8 @@ export async function boot(input: { password: string; relay: string; locked?: bo
   return originalLoad.call(this);
  };
  restorers.push(() => { NativeSwapSession.prototype.close = originalClose; NativeSwapSession.prototype.loadRecoveries = originalLoad; });
+ publicAmounts = installPublicAmountObserver({ Input: HTMLInputElement, document, readEpoch: () => api.getBackendGeneration(), now: () => performance.now() });
+ restorers.push(() => publicAmounts?.restore());
  phase = 'actual_app_mount'; await import('../../extension/src/popup/index');
  return { schema: 1, productAvailable: configuration.enabled, scopedRestored: !input.locked,
   platformStorage: { local: 'indexeddb-backed-e2e-adapter', session: 'memory-with-public-preference-loopback-slot', privilegedChromeStorage: false },
@@ -134,3 +138,6 @@ export async function stats(): Promise<unknown> {
  return { walletSigns, publicWritesCompleted, publicTabRequests, publicWriteEpochChanged, generation: walletKeystore.captureSessionGeneration(), initializations, preparations, frees, observedAcquisitions, nativePermits, nativeUnlocks, ordinaryReplacementCurrent: state.kind === 'unlocked' && state.wallet === ordinaryReplacement, wallet: state.kind, fullCustody: state.kind === 'unlocked' && state.wallet.seed instanceof Uint8Array && state.wallet.seed.length === 64 };
 }
 export function restoreObservations(): void { for (const restore of restorers.reverse()) restore(); restorers.length = 0; }
+
+export function publicAmountMark(kind: 'dom-review' | 'before-open'): unknown { publicAmounts?.markDOM(kind); return publicAmountTrace(); }
+export function publicAmountTrace(): unknown { return publicAmounts?.snapshot() ?? { schema: 1, unavailable: true, overflow: false, events: [] }; }

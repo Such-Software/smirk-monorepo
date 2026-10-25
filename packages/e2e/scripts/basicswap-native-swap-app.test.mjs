@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { admit, allowedAppRequest, admitCoreIdentity, appPublicFieldsMatch, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
+import { installPublicAmountObserver, PUBLIC_AMOUNT_EXPECTATIONS } from '../fixtures/native-public-amount-observer.mjs';
+import { expectedPublicAmountReview, admit, allowedAppRequest, admitCoreIdentity, appPublicFieldsMatch, appHandoffFailure, appApprovalFor, appApprovalMatches, confirmAppApproval, appLauncherCause, createAppControlHolds, retireAppHttp, retireAppServers, main } from './basicswap-native-swap-app.mjs';
 const input = () => ['--admission','/private/tmp/admission.json','--admission-sha','a'.repeat(64),'--wallet-pkg','/private/tmp/wallet-pkg','--out','/private/tmp/new-app-output','--browser','chromium'];
 test('actual-App driver requires explicit admitted inputs and no unqualified browser or override',()=>{
  assert.equal(admit(input(),{}).browser,'chromium');
@@ -89,4 +90,36 @@ test('public adoption requires every expected current field, not only route pres
  const expected={sendLtc:'0.002',receiveWow:'0.02',feeLtc:'1',feeWow:'0.0004',offerSeconds:'600',relays:'ws://127.0.0.1:19100/relay'};
  assert.equal(appPublicFieldsMatch({...expected},expected),true);assert.equal(appPublicFieldsMatch({},expected),false);
  for(const field of Object.keys(expected))assert.equal(appPublicFieldsMatch({...expected,[field]:''},expected),false);
+});
+
+function amountHarness(){
+ const backing=new WeakMap(),reads=new WeakMap();let inputListener,time=0,epoch=1;const nodes=new Map();
+ class Input{constructor(id,type='text'){this.id=id;this.type=type;backing.set(this,'');}getAttribute(){return this.id;}get value(){reads.set(this,(reads.get(this)??0)+1);return backing.get(this);}set value(value){backing.set(this,value);return undefined;}}
+ const document={querySelector:selector=>nodes.get(selector.match(/"([^"]+)"/)[1])??null,addEventListener:(_name,listener)=>{inputListener=listener;},removeEventListener:()=>{inputListener=undefined;}};
+ const original=Object.getOwnPropertyDescriptor(Input.prototype,'value');const observer=installPublicAmountObserver({Input,document,readEpoch:()=>epoch,now:()=>++time});
+ const add=(id,type)=>{const node=new Input(id,type);nodes.set(id,node);return node;};
+ return{Input,observer,original,add,reads,input:node=>inputListener?.({target:node}),epoch:value=>{epoch=value;}};
+}
+test('passive amount tracing delegates originals and never reads or retains password/foreign input values',()=>{
+ const h=amountHarness(),send=h.add('native-draft-sendLtc'),receive=h.add('native-draft-receiveWow'),password=h.add('lockscreen-password-input','password'),forgedPassword=h.add('native-draft-sendLtc','password');
+ const opaque=randomUUID();password.value=opaque;h.input(password);forgedPassword.value=opaque;h.input(forgedPassword);assert.equal(h.reads.get(password)??0,0);assert.equal(h.reads.get(forgedPassword)??0,0);
+ send.value=PUBLIC_AMOUNT_EXPECTATIONS.sendLtc;h.input(send);receive.value=PUBLIC_AMOUNT_EXPECTATIONS.receiveWow;h.input(receive);const trace=h.observer.snapshot();assert.ok(trace.events.some(row=>row.field==='sendLtc'&&row.classification==='expected'));assert.ok(!JSON.stringify(trace).includes(opaque));
+ h.observer.restore();assert.equal(Object.getOwnPropertyDescriptor(h.Input.prototype,'value').set,h.original.set);
+});
+test('amount order records actual clear/fill classes and emitted slot without state writes or raw values',()=>{
+ const h=amountHarness(),send=h.add('native-draft-sendLtc'),receive=h.add('native-draft-receiveWow');send.value=PUBLIC_AMOUNT_EXPECTATIONS.sendLtc;receive.value=PUBLIC_AMOUNT_EXPECTATIONS.receiveWow;h.input(send);send.value='';h.epoch(3);h.observer.markDOM('before-open');
+ const slot={intent:{draft:{sendLtc:'',receiveWow:PUBLIC_AMOUNT_EXPECTATIONS.receiveWow}}};h.observer.markSlot(slot);const trace=h.observer.snapshot();assert.ok(trace.events.some(row=>row.kind==='setter'&&row.field==='sendLtc'&&row.classification==='empty'));assert.equal(trace.events.at(-1).fields.sendLtc,'empty');assert.equal(trace.events.at(-1).epoch,3);assert.equal(send.value,'');assert.ok(trace.events.every((row,index)=>!index||row.sequence>trace.events[index-1].sequence));h.observer.restore();
+});
+test('amount trace overflow is bounded and passive, while unknown marker cannot become an expected review',()=>{
+ const h=amountHarness(),send=h.add('native-draft-sendLtc');for(let i=0;i<160;i++)send.value=PUBLIC_AMOUNT_EXPECTATIONS.sendLtc;const trace=h.observer.snapshot();assert.equal(trace.overflow,true);assert.ok(trace.events.length<=128);assert.equal(send.value,PUBLIC_AMOUNT_EXPECTATIONS.sendLtc);assert.equal(expectedPublicAmountReview(trace),false);h.observer.restore();
+ const good={schema:1,unavailable:false,overflow:false,events:[{kind:'before-open',fields:{sendLtc:'expected',receiveWow:'expected'}}]};assert.equal(expectedPublicAmountReview(good),true);for(const changed of [{...good,unavailable:true},{...good,overflow:true},{...good,events:[{kind:'input',fields:good.events[0].fields}]},{...good,events:[{kind:'before-open',fields:{sendLtc:'expected'}}]}])assert.equal(expectedPublicAmountReview(changed),false);
+});
+
+test('amount observer diagnostic faults are passive and slot getters are never invoked',()=>{
+ const h=amountHarness(),send=h.add('native-draft-sendLtc');let invoked=0;const slot={};Object.defineProperty(slot,'intent',{get(){invoked++;throw Error('Must not read a getter');}});h.observer.markSlot(slot);send.value=PUBLIC_AMOUNT_EXPECTATIONS.sendLtc;assert.equal(send.value,PUBLIC_AMOUNT_EXPECTATIONS.sendLtc);assert.equal(invoked,0);assert.equal(h.observer.snapshot().unavailable,true);h.observer.restore();
+});
+test('public setter observer preserves the original setter error and never clobbers a later hook',()=>{
+ const primary=new Error('Synthetic native setter refusal');class Input{getAttribute(){return'native-draft-sendLtc';}get value(){return'';}set value(_value){throw primary;}}
+ const doc={querySelector:()=>null,addEventListener(){},removeEventListener(){}};const observer=installPublicAmountObserver({Input,document:doc,readEpoch:()=>1,now:()=>0}),node=new Input();assert.throws(()=>{node.value='public';},error=>error===primary);
+ const replacement=()=>{};Object.defineProperty(Input.prototype,'value',{get:()=>'',set:replacement,configurable:true});observer.restore();assert.equal(Object.getOwnPropertyDescriptor(Input.prototype,'value').set,replacement);
 });

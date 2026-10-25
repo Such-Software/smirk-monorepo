@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { PUBLIC_AMOUNT_EXPECTATIONS } from '../fixtures/native-public-amount-observer.mjs';
 import { withChromiumNativeFocus } from './basicswap-native-maker-session.mjs';
 const root = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -29,6 +30,11 @@ export function allowedAppRequest(value, origin, files) {
  } catch { return false; }
 }
 
+export function expectedPublicAmountReview(trace) {
+ const last = Array.isArray(trace?.events) ? trace.events.at(-1) : null;
+ return trace?.schema === 1 && trace.unavailable === false && trace.overflow === false && last?.kind === 'before-open'
+  && Object.keys(PUBLIC_AMOUNT_EXPECTATIONS).every(field => last.fields?.[field] === 'expected');
+}
 export function appPublicFieldsMatch(actual, expected) {
  return Object.entries(expected).every(([field, value]) => typeof value === 'string' && actual[field] === value);
 }
@@ -166,7 +172,7 @@ async function approve(page, password, expected, action) {
 }
 async function openPeer(page) { await page.getByTestId('nav-tab-swap').click(); await page.getByTestId('swap-provider-p2p_nostr').click(); await page.getByTestId('native-swap-route').waitFor(); }
 async function publicDraft(page, relay) {
- for (const [field, value] of [['sendLtc', '0.002'], ['receiveWow', '0.02'], ['feeLtc', '1'], ['feeWow', '0.0004']]) await fill(page, 'native-draft-' + field, value);
+ for (const [field, value] of [...Object.entries(PUBLIC_AMOUNT_EXPECTATIONS), ['feeLtc', '1'], ['feeWow', '0.0004']]) await fill(page, 'native-draft-' + field, value);
  await fill(page, 'native-draft-relays', relay);
 }
 async function runAppMode(prepared, configuration, options, password) {
@@ -174,7 +180,7 @@ async function runAppMode(prepared, configuration, options, password) {
  const { nativeSwapIntent } = await tsImport(pathToFileURL(join(root, 'packages/extension/src/popup/native-swap-intent.ts')).href, import.meta.url);
  const { bounded } = await import('./basicswap-protocol-storage.mjs');
  const files = configuration.files;
- let context, publicSlot = null, target, openingTarget = false, sourcePage, handoffAtFailure = null, publicAdoption = null, issuerRefusalObserved = false, retiring = false, blocked = 0, broadcasts = 0, events = [], relayConnections = 0;
+ let context, publicSlot = null, target, openingTarget = false, sourcePage, issuerBeforeClose = null, handoffAtFailure = null, publicAdoption = null, issuerRefusalObserved = false, retiring = false, blocked = 0, broadcasts = 0, events = [], relayConnections = 0;
  let closeRequests = 0, keyRequests = 0, publicRequests = 0;
  const controls = createAppControlHolds();
  const hold = async (name, response) => { if (retiring) throw Error('app_fixture_hold_unavailable'); const token = controls.enter(name); response.once('finish', token.finish); response.once('close', token.finish); await token.wait; };
@@ -210,7 +216,9 @@ async function runAppMode(prepared, configuration, options, password) {
     assert.ok(!retiring && !openingTarget && (!target || target.isClosed())); openingTarget = true;
     assert.deepEqual(Object.keys(body), ['url']); assert.equal(new URL(body.url).origin, origin); assert.equal(new URL(body.url).pathname, '/popup.html');
     target = await context.newPage(); if (retiring) { await target.close(); throw Error('app_fixture_retired'); } await target.setViewportSize({ width: 380, height: 720 }); await target.goto(body.url);
-    await app(target, 'boot', { password, relay, locked: true }); openingTarget = false; send(200, { ok: true }); return;
+    await app(target, 'boot', { password, relay, locked: true });
+    try { issuerBeforeClose = await bounded(app(sourcePage, 'publicAmountTrace'), 'Public issuer observation', 1000); } catch { issuerBeforeClose = { schema: 1, unavailable: true, overflow: false, events: [] }; }
+    openingTarget = false; send(200, { ok: true }); return;
    }
    if (path === '/api/v1/wallet/utxo/balance') { send(200, { asset: body.asset, address: body.address, confirmed: 0, unconfirmed: 0 }); return; }
    if (path === '/api/v1/wallet/utxo/utxos') { send(200, { asset: body.asset, address: body.address, utxos: [] }); return; }
@@ -231,7 +239,7 @@ async function runAppMode(prepared, configuration, options, password) {
   events.push(hash(data)); socket.send(JSON.stringify(['OK', frame[1].id, true, '']));
  } catch { socket.close(); } }); });
  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const origin = `http://127.0.0.1:${server.address().port}`, relay = origin.replace('http:', 'ws:') + '/relay';
- const pageStats = [], properties = []; const started = performance.now(); let phase = 'app_before_mount', runtimeFailed = false, observedCounts = null;
+ const pageStats = [], properties = [], amountTraces = []; const started = performance.now(); let phase = 'app_before_mount', runtimeFailed = false, observedCounts = null;
  try {
   const execute = async owned => {
    context = owned;
@@ -277,10 +285,13 @@ async function runAppMode(prepared, configuration, options, password) {
    // Public-only source popup handoff. This adapter creates a real target page;
    // it does not claim privileged extension storage or packaged popup behavior.
    phase = 'app_handoff_source_entry'; page = await startPage(true); sourcePage = page; await openPeer(page); await publicDraft(page, relay); controls.arm('public'); const publicBefore = publicRequests, issuerBefore = await app(page, 'stats');
-   phase = 'app_handoff_issuer_pending_write'; await page.getByTestId('native-maker-persistent').click(); await until(() => publicRequests > publicBefore, 'app_public_write_not_held'); await app(page, 'contextAba'); release('public'); phase = 'app_handoff_issuer_refusal'; await until(async () => (await app(page, 'stats')).publicWritesCompleted > issuerBefore.publicWritesCompleted, 'app_issuer_write_not_completed'); const issuerAfter = await app(page, 'stats'); assert.equal(issuerAfter.publicWriteEpochChanged, true); assert.equal(issuerAfter.publicTabRequests, issuerBefore.publicTabRequests); issuerRefusalObserved = true; assert.equal(target, undefined); assert.equal((await app(page, 'stats')).initializations, 0);
-   phase = 'app_handoff_fresh_public_review'; await publicDraft(page, relay); phase = 'app_handoff_fresh_request'; await page.getByTestId('native-maker-persistent').click(); await until(() => Boolean(target), 'app_persistent_target_missing'); phase = 'app_handoff_target_boot'; await target.bringToFront(); await target.getByTestId('lockscreen-root').waitFor();
+   phase = 'app_handoff_issuer_pending_write'; if (!expectedPublicAmountReview(await app(page, 'publicAmountMark', 'before-open'))) throw Error('app_public_amount_review_mismatch'); await page.getByTestId('native-maker-persistent').click(); await until(() => publicRequests > publicBefore, 'app_public_write_not_held'); await app(page, 'contextAba'); release('public'); phase = 'app_handoff_issuer_refusal'; await until(async () => (await app(page, 'stats')).publicWritesCompleted > issuerBefore.publicWritesCompleted, 'app_issuer_write_not_completed'); const issuerAfter = await app(page, 'stats'); assert.equal(issuerAfter.publicWriteEpochChanged, true); assert.equal(issuerAfter.publicTabRequests, issuerBefore.publicTabRequests); issuerRefusalObserved = true; assert.equal(target, undefined); assert.equal((await app(page, 'stats')).initializations, 0);
+   phase = 'app_handoff_fresh_public_review'; await app(page, 'publicAmountMark', 'dom-review'); await publicDraft(page, relay); const beforeOpenTrace = await app(page, 'publicAmountMark', 'before-open');
+   if (beforeOpenTrace.unavailable || beforeOpenTrace.overflow) throw Error('app_public_amount_trace_unknown');
+   if (!expectedPublicAmountReview(beforeOpenTrace)) throw Error('app_public_amount_review_mismatch');
+   phase = 'app_handoff_fresh_request'; await page.getByTestId('native-maker-persistent').click(); await until(() => Boolean(target), 'app_persistent_target_missing'); phase = 'app_handoff_target_boot'; await target.bringToFront(); await target.getByTestId('lockscreen-root').waitFor();
    if ((await app(target, 'stats')).initializations !== 0) throw Error('app_target_unexpected_actor');
-   const expectedPublic = { sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', offerSeconds: '600', relays: relay };
+   const expectedPublic = { ...PUBLIC_AMOUNT_EXPECTATIONS, feeLtc: '1', feeWow: '0.0004', offerSeconds: '600', relays: relay };
    const publicPayload = { ...publicSlot.intent.draft, relays: publicSlot.intent.draft.relays.join('\n') };
    publicAdoption = { payloadFields: Object.fromEntries(Object.entries(expectedPublic).map(([key, value]) => [key, publicPayload[key] === value])), payloadMatches: appPublicFieldsMatch(publicPayload, expectedPublic), payloadLockMatches: publicPayload.lockSeconds === '172800', domMatches: false, actorCount: 0 };
    if (!publicAdoption.payloadMatches || !publicAdoption.payloadLockMatches) throw Error('app_handoff_public_payload_mismatch');
@@ -295,11 +306,12 @@ async function runAppMode(prepared, configuration, options, password) {
    }, 'app_handoff_public_draft_not_adopted');
    const adoptedTarget = await app(target, 'stats'); publicAdoption.actorCount = adoptedTarget.initializations; if (adoptedTarget.initializations !== 0) throw Error('app_target_unexpected_actor');
    properties.push('Issuer API A-B-A completes its public write but creates no tab; a separate explicit current-form review/request reaches a locked target whose genuine full unlock adopts only public preferences and creates no actor.'); pageStats.push(adoptedTarget);
+   amountTraces.push({ realm: 'issuer', trace: page.isClosed() ? issuerBeforeClose : await app(page, 'publicAmountTrace') }, { realm: 'normal-target', trace: await app(target, 'publicAmountTrace') });
    await target.close(); if (!page.isClosed()) await page.close();
    // A separate legitimate public entry isolates the target revocation negative
    // from the completed normal handoff. Never restore a canceled nonce.
    phase = 'app_handoff_target_negative_source'; const previousTarget = target; page = await startPage(true); sourcePage = page; await openPeer(page); await publicDraft(page, relay);
-   phase = 'app_handoff_target_negative_request'; await page.getByTestId('native-maker-persistent').click(); await until(() => target !== previousTarget && !target.isClosed(), 'app_second_public_target_missing');
+   phase = 'app_handoff_target_negative_request'; if (!expectedPublicAmountReview(await app(page, 'publicAmountMark', 'before-open'))) throw Error('app_public_amount_review_mismatch'); await page.getByTestId('native-maker-persistent').click(); await until(() => target !== previousTarget && !target.isClosed(), 'app_second_public_target_missing');
    phase = 'app_handoff_target_negative_boot'; await target.bringToFront(); await target.getByTestId('lockscreen-root').waitFor(); assert.equal((await app(target, 'stats')).initializations, 0);
    controls.arm('key'); await app(target, 'holdKeystoreRead', true); const keyBefore = keyRequests;
    phase = 'app_handoff_target_pending_unlock'; await fill(target, 'lockscreen-password-input', password); await target.getByTestId('lockscreen-unlock-btn').click();
@@ -308,15 +320,17 @@ async function runAppMode(prepared, configuration, options, password) {
    const targetNegative = await app(target, 'stats'); assert.equal(targetNegative.fullCustody, false); assert.equal(targetNegative.initializations, 0);
    pageStats.push({ ...targetNegative, publicIntentPresentAfterRefusal: new URL(target.url()).searchParams.has('nativeIntent') });
    properties.push('A separate fresh public target refuses real API A-B-A during its held encrypted-keystore read, retains no full custody or native actor, and does not retry or restore its public intent.');
+   amountTraces.push({ realm: 'negative-issuer', trace: page.isClosed() ? issuerBeforeClose : await app(page, 'publicAmountTrace') }, { realm: 'negative-target', trace: await app(target, 'publicAmountTrace') });
    await target.close(); if (!page.isClosed()) await page.close();
   };
-  await withChromiumNativeFocus(chromium, owned => bounded(execute(owned).catch(error => { handoffAtFailure = { publicRequests, keyRequests, issuerRefusalObserved, publicAdoption, sourceClosed: sourcePage?.isClosed() ?? null, targetCreated: Boolean(target), targetClosed: target?.isClosed() ?? null, targetIntentPresent: target && !target.isClosed() ? new URL(target.url()).searchParams.has('nativeIntent') : null }; throw error; }), 'genuine actual App UI', 240000), receipt => writeFile(join(options.out, configuration.name + '-browser-terminal.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 }));
+  await withChromiumNativeFocus(chromium, owned => bounded(execute(owned).catch(async error => { const traces = []; for (const [realm, page] of [['issuer', sourcePage], ['target', target]]) { if (page && !page.isClosed()) { try { traces.push({ realm, trace: await bounded(app(page, 'publicAmountTrace'), 'Public amount observation', 1000) }); } catch { traces.push({ realm, unavailable: true }); } } else if (realm === 'issuer' && issuerBeforeClose) traces.push({ realm, boundary: 'before-tab-return', trace: issuerBeforeClose }); } handoffAtFailure = { priorAmountTraces: amountTraces, publicRequests, keyRequests, issuerRefusalObserved, publicAdoption, amountTraces: traces, sourceClosed: sourcePage?.isClosed() ?? null, targetCreated: Boolean(target), targetClosed: target?.isClosed() ?? null, targetIntentPresent: target && !target.isClosed() ? new URL(target.url()).searchParams.has('nativeIntent') : null }; throw error; }), 'genuine actual App UI', 240000), receipt => writeFile(join(options.out, configuration.name + '-browser-terminal.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 }));
+  if (amountTraces.some(row => !row.trace || row.trace.unavailable || row.trace.overflow)) throw Error('app_public_amount_trace_unknown');
   assert.equal(blocked, 0); assert.equal(broadcasts, 0); assert.ok(pageStats.every(value => value.walletSigns === 0)); prepared.assertArtifacts();
   for (const row of configuration.source) assert.equal(hash(await readFile(row.path)), row.sha256, 'Actual App input changed during runtime');
   return { schema: 1, ok: true, mode: configuration.name, platform: process.platform, node: process.version, browser: 'headless full Chromium with public noDefaults attachment',
    actualAppEntry: true, actualWalletKeystore: true, actualProductActor: configuration.positive, syntheticWarmBootstrap: true,
    platformStorage: { local: 'indexeddb-backed-e2e-adapter', session: 'RAM plus fixed public-preference loopback slot', privilegedChromeStorage: false },
-   declaredLedgerOverlay: configuration.activation, controlledCloseReturnDelay: configuration.positive, publicAdoption, properties, pageStats,
+   declaredLedgerOverlay: configuration.activation, controlledCloseReturnDelay: configuration.positive, publicAdoption, amountTraces, properties, pageStats,
    blocked, broadcasts, relayConnections, deliveredEventCount: events.length, elapsedMonotonicMs: Math.floor(performance.now() - started) };
  } catch (error) {
   runtimeFailed = true;
