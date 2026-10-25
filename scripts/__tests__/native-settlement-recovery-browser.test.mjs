@@ -15,7 +15,7 @@ async function privateSource() {
   const helper = new URL('../../packages/e2e/scripts/basicswap-native-maker-session.mjs', sourceUrl);
   const source = (await readFile(sourceUrl, 'utf8')).replace("'../../packages/e2e/scripts/basicswap-native-maker-session.mjs'", JSON.stringify(helper.href));
   const path = join(directory, 'source.mjs');
-  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn };\n', { flag: 'wx', mode: 0o600 });
+  await writeFile(path, source + '\nexport { createWithSystem as __create, extensionInventory as __inventory, chromiumArguments as __arguments, withPrivateSpawn as __umaskSpawn, failure as __failure };\n', { flag: 'wx', mode: 0o600 });
   try { return { api: await import(pathToFileURL(path).href), close: () => rm(directory, { recursive: true }) }; }
   catch (error) { await rm(directory, { recursive: true }); throw error; }
 }
@@ -24,7 +24,7 @@ function model(api) {
   const id = inode => ({ directory: true, symbolicLink: false, device: '1', inode: String(inode), birthNs: '10' });
   const state = { created: false, interrupt: null, detachedInterrupts: 0, exitStatuses: [], interruptReports: [], inventoryCalls: 0, toolCalls: 0, spawns: [], signals: [], receipts: [], denied: [], clock: 0, alive: false,
     port: null, pid: 1000, extensionId: 'a'.repeat(32), profileIdentity: id(3), extensionIdentity: id(2), digest: '1'.repeat(64),
-    connectGate: null, disconnectGate: null, stalePort: false, cdpThrows: false, holdChildTerminal: false, reappear: false, probeCalls: 0 };
+    workers: 1, toolDigest: '2'.repeat(64), connectGate: null, disconnectGate: null, stalePort: false, cdpThrows: false, holdChildTerminal: false, reappear: false, probeCalls: 0 };
   const browser = () => {
     const page = new EventEmitter(); let url = 'about:blank'; const frame = { url: () => url };
     page.url = () => url; page.mainFrame = () => frame;
@@ -33,12 +33,13 @@ function model(api) {
     const context = new EventEmitter(); context.setDefaultTimeout = () => {};
     context.route = async (_all, handler) => { state.http = handler; };
     context.routeWebSocket = async (_all, handler) => { state.ws = handler; };
-    context.pages = () => [page]; context.serviceWorkers = () => [{ url: () => `chrome-extension://${state.extensionId}/recovery-identity.js`,
-      evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }];
+    context.pages = () => [page]; context.serviceWorkers = () => Array.from({ length: state.workers }, (_item, index) => ({
+      url: () => index ? `chrome-extension://${'p'.repeat(32)}/thunk.js` : `chrome-extension://${state.extensionId}/recovery-identity.js`,
+      evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }));
     let connected = true;
     const value = { contexts: () => [context], isConnected: () => connected,
       newBrowserCDPSession: async () => ({ send: async command => {
-        assert.equal(command, 'Browser.close'); if (state.cdpThrows) throw Error('PRIVATE_CANARY cdp');
+        assert.equal(command, 'Browser.close'); if (state.cdpThrows) throw state.cdpCause ?? Error('PRIVATE_CANARY cdp');
         state.alive = false; if (!state.holdChildTerminal) state.child.emit('close');
       } }),
       close: async () => { state.disconnectEntered = true; if (state.disconnectGate) await state.disconnectGate.promise; connected = false; },
@@ -55,7 +56,7 @@ function model(api) {
       connectOverCDP: async endpoint => { assert.match(endpoint, /^ws:\/\/127\.0\.0\.1:/); state.connectEntered = true;
         if (state.connectGate) await state.connectGate.promise; return browser(); },
     } }; },
-    toolDigest: async () => '2'.repeat(64),
+    toolDigest: async () => state.toolDigest,
     spawn: (executable, args) => {
       assert.equal(executable, '/bundled/chromium-1/chrome'); state.spawns.push(args); state.alive = true; state.probeCalls = 0;
       const child = new EventEmitter(); child.pid = ++state.pid; state.child = child;
@@ -307,5 +308,60 @@ test('diagnostic refusal projection requires private identity and never reads or
     for (const value of [fake, hostile, undefined, null, 1, 'PRIVATE_CANARY', Object.create(Object.getPrototypeOf(genuine))])
       assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(value), undefined);
     assert.equal(getterCalls, 0); await owner.close();
+  } finally { await f.close(); }
+});
+
+
+test('component-extension suppression is fixed while two service workers still refuse before entry', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    m.state.workers = 2; const owner = await f.api.__create(m.options, m.ops); let entered = false, caught;
+    try { await owner.runPhase('import', async () => { entered = true; }, m.observe); } catch (error) { caught = error; }
+    assert.ok(caught); assert.equal(entered, false); assert.equal(m.state.page.url(), 'about:blank');
+    const projection = f.api.nativeSettlementRecoveryBrowserRefusal(caught);
+    assert.equal(projection.stage, 'identity-worker'); assert.equal(projection.wrapperStage, 'phase-retired');
+    const args = m.state.spawns[0]; assert.ok(args.includes('--disable-component-extensions-with-background-pages'));
+    assert.ok(args.includes('--headless=new')); assert.ok(!args.some(arg => /no-sandbox|disable-extensions$|headless-shell/.test(arg)));
+    await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
+  } finally { await f.close(); }
+});
+
+test('terminal executable digest is the captured immutable value and changed bytes refuse the next launch', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops);
+    const receipt = await owner.runPhase('import', async () => {}, m.observe);
+    assert.equal(receipt.browserExecutableDigest32, '2'.repeat(64));
+    assert.throws(() => { receipt.browserExecutableDigest32 = '4'.repeat(64); });
+    m.state.toolDigest = '4'.repeat(64); let caught;
+    try { await owner.runPhase('verify', async () => {}, m.observe); } catch (error) { caught = error; }
+    assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal(caught).stage, 'identity-changed');
+    assert.equal(m.state.spawns.length, 1); assert.equal(m.state.receipts[1].browserExecutableDigest32, receipt.browserExecutableDigest32);
+    assert.equal(m.state.receipts[1].ok, false);
+  } finally { await f.close(); }
+});
+
+test('diagnostic primary stage descends only through the exact first private refusal', async () => {
+  const f = await privateSource();
+  try {
+    const first = f.api.__failure('identity-worker');
+    Object.defineProperty(first, 'stage', { get() { throw Error('PRIVATE_CANARY stage getter'); } }); first.name = 'PRIVATE_CANARY name';
+    const middle = f.api.__failure('middle', [first]), outer = f.api.__failure('outer', [middle]);
+    assert.deepEqual(f.api.nativeSettlementRecoveryBrowserRefusal(outer), { stage: 'identity-worker', wrapperStage: 'outer' });
+    for (const unknown of [Error('PRIVATE_CANARY primary'), undefined, 0, { name: 'RecoveryBrowserRefusal', stage: 'forged' }, Object.create(Object.getPrototypeOf(first))]) {
+      const refused = f.api.__failure('outer', [unknown, first]);
+      assert.deepEqual(f.api.nativeSettlementRecoveryBrowserRefusal(refused), { stage: 'outer', wrapperStage: 'outer' });
+    }
+    assert.equal(f.api.nativeSettlementRecoveryBrowserRefusal({ stage: 'identity-worker', wrapperStage: 'outer' }), undefined);
+  } finally { await f.close(); }
+});
+
+test('an undefined caught primary cannot be replaced by a later branded cleanup refusal', async () => {
+  const f = await privateSource(), m = model(f.api);
+  try {
+    const owner = await f.api.__create(m.options, m.ops); m.state.cdpThrows = true; m.state.cdpCause = f.api.__failure('identity-worker');
+    let caught; try { await owner.runPhase('import', async () => { throw undefined; }, m.observe); } catch (error) { caught = error; }
+    assert.deepEqual(f.api.nativeSettlementRecoveryBrowserRefusal(caught), { stage: 'phase-retired', wrapperStage: 'phase-retired' });
+    assert.equal(m.state.receipts[0].ok, false);
   } finally { await f.close(); }
 });

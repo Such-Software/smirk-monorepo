@@ -24,9 +24,11 @@ const owners = new WeakMap();
 const PHASE_MS = 120_000, START_MS = 10_000, COMMAND_MS = 3_000, RETIRE_MS = 15_000;
 const refusalRecords = new WeakMap();
 class RecoveryBrowserRefusal extends Error {
-  constructor(stage, causes = []) {
+  constructor(stage, causes = [], firstCause) {
     super(`Native settlement recovery browser refused: ${stage}.`); this.name = 'RecoveryBrowserRefusal';
-    this.stage = stage; this.causes = freeze(causes); refusalRecords.set(this, { projection: Object.freeze({ stage }), causes: this.causes });
+    this.stage = stage; this.causes = freeze(causes);
+    const primary = refusalRecords.get(firstCause);
+    refusalRecords.set(this, { projection: Object.freeze({ stage: primary?.projection.stage ?? stage, wrapperStage: stage }), causes: this.causes });
   }
 }
 /** Diagnostic observation only. It never reads caller properties or grants any authority. */
@@ -37,7 +39,7 @@ const failure = (stage, errors = []) => new RecoveryBrowserRefusal(stage, errors
   const original = refusalRecords.get(error);
   return original ? [{ ...chromiumCleanupCause(stage, error), refusalStage: original.projection.stage }, ...original.causes]
     : [chromiumCleanupCause(stage, error)];
-}));
+}), errors[0]);
 function dataOptions(value) {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw failure('options');
   const fields = Object.getOwnPropertyDescriptors(value), names = ['caseDirectory', 'extensionDirectory', 'artifactDigest32'];
@@ -119,7 +121,7 @@ async function portFile(profile) {
   return value;
 }
 function chromiumArguments(profile, extension) {
-  return ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+  return ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-extensions-with-background-pages', '--disable-component-update', '--disable-sync',
     '--password-store=basic', '--use-mock-keychain', `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
     `--user-data-dir=${profile}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', 'about:blank'];
 }
@@ -272,7 +274,7 @@ async function runPhase(state, name, work, observeTerminal) {
   }
   state.next++; const phase = { name, setup: deferred(), canceled: deferred(), controller: new AbortController(), pending: new Set(), denied: 0,
     directTerminal: false, browser: undefined, child: undefined, connecting: undefined, closing: undefined, violation: false, pageUrl: undefined };
-  state.active = phase; state.ownedPhases.add(phase); let primary, workCompleted = false;
+  state.active = phase; state.ownedPhases.add(phase); let primary, primaryCaught = false, workCompleted = false;
   try {
     await verifyPins(state); current(state, phase);
     const stale = await state.ops.portFile(state.profile); current(state, phase);
@@ -296,20 +298,20 @@ async function runPhase(state, name, work, observeTerminal) {
     if (phase.violation) throw failure('navigation');
     if (phase.denied) throw failure('application-traffic');
     await verifyPins(state); current(state, phase); workCompleted = true;
-  } catch (error) { primary = error; state.failed = true; }
+  } catch (error) { primary = error; primaryCaught = true; state.failed = true; }
   finally { phase.setup.resolve(); }
   const retired = await settlePhase(state, phase);
-  if (!retired.unknown) try { await verifyPins(state); } catch (error) { primary ??= error; state.failed = true; }
-  if (!retired.terminal || !retired.retained || retired.errors.length || primary || !workCompleted) state.failed = true;
+  if (!retired.unknown) try { await verifyPins(state); } catch (error) { if (!primaryCaught) { primary = error; primaryCaught = true; } state.failed = true; }
+  if (!retired.terminal || !retired.retained || retired.errors.length || primaryCaught || !workCompleted) state.failed = true;
   if ((state.failed || state.next === 2) && !state.ownedPhases.size) releaseInterrupts(state);
   const receipt = freeze({ schema: 1, phase: name, workCompleted, retirementUnknown: retired.unknown, pendingTasks: retired.pendingTasks, profile: { ...state.profileIdentity, retained: retired.retained },
-    artifactDigest32: state.artifactDigest32, extensionId: state.extensionId ?? null, deniedApplicationRequests: phase.denied,
+    artifactDigest32: state.artifactDigest32, browserExecutableDigest32: state.tool.digest32, extensionId: state.extensionId ?? null, deniedApplicationRequests: phase.denied,
     process: { group: phase.child?.pid ?? null, directChildTerminal: !phase.child || phase.directTerminal, groupAbsent: Boolean(retired.process?.known && !retired.process.present),
       cdpDisconnected: !phase.browser || !phase.browser.isConnected() }, attempts: structuredClone(retired.attempts), profileDeleted: false,
-    ok: !state.failed, causes: [...(primary ? [chromiumCleanupCause('phase', primary)] : []), ...retired.errors.map(error => chromiumCleanupCause('retirement', error)), ...state.retirementFailures.map(error => chromiumCleanupCause('owner-retirement', error))] });
-  try { await observeTerminal(receipt); } catch (error) { state.failed = true; primary ??= error; }
+    ok: !state.failed, causes: [...(primaryCaught ? [chromiumCleanupCause('phase', primary)] : []), ...retired.errors.map(error => chromiumCleanupCause('retirement', error)), ...state.retirementFailures.map(error => chromiumCleanupCause('owner-retirement', error))] });
+  try { await observeTerminal(receipt); } catch (error) { state.failed = true; if (!primaryCaught) { primary = error; primaryCaught = true; } }
   state.active = undefined;
-  if (state.failed) throw failure('phase-retired', primary ? [primary, ...retired.errors] : retired.errors);
+  if (state.failed) throw failure('phase-retired', primaryCaught ? [primary, ...retired.errors] : retired.errors);
   return receipt;
 }
 async function createWithSystem(options, ops) {
