@@ -1,10 +1,11 @@
 import './_chrome-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, chainProviders, decodeUrlFragmentKey, decryptPublicTipPayload, type LwsChainProvider, type UnlockedWallet } from '@smirk/core';
+import { api, chainProviders, decodeUrlFragmentKey, decryptPublicTipPayload, generateMnemonicPhrase, type UnlockedWallet } from '@smirk/core';
 import { monero } from '@smirk/wasm';
 import { dispatchSocialTip } from '../tip-handler';
 import { walletKeystore } from '../singletons';
+import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
 import { decryptTipKeyBackup, decryptTipKeyBackupFragment, storeTipKeyBackup, type TipKeyBackup } from '../tip-key-backup';
 
 const PREFIX = 'smirk:tip-key-backup:';
@@ -24,7 +25,12 @@ function memoryStorage(t: TestContext, fault: StorageFault = {}) {
   const records = new Map<string, unknown>();
   const events: string[] = [];
   const removals: string[] = [];
+  const originalGet = chrome.storage.local.get.bind(chrome.storage.local);
+  const originalSet = chrome.storage.local.set.bind(chrome.storage.local);
+  const originalRemove = chrome.storage.local.remove.bind(chrome.storage.local);
   t.mock.method(chrome.storage.local, 'set', async (items: Record<string, unknown>) => {
+    const other = Object.fromEntries(Object.entries(items).filter(([key]) => !key.startsWith(PREFIX)));
+    if (Object.keys(other).length > 0) await originalSet(other);
     for (const [key, value] of Object.entries(items)) {
       if (key.startsWith(PREFIX)) {
         events.push('write');
@@ -36,9 +42,10 @@ function memoryStorage(t: TestContext, fault: StorageFault = {}) {
     }
   });
   t.mock.method(chrome.storage.local, 'get', async (keys?: string | string[] | null) => {
-    const result: Record<string, unknown> = {};
+    const result = await originalGet(keys);
     for (const key of keys == null ? records.keys() : Array.isArray(keys) ? keys : [keys]) {
       if (key.startsWith(PREFIX)) {
+        delete result[key];
         events.push('read');
         await fault.waitForRead?.();
         if (fault.read === 'reject') throw new Error('synthetic storage read refusal');
@@ -53,6 +60,8 @@ function memoryStorage(t: TestContext, fault: StorageFault = {}) {
     return result;
   });
   t.mock.method(chrome.storage.local, 'remove', async (keys: string | string[]) => {
+    const other = (Array.isArray(keys) ? keys : [keys]).filter((key) => !key.startsWith(PREFIX));
+    if (other.length > 0) await originalRemove(other);
     for (const key of Array.isArray(keys) ? keys : [keys]) {
       removals.push(key);
       records.delete(key);
@@ -126,12 +135,14 @@ test('reordered serialized fields preserve the exact encrypted recovery material
   assert.deepEqual(storage.events, ['write', 'read']);
 });
 
-function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
+async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
+  await prepareSyntheticWowSpendFixture(t);
+  await walletKeystore.destroy();
+  const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1_000 });
   const storage = memoryStorage(t, fault);
   const effects = { drafts: 0, signatures: 0, broadcasts: 0, funded: 0, canceled: 0, notifications: 0, inputReads: 0 };
   let backendCiphertext = '';
   t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected network access in synthetic fixture'); });
-  t.mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined);
   t.mock.method(api, 'createSocialTip', async (request: { encrypted_key: string }) => {
     effects.drafts += 1;
     backendCiphertext = request.encrypted_key;
@@ -151,34 +162,26 @@ function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
     effects.signatures += 1;
     return JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'synthetic-txid', fee: 1_000_000 } });
   });
-  const previous = chainProviders.lws('wow');
-  t.after(() => chainProviders.setLws('wow', previous));
-  chainProviders.setLws('wow', {
-    asset: 'wow',
-    async listOutputs() {
+  const lws = chainProviders.lws('wow');
+  t.mock.method(lws, 'listOutputs', async () => {
       effects.inputReads += 1;
       return { status: 200, data: { outputs: [{
         amount: '5000000000000', public_key: 'synthetic-output', tx_pub_key: 'synthetic-txpub',
         index: 0, global_index: 1000, height: 100, rct: 'synthetic-rct', spend_key_images: [],
       }], per_byte_fee: 10, fee_mask: 10000 } };
-    },
-    async getRandomOutputs(count: number) {
+    });
+  t.mock.method(lws, 'getRandomOutputs', async (count: number) => {
       return { status: 200, data: { outputs: Array.from({ length: count }, (_, i) => ({
         global_index: 9000 + i, public_key: `synthetic-decoy-${i}`, rct: 'synthetic-rct',
       })) } };
-    },
-    async broadcast() {
+    });
+  t.mock.method(lws, 'broadcast', async () => {
       effects.broadcasts += 1;
       return { status: 200, data: { success: true, status: 'ok' } };
-    },
-  } as unknown as LwsChainProvider);
-  const wallet = {
-    fingerprint: 'synthetic-wallet',
-    keys: { btc: { privateKey: BTC_KEY }, wow: { privateSpendKey: MATERIAL, privateViewKey: MATERIAL } },
-    addresses: { wow: 'synthetic-sender-address' },
-  } as unknown as UnlockedWallet;
+    });
+  wallet.addresses.wow = 'synthetic-sender-address';
   return {
-    storage, effects, ciphertext: () => backendCiphertext,
+    storage, effects, wallet, btcPrivateKey: wallet.keys.btc.privateKey, ciphertext: () => backendCiphertext,
     dispatch: () => dispatchSocialTip({
       wallet, senderUserId: 'synthetic-sender',
       fields: { assetId: 'wow', amountAtomic: 300_000_000_000n, isPublic: true,
@@ -196,7 +199,7 @@ for (const [label, fault] of [
   ['changed ciphertext', { change: (record: Record<string, unknown>) => { record.keyCiphertextHex = '00'; } }],
 ] as const) {
   test(`WOW dispatcher stops before signing or funding after ${label}`, async (t) => {
-    const f = wowDispatcher(t, fault);
+    const f = await wowDispatcher(t, fault);
     const result = await f.dispatch();
     assert.equal(result.ok, false);
     assert.deepEqual(f.effects, { drafts: 1, signatures: 0, broadcasts: 0, funded: 0, canceled: 0, notifications: 0, inputReads: 0 });
@@ -210,7 +213,7 @@ test('WOW funding waits for matching readback, then retains decryptable recovery
   let reached!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
   const readStarted = new Promise<void>((resolve) => { reached = resolve; });
-  const f = wowDispatcher(t, { waitForRead: async () => { reached(); await pending; } });
+  const f = await wowDispatcher(t, { waitForRead: async () => { reached(); await pending; } });
   const dispatch = f.dispatch();
   await readStarted;
   assert.deepEqual(f.effects, { drafts: 1, signatures: 0, broadcasts: 0, funded: 0, canceled: 0, notifications: 0, inputReads: 0 });
@@ -219,8 +222,8 @@ test('WOW funding waits for matching readback, then retains decryptable recovery
   assert.equal(result.ok, true);
   assert.deepEqual(f.effects, { drafts: 1, signatures: 1, broadcasts: 1, funded: 1, canceled: 0, notifications: 1, inputReads: 1 });
   const record = f.storage.records.get(`${PREFIX}synthetic-tip`) as TipKeyBackup;
-  const fragment = decryptTipKeyBackupFragment(record, BTC_KEY);
+  const fragment = decryptTipKeyBackupFragment(record, f.btcPrivateKey);
   assert.ok(fragment);
-  assert.deepEqual(decryptTipKeyBackup(record, BTC_KEY), decryptPublicTipPayload(f.ciphertext(), decodeUrlFragmentKey(fragment)));
+  assert.deepEqual(decryptTipKeyBackup(record, f.btcPrivateKey), decryptPublicTipPayload(f.ciphertext(), decodeUrlFragmentKey(fragment)));
   assert.equal(record.urlFragmentEncoded, undefined);
 });

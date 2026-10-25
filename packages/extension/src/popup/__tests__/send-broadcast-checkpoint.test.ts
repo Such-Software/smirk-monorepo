@@ -8,8 +8,8 @@ import { walletKeystore } from '../singletons';
 import { send } from '../send-handler';
 import { setSendJournalScope, SEND_JOURNAL_KEY } from '../send-journal';
 import { utxoTransactionId, type ControlledSend, type DurableSendSink, type PreparedSend } from '../send-broadcast-checkpoint';
-// Public inert serialization, not a valid spend. All signer/network calls below
-// are mocks. This exercises actual producer ordering without funds or entropy.
+import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
+// Public inert serialization, not a valid spend. Signer and network calls are mocks.
 const UTXO_WIRE = '02000000011111111111111111111111111111111111111111111111111111111111111111000000000100ffffffff01e803000000000000015100000000';
 const WOW_WIRE = 'deadbeef';
 const WOW_ID = '33'.repeat(32);
@@ -18,11 +18,12 @@ const originalLws = chainProviders.lws('wow');
 const originalBase = api.getBaseUrl();
 let active: UnlockedWallet;
 let historyWrites: string[];
-beforeEach(() => {
+beforeEach(async (t) => {
     historyWrites = [];
+    await prepareSyntheticWowSpendFixture(t);
     mock.method(walletKeystore, 'assertUnlockedWallet', (wallet: UnlockedWallet) => {
         if (wallet !== active) throw new Error('locked');
-        if (wallet.fingerprint !== 'public-fixture-wallet') WalletKeystore.prototype.assertUnlockedWallet.call(walletKeystore, wallet);
+        WalletKeystore.prototype.assertUnlockedWallet.call(walletKeystore, wallet);
     });
     const set = chrome.storage.local.set.bind(chrome.storage.local);
     mock.method(chrome.storage.local, 'set', async (items: Record<string, unknown>) => { await set(items); historyWrites.push(...Object.keys(items).filter((key) => key.startsWith(SEND_JOURNAL_KEY))); });
@@ -38,9 +39,9 @@ afterEach(async () => {
 });
 async function harness(asset: 'ltc' | 'wow') {
     const destination = asset === 'ltc' ? 'ltc1q7r4kygvluu4q8syms7kvxyl35e3aehgquatz2e' : 'PUBLIC-DESTINATION';
-    const cn = { privateViewKey: new Uint8Array(32).fill(7), privateSpendKey: new Uint8Array(32).fill(3) };
-    const wallet = asset === 'ltc' ? await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') }) : { fingerprint: 'public-fixture-wallet', mnemonic: 'PUBLIC MOCK SIGNER INPUT', keys: { btc: { privateKey: new Uint8Array(32).fill(1) }, wow: cn }, addresses: { ltc: 'PUBLIC-LTC-SOURCE', wow: 'PUBLIC-WOW-SOURCE' } } as unknown as UnlockedWallet;
-    if (asset === 'ltc') wallet.addresses.ltc = 'PUBLIC-LTC-SOURCE';
+    const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex'), iterations: 1_000 });
+    wallet.addresses.ltc = 'PUBLIC-LTC-SOURCE';
+    wallet.addresses.wow = 'PUBLIC-WOW-SOURCE';
     active = wallet;
     setSendJournalScope(wallet.fingerprint);
     let signs = 0, broadcasts = 0;
@@ -60,7 +61,7 @@ async function harness(asset: 'ltc' | 'wow') {
     const utxo = new SmirkUtxoProvider('ltc', api);
     mock.method(utxo, 'listOutputs', async () => ({ data: { asset: 'ltc', address: 'PUBLIC-LTC-SOURCE', utxos: [{ txid: '11'.repeat(32), vout: 0, value: 1000000, height: 1 }] }, status: 200 }));
     mock.method(utxo, 'broadcast', broadcast as never);
-    const lws = new SmirkLwsProvider('wow', api);
+    const lws = chainProviders.lws('wow');
     mock.method(lws, 'listOutputs', (async () => ({ data: { outputs: [{ amount: '5000000000000', public_key: 'PUBLIC-OUTPUT', tx_pub_key: '22'.repeat(32), index: 0, global_index: 1, height: 1, rct: 'PUBLIC', spend_key_images: [] }], per_byte_fee: 1, fee_mask: 1 }, status: 200 })) as never);
     mock.method(lws, 'getRandomOutputs', (async () => ({ data: { outputs: Array.from({ length: 42 }, (_, i) => ({ global_index: 100 + i, public_key: 'PUBLIC-DECOY', rct: 'PUBLIC' })) }, status: 200 })) as never);
     mock.method(lws, 'broadcast', broadcast as never);
