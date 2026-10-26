@@ -7,7 +7,7 @@ import { storage, walletKeystore } from './singletons';
 import { isActionPopup } from './surface';
 import { nativeMakerRelaySelection } from './native-maker-relay';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
-import { createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
+import { exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
   ProtocolOwnerRefusal, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -232,6 +232,18 @@ export class NativeSwapSession {
   }
   prepareOffer(): Promise<void> { return this.#run(async () => { await this.#owner().prepareOffer(); }); }
   publishOffer(): Promise<void> { return this.#run(async () => { await this.#owner().publish('offer'); }); }
+  async publicStockCase():Promise<FirstNativeLeaderPublicCase> {
+    const maker=this.#owner();let value:FirstNativeLeaderPublicCase|undefined,verifiedRevision:number|undefined;
+    await this.#run(async revision=>{
+      if(this.#maker!==maker||this.#revision!==revision)return refuse('changed');
+      value=await exportFirstNativeLeaderPublicCase(maker);this.#check();
+      if(this.#maker!==maker||this.#revision!==revision)return refuse('changed');
+      verifiedRevision=revision;
+    });
+    this.#check();
+    if(this.#maker!==maker||!value||verifiedRevision===undefined||this.#busy||this.#revision!==verifiedRevision+1)return refuse('changed');
+    return value;
+  }
   publishAck(): Promise<void> { return this.#run(async () => { await this.#owner().publish('ack'); }); }
   publishAccept(): Promise<void> { return this.#run(async () => { await this.#owner().publish('accept'); }); }
   listen(): Promise<void> { return this.#run(async () => { this.#owner().listen(); }); }

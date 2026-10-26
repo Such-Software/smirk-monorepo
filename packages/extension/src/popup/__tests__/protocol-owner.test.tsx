@@ -606,3 +606,52 @@ test('actual journal failure retirement keeps falsy primary and attempts all cle
   await Promise.resolve();assert.equal(done,false);assert(events.includes('revoke'));assert(events.includes('detach'));assert(events.includes('dispose'));assert(events.includes(hasLife?'life':'drain'));release();await refused;
  }
 });
+
+/** Actual private guard/publication bodies with inert host/decoder seams, not a real enrollment. */
+async function firstPublicCaseModel(){
+ const {createHash}=await import('node:crypto'),source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['firstMakerPublicOriginal','firstMakerPublicClientSource','captureFirstMakerPublicOffer','copyFirstMakerPublicCase','retainFirstMakerPublicOffer','exportFirstNativeLeaderPublicCase','makerIo'];
+ const nodes=names.map(name=>{const n=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(n);return n;});
+ const transformed=ts.transform(nodes,[context=>node=>{const visit=(n:ts.Node):ts.VisitResult<ts.Node>=>{if(ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(n.arguments[0]?.getText(source),"'@smirk/internal/native-swap-product-config'");return ts.factory.createCallExpression(ts.factory.createIdentifier('loadConfiguration'),undefined,[]);}return ts.visitEachChild(n,visit,context);};return ts.visitNode(node,visit) as ts.FunctionDeclaration;}]);
+ const code=ts.transpileModule(transformed.transformed.map(n=>ts.createPrinter().printNode(ts.EmitHint.Unspecified,n,source).replace(/^export /gm,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;transformed.dispose();
+ let current=true,primary:unknown=undefined,phase='awaiting-connect',busy=false,configGate:Promise<unknown>|undefined,decoderGate:Promise<void>|undefined,hostChecks=0,decodes=0,posts=0,failPost=false;
+ const now=Math.floor(Date.now()/1000),controller=new AbortController(),wallet={},parent={},enrollment={},event='1'.repeat(64),wire=new Uint8Array([1,2,3]);
+ const sha256=(bytes:Uint8Array)=>new Uint8Array(createHash('sha256').update(bytes).digest()),bytesToHex=(bytes:Uint8Array)=>Buffer.from(bytes).toString('hex');
+ const proposal={...p(),time_valid:'900',deadline:String(now+1000)}, {deadline:_deadline,...terms}=proposal;
+ const offer={schema:1,kind:'offer',digest32:bytesToHex(sha256(wire)),eventId32:event,offerId28:'2'.repeat(56),sender33:'03'+'3'.repeat(64),route32:'4'.repeat(64),validUntil:String(now+900),proposal:terms};
+ const policy={case32:'5'.repeat(64),campaign32:'6'.repeat(64),allocationDigest32:'7'.repeat(64),clientSourceCommit40:'8'.repeat(40),proposal,relayUrls:['wss://relay.example.invalid/'],discoveryRecipient33:'03'+'9'.repeat(64)};
+ const configuration={enabled:true,clientSourceCommit40:policy.clientSourceCommit40},saved={enrollment,policy,parent,descriptor:{schema:1,walletScope32:'a'.repeat(64)},source:{value:{productWasmDigest32:'b'.repeat(64)},assertCurrent(){if(!current)throw primary;}}};
+ const check=()=>{if(!current)throw primary;return now;},scope={signal:controller.signal,assertCurrent:check};
+ const session={wallet,controller,deadline:now+1000,checkOwner:check,foregroundEpoch:{assertCurrent:check,capture:()=>scope},trackTerminal(){}};
+ const maker={view:()=>({phase,busy})},cases=new WeakMap<object,unknown>([[session,saved]]),sessions=new WeakMap<object,unknown>([[maker,session]]),publications=new WeakMap();
+ class Relay{async publish(){posts++;if(failPost)throw primary;return{eventId:event,outcome:'unknown',relayAcknowledgements:0};}async close(){}}
+ const fail=()=>{throw new Error('Inert public-case refusal');};
+ const values={encoder:new TextEncoder(),firstMakerCases:cases,firstMakerSessions:sessions,firstMakerPublications:publications,assertFirstMakerCase(s:unknown){check();if(cases.get(s as object)!==saved)fail();return saved;},assertFirstNativeLeaderOriginal(h:unknown,e:unknown,w:unknown){hostChecks++;check();if(h!==parent||e!==enrollment||w!==wallet)fail();},loadConfiguration:async()=>{if(configGate)await configGate;return{configuration};},inspectNativeFollowerOffer:async()=>{decodes++;if(decoderGate)await decoderGate;return Object.freeze({...offer,proposal:Object.freeze({...offer.proposal})});},fail,sha256,bytesToHex,canonicalJson:JSON.stringify,NativeMakerRelay:Relay,ProtocolOwnerRefusal:Error,assertMakerAccept:fail,confirmTradeStage:async()=>{},authorizeSwapSettlement:async()=>{},clock:()=>Date.now()};
+ const actual=new Function(...Object.keys(values),code+';return {captureFirstMakerPublicOffer,retainFirstMakerPublicOffer,exportFirstNativeLeaderPublicCase,makerIo};')(...Object.values(values));
+ const frame={wire,eventId:event,expires:now+900,semanticDeadline:now+900};
+ return{actual,session,maker,saved,configuration,frame,cases,sessions,publications,policy,offer,counts:()=>({hostChecks,decodes,posts}),revoke(value:unknown){current=false;primary=value;},setPhase(value:string){phase=value;},setBusy(value:boolean){busy=value;},holdConfig(value:Promise<unknown>){configGate=value;},holdDecoder(value:Promise<void>){decoderGate=value;},failPost(value:unknown){primary=value;failPost=true;},io:()=>actual.makerIo(session,{historyStart:now,take:()=>[frame]},policy.relayUrls)};
+}
+test('actual private public-export path admits only the known original and never reflects unknown maker fields',async()=>{
+ const m=await firstPublicCaseModel();let reads=0;const unknown=new Proxy({}, {get(){reads++;throw undefined;},getPrototypeOf(){reads++;throw undefined;}});
+ await assert.rejects(m.actual.exportFirstNativeLeaderPublicCase(unknown));await assert.rejects(m.actual.exportFirstNativeLeaderPublicCase({...m.maker}));assert.equal(reads,0);assert.equal(m.counts().decodes,0);
+ await assert.rejects(m.actual.exportFirstNativeLeaderPublicCase(m.maker));
+ const foreign=await firstPublicCaseModel();foreign.saved.parent={};await assert.rejects(foreign.actual.captureFirstMakerPublicOffer(foreign.session,[foreign.frame]));assert.equal(foreign.counts().decodes,0);
+ const ordinary=await firstPublicCaseModel();ordinary.cases.delete(ordinary.session);await assert.rejects(ordinary.actual.captureFirstMakerPublicOffer(ordinary.session,[ordinary.frame]));assert.equal(ordinary.counts().decodes,0);
+});
+test('actual own publication retains only public copies and preserves unknown submission rather than stock receipt',async()=>{
+ const m=await firstPublicCaseModel(),io=m.io();const deliveries=await io.publish('offer');assert.equal(deliveries[0].outcome,'unknown');assert(m.frame.wire.every(v=>v===0));
+ const first=await m.actual.exportFirstNativeLeaderPublicCase(m.maker),second=await m.actual.exportFirstNativeLeaderPublicCase(m.maker);
+ assert.notEqual(first,second);assert.notEqual(first.offer,second.offer);assert.notEqual(first.source,second.source);assert(Object.isFrozen(first)&&Object.isFrozen(first.offer.proposal));
+ assert.equal(first.offer.offerId28,m.offer.offerId28);assert.equal(first.offer.route32,m.offer.route32);assert.equal(first.discoveryRecipient33,m.policy.discoveryRecipient33);
+ assert.equal(first.publication.outcome,'unknown');assert.equal(first.stockReceiptVerified,false);assert.equal(first.financialAuthority,false);assert.equal(m.counts().posts,1);assert.equal(m.counts().decodes,1);assert(m.counts().hostChecks>1);
+ for(const key of ['wire','wallet','enrollment','parent','password','seed','key','capsule'])assert(!Object.hasOwn(first,key));
+ m.setPhase('awaiting-bid');await assert.rejects(m.actual.exportFirstNativeLeaderPublicCase(m.maker));
+});
+test('actual capture and exposure recheck source and original across held reads and preserve falsy failures',async()=>{
+ const m=await firstPublicCaseModel();let release!:()=>void;m.holdDecoder(new Promise<void>(r=>{release=r;}));const task=m.actual.captureFirstMakerPublicOffer(m.session,[m.frame]);const refused=assert.rejects(task,error=>error===false);await new Promise(r=>setTimeout(r,0));m.revoke(false);release();await refused;
+ const n=await firstPublicCaseModel();await n.io().publish('offer');let resume!:()=>void;n.holdConfig(new Promise<void>(r=>{resume=r;}));const exposed=n.actual.exportFirstNativeLeaderPublicCase(n.maker);const caught=assert.rejects(exposed,error=>error===undefined);n.revoke(undefined);resume();await caught;assert.equal(n.publications.has(n.session),false);
+});
+test('actual publication failure has no public case and a changed client cannot reach relay transport',async()=>{
+ const m=await firstPublicCaseModel();m.failPost(undefined);let caught=false;try{await m.io().publish('offer');}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert.equal(m.publications.has(m.session),false);assert(m.frame.wire.every(v=>v===0));
+ const n=await firstPublicCaseModel();n.configuration.clientSourceCommit40='c'.repeat(40);await assert.rejects(n.io().publish('offer'));assert.equal(n.counts().posts,0);assert.equal(n.publications.has(n.session),false);
+});

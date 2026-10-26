@@ -156,3 +156,36 @@ test('an explicit unknown refusal remains unknown after actual manager rejection
  await assert.rejects(manager.fixtureUnknownRefusal(),{cause:'outcome-unknown'});
  assert.equal(manager.view().notice,'outcome-unknown');assert.equal(outbound,0);await manager.close();
 });
+
+/** Only actual readonly forwarder/run bodies; no module wallet initialization or native actor. */
+async function publicCaseSessionModel(exporter:(maker:object)=>Promise<unknown>){
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const owner=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(owner&&ts.isClassDeclaration(owner));
+ const methods=['publicStockCase','#run','#emit','subscribe'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(source)===name);assert(method);return method.getText(source);});
+ const code=ts.transpileModule(`class ActualPublicSession{#maker;#revision=0;#busy=false;#notice=null;#jobs=new Set();#closed=false;#closing=false;#listeners=new Set();#finishQueued;
+ constructor(maker){this.#maker=maker;}#check(){if(this.#closed)throw false;}#owner(){this.#check();if(!this.#maker)throw undefined;return this.#maker;}#snapshot(){return{closed:this.#closed,busy:this.#busy,revision:this.#revision};}#recordFailure(){}
+ changeMaker(maker){this.#maker=maker;this.#revision++;}changeRevision(){this.#revision++;}pending(){return this.#jobs.size;}close(){this.#closed=true;this.#closing=true;}
+ queueSameMakerWork(){return this.#run(async()=>{this.#maker.phase='changed';await new Promise(resolve=>{this.#finishQueued=resolve;});});}finishQueuedWork(){this.#finishQueued?.();}
+ ${methods.join('\n')}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ return new Function('exportFirstNativeLeaderPublicCase','NativeSwapSessionRefusal','refuse',code+';return ActualPublicSession;')(exporter,Error,()=>{throw new Error('Inert changed owner');});
+}
+test('actual public-case session forwarder uses its exact maker, joins the read and rejects stale owner or revision',async()=>{
+ const maker={},publicValue=Object.freeze({financialAuthority:false});let finish!:(value:unknown)=>void,observed:object|undefined;
+ const Session=await publicCaseSessionModel(async value=>{observed=value;return new Promise(r=>{finish=r;});});
+ const session=new Session(maker),pending=session.publicStockCase();await new Promise(r=>setTimeout(r,0));assert.equal(observed,maker);assert(session.pending()>0);finish(publicValue);assert.equal(await pending,publicValue);await new Promise(r=>setTimeout(r,0));assert.equal(session.pending(),0);
+ const stale=new Session(maker),task=stale.publicStockCase();const rejected=assert.rejects(task);await new Promise(r=>setTimeout(r,0));stale.changeMaker({});finish(publicValue);await rejected;
+ const revision=new Session(maker),read=revision.publicStockCase();const refused=assert.rejects(read);await new Promise(r=>setTimeout(r,0));revision.changeRevision();finish(publicValue);await refused;
+});
+test('actual public-case session read preserves a falsy source failure and returns no value after closure',async()=>{
+ const Session=await publicCaseSessionModel(async()=>{throw undefined;}),session=new Session({});let caught=false;
+ try{await session.publicStockCase();}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);await new Promise(r=>setTimeout(r,0));assert.equal(session.pending(),0);
+ const closed=new Session({});closed.close();await assert.rejects(closed.publicStockCase(),error=>error===false);
+});
+
+test('actual public-case session final idle listener cannot expose the old case after queuing same-maker work',async()=>{
+ const maker={phase:'awaiting-connect'},value=Object.freeze({financialAuthority:false}),Session=await publicCaseSessionModel(async()=>value),session=new Session(maker);
+ let queued:Promise<void>|undefined,once=false;
+ const detach=session.subscribe((view:{busy:boolean})=>{if(!view.busy&&!once){once=true;queued=session.queueSameMakerWork();void queued!.catch(()=>{});}});
+ const read=session.publicStockCase();await assert.rejects(read);assert.equal(once,true);assert.equal(maker.phase,'changed');assert(session.pending()>0);
+ detach();session.finishQueuedWork();await queued;await new Promise(r=>setTimeout(r,0));assert.equal(session.pending(),0);
+});
