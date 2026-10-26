@@ -12,3 +12,11 @@ declare module '@smirk/internal/native-swap-product-config' {
     PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
   }>;
 }
+
+declare module '@smirk/internal/ready-backup-continuity-qualification' {
+  export const configuration:Readonly<{enabled:false}>|Readonly<{
+    enabled:true;purpose:'synthetic-ready-saved-file-continuity';
+    product:import('./native-swap-product-policy').NativeProductMetadata;
+    walletJavaScriptDigest32:string;walletWasmDigest32:string;
+  }>;
+}

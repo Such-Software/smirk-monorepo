@@ -20,7 +20,7 @@ import { SettlementStore, validateSettlementPolicy, createSettlementActionCapabi
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
   closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, type NativeSettlementBackupBundle,
   type LeaderReadyBackupExport, type LeaderReadyBackupFile, type LeaderReadyBackupVerifiedData, type LeaderFundingContinuity,
-  beginLeaderFundingWatch, finishLeaderFundingWatch, bindLeaderFundingLease, abandonLeaderFundingContinuity,
+  beginLeaderFundingWatch, finishLeaderFundingWatch, bindLeaderFundingLease, abandonLeaderFundingContinuity, projectInitialFundingReleaseRefusal, type InitialFundingReleaseRefusal,
   type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
 } from '@smirk/core/internal/wallet-authority';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
@@ -1467,6 +1467,33 @@ export interface OwnedSettlementHandle {
   publishRecovery(kind:'refund'|'refund-spend'|'wow-sweep',retry?:boolean):Promise<string>;
   close():Promise<void>;
 }
+export type OriginalFundingContinuityQualification=Readonly<InitialFundingReleaseRefusal&{ownerRetired:true}>;
+interface FundingQualificationOwner {
+  claim():void;
+  run(configuration:typeof import('@smirk/internal/ready-backup-continuity-qualification')['configuration']):Promise<Readonly<InitialFundingReleaseRefusal>>;
+  close():Promise<void>;
+}
+const fundingQualificationOwners=new WeakMap<OwnedSettlementHandle,FundingQualificationOwner>();
+async function finishFundingQualification(owner:FundingQualificationOwner,caught:boolean,primary:unknown):Promise<OriginalFundingContinuityQualification> {
+  let result:Readonly<InitialFundingReleaseRefusal>|undefined;
+  if(!caught)try{
+    const {configuration}=await import('@smirk/internal/ready-backup-continuity-qualification');
+    if(!configuration.enabled||configuration.purpose!=='synthetic-ready-saved-file-continuity')return fail('capability');
+    result=await owner.run(configuration);
+  }catch(error){caught=true;primary=error;}
+  const cleanup:unknown[]=[];try{await owner.close();}catch(error){cleanup.push(error);}
+  if(cleanup.length)throw new AggregateError([...(caught?[primary]:[]),...cleanup],'Fundless continuity or retirement refused.');
+  if(caught)throw primary;if(!result)return fail('capability');return Object.freeze({...result,ownerRetired:true});
+}
+/** Fixed build-only exercise on one genuine original handle. It grants no spending authority. */
+export function qualifyOriginalFundingContinuity(handle:OwnedSettlementHandle):Promise<OriginalFundingContinuityQualification> {
+  const owner=handle&&typeof handle==='object'?fundingQualificationOwners.get(handle):undefined;
+  if(!owner)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+  fundingQualificationOwners.delete(handle);let caught=false,primary:unknown;
+  try{owner.claim();}catch(error){caught=true;primary=error;}
+  // The tracked task settles before close joins the actual operation set.
+  return finishFundingQualification(owner,caught,primary);
+}
 interface SettlementMetadata {session32:string;capsuleDigest32:string;graphDigest32:string;unsignedLockTxid:string;watchAcknowledged:boolean;
   messageExpiresAt:{msg4:string;msg5:string};fundingValidUntil:string;wowWatchAddress:string;wowRestoreOrigin:string}
 function settlementMetadata(text:string):SettlementMetadata {
@@ -1480,7 +1507,7 @@ function settlementMetadata(text:string):SettlementMetadata {
   return value as unknown as SettlementMetadata;
 }
 function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal):OwnedSettlementHandle {
-  const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,closing:Promise<void>|undefined;
+  const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,qualificationSpent=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   let backupFile:LeaderReadyBackupFile|undefined,verifiedBackup:LeaderReadyBackupVerifiedData|undefined,backupFailed=false;
   // Register ownership before invoking a file action, preserving the current user gesture.
@@ -1489,11 +1516,11 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     const task=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});operations.add(task);
     const settled=()=>{operations.delete(task);if(retirementFailed)void closeOwned().catch(()=>{retirementFailed=true;});};
     void task.then(settled,settled);
-    try{if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');void work().then(resolve,reject);}catch(error){reject(error);}
+    try{if(qualificationSpent)return fail('capability');if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');void work().then(resolve,reject);}catch(error){reject(error);}
     return task;
   };
-  const own=<T,>(work:()=>Promise<T>):Promise<T>=>{
-    const task=Promise.resolve().then(()=>{if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');return work();});
+  const own=<T,>(work:()=>Promise<T>,qualification=false):Promise<T>=>{
+    const task=Promise.resolve().then(()=>{if(qualificationSpent&&!qualification)return fail('capability');if(retirementFailed)return fail('retirement');if(closed)return fail('wallet');return work();});
     const settled=()=>{
       operations.delete(task);
       // Retirement cannot join the export task until that task has settled.
@@ -1635,14 +1662,57 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     return finalCheck??fail('storage');
   };
 
+  const withInitialFunding=async<T,>(qualification:boolean,proceed:(operation:ReturnType<LtcSpendLease['reserveProtocolFunding']>)=>Promise<T>,denied:(projection:Readonly<InitialFundingReleaseRefusal>)=>T):Promise<T>=>{
+      if(busy||closed)return fail('busy');if(!canFund||!backupFile||!verifiedBackup||leaderReadyBackupFileView(backupFile).phase!=='verified')return fail('capability');busy=true;
+      let action:FundingActionBinding|undefined,result!:T,denial:Readonly<InitialFundingReleaseRefusal>|undefined,primaryCaught=false,primary:unknown;
+      try{
+        const file=backupFile,verified=verifiedBackup;const source=await settlementBackupArtifact();source.assertCurrent();original.checkOwner();
+        const metadata=current(),funding=previewLeaderFunding(host);foreground();const now=BigInt(original.checkOwner());
+        const beforeStage=()=>{if(closed||backupFile!==file||verifiedBackup!==verified)return fail('capability');source.assertCurrent();original.checkOwner();foreground();};
+        if(!metadata.watchAcknowledged)return fail('capability');
+        if(now>=uint(metadata.fundingValidUntil)||now>=uint(metadata.messageExpiresAt.msg4)||now>=uint(metadata.messageExpiresAt.msg5))return fail('clock');
+        await settlementConfirmation(original,qualification?'Check saved-file continuity':'Fund P2P swap',qualification?'Check the saved recovery file and current swap state. No transaction will be signed or sent.':'Send LTC to the agreed swap lock. Keep this wallet open and available until the swap completes or the refund is recovered.',
+          [['LTC amount',`${amount(funding.amountAtoms,8)} LTC`],['Funding fee',`${amount(funding.feeAtoms,8)} LTC`],
+            ['Wallet change',`${amount(funding.changeAtoms,8)} LTC`],['Funding transaction',funding.lockTxid],
+            ['Fund before',new Date(Number(metadata.fundingValidUntil)*1000).toISOString()],
+            ['Claim message expires',new Date(Number(metadata.messageExpiresAt.msg5)*1000).toISOString()],
+            ['Monitored swap address',metadata.wowWatchAddress],['Backend',api.getBaseUrl()]]);beforeStage();
+        await authorizeSwapSettlement(original.wallet,qualification?'Check saved-file continuity without signing or sending.':'Fund the approved LTC/WOW swap.',original.foregroundEpoch.capture().signal);beforeStage();
+        original.beginStage('fund-lock',metadata.capsuleDigest32);original.consumeStage('fund-lock',metadata.capsuleDigest32);
+        const scope=original.foregroundEpoch.capture();
+        action={host,file,verified,capsule32:metadata.capsuleDigest32,metadata:readyBackupMetadata(native.metadata()),assertContext:()=>{
+          if(closed||backupFailed||backupFile!==file||verifiedBackup!==verified||fundingActions.get(original)!==action)return fail('capability');
+          original.checkOwner();scope.assertCurrent();foreground();original.assertStage('fund-lock',metadata.capsuleDigest32);source.assertCurrent();
+          if(fundingActions.get(original)!==action||backupFile!==file||verifiedBackup!==verified)return fail('capability');
+        },assertCurrent:()=>{action!.assertContext();assertBackupMetadataUnchanged(action!.metadata,native.metadata());action!.assertContext();}};
+        if(fundingActions.has(original))return fail('busy');fundingActions.set(original,action);action.assertCurrent();
+        await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
+        const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
+        if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
+        await bindLeaderFundingLease(action.continuity,lease);action.assertCurrent();
+        native.assertFundingWindow();
+        let operation:ReturnType<LtcSpendLease['reserveProtocolFunding']>|undefined;
+        try{operation=lease.reserveProtocolFunding(native.takeFundingBinding() as never);}catch(error){
+          const projection=qualification?projectInitialFundingReleaseRefusal(error):undefined;
+          if(!projection)throw error;primaryCaught=true;primary=error;denial=projection;
+        }
+        if(!denial){result=await proceed(operation!);original.assertStage('fund-lock',metadata.capsuleDigest32);}
+      }catch(error){primaryCaught=true;primary=error;}
+      const cleanup:unknown[]=[];
+      for(const retire of [()=>fundingActions.delete(original),()=>{if(action?.continuity)abandonLeaderFundingContinuity(action.continuity);},()=>original.releaseLedger(),()=>original.endStage()])
+        try{await retire();}catch(error){cleanup.push(error);}
+      busy=false;
+      if(cleanup.length){retirementFailed=true;throw new AggregateError([...(primaryCaught?[primary]:[]),...cleanup],'Initial funding check or retirement refused.');}
+      if(denial)return denied(denial);if(primaryCaught)throw qualification?primary:refusal(primary);return result;
+  };
   const walletSignal=walletKeystore.captureSessionSignal(original.wallet);
   const onWalletLock=()=>{void closeOwned().catch(()=>{});};
   if(walletSignal.aborted)return fail('wallet');
   walletSignal.addEventListener('abort',onWalletLock,{once:true});
   cancelSignal?.addEventListener('abort',onWalletLock,{once:true});
   if(cancelSignal?.aborted)onWalletLock();
-  return Object.freeze({
-    metadata:()=>{current();return native.metadata();},
+  const handle:OwnedSettlementHandle=Object.freeze({
+    metadata:()=>{if(qualificationSpent)return fail('capability');current();return native.metadata();},
     registerWowWatch:()=>own(()=>run('register-wow-watch',cap=>native.registerWowWatch(cap))),
     /** Both export routes use the same original-host capture and fresh action boundary. */
     exportReadyBackup:()=>own(async()=>{
@@ -1691,39 +1761,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     },
     fundLock:()=>own(async()=>{
       if(original.makerPolicy)assertMakerInitialFundingAdmission();
-      if(busy||closed)return fail('busy');if(!canFund||!backupFile||!verifiedBackup||leaderReadyBackupFileView(backupFile).phase!=='verified')return fail('capability');busy=true;
-      let action:FundingActionBinding|undefined;
-      try{
-        const file=backupFile,verified=verifiedBackup;const source=await settlementBackupArtifact();source.assertCurrent();original.checkOwner();
-        const metadata=current(),funding=previewLeaderFunding(host);foreground();const now=BigInt(original.checkOwner());
-        const beforeStage=()=>{if(closed||backupFile!==file||verifiedBackup!==verified)return fail('capability');source.assertCurrent();original.checkOwner();foreground();};
-        if(!metadata.watchAcknowledged)return fail('capability');
-        if(now>=uint(metadata.fundingValidUntil)||now>=uint(metadata.messageExpiresAt.msg4)||now>=uint(metadata.messageExpiresAt.msg5))return fail('clock');
-        await settlementConfirmation(original,'Fund P2P swap','Send LTC to the agreed swap lock. Keep this wallet open and available until the swap completes or the refund is recovered.',
-          [['LTC amount',`${amount(funding.amountAtoms,8)} LTC`],['Funding fee',`${amount(funding.feeAtoms,8)} LTC`],
-            ['Wallet change',`${amount(funding.changeAtoms,8)} LTC`],['Funding transaction',funding.lockTxid],
-            ['Fund before',new Date(Number(metadata.fundingValidUntil)*1000).toISOString()],
-            ['Claim message expires',new Date(Number(metadata.messageExpiresAt.msg5)*1000).toISOString()],
-            ['Monitored swap address',metadata.wowWatchAddress],['Backend',api.getBaseUrl()]]);beforeStage();
-        await authorizeSwapSettlement(original.wallet,'Fund the approved LTC/WOW swap.',original.foregroundEpoch.capture().signal);beforeStage();
-        original.beginStage('fund-lock',metadata.capsuleDigest32);original.consumeStage('fund-lock',metadata.capsuleDigest32);
-        const scope=original.foregroundEpoch.capture();
-        action={host,file,verified,capsule32:metadata.capsuleDigest32,metadata:readyBackupMetadata(native.metadata()),assertContext:()=>{
-          if(closed||backupFailed||backupFile!==file||verifiedBackup!==verified||fundingActions.get(original)!==action)return fail('capability');
-          original.checkOwner();scope.assertCurrent();foreground();original.assertStage('fund-lock',metadata.capsuleDigest32);source.assertCurrent();
-          if(fundingActions.get(original)!==action||backupFile!==file||verifiedBackup!==verified)return fail('capability');
-        },assertCurrent:()=>{action!.assertContext();assertBackupMetadataUnchanged(action!.metadata,native.metadata());action!.assertContext();}};
-        if(fundingActions.has(original))return fail('busy');fundingActions.set(original,action);action.assertCurrent();
-        await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
-        const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
-        if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
-        await bindLeaderFundingLease(action.continuity,lease);action.assertCurrent();
-        native.assertFundingWindow();
-        const operation=lease.reserveProtocolFunding(native.takeFundingBinding() as never);
-        const result=await operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);});
-        original.assertStage('fund-lock',metadata.capsuleDigest32);return result;
-      }catch(error){throw refusal(error);}
-      finally{fundingActions.delete(original);if(action?.continuity)abandonLeaderFundingContinuity(action.continuity);try{await original.releaseLedger();}finally{original.endStage();busy=false;}}
+      return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);}),()=>fail('capability'));
     }),
     retryFundingIntent:()=>own(async()=>{
       if(busy||closed)return fail('busy');busy=true;let session:Session|undefined;
@@ -1750,6 +1788,22 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     }),
     close:closeOwned,
   });
+  if(canFund&&original.makerPolicy)fundingQualificationOwners.set(handle,{
+    claim(){qualificationSpent=true;if(busy||closed||backupFailed||!backupFile||!verifiedBackup||leaderReadyBackupFileView(backupFile).phase!=='verified')return fail('capability');},
+    run:configuration=>own(async()=>{
+      if(!configuration.enabled||configuration.purpose!=='synthetic-ready-saved-file-continuity')return fail('capability');
+      const selected=await import('@smirk/internal/native-swap-product-config');original.checkOwner();
+      const source=await settlementBackupArtifact();
+      original.checkOwner();source.assertCurrent();
+      if(typeof window==='undefined'||window.top!==window||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(window.location.origin)
+        ||api.getBaseUrl()!==window.location.origin+'/api/v1')return fail('backend');
+      if(!selected.configuration.enabled||canonicalJson(selected.configuration.metadata)!==canonicalJson(configuration.product)
+        ||configuration.walletWasmDigest32!==source.value.walletWasmDigest32)return fail('artifact');
+      h32(configuration.walletJavaScriptDigest32);source.assertCurrent();original.checkOwner();
+      return withInitialFunding(true,()=>fail('capability'),projection=>projection);
+    },true),close:closeOwned,
+  });
+  return handle;
 }
 function signSettlementFundingPlan(wallet:UnlockedWallet,plan:LtcSpendPlan):string {
   const lock=plan.outputs[0];if(!lock||plan.outputs.length>2||plan.version!==2||plan.lockTime!==0)return fail('arguments');

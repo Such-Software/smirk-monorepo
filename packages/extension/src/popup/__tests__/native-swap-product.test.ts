@@ -260,3 +260,33 @@ test('policy cause projection uses private identity and never reads copied or ho
   for (const value of [undefined, false, null, copied, hostile, new Error(expected)]) assert.equal(nativeProductExportRefusalCause(value), undefined);
   assert.equal(reads, 0);
 });
+
+/** Actual private source-owned resolver/load methods; inert build metadata is not native admission. */
+async function continuityBuildMethods(options:{continuity?:boolean},native:{metadata:unknown;check():void},walletJs:Uint8Array,walletWasm:Uint8Array){
+ const source=await readFile(new URL('../../../../e2e/scripts/basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('ready.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let object:ts.ObjectLiteralExpression|undefined;
+ function find(node:ts.Node){if(ts.isObjectLiteralExpression(node)&&node.properties.some(p=>ts.isPropertyAssignment(p)&&p.name.getText(tree)==='name'&&ts.isStringLiteral(p.initializer)&&p.initializer.text==='fixed-ready-backup-test-inputs'))object=node;ts.forEachChild(node,find);}find(tree);assert(object);
+ const method=(name:string)=>{const value=object!.properties.find(p=>ts.isMethodDeclaration(p)&&p.name.getText(tree)===name);assert(value);return value.getText(tree);};
+ const hash=(value:Uint8Array|string)=>createHash('sha256').update(value).digest('hex');
+ return new Function('options','native','walletJs','walletWasm','hash','join','ROOT','return ({'+method('resolveId')+','+method('load')+'});')(options,native,walletJs,walletWasm,hash,join,fileURLToPath(new URL('../../../../..',import.meta.url)));
+}
+test('actual default qualification module is disabled without a product or side effects',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'continuity-default-build-')),path=process.env.SMIRK_NATIVE_SWAP_ADMISSION,sha=process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;delete process.env.SMIRK_NATIVE_SWAP_ADMISSION;delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+ try{
+  const input=join(directory,'entry.mjs');await writeFile(input,"export {configuration} from '@smirk/internal/ready-backup-continuity-qualification';");
+  const generated=await build({configFile:false,root:directory,logLevel:'silent',plugins:[nativeSwapProductPlugin()],build:{outDir:join(directory,'out'),minify:false,rollupOptions:{input,preserveEntrySignatures:'strict',output:{entryFileNames:'entry.mjs'}}}});assert(!Array.isArray(generated)&&'output'in generated);
+  assert(!generated.output.some(file=>file.fileName.startsWith('native-swap/')));const loaded=await import(pathToFileURL(join(directory,'out/entry.mjs')).href);assert.deepEqual(loaded.configuration,{enabled:false});assert(Object.isFrozen(loaded.configuration));
+  await writeFile(input,"export {configuration} from '@smirk/internal/ready-backup-continuity-qualification/anything';");await assert.rejects(build({configFile:false,root:directory,logLevel:'silent',plugins:[nativeSwapProductPlugin()],build:{write:false,rollupOptions:{input}}}));
+ }finally{if(path===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION;else process.env.SMIRK_NATIVE_SWAP_ADMISSION=path;if(sha===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;else process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256=sha;await rm(directory,{recursive:true,force:true});}
+});
+test('actual dedicated resolver emits only fixed purpose and checked native/wallet build identities',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'continuity-dedicated-build-')),path=process.env.SMIRK_NATIVE_SWAP_ADMISSION,sha=process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;delete process.env.SMIRK_NATIVE_SWAP_ADMISSION;delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+ const walletJs=new TextEncoder().encode('inert build-metadata wallet marker'),walletWasm=new Uint8Array([0,97,115,109,1,0,0,0]),metadata=Object.freeze({kind:'inert-build-metadata',wasmSha256:'1'.repeat(64)});let checks=0,changed=false;
+ const native={metadata,check(){checks++;if(changed)throw Error('Pinned inert artifact differs');}};
+ try{
+  const actual=await continuityBuildMethods({continuity:true},native,walletJs,walletWasm),disabled=await continuityBuildMethods({},native,walletJs,walletWasm);const id='@smirk/internal/ready-backup-continuity-qualification';assert.equal(disabled.resolveId(id),null);
+  const input=join(directory,'entry.mjs');await writeFile(input,'export {configuration} from '+JSON.stringify(id)+';');
+  const generated=await build({configFile:false,root:directory,logLevel:'silent',plugins:[nativeSwapProductPlugin(),{name:'actual-private-qualification-copy',enforce:'pre',resolveId:actual.resolveId,load:actual.load}],build:{outDir:join(directory,'out'),minify:false,rollupOptions:{input,preserveEntrySignatures:'strict',output:{entryFileNames:'entry.mjs'}}}});assert(!Array.isArray(generated)&&'output'in generated);assert(checks>0);
+  const loaded=await import(pathToFileURL(join(directory,'out/entry.mjs')).href);assert.deepEqual(loaded.configuration,{enabled:true,purpose:'synthetic-ready-saved-file-continuity',product:metadata,walletJavaScriptDigest32:createHash('sha256').update(walletJs).digest('hex'),walletWasmDigest32:createHash('sha256').update(walletWasm).digest('hex')});assert(Object.isFrozen(loaded.configuration));
+  changed=true;assert.throws(()=>actual.load(actual.resolveId(id)));assert.equal(actual.resolveId(id+'/anything'),null);
+ }finally{if(path===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION;else process.env.SMIRK_NATIVE_SWAP_ADMISSION=path;if(sha===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;else process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256=sha;await rm(directory,{recursive:true,force:true});}
+});

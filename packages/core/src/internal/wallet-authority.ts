@@ -70,3 +70,7 @@ export type { LeaderReadyBackupExport, LeaderReadyBackupFile, LeaderReadyBackupV
 // Fixed original-controller funding continuity; release admission remains independently closed.
 export {beginLeaderFundingWatch,finishLeaderFundingWatch,bindLeaderFundingLease,abandonLeaderFundingContinuity} from '../swaps/basicswap/protocol-bridge-host';
 export type {LeaderFundingContinuity} from '../swaps/basicswap/protocol-bridge-host';
+
+// Readonly final-denial diagnostics, with no release or spending authority.
+export {projectInitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bridge-host';
+export type {InitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bridge-host';

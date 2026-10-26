@@ -702,8 +702,8 @@ export function consumeNativeFundingBinding(binding: NativePreparedFundingBindin
   try{
     if(!terms?.assertFundingAction||!plan||!association)throw refused();
     consumeLtcFundingLeaseContinuity(continuity.leaseProof,lease);
-    const assertCurrent=()=>{
-      fundingContinuityOwner(continuity,true);assertInitialFundingRelease(continuity);
+    const validateCurrent=()=>{
+      fundingContinuityOwner(continuity,true);
       assertLtcSpendLease(lease,state.wallet);assertLtcFundingLeaseContinuity(continuity.leaseProof!,lease);
       if(continuity.phase!=='consumed'||state.fundingBinding!==binding||continuity.acknowledgement!==acknowledgement
         ||state.readback!==acknowledgement.checkpointDigest32||String(state.revision)!==acknowledgement.checkpointRevision
@@ -711,7 +711,13 @@ export function consumeNativeFundingBinding(binding: NativePreparedFundingBindin
         ||state.ltcPreflightCurrent!==continuity.ltcPreflightCurrent||!state.watchCurrent||!state.capabilitiesCurrent||!state.ltcPreflightCurrent)throw refused();
       state.watchCurrent();state.capabilitiesCurrent();state.ltcPreflightCurrent();
     };
-    assertCurrent();
+    const assertCurrent=()=>{validateCurrent();assertInitialFundingRelease(continuity);};
+    validateCurrent();
+    try{assertInitialFundingRelease(continuity);}catch(error){
+      if(error&&typeof error==='object'&&initialFundingReleaseDenials.has(error))initialFundingReleaseRefusals.set(error,Object.freeze({
+        kind:'fundless-continuity-boundary',stage:'release-table',continuityValidated:true,bindingConsumed:true,releaseGranted:false}));
+      throw error;
+    }
     return Object.freeze({operationId:acknowledgement.reservationOperation32,planDigest:acknowledgement.planDigest32,
       authorityHistory:acknowledgement.authorityHistory32,association,plan,unsignedLockTxid:acknowledgement.unsignedLockTxid,
       capsuleDigest32:acknowledgement.capsuleDigest32,continuity:continuity.leaseProof,assertCurrent});
@@ -1372,10 +1378,20 @@ interface FundingContinuityState {
 const fundingContinuities=new WeakMap<LeaderFundingContinuity,FundingContinuityState>();
 // Every future row requires explicit source, artifact and actual storage-platform release evidence.
 const initialFundingReleases:readonly Readonly<{schema:1;algorithm:string;sourceDigest32:string;surface:'browser'|'desktop'}>[]=[];
+export interface InitialFundingReleaseRefusal {
+  readonly kind:'fundless-continuity-boundary';readonly stage:'release-table';readonly continuityValidated:true;readonly bindingConsumed:true;readonly releaseGranted:false;
+}
+const initialFundingReleaseDenials=new WeakSet<object>();
+const initialFundingReleaseRefusals=new WeakMap<object,Readonly<InitialFundingReleaseRefusal>>();
+/** Diagnostic data only, from the exact final consumer denial. No error fields are inspected. */
+export function projectInitialFundingReleaseRefusal(error:unknown):Readonly<InitialFundingReleaseRefusal>|undefined {
+  return error&&typeof error==='object'?initialFundingReleaseRefusals.get(error):undefined;
+}
+
 function assertInitialFundingRelease(saved:FundingContinuityState):void {
   const surface=saved.facts.file.flow?readyBackupFilePlatform(saved.facts.file.flow):null;
   if(!initialFundingReleases.some(row=>row.schema===saved.facts.schema&&row.algorithm===saved.facts.stamp.source.algorithmId
-    &&row.sourceDigest32===saved.facts.stamp.sourceDigest&&row.surface===surface))throw refused();
+    &&row.sourceDigest32===saved.facts.stamp.sourceDigest&&row.surface===surface)){const error=refused();initialFundingReleaseDenials.add(error);throw error;}
 }
 function fundingContinuityOwner(saved:FundingContinuityState,action=false):void {
   const {state,facts}=saved,original=state.original,terms=original?.leader?.trade;

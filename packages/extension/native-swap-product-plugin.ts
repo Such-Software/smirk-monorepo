@@ -144,6 +144,8 @@ export function nativeSwapProductPlugin(): Plugin {
       // App aliases run first; custom source-owned builders default to the fixed browser leaf.
       if (id === '@smirk/internal/ready-backup-file-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ready-backup-file-platform.ts');
       if (id === '@smirk/internal/protocol-owner-wasm') return resolve(ROOT, 'packages/extension/src/popup/native-swap-product-loader.ts');
+      if (id === '@smirk/internal/ready-backup-continuity-qualification') return '\0ready-backup-continuity-qualification';
+      if (id.startsWith('@smirk/internal/ready-backup-continuity-qualification/')) throw new Error('Unsupported continuity qualification module.');
       if (id === '@smirk/internal/native-swap-product-config') return CONFIG;
       if (id === PRODUCT || id === CONFIG) return id;
       if (importer !== PRODUCT) return null;
@@ -157,6 +159,7 @@ export function nativeSwapProductPlugin(): Plugin {
       throw new Error('Native product bindings contain an unadmitted import.');
     },
     load(id) {
+      if (id === '\0ready-backup-continuity-qualification') return 'export const configuration=Object.freeze({enabled:false});';
       if (id === PRODUCT) {
         need(admitted, 'Native product was not admitted.');
         return { code: admitted.module.toString('utf8'), map: null };

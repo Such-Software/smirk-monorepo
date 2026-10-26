@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, validateReadyBackupDiagnostic, READY_BACKUP_RUN_SCOPE, main } from './basicswap-native-ready-backup.mjs';
+import { admitReadyBackup, admitReadyBackupRealms, validateReadyBackupSummary, validateReadyBackupContinuitySummary, allowedReadyBackupRequest, syntheticLtcPreflight, retireReadyBackupResources, withReadyBackupPage, isReadyBackupEvent, finalizeReadyBackupReport, readyBackupFailureDiagnostic, validateReadyBackupDiagnostic, READY_BACKUP_RUN_SCOPE, main } from './basicswap-native-ready-backup.mjs';
 const hash = value => createHash('sha256').update(value).digest('hex');
 const root = '/owned/worktree';
 const args = out => ['--admission', root + '/admission.json', '--admission-sha', hash('public admission'), '--peer-pkg', root + '/peer', '--wallet-pkg', root + '/wallet', '--out', out, '--browser', 'chromium'];
@@ -536,4 +536,23 @@ test('fulfilled interaction owner cancellation drains while separate verificatio
 test('owner cancellation cannot hide an unexpected late foreign download after interaction fulfilled',async()=>{
  const controller=new AbortController(),model=await savedInteractionModel({ownerSignal:controller.signal});await model.owner.run();controller.abort();model.events.emit('download',{page:()=>({})});
  await assert.rejects(model.owner.close(),error=>error instanceof AggregateError);assert.equal(model.events.eventNames().length,0);
+});
+
+function continuitySummary(){return {...savedSummary(),kind:'synthetic-ready-backup-fundless-continuity',state:'validated-final-release-refusal',continuityValidated:true,bindingConsumed:true,releaseGranted:false,releaseStage:'release-table',ownerRetired:true,postCheckUnsignedReservation:true};}
+test('continuity is a separate fixed terminal producer mode with an exact final-boundary result',()=>{
+ const options=admitReadyBackup([...args(root+'/fresh'),'--saved-file-continuity'],{});assert.equal(options.savedFile,true);assert.equal(options.continuity,true);
+ assert.equal(Object.hasOwn(admitReadyBackup([...args(root+'/fresh'),'--saved-file'],{}),'continuity'),false);
+ for(const suffix of [['--saved-file','--saved-file-continuity'],['--saved-file-continuity','true'],['--saved-file-continuity=1']])assert.throws(()=>admitReadyBackup([...args(root+'/fresh'),...suffix],{}));
+ const accepted=validateReadyBackupContinuitySummary(continuitySummary(),expected);assert(Object.isFrozen(accepted));assert.equal(accepted.releaseGranted,false);
+ for(const value of [savedSummary(),{...continuitySummary(),bindingConsumed:false},{...continuitySummary(),ownerRetired:false},{...continuitySummary(),postCheckUnsignedReservation:false},{...continuitySummary(),releaseGranted:true},{...continuitySummary(),releaseStage:'source-check'},{...continuitySummary(),observedWalletFundingSigns:1},{...continuitySummary(),forbiddenFinancialRequests:1},{...continuitySummary(),walletWasmDigest32:hash('foreign')},{...continuitySummary(),proof:{}}])assert.throws(()=>validateReadyBackupContinuitySummary(value,expected));
+ let reads=0;const accessor=continuitySummary();Object.defineProperty(accessor,'continuityValidated',{get(){reads++;throw Error('PRIVATE_CANARY');}});assert.throws(()=>validateReadyBackupContinuitySummary(accessor,expected));assert.equal(reads,0);
+});
+test('actual producer consumes only its privately paired original preparation options',async()=>{
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const fn=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='runPrepared');assert(fn&&fn.body);
+ const guard=fn.body.statements.slice(0,3).map(statement=>statement.getText(source)).join('\n'),actual=new Function('preparations','preparationOptions','need','options','prepared',guard+';return true;');
+ const preparations=new WeakSet(),optionsByPreparation=new WeakMap(),options={},copy={},prepared={};preparations.add(prepared);optionsByPreparation.set(prepared,options);
+ const need=(value)=>{if(!value)throw Error('Inert original-preparation refusal');};
+ assert.throws(()=>actual(preparations,optionsByPreparation,need,copy,prepared));assert.equal(preparations.has(prepared),true);
+ assert.equal(actual(preparations,optionsByPreparation,need,options,prepared),true);assert.equal(preparations.has(prepared),false);assert.equal(optionsByPreparation.has(prepared),false);assert.throws(()=>actual(preparations,optionsByPreparation,need,options,prepared));
 });

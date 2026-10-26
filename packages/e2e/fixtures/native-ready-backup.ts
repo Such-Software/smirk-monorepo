@@ -14,7 +14,7 @@ import { settlementCaseId } from '../../core/dist/swaps/basicswap/settlement-rec
 
 const backupRefusalLabels = ["address_book", "association", "authentication", "bounds", "capacity", "capture", "catalog_association", "catalog_index", "changed_between_passes", "ciphertext", "digest", "effects", "encoding", "encrypted_keystore", "envelope", "header", "integer", "key_order", "keystore_missing", "keystore_presence", "keystore_undefined", "latch", "ledger", "metadata", "released_child", "retirement", "schema", "settlement_association", "settlement_index", "source", "u64", "wallet_changed", "wallet_identity"] as const;
 const backupRefusalCauses = new Set<string>(backupRefusalLabels);
-const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable", "saved-file-control", "saved-file-phase", "saved-file-trust", "saved-file-blur", "saved-file-verification", "saved-file-funding-refusal"] as const;
+const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable", "saved-file-control", "saved-file-phase", "saved-file-trust", "saved-file-blur", "saved-file-verification", "saved-file-funding-refusal", "saved-file-continuity-refusal", "saved-file-owner-retired", "saved-file-reservation"] as const;
 type FixtureGuard = typeof fixtureGuardLabels[number];
 const fixtureGuardCauses = new Set<string>(fixtureGuardLabels);
 const fixtureFailures = new WeakMap<object, FixtureGuard>();
@@ -145,6 +145,12 @@ export interface ReadyBackupSavedFileSummary {
   observedWalletFundingSigns: 0; forbiddenFinancialRequests: 0; privilegedChromeStorage: false;
 }
 export function runReadyBackupSavedFile(input: ReadyBackupInput): Promise<ReadyBackupSavedFileSummary> { return produceReadyBackup(input, false, true); }
+export interface ReadyBackupContinuitySummary extends Omit<ReadyBackupSavedFileSummary,'kind'|'state'> {
+  kind:'synthetic-ready-backup-fundless-continuity';state:'validated-final-release-refusal';
+  continuityValidated:true;bindingConsumed:true;releaseGranted:false;releaseStage:'release-table';ownerRetired:true;postCheckUnsignedReservation:true;
+}
+export function runReadyBackupSavedFileContinuity(input:ReadyBackupInput):Promise<ReadyBackupContinuitySummary>{return produceReadyBackup(input,false,true,true);}
+
 /** Password-only verification uses the real operation prompt; no confirmation or permission is fabricated. */
 async function approveSavedFileVerification(work: Promise<void>, password: string): Promise<void> {
   const stopped = new AbortController(); let failed = false, primary: unknown, settled = false;
@@ -218,7 +224,8 @@ async function readyBackupSavedFileFlow(settlement: OwnedSettlementHandle, maker
 }
 function produceReadyBackup(input: ReadyBackupInput, recovery: boolean, savedFile?: false): Promise<ReadyBackupSummary>;
 function produceReadyBackup(input: ReadyBackupInput, recovery: false, savedFile: true): Promise<ReadyBackupSavedFileSummary>;
-async function produceReadyBackup(input: ReadyBackupInput, recovery: boolean, savedFile = false): Promise<ReadyBackupSummary | ReadyBackupSavedFileSummary> {
+function produceReadyBackup(input:ReadyBackupInput,recovery:false,savedFile:true,continuity:true):Promise<ReadyBackupContinuitySummary>;
+async function produceReadyBackup(input: ReadyBackupInput, recovery: boolean, savedFile = false, continuity=false): Promise<ReadyBackupSummary | ReadyBackupSavedFileSummary | ReadyBackupContinuitySummary> {
 
   check(!attempted, 'one-attempt-only'); attempted = true;
   check(input && Reflect.ownKeys(input).length === 3 && Object.keys(input).every(key => ['password', 'relay', 'backend'].includes(key)), 'closed-input');
@@ -237,14 +244,14 @@ async function produceReadyBackup(input: ReadyBackupInput, recovery: boolean, sa
   const { storage, walletKeystore } = await import('../../extension/src/popup/singletons');
   const { generateMnemonicPhrase, api, writeBackendConfig, chainProviders, SmirkUtxoProvider, SmirkLwsProvider } = await import('@smirk/core');
   const { ensureSessionSecrets } = await import('../../extension/src/popup/session-signing');
-  const { createNativeMaker } = await import('../../extension/src/popup/protocol-owner');
+  const { createNativeMaker, qualifyOriginalFundingContinuity, ProtocolOwnerRefusal } = await import('../../extension/src/popup/protocol-owner');
   const { backupMetadata, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM } = await import('@smirk/core/internal/wallet-authority');
   const { LTC_LEDGER_DB } = await import('../../core/dist/payments/utxo-spend-ledger.js');
   const { Address, OutScript, Transaction } = await import('@scure/btc-signer'); const originalSign = Transaction.prototype.signIdx; let signs = 0;
   Transaction.prototype.signIdx = function (...args: Parameters<typeof originalSign>) { signs++; return originalSign.apply(this, args); };
   let maker: NativeMakerCoordinator | undefined, settlement: OwnedSettlementHandle | undefined;
   let codec: Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>> | undefined;
-  let archive: Uint8Array | undefined, decoded: unknown, primary: unknown, primaryCaught = false, summary: ReadyBackupSummary | ReadyBackupSavedFileSummary | undefined;
+  let archive: Uint8Array | undefined, decoded: unknown, primary: unknown, primaryCaught = false, summary: ReadyBackupSummary | ReadyBackupSavedFileSummary | ReadyBackupContinuitySummary | undefined;
   const cleanupFailures: unknown[] = [], controller = new AbortController(), pending = new Set<Promise<unknown>>();
   const approved = <T>(work: Promise<T>, prompts: readonly Prompt[]): Promise<T> => { pending.add(work); void work.then(() => pending.delete(work), () => pending.delete(work)); return approveReadyBackupOperation(work, input.password, prompts); };
   const dialog = (work: Promise<unknown>, prompts: readonly Prompt[]) => approved(work, prompts);
@@ -356,6 +363,24 @@ async function produceReadyBackup(input: ReadyBackupInput, recovery: boolean, sa
         metadataDigest32:original.metadataDigest32,descriptorDigest32:original.descriptorDigest32,productWasmDigest32:original.productWasmDigest32,walletWasmDigest32:original.walletWasmDigest32,
         originalProduct:true,originalHandle:true,firstWatchAcknowledged:true,fileFlowVerified:true,unsignedReservation:true,
         trustedBlurObserved:true,pendingFileObserved:true,sameMakerResumed:true,canonicalFundingRefused:true,observedWalletFundingSigns:0,forbiddenFinancialRequests:0,privilegedChromeStorage:false};
+      if(continuity){
+        phase='saved-file-continuity';
+        const terminal=await approved(qualifyOriginalFundingContinuity(settlement),[{control:'settlement-approve',title:'Check saved-file continuity',passwordDescription:'Check saved-file continuity without signing or sending.'}]);
+        check(terminal.kind==='fundless-continuity-boundary'&&terminal.stage==='release-table'&&terminal.continuityValidated===true&&terminal.bindingConsumed===true&&terminal.releaseGranted===false&&terminal.ownerRetired===true,'saved-file-continuity-refusal');
+        let retired=false;try{settlement.metadata();}catch(error){retired=error instanceof ProtocolOwnerRefusal&&error.cause==='capability';}check(retired,'saved-file-owner-retired');
+        // The real funding lease has retired before this independent readonly observation.
+        const {WalletKeystore}=await import('@smirk/core');
+        const inspect=async()=>{
+          let access:Awaited<ReturnType<ReturnType<typeof WalletKeystore.ltcSpendGateFor>['openBackupSnapshot']>>|undefined,caught=false,primary:unknown;const cleanup:unknown[]=[];
+          try{access=await WalletKeystore.ltcSpendGateFor(wallet).openBackupSnapshot(wallet);const inventory=await access.read();access.assertCurrent();
+            const codec=await walletKeystore.captureLtcLedgerCodec(wallet),rows=codec.open(inventory.ledger).operations;
+            check(rows.filter(row=>row.protocol).length===1&&rows.every(row=>row.state==='ReservedUnsigned'&&!row.attempted&&!row.funding&&row.wire===null&&row.txid===null&&row.wireDigest===null),'saved-file-reservation');codec.assertCurrent();current();
+          }catch(error){caught=true;primary=error;}
+          try{await access?.close();}catch(error){cleanup.push(error);}if(caught||cleanup.length)throw savedFileFixtureFailure(caught,primary,cleanup);
+        };
+        await approved(inspect(),[]);current();const final=await request('/fixture/stats')as{forbiddenFinancialRequests:number};check(signs===0&&final.forbiddenFinancialRequests===0,'financial-effect');
+        summary={...summary,kind:'synthetic-ready-backup-fundless-continuity',state:'validated-final-release-refusal',continuityValidated:true,bindingConsumed:true,releaseGranted:false,releaseStage:'release-table',ownerRetired:true,postCheckUnsignedReservation:true};
+      }
     }
   } catch (error) { primaryCaught = true; primary = error;
     const safe = projectReadyBackupRefusal(error); lastCause = safe.cause; lastCauseDigest32 = safe.causeDigest32;

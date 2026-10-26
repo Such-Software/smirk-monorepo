@@ -12,7 +12,7 @@ import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal} from '../protocol-owner';
+import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -470,6 +470,8 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
 `;
   const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
    external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'private-maker-read-test',setup(builder){
+    builder.onResolve({filter:/^@smirk\/internal\/ready-backup-continuity-qualification$/},()=>({path:'fixed-disabled-continuity',namespace:'private-disabled-continuity'}));
+    builder.onLoad({filter:/.*/,namespace:'private-disabled-continuity'},()=>({contents:'export const configuration=Object.freeze({enabled:false});',loader:'js'}));
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
@@ -502,4 +504,67 @@ test('funding continuity controller retains only the returned data reference aft
  for(const invalidate of [false,true]){let caught=false;const value=factory(async(_action:string,work:(...args:unknown[])=>Promise<void>)=>{await work({},{} ,'');return()=>{if(invalidate)throw false;};},async()=>reference,async(error:unknown)=>{throw error;},()=>{throw Error('Inert capability refusal');},{});
   try{await value.run();}catch(error){caught=true;assert.equal(error,false);}assert.equal(caught,invalidate);assert.equal(value.read(),invalidate?undefined:reference);assert.equal(value.busy(),false);
  }
+});
+
+/** Local AST model only. Its registry and callbacks cannot mint a product handle or Core denial. */
+async function qualificationEntryModel(profile:unknown){
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const bodies=['finishFundingQualification','qualifyOriginalFundingContinuity'].map(name=>{const item=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(item);return item.getText(tree).replace(/^export /,'');}).join('\n');
+ const importSite="import('@smirk/internal/ready-backup-continuity-qualification')";assert.equal(bodies.split(importSite).length,2);
+ const code=ts.transpile(bodies.replace(importSite,'loadProfile()'),{target:ts.ScriptTarget.ES2022}),owners=new WeakMap<object,unknown>();
+ const api=new Function('fundingQualificationOwners','loadProfile','ProtocolOwnerRefusal','fail',code+';return qualifyOriginalFundingContinuity;')(owners,async()=>({configuration:profile}),ProtocolOwnerRefusal,(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);});return{owners,run:api};
+}
+const boundaryProjection=()=>Object.freeze({kind:'fundless-continuity-boundary',stage:'release-table',continuityValidated:true,bindingConsumed:true,releaseGranted:false});
+const qualificationGate=()=>{let yes!:(value?:unknown)=>void,no!:(error:unknown)=>void;const promise=new Promise<unknown>((resolve,reject)=>{yes=resolve;no=reject;});return{promise,yes,no};};
+test('actual qualification entry refuses foreign copied historical and accessor handles without reading them',async()=>{
+ let reads=0;const foreign=Object.defineProperty({},'metadata',{get(){reads++;throw Error('PRIVATE_CANARY');}}),proxy=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');},getPrototypeOf(){reads++;throw Error('PRIVATE_CANARY');}});
+ for(const value of [foreign,proxy,{type:'owned-settlement'},{metadata:()=>''}])await assert.rejects(qualifyOriginalFundingContinuity(value as never),check('capability'));assert.equal(reads,0);
+});
+test('default-disabled qualification model claims once before await and retires without prompts or a tracked task',async()=>{
+ const model=await qualificationEntryModel({enabled:false}),handle={};let claimed=0,runs=0,closes=0;
+ model.owners.set(handle,{claim(){claimed++;},async run(){runs++;return boundaryProjection();},async close(){closes++;}});
+ const work=model.run(handle);assert.equal(claimed,1);await assert.rejects(model.run(handle),check('capability'));await assert.rejects(work,check('capability'));assert.equal(runs,0);assert.equal(closes,1);
+ await assert.rejects(qualifyOriginalFundingContinuity(handle as never),check('capability'),'local model registration is not product authority');
+});
+test('qualification model waits tracked work before outer close and publishes only after that terminal',async()=>{
+ const model=await qualificationEntryModel({enabled:true,purpose:'synthetic-ready-saved-file-continuity'}),handle={},task=qualificationGate(),terminal=qualificationGate();let workSettled=false,closeCalls=0,done=false;
+ model.owners.set(handle,{claim(){},async run(){try{return await task.promise;}finally{workSettled=true;}},async close(){assert.equal(workSettled,true);closeCalls++;await terminal.promise;}});
+ const pending=model.run(handle).then((value:unknown)=>{done=true;return value;});await sleep(0);assert.equal(closeCalls,0);task.yes(boundaryProjection());await sleep(0);assert.equal(closeCalls,1);assert.equal(done,false);terminal.yes();const value=await pending;assert.deepEqual(value,{...boundaryProjection(),ownerRetired:true});assert(Object.isFrozen(value));await assert.rejects(model.run(handle),check('capability'));
+});
+test('qualification model preserves falsy first errors and cleanup rejection without rearming',async()=>{
+ for(const primary of [undefined,false,null])for(const cleanupFails of [false,true]){
+  const model=await qualificationEntryModel({enabled:true,purpose:'synthetic-ready-saved-file-continuity'}),handle={};let closes=0;
+  model.owners.set(handle,{claim(){},async run(){throw primary;},async close(){closes++;if(cleanupFails)throw false;}});
+  let caught=false;try{await model.run(handle);}catch(error){caught=true;if(cleanupFails){assert(error instanceof AggregateError);assert.deepEqual(error.errors,[primary,false]);}else assert.equal(error,primary);}assert(caught);assert.equal(closes,1);await assert.rejects(model.run(handle),check('capability'));
+ }
+ const model=await qualificationEntryModel({enabled:true,purpose:'synthetic-ready-saved-file-continuity'}),handle={};let ran=false;
+ model.owners.set(handle,{claim(){throw undefined;},async run(){ran=true;},async close(){throw false;}});await assert.rejects(model.run(handle),(error:unknown)=>error instanceof AggregateError&&error.errors[0]===undefined&&error.errors[1]===false);assert.equal(ran,false);
+});
+
+/** Actual shared prefix with inert collaborators. Local denials and leases are never product authority. */
+async function initialFundingPrefixModel(fault?:string,primary?:unknown,cleanup?:unknown){
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let initializer:ts.Expression|undefined;
+ const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='withInitialFunding')initializer=node.initializer;ts.forEachChild(node,visit);};visit(tree);assert(initializer);
+ const code=ts.transpile('const prefix='+initializer.getText(tree)+';',{target:ts.ScriptTarget.ES2022}),events:string[]=[],file={},verified={},host={},denial={},projection=boundaryProjection(),fundingActions=new WeakMap<object,unknown>();let operationReads=0,sourceLive=true;
+ const metadata={watchAcknowledged:true,fundingValidUntil:'1000',messageExpiresAt:{msg4:'1000',msg5:'1000'},capsuleDigest32:'12'.repeat(32),wowWatchAddress:'inert'},lease={mode:'ledger',assertCurrent(){events.push('lease-current');},reserveProtocolFunding(){events.push('reserve');if(fault==='unexpected-operation')return new Proxy({},{get(){operationReads++;throw Error('PRIVATE_CANARY');}});throw denial;}};
+ const original={wallet:{},foregroundEpoch:{capture:()=>({signal:new AbortController().signal,assertCurrent(){if(fault==='epoch')throw primary;}})},checkOwner:()=>100,beginStage:()=>events.push('begin'),consumeStage:()=>events.push('consume'),assertStage:()=>events.push('stage'),acquireLedger:async()=>{events.push('acquire');return lease;},releaseLedger:async()=>{events.push('release');if(fault==='cleanup')throw cleanup;},endStage:()=>events.push('end')};
+ const dependencies={original,host,fundingActions,leaderReadyBackupFileView:()=>({phase:'verified'}),settlementBackupArtifact:async()=>({assertCurrent(){if(!sourceLive)throw primary;}}),current:()=>metadata,previewLeaderFunding:()=>({amountAtoms:'1',feeAtoms:'1',changeAtoms:'1',lockTxid:'34'.repeat(32)}),foreground:()=>{},uint:BigInt,settlementConfirmation:async()=>{events.push('confirm');if(fault==='confirmation')throw primary;},amount:()=>'',api:{getBaseUrl:()=>''},authorizeSwapSettlement:async()=>{events.push('password');if(fault==='source-after-password')sourceLive=false;},readyBackupMetadata:()=>metadata,native:{metadata:()=>'',assertFundingWindow:()=>events.push('window'),takeFundingBinding:()=>{events.push('take');return{};}},assertBackupMetadataUnchanged:()=>{},refreshForFunding:async(_session:unknown,_capsule:unknown,action:{continuity:object})=>{events.push('watch');action.continuity={};},bindLeaderFundingLease:async()=>{events.push('bind');},projectInitialFundingReleaseRefusal:(error:unknown)=>error===denial?projection:undefined,abandonLeaderFundingContinuity:()=>events.push('abandon'),fail:(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},refusal:(error:unknown)=>error};
+ const actual=new Function(...Object.keys(dependencies),'let busy=false,closed=false,backupFailed=false,canFund=true,backupFile=arguments[0].file,verifiedBackup=arguments[0].verified,retirementFailed=false;'+code+';return {run:prefix,state:()=>({busy,retirementFailed})};');
+ Object.assign(original,{file,verified});const model=actual(...Object.values(dependencies));
+ return{events,projection,denial,model,fundingActions,original,reads:()=>operationReads};
+}
+test('actual shared prefix reaches reserve only after Watch lease and final window then retires before publishing the denial',async()=>{
+ const value=await initialFundingPrefixModel();const result=await value.model.run(true,async()=>{assert.fail('no operation from final denial');},(projection:unknown)=>{value.events.push('publish');return projection;});assert.equal(result,value.projection);
+ const position=(name:string)=>{const i=value.events.indexOf(name);assert(i>=0);return i;};
+ for(const [before,after]of [['confirm','password'],['password','watch'],['watch','acquire'],['acquire','bind'],['bind','window'],['window','take'],['take','reserve'],['reserve','abandon'],['abandon','release'],['release','end'],['end','publish']] as const)assert(position(before)<position(after));
+ assert.equal(value.fundingActions.has(value.original),false);assert.deepEqual(value.model.state(),{busy:false,retirementFailed:false});
+});
+test('qualification refuses an unexpected operation without inspecting or invoking it',async()=>{
+ const value=await initialFundingPrefixModel('unexpected-operation');await assert.rejects(value.model.run(true,async()=>{throw new ProtocolOwnerRefusal('capability');},()=>assert.fail('no denial marker')),check('capability'));assert.equal(value.reads(),0);assert(value.events.includes('release'));assert(value.events.includes('end'));
+});
+test('shared prefix preserves first falsy refusal and independently joins cleanup on source or context loss',async()=>{
+ for(const primary of [undefined,false,null])for(const fault of ['confirmation','source-after-password','epoch']){
+  const value=await initialFundingPrefixModel(fault,primary);let caught=false;try{await value.model.run(true,async()=>assert.fail('no operation'),()=>assert.fail('no denial'));}catch(error){caught=true;assert.equal(error,primary);}assert(caught);assert.equal(value.events.includes('reserve'),false);assert(value.events.includes('release'));assert(value.events.includes('end'));assert.equal(value.model.state().busy,false);
+ }
+ const value=await initialFundingPrefixModel('cleanup',false,undefined);await assert.rejects(value.model.run(true,async()=>assert.fail('no operation'),()=>assert.fail('no publication before cleanup')),(error:unknown)=>error instanceof AggregateError&&error.errors[0]===value.denial&&error.errors[1]===undefined);assert.equal(value.model.state().retirementFailed,true);assert(value.events.includes('end'));
 });
