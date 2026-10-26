@@ -659,10 +659,16 @@ export async function stockPacket(options) {
     ||packet.connect.some(n=>!Number.isInteger(n)||n<0||n>255))throw new Error('Fixed stock oracle bounds refused.');
   return packet;
 }
+/** Source-owned errors retain bounded verifier causes; raw child output is withheld. */
+function continuationOracleRefusal(stage, details = {}) {
+  const error = new Error('Continuation public oracle refused.');
+  ownerFailures.set(error, Object.freeze({kind:'continuation-public-oracle-refused',stage,...details}));
+  return error;
+}
 /** Fixed pinned verifier. No protocol packet is written to a file or command line. */
 export async function verifyContinuationPublic(packet,options) {
   if(typeof packet!=='string'||Buffer.byteLength(packet)>128*1024||!packet.length
-    ||!isAbsolute(options.python??'')||!isAbsolute(options.reference??''))throw new Error('Continuation public oracle arguments refused.');
+    ||!isAbsolute(options.python??'')||!isAbsolute(options.reference??''))throw continuationOracleRefusal('arguments');
   const helper=join(root,'crates/swap-core/tests/owned_leader_continuation_reference.py');
   const helperSha256=sha256(await bytes(helper,64*1024));
   const output=await new Promise((resolve,reject)=>{
@@ -671,35 +677,35 @@ export async function verifyContinuationPublic(packet,options) {
     const timer=setTimeout(()=>child.kill('SIGKILL'),35000);
     child.stdout.on('data',value=>{size+=value.length;if(size>4096){overflow=true;child.kill('SIGKILL');}else chunks.push(value);});
     child.stderr.on('data',value=>{stderr+=value.length;if(stderr>4096){overflow=true;child.kill('SIGKILL');}});
-    child.stdin.on('error',()=>{});child.on('error',error=>{clearTimeout(timer);reject(new Error('Continuation public oracle startup '+(['ENOENT','EACCES'].includes(error.code)?error.code:'refused')));});
+    child.stdin.on('error',()=>{});child.on('error',error=>{clearTimeout(timer);reject(continuationOracleRefusal('startup',{code:['ENOENT','EACCES'].includes(error.code)?error.code:null}));});
     child.on('close',(code,signal)=>{
       clearTimeout(timer);
-      if(overflow||stderr){reject(new Error('Continuation public oracle '+(overflow?'output bound':'unexpected stderr')));return;}
+      if(overflow||stderr){reject(continuationOracleRefusal(overflow?'output-bound':'unexpected-stderr'));return;}
       const value=Buffer.concat(chunks);
       if(code!==0){
         const causes=new Set(['public_input_bound','duplicate_public_field','public_json_encoding','public_schema','public_scope','public_integer','public_terms','public_encoding','peer_expired','reference_source_differs','reference_source_dirty','reference_library_version','reference_library_provenance','stock_dleag_refused','graph_not_unsigned','graph_shape','stock_sighash_differs','network_forbidden','wallet_or_daemon_forbidden','reference_deadline','reference_arguments','reference_verification_refused','OSError','FileNotFoundError','PermissionError','TimeoutError','SubprocessError','CalledProcessError','TimeoutExpired','ModuleNotFoundError','ImportError','ValueError']);
         let cause;try{const failure=JSON.parse(value.toString('utf8'));if(failure.ok===false&&causes.has(failure.cause))cause=failure.cause;}catch{}
-        reject(new Error('Continuation public oracle '+(cause??(signal==='SIGKILL'?'deadline':'exit '+code))));return;
+        reject(continuationOracleRefusal('stock-refused',{cause:cause??null,exitCode:Number.isInteger(code)&&code>=0&&code<=255?code:null,signal:signal===null?null:['SIGKILL','SIGTERM','SIGINT','SIGABRT','SIGSEGV','SIGBUS','SIGILL','SIGTRAP'].includes(signal)?signal:'unclassified'}));return;
       }
       resolve(value);
     });
     child.stdin.end(packet);
   });
-  let result;try{result=JSON.parse(output.toString('utf8'));}catch{throw new Error('Continuation public oracle encoding refused.');}
+  let result;try{result=JSON.parse(output.toString('utf8'));}catch{throw continuationOracleRefusal('encoding');}
   return {...admitContinuationOracleResult(result,sha256(Buffer.from(packet))),helperSha256};
 }
 /** Closed metadata only. No unexpected field can enter retained runner output. */
 export function admitContinuationOracleResult(result,packetDigest) {
   const fields=['ok','stock_commit','loaded_library_sha256','packet_sha256','graph_digest','proof_sha256','leader_sha256','follower_sha256',
     'dleag_verified','graph_verified','witness_free','expiry_verified','external_signature_verification','completed_recovery','funding_ready','network'];
-  if(!result||typeof result!=='object'||Array.isArray(result)||Object.getPrototypeOf(result)!==Object.prototype)throw new Error('Continuation public oracle metadata refused.');
+  if(!result||typeof result!=='object'||Array.isArray(result)||Object.getPrototypeOf(result)!==Object.prototype)throw continuationOracleRefusal('metadata-shape');
   const descriptors=Object.getOwnPropertyDescriptors(result);
-  if(Reflect.ownKeys(result).length!==fields.length||fields.some(key=>!descriptors[key]||!('value' in descriptors[key])))throw new Error('Continuation public oracle metadata fields differ.');
+  if(Reflect.ownKeys(result).length!==fields.length||fields.some(key=>!descriptors[key]||!('value' in descriptors[key])))throw continuationOracleRefusal('metadata-fields');
   for(const key of ['loaded_library_sha256','packet_sha256','graph_digest','proof_sha256','leader_sha256','follower_sha256'])
-    if(typeof result[key]!=='string'||!/^[0-9a-f]{64}$/.test(result[key]))throw new Error('Continuation public oracle metadata encoding refused.');
+    if(typeof result[key]!=='string'||!/^[0-9a-f]{64}$/.test(result[key]))throw continuationOracleRefusal('metadata-encoding');
   if(result.ok!==true||result.stock_commit!=='277b46b0278f1cc76199f7e847988647a1b36e38'||result.packet_sha256!==packetDigest
     ||result.dleag_verified!==true||result.graph_verified!==true||result.witness_free!==true||result.expiry_verified!==true
-    ||result.external_signature_verification!==false||result.completed_recovery!==false||result.funding_ready!==false||result.network!==false)throw new Error('Continuation public oracle scope differs.');
+    ||result.external_signature_verification!==false||result.completed_recovery!==false||result.funding_ready!==false||result.network!==false)throw continuationOracleRefusal('metadata-scope');
   return Object.freeze({...result,expiryScope:'Accept and MSG3 transport expiration only',
     graphDigestScope:'echoed actor linkage; stock verifies the unsigned lock/refund/refund-spend graph, not the full graph/v1 digest'});
 }

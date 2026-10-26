@@ -1096,3 +1096,43 @@ test('actual stock packet source digest binds the fixed owned messaging namespac
  assert(observed.has('/inert-source/crates/swap-core/src/basicswap/outbox.rs'));
  namespace='changed-fixed-namespace-owner';await actual({nativeBinary:'/inert-binary',python:'/inert-python',reference:'/inert-stock'});assert.notEqual(passedDigest,before);
 });
+
+
+test('public verifier failures retain source-owned stages and reject forged diagnostics',async()=>{
+  const {verifyContinuationPublic,admitContinuationOracleResult}=await import('./basicswap-protocol-owner.mjs');
+  await assert.rejects(verifyContinuationPublic('',{}),error=>{
+    assert.deepEqual(ownerFailureProjection(error),{kind:'continuation-public-oracle-refused',stage:'arguments'});return true;
+  });
+  let caught;try{admitContinuationOracleResult({},'1'.repeat(64));}catch(error){caught=error;}
+  assert.equal(ownerFailureProjection(caught).kind,'continuation-public-oracle-refused');
+  assert.equal(ownerFailureProjection(caught).stage,'metadata-fields');
+  const counterfeit=new Error('Continuation public oracle refused.');
+  assert.deepEqual(ownerFailureProjection(counterfeit),{kind:'unknown-owner-failure'});
+});
+
+test('public verifier startup preserves bounded OS cause without the interpreter path',async()=>{
+  const {verifyContinuationPublic}=await import('./basicswap-protocol-owner.mjs');
+  const missing=join(tmpdir(),'smirk-missing-public-verifier-'+process.pid);
+  await assert.rejects(verifyContinuationPublic('{}',{python:missing,reference:join(tmpdir(),'smirk-unused-public-reference')}),error=>{
+    const diagnostic=ownerFailureProjection(error);assert.equal(diagnostic.kind,'continuation-public-oracle-refused');
+    assert.equal(diagnostic.stage,'startup');assert.equal(diagnostic.code,'ENOENT');
+    assert.ok(!JSON.stringify(diagnostic).includes(missing));return true;
+  });
+});
+
+
+test('public verifier retains an actual bounded child refusal and withholds unknown output', {skip:process.platform==='win32'}, async()=>{
+  const {verifyContinuationPublic}=await import('./basicswap-protocol-owner.mjs');
+  await directory(async path=>{
+    const interpreter=join(path,'public-verifier.mjs');
+    for(const cause of ['stock_sighash_differs',canary]){
+      const source='#!'+process.execPath+'\nprocess.stdin.resume();process.stdin.once("end",()=>{process.stdout.write('+JSON.stringify(JSON.stringify({ok:false,cause}))+');process.exitCode=1;});\n';
+      await writeFile(interpreter,source,{mode:0o700});
+      await assert.rejects(verifyContinuationPublic('{}',{python:interpreter,reference:path}),error=>{
+        const diagnostic=ownerFailureProjection(error);assert.equal(diagnostic.kind,'continuation-public-oracle-refused');
+        assert.equal(diagnostic.stage,'stock-refused');assert.equal(diagnostic.cause,cause===canary?null:cause);assert.equal(diagnostic.exitCode,1);
+        assert.ok(!JSON.stringify(diagnostic).includes(path));assert.ok(!JSON.stringify(diagnostic).includes(canary));return true;
+      });
+    }
+  });
+});
