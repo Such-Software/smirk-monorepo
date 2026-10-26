@@ -174,7 +174,7 @@ fn request_at(offer: &[u8], now: u64, sent: u64) -> b::Result<Vec<u8>> {
             sender: &taker,
             recipient: &recipient,
             event_signer: &route,
-            address_prefix: 118,
+            address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
             sent,
             ttl_seconds: 3600,
         },
@@ -187,7 +187,7 @@ fn check_ack(offer: &[u8], ack: &[u8], now: u64) -> bool {
         let received = b::receive(offer, &discovery(), now)?;
         let checked = CheckedOffer::from_received(&received, now)?;
         let ack = b::receive(ack, &taker(), now)?;
-        let ack = CheckedConnect::from_received(&ack, 118, now)?;
+        let ack = CheckedConnect::from_received(&ack, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, now)?;
         Ok::<_, b::Error>(
             ack.connection.offer_id == checked.advertisement.id
                 && ack.connection.sender == checked.advertisement.sender

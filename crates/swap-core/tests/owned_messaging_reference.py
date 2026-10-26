@@ -125,7 +125,8 @@ def main():
         'crates/swap-core/src/basicswap/protocol_vault_async/fixture.rs',
         'crates/swap-core/src/basicswap/protocol_vault_async/fenced_outbox.rs',
         'crates/swap-core/src/basicswap/protocol_vault_async/browser_owner.rs',
-        'crates/swap-core/src/basicswap/outbox/owned_offer.rs', 'Cargo.lock',
+        'crates/swap-core/src/basicswap/outbox/owned_offer.rs',
+        'crates/swap-core/src/basicswap/outbox.rs', 'Cargo.lock',
     ]
     source = hashlib.sha256(b'Smirk/owned-messaging/oracle-source/v1\0')
     for name in sorted(source_paths):
@@ -145,6 +146,9 @@ def main():
     import coincurve
     from coincurve import PrivateKey
     from basicswap.messages_npb import OfferMessage, ConnectReqMessage
+    from basicswap.interface.part.chainparams import params as part_params
+    prefix = part_params['mainnet']['pubkey_address']
+    need(type(prefix) is int and prefix == 56, 'stock_mainnet_namespace_changed')
     from basicswap.network.nostr.client import signEvent, verifyEvent
     from basicswap.network.nostr.routes import sendNostrConnectReq
     from basicswap.util.address import pubkeyToAddress
@@ -181,10 +185,10 @@ def main():
         offer.from_bytes(payload[1:])
         need(offer.coin_from == 3 and offer.coin_to == 9 and offer.min_bid_amount == offer.amount_from, 'stock_offer_terms')
         offer_id = smsgGetID(raw)
-        values = {'offer_id': offer_id.hex(), 'bsx_address': pubkeyToAddress(118, taker.public_key.format()),
+        values = {'offer_id': offer_id.hex(), 'bsx_address': pubkeyToAddress(prefix, taker.public_key.format()),
                   'nostr_pubkey': route.public_key_xonly.format().hex(), 'amount_from': offer.amount_from, 'amount_to': offer.amount_to}
         peer = SimpleNamespace(SMSG_SECONDS_IN_HOUR=3600, sendMessage=lambda _a, _b, payload_hex, *_args, **_kwargs: bytes.fromhex(payload_hex))
-        payload = sendNostrConnectReq(peer, values['bsx_address'], pubkeyToAddress(118, maker),
+        payload = sendNostrConnectReq(peer, values['bsx_address'], pubkeyToAddress(prefix, maker),
                                      {'connect_req_data': values, 'local_privkey': route.secret.hex()}, None)
         raw = smsgEncrypt(taker.secret, maker, payload, smsg_timestamp=100, deterministic=True, smsg_ttl=3600, difficulty_target=0x207FFFFF)
         event = signEvent(route.secret, {'created_at': 100, 'kind': 4859, 'tags': [['t', 'bsx'], ['expiration', '3700']], 'content': base64.b64encode(raw).decode()})
@@ -198,9 +202,10 @@ def main():
     parsed.from_bytes(payload[1:])
     values = json.loads(parsed.request_data)
     need(parsed.request_type == 2 and values['offer_id'] == offer_id.hex() and values['req_pubkey'] == route.public_key_xonly.format().hex(), 'stock_ack_binding')
+    need(values.get('bsx_address') == pubkeyToAddress(prefix, sender), 'stock_mainnet_ack_address')
     need(result['retained'] is True and ack['responderRetained'] is True and ack['offerEvent'] == offer['eventId'], 'retained_owner_binding')
     output = {'schema': 1, 'digest': result['digest'], 'stockCommit': REFERENCE, 'nativeSha256': args.native_sha256,
-              'sourceSha256': args.source_sha256, 'properties': ['stock_offer_validated', 'stock_connect_constructed', 'stock_ack_validated', 'same_responder_retained']}
+              'sourceSha256': args.source_sha256, 'properties': ['stock_offer_validated', 'stock_connect_constructed', 'stock_ack_validated', 'same_responder_retained', 'stock_mainnet_messaging_namespace']}
     if args.browser_packet:
         output['connect'] = list(incoming)
     print(json.dumps(output, separators=(',', ':')))

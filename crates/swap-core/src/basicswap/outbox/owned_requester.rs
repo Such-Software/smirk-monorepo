@@ -111,7 +111,7 @@ impl<S: CheckpointStore, C: OwnerContext> Requester<S, C> {
                 sender: &messaging,
                 recipient: &recipient,
                 event_signer: &route,
-                address_prefix: 118,
+                address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: now,
                 ttl_seconds: 3600,
             },
@@ -196,7 +196,7 @@ impl<S: CheckpointStore, C: OwnerContext> Requester<S, C> {
                 .ok_or(Error("follower connection missing"))?,
             now,
         )?;
-        let ack = CheckedConnect::from_received(&received, 118, now)?;
+        let ack = checked_mainnet_connection(&received, now)?;
         let route = FrozenProtocolRoute::from_requester(
             self.offer.as_ref().ok_or(Error("follower offer missing"))?,
             self.request

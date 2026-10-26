@@ -233,7 +233,7 @@ fn request(
                 sender: &taker,
                 recipient: &PublicKey::from_sec1_bytes(&ad.sender).unwrap(),
                 event_signer: &route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -261,7 +261,7 @@ pub fn handshake_digest() -> [u8; 32] {
     let pending = b::PendingRoute::from_request(&req.connection, &ad, 100).unwrap();
     let ack = run(owner.enqueue_owned_ack(&offer, &req, &a, &live, &mut rng)).unwrap();
     let received = b::receive(ack.bytes(), &taker, 100).unwrap();
-    let checked = CheckedConnect::from_received(&received, 118, 100).unwrap();
+    let checked = CheckedConnect::from_received(&received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     let peer = pending.accept(&checked.connection, 100).unwrap();
     assert_eq!(checked.event_id, ack.view().event_id);
     assert_eq!(
@@ -557,7 +557,7 @@ fn own_offer_received_wrong_amount_is_authenticated_but_refused() {
                 sender: &taker,
                 recipient: &PublicKey::from_sec1_bytes(&ad.sender).unwrap(),
                 event_signer: &route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -682,7 +682,7 @@ fn own_offer_ack_expiry_at_readback_suppresses_committed_token() {
                 sender: &taker,
                 recipient: &PublicKey::from_sec1_bytes(&ad.sender).unwrap(),
                 event_signer: &route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -838,7 +838,7 @@ mod direct_nostr {
         let recipient = SecretKey::from_slice(&[22; 32]).unwrap();
         let signer = SecretKey::from_slice(&[23; 32]).unwrap();
         let public_recipient = recipient.public_key();
-        let context = MessageContext { sender: &sender, recipient: &public_recipient, event_signer: &signer, address_prefix: 118, sent: 100, ttl_seconds: 3600 };
+        let context = MessageContext { sender: &sender, recipient: &public_recipient, event_signer: &signer, address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, sent: 100, ttl_seconds: 3600 };
         for sequence in [None, Some(0), Some(1), Some(2), Some(3)] {
             let payload = frame(sequence).encode().unwrap();
             let admission = token(&payload, &context);
@@ -871,7 +871,7 @@ mod direct_nostr {
         let recipient = SecretKey::from_slice(&[22; 32]).unwrap().public_key();
         let signer = SecretKey::from_slice(&[23; 32]).unwrap();
         let foreign = SecretKey::from_slice(&[24; 32]).unwrap();
-        let context = MessageContext { sender: &sender, recipient: &recipient, event_signer: &signer, address_prefix: 118, sent: 100, ttl_seconds: 3600 };
+        let context = MessageContext { sender: &sender, recipient: &recipient, event_signer: &signer, address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, sent: 100, ttl_seconds: 3600 };
         let payload = frame(Some(0)).encode().unwrap();
         for change in 0..5 {
             let mut admission = token(&payload, &context);
@@ -890,5 +890,29 @@ mod direct_nostr {
         assert!(draft.finish(&foreign, 100, &mut rng).is_err());
         let pending = b::outbound::encrypt(&payload[..16], &context, &mut rng).unwrap();
         assert!(pending.finish(&signer, 100, &mut rng).is_err());
+    }
+}
+
+#[test]
+fn owned_mainnet_connect_refuses_authentic_wrong_namespace_without_poisoning_offer() {
+    let (store, live, approval, mut rng) = setup();
+    let mut owner = create(&store, &live, &approval, &mut rng);
+    let discovery = SecretKey::from_slice(&[11; 32]).unwrap();
+    let offer = run(owner.enqueue_owned_offer(&approval, &discovery.public_key(), &live, &mut rng)).unwrap();
+    let received = b::receive(offer.bytes(), &discovery, 100).unwrap();
+    let advertisement = b::Advertisement::from_received(&received, 100).unwrap();
+    let taker = SecretKey::from_slice(&[12; 32]).unwrap();
+    let route = SecretKey::from_slice(&[13; 32]).unwrap();
+    let recipient = PublicKey::from_sec1_bytes(&advertisement.sender).unwrap();
+    // Independent expected mainnet value follows pinned stock PART chain parameters.
+    for prefix in [118, 56] {
+        let context = MessageContext { sender: &taker, recipient: &recipient, event_signer: &route,
+            address_prefix: prefix, sent: 100, ttl_seconds: 3600 };
+        let envelope = finish(b::prepare_request(&advertisement, &context, &mut rng).unwrap(), &route, &mut rng);
+        let decrypted = b::receive(envelope.as_bytes(), &key(&owner.owned().unwrap().offer.as_ref().unwrap().messaging).unwrap(), 100).unwrap();
+        assert!(CheckedConnect::from_received(&decrypted, prefix, 100).is_ok());
+        let checked = owner.receive_owned_request(envelope.as_bytes(), &live);
+        if prefix == 56 { assert!(checked.is_ok()); } else { assert!(checked.is_err()); }
+        assert!(!owner.poisoned);
     }
 }

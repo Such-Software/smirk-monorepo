@@ -141,7 +141,7 @@ fn request_frame(offer: &[u8], now: u64) -> b::Result<b::PreparedEnvelope> {
             sender: &sender,
             recipient: &recipient,
             event_signer: &signer,
-            address_prefix: 118,
+            address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
             sent: now,
             ttl_seconds: 3600,
         },
@@ -162,7 +162,7 @@ fn bid_frames_changed(offer: &[u8], ack: &[u8], now: u64, source: PeerFrameSourc
     let received = b::receive(offer, &discovery(), now)?;
     let checked = CheckedOffer::from_received(&received, now)?;
     let received_ack = b::receive(ack, &taker(), now)?;
-    let checked_ack = CheckedConnect::from_received(&received_ack, 118, now)?;
+    let checked_ack = CheckedConnect::from_received(&received_ack, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, now)?;
     if checked_ack.connection.offer_id != checked.advertisement.id
         || checked_ack.connection.sender != checked.advertisement.sender
     {
@@ -198,7 +198,7 @@ fn bid_frames_changed(offer: &[u8], ack: &[u8], now: u64, source: PeerFrameSourc
         sender: source.sender,
         recipient: &recipient,
         event_signer: source.signer,
-        address_prefix: 118,
+        address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
         sent: source.sent,
         ttl_seconds: 3600,
     };
@@ -1094,7 +1094,7 @@ mod continuation {
         let hand = HANDSHAKE.with(|slot| slot.borrow_mut().take()).ok_or(Failure::Identity)?;
         let checked = CheckedOffer::from_received(&hand.offer, now).map_err(Failure::Protocol)?;
         let received = b::receive(ack, &taker(), now).map_err(Failure::Protocol)?;
-        let ack = CheckedConnect::from_received(&received, 118, now).map_err(Failure::Protocol)?;
+        let ack = CheckedConnect::from_received(&received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, now).map_err(Failure::Protocol)?;
         let mut rng = Rng::new(Rc::new(Cell::new(0))); rng.counter = 900;
         let mut outbox = run(&Rc::new(RefCell::new(Backend::new())), Outbox::create(
             MemoryCheckpoint(None), Zeroizing::new(hash(b"fixed-continuation-peer-outbox-key")),

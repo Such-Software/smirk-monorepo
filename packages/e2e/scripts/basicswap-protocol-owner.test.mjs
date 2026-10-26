@@ -1079,3 +1079,20 @@ test('actual dedicated bundle entry invokes only the fixed zero-argument diagnos
  const entry=new Function('options','driver','boundedOwnerRefusal',statement.getText(tree)+';return source;');
  for(const selected of [false,true]){const generated=entry({continuation:true,diagnosticStorage:selected},'/fixed/public-fixture.ts',boundedOwnerRefusal);const parsed=ts.createSourceFile('entry.ts',generated,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);assert.equal(parsed.parseDiagnostics.length,0);const imports=parsed.statements.filter(node=>ts.isImportDeclaration(node)).flatMap(node=>node.importClause?.namedBindings?.elements??[]);const run=imports.find(value=>value.name.text==='run');assert.equal(run.propertyName.text,selected?'runLeaderResultExpiryDiagnostic':'runLeaderContinuation');let calls=[];const visit=node=>{if(ts.isCallExpression(node)&&node.expression.getText(parsed)==='run')calls.push(node.arguments.length);ts.forEachChild(node,visit);};visit(parsed);assert.deepEqual(calls,[selected?0:1]);}
 });
+
+test('actual stock packet source digest binds the fixed owned messaging namespace owner',async()=>{
+ const text=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const node=tree.statements.find(item=>ts.isFunctionDeclaration(item)&&item.name?.text==='stockPacket');assert(node);
+ let namespace='original',passedDigest;const observed=new Set();
+ const digest=value=>createHash('sha256').update(value).digest('hex');
+ const bytes=async(path)=>{observed.add(path);return Buffer.from(path.endsWith('/basicswap/outbox.rs')?namespace:path);};
+ const spawn=(_python,args)=>{
+  passedDigest=args[args.indexOf('--source-sha256')+1];const native=args[args.indexOf('--native-sha256')+1];
+  const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.kill=()=>assert.fail('inert child has already-known successful terminal');
+  queueMicrotask(()=>{child.stdout.emit('data',Buffer.from(JSON.stringify({schema:1,digest:'1'.repeat(64),nativeSha256:native,connect:[1]})));child.emit('close',0);});return child;
+ };
+ const actual=new Function('createHash','root','bytes','join','sha256','spawn',node.getText(tree).replace(/^export /,'')+';return stockPacket;')(createHash,'/inert-source',bytes,join,digest,spawn);
+ await actual({nativeBinary:'/inert-binary',python:'/inert-python',reference:'/inert-stock'});const before=passedDigest;
+ assert(observed.has('/inert-source/crates/swap-core/src/basicswap/outbox.rs'));
+ namespace='changed-fixed-namespace-owner';await actual({nativeBinary:'/inert-binary',python:'/inert-python',reference:'/inert-stock'});assert.notEqual(passedDigest,before);
+});

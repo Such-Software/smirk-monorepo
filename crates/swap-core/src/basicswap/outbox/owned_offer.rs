@@ -547,7 +547,7 @@ impl<S: CheckpointStore> Outbox<S> {
             sender: &m,
             recipient: discovery,
             event_signer: &route,
-            address_prefix: 118,
+            address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
             sent,
             ttl_seconds: u32::try_from(terms.time_valid.max(3600))
                 .map_err(|_| Error("owned offer TTL overflow"))?,
@@ -609,7 +609,7 @@ impl<S: CheckpointStore> Outbox<S> {
             let s = self.owned()?;
             let o = s.offer.as_ref().ok_or(Error("owned offer missing"))?;
             let received = super::super::receive(bytes, &key(&o.messaging)?, now)?;
-            let checked = CheckedConnect::from_received(&received, 118, now)?;
+            let checked = checked_mainnet_connection(&received, now)?;
             let r = &checked.connection;
             if r.offer_id != o.record.id
                 || r.recipient != public(&key(&o.messaging)?)
@@ -670,7 +670,7 @@ impl<S: CheckpointStore> Outbox<S> {
             sender: &m,
             recipient: &recipient,
             event_signer: &route,
-            address_prefix: 118,
+            address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
             sent,
             ttl_seconds: 3600,
         };
@@ -1223,7 +1223,7 @@ mod leader_owner {
                 sender: &messaging,
                 event_signer: &route,
                 recipient: &recipient,
-                address_prefix: 118,
+                address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: payload.sent(),
                 ttl_seconds: crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS,
             };
@@ -1268,7 +1268,7 @@ mod leader_owner {
                 sender: &messaging,
                 event_signer: &route,
                 recipient: &recipient,
-                address_prefix: 118,
+                address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: payload.sent(),
                 ttl_seconds: crate::basicswap::protocol_vault_async::leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS,
             };
@@ -1313,7 +1313,7 @@ mod leader_owner {
                 sender: &messaging,
                 event_signer: &route,
                 recipient: &recipient,
-                address_prefix: 118,
+                address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: payload.sent(),
                 ttl_seconds: 172_800,
             };
@@ -1363,7 +1363,7 @@ mod leader_owner {
                 sender: &messaging,
                 event_signer: &route,
                 recipient: &recipient,
-                address_prefix: 118,
+                address_prefix: MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: payload.sent(),
                 ttl_seconds: 3600,
             };

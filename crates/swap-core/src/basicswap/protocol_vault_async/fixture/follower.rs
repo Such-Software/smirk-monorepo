@@ -81,7 +81,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &maker,
                 recipient: &discovery.public_key(),
                 event_signer: &offer_route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -101,7 +101,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &keys.messaging,
                 recipient: &maker.public_key(),
                 event_signer: &keys.route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -112,7 +112,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
         &mut rng,
     );
     let request_received = b::receive(request.as_bytes(), &maker, 100).unwrap();
-    let request_checked = CheckedConnect::from_received(&request_received, 118, 100).unwrap();
+    let request_checked = CheckedConnect::from_received(&request_received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     assert_eq!(request_checked.amounts, Some((101000, 50_000_000_000)));
     let ack = finish(
         b::prepare_ack(
@@ -121,7 +121,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &maker,
                 recipient: &keys.messaging.public_key(),
                 event_signer: &maker_route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -132,7 +132,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
         &mut rng,
     );
     let ack_received = b::receive(ack.as_bytes(), &keys.messaging, 100).unwrap();
-    let ack_checked = CheckedConnect::from_received(&ack_received, 118, 100).unwrap();
+    let ack_checked = CheckedConnect::from_received(&ack_received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     let mut outbox = ready(Outbox::create(
         HandshakeStore(None),
         Zeroizing::new([20; 32]),
@@ -173,7 +173,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                     sender: &maker,
                     recipient: &discovery.public_key(),
                     event_signer: &offer_route,
-                    address_prefix: 118,
+                    address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                     sent: 100,
                     ttl_seconds: 3600,
                 },

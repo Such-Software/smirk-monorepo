@@ -10,6 +10,17 @@ use sha2::{Digest, Sha256};
 use std::future::Future;
 use zeroize::Zeroizing;
 
+// Stock277 mainnet Particl messaging-address namespace, not a daemon or funding address.
+#[cfg(any(feature = "basicswap-own-offer", feature = "basicswap-owned-follower"))]
+pub(in crate::basicswap) const MAINNET_MESSAGING_ADDRESS_PREFIX: u8 = 56;
+#[cfg(any(feature = "basicswap-own-offer", feature = "basicswap-owned-follower"))]
+pub(in crate::basicswap) fn checked_mainnet_connection(
+    received: &super::ReceivedMessage,
+    now: u64,
+) -> Result<super::messages::CheckedConnect> {
+    super::messages::CheckedConnect::from_received(received, MAINNET_MESSAGING_ADDRESS_PREFIX, now)
+}
+
 pub const MAX_SESSIONS: usize = 16;
 pub const MAX_ATTEMPTS: u8 = 8;
 pub use super::checkpoint::MAX_CHECKPOINT_BYTES;

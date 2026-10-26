@@ -626,7 +626,7 @@ export async function stockPacket(options) {
   const paths=['crates/swap-core/Cargo.toml','crates/swap-core/src/basicswap/protocol_vault_async.rs',
     'crates/swap-core/src/basicswap/protocol_vault_async/owned_messaging.rs','crates/swap-core/src/basicswap/protocol_vault_async/owned_messaging_fixture.rs',
     'crates/swap-core/src/basicswap/protocol_vault_async/fixture.rs','crates/swap-core/src/basicswap/protocol_vault_async/fenced_outbox.rs',
-    'crates/swap-core/src/basicswap/protocol_vault_async/browser_owner.rs','crates/swap-core/src/basicswap/outbox/owned_offer.rs','Cargo.lock'];
+    'crates/swap-core/src/basicswap/protocol_vault_async/browser_owner.rs','crates/swap-core/src/basicswap/outbox/owned_offer.rs','crates/swap-core/src/basicswap/outbox.rs','Cargo.lock'];
   const source=createHash('sha256').update('Smirk/owned-messaging/oracle-source/v1\0');
   for(const path of paths.sort()) {const data=Buffer.from(path),length=Buffer.alloc(4);length.writeUInt32BE(data.length);source.update(length).update(data).update(createHash('sha256').update(await bytes(join(root,path),4*1024*1024)).digest());}
   const native=sha256(await bytes(options.nativeBinary,32*1024*1024));
@@ -648,7 +648,7 @@ export async function stockPacket(options) {
           'coincurve_version_refused','coincurve_provenance_refused','coincurve_module_path_refused','stock_module_path_refused','native_oracle_deadline','native_pipe_bounds',
           'native_packet_refused','native_packet_encoding','native_bridge_refused','native_offer_missing','stock_connect_bounds','public_wire_bounds',
           'stock_event_refused','stock_message_identity','stock_offer_type','stock_offer_terms','stock_connect_signature','stock_ack_sender',
-          'stock_ack_binding','retained_owner_binding','oracle_deadline','oracle_interrupted','stock_oracle_refused','network_forbidden']);
+          'stock_ack_binding','stock_mainnet_ack_address','stock_mainnet_namespace_changed','retained_owner_binding','oracle_deadline','oracle_interrupted','stock_oracle_refused','network_forbidden']);
         return reject(new Error(`Fixed stock oracle refused: ${allowed.has(cause)?cause:'oracle_execution_refused'}.`));
       }
       resolve(Buffer.concat(chunks));

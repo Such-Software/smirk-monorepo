@@ -489,6 +489,30 @@ mod public_context_tests {
     use super::*;
     use k256::elliptic_curve::sec1::ToSec1Point;
     #[test]
+    fn fixed_requester_ack_parser_requires_stock_mainnet_namespace() {
+        use rand_core::SeedableRng;
+        use crate::basicswap::{self as b, MessageContext, WorkProgress};
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([91; 32]);
+        let maker = SecretKey::from_slice(&[21; 32]).unwrap();
+        let taker = SecretKey::from_slice(&[22; 32]).unwrap();
+        let route = SecretKey::from_slice(&[23; 32]).unwrap();
+        let request = b::Connect { offer_id: [24; 28], sender: b::outbound::public(&taker),
+            recipient: b::outbound::public(&maker), route_key: [25; 32], requested_key: None,
+            sent: 100, expires: 3700 };
+        let recipient = taker.public_key();
+        for prefix in [118, 56] {
+            let context = MessageContext { sender: &maker, recipient: &recipient, event_signer: &route,
+                address_prefix: prefix, sent: 100, ttl_seconds: 3600 };
+            let mut draft = b::prepare_ack(&request, &context, &mut rng).unwrap();
+            for _ in 0..256 { if draft.advance_work(4096).unwrap() == WorkProgress::Ready { break; } }
+            let envelope = draft.finish(&route, 100, &mut rng).unwrap();
+            let received = b::receive(envelope.as_bytes(), &taker, 100).unwrap();
+            assert!(b::Connect::from_received(&received, prefix, 100).is_ok());
+            // This fixed parser is the actual owned requester inspect_ack dependency.
+            assert_eq!(b::outbox::checked_mainnet_connection(&received, 100).is_ok(), prefix == 56);
+        }
+    }
+    #[test]
     fn follower_fixed_public_context_matches_pinned_stock() {
         assert_eq!(
             hex::encode(super::super::owner_keys::digest(&STOCK_PUBLIC_DISCOVERY)),

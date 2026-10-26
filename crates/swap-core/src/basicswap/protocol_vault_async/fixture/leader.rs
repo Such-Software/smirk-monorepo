@@ -282,7 +282,7 @@ fn admission_setup_full(
                 recipient: &k256::PublicKey::from_sec1_bytes(&checked.advertisement.sender)
                     .unwrap(),
                 event_signer: &taker_route,
-                address_prefix: 118,
+                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -298,7 +298,7 @@ fn admission_setup_full(
     let ack =
         immediate(owner.enqueue_owned_ack(&own, &req, &approval, host.as_ref(), &mut rng)).unwrap();
     let ack_received = b::receive(ack.bytes(), &taker, 100).unwrap();
-    let ack_checked = CheckedConnect::from_received(&ack_received, 118, 100).unwrap();
+    let ack_checked = CheckedConnect::from_received(&ack_received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     let route = FrozenResponderRoute::from_responder(&own, &req, ack, &approval, 100).unwrap();
     let mut maker = immediate(owner.pin_owned_responder(route, Rc::clone(&host))).unwrap();
     let mut follower = immediate(Outbox::create(
