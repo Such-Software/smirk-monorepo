@@ -11,9 +11,13 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { monero, walletWowSpend, walletWasmArtifactDigest } from '@smirk/wasm';
 import { wowAddress, wowSubaddress } from '../address';
+import { keccak_256 } from '@noble/hashes/sha3';
+import { generateMnemonicPhrase } from '../hd';
+import { applyBackendConfig, writeBackendConfig } from '../api/backend-config';
+import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification';
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
-  WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
+  WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
   type WowSpendPlan, type WowSpendRecord, type WowRoutingAuthority, type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './wow-spend-ledger-record';
 
 /** Activation requires separate source, storage, signer and recovery qualification. */
@@ -181,6 +185,21 @@ class Database {
       } catch (error) { cause = databaseCause('database_write_unknown', error); tx.abort(); }
     }));
   }
+  onlyNamespace(namespace: string): Promise<void> {
+    if (this.closing) return Promise.reject(new WowLedgerRefusal('database_closed'));
+    return this.track(new Promise((resolve, reject) => {
+      const tx = this.db.transaction(STORE, 'readonly'), request = tx.objectStore(STORE).openKeyCursor();
+      let count = 0, invalid = false;
+      tx.onabort = () => reject(new WowLedgerRefusal('qualification_inventory'));
+      tx.onerror = () => {};
+      tx.oncomplete = () => count === 1 && !invalid ? resolve() : reject(new WowLedgerRefusal('qualification_inventory'));
+      request.onsuccess = () => {
+        const cursor = request.result; if (!cursor) return;
+        if (++count > 1 || cursor.key !== namespace) { invalid = true; tx.abort(); return; }
+        cursor.continue();
+      };
+    }));
+  }
   close(): Promise<void> {
     return this.closing ??= (async () => { await Promise.allSettled([...this.pending]); this.db.close(); })();
   }
@@ -242,12 +261,24 @@ function queueOperation<T>(session: OperationSession, work: () => Promise<T>): P
 }
 async function persistOperationSnapshot(session: OperationSession, next: WalletWowLedgerSnapshot): Promise<void> {
   session.current(); const checked = validateWowLedgerSnapshot(next, session.codec.namespace), envelope = session.codec.seal(checked); session.current();
+  const changed = checked.operations.find(row => {
+    const prior = session.snapshot.operations.find(old => old.id32 === row.id32);
+    return !prior || canonicalJson(prior) !== canonicalJson(row);
+  });
+  const qualification = qualificationWallets.get(session.wallet);
+  if (qualification?.fault === 'cas-conflict') {
+    qualification.fault = null; qualification.faultObserved = true;
+    await session.database.compareReplace(session.codec.namespace, null, envelope);
+    return qualificationRefuse('qualification_conflict_not_refused');
+  }
   await session.database.compareReplace(session.codec.namespace, session.envelope, envelope); session.current();
+  qualificationBoundary(session, "write", changed);
   const readback = await session.database.read(session.codec.namespace); session.current();
   if (!readback || !equalEnvelope(readback, envelope)) return fail('exact_readback_required');
   const actual = session.codec.open(readback); session.current();
   if (canonicalJson(actual) !== canonicalJson(checked)) return fail('exact_readback_required');
   session.envelope = readback; session.snapshot = actual;
+  qualificationBoundary(session, "readback", changed);
   session.excluded.clear(); for (const row of actual.operations) if (row.phase !== 'ReleasedBeforePreparation')
     for (const input of row.plan.inputs) session.excluded.add(input.keyImage32);
 }
@@ -295,11 +326,20 @@ function nativeOperation(session: OperationSession, kind: 'prepare' | 'validate-
   const view = new Uint8Array(session.wallet.keys.wow.privateViewKey), spend = new Uint8Array(session.wallet.keys.wow.privateSpendKey);
   let result: ReturnType<typeof walletWowSpend.prepare> | ReturnType<typeof walletWowSpend.signExact> | string | undefined;
   try {
+    qualificationBoundary(session, kind, row);
     if (kind === 'prepare') result = walletWowSpend.prepare(context, view, spend);
     else if (kind === 'validate-preparation') result = walletWowSpend.validatePreparation(context, recipe!, view, spend);
     else if (kind === 'sign') result = walletWowSpend.signExact(context, recipe!, view, spend);
     else result = walletWowSpend.validateSigned(context, recipe!, wire!, signedTxid ?? row.signed!.txid, view, spend);
-    session.current(); return result;
+    session.current();
+    const qualification = qualificationWallets.get(session.wallet);
+    if (qualification && kind === 'sign' && result && typeof result !== 'string' && 'wire' in result) {
+      const digest = wowLedgerDigest(result.wire);
+      if (qualification.fault === 'returned-sign:SigningStarted') qualification.interruptedWire32 = digest;
+      else if (qualification.interruptedWire32 && qualification.replayingSign && digest !== qualification.interruptedWire32)
+        return qualificationRefuse('qualification_exact_retry');
+    }
+    qualificationBoundary(session, "returned-" + kind, row); return result;
   } catch (error) {
     if (result && typeof result !== 'string') {
       if ('prepared' in result) result.prepared.fill(0);
@@ -392,7 +432,8 @@ export class WalletWowSpendGate {
       let last = began, lastMono = beganMono;
       const validUntil = Math.min(began + 30000, wallet.sessionExpiresAtMs ?? Infinity);
       const operationCurrent = () => {
-        current(); const now = Date.now(), mono = performance.now();
+        current(); const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification);
+        const now = Date.now(), mono = performance.now();
         if (!Number.isSafeInteger(began) || began < 0 || !Number.isFinite(beganMono) || beganMono < 0 || !Number.isSafeInteger(now) || now < last || !Number.isFinite(mono) || mono < lastMono || now >= validUntil
           || mono - beganMono >= validUntil - began || this.owner.captureSessionGeneration() !== generation
           || canonicalJson(walletWasmArtifactDigest()) !== canonicalJson(capturedModule)
@@ -429,7 +470,7 @@ export class WalletWowSpendGate {
   }
   private operationSession(admission: WowSpendAdmission): OperationSession {
     // Source-owned closure only. No caller option, JSON or configured module enables it.
-    if (!WOW_ORDINARY_OPERATION_PRODUCER_ENABLED) return fail('ordinary_operation_source_closed');
+    if (!WOW_ORDINARY_OPERATION_PRODUCER_ENABLED && !qualifiedAdmission(this, admission)) return fail('ordinary_operation_source_closed');
     const session = sessions.get(admission);
     if (!session || session.gate !== this || WalletKeystore.wowSpendGateFor(session.wallet) !== this || admission.mode !== 'ledger') return fail('admission_required');
     session.current(); if (session.poisoned) return fail('operation_queue_unavailable');
@@ -522,14 +563,14 @@ export class WalletWowSpendGate {
     });
   }
   async install(wallet: UnlockedWallet): Promise<void> {
-    if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED) return fail('installation_closed');
+    if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED && !qualifiedWallet(this, wallet)) return fail('installation_closed');
     if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.seed && !wallet.mnemonic) return fail('enrollment_password_unlock_required');
     const codec = await this.owner.captureWowLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);
     const profile = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     let database: Database | null = null;
-    const check = () => { WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
+    const check = () => { const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification); WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
     try {
       check();
       const key = wowLedgerLatchKey(codec.fingerprint), prior = await presence(this.storage, key); check();
@@ -558,4 +599,397 @@ export class WalletWowSpendGate {
       if (!done.present || canonicalJson(marker(done.value, codec)) !== canonicalJson(enrolled)) return fail('enrollment_readback');
     } finally { try { await database?.close(); } finally { await profile.close(); } }
   }
+}
+
+
+// A build-selected synthetic owner never brands an externally supplied wallet or admission.
+interface QualificationOwner {
+  owner: WalletKeystore; gate: WalletWowSpendGate; wallet: UnlockedWallet; signal: AbortSignal;
+  generation: number; module: string; active: boolean; case: typeof QUALIFICATION_CASES[number] | 'conflict'; began: number; interruptedWire32: string | null; replayingSign?: boolean; events: QualificationEvent[];
+  fault: string | null; faultObserved: boolean;
+}
+interface QualificationEvent { readonly case: typeof QUALIFICATION_CASES[number] | 'conflict'; readonly boundary: string; readonly phase: WowSpendRecord['phase']; readonly elapsedMs: number }
+const qualificationWallets = new WeakMap<UnlockedWallet, QualificationOwner>();
+const qualificationErrors = new WeakMap<object, string>();
+let qualificationAttempted = false;
+const qualificationFaults = new WeakSet<object>();
+function qualificationRefuse(cause: string): never {
+  const error = new WowLedgerRefusal(cause); qualificationErrors.set(error, cause); throw error;
+}
+function canonicalQualificationLedgerCause(error: unknown): string | undefined {
+  try {
+    if (!error || typeof error !== 'object' || Object.getPrototypeOf(error) !== WowLedgerRefusal.prototype) return undefined;
+    const cause = Object.getOwnPropertyDescriptor(error, 'cause');
+    return cause && Object.hasOwn(cause, 'value') && typeof cause.value === 'string' ? cause.value : undefined;
+  } catch { return undefined; }
+}
+function expectedQualificationLedgerRefusal(error: unknown, cause: string): boolean {
+  return canonicalQualificationLedgerCause(error) === cause;
+}
+const QUALIFICATION_LEDGER_CAUSES = new Set([
+  'address', 'admission_required', 'admission_revoked', 'attempt_binding',
+  'authority_history', 'backend_selection_required', 'canonical_u64', 'change_ownership',
+  'conflicting_holds', 'current_wallet_requires_wow_spend_gate', 'custodian_admission_required', 'database_blocked',
+  'database_closed', 'database_missing', 'database_open', 'database_open_revoked',
+  'database_open_timeout', 'database_presence_inconsistent', 'database_read', 'database_retirement_failed',
+  'database_schema', 'database_write_unknown', 'duplicate_attempt', 'duplicate_input',
+  'duplicate_operation', 'enrollment_already_required', 'enrollment_missing', 'enrollment_password_unlock_required',
+  'enrollment_readback', 'enrollment_schema', 'enrollment_unknown', 'envelope',
+  'exact_readback_required', 'fixed_wallet_producer_unavailable', 'hash', 'indexeddb_required',
+  'input_ownership_or_conflict', 'installation_closed', 'installation_incomplete', 'integer',
+  'ledger_enrollment_required', 'ledger_genesis_missing', 'ledger_header', 'lock_unavailable',
+  'namespace', 'native_preparation_bounds', 'native_preparation_changed', 'native_preparation_result',
+  'native_signed_changed', 'native_signed_result', 'native_summary_binding', 'native_summary_bounds',
+  'native_summary_schema', 'native_wire_binding', 'native_wire_bounds', 'observation_binding',
+  'observer_retirement_failed', 'operation_binding', 'operation_capacity', 'operation_identity',
+  'operation_lifetime_or_module_changed', 'operation_missing', 'operation_phase', 'operation_queue_unavailable',
+  'operation_reference_required', 'operation_scope', 'operation_transition', 'ordinary_operation_source_closed',
+  'original_operation_route', 'orphan_ledger', 'persistent_storage_required', 'phase',
+  'plan_balance', 'plan_digest', 'plan_scope', 'preparation_binding',
+  'preparation_missing', 'preparation_not_replayable', 'preparation_transition', 'profile_lock_retirement_failed',
+  'record_bounds', 'record_schema', 'release_after_preparation', 'revision_conflict',
+  'ring_order', 'ring_real', 'routing_changed', 'signed_binding',
+  'signed_cache_binding', 'signed_missing', 'signed_transition', 'snapshot_bounds',
+  'source', 'storage_authority_required', 'strict_durability_required', 'sweep_source_key',
+  'unexpected_ledger', 'wallet_changed', 'wallet_identity', 'wallet_lock_retirement_failed',
+  'wallet_module_unqualified', 'web_locks_required', 'wire_bounds',
+]);
+const QUALIFICATION_DATABASE_CAUSES = new Set(['database_open', 'database_read', 'database_write_unknown', 'strict_durability_required']);
+export function wowOrdinaryLedgerQualificationFailure(error: unknown): Readonly<{ cause: string }> {
+  try {
+    const owned = error && typeof error === 'object' ? qualificationErrors.get(error) : undefined;
+    if (owned) return Object.freeze({ cause: owned });
+    const cause = canonicalQualificationLedgerCause(error), parts = cause?.split(':');
+    if (cause && (QUALIFICATION_LEDGER_CAUSES.has(cause) || parts?.length === 2
+      && QUALIFICATION_DATABASE_CAUSES.has(parts[0]!) && DB_ERRORS.has(parts[1]!))) return Object.freeze({ cause });
+  } catch { /* Uninspectable values remain withheld. */ }
+  return Object.freeze({ cause: 'qualification_failed' });
+}
+function qualificationBuild(): string {
+  const build = WOW_LEDGER_QUALIFICATION_BUILD;
+  if (!build || build.schema !== 1 || !/^[0-9a-f]{40}$/.test(build.sourceCommit)
+    || [build.walletJavascript32, build.walletWasm32, build.nativeAdmission32].some(value => !/^[0-9a-f]{64}$/.test(value)))
+    return qualificationRefuse('qualification_closed');
+  const module = walletWasmArtifactDigest();
+  if (module.state !== 'ready' || module.digest32 !== build.walletWasm32) return qualificationRefuse('qualification_module');
+  return canonicalJson(build);
+}
+function qualificationCurrent(q: QualificationOwner): void {
+  if (!q.active || q.signal.aborted || q.owner.captureSessionGeneration() !== q.generation
+    || WalletKeystore.wowSpendGateFor(q.wallet) !== q.gate || qualificationBuild() !== q.module)
+    return qualificationRefuse('qualification_revoked');
+}
+function qualifiedWallet(gate: WalletWowSpendGate, wallet: UnlockedWallet): boolean {
+  const q = qualificationWallets.get(wallet);
+  if (!q || q.gate !== gate) return false;
+  qualificationCurrent(q); return true;
+}
+function qualifiedAdmission(gate: WalletWowSpendGate, admission: WowSpendAdmission): boolean {
+  const session = sessions.get(admission);
+  return !!session && qualifiedWallet(gate, session.wallet);
+}
+function qualificationBoundary(session: OperationSession, boundary: string, row?: WowSpendRecord): void {
+  const q = qualificationWallets.get(session.wallet); if (!q || !row) return;
+  qualificationCurrent(q);
+  if (q.events.length >= 512) return qualificationRefuse('qualification_observation_bound');
+  q.events.push(Object.freeze({ case: q.case, boundary, phase: row.phase, elapsedMs: performance.now() - q.began }));
+  if (q.fault === boundary + ':' + row.phase) {
+    q.fault = null; q.faultObserved = true;
+    const error = new WowLedgerRefusal('qualification_interruption'); qualificationFaults.add(error); throw error;
+  }
+}
+const QUALIFICATION_CASES = ['released', 'reserved', 'preparing', 'prepare-returned', 'prepared', 'sign-returned', 'signed-readback', 'primary', 'subaddress'] as const;
+const QUALIFICATION_PHASES = ['ReleasedBeforePreparation', 'Reserved', 'PreparingStarted', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'Signed', 'Signed'] as const;
+export interface WowLedgerQualificationAssociation {
+  readonly schema: 1; readonly build32: string; readonly wallet32: string; readonly namespace32: string; readonly genesis32: string;
+  readonly fixture32: string; readonly rows32: string; readonly interruptedWire32: string | null;
+}
+export interface WowLedgerQualificationResult {
+  readonly schema: 1; readonly kind: 'wow-ordinary-ledger-qualification'; readonly phase: 'create' | 'resume';
+  readonly association: WowLedgerQualificationAssociation; readonly events: readonly QualificationEvent[];
+  readonly cachedSigned32: string; readonly resourcesRetired: true; readonly financialActivation: false;
+}
+function qualificationAssociation(q: QualificationOwner, snapshot: WalletWowLedgerSnapshot): WowLedgerQualificationAssociation {
+  if (snapshot.operations.length !== QUALIFICATION_CASES.length || snapshot.operations.some((row, i) => row.phase !== QUALIFICATION_PHASES[i]
+    || row.kind !== 'OrdinaryWow' || row.plan.inputs.length !== 1 || row.plan.inputs.some(input => input.source !== null)
+    || row.plan.inputs[0]!.subaddress.major !== 0 || row.plan.inputs[0]!.subaddress.minor !== (i === QUALIFICATION_CASES.length - 1 ? 1 : 0)))
+    return qualificationRefuse('qualification_original_inventory');
+  const digest = (value: unknown) => {
+    const bytes = new TextEncoder().encode(canonicalJson(value));
+    try { return wowLedgerDigest(bytes); } finally { bytes.fill(0); }
+  };
+  return Object.freeze({ schema: 1, build32: digest(q.module), wallet32: q.wallet.fingerprint,
+    namespace32: snapshot.namespace, genesis32: snapshot.genesis,
+    fixture32: digest({ domain: 'Smirk/C1/nonchain-complete-fixture/v1', cases: QUALIFICATION_CASES,
+      plans: snapshot.operations.map(row => ({ id: row.id32, plan: row.plan, digest: row.planDigest32 })) }), rows32: digest(snapshot.operations), interruptedWire32: q.interruptedWire32 });
+}
+function assertQualificationAssociation(actual: WowLedgerQualificationAssociation, expected: unknown): void {
+  if (!expected || typeof expected !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(expected))) return qualificationRefuse('qualification_original_association');
+  const fields = Object.getOwnPropertyDescriptors(expected), names = Object.keys(actual);
+  if (Reflect.ownKeys(fields).length !== names.length || names.some(name => !fields[name] || !('value' in fields[name]!)
+    || fields[name]!.value !== actual[name as keyof typeof actual])) return qualificationRefuse('qualification_original_association');
+}
+/** Consumes only private module-owned scratch; caller custody never enters this helper. */
+function consumeQualificationHash(input: Uint8Array): bigint {
+  let digest: Uint8Array | undefined;
+  try {
+    digest = keccak_256(input);
+    let value = 0n;
+    for (let i = digest.length - 1; i >= 0; i--) value = value * 256n + BigInt(digest[i]!);
+    return value % ed25519.CURVE.n;
+  } finally { input.fill(0); digest?.fill(0); }
+}
+/** Synthetic nonchain output construction, using only this original wallet's private custody. */
+function qualificationPlan(q: QualificationOwner, subaddress: boolean): WowSpendPlan {
+  qualificationCurrent(q);
+  const P = ed25519.ExtendedPoint, L = ed25519.CURVE.n, G = P.BASE,
+    H = P.fromHex('8b655970153799af2aeadc9ff1add0ea6c7251d54154cfa92c173a0dd39c1f94');
+  const le = (bytes: Uint8Array): bigint => { let n = 0n; for (let i = bytes.length - 1; i >= 0; i--) n = n * 256n + BigInt(bytes[i]!); return n; };
+  const scalarBytes = (n: bigint): Uint8Array => { const b = new Uint8Array(32); for (let i = 0; i < 32; i++) { b[i] = Number(n & 255n); n >>= 8n; } return b; };
+  const scalar = (): bigint => { const bytes = crypto.getRandomValues(new Uint8Array(64)); try { return le(bytes) % L || 1n; } finally { bytes.fill(0); } };
+  const hs = consumeQualificationHash;
+  const view = new Uint8Array(q.wallet.keys.wow.privateViewKey), spend = new Uint8Array(q.wallet.keys.wow.privateSpendKey);
+  let encoded: Uint8Array | undefined, mBytes: Uint8Array | undefined;
+  try {
+    const a = le(view), b = le(spend), r = scalar(), minor = subaddress ? 1 : 0;
+    const index = new Uint8Array(8); index[4] = minor;
+    const m = subaddress ? hs(concatBytes(new TextEncoder().encode('SubAddr\0'), view, index)) : 0n;
+    const D = G.multiply((b + m) % L), R = (subaddress ? D : G).multiply(r);
+    const shared = hs(concatBytes(R.multiply(a * 8n % L).toRawBytes(), new Uint8Array([0])));
+    encoded = scalarBytes(shared); mBytes = concatBytes(new TextEncoder().encode('commitment_mask'), encoded);
+    const key = D.add(G.multiply(shared)).toRawBytes(), mask = hs(mBytes), amount = 1_000_000_000_000n;
+    const commitment = G.multiply(mask).add(H.multiply(amount)).toRawBytes();
+    const result: unknown = JSON.parse(monero.deriveOutputKeyImage(bytesToHex(view), bytesToHex(spend), bytesToHex(R.toRawBytes()), 0, bytesToHex(key), 0, minor));
+    if (!result || typeof result !== 'object' || (result as { success?: unknown }).success !== true
+      || typeof (result as { data?: unknown }).data !== 'string') return qualificationRefuse('qualification_input_ownership');
+    const ring = Array.from({ length: 22 }, (_, i) => ({ globalIndex: String(i), key32: bytesToHex(i === 7 ? key : G.multiply(scalar()).toRawBytes()),
+      commitment32: bytesToHex(i === 7 ? commitment : G.multiply(scalar()).add(H.multiply(3_000_000n)).toRawBytes()) }));
+    return validateWowSpendPlan({ schema: 1, asset: 'wow', network: 'mainnet', algorithm32: WOW_SPEND_ALGORITHM32,
+      walletPublicSpend32: bytesToHex(q.wallet.keys.wow.publicSpendKey), walletPublicView32: bytesToHex(q.wallet.keys.wow.publicViewKey),
+      inputs: [{ publicKey32: bytesToHex(key), transactionPublicKey32: bytesToHex(R.toRawBytes()), outputIndex: 0, globalIndex: '7', amount: String(amount),
+        commitment32: bytesToHex(commitment), subaddress: { major: 0, minor }, keyImage32: (result as { data: string }).data, source: null, ring }],
+      recipient: { address: wowAddress(G.multiply(scalar()).toRawBytes(), G.multiply(scalar()).toRawBytes()), amount: '500000000000' },
+      change: { address: wowAddress(q.wallet.keys.wow.publicSpendKey, q.wallet.keys.wow.publicViewKey), subaddress: { major: 0, minor: 0 } },
+      feeRate: '1', feeMask: '1', maxFee: '1000000000', unlockTime: '0', memo: null });
+  } finally { view.fill(0); spend.fill(0); encoded?.fill(0); mBytes?.fill(0); }
+}
+
+interface QualificationChrome {
+  runtime: { id: string };
+  storage: { local: { get(keys: null): Promise<Record<string, unknown>> }; session: { get(keys: null): Promise<Record<string, unknown>> } };
+}
+function qualificationPlatform(phase: 'import' | 'verify'): QualificationChrome {
+  const chrome = (globalThis as typeof globalThis & { chrome?: QualificationChrome }).chrome;
+  if (!chrome?.runtime || !chrome.storage?.local || !chrome.storage.session || !globalThis.location)
+    return qualificationRefuse('qualification_platform');
+  const url = new URL(location.href);
+  if (url.protocol !== 'chrome-extension:' || url.host !== chrome.runtime.id || url.pathname !== '/recovery.html'
+    || url.search !== '?phase=' + phase || url.hash || url.username || url.password)
+    return qualificationRefuse('qualification_origin');
+  return chrome;
+}
+async function qualificationInventory(chrome: QualificationChrome, create: boolean, namespace?: string): Promise<void> {
+  const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null);
+  if (!local || !session || Object.keys(session).length || localStorage.length || sessionStorage.length
+    || typeof indexedDB.databases !== 'function') return qualificationRefuse('qualification_inventory');
+  const dbs = await indexedDB.databases();
+  if (create) {
+    if (Object.keys(local).length || dbs.length) return qualificationRefuse('qualification_inventory');
+  } else {
+    if (!namespace || Object.keys(local).sort().join(',') !== [BACKEND_CONFIG_KEY, 'smirk_keystore_v1', namespace].sort().join(',')
+      || dbs.length !== 1 || dbs[0]?.name !== WOW_LEDGER_DB || dbs[0]?.version !== 1)
+      return qualificationRefuse('qualification_inventory');
+  }
+}
+/** No externally supplied wallet, codec, row, plan, producer or fault is accepted. */
+async function runQualification(password: string, signal: AbortSignal, create: boolean, expected?: WowLedgerQualificationAssociation): Promise<WowLedgerQualificationResult> {
+  if (qualificationAttempted) return qualificationRefuse('qualification_attempt');
+  qualificationAttempted = true;
+  const module = qualificationBuild();
+  if (typeof password !== 'string' || password.length < 16 || password.length > 256
+    || !(signal instanceof AbortSignal) || signal.aborted) return qualificationRefuse('qualification_attempt');
+  const chrome = qualificationPlatform(create ? 'import' : 'verify'), storage = new ChromeLocalStorage(), owner = new WalletKeystore(storage);
+  let wallet: UnlockedWallet | undefined, q: QualificationOwner | undefined, inventoryLock: LockLease | undefined,
+    database: Database | null = null, admission: WowSpendAdmission | undefined, detach = () => {};
+  let primaryCaught = false, primary: unknown, primaryCause = 'qualification_failed', result: Omit<WowLedgerQualificationResult, 'resourcesRetired'> | undefined;
+  const cachedSigned: WowSpendOperationSummary[] = [];
+  const aborted = () => { if (q) q.active = false; };
+  signal.addEventListener('abort', aborted, { once: true });
+  try {
+    inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    if (create) await qualificationInventory(chrome, true);
+    if (signal.aborted) return qualificationRefuse('qualification_revoked');
+    wallet = create ? await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password }) : await owner.unlock(password);
+    const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
+    WalletKeystore.assertWowLedgerCodec(codec, wallet);
+    q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
+      case: 'conflict', began: performance.now(), interruptedWire32: null, events: [], fault: null, faultObserved: false };
+    qualificationCurrent(q);
+    if (!create) {
+      // Full keyset and complete original row inventory authenticate before the private brand.
+      await qualificationInventory(chrome, false, wowLedgerLatchKey(codec.fingerprint)); qualificationCurrent(q);
+      database = await Database.open(signal); qualificationCurrent(q);
+      if (!database) return qualificationRefuse('qualification_inventory');
+      await database.onlyNamespace(codec.namespace); qualificationCurrent(q);
+      const saved = await database.read(codec.namespace); qualificationCurrent(q);
+      if (!saved) return qualificationRefuse('qualification_inventory');
+      const original = codec.open(saved); qualificationCurrent(q);
+      const enrollment = await presence(storage, wowLedgerLatchKey(codec.fingerprint)); qualificationCurrent(q);
+      if (!enrollment.present) return qualificationRefuse('qualification_inventory');
+      const enrolled = marker(enrollment.value, codec);
+      const selected = await readBackendConfig(storage); qualificationCurrent(q);
+      if (enrolled.state !== 'Enrolled' || enrolled.genesis !== original.genesis || !selected
+        || selected.url !== 'http://127.0.0.1:1/api/v1' || selected.apiStyle !== 'namespaced')
+        return qualificationRefuse('qualification_original_association');
+      const interrupted = expected && Object.getOwnPropertyDescriptor(expected, 'interruptedWire32');
+      if (!interrupted || !('value' in interrupted) || typeof interrupted.value !== 'string' || !/^[0-9a-f]{64}$/.test(interrupted.value))
+        return qualificationRefuse('qualification_original_association');
+      q.interruptedWire32 = interrupted.value;
+      assertQualificationAssociation(qualificationAssociation(q, original), expected);
+    }
+    await database?.close(); database = null;
+    await inventoryLock.close(); inventoryLock = undefined;
+    qualificationCurrent(q);
+    qualificationWallets.set(wallet, q);
+    detach = storage.subscribe(key => { if (key === 'smirk_keystore_v1') { if (q) q.active = false; } });
+    if (create) {
+      const selected = { url: 'http://127.0.0.1:1/api/v1', apiStyle: 'namespaced' as const, chosenAt: Date.now() };
+      applyBackendConfig(selected); await writeBackendConfig(storage, selected); qualificationCurrent(q);
+      await owner.installWowSpendLedger(wallet); qualificationCurrent(q);
+    } else {
+      const selected = await readBackendConfig(storage); qualificationCurrent(q);
+      if (!selected || selected.url !== 'http://127.0.0.1:1/api/v1' || selected.apiStyle !== 'namespaced')
+        return qualificationRefuse('qualification_backend');
+      applyBackendConfig(selected);
+    }
+    // Sequential actual owners prove neither ledger retains the shared profile transition lease.
+    const ltc = await owner.beginLtcSpend(wallet); await ltc.close(); qualificationCurrent(q);
+    const open = async () => { admission = await owner.beginWowSpend(wallet!); qualificationCurrent(q!); return admission; };
+    const close = async () => { const value = admission; admission = undefined; await value?.close(); qualificationCurrent(q!); };
+    if (create) {
+      // A real compare-and-swap conflict poisons only its admission; nothing is seeded or removed.
+      await open(); q.fault = 'cas-conflict';
+      const conflict = gate.reserveOrdinary(admission!, qualificationPlan(q, false));
+      let refused = false;
+      try { await conflict.committed; } catch (error) {
+        if (!expectedQualificationLedgerRefusal(error, 'revision_conflict')) throw error;
+        refused = true;
+      }
+      if (!refused || !q.faultObserved) return qualificationRefuse('qualification_conflict_not_refused');
+      await close();
+      for (const name of QUALIFICATION_CASES) {
+        q.case = name;
+        await open(); const plan = qualificationPlan(q, name === 'subaddress'), reserved = gate.reserveOrdinary(admission!, plan);
+        await reserved.committed; qualificationCurrent(q);
+        if (!admission!.excludedKeyImages().has(plan.inputs[0]!.keyImage32)) return qualificationRefuse('qualification_hold_missing');
+        const fault = name === 'preparing' ? 'readback:PreparingStarted' : name === 'prepare-returned' ? 'returned-prepare:PreparingStarted'
+          : name === 'prepared' ? 'readback:Prepared' : name === 'sign-returned' ? 'returned-sign:SigningStarted'
+            : name === 'signed-readback' ? 'write:Signed' : null;
+        q.fault = fault; q.faultObserved = false;
+        if (name === 'released') {
+          await gate.releaseBeforePreparation(admission!, reserved.reference);
+          if (admission!.excludedKeyImages().has(plan.inputs[0]!.keyImage32)) return qualificationRefuse('qualification_release_readback');
+        } else if (name !== 'reserved') {
+          let caught = false;
+          try { await gate.prepareAndSignExact(admission!, reserved.reference); }
+          catch (error) { if (!fault || !error || typeof error !== 'object' || !qualificationFaults.has(error)) throw error; caught = true; }
+          if (fault && (!caught || !q.faultObserved)) return qualificationRefuse('qualification_fault_not_reached');
+        }
+        await close();
+      }
+    } else {
+      await open(); const original = sessions.get(admission!)!.snapshot;
+      assertQualificationAssociation(qualificationAssociation(q, original), expected);
+      await close();
+      for (const [index, row] of original.operations.entries()) {
+        q.case = QUALIFICATION_CASES[index]!;
+        await open();
+        const excluded = admission!.excludedKeyImages().has(row.plan.inputs[0]!.keyImage32);
+        if (excluded !== (row.phase !== 'ReleasedBeforePreparation')) return qualificationRefuse('qualification_hold_missing');
+        if (row.phase === 'ReleasedBeforePreparation') { await close(); continue; }
+        const reference = await gate.resumeOrdinary(admission!, row.id32), start = q.events.length;
+        if (row.phase === 'Reserved') {
+          await gate.releaseBeforePreparation(admission!, reference);
+          if (admission!.excludedKeyImages().has(row.plan.inputs[0]!.keyImage32)) return qualificationRefuse('qualification_release_readback');
+        }
+        else {
+          q.replayingSign = index === QUALIFICATION_CASES.indexOf('sign-returned');
+          let refused = false;
+          try {
+            const summary = await gate.prepareAndSignExact(admission!, reference);
+            if (summary.phase !== 'Signed') return qualificationRefuse('qualification_exact_retry');
+            if (row.phase === 'Signed') {
+              if (canonicalJson(summary) !== canonicalJson(operationSummary(row))) return qualificationRefuse('qualification_exact_retry');
+              cachedSigned.push(summary);
+            }
+          }
+          catch (error) {
+            if (row.phase !== 'PreparingStarted' || !expectedQualificationLedgerRefusal(error, 'preparation_not_replayable')) throw error;
+            refused = true;
+          }
+          q.replayingSign = false;
+          const events = q.events.slice(start);
+          if (row.phase === 'PreparingStarted' && !refused || events.some(event => event.boundary === 'prepare')
+            || row.phase === 'Signed' && (!events.some(event => event.boundary === 'validate-preparation')
+              || !events.some(event => event.boundary === 'validate-signed') || events.some(event => event.boundary === 'sign')))
+            return qualificationRefuse('qualification_exact_retry');
+        }
+        await close();
+      }
+    }
+    if (create) for (const name of ['primary', 'subaddress'] as const) {
+      const events = q.events.filter(event => event.case === name);
+      for (const [boundary, phase, predecessor] of [
+        ['prepare', 'PreparingStarted', 'PreparingStarted'], ['sign', 'SigningStarted', 'SigningStarted'],
+        ['validate-signed', 'SigningStarted', 'Prepared'],
+      ] as const) {
+        const index = events.findIndex(event => event.boundary === boundary && event.phase === phase);
+        if (index < 0 || !events.slice(0, index).some(event => event.boundary === 'readback' && event.phase === predecessor))
+          return qualificationRefuse('qualification_durable_order');
+      }
+      const sign = events.findIndex(event => event.boundary === 'sign');
+      if (!events.slice(0, sign).some(event => event.boundary === 'readback' && event.phase === 'Prepared')
+        || !events.slice(sign + 1).some(event => event.boundary === 'readback' && event.phase === 'Signed'))
+        return qualificationRefuse('qualification_durable_order');
+    }
+    await open(); const final = sessions.get(admission!)!; await final.database.onlyNamespace(final.codec.namespace); final.current();
+    const association = create ? qualificationAssociation(q, final.snapshot) : expected!;
+    result = { schema: 1, kind: 'wow-ordinary-ledger-qualification', phase: create ? 'create' : 'resume',
+      association, events: Object.freeze([...q.events]),
+      cachedSigned32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(create ? final.snapshot.operations.filter(row => row.phase === 'Signed').map(operationSummary) : cachedSigned))),
+      financialActivation: false };
+  } catch (error) {
+    primaryCaught = true; primary = error; primaryCause = wowOrdinaryLedgerQualificationFailure(error).cause;
+    if (error && typeof error === 'object') qualificationErrors.set(error, primaryCause);
+  }
+  const cleanup: unknown[] = []; let cleanupCause = 'qualification_failed';
+  const retainCleanup = (error: unknown) => {
+    if (!cleanup.length) cleanupCause = wowOrdinaryLedgerQualificationFailure(error).cause;
+    cleanup.push(error);
+  };
+  // Revoke before callbacks. Every actual store/lock task retires before custody is dropped.
+  if (q) q.active = false;
+  try { signal.removeEventListener('abort', aborted); } catch (error) { retainCleanup(error); }
+  try { detach(); } catch (error) { retainCleanup(error); }
+  try { await admission?.close(); } catch (error) { retainCleanup(error); }
+  try { await database?.close(); } catch (error) { retainCleanup(error); }
+  try { await inventoryLock?.close(); } catch (error) { retainCleanup(error); }
+  try { await owner.lock(); } catch (error) { retainCleanup(error); }
+  if (wallet) qualificationWallets.delete(wallet);
+  if (primaryCaught || cleanup.length) {
+    if (cleanup.length) {
+      const error = new AggregateError(primaryCaught ? [primary, ...cleanup] : cleanup, 'C1 ownership retirement failed.');
+      qualificationErrors.set(error, primaryCaught ? primaryCause : cleanupCause); throw error;
+    }
+    throw primary;
+  }
+  if (!result) return qualificationRefuse('qualification_result');
+  if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
+  return Object.freeze({ ...result, resourcesRetired: true });
+}
+export function createWowOrdinaryLedgerQualification(password: string, signal: AbortSignal): Promise<WowLedgerQualificationResult> {
+  return runQualification(password, signal, true);
+}
+export function resumeWowOrdinaryLedgerQualification(password: string, expected: WowLedgerQualificationAssociation, signal: AbortSignal): Promise<WowLedgerQualificationResult> {
+  return runQualification(password, signal, false, expected);
 }

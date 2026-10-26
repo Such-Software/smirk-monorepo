@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { tsImport } from 'tsx/esm/api';
-const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose }
+const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose, admitWowLedgerFeatureArtifact }
   = await tsImport(pathToFileURL(resolve('packages/extension/scripts/build-native-settlement-recovery.ts')).href, import.meta.url);
 const hash = value => createHash('sha256').update(value).digest('hex');
 function fixture(t) {
@@ -90,7 +90,7 @@ test('build diagnostics are nonthrowing and retain only public owned causes or e
   assert.equal(nativeRecoveryBuildFailure(Object.assign(new Error('PRIVATE_CANARY'), { code: 'ENOENT' })).errno, 'ENOENT');
 });
 
-test('ready archive is the sole additive literal purpose while smoke stays default', t => {
+test('ready archive keeps its literal purpose while smoke stays default', t => {
   const f=fixture(t),normal=admitNativeRecoveryBuild(f.args,{}),ready=admitNativeRecoveryBuild([...f.args,'--purpose','ready-archive'],{});
   assert.equal(normal.purpose,'storage-smoke');assert.equal(ready.purpose,'ready-archive');
   const smoke=nativeRecoveryBuildPurpose(normal.purpose),archive=nativeRecoveryBuildPurpose(ready.purpose);
@@ -106,4 +106,63 @@ test('ready archive requires the actual singleton and complete owning compiled a
   const modules=new Set(names.map(name=>join(root,name)));admitNativeRecoveryCoreIdentity(modules,root,'ready-archive');
   for(const name of names){const missing=new Set(modules);missing.delete(join(root,name));assert.throws(()=>admitNativeRecoveryCoreIdentity(missing,root,'ready-archive'));}
   assert.throws(()=>admitNativeRecoveryCoreIdentity(new Set([...modules,'/foreign/packages/core/dist/keystore.js']),root,'ready-archive'));
+});
+
+
+test('ordinary WOW purpose is literal and requires its own complete compiled owner', t => {
+  const f = fixture(t), selected = admitNativeRecoveryBuild([...f.args,'--purpose','wow-ordinary-ledger'], {});
+  assert.equal(selected.purpose, 'wow-ordinary-ledger');
+  assert.equal(nativeRecoveryBuildPurpose(selected.purpose).entry, 'packages/e2e/fixtures/wow-ordinary-ledger.ts');
+  assert.throws(() => admitNativeRecoveryBuild([...f.args,'--purpose','wow'], {}));
+  const root = '/owned/c1', names = ['packages/core/dist/state/platform.js','packages/wasm/dist/index.js',
+    'packages/core/dist/payments/wow-spend-ledger.js','packages/core/dist/payments/wow-spend-ledger-qualification.js',
+    'packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js'];
+  const modules = new Set(names.map(path => join(root,path))); admitNativeRecoveryCoreIdentity(modules, root, selected.purpose);
+  for (const path of names) { const changed = new Set(modules); changed.delete(join(root,path)); assert.throws(() => admitNativeRecoveryCoreIdentity(changed, root, selected.purpose)); }
+});
+test('ordinary WOW feature preflight refuses default and malformed WASM without initialization', () => {
+  assert.throws(() => admitWowLedgerFeatureArtifact(new Uint8Array([0,97,115,109,1,0,0,0])));
+  assert.throws(() => admitWowLedgerFeatureArtifact(new Uint8Array([1,2,3])));
+  // Inert four-function module validates only the build ABI guard, never native behavior.
+  const names = ['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
+  const encoded = names.flatMap(name => [name.length,...Buffer.from(name),0,0]);
+  const length = n => { const out=[]; do { let byte=n&127;n>>>=7;if(n)byte|=128;out.push(byte); } while(n);return out; };
+  const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,0x60,0,0,3,2,1,0,7,...length(1+encoded.length),4,...encoded,10,4,1,2,0,0x0b]);
+  assert.equal(admitWowLedgerFeatureArtifact(bytes), undefined);
+});
+
+
+test('actual dedicated loader binds only its own compiled qualification module in a real source-only Vite closure', async t => {
+  const ts = (await import('typescript')).default, { build } = await import('vite');
+  const root = resolve('.'), source = fs.readFileSync(join(root,'packages/extension/scripts/build-native-settlement-recovery.ts'),'utf8');
+  const ast = ts.createSourceFile('builder.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  let object;
+  const walk = node => {
+    if (ts.isObjectLiteralExpression(node) && node.properties.some(p=>ts.isPropertyAssignment(p)&&p.name.getText(ast)==='name'&&ts.isStringLiteral(p.initializer)&&p.initializer.text==='native-recovery-fixed-wallet')) {
+      assert.equal(object,undefined,'diagnostic extraction must select one actual source-owned loader');object=node;
+    }
+    ts.forEachChild(node,walk);
+  };walk(ast);assert.ok(object);
+  const methods=object.properties.filter(p=>ts.isMethodDeclaration(p)&&['resolveId','load'].includes(p.name.getText(ast)));
+  assert.ok(methods.some(p=>p.name.getText(ast)==='load')&&methods.some(p=>p.name.getText(ast)==='resolveId'));
+  const body=ts.transpileModule('const hook = {'+methods.map(p=>p.getText(ast)).join(',')+'};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const qualificationPath=join(root,'packages/core/dist/payments/wow-spend-ledger-qualification.js');
+  const walletJs=Buffer.from('export const wasm_bindgen = () => { throw new Error("Inert metadata-only glue"); };');
+  const metadata={schema:1,sourceCommit:'1'.repeat(40),walletJavascript32:hash('inert glue'),walletWasm32:hash('inert module'),nativeAdmission32:hash('inert admission')};
+  const { nativeSwapProductPlugin }=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
+  for(const qualification of [null,metadata]){
+    const inputs=new Map(),observed=new Map();
+    // Only the actual two methods are extracted. The supplied metadata carries no native admission.
+    const hook=new Function('qualification','qualificationPath','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
+      qualification,qualificationPath,root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
+    const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',
+      plugins:[nativeSwapProductPlugin(),{name:'c1-actual-loader-diagnostic',enforce:'pre',...hook,moduleParsed(info){observed.set(info.id,info.code);}}],
+      build:{write:false,minify:false,rollupOptions:{input:join(root,'packages/e2e/fixtures/wow-ordinary-ledger.ts'),preserveEntrySignatures:'strict'}}});
+    const outputs=Array.isArray(result)?result.flatMap(v=>v.output):result.output;
+    assert.ok(outputs.some(row=>row.type==='chunk'&&row.isEntry&&row.exports.includes('createWowOrdinaryLedger')&&row.exports.includes('resumeWowOrdinaryLedger')));
+    const selected=observed.get(qualificationPath);assert.equal(typeof selected,'string');
+    const module=await import('data:text/javascript;base64,'+Buffer.from(selected).toString('base64'));
+    assert.deepEqual(module.WOW_LEDGER_QUALIFICATION_BUILD,qualification);
+    if(qualification){assert.equal(inputs.get(qualificationPath),hash(fs.readFileSync(qualificationPath)));assert.ok(Object.isFrozen(module.WOW_LEDGER_QUALIFICATION_BUILD));}
+  }
 });
