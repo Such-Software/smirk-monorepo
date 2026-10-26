@@ -110,3 +110,39 @@ test('actual compiled client getter is unavailable absent producer and recognize
   assert.equal(module.firstNativeLeaderClientSourceIdentity(),value==='2'.repeat(40)?value:null);assert.throws(()=>module.currentFirstNativeLeaderAdmission());
  }
 });
+
+/** Actual private selectors with inert case data; this cannot create a wallet or funding grant. */
+async function firstCaseSelectionModel(template:unknown,source:unknown){
+ const {readFile}=await import('node:fs/promises'),ts=await import('typescript');
+ const text=await readFile(new URL('../../../../core/src/internal/native-first-leader-admission.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('native-first-leader-admission.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const functions=['firstNativeLeaderClientSourceIdentity','selectedFirstNativeLeaderAdmission','currentFirstNativeLeaderAdmission','firstNativeLeaderRequiresLedger','data','hash'];
+ const declarations=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name&&functions.includes(node.name.text)
+  ||ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>ts.isIdentifier(value.name)&&['caseFields','validatedPolicies'].includes(value.name.text)));
+ for(const name of functions)assert(declarations.some(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name));
+ const body=ts.transpileModule(declarations.map(node=>node.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ return new Function('firstNativeLeaderAdmission','clientSourceIdentity','validateFirstNativeLeaderAdmission','refuse',body+';return {current:currentFirstNativeLeaderAdmission,managed:firstNativeLeaderRequiresLedger};')(
+  template,source,validateFirstNativeLeaderAdmission,(cause:string):never=>{throw new Error(cause);}) as {current():ReturnType<typeof validateFirstNativeLeaderAdmission>;managed(fingerprint:string):boolean};
+}
+test('one fixed case template resolves different actual client builds without a containing-commit literal',async()=>{
+ const {clientSourceCommit40:_previous,...template}=firstPolicyData();
+ const first=await firstCaseSelectionModel(template,'a'.repeat(40)),second=await firstCaseSelectionModel(template,'b'.repeat(40));
+ const a=first.current(),b=second.current();assert.equal(a.clientSourceCommit40,'a'.repeat(40));assert.equal(b.clientSourceCommit40,'b'.repeat(40));
+ assert.deepEqual({...a,clientSourceCommit40:undefined},{...b,clientSourceCommit40:undefined});
+ assert.equal(a.source.sourceCommit40,template.source.sourceCommit40);assert.notEqual(a.source.sourceCommit40,a.clientSourceCommit40);
+ assert.equal(first.current(),a);assert(Object.isFrozen(a));assert(Object.isFrozen(a.source));
+ assert.equal(first.managed(template.walletFingerprint),true);assert.equal(first.managed(h(99)),false);
+ assert(!Object.hasOwn(template,'clientSourceCommit40'));assert.throws(()=>currentFirstNativeLeaderAdmission());assert.throws(()=>assertMakerInitialFundingAdmission());
+});
+test('unavailable producer identity keeps the configured wallet managed and never accepts a caller commit',async()=>{
+ const {clientSourceCommit40:_previous,...template}=firstPolicyData();
+ for(const source of [undefined,null,'display-short','0'.repeat(40),'A'.repeat(40)]){
+  const owner=await firstCaseSelectionModel(template,source);assert.throws(()=>owner.current());assert.equal(owner.managed(template.walletFingerprint),true);assert.equal(owner.managed(h(99)),false);
+ }
+ const closed=await firstCaseSelectionModel(null,'a'.repeat(40));assert.throws(()=>closed.current());assert.equal(closed.managed(template.walletFingerprint),false);
+ const injected=await firstCaseSelectionModel({...template,clientSourceCommit40:'a'.repeat(40)},'a'.repeat(40));assert.throws(()=>injected.current());assert.throws(()=>injected.managed(template.walletFingerprint));
+ let reads=0;const accessor=await firstCaseSelectionModel({...template,get walletFingerprint(){reads++;throw Error('PRIVATE_CANARY');}},'a'.repeat(40));
+ assert.throws(()=>accessor.current());assert.throws(()=>accessor.managed(template.walletFingerprint));assert.equal(reads,0);
+ const data=validateFirstNativeLeaderAdmission({...template,clientSourceCommit40:'a'.repeat(40)});assert.equal(data.clientSourceCommit40,'a'.repeat(40));
+ assert.throws(()=>currentFirstNativeLeaderAdmission());assert.throws(()=>assertMakerInitialFundingAdmission());
+});

@@ -20,13 +20,14 @@ export class FirstNativeLeaderRefusal extends Error {
   }
 }
 const refuse = (cause: ConstructorParameters<typeof FirstNativeLeaderRefusal>[0]): never => { throw new FirstNativeLeaderRefusal(cause); };
-export const firstNativeLeaderAdmission: Readonly<FirstNativeLeaderAdmission> | null = null;
+export const firstNativeLeaderAdmission: Readonly<Omit<FirstNativeLeaderAdmission, 'clientSourceCommit40'>> | null = null;
 /** A separately reviewed fixed build producer must establish full client provenance. */
 const clientSourceIdentity=(import.meta as ImportMeta & {readonly __SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__?:unknown}).__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__;
 export function firstNativeLeaderClientSourceIdentity(): string | null {
   return typeof clientSourceIdentity==='string'&&/^[0-9a-f]{40}$/.test(clientSourceIdentity)&&/[1-9a-f]/.test(clientSourceIdentity)?clientSourceIdentity:null;
 }
 const validatedPolicies = new WeakMap<object, Readonly<FirstNativeLeaderAdmission>>();
+const caseFields = ['schema','purpose','campaign32','case32','allocationDigest32','walletFingerprint','extensionId','surface','ltcAllocationAtoms','wowAllocationAtoms','proposal','relayUrls','discoveryRecipient33','backend','source','fees'] as const;
 function data(value: unknown, names: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || ![Object.prototype,null].includes(Object.getPrototypeOf(value))) return refuse('schema');
   const fields = Object.getOwnPropertyDescriptors(value);
@@ -51,7 +52,7 @@ function endpoint(value: unknown, relay = false): string {
 }
 /** Pure bounded validation, including a complete budget. It mints no provenance. */
 export function validateFirstNativeLeaderAdmission(input: unknown): Readonly<FirstNativeLeaderAdmission> {
-  const p = data(input, ['schema','purpose','campaign32','case32','allocationDigest32','walletFingerprint','extensionId','surface','ltcAllocationAtoms','wowAllocationAtoms','proposal','relayUrls','discoveryRecipient33','backend','source','clientSourceCommit40','fees']);
+  const p = data(input, [...caseFields, 'clientSourceCommit40']);
   if (p.schema !== 1 || p.purpose !== 'first-native-ltc-leader' || p.surface !== 'persistent-browser-mv3'
     || typeof p.extensionId !== 'string' || !/^[a-p]{32}$/.test(p.extensionId)) return refuse('schema');
   const raw = data(p.proposal, [...numericTerms,'message_nets']);
@@ -87,7 +88,13 @@ export function validateFirstNativeLeaderAdmission(input: unknown): Readonly<Fir
 }
 function selectedFirstNativeLeaderAdmission(): Readonly<FirstNativeLeaderAdmission> | null {
   const input = firstNativeLeaderAdmission;if (input === null) return null;
-  let selected=validatedPolicies.get(input);if (!selected) {selected=validateFirstNativeLeaderAdmission(input);validatedPolicies.set(input,selected);}return selected;
+  const source = firstNativeLeaderClientSourceIdentity();if (source === null) return refuse('source');
+  let selected=validatedPolicies.get(input);
+  if (!selected) {
+    selected=validateFirstNativeLeaderAdmission({...data(input,caseFields),clientSourceCommit40:source});
+    validatedPolicies.set(input,selected);
+  }
+  return selected;
 }
 export function currentFirstNativeLeaderAdmission(): Readonly<FirstNativeLeaderAdmission> {
   const selected=selectedFirstNativeLeaderAdmission();if (!selected) return refuse('closed');
@@ -95,7 +102,9 @@ export function currentFirstNativeLeaderAdmission(): Readonly<FirstNativeLeaderA
 }
 /** A configured wallet can require managed spending, never permit a spend. */
 export function firstNativeLeaderRequiresLedger(fingerprint: string): boolean {
-  return selectedFirstNativeLeaderAdmission()?.walletFingerprint === fingerprint;
+  const input=firstNativeLeaderAdmission;if (input === null) return false;
+  // A missing producer identity cannot restore unmanaged spending for the configured wallet.
+  return hash(data(input,caseFields).walletFingerprint) === fingerprint;
 }
 /** Existing v2 commitment encoding shared by the original controller and Core. */
 export function nativeLeaderApprovalCommitment(walletScope32: string, approvalID32: string, proposal: FirstNativeLeaderProposal): string {
