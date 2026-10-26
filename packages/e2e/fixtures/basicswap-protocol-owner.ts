@@ -232,6 +232,57 @@ export function createContinuationTiming() {
   snapshot(){return Object.freeze({calls:Object.freeze(rows.map(row=>Object.freeze({...row}))),overflow});},
  });
 }
+/** Bounded storage terminals and macrotask turns, never keys, values or operation clocks. */
+const continuationObservationNow=performance.now.bind(performance);
+function createContinuationPendingObservation(){
+ type Row={mode:'readonly'|'readwrite'|'versionchange'|'unknown';startMs:number|null;endMs:number|null;terminal:'pending'|'complete'|'abort'};
+ const rows:Row[]=[],listeners=new Map<IDBTransaction,{complete:()=>void;abort:()=>void}>(),failures:unknown[]=[];
+ const schedule=globalThis.setTimeout.bind(globalThis),cancel=globalThis.clearTimeout.bind(globalThis);
+ let phase:'native-pending'|'native-settled'|'retired'='native-pending',overflow=false,observerFailed=false,clockAvailable=true;
+ let origin:number|undefined,lastSample=0,lastTickMs:number|null=0,maxGapMs=0,settlementGapMs:number|null=null,ticks=0,timer:ReturnType<typeof setTimeout>|undefined;
+ let prototype:typeof IDBDatabase.prototype|undefined,descriptor:PropertyDescriptor|undefined,wrapper:typeof IDBDatabase.prototype.transaction|undefined;
+ let wrapperRestored=false,listenersDetached=false,timerCanceled=false;
+ const failed=(...errors:unknown[])=>{observerFailed=true;if(errors.length){if(failures.length<16)failures.push(errors[0]);else overflow=true;}};
+ const sample=():number|null=>{try{const raw=continuationObservationNow();if(!Number.isFinite(raw))throw 0;if(origin===undefined)origin=raw;const delta=raw-origin;if(delta<lastSample)throw 0;lastSample=delta;return Math.min(480000,Math.floor(delta));}catch{clockAvailable=false;failed();return null;}};
+ const gap=()=>{const at=sample();if(at!==null&&lastTickMs!==null){const duration=Math.max(0,at-lastTickMs);maxGapMs=Math.max(maxGapMs,duration);return duration;}return null;};
+ const stopTimer=()=>{const owned=timer;timer=undefined;try{if(owned!==undefined)cancel(owned);timerCanceled=true;}catch(error){failed(error);}};
+ const tick=()=>{if(phase!=='native-pending')return;gap();lastTickMs=sample();ticks++;if(ticks>=8192){overflow=true;failed();stopTimer();return;}try{timer=schedule(tick,50);}catch(error){failed(error);}};
+ const detach=(tx:IDBTransaction,record:{complete:()=>void;abort:()=>void})=>{let detached=true;for(const [kind,callback]of [['complete',record.complete],['abort',record.abort]]as const)try{tx.removeEventListener(kind,callback);}catch(error){detached=false;failed(error);}return detached;};
+ const record=(tx:IDBTransaction)=>{
+  if(rows.length>=64){overflow=true;failed();return;}
+  const mode=tx.mode;if(mode!=='readonly'&&mode!=='readwrite'&&mode!=='versionchange')failed();const row:Row={mode:mode==='readonly'||mode==='readwrite'||mode==='versionchange'?mode:'unknown',startMs:sample(),endMs:null,terminal:'pending'};rows.push(row);
+  const finish=(terminal:'complete'|'abort')=>{const owned=listeners.get(tx);if(!owned||phase==='retired'||row.terminal!=='pending')return;row.terminal=terminal;row.endMs=sample();if(detach(tx,owned))listeners.delete(tx);};
+  const owned={complete:()=>finish('complete'),abort:()=>finish('abort')};listeners.set(tx,owned);
+  for(const [kind,callback]of [['complete',owned.complete],['abort',owned.abort]]as const)try{tx.addEventListener(kind,callback,{once:true});}catch(error){failed(error);}
+ };
+ sample();
+ try{
+  prototype=IDBDatabase.prototype;descriptor=Object.getOwnPropertyDescriptor(prototype,'transaction');
+  if(!descriptor||!('value'in descriptor)||typeof descriptor.value!=='function')throw new Error('Continuation transaction observer unavailable.');
+  const original=descriptor.value as typeof IDBDatabase.prototype.transaction;
+  wrapper=function(this:IDBDatabase,...args:Parameters<typeof original>){const result=original.apply(this,args);if(phase==='native-pending')try{if(this.name===PROTOCOL_DB)record(result);}catch(error){failed(error);}return result;};
+  Object.defineProperty(prototype,'transaction',{...descriptor,value:wrapper});
+ }catch(error){failed(error);}
+ try{timer=schedule(tick,50);}catch(error){failed(error);}
+ return Object.freeze({
+  nativeSettled(){if(phase!=='native-pending')return;settlementGapMs=gap();phase='native-settled';stopTimer();},
+  snapshot(){const complete=rows.filter(row=>row.terminal==='complete').length,abort=rows.filter(row=>row.terminal==='abort').length;return Object.freeze({schema:1,phase,observerFailed,overflow,clockAvailable,started:rows.length,complete,abort,pending:rows.length-complete-abort,wrapperRestored,listenersDetached,timerCanceled,transactions:Object.freeze(rows.map(row=>Object.freeze({...row}))),heartbeat:Object.freeze({ticks,lastTickMs,maxGapMs,settlementGapMs})});},
+  retire(){
+   if(phase==='retired'){if(observerFailed)throw new AggregateError(failures,'Continuation observation incomplete.');return;}
+   if(phase==='native-pending'){settlementGapMs=gap();failed();}phase='retired';stopTimer();
+   try{if(!prototype||!descriptor||!wrapper||Object.getOwnPropertyDescriptor(prototype,'transaction')?.value!==wrapper)throw new Error('Continuation observer wrapper changed.');Object.defineProperty(prototype,'transaction',descriptor);wrapperRestored=true;}catch(error){failed(error);}
+   if(rows.some(row=>row.terminal==='pending'))failed();listenersDetached=true;for(const [tx,owned]of listeners)if(!detach(tx,owned))listenersDetached=false;listeners.clear();
+   if(observerFailed)throw new AggregateError(failures,'Continuation pending-work observation is unknown.');
+  },
+ });
+}
+let continuationPendingWork:ReturnType<typeof createContinuationPendingObservation>|undefined;
+let resultExpiryDiagnosticClaimed=false,resultExpiryDiagnosticRequested=false;
+/** One fixed build-selected Firefox case; no scenario, clock or duration input. */
+export function runLeaderResultExpiryDiagnostic():Promise<string[]>{
+ check(!resultExpiryDiagnosticClaimed,'Result-expiry diagnostic already consumed.');resultExpiryDiagnosticClaimed=true;resultExpiryDiagnosticRequested=true;
+ return runLeaderContinuation('result-expiry');
+}
 let continuationTiming=createContinuationTiming();
 let continuationFailure:Readonly<{firstSubcause:string;cleanupFailed:boolean}>|undefined;
 let continuationPrivateFailure:{primary:unknown;cleanup:unknown[]}|undefined;
@@ -243,7 +294,7 @@ function retainContinuationCleanup(cleanup:unknown[]):void {
  continuationFailure=Object.freeze({firstSubcause:continuationFailure?.firstSubcause??'unknown',cleanupFailed:true});
  if(!hadPrimary)throw cleanup[0];
 }
-export function currentContinuationDiagnostic(){return Object.freeze({schema:1,firstSubcause:continuationFailure?.firstSubcause??'unknown',cleanupFailed:continuationFailure?.cleanupFailed??false,...continuationTiming.snapshot()});}
+export function currentContinuationDiagnostic(){return Object.freeze({schema:1,firstSubcause:continuationFailure?.firstSubcause??'unknown',cleanupFailed:continuationFailure?.cleanupFailed??false,...continuationTiming.snapshot(),...(continuationPendingWork?{pendingWork:continuationPendingWork.snapshot()}:{} )});}
 let continuationVerification:string|undefined;
 export function takeContinuationPublicVerification():string {
  const packet=continuationVerification;continuationVerification=undefined;
@@ -252,6 +303,7 @@ export function takeContinuationPublicVerification():string {
 type ContinuationCase='complete'|'completion-expiry'|'result-expiry'|'cached-result-expiry'|'provider'|'wallet-lock'|'expired-peer'|'reservation-unknown'|'forged-completion'|'late-completion'|'backend'|'recovery-ready'|'recovery-pending-readback'|'recovery-ready-readback'|'recovery-prepared-readback'|'recovery-ready-immediate'|'recovery-before-ready';
 export function runLeaderContinuation(mode:ContinuationCase='complete'):Promise<string[]> { return runLeaderPreparation(true,true,mode); }
 export async function runLeaderPreparation(trade=false,continuation=false,mode:ContinuationCase='complete',fixturePassword?:string):Promise<string[]> {
+ const observePendingWork=resultExpiryDiagnosticRequested;resultExpiryDiagnosticRequested=false;continuationPendingWork=undefined;
  continuationTiming=createContinuationTiming();continuationFailure=undefined;continuationPrivateFailure=undefined;
  await checkpoint('leader_artifacts');
  const recovery=mode.startsWith('recovery-');
@@ -280,7 +332,10 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    if(mode==='completion-expiry')monoOffset+=31000;
   };
   native.PlatformOwnedJournal.prototype.materializeLeader=async function(){
-   nativeMaterializations++;const raw=await continuationTiming.invoke('native',this,nativeMaterialize!,[]) as {envelopes:Array<{wire:number[]}>};
+   nativeMaterializations++;
+   if(observePendingWork&&nativeMaterializations===1)continuationPendingWork=createContinuationPendingObservation();
+   let raw:{envelopes:Array<{wire:number[]}>};
+   try{raw=await continuationTiming.invoke('native',this,nativeMaterialize!,[]) as typeof raw;}finally{if(observePendingWork&&nativeMaterializations===1)continuationPendingWork?.nativeSettled();}
    if(nativeMaterializations===1&&!recovery){writesAtFirstResult=materializationWrites;if(mode==='result-expiry'||mode==='cached-result-expiry')materializedRecords=JSON.stringify(Array.from(await records()));}
    const expiryOffset=continuationCopyExpiryOffset(mode,nativeMaterializations);
    if(expiryOffset){
@@ -697,7 +752,7 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   attempt(()=>{IDBObjectStore.prototype.get=originalLedgerGet;});attempt(()=>{IDBObjectStore.prototype.put=originalLedgerPut;});
   if(continuation){attempt(()=>{if(nativeComplete)native.PlatformOwnedJournal.prototype.completeInitialLeader=nativeComplete;});attempt(()=>{if(nativeMaterialize)native.PlatformOwnedJournal.prototype.materializeLeader=nativeMaterialize;});}
   attempt(()=>{native.PlatformOwnedJournal.prototype.prepareLeaderOnce=nativePrepare;});attempt(()=>{native.PlatformOwnedJournal.prototype.observeLeaderPreparation=nativeObserve;});attempt(()=>{bitcoin.signPsbt=sign;});
-  try{if(handle)await handle.close();}catch(error){cleanup.push(error);}try{await walletKeystore.lock();}catch(error){cleanup.push(error);}password='';
+  try{if(handle)await handle.close();}catch(error){cleanup.push(error);}try{await walletKeystore.lock();}catch(error){cleanup.push(error);}attempt(()=>continuationPendingWork?.retire());password='';
   if(trade){attempt(()=>{Date.now=wall;});attempt(()=>{Object.defineProperty(performance,'now',{configurable:true,value:mono});});}
   if(cleanup.length){
    if(continuation)retainContinuationCleanup(cleanup);

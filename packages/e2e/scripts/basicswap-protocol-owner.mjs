@@ -84,7 +84,8 @@ export function boundedContinuationDiagnostic(value) {
       if(Reflect.ownKeys(fields).length!==keys.length||keys.some(k=>!fields[k]||!('value'in fields[k])))throw 0;
       return Object.fromEntries(keys.map(k=>[k,fields[k].value]));
     };
-    const v=data(value,['schema','firstSubcause','cleanupFailed','calls','overflow']);
+    const withPending=Object.getOwnPropertyDescriptor(value,'pendingWork')!==undefined;
+    const v=data(value,['schema','firstSubcause','cleanupFailed','calls','overflow',...(withPending?['pendingWork']:[])]);
     if(v.schema!==1||!reasons.has(v.firstSubcause)||typeof v.cleanupFailed!=='boolean'||typeof v.overflow!=='boolean'||!Array.isArray(v.calls))return null;
     const entries=Object.getOwnPropertyDescriptors(v.calls),count=entries.length?.value;
     if(!Number.isSafeInteger(count)||count<0||count>8||Reflect.ownKeys(entries).some(k=>typeof k!=='string'||(k!=='length'&&!/^(0|[1-7])$/.test(k))))return null;
@@ -96,8 +97,28 @@ export function boundedContinuationDiagnostic(value) {
       if(['startMs','endMs','durationMs'].some(k=>row[k]!==null&&(!Number.isSafeInteger(row[k])||row[k]<0||row[k]>480000)))return null;
       calls.push(Object.freeze(row));
     }
-    return Object.freeze({...v,calls:Object.freeze(calls)});
+    const pendingWork=withPending?boundedPendingWorkDiagnostic(v.pendingWork):undefined;if(withPending&&!pendingWork)return null;
+    return Object.freeze({...v,calls:Object.freeze(calls),...(withPending?{pendingWork}: {})});
   }catch{return null;}
+}
+
+/** Exact public observations only; unknown or malformed measurements are never health. */
+function boundedPendingWorkDiagnostic(input){
+ try{
+  const data=(value,keys)=>{if(!value||typeof value!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw 0;const descriptors=Object.getOwnPropertyDescriptors(value);if(Reflect.ownKeys(descriptors).length!==keys.length||keys.some(key=>!descriptors[key]||!('value'in descriptors[key])))throw 0;return Object.fromEntries(keys.map(key=>[key,descriptors[key].value]));};
+  const number=(value,max=480000)=>Number.isSafeInteger(value)&&value>=0&&value<=max;
+  const nullable=value=>value===null||number(value);
+  const v=data(input,['schema','phase','observerFailed','overflow','clockAvailable','started','complete','abort','pending','wrapperRestored','listenersDetached','timerCanceled','transactions','heartbeat']);
+  if(v.schema!==1||!['native-pending','native-settled','retired'].includes(v.phase)||['observerFailed','overflow','clockAvailable','wrapperRestored','listenersDetached','timerCanceled'].some(key=>typeof v[key]!=='boolean')||['started','complete','abort','pending'].some(key=>!number(v[key],64))||!Array.isArray(v.transactions))return null;
+  const entries=Object.getOwnPropertyDescriptors(v.transactions),count=entries.length?.value;if(!number(count,64)||Reflect.ownKeys(entries).some(key=>typeof key!=='string'||key!=='length'&&!/^(0|[1-9][0-9]?)$/.test(key)))return null;const transactions=[];
+  for(let i=0;i<count;i++){const entry=entries[String(i)];if(!entry||!('value'in entry))return null;const row=data(entry.value,['mode','startMs','endMs','terminal']);if(!['readonly','readwrite','versionchange','unknown'].includes(row.mode)||!['pending','complete','abort'].includes(row.terminal)||!nullable(row.startMs)||!nullable(row.endMs)||row.terminal==='pending'&&row.endMs!==null||row.terminal!=='pending'&&row.endMs===null&&v.clockAvailable||row.startMs!==null&&row.endMs!==null&&row.endMs<row.startMs)return null;transactions.push(Object.freeze(row));}
+  if(v.started!==count||v.complete!==transactions.filter(row=>row.terminal==='complete').length||v.abort!==transactions.filter(row=>row.terminal==='abort').length||v.pending!==transactions.filter(row=>row.terminal==='pending').length)return null;
+  const heartbeat=data(v.heartbeat,['ticks','lastTickMs','maxGapMs','settlementGapMs']);if(!number(heartbeat.ticks,8192)||!nullable(heartbeat.lastTickMs)||!number(heartbeat.maxGapMs)||!nullable(heartbeat.settlementGapMs)||heartbeat.settlementGapMs!==null&&heartbeat.settlementGapMs>heartbeat.maxGapMs)return null;
+  if((v.overflow||!v.clockAvailable||transactions.some(row=>row.mode==='unknown'))&&!v.observerFailed||v.clockAvailable&&transactions.some(row=>row.startMs===null))return null;
+  if(v.phase==='native-pending'&&(heartbeat.settlementGapMs!==null||v.wrapperRestored||v.listenersDetached)||v.phase==='native-settled'&&(v.wrapperRestored||v.listenersDetached)||v.phase!=='native-pending'&&v.clockAvailable&&heartbeat.settlementGapMs===null)return null;
+  if(v.phase==='retired'&&(!v.wrapperRestored||!v.listenersDetached||!v.timerCanceled||v.pending>0)&&!v.observerFailed)return null;
+  return Object.freeze({...v,transactions:Object.freeze(transactions),heartbeat:Object.freeze(heartbeat)});
+ }catch{return null;}
 }
 
 const ownerEvaluations = new Set();
@@ -151,8 +172,8 @@ async function preserveOwnerProfilePrimary(run) {
 }
 export function ownerExecutionPlan(options) {
   return Object.freeze({browsers:options.diagnosticBid?['chromium']:options.diagnostic?['firefox']:options.browsers,
-    scenarios:options.diagnostic?['complete']:options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined],
-    caseMs:options.diagnostic?420000:options.continuation?240000:120000,
+    scenarios:options.diagnosticStorage?['result-expiry']:options.diagnostic?['complete']:options.recovery?recoveryScenarios:options.continuation?continuationScenarios:[undefined],
+    caseMs:options.diagnosticStorage?240000:options.diagnostic?420000:options.continuation?240000:120000,
     supervisorMs:options.diagnostic?480000:options.recovery?1200000:options.continuation?720000:360000,
     diagnosticOnly:options.diagnostic===true});
 }
@@ -160,7 +181,8 @@ export function ownerExecutionPlan(options) {
 export function admit(args, env = process.env) {
   storageAdmission([], env);
   const diagnosticBid=args.length===10 && args[9]==='--diagnostic-chromium-continuation-bid';
-  const diagnostic=diagnosticBid||(args.length===10 && args[9]==='--diagnostic-firefox-complete');
+  const diagnosticStorage=args.length===10&&args[9]==='--diagnostic-firefox-result-expiry';
+  const diagnostic=diagnosticStorage||diagnosticBid||(args.length===10 && args[9]==='--diagnostic-firefox-complete');
   if(diagnostic)args=args.slice(0,9);
   const recovery=args.length===5&&args[4]==='--prepared-recovery';
   const continuation=recovery||((args.length===5||args.length===9)&&args[4]==='--leader-continuation');
@@ -172,7 +194,7 @@ export function admit(args, env = process.env) {
     throw new Error('Owner runner requires absolute --pkg and --wallet-pkg paths.');
   }
   if(diagnostic&&(!peerReference||recovery))throw new Error('Diagnostic requires continuation and stock reference.');
-  return { ...(diagnostic?{diagnostic:true}:{}),...(diagnosticBid?{diagnosticBid:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
+  return { ...(diagnostic?{diagnostic:true}:{}),...(diagnosticBid?{diagnosticBid:true}:{}),...(diagnosticStorage?{diagnosticStorage:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 const childEngineFlag='--owned-continuation-engine';
 const ordinaryContinuation=options=>options.continuation===true&&!options.recovery&&!options.diagnostic;
@@ -280,7 +302,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
-  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase));let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic};` : `import {${options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase)); let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(packet);}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic${options.continuation?',peer':''}};`;
+  const source=options.recovery?`import {runRecoveryCreate,runRecoveryReopen,currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase));let failure;const perform=async work=>{const started=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Historical recovery property refused.');}};globalThis.protocolOwnerFixture={run:({password,mode})=>perform(()=>runRecoveryCreate(password,mode)),reopen:({password,expected})=>perform(()=>runRecoveryReopen(password,expected)),phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic};` : `import {${options.diagnosticStorage?'runLeaderResultExpiryDiagnostic as run,takeContinuationPublicVerification as peer':options.continuation?'runLeaderContinuation as run,takeContinuationPublicVerification as peer':options.tradeLifetime?'runTradeLifetime as run':options.leaderPreparation?'runLeaderPreparation as run':'run'},currentPhase,setPhaseReporter,currentContinuationDiagnostic} from ${JSON.stringify(driver)}; const normalize=${boundedOwnerRefusal.toString()};if(typeof globalThis.__smirkOwnerPhase==='function')setPhaseReporter(phase=>globalThis.__smirkOwnerPhase(phase)); let failure; globalThis.protocolOwnerFixture={run:async packet=>{const started=performance.now();try{return await run(${options.diagnosticStorage?'':'packet'});}catch(error){failure=normalize(error,performance.now()-started);throw new Error('Owner property refused.');}},phase:currentPhase,failure:()=>failure,diagnostic:currentContinuationDiagnostic${options.continuation?',peer':''}};`;
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
@@ -723,7 +745,7 @@ export async function main(args=process.argv.slice(2)) {
         await withPublicPeerFinalization(publicPeer,async()=>{
         const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer,continuationPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);
         console.log(JSON.stringify({engine:name,version,phase:'started',headless:true,artifacts:admitted.manifest}));
-        let properties;
+        let properties,pendingDiagnostic;
         if(options.recovery){
           let activePage=page,activeTracker=phaseTracker;let password=randomBytes(32).toString('hex');
           try{
@@ -742,7 +764,9 @@ export async function main(args=process.argv.slice(2)) {
             console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',...(failure?{refusal:failure}:{})}));
             throw new Error('Historical recovery browser property failed; bounded phase retained.');
           }finally{password='';}
-        }else try {properties=await ownerCaseDeadline(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),options);}
+        }else try {properties=await ownerCaseDeadline(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),options);
+          if(options.diagnosticStorage){pendingDiagnostic=boundedContinuationDiagnostic(await bounded(page.evaluate(()=>protocolOwnerFixture.diagnostic()),'pending-work metadata',2000));if(!pendingDiagnostic?.pendingWork||pendingDiagnostic.pendingWork.phase!=='retired'||pendingDiagnostic.pendingWork.observerFailed)throw new Error('Continuation pending-work observation is unknown.');}
+        }
         catch (error) {
           const nodeFailure=ownerFailureProjection(error);
           const checkpoint=phaseTracker.snapshot();let phase=checkpoint.phase;if(phase==='not_started')try {const value=await bounded(page.evaluate(()=>protocolOwnerFixture.phase()),'owner phase',2000);if(phases.has(value))phase=value;}catch{}
@@ -753,7 +777,7 @@ export async function main(args=process.argv.slice(2)) {
         const peerVerification=!options.recovery&&options.continuation&&scenario==='complete'&&options.python
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
         assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
-        result={diagnosticOnly:execution.diagnosticOnly,fullSuiteQualified:false,engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
+        result={diagnosticOnly:execution.diagnosticOnly,...(options.diagnosticStorage?{diagnostic:pendingDiagnostic}:{}),fullSuiteQualified:false,engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
           automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
         },async()=>{
           assert.deepEqual((await artifacts(options.pkg,options.walletPkg)).manifest,admitted.manifest,'Public peer artifacts changed.');

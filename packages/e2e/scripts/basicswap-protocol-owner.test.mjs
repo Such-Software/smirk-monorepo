@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { CONTINUATION_BID_DIAGNOSTIC, continuationJobMs } from './basicswap-continuation-peer-worker.mjs';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
 import ts from 'typescript';
-import { boundedContinuationDiagnostic, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import { boundedContinuationDiagnostic, continuationScenarios, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -1007,4 +1007,75 @@ test('actual refusal expectation preserves falsy and hostile original rejection 
   let caught=false;try{await model.rejected(Promise.reject(original),owner,'clock');}catch(error){caught=true;assert.equal(error,original);}assert.equal(caught,true);
  }
  assert.equal(causeReads,1);assert.equal(classReads,1);
+});
+
+const storageDiagnosticFlag='--diagnostic-firefox-result-expiry';
+test('fixed storage diagnostic selects only Firefox result-expiry at the original case budget',async()=>{
+ const args=[...ordinaryArgs(),storageDiagnosticFlag],options=admit(args,{}),plan=ownerExecutionPlan(options);
+ assert.deepEqual(plan.browsers,['firefox']);assert.deepEqual(plan.scenarios,['result-expiry']);assert.equal(plan.caseMs,240000);assert.equal(plan.diagnosticOnly,true);
+ const ordinary=ownerExecutionPlan(admit(ordinaryArgs(),{}));assert.deepEqual(ordinary.browsers,['chromium','firefox']);assert.deepEqual(ordinary.scenarios,continuationScenarios);assert.equal(ordinary.caseMs,240000);assert.equal(ordinary.supervisorMs,720000);assert.equal(ordinary.diagnosticOnly,false);
+ for(const bad of [[...args,storageDiagnosticFlag],[...args,'--diagnostic-firefox-complete'],[...ordinaryArgs(),'--diagnostic-firefox-complete',storageDiagnosticFlag],[storageDiagnosticFlag,...ordinaryArgs()],['--pkg','/fixture','--wallet-pkg','/wallet',storageDiagnosticFlag],[...ordinaryArgs(),storageDiagnosticFlag+'-extra'],[...ordinaryArgs(),'--case-ms','240000']])assert.throws(()=>admit(bad,{}),safe);
+ const f=await privatePeerSource();try{const children=f.api.__childInvocations(args,options);assert.equal(children.length,1);const selected=f.api.__childOptions(children[0].job.args.slice(2),{});assert.deepEqual(ownerExecutionPlan(selected),plan);}finally{await f.close();}
+});
+
+/** Actual observer body with inert event targets and private clocks, not browser IDB proof. */
+async function pendingObservationModel(){
+ const path=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url)),text=await readFile(path,'utf8'),tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const factory=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createContinuationPendingObservation');assert(factory);
+ const captured=tree.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>ts.isIdentifier(value.name)&&value.name.text==='continuationObservationNow'));assert(captured);
+ const compiled=ts.transpile(captured.getText(tree)+'\n'+factory.getText(tree),{target:ts.ScriptTarget.ES2022});let now=0,next=0,privateReads=0;const timers=new Map(),calls=[],created=[];
+ class Transaction extends EventTarget{
+  constructor(mode){super();this.mode=mode;this.removals=[];this.failRemove=false;Object.defineProperty(this,'privateValue',{get(){privateReads++;throw Error(canary);}});}
+  addEventListener(type,callback,options){super.addEventListener(type,callback,options);}
+  removeEventListener(type,callback){this.removals.push(type);if(this.failRemove)throw undefined;super.removeEventListener(type,callback);}
+ }
+ class Database{
+  constructor(name='public-protocol-model'){this.name=name;}
+  transaction(...args){calls.push({receiver:this,args});if(this.throwOriginal)throw this.originalError;const tx=new Transaction('readwrite');created.push(tx);return tx;}
+ }
+ const original=Object.getOwnPropertyDescriptor(Database.prototype,'transaction'),global={setTimeout(work,ms){assert.equal(ms,50);const id=++next;timers.set(id,work);return id;},clearTimeout(id){timers.delete(id);}};
+ const create=new Function('performance','globalThis','IDBDatabase','PROTOCOL_DB',compiled+';return createContinuationPendingObservation;')({now:()=>now},global,Database,'public-protocol-model');
+ return {create,Database,Transaction,original,calls,created,timers,setNow:value=>{now=value;},tick(value){now=value;const [id,work]=timers.entries().next().value;timers.delete(id);work();},reads:()=>privateReads};
+}
+const pendingEnvelope=observation=>({schema:1,firstSubcause:'unknown',cleanupFailed:false,calls:[],overflow:false,pendingWork:observation});
+test('actual transaction wrapper forwards identities and terminals without reading callback properties or private arguments',async()=>{
+ const m=await pendingObservationModel(),observer=m.create(),db=new m.Database(),other=new m.Database('unrelated-model');let argReads=0;const names=new Proxy([],{get(){argReads++;throw Error(canary);}}),options={durability:'strict'};
+ const tx=db.transaction(names,'readwrite',options);assert.equal(tx,m.created[0]);assert.equal(m.calls[0].receiver,db);assert.equal(m.calls[0].args[0],names);assert.equal(m.calls[0].args[2],options);other.transaction(names);assert.equal(observer.snapshot().started,1);
+ const complete=()=>{},abort=()=>{};tx.oncomplete=complete;tx.onabort=abort;m.setNow(25);tx.dispatchEvent(new Event('complete'));assert.equal(tx.oncomplete,complete);assert.equal(tx.onabort,abort);assert.equal(observer.snapshot().complete,1);assert.equal(observer.snapshot().pending,0);
+ db.throwOriginal=true;db.originalError=undefined;let caught=false;try{db.transaction(names);}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert.equal(argReads,0);assert.equal(m.reads(),0);
+ observer.nativeSettled();observer.retire();assert.deepEqual(Object.getOwnPropertyDescriptor(m.Database.prototype,'transaction'),m.original);assert.equal(m.timers.size,0);const copied=boundedContinuationDiagnostic(pendingEnvelope(observer.snapshot()));assert(copied);assert.equal(copied.pendingWork.phase,'retired');assert.equal(copied.pendingWork.observerFailed,false);assert.equal(JSON.stringify(copied).includes(canary),false);
+});
+test('actual terminal listener remains owned after native settlement until actual complete or abort',async()=>{
+ const m=await pendingObservationModel(),observer=m.create(),db=new m.Database(),tx=db.transaction(['opaque']);observer.nativeSettled();assert.equal(observer.snapshot().pending,1);assert.equal(observer.snapshot().phase,'native-settled');m.setNow(70);tx.dispatchEvent(new Event('abort'));assert.equal(observer.snapshot().abort,1);assert.equal(observer.snapshot().pending,0);observer.retire();assert.equal(observer.snapshot().listenersDetached,true);
+ const pending=m.create();new m.Database().transaction(['opaque']);pending.nativeSettled();assert.throws(()=>pending.retire());assert.equal(pending.snapshot().pending,1);assert.equal(pending.snapshot().observerFailed,true);assert.equal(pending.snapshot().listenersDetached,true);assert.equal(pending.snapshot().wrapperRestored,true);
+});
+test('heartbeat includes an unyielded final gap and cancellation prevents late ticks',async()=>{
+ const m=await pendingObservationModel(),observer=m.create();m.tick(50);assert.equal(observer.snapshot().heartbeat.ticks,1);const late=[...m.timers.values()][0];m.setNow(1050);observer.nativeSettled();const beat=observer.snapshot().heartbeat;assert.equal(beat.settlementGapMs,1000);assert.equal(beat.maxGapMs,1000);assert.equal(m.timers.size,0);late();assert.deepEqual(observer.snapshot().heartbeat,beat);observer.retire();assert.equal(observer.snapshot().timerCanceled,true);
+});
+test('bounded observations forward overflowed work and refuse cleanup without inventing a terminal',async()=>{
+ const m=await pendingObservationModel(),observer=m.create(),db=new m.Database();for(let n=0;n<70;n++){const tx=db.transaction(['opaque']);tx.dispatchEvent(new Event('complete'));}
+ assert.equal(m.calls.length,70);assert(observer.snapshot().transactions.length<=64);assert.equal(observer.snapshot().overflow,true);assert.equal(observer.snapshot().observerFailed,true);observer.nativeSettled();assert.throws(()=>observer.retire());assert.equal(m.timers.size,0);
+ const other=m.create(),tx=new m.Database().transaction(['opaque']);tx.failRemove=true;tx.dispatchEvent(new Event('complete'));other.nativeSettled();assert.throws(()=>other.retire(),error=>error instanceof AggregateError&&error.errors.some(value=>value===undefined));assert.equal(other.snapshot().listenersDetached,false);assert.equal(other.snapshot().observerFailed,true);
+ const replaced=m.create(),foreign=function(){return 'foreign';};m.Database.prototype.transaction=foreign;replaced.nativeSettled();assert.throws(()=>replaced.retire());assert.equal(m.Database.prototype.transaction,foreign);assert.equal(replaced.snapshot().wrapperRestored,false);
+});
+test('closed pending-work projection rejects getters private fields inconsistent counts and forged terminal labels',async()=>{
+ const m=await pendingObservationModel(),observer=m.create(),tx=new m.Database().transaction(['opaque']);tx.dispatchEvent(new Event('complete'));observer.nativeSettled();observer.retire();const value=observer.snapshot();assert(boundedContinuationDiagnostic(pendingEnvelope(value)));
+ const copy=()=>structuredClone(value);for(const mutate of [v=>{v.privateValue=canary;},v=>{v.pending++;},v=>{v.transactions[0].terminal='success';},v=>{v.transactions[0].endMs=Infinity;},v=>{v.heartbeat.ticks=8193;},v=>{v.overflow=true;},v=>{v.phase='unbounded';}]){const v=copy();mutate(v);assert.equal(boundedContinuationDiagnostic(pendingEnvelope(v)),null);}
+ let reads=0;const accessor=copy();Object.defineProperty(accessor,'heartbeat',{get(){reads++;throw Error(canary);}});assert.equal(boundedContinuationDiagnostic(pendingEnvelope(accessor)),null);
+ const array=[];Object.defineProperty(array,'0',{get(){reads++;throw Error(canary);},enumerable:true});assert.equal(boundedContinuationDiagnostic(pendingEnvelope({...copy(),transactions:array})),null);assert.equal(reads,0);
+});
+
+test('actual fixture finalizer waits owner and wallet terminals before observer retirement without masking falsy primary',async()=>{
+ const path=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url)),text=await readFile(path,'utf8'),tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='runLeaderPreparation');assert(fn?.body);
+ const outer=[...fn.body.statements].reverse().find(node=>ts.isTryStatement(node)&&node.finallyBlock);assert(outer?.finallyBlock);const retained=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='retainContinuationCleanup');assert(retained);
+ const code=ts.transpile('let continuationFailure,continuationPrivateFailure={primary:PRIMARY,cleanup:[]};'+retained.getText(tree)+'\nasync function run(){'+outer.finallyBlock.statements.map(node=>node.getText(tree)).join('\n')+'}\n',{target:ts.ScriptTarget.ES2022});
+ for(const primary of [undefined,false,null]){let release,done=false;const order=[],terminal=new Promise(resolve=>{release=resolve;}),values={PRIMARY:primary,IDBObjectStore:{prototype:{}},originalLedgerGet(){},originalLedgerPut(){},continuation:true,nativeComplete:undefined,nativeMaterialize:undefined,native:{PlatformOwnedJournal:{prototype:{}}},nativePrepare(){},nativeObserve(){},bitcoin:{},sign(){},handle:{async close(){order.push('owner-start');await terminal;order.push('owner-terminal');}},walletKeystore:{async lock(){order.push('wallet-terminal');}},continuationPendingWork:{retire(){order.push('observer-retired');throw undefined;}},trade:false};
+  const helper=new Function(...Object.keys(values),'let password="";'+code+';return {run,inspect:()=>continuationPrivateFailure};')(...Object.values(values));const work=helper.run().then(()=>{done=true;});await Promise.resolve();assert.equal(done,false);assert.deepEqual(order,['owner-start']);release();await work;assert.deepEqual(order,['owner-start','owner-terminal','wallet-terminal','observer-retired']);assert.equal(helper.inspect().primary,primary);assert.deepEqual(helper.inspect().cleanup,[undefined]);
+ }
+});
+test('actual dedicated bundle entry invokes only the fixed zero-argument diagnostic and leaves ordinary dispatch intact',async()=>{
+ const path=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url)),text=await readFile(path,'utf8'),tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),bundle=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='bundle');assert(bundle?.body);
+ const statement=bundle.body.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>ts.isIdentifier(value.name)&&value.name.text==='source'));assert(statement);
+ const entry=new Function('options','driver','boundedOwnerRefusal',statement.getText(tree)+';return source;');
+ for(const selected of [false,true]){const generated=entry({continuation:true,diagnosticStorage:selected},'/fixed/public-fixture.ts',boundedOwnerRefusal);const parsed=ts.createSourceFile('entry.ts',generated,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);assert.equal(parsed.parseDiagnostics.length,0);const imports=parsed.statements.filter(node=>ts.isImportDeclaration(node)).flatMap(node=>node.importClause?.namedBindings?.elements??[]);const run=imports.find(value=>value.name.text==='run');assert.equal(run.propertyName.text,selected?'runLeaderResultExpiryDiagnostic':'runLeaderContinuation');let calls=[];const visit=node=>{if(ts.isCallExpression(node)&&node.expression.getText(parsed)==='run')calls.push(node.arguments.length);ts.forEachChild(node,visit);};visit(parsed);assert.deepEqual(calls,[selected?0:1]);}
 });
