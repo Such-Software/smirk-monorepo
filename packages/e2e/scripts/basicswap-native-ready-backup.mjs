@@ -146,7 +146,8 @@ async function inspectReadySavedFile(path) {
   return result;
 }
 /** Fixed trusted page interaction. Resources are registered before any click. */
-function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal,expectedPageUrl=origin+'/') {
+function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal,expectedPageUrl=origin+'/',originalMode=false) {
+  let auxiliaryAcquiring=false,auxiliaryClaimed;const auxiliaryRetirements=new WeakMap();
   const controller = new AbortController(), tasks = new Set(), cleanup = [], waiters = new Set();
   let waitPhase='not-waiting', waitStatus=null;
   const observeWait = async () => {
@@ -167,6 +168,7 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
   let closed = false, failed = false, finished = false, runFailed = false, ownerCanceled = false, action = 'waiting', first, auxiliary, chooserHandle, download, downloadCount = 0, chooserCount = 0, result, running, closing;
   const own = work => { const task = Promise.resolve().then(work); tasks.add(task); void task.then(() => tasks.delete(task), error => {tasks.delete(task);if(error!==null&&(typeof error==='object'||typeof error==='function')&&savedFileFailureProjections.get(error)?.cleanupFailed)cleanup.push(error);}); return task; };
   const retire = async work => {try{return await own(work);}catch(error){cleanup.push(error);throw error;}};
+  const retireAuxiliary=value=>{if(!value)return;const prior=auxiliaryRetirements.get(value);if(prior)return prior;let yes,no;const terminal=new Promise((resolve,reject)=>{yes=resolve;no=reject;});auxiliaryRetirements.set(value,terminal);void retire(()=>value.close()).then(yes,no);return terminal;};
   const fail = error => { if (!failed) { failed = true; first = error; } controller.abort(); };
   const check = () => { if (failed) throw first; need(!closed && !controller.signal.aborted && page.context() === context && page.mainFrame().url() === expectedPageUrl && page.url() === expectedPageUrl, 'saved-file-page-owner'); };
   const ownerAbort=()=>{if(!failed){ownerCanceled=true;fail(new Refusal('saved-file-owner-revoked'));}};
@@ -206,8 +208,8 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
         const chosen = event('filechooser'); await click('reopen'); const chooser = await chosen;check();
         need(chooser.page() === page && !chooser.isMultiple(), 'saved-file-chooser'); chooserHandle = chooser.element();
         need(await own(() => chooserHandle.evaluate(input => input instanceof HTMLInputElement && input.isConnected && input.type === 'file' && !input.multiple && input.files?.length === 0)), 'saved-file-input');check();
-        auxiliary = await own(async () => { const acquired=await context.newPage();if(closed){await retire(()=>acquired.close());throw new Refusal('saved-file-late-page');}return acquired; });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
-        await own(() => prepareReadyQualificationPage(auxiliary,ownerSignal));check();await own(() => auxiliary.bringToFront());
+        auxiliary = await own(async () => {auxiliaryAcquiring=true;try{const acquired=await context.newPage();if(closed){await retireAuxiliary(acquired);throw new Refusal('saved-file-late-page');}if(auxiliaryClaimed&&auxiliaryClaimed!==acquired){await retireAuxiliary(acquired);throw new Refusal('saved-file-auxiliary-owner');}return acquired;}finally{auxiliaryAcquiring=false;} });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
+        await own(() => originalMode?prepareFirstLeaderSavedFilePage(auxiliary,context,ownerSignal):prepareReadyQualificationPage(auxiliary,ownerSignal));check();await own(() => auxiliary.bringToFront());
         waitPhase='waiting-trusted-blur';
         await poll(async () => { const matched=(await page.getByTestId('ready-backup-file-state').getAttribute('data-pending')) === 'true'
           && (await page.getByTestId('ready-backup-file-state').getAttribute('data-blur')) === 'true';await observeWait();return matched; },20000,'saved-file-blur-deadline');
@@ -216,18 +218,19 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
         await poll(async()=>{const matched=await page.getByTestId('ready-backup-file-resume').isVisible();await observeWait();return matched;},20000,'saved-file-resume-deadline');
         waitPhase='resume-visible';
         const retiredInput=chooserHandle;chooserHandle=undefined;await retire(() => retiredInput.dispose());
-        const retiredAuxiliary=auxiliary;auxiliary=undefined;await retire(() => retiredAuxiliary.close());check();await own(() => page.bringToFront());
+        const retiredAuxiliary=auxiliary;auxiliary=undefined;auxiliaryClaimed=undefined;await retireAuxiliary(retiredAuxiliary);check();await own(() => page.bringToFront());
         reopenedAt=performance.now();await click('resume');check();const after=await own(() => inspectReadySavedFile(path));need(JSON.stringify(after) === JSON.stringify(result),'saved-file-changed-after-verification');return Object.freeze({file:result,timingsMs:Object.freeze({waitingForSave:savedAt-started,download:downloadedAt-savedAt,reopenAndBlur:reopenedAt-downloadedAt,resumeDispatch:performance.now()-reopenedAt})});
       })();
       void running.then(()=>{finished=true;},error=>{runFailed=true;fail(error);}); return running;
     },
+    claimAuxiliaryPage(value) {if(!originalMode||closed||!auxiliaryAcquiring||auxiliaryClaimed||value===page)return false;need(value.context()===context&&value.url()==='about:blank','saved-file-auxiliary-owner');auxiliaryClaimed=value;return true;},
     diagnostic() { return Object.freeze({phase:waitPhase,status:waitStatus}); },
     close() {
       if (closing) return closing;
       let yes,no;closing=new Promise((resolve,reject)=>{yes=resolve;no=reject;});closed=true;controller.abort();
       void (async()=>{
         for (const work of [()=>page.off('download',guardDownload),()=>page.off('filechooser',guardChooser),()=>controller.signal.removeEventListener('abort',stopWaiters),()=>ownerSignal?.removeEventListener('abort',ownerAbort),
-          ()=>{const actual=chooserHandle;chooserHandle=undefined;return actual?.dispose();},()=>{const actual=auxiliary;auxiliary=undefined;return actual?.close();},()=>!finished?download?.cancel():undefined])try{await own(work);}catch(error){cleanup.push(error);}
+          ()=>{const actual=chooserHandle;chooserHandle=undefined;return actual?.dispose();},()=>{const actual=auxiliary;auxiliary=undefined;if(auxiliaryClaimed===actual)auxiliaryClaimed=undefined;return retireAuxiliary(actual);},()=>{const actual=auxiliaryClaimed;auxiliaryClaimed=undefined;return retireAuxiliary(actual);},()=>!finished?download?.cancel():undefined])try{await own(work);}catch(error){cleanup.push(error);}
         if(running)await running.catch(()=>{});
         while(tasks.size)await Promise.allSettled([...tasks]);
         // The caller already owns run failure. A joined canceled operation is not a cleanup failure.
@@ -236,6 +239,20 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
       })().then(yes,no);return closing;
     },
   });
+}
+
+/** Fixed same-host real-case file mechanics only. This creates no wallet or action authority. */
+export function createFirstLeaderSavedFileInteraction(page,context,origin,directory,ownerSignal,expectedPageUrl){
+  need(/^chrome-extension:\/\/[a-p]{32}$/.test(origin)&&ownerSignal instanceof AbortSignal&&expectedPageUrl===origin+'/popup.html'&&page.context()===context&&page.url()===expectedPageUrl,'saved-file-page-owner');
+  return createReadySavedFileInteraction(page,context,origin,directory,ownerSignal,expectedPageUrl,true);
+}
+/** Disable DOM focus emulation after actual page initialization; real trusted blur remains required. */
+export async function prepareFirstLeaderSavedFilePage(page,context,signal){
+  need(page.context()===context&&!signal.aborted,'saved-file-page-owner');let session,caught=false,primary;const cleanup=[];
+  try{session=await context.newCDPSession(page);need(!signal.aborted&&page.context()===context,'saved-file-owner-revoked');await session.send('Emulation.setFocusEmulationEnabled',{enabled:false});need(!signal.aborted,'saved-file-owner-revoked');}
+  catch(error){caught=true;primary=error;}
+  try{await session?.detach();}catch(error){cleanup.push(error);}
+  if(caught||cleanup.length)throw savedFileFailure(caught,primary,cleanup,'Original maker focus preparation refused.');
 }
 
 function ownedLeaderDeadline(promise,milliseconds,cause){let timer;return Promise.race([promise,new Promise((_,no)=>{timer=setTimeout(()=>no(new Refusal(cause)),milliseconds);})]).finally(()=>clearTimeout(timer));}
