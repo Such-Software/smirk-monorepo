@@ -1,5 +1,6 @@
 /** Fixed synthetic original-maker backup producer. Never persists an archive or credential. */
 import { createHash, randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { constants } from 'node:os';
 import { constants as fsConstants } from 'node:fs';
@@ -21,19 +22,21 @@ function savedFileFailure(primaryCaught, primary, cleanup, message) {
   savedFileFailureProjections.set(failure,Object.freeze({projection:Object.freeze({...cause(primaryCaught?primary:cleanup[0])}),cleanupFailed:cleanup.length>0}));return failure;
 }
 export const READY_BACKUP_RUN_SCOPE = Object.freeze({archiveAuthenticationClaim:false, description:'Attempt to authenticate a synthetic original-product prefunding archive in browser RAM. Authentication is credited only by the separately validated result. No privileged Chrome storage, archive transfer/file, R0/R1a restore, funding, mainnet or release claim.'});
-const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'export-request', 'export-returned', 'archive-open', 'archive-association', 'archive-source', 'archive-final', 'archive-handoff', 'saved-file-prepare', 'saved-file-save-ready', 'saved-file-save', 'saved-file-reopen-ready', 'saved-file-reopen', 'saved-file-resume-ready', 'saved-file-resume', 'saved-file-final', 'saved-file-continuity', 'complete']);
+const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'export-request', 'export-returned', 'archive-open', 'archive-association', 'archive-source', 'archive-final', 'archive-handoff', 'saved-file-prepare', 'saved-file-save-ready', 'saved-file-save', 'saved-file-reopen-ready', 'saved-file-reopen', 'saved-file-resume-ready', 'saved-file-resume', 'saved-file-final', 'saved-file-continuity', 'signed-intent', 'restart-unlock', 'restart-open', 'restart-readback', 'restart-retry', 'restart-final', 'complete']);
 const backupRefusalLabels = ["address_book", "association", "authentication", "bounds", "capacity", "capture", "catalog_association", "catalog_index", "changed_between_passes", "ciphertext", "digest", "effects", "encoding", "encrypted_keystore", "envelope", "header", "integer", "key_order", "keystore_missing", "keystore_presence", "keystore_undefined", "latch", "ledger", "metadata", "released_child", "retirement", "schema", "settlement_association", "settlement_index", "source", "u64", "wallet_changed", "wallet_identity"];
 const backupRefusalCauses = new Set(backupRefusalLabels.map(label => 'backup-record:'+label));
-const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable", "saved-file-control", "saved-file-phase", "saved-file-trust", "saved-file-blur", "saved-file-verification", "saved-file-funding-refusal", "saved-file-continuity-refusal", "saved-file-owner-retired", "saved-file-reservation"];
+const fixtureGuardLabels = ["accept-count", "archive-association", "archive-bounds", "archive-source", "bid-missing", "closed-input", "confirmation-action-mismatch", "confirmation-bypassed", "confirmation-missing", "connect-missing", "event-bound", "financial-effect", "fixed-loopback-input", "fixture-route-refused", "metadata-changed", "msg3-missing", "not-prefunding", "one-attempt-only", "password-action-mismatch", "password-bypassed", "password-missing", "password-not-ready", "password-not-terminal", "peer-unavailable", "product-unadmitted", "relay-not-acknowledged", "reservation-not-unsigned", "summary-missing", "synthetic-timing-clock", "synthetic-timing-expiry", "unexpected-confirmation", "wallet-changed", "wallet-headroom", "wallet-untracked", "handoff-unavailable", "saved-file-control", "saved-file-phase", "saved-file-trust", "saved-file-blur", "saved-file-verification", "saved-file-funding-refusal", "saved-file-continuity-refusal", "saved-file-owner-retired", "saved-file-reservation", "signed-intent", "signed-intent-readback", "signed-intent-source", "signed-intent-retry"];
 const fixtureGuardCauses = new Set(fixtureGuardLabels.map(label => 'fixture-guard:'+label));
 const errno = new Set(Object.keys(constants.errno));
 class Refusal extends Error { constructor(cause) { super('Ready backup producer refused: ' + cause + '.'); this.cause = cause; } }
+const LEADER_POSTSIGN_ORIGIN='http://127.0.0.1:39571';
+const persistentLeaderProfiles=new WeakMap(),persistentLeaderSignals=new WeakMap(),activeLeaderPreparations=new WeakMap();
 const need = (value, cause) => { if (!value) throw new Refusal(cause); };
 const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const absolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0') && isAbsolute(value) && resolve(value) === value && dirname(value) !== value;
 export function admitReadyBackup(args, env = process.env) {
   const flags = ['--admission', '--admission-sha', '--peer-pkg', '--wallet-pkg', '--out', '--browser'];
-  need(Array.isArray(args) && (args.length === 12 || args.length === 13 && ['--saved-file','--saved-file-continuity'].includes(args[12])) && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
+  need(Array.isArray(args) && (args.length === 12 || args.length === 13 && ['--saved-file','--saved-file-continuity','--signed-intent'].includes(args[12])) && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
   const value = { admission: args[1], admissionSha: args[3], peerPkg: args[5], walletPkg: args[7], out: args[9], browser: args[11] };
   need(hex(value.admissionSha) && value.browser === 'chromium' && [value.admission, value.peerPkg, value.walletPkg, value.out].every(absolute), 'paths-digest-browser');
   for (const [name, value] of Object.entries(env)) if (value && (name.startsWith('VITE_') || ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH', 'SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].includes(name))) throw new Refusal('execution-override');
@@ -41,6 +44,7 @@ export function admitReadyBackup(args, env = process.env) {
   need(dirs.every((a, i) => dirs.every((b, j) => i === j || a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/'))) && !value.admission.startsWith(value.out + '/'), 'overlapping-paths');
   if (args.length === 13) value.savedFile = true;
   if (args[12] === '--saved-file-continuity') value.continuity = true;
+  if (args[12] === '--signed-intent') value.signedIntent = true;
   const result = Object.freeze(value); admitted.add(result); return result;
 }
 export function admitReadyBackupRealms(modules, root = ROOT) {
@@ -91,6 +95,17 @@ export function validateReadyBackupContinuitySummary(input,expected){
   for(const key of ['continuityValidated','bindingConsumed','ownerRetired','postCheckUnsignedReservation'])need(value[key]===true,'continuity-result-observation');
   const base={...value,kind:'synthetic-ready-backup-saved-file',state:'authenticated-prefunding-saved-file'};for(const key of added)delete base[key];validateReadyBackupSavedFileSummary(base,expected);return Object.freeze(value);
 }
+function validateLeaderPostsignSummary(input,expected){
+ const value=closed(input,['schema','kind','state','caseId','session32','graphDigest32','capsuleDigest32','operation32','txid32','wireDigest32','descriptorDigest32','productWasmDigest32','walletWasmDigest32','signedOnce','intentReadbackBeforePost','fileFlowVerified','trustedBlurObserved','sameMakerResumed','trace','privilegedChromeStorage']);
+ need(value.schema===1&&value.kind==='synthetic-native-leader-postsign'&&value.state==='retained-unknown-intent','signed-intent-result');
+ for(const key of ['caseId','session32','graphDigest32','capsuleDigest32','operation32','txid32','wireDigest32','descriptorDigest32','productWasmDigest32','walletWasmDigest32'])need(hex(value[key]),'signed-intent-result');
+ for(const key of ['signedOnce','intentReadbackBeforePost','fileFlowVerified','trustedBlurObserved','sameMakerResumed','privilegedChromeStorage'])need(value[key]===true,'signed-intent-result');
+ need(value.productWasmDigest32===expected.productWasmDigest32&&value.walletWasmDigest32===expected.walletWasmDigest32&&Array.isArray(value.trace)&&value.trace.join(',')==='signer-entered,intent-readback,post-entered,outcome-readback','signed-intent-result');return Object.freeze(value);
+}
+function validateLeaderRetrySummary(input,first){
+ const value=closed(input,['schema','kind','txid32','wireDigest32','noSigning','historicalFundingRefused','privilegedChromeStorage']);
+ need(value.schema===1&&value.kind==='synthetic-native-leader-exact-retry'&&value.txid32===first.txid32&&value.wireDigest32===first.wireDigest32&&value.noSigning===true&&value.historicalFundingRefused===true&&value.privilegedChromeStorage===true,'signed-intent-retry-result');return Object.freeze(value);
+}
 /** copyFile may choose a different mode. Normalize only the checked owned destination fd. */
 async function normalizeReadySavedFile(path) {
   const before=await lstat(path,{bigint:true});
@@ -131,7 +146,7 @@ async function inspectReadySavedFile(path) {
   return result;
 }
 /** Fixed trusted page interaction. Resources are registered before any click. */
-function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal) {
+function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal,expectedPageUrl=origin+'/') {
   const controller = new AbortController(), tasks = new Set(), cleanup = [], waiters = new Set();
   let waitPhase='not-waiting', waitStatus=null;
   const observeWait = async () => {
@@ -153,7 +168,7 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
   const own = work => { const task = Promise.resolve().then(work); tasks.add(task); void task.then(() => tasks.delete(task), error => {tasks.delete(task);if(error!==null&&(typeof error==='object'||typeof error==='function')&&savedFileFailureProjections.get(error)?.cleanupFailed)cleanup.push(error);}); return task; };
   const retire = async work => {try{return await own(work);}catch(error){cleanup.push(error);throw error;}};
   const fail = error => { if (!failed) { failed = true; first = error; } controller.abort(); };
-  const check = () => { if (failed) throw first; need(!closed && !controller.signal.aborted && page.context() === context && page.mainFrame().url() === origin + '/' && page.url() === origin + '/', 'saved-file-page-owner'); };
+  const check = () => { if (failed) throw first; need(!closed && !controller.signal.aborted && page.context() === context && page.mainFrame().url() === expectedPageUrl && page.url() === expectedPageUrl, 'saved-file-page-owner'); };
   const ownerAbort=()=>{if(!failed){ownerCanceled=true;fail(new Refusal('saved-file-owner-revoked'));}};
   if(ownerSignal){need(ownerSignal instanceof AbortSignal,'saved-file-owner-signal');ownerSignal.addEventListener('abort',ownerAbort,{once:true});if(ownerSignal.aborted)ownerAbort();}
   const stopWaiters = () => { for (const stop of [...waiters]) try{stop();}catch(error){cleanup.push(error);} };
@@ -192,7 +207,7 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
         need(chooser.page() === page && !chooser.isMultiple(), 'saved-file-chooser'); chooserHandle = chooser.element();
         need(await own(() => chooserHandle.evaluate(input => input instanceof HTMLInputElement && input.isConnected && input.type === 'file' && !input.multiple && input.files?.length === 0)), 'saved-file-input');check();
         auxiliary = await own(async () => { const acquired=await context.newPage();if(closed){await retire(()=>acquired.close());throw new Refusal('saved-file-late-page');}return acquired; });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
-        await own(() => prepareReadyBackupSavedFilePage(auxiliary,ownerSignal));check();await own(() => auxiliary.bringToFront());
+        await own(() => prepareReadyQualificationPage(auxiliary,ownerSignal));check();await own(() => auxiliary.bringToFront());
         waitPhase='waiting-trusted-blur';
         await poll(async () => { const matched=(await page.getByTestId('ready-backup-file-state').getAttribute('data-pending')) === 'true'
           && (await page.getByTestId('ready-backup-file-state').getAttribute('data-blur')) === 'true';await observeWait();return matched; },20000,'saved-file-blur-deadline');
@@ -221,6 +236,47 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
       })().then(yes,no);return closing;
     },
   });
+}
+
+function ownedLeaderDeadline(promise,milliseconds,cause){let timer;return Promise.race([promise,new Promise((_,no)=>{timer=setTimeout(()=>no(new Refusal(cause)),milliseconds);})]).finally(()=>clearTimeout(timer));}
+function trackReadyQualificationRetirement(signal,terminal){
+ const owner=persistentLeaderSignals.get(signal);if(!owner)return trackReadyBackupSavedFileRetirement(signal,terminal);
+ owner.jobs.add(terminal);void terminal.then(()=>owner.jobs.delete(terminal),error=>{owner.jobs.delete(terminal);owner.cleanup.push(error);});
+}
+function prepareReadyQualificationPage(page,signal){
+ const owner=persistentLeaderSignals.get(signal);if(!owner)return prepareReadyBackupSavedFilePage(page,signal);
+ need(page.context()===owner.context&&!owner.closed&&!signal.aborted,'persistent-page-owner');
+ let yes,no;const terminal=new Promise((resolve,reject)=>{yes=resolve;no=reject;});trackReadyQualificationRetirement(signal,terminal);
+ const task=Promise.resolve().then(async()=>{let session,caught=false,primary,cleanupCaught=false,cleanup;
+  try{session=await owner.context.newCDPSession(page);need(!owner.closed&&!signal.aborted,'persistent-page-canceled');await session.send('Emulation.setFocusEmulationEnabled',{enabled:false});need(!owner.closed&&!signal.aborted,'persistent-page-canceled');}catch(error){caught=true;primary=error;}
+  try{await session?.detach();}catch(error){cleanupCaught=true;cleanup=error;}
+  if(cleanupCaught)no(cleanup);else yes();if(caught)throw primary;if(cleanupCaught)throw cleanup;
+ });void task.catch(()=>{});return task;
+}
+async function withPersistentLeaderPhase(chromium,options,prepared,phase,work,observe){
+ need(prepared&&activeLeaderPreparations.get(options)===prepared&&options.signedIntent,'persistent-purpose');
+ let profile=persistentLeaderProfiles.get(options);
+ if(!profile){need(phase==='original','persistent-order');const directory=join(options.out,'profile');await mkdir(directory,{mode:0o700});await mkdir(join(options.out,'browser-downloads'),{mode:0o700});const stat=await lstat(directory,{bigint:true});
+  profile={directory,device:stat.dev,inode:stat.ino,birth:stat.birthtimeNs,uid:stat.uid,phase:'new',extensionId:undefined};persistentLeaderProfiles.set(options,profile);}
+ need(profile.phase===(phase==='original'?'new':'original-closed'),'persistent-order');profile.phase='active';
+ const stat=await lstat(profile.directory,{bigint:true});need(stat.isDirectory()&&!stat.isSymbolicLink()&&stat.dev===profile.device&&stat.ino===profile.inode&&stat.birthtimeNs===profile.birth&&stat.uid===profile.uid&&stat.uid===BigInt(process.getuid())&&(stat.mode&0o7777n)===0o700n&&await realpath(profile.directory)===profile.directory,'persistent-profile-identity');
+ const controller=new AbortController(),owner={controller,context:undefined,closed:false,jobs:new Set(),cleanup:[],entry:undefined};persistentLeaderSignals.set(controller.signal,owner);
+ let caught=false,primary,result,context,workTask;const extension=join(options.out,'extension');
+ const acquisition=Promise.resolve().then(()=>chromium.launchPersistentContext(profile.directory,{executablePath:chromium.executablePath(),headless:true,acceptDownloads:true,downloadsPath:join(options.out,'browser-downloads'),ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension],handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,timeout:10000})).then(async acquired=>{owner.context=acquired;if(owner.closed){try{await acquired.close();}catch(error){owner.cleanup.push(error);}throw new Refusal('persistent-late-context');}return acquired;});void acquisition.catch(()=>{});
+ try{context=await ownedLeaderDeadline(acquisition,10000,'persistent-start-deadline');const workers=context.serviceWorkers();const worker=workers[0]??await context.waitForEvent('serviceworker',{timeout:10000});
+  const match=/^chrome-extension:\/\/([a-p]{32})\/recovery-identity\.js$/.exec(worker.url());need(match&&context.serviceWorkers().every(value=>value.url()===worker.url()),'persistent-extension-identity');if(profile.extensionId)need(profile.extensionId===match[1],'persistent-extension-changed');profile.extensionId=match[1];owner.entry='chrome-extension://'+match[1]+'/leader-qualification.html';
+  for(const page of context.pages()){need(page.url()==='about:blank'||page.url()===owner.entry,'persistent-initial-page');await ownedLeaderDeadline(page.close(),5000,'persistent-initial-page-close');}
+  workTask=Promise.resolve().then(()=>work(context,join(options.out,'browser-downloads'),controller.signal));void workTask.catch(()=>{});result=await ownedLeaderDeadline(workTask,420000,'owned-deadline');
+ }catch(error){caught=true;primary=error;}
+ owner.closed=true;try{controller.abort();}catch(error){owner.cleanup.push(error);}
+ for(const retire of [()=>ownedLeaderDeadline(Promise.resolve(context?.close()),15000,'persistent-close-deadline'),()=>ownedLeaderDeadline(acquisition.then(()=>undefined,()=>undefined),15000,'persistent-acquisition-retirement'),()=>ownedLeaderDeadline(Promise.resolve(workTask).then(()=>undefined,()=>undefined),15000,'persistent-work-retirement'),async()=>{while(owner.jobs.size)await ownedLeaderDeadline(Promise.allSettled([...owner.jobs]),15000,'persistent-job-retirement');}])try{await retire();}catch(error){owner.cleanup.push(error);}
+ persistentLeaderSignals.delete(controller.signal);
+ let identityUnchanged=false;try{const after=await lstat(profile.directory,{bigint:true});identityUnchanged=after.isDirectory()&&!after.isSymbolicLink()&&after.dev===profile.device&&after.ino===profile.inode&&after.birthtimeNs===profile.birth&&after.uid===profile.uid&&(after.mode&0o7777n)===0o700n&&await realpath(profile.directory)===profile.directory;}catch(error){owner.cleanup.push(error);}
+ if(!identityUnchanged)owner.cleanup.push(new Refusal('persistent-profile-changed'));profile.phase=caught||owner.cleanup.length?'unknown':phase+'-closed';
+ const receipt=Object.freeze({schema:1,kind:'persistent-leader-public-retirement',phase,contextJoined:!!context&&owner.cleanup.length===0,profile:Object.freeze({state:'retained',identityUnchanged}),cleanupFailed:owner.cleanup.length!==0||!identityUnchanged,physicalProcessProof:'external-supervisor-required'});
+ try{await observe?.(receipt);}catch(error){owner.cleanup.push(error);}
+ if(caught||owner.cleanup.length)throw owner.cleanup.length?savedFileFailure(caught,primary,owner.cleanup,'Persistent leader phase or retirement refused.'):primary;
+ return result;
 }
 function recoveryExpected(input, origin, prepared) {
   const value = closed(input, ['caseId','descriptorDigest32','source','metadataDigest32','backendUrl','apiStyle']);
@@ -363,7 +419,8 @@ export async function prepareReadyBackup(options) {
   const qualification = JSON.parse(qualificationBytes); const peerRow = qualification.artifacts?.find(row => row.mode === 'fixture');
   need(peerRow && [ ['swap_core.js', peerJs], ['swap_core_bg.wasm', peerWasm] ].every(([name, bytes]) => peerRow.files?.some(file => file.path === join(options.peerPkg, name) && file.sha256 === hash(bytes) && file.bytes === bytes.length)), 'peer-role-pins');
   const walletJs = await boundedFile(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024), walletWasm = await boundedFile(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
-  const ledger = join(ROOT, 'packages/core/dist/payments/utxo-spend-ledger.js'), originalLedger = await readFile(ledger, 'utf8'), activation = common.activateLedgerFixture(originalLedger, ledger);
+  const ledger = join(ROOT, 'packages/core/dist/payments/utxo-spend-ledger.js'), originalLedger = await readFile(ledger, 'utf8'), activation = options.signedIntent?null:common.activateLedgerFixture(originalLedger, ledger);
+  const clientSourceCommit40=execFileSync('git',['-C',ROOT,'rev-parse','HEAD'],{encoding:'utf8',timeout:5000,maxBuffer:128}).trim();need(/^[0-9a-f]{40}$/.test(clientSourceCommit40),'client-source-head');
   const consumed = new Map(), envDir = join(options.out, 'empty-environment'); await mkdir(envDir, { mode: 0o700 }); let transformed = 0;
   const previous = ['SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].map(key => [key, process.env[key]]);
   process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha;
@@ -373,33 +430,41 @@ export async function prepareReadyBackup(options) {
       name: 'fixed-ready-backup-test-inputs', enforce: 'pre',
       resolveId(id, importer) {
         if (id.endsWith('smirk_wasm.js') && importer && resolve(importer) === join(ROOT, 'packages/wasm/dist/index.js')) return '\0ready-backup-wallet';
+        if(options.signedIntent&&id.endsWith('native-leader-funding-qualification')&&importer&&importer.startsWith(join(ROOT,'packages/core/dist')+'/'))return '\0leader-postsign-qualification';
+        if(options.signedIntent&&id.endsWith('native-leader-funding-qualification.js')&&importer&&importer.startsWith(ROOT+'/packages/'))return '\0leader-postsign-qualification';
         if (id === '@smirk/internal/ready-backup-continuity-qualification' && options.continuity) return '\0ready-backup-continuity-test';
         if (id === '@smirk/internal/ready-backup-peer') return '\0ready-backup-peer';
         if (importer === '\0ready-backup-peer') { if (id === '@smirk/internal/protocol-owner') return join(ROOT, 'packages/extension/src/popup/protocol-owner.tsx');
           if (id === '@smirk/internal/protocol-bridge-host') return join(ROOT, 'packages/core/dist/swaps/basicswap/protocol-bridge-host.js'); throw new Refusal('peer-binding-import'); } return null;
       },
-      load(id) {
+      async load(id) {
+        if(id==='\0leader-postsign-qualification'){const path=join(ROOT,'packages/core/dist/internal/native-leader-funding-qualification.js');const source=await readFile(path,'utf8');consumed.set(path,hash(source));const marker='export const nativeLeaderFundingQualification = null;';need(source.split(marker).length===2,'qualification-module-shape');return source.replace(marker,'export const nativeLeaderFundingQualification = Object.freeze('+JSON.stringify({schema:1,purpose:'synthetic-native-leader-postsign',origin:LEADER_POSTSIGN_ORIGIN,clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(walletWasm)})+');');}
         if(id==='\0ready-backup-continuity-test'){native.check();return 'export const configuration=Object.freeze('+JSON.stringify({enabled:true,purpose:'synthetic-ready-saved-file-continuity',product:native.metadata,walletJavaScriptDigest32:hash(walletJs),walletWasmDigest32:hash(walletWasm)})+');';}
         return id === '\0ready-backup-wallet' ? walletJs.toString('utf8') : id === '\0ready-backup-peer' ? peerJs.toString('utf8') : null;
       },
       async transform(source, id) {
         if (id.startsWith(ROOT + '/packages/') && !id.includes('?')) { const bytes = await readFile(id); need(bytes.toString('utf8') === source, 'consumed-source-changed'); consumed.set(id, hash(bytes)); }
-        if (id === ledger) { need(source === originalLedger && transformed++ === 0, 'single-overlay'); return { code: activation.source, map: null }; } return null;
+        if (id === ledger&&!options.signedIntent) { need(source === originalLedger && transformed++ === 0, 'single-overlay'); return { code: activation.source, map: null }; } return null;
       },
       buildStart() { this.emitFile({ type: 'asset', fileName: 'wasm/smirk_wasm_bg.wasm', source: walletWasm }); this.emitFile({ type: 'asset', fileName: 'peer/swap_core_bg.wasm', source: peerWasm }); },
     }], resolve: { alias: { '@smirk/ui': join(ROOT, 'packages/ui/src/index.ts') } }, esbuild: { jsx: 'automatic', jsxImportSource: 'preact' },
       build: { outDir: join(options.out, 'bundle'), emptyOutDir: false, minify: false, sourcemap: false, rollupOptions: { input: join(ROOT, 'packages/e2e/fixtures/native-ready-backup.ts'), preserveEntrySignatures: 'strict', output: { entryFileNames: 'backup-fixture.js' } } } });
     need(!Array.isArray(result) && 'output' in result, 'fixed-build-output'); output = result.output;
   } finally { for (const [key, value] of previous) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  need(transformed === 1, 'single-overlay');
+  need(transformed === (options.signedIntent?0:1), 'single-overlay');
   const modules = new Set(output.filter(row => row.type === 'chunk').flatMap(row => Object.keys(row.modules))); const realm = admitReadyBackupRealms(modules);
   const source = []; for (const [path, sha256] of [...consumed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) { need(hash(await readFile(path)) === sha256, 'source-changed-after-build'); source.push({ path, sha256 }); }
   const nativeInputs = []; for (const path of nativeCompileInputs(ROOT)) nativeInputs.push({ path, sha256: hash(await readFile(join(ROOT, path))) });
   const files = new Map(output.map(row => ['/' + row.fileName, row.type === 'chunk' ? Buffer.from(row.code) : Buffer.from(row.source)])); native.check();
+  if(options.signedIntent){
+    const manifest={manifest_version:3,name:'Smirk synthetic leader qualification',version:'0.3.2',permissions:['storage'],host_permissions:['http://127.0.0.1/*'],background:{service_worker:'recovery-identity.js',type:'module'},content_security_policy:{extension_pages:"script-src 'self' 'wasm-unsafe-eval';object-src 'none';connect-src 'self' "+LEADER_POSTSIGN_ORIGIN+' '+LEADER_POSTSIGN_ORIGIN.replace('http:','ws:')+";base-uri 'none';form-action 'none'"}};
+    files.set('/manifest.json',Buffer.from(JSON.stringify(manifest)));files.set('/recovery-identity.js',Buffer.from('chrome.runtime.onInstalled.addListener(()=>{});chrome.runtime.onStartup.addListener(()=>{});'));files.set('/leader-qualification.html',Buffer.from('<!doctype html><script type="module" src="backup-fixture.js"></script>'));
+    await mkdir(join(options.out,'extension'),{mode:0o700});for(const[path,bytes]of files){const dest=join(options.out,'extension',path.slice(1));await mkdir(dirname(dest),{recursive:true,mode:0o700});await writeFile(dest,bytes,{flag:'wx',mode:0o600});}
+  }
   const value = Object.freeze({ files, native, peerJs, peerWasm, walletJs, walletWasm, source, nativeInputs, recoveryAlgorithm,
     metadata: { schema: 1, source, nativeInputs, product: native.metadata, peer: { moduleSha256: hash(peerJs), wasmSha256: hash(peerWasm) },
-      wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, overlay: { originalSha256: hash(originalLedger), transformedSha256: hash(activation.source), sites: 1 }, realm,
-      files: [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: hash(bytes) })), scope: 'Synthetic crypto/export test only; IDB-backed E2E local adapter, no privileged Chrome storage, restore or funding qualification.' } });
+      wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, overlay: options.signedIntent?null:{ originalSha256: hash(originalLedger), transformedSha256: hash(activation.source), sites: 1 }, realm,
+      files: [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: hash(bytes) })), scope: options.signedIntent?'Synthetic original leader signed-intent qualification only; actual MV3 Chrome local storage and retained profile. Physical process proof is external, no financial release.':'Synthetic crypto/export test only; IDB-backed E2E local adapter, no privileged Chrome storage, restore or funding qualification.' } });
   preparations.add(value); preparationOptions.set(value,options); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
 }
 function cause(error) {
@@ -407,15 +472,16 @@ function cause(error) {
     return { kind: 'unknown', cause: typeof code === 'string' && errno.has(code) ? code : 'underlying-payload-withheld' }; } catch { return { kind: 'unknown', cause: 'unreadable-diagnostic' }; }
 }
 async function runPrepared(options, prepared, recovery) {
-  need(preparations.has(prepared)&&preparationOptions.get(prepared)===options, 'original-preparation'); preparations.delete(prepared);preparationOptions.delete(prepared);
+  need(preparations.has(prepared)&&preparationOptions.get(prepared)===options, 'original-preparation'); preparations.delete(prepared);preparationOptions.delete(prepared);if(options.signedIntent)activeLeaderPreparations.set(options,prepared);
   const require = createRequire(import.meta.url), { chromium } = require('@playwright/test'), { WebSocketServer } = require('ws');
   const events = [], subscriptions = new Map(), sockets = new Set(), evaluations = new Set(), requests = new Set(); let serverClosing = false; let financial = 0, sourceRefusals = 0, primaryCaught = false, cleanupCaught = false, primary, cleanup, result, savedFileReceipt, savedFileDiagnostic, browserReceipt, lastPhase = 'launch', fixtureCause = 'none', fixtureCauseDigest32 = null;
   const sourceFailures = []; const recordSourceFailure = error => { sourceRefusals++; if (sourceFailures.length < 32) sourceFailures.push(cause(error)); };
-  const state = { watchPosts: 0, heightsReads: 0, feeReads: 0, ltcReads: 0 }; const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+  const privatePassword=options.signedIntent?randomBytes(32):undefined;let fundingWire,postsignRetry;
+  const state = { watchPosts: 0, heightsReads: 0, feeReads: 0, ltcReads: 0, fundingPosts:0 }; const send = (res, status, body) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const handle = async (req, res) => {
     try {
       const path = req.url;
-      if (['/api/v1/wallet/utxo/broadcast', '/api/v1/wallet/lws/submit_tx'].includes(path)) { financial++; send(res, 403, { error: 'Financial route disabled' }); return; }
+      if ((path==='/api/v1/wallet/utxo/broadcast'&&!options.signedIntent)||path==='/api/v1/wallet/lws/submit_tx') { financial++; send(res, 403, { error: 'Financial route disabled' }); return; }
       if (req.method === 'GET' && path === '/') { res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': `default-src 'none';worker-src 'none';script-src 'self' 'wasm-unsafe-eval';style-src 'unsafe-inline';connect-src 'self' ws://127.0.0.1:${server.address().port};object-src 'none';base-uri 'none';form-action 'none'` }); res.end('<script type="module" src="/backup-fixture.js"></script>'); return; }
       if (req.method === 'GET' && prepared.files.has(path)) { res.writeHead(200, { 'Content-Type': path.endsWith('.wasm') ? 'application/wasm' : path.endsWith('.js') ? 'text/javascript' : 'application/json', 'Cache-Control': 'no-store' }); res.end(prepared.files.get(path)); return; }
       if (req.method === 'GET' && path === '/api/v1/capabilities') { send(res, 200, { features: { native_ltc_evidence: true, native_wow_evidence: true } }); return; }
@@ -426,6 +492,7 @@ async function runPrepared(options, prepared, recovery) {
       need(req.method === 'POST', 'fixed-source-route'); const chunks = []; let bytes = 0;
       for await (const chunk of req) { bytes += chunk.length; need(bytes <= 1024 * 1024, 'source-body-bound'); chunks.push(chunk); }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if(options.signedIntent&&path==='/api/v1/wallet/utxo/broadcast'){need(body.asset==='ltc'&&typeof body.tx_hex==='string'&&/^[0-9a-f]+$/.test(body.tx_hex)&&body.tx_hex.length<=65536&&state.fundingPosts<2,'signed-intent-post');const{Transaction}=await import('@scure/btc-signer');const tx=Transaction.fromRaw(Buffer.from(body.tx_hex,'hex'));need(!fundingWire||fundingWire===body.tx_hex,'signed-intent-wire');fundingWire=body.tx_hex;state.fundingPosts++;send(res,state.fundingPosts===1?503:200,state.fundingPosts===1?{error:'Synthetic funding outcome unknown'}:{txid:tx.id});return;}
       if (path === '/fixture/incoming') { need(Array.isArray(body.events) && body.events.length > 0 && body.events.length <= 5, 'incoming-bound'); for (const wire of body.events) { need(typeof wire === 'string' && Buffer.byteLength(wire) <= 72 * 1024, 'incoming-bound'); const event = JSON.parse(wire); need(isReadyBackupEvent(event), 'incoming-event'); for (const [socket, filters] of subscriptions) for (const [id, filter] of filters) if (event.created_at >= filter.since && socket.readyState === 1) socket.send(JSON.stringify(['EVENT', id, event])); } send(res, 200, { ok: true }); return; }
       if (path === '/api/v1/wallet/utxo/utxos') { need(body.asset === 'ltc' && typeof body.address === 'string', 'utxo-query'); send(res, 200, { asset: 'ltc', address: body.address, utxos: [{ txid: hash('synthetic-selected-input'), vout: 300, value: 200000, height: 1 }] }); return; }
       if (path === '/api/v1/wallet/utxo/balance') { send(res, 200, { asset: 'ltc', address: body.address, confirmed: 200000, unconfirmed: 0 }); return; }
@@ -450,24 +517,24 @@ async function runPrepared(options, prepared, recovery) {
   }); });
   const deadline = (work, milliseconds) => { let timer; return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Refusal('owned-deadline')), milliseconds); })]).finally(() => clearTimeout(timer)); };
   try {
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const origin = 'http://127.0.0.1:' + server.address().port;
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(options.signedIntent?Number(new URL(LEADER_POSTSIGN_ORIGIN).port):0, '127.0.0.1', resolve); }); const origin = 'http://127.0.0.1:' + server.address().port;
     let denied = 0;
-    const focus = options.savedFile ? (browser,work,observe) => withReadyBackupSavedFileFocus(browser,options.out,work,observe) : withChromiumNativeFocus;
+    const focus = options.signedIntent?(browser,work,observe)=>withPersistentLeaderPhase(browser,options,prepared,'original',work,observe):options.savedFile ? (browser,work,observe) => withReadyBackupSavedFileFocus(browser,options.out,work,observe) : withChromiumNativeFocus;
     await focus(chromium, (context,_artifacts,ownerSignal) => withReadyBackupPage(context, async context => {
-      await context.route('**/*', route => { const req = route.request(); if (allowedReadyBackupRequest(req.url(), origin, new Set(prepared.files.keys()), req.method())) return route.continue(); denied++; return route.abort(); });
+      await context.route('**/*', route => { const req = route.request(); if ((options.signedIntent&&req.url().startsWith(persistentLeaderSignals.get(ownerSignal).entry.replace(/[^/]+$/,''))&&prepared.files.has(new URL(req.url()).pathname))||allowedReadyBackupRequest(req.url(), origin, new Set(prepared.files.keys()), req.method())||(options.signedIntent&&req.method()==='POST'&&req.url()===origin+'/api/v1/wallet/utxo/broadcast')) return route.continue(); denied++; return route.abort(); });
       const selectedRelay = origin.replace('http:', 'ws:') + '/relay';
       await context.routeWebSocket(url => url.href !== selectedRelay, route => { denied++; route.close(); });
     }, async page => {
       if (recovery) { recovery.handoff = createReadyBackupHandoff(page, context, origin, prepared); await recovery.handoff.install(); }
-      await page.goto(origin); if(options.savedFile)await prepareReadyBackupSavedFilePage(page,ownerSignal); await page.bringToFront(); const passwordBytes = recovery?.passwordBytes ?? randomBytes(32); let password = passwordBytes.toString('hex'); if (!recovery) passwordBytes.fill(0);
+      await page.goto(options.signedIntent?persistentLeaderSignals.get(ownerSignal).entry:origin); if(options.savedFile)await prepareReadyQualificationPage(page,ownerSignal); await page.bringToFront(); const passwordBytes = privatePassword??recovery?.passwordBytes ?? randomBytes(32); let password = passwordBytes.toString('hex'); if (!recovery&&!options.signedIntent) passwordBytes.fill(0);
       let interaction, interactionTask, evaluationCaught=false, evaluationPrimary;const caseStarted=performance.now();
       try {
-        if(options.savedFile){interaction=createReadySavedFileInteraction(page,context,origin,options.out,ownerSignal);interactionTask=interaction.run();void interactionTask.catch(()=>{});}
-        const evaluation = page.evaluate(async input => { const fixture = await import('/backup-fixture.js'); return input.continuity ? fixture.runReadyBackupSavedFileContinuity(input.value) : input.savedFile ? fixture.runReadyBackupSavedFile(input.value) : input.recovery ? fixture.runReadyBackupRecovery(input.value) : fixture.runReadyBackup(input.value); }, { recovery: !!recovery, savedFile:!!options.savedFile,continuity:!!options.continuity, value: { password, relay: origin.replace('http:', 'ws:') + '/relay', backend: origin + '/api/v1' } });
+        if(options.savedFile){interaction=createReadySavedFileInteraction(page,context,origin,options.out,ownerSignal,options.signedIntent?page.url():origin+'/');interactionTask=interaction.run();void interactionTask.catch(()=>{});}
+        const evaluation = page.evaluate(async input => { const fixture = await import('/backup-fixture.js'); return input.signedIntent?fixture.runNativeLeaderPostsignQualification(input.value):input.continuity ? fixture.runReadyBackupSavedFileContinuity(input.value) : input.savedFile ? fixture.runReadyBackupSavedFile(input.value) : input.recovery ? fixture.runReadyBackupRecovery(input.value) : fixture.runReadyBackup(input.value); }, { signedIntent:!!options.signedIntent,recovery: !!recovery, savedFile:!!options.savedFile,continuity:!!options.continuity, value: { password, relay: origin.replace('http:', 'ws:') + '/relay', backend: origin + '/api/v1' } });
         evaluations.add(evaluation); void evaluation.then(() => evaluations.delete(evaluation), () => evaluations.delete(evaluation));
         const raw = options.savedFile ? (await deadline(Promise.all([evaluation,interactionTask]),420000))[0] : await deadline(evaluation, 120000);
         if(options.savedFile)savedFileReceipt=Object.freeze({...await interactionTask,caseElapsedMs:performance.now()-caseStarted});
-        result = (options.continuity ? validateReadyBackupContinuitySummary : options.savedFile ? validateReadyBackupSavedFileSummary : validateReadyBackupSummary)(raw, { productWasmDigest32: prepared.native.metadata.wasmSha256, walletWasmDigest32: hash(prepared.walletWasm) }); lastPhase = 'complete'; }
+        result = (options.signedIntent?validateLeaderPostsignSummary:options.continuity ? validateReadyBackupContinuitySummary : options.savedFile ? validateReadyBackupSavedFileSummary : validateReadyBackupSummary)(raw, { productWasmDigest32: prepared.native.metadata.wasmSha256, walletWasmDigest32: hash(prepared.walletWasm) }); lastPhase = 'complete'; }
       catch (error) {
         evaluationCaught=true;evaluationPrimary=error;
         try { const diagnostic = page.evaluate(async () => (await import('/backup-fixture.js')).diagnostic());
@@ -476,13 +543,21 @@ async function runPrepared(options, prepared, recovery) {
           lastPhase = detail.phase; fixtureCause = detail.cause; fixtureCauseDigest32 = detail.causeDigest32; } catch {}
         throw error;
       }
-      finally { password = ''; if(interaction){savedFileDiagnostic=interaction.diagnostic();try{const terminal=interaction.close();trackReadyBackupSavedFileRetirement(ownerSignal,terminal);await deadline(terminal,5000);}catch(error){throw savedFileFailure(evaluationCaught,evaluationPrimary,[error],'Saved-file case or retirement refused.');}} }
-      need(denied === 0 && financial === 0 && sourceRefusals === 0 && state.watchPosts === (options.continuity?2:1) && state.heightsReads >= 2 && state.feeReads === 1 && state.ltcReads >= 1 && events.length === 7, 'actual-source-observations');
+      finally { password = ''; if(interaction){savedFileDiagnostic=interaction.diagnostic();try{const terminal=interaction.close();trackReadyQualificationRetirement(ownerSignal,terminal);await deadline(terminal,5000);}catch(error){throw savedFileFailure(evaluationCaught,evaluationPrimary,[error],'Saved-file case or retirement refused.');}} }
+      need(denied === 0 && financial === 0 && sourceRefusals === 0 && state.watchPosts === (options.continuity||options.signedIntent?2:1) && state.heightsReads >= 2 && state.feeReads === 1 && state.ltcReads >= 1 && events.length === 7, 'actual-source-observations');
     }), receipt => { browserReceipt = receipt; });
+    if(options.signedIntent){
+      postsignRetry=await withPersistentLeaderPhase(chromium,options,prepared,'retry',async(context,_directory,signal)=>{
+        let denied=0;await context.route('**/*',route=>{const url=route.request().url();if((url.startsWith(persistentLeaderSignals.get(signal).entry.replace(/[^/]+$/,''))&&prepared.files.has(new URL(url).pathname))||allowedReadyBackupRequest(url,origin,new Set(prepared.files.keys()),route.request().method())||(url===origin+'/api/v1/wallet/utxo/broadcast'&&route.request().method()==='POST'))return route.continue();denied++;return route.abort();});
+        await context.routeWebSocket(url=>url.href!==origin.replace('http:','ws:')+'/relay',route=>{denied++;route.close();});const page=await context.newPage();await page.goto(persistentLeaderSignals.get(signal).entry);await prepareReadyQualificationPage(page,signal);await page.bringToFront();
+        const evaluation=page.evaluate(async input=>(await import('/backup-fixture.js')).retryNativeLeaderPostsignQualification(input),{password:privatePassword.toString('hex'),expected:result});evaluations.add(evaluation);void evaluation.then(()=>evaluations.delete(evaluation),()=>evaluations.delete(evaluation));const raw=await deadline(evaluation,420000);need(denied===0,'signed-intent-network');return validateLeaderRetrySummary(raw,result);
+      },receipt=>{browserReceipt=receipt;});need(state.fundingPosts===2,'signed-intent-post-count');
+    }
     if(options.savedFile)need(JSON.stringify(await inspectReadySavedFile(join(options.out,'saved-recovery.smkr')))===JSON.stringify(savedFileReceipt?.file),'saved-file-changed-after-cleanup');
     prepared.native.check(); for (const row of prepared.source) need(hash(await readFile(row.path)) === row.sha256, 'source-changed-during-run');
   } catch (error) { primaryCaught = true; primary = error; }
   finally {
+    privatePassword?.fill(0);fundingWire=undefined;activeLeaderPreparations.delete(options);
     recovery?.handoff?.retireSource();
     try { await retireReadyBackupResources([async () => { for (const socket of sockets) socket.terminate(); await deadline(new Promise((resolve, reject) => ws.close(error => error ? reject(error) : resolve())), 5000); },
       async () => { serverClosing = true; const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -490,9 +565,9 @@ async function runPrepared(options, prepared, recovery) {
       async () => { await deadline(Promise.allSettled([...evaluations]), 5000); }]); } catch (error) { cleanupCaught = true; cleanup = error; }
   }
   if (!primaryCaught && !result) { primaryCaught = true; primary = new Refusal('validated-result-missing'); }
-  const report = { schema: 1, kind: options.continuity ? 'synthetic-ready-backup-fundless-continuity-run' : options.savedFile ? 'synthetic-ready-backup-saved-file-run' : 'synthetic-ready-backup-run', ...(options.savedFile?{savedFile:savedFileReceipt??null,savedFileDiagnostic:savedFileDiagnostic??null}:{}), status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, fixtureCauseDigest32, cause: primaryCaught ? cause(primary) : null,
+  const report = { schema: 1, kind: options.signedIntent?'synthetic-native-leader-postsign-run':options.continuity ? 'synthetic-ready-backup-fundless-continuity-run' : options.savedFile ? 'synthetic-ready-backup-saved-file-run' : 'synthetic-ready-backup-run', ...(options.savedFile?{savedFile:savedFileReceipt??null,savedFileDiagnostic:savedFileDiagnostic??null}:{}), ...(options.signedIntent?{exactRetry:postsignRetry??null,persistentProfilePhysicalProof:'external-supervisor-required'}:{}),status: primaryCaught || cleanupCaught ? 'failed' : 'passed', result: result ?? null, phase: lastPhase, fixtureCause, fixtureCauseDigest32, cause: primaryCaught ? cause(primary) : null,
     retirementFailure: cleanupCaught ? cause(cleanup) : null, browserReceipt: browserReceipt ?? null, sourceObservations: { ...state, forbiddenFinancialRequests: financial, sourceRefusals, sourceFailures, sourceFailuresOverflow: sourceRefusals > sourceFailures.length, publishedFrames: events.length, requestJobsTerminal: requests.size === 0, browserEvaluationsTerminal: evaluations.size === 0 },
-    scope: options.continuity ? {archiveAuthenticationClaim:false,description:'Actual saved-file continuity through final Core release refusal only. No signer, broadcast, funding or release admission.'} : options.savedFile ? {archiveAuthenticationClaim:false,description:'Attempt genuine original-host saved ciphertext download, trusted pathname reopen and fresh file authentication. No power-loss durability, packaged extension, Desktop picker, cold restart, funding or release claim.'} : recovery ? { ...READY_BACKUP_RUN_SCOPE, description: 'Synthetic authenticated export and fixed private RAM handoff only; target recovery and original-host funding completion remain separate.' } : READY_BACKUP_RUN_SCOPE };
+    scope: options.signedIntent?{description:'Synthetic original-product MV3 saved file, Source8 signed intent and same-profile exact retry only. Actual physical process proof requires the external supervisor. No real funds, C1/follower/whole-profile-loss or release qualification.'}:options.continuity ? {archiveAuthenticationClaim:false,description:'Actual saved-file continuity through final Core release refusal only. No signer, broadcast, funding or release admission.'} : options.savedFile ? {archiveAuthenticationClaim:false,description:'Attempt genuine original-host saved ciphertext download, trusted pathname reopen and fresh file authentication. No power-loss durability, packaged extension, Desktop picker, cold restart, funding or release claim.'} : recovery ? { ...READY_BACKUP_RUN_SCOPE, description: 'Synthetic authenticated export and fixed private RAM handoff only; target recovery and original-host funding completion remain separate.' } : READY_BACKUP_RUN_SCOPE };
   return finalizeReadyBackupReport(report, [...(primaryCaught ? [{ stage: 'primary', error: primary }] : []), ...(cleanupCaught ? [{ stage: 'retirement', error: cleanup }] : [])],
     value => writeFile(join(options.out, 'result.json'), JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }));
 }

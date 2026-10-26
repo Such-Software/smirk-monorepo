@@ -371,7 +371,7 @@ async function savedFileOwners(bindings = {}) {
   const names=['createReadySavedFileInteraction','normalizeReadySavedFile','inspectReadySavedFile','savedFileFailure','cause'];
   const refusal=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Refusal');assert.ok(refusal);
   const bodies=refusal.getText(source)+'\n'+names.map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.ok(node);return node.getText(source);}).join('\n');
-  const defaults={prepareReadyBackupSavedFilePage:async()=>{},savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
+  const defaults={prepareReadyBackupSavedFilePage:async()=>{},prepareReadyQualificationPage:async()=>{},savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
   const values={...defaults,...bindings};return new Function(...Object.keys(values),bodies+'\nreturn {createReadySavedFileInteraction,normalizeReadySavedFile,inspectReadySavedFile,savedFileFailure,cause};')(...Object.values(values));
 }
 function savedSummary(){return {schema:1,kind:'synthetic-ready-backup-saved-file',state:'authenticated-prefunding-saved-file',platform:'browser',metadataDigest32:hash('metadata'),descriptorDigest32:hash('descriptor'),...expected,
@@ -463,7 +463,7 @@ test('actual saved-file control abort retires its pending button and leaves no l
 
 test('actual evaluation branch preserves legacy bounds and gives only saved-file its fixed larger bound',async()=>{
  const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let statement;
- const visit=node=>{if(ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='raw'))statement=node;ts.forEachChild(node,visit);};visit(source);assert.ok(statement);
+ const visit=node=>{if(!statement&&ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='raw'&&item.initializer?.getText(source).includes('evaluation')))statement=node;ts.forEachChild(node,visit);};visit(source);assert.ok(statement);
  const actual=new (Object.getPrototypeOf(async function(){}).constructor)('options','deadline','evaluation','interactionTask',statement.getText(source)+';return raw;');
  const seen=[];const deadline=async(work,ms)=>{seen.push(ms);return work;};assert.equal(await actual({},deadline,Promise.resolve('legacy'),undefined),'legacy');assert.equal(await actual({savedFile:true},deadline,Promise.resolve('saved'),Promise.resolve('file')),'saved');assert.deepEqual(seen,[120000,420000]);
 });
@@ -510,17 +510,17 @@ test('saved-only outer revocation stops all later clicks while held selection re
 
 test('actual saved-only finalizer registers the exact close before its bounded race and preserves falsy primary',async()=>{
  const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let finalizer;
- const visit=node=>{if(ts.isTryStatement(node)&&node.finallyBlock){let registers=false;const scan=child=>{if(ts.isCallExpression(child)&&ts.isIdentifier(child.expression)&&child.expression.text==='trackReadyBackupSavedFileRetirement')registers=true;ts.forEachChild(child,scan);};scan(node.finallyBlock);if(registers)finalizer=node.finallyBlock;}ts.forEachChild(node,visit);};visit(source);assert.ok(finalizer);
+ const visit=node=>{if(ts.isTryStatement(node)&&node.finallyBlock){let registers=false;const scan=child=>{if(ts.isCallExpression(child)&&ts.isIdentifier(child.expression)&&child.expression.text==='trackReadyQualificationRetirement')registers=true;ts.forEachChild(child,scan);};scan(node.finallyBlock);if(registers)finalizer=node.finallyBlock;}ts.forEachChild(node,visit);};visit(source);assert.ok(finalizer);
  const helper=await savedFileOwners(),closing=new Promise(()=>{}),order=[];let registered;
- const actual=new (Object.getPrototypeOf(async function(){}).constructor)('interaction','ownerSignal','trackReadyBackupSavedFileRetirement','deadline','savedFileFailure','let password="",savedFileDiagnostic;const evaluationCaught=true,evaluationPrimary=undefined;try{}finally'+finalizer.getText(source));
+ const actual=new (Object.getPrototypeOf(async function(){}).constructor)('interaction','ownerSignal','trackReadyQualificationRetirement','deadline','savedFileFailure','let password="",savedFileDiagnostic;const evaluationCaught=true,evaluationPrimary=undefined;try{}finally'+finalizer.getText(source));
  await assert.rejects(actual({diagnostic(){return Object.freeze({phase:'not-waiting',status:null});},close(){order.push('close');return closing;}},{},(_signal,promise)=>{order.push('register');registered=promise;},async promise=>{order.push('race');assert.equal(promise,registered);throw false;},helper.savedFileFailure),error=>error instanceof AggregateError&&error.errors[0]===undefined&&error.errors[1]===false);
  assert.equal(registered,closing);assert.deepEqual(order,['close','register','race']);
 });
 
 test('actual main page focus preparation follows navigation and precedes first fixture work only in saved mode',async()=>{
  const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let statements;
- const visit=node=>{if(ts.isBlock(node)){const items=node.statements;const at=items.findIndex(item=>item.getText(source)==='await page.goto(origin);');if(at>=0)statements=items.slice(at,at+3);}ts.forEachChild(node,visit);};visit(source);assert.equal(statements?.length,3);
- const run=new Function('page','origin','options','ownerSignal','prepareReadyBackupSavedFilePage','return(async()=>{'+statements.map(node=>node.getText(source)).join('\n')+'})();');
+ const visit=node=>{if(ts.isBlock(node)){const items=node.statements;const at=items.findIndex(item=>ts.isExpressionStatement(item)&&ts.isAwaitExpression(item.expression)&&ts.isCallExpression(item.expression.expression)&&ts.isPropertyAccessExpression(item.expression.expression.expression)&&item.expression.expression.expression.name.text==='goto');if(at>=0&&!statements)statements=items.slice(at,at+3);}ts.forEachChild(node,visit);};visit(source);assert.equal(statements?.length,3);
+ const run=new Function('page','origin','options','ownerSignal','prepareReadyQualificationPage','return(async()=>{'+statements.map(node=>node.getText(source)).join('\n')+'})();');
  for(const savedFile of [true,false]){const order=[];const page={async goto(){order.push('navigation-initialized');},async bringToFront(){order.push('front');}};await run(page,'http://127.0.0.1:1',{savedFile},{},async actual=>{assert.equal(actual,page);order.push('disable-dom-focus');});assert.deepEqual(order,savedFile?['navigation-initialized','disable-dom-focus','front']:['navigation-initialized','front']);}
 });
 
@@ -571,3 +571,56 @@ test('held diagnostic observation is bounded while its exact job remains owned u
 });
 
 test('a later failed immediate observation clears a previously successful snapshot',async()=>{const model=await savedInteractionModel({waitFailure:'blur',statusFailure:'after-first'});await assert.rejects(model.owner.run(),error=>error.cause==='saved-file-blur-deadline');assert.equal(model.owner.diagnostic().status,null);await model.owner.close();});
+
+test('signed-intent purpose is a literal isolated mode and cannot combine with old source purposes',()=>{
+ const value=admitReadyBackup([...args(root+'/postsign'),'--signed-intent'],{});
+ assert.equal(value.signedIntent,true);assert.equal(value.savedFile,true);assert.equal(value.continuity,undefined);
+ for(const flags of[['--signed-intent','--saved-file'],['--signed-intent','--saved-file-continuity'],['--signed-intent=1'],['--signed-intent','--origin','http://127.0.0.1:1']])assert.throws(()=>admitReadyBackup([...args(root+'/postsign'),...flags],{}));
+});
+async function postsignPrivateFunctions(names,bindings={}){
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const functions=names.map(name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(source);}).join('\n');
+ const values={need:(ok,cause)=>{if(!ok)throw Object.assign(new Error('Fixed inert refusal'),{cause});},closed:(value,keys)=>{assert.deepEqual(Object.keys(value).sort(),[...keys].sort());return value;},hex:value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value),...bindings};
+ return new Function(...Object.keys(values),functions+';return {'+names.join(',')+'};')(...Object.values(values));
+}
+test('qualification page focus separates failed operation from a successful joined detach',async()=>{
+ const controller=new AbortController(),owner={jobs:new Set(),cleanup:[],closed:false};const owners=new WeakMap([[controller.signal,owner]]);let detached=0;const primary=undefined;
+ const {prepareReadyQualificationPage}=await postsignPrivateFunctions(['trackReadyQualificationRetirement','prepareReadyQualificationPage'],{persistentLeaderSignals:owners,prepareReadyBackupSavedFilePage:()=>assert.fail('Wrong purpose'),trackReadyBackupSavedFileRetirement:()=>assert.fail('Wrong tracker')});
+ const context={newCDPSession:async()=>({send:async()=>{throw primary;},detach:async()=>{detached++;}})};owner.context=context;const page={context:()=>context};
+ let caught=false;try{await prepareReadyQualificationPage(page,controller.signal);}catch(error){caught=true;assert.equal(error,primary);}assert(caught);
+ await Promise.allSettled([...owner.jobs]);assert.equal(detached,1);assert.deepEqual(owner.cleanup,[]);
+});
+
+test('actual persistent qualification owner retains exact profile across two public contexts and requires external physical proof',async()=>{
+ const {mkdir,lstat}=await import('node:fs/promises'),out=await realpath(await mkdtemp(join(tmpdir(),'leader-persistent-inert-')));await chmod(out,0o700);
+ try{
+  const options=admitReadyBackup([...args(out),'--signed-intent'],{}),prepared={},activeLeaderPreparations=new WeakMap([[options,prepared]]),persistentLeaderProfiles=new WeakMap(),persistentLeaderSignals=new WeakMap(),admitted=new WeakSet([options]);
+  const closes=[],launches=[],receipts=[];const context=()=>({serviceWorkers:()=>[{url:()=>`chrome-extension://${'a'.repeat(32)}/recovery-identity.js`}],pages:()=>[],close:async()=>{closes.push('context');}});
+  const chromium={executablePath:()=>'/owned/pinned/chromium',async launchPersistentContext(directory,configuration){launches.push({directory,configuration});return context();}};
+  class Refusal extends Error{constructor(cause){super('Inert refusal');this.cause=cause;}}
+  const {withPersistentLeaderPhase}=await postsignPrivateFunctions(['ownedLeaderDeadline','withPersistentLeaderPhase'],{admitted,activeLeaderPreparations,persistentLeaderProfiles,persistentLeaderSignals,join,mkdir,lstat,realpath,Refusal,savedFileFailure:(caught,primary,cleanup)=>new AggregateError([...(caught?[primary]:[]),...cleanup],'Inert all-cause refusal')});
+  const original=await withPersistentLeaderPhase(chromium,options,prepared,'original',async(_context,_downloads,signal)=>{assert.equal(signal.aborted,false);return 'original';},value=>receipts.push(value));
+  assert.equal(original,'original');const first=await lstat(join(out,'profile'),{bigint:true});
+  await withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=> 'retry',value=>receipts.push(value));const after=await lstat(join(out,'profile'),{bigint:true});
+  assert.equal(first.dev,after.dev);assert.equal(first.ino,after.ino);assert.equal(launches[0].directory,launches[1].directory);assert.deepEqual(closes,['context','context']);
+  for(const {configuration}of launches){assert.equal(configuration.acceptDownloads,true);assert.equal(configuration.handleSIGTERM,false);assert.equal(configuration.executablePath,'/owned/pinned/chromium');}
+  for(const receipt of receipts){assert.equal(receipt.profile.state,'retained');assert.equal(receipt.profile.identityUnchanged,true);assert.equal(receipt.cleanupFailed,false);assert.equal(receipt.physicalProcessProof,'external-supervisor-required');}
+  await assert.rejects(withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=>assert.fail('No repeat')));
+ }finally{await rm(out,{recursive:true,force:true});}
+});
+test('actual preparation consumes CLI admission and transfers only its paired one-use runtime identity',async()=>{
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const body=name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration?.body);return declaration.body.statements;};
+ const preparation=body('prepareReadyBackup'),run=body('runPrepared'),phase=body('withPersistentLeaderPhase');const runtimeAdmission=run.slice(0,run.findIndex(statement=>ts.isIfStatement(statement))+1);
+ const registration=preparation.filter(statement=>ts.isExpressionStatement(statement)&&ts.isCallExpression(statement.expression)&&ts.isPropertyAccessExpression(statement.expression.expression)&&['preparations','preparationOptions'].includes(statement.expression.expression.expression.getText(source)));
+ const admitted=new WeakSet(),preparations=new WeakSet(),preparationOptions=new WeakMap(),activeLeaderPreparations=new WeakMap(),options=admitReadyBackup([...args(root+'/transition'),'--signed-intent'],{}),prepared=Object.freeze({});admitted.add(options);
+ const need=ok=>{if(!ok)throw Error('Inert authority refused');},values={admitted,preparations,preparationOptions,activeLeaderPreparations,need};
+ const actual=(statements,extra)=>new Function(...Object.keys(values),...Object.keys(extra),statements.map(node=>node.getText(source)).join('\n')+';return true;')(...Object.values(values),...Object.values(extra));
+ actual(preparation.slice(0,2),{options});assert.equal(admitted.has(options),false);
+ actual(registration,{value:prepared,options});assert.equal(preparations.has(prepared),true);
+ assert.throws(()=>actual(runtimeAdmission,{options:{...options},prepared}));
+ actual(runtimeAdmission,{options,prepared});assert.equal(preparations.has(prepared),false);assert.equal(preparationOptions.has(prepared),false);
+ assert.equal(actual(phase.slice(0,1),{options,prepared}),true);assert.equal(admitted.has(options),false);
+ assert.throws(()=>actual(phase.slice(0,1),{options:{...options},prepared}));assert.throws(()=>actual(phase.slice(0,1),{options,prepared:undefined}));
+ assert.throws(()=>actual(runtimeAdmission,{options,prepared}));
+});

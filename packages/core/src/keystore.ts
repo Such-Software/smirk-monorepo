@@ -1,3 +1,4 @@
+import { currentNativeLeaderFundingQualification, type NativeLeaderFundingQualification } from './internal/native-leader-funding-qualification';
 import { canonicalJson } from './state/session-state';
 /**
  * Wallet keystore: encrypted seed storage + unlock state machine.
@@ -54,6 +55,7 @@ import {
   randomBytes,
 } from './crypto';
 import {
+  generateMnemonicPhrase,
   type DerivedKeys,
   computeSeedFingerprint,
   deriveAllKeys,
@@ -581,6 +583,30 @@ export function derivedKeysUsable(keys: DerivedKeys | undefined): boolean {
  * A new wallet-window instance starts locked. Restarting a background worker
  * does not affect an existing window's in-memory keystore.
  */
+/** Opaque origin proof for a newly generated synthetic wallet, never a funding grant. */
+export interface SyntheticLeaderCreation { readonly type: 'synthetic-leader-creation' }
+interface SyntheticLeaderCreationState {
+  readonly owner: WalletKeystore; readonly storage: PlatformStorage;
+  readonly configuration: Readonly<NativeLeaderFundingQualification>; readonly signal: AbortSignal;
+  wallet?: UnlockedWallet; generation: number; resources: AbortSignal;
+  revoked: boolean; installationUsed: boolean; host?: object; fundingUsed: boolean;
+  detach?: () => void; cleanup: unknown[]; trace: ('signer-entered'|'intent-readback'|'post-entered'|'outcome-readback')[];
+}
+const syntheticLeaderCreations = new WeakMap<SyntheticLeaderCreation,SyntheticLeaderCreationState>();
+const syntheticLeaderWallets = new WeakMap<UnlockedWallet,SyntheticLeaderCreationState>();
+const syntheticLeaderAttempts = new WeakSet<SyntheticLeaderCreationState>();
+function revokeSyntheticLeaderCreation(state:SyntheticLeaderCreationState):void {
+  state.revoked=true;const detach=state.detach;delete state.detach;
+  try{detach?.();}catch(error){state.cleanup.push(error);}
+}
+function syntheticLeaderCurrent(state: SyntheticLeaderCreationState): UnlockedWallet {
+  const wallet=state.wallet;
+  try {
+    if(state.revoked||state.cleanup.length||state.signal.aborted||!wallet||state.configuration!==currentNativeLeaderFundingQualification()
+      || state.owner.captureSessionGeneration()!==state.generation||state.owner.captureSessionSignal(wallet)!==state.resources) throw new Error('Synthetic leader creation is stale.');
+    state.owner.assertUnlockedWallet(wallet);return wallet;
+  } catch(error) {revokeSyntheticLeaderCreation(state);throw error;}
+}
 export class WalletKeystore {
   private cached: UnlockedWallet | null = null;
   private lockGeneration = 0;
@@ -1497,8 +1523,19 @@ export class WalletKeystore {
     password: string;
     iterations?: number;
   }): Promise<UnlockedWallet> {
+    return this.createWalletMaterial(args);
+  }
+  private async createWalletMaterial(args: {mnemonic:string;password:string;iterations?:number}, synthetic?:SyntheticLeaderCreationState):Promise<UnlockedWallet> {
+    const expectedWallet=this.cached,expectedResources=this.sessionResources.signal;
+    const checkSynthetic=(resources=expectedResources)=>{
+      if(synthetic&&(!syntheticLeaderAttempts.has(synthetic)||synthetic.owner!==this||synthetic.storage!==this.storage
+        || synthetic.revoked||synthetic.signal.aborted||this.cached!==expectedWallet||expectedWallet!==null
+        ||this.lockGeneration!==synthetic.generation||this.sessionResources.signal!==resources
+        ||synthetic.configuration!==currentNativeLeaderFundingQualification())) throw new Error('Synthetic wallet creation changed.');
+    };
+    checkSynthetic();
     const generation = this.lockGeneration;
-    const existing = await this.loadKeystore();
+    const existing = await this.loadKeystore();checkSynthetic();
     if (existing) {
       throw new Error(
         'A wallet already exists in this storage. Destroy it first.',
@@ -1509,20 +1546,89 @@ export class WalletKeystore {
       args.password,
       args.iterations ?? PBKDF2_ITERATIONS,
     );
-    await this.storage.set(KEYSTORE_KEY, keystore);
+    checkSynthetic();await this.storage.set(KEYSTORE_KEY, keystore);checkSynthetic();
     const wallet = await unlockKeystore(keystore, args.password);
+    try {checkSynthetic();if(synthetic){const actual=await this.loadKeystore();checkSynthetic();if(canonicalJson(actual)!==canonicalJson(keystore))throw new Error('Synthetic keystore readback changed.');}}
+    catch(error){clearUnlockedWallet(wallet);throw error;}
     if (generation !== this.lockGeneration) {
       clearUnlockedWallet(wallet);
       throw new WalletLockedError();
     }
-    this.revokeSessionResources();
+    let resources:AbortSignal;
+    try {checkSynthetic();resources=this.revokeSessionResources();checkSynthetic(resources);}
+    catch(error){clearUnlockedWallet(wallet);throw error;}
     if (generation !== this.lockGeneration) {
       clearUnlockedWallet(wallet);
       throw new WalletLockedError();
     }
     this.cached = wallet;
     ltcWalletOwners.set(wallet, this);
+    if(synthetic){synthetic.wallet=wallet;synthetic.resources=resources;syntheticLeaderWallets.set(wallet,synthetic);syntheticLeaderCurrent(synthetic);}
     return wallet;
+  }
+
+  /** Generates fresh synthetic custody only in the fixed qualification build. */
+  async createSyntheticLeaderQualification(password:string,signal:AbortSignal):Promise<SyntheticLeaderCreation> {
+    const configuration=currentNativeLeaderFundingQualification();
+    if(typeof password!=='string'||password.length<16||password.length>128||!(signal instanceof AbortSignal)||signal.aborted
+      ||this.cached!==null||Object.getPrototypeOf(this.storage)!==ChromeLocalStorage.prototype)throw new Error('Synthetic creation input refused.');
+    const generation=this.lockGeneration,resources=this.sessionResources.signal;
+    await (this.storage as ChromeLocalStorage).assertEmpty();
+    if(signal.aborted||this.cached!==null||this.lockGeneration!==generation||this.sessionResources.signal!==resources)throw new Error('Synthetic creation target changed.');
+    const state:SyntheticLeaderCreationState={owner:this,storage:this.storage,configuration,signal,generation,resources,revoked:false,installationUsed:false,fundingUsed:false,cleanup:[],trace:[]};
+    const abort=()=>revokeSyntheticLeaderCreation(state);signal.addEventListener('abort',abort,{once:true});syntheticLeaderAttempts.add(state);
+    let primary:unknown,caught=false,result:SyntheticLeaderCreation|undefined;
+    try{
+      if(signal.aborted)abort();
+      await this.createWalletMaterial({mnemonic:generateMnemonicPhrase(),password},state);syntheticLeaderCurrent(state);
+      const revoke=()=>revokeSyntheticLeaderCreation(state);state.resources.addEventListener('abort',revoke,{once:true});
+      let unsubscribe:(()=>void)|undefined;
+      state.detach=()=>{for(const detach of [()=>signal.removeEventListener('abort',abort),()=>state.resources.removeEventListener('abort',revoke),()=>{const actual=unsubscribe;unsubscribe=undefined;actual?.();}])try{detach();}catch(error){state.cleanup.push(error);}};
+      unsubscribe=this.storage.subscribe(key=>{if(key===KEYSTORE_KEY)revokeSyntheticLeaderCreation(state);});
+      if(state.revoked){const actual=unsubscribe;unsubscribe=undefined;try{actual();}catch(error){state.cleanup.push(error);}}
+      syntheticLeaderCurrent(state);
+      const reference:SyntheticLeaderCreation=Object.freeze({type:'synthetic-leader-creation'});syntheticLeaderCreations.set(reference,state);result=reference;
+    }catch(error){caught=true;primary=error;}
+    finally{syntheticLeaderAttempts.delete(state);if(caught){revokeSyntheticLeaderCreation(state);try{signal.removeEventListener('abort',abort);}catch(error){state.cleanup.push(error);}}}
+    if(caught||state.cleanup.length)throw state.cleanup.length?new AggregateError([...(caught?[primary]:[]),...state.cleanup],'Synthetic wallet creation or retirement refused.'):primary;
+    return result!;
+  }
+
+  static assertSyntheticLeaderCreation(reference:SyntheticLeaderCreation,owner:WalletKeystore,wallet:UnlockedWallet):void {
+    const state=reference&&typeof reference==='object'?syntheticLeaderCreations.get(reference):undefined;
+    if(!state||state.owner!==owner||syntheticLeaderCurrent(state)!==wallet)throw new Error('Synthetic leader creation reference refused.');
+  }
+  static consumeSyntheticLeaderInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage):void {
+    const state=syntheticLeaderWallets.get(wallet);
+    if(!state||state.owner!==owner||state.storage!==storage||state.installationUsed||syntheticLeaderCurrent(state)!==wallet)throw new Error('Synthetic ledger installation refused.');
+    state.installationUsed=true;
+  }
+  static claimSyntheticLeaderHost(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):void {
+    const state=syntheticLeaderCreations.get(reference);
+    if(!state||syntheticLeaderCurrent(state)!==wallet||!state.installationUsed||state.host)throw new Error('Synthetic leader host refused.');
+    state.host=host;
+  }
+  static observeSyntheticLeaderFunding(wallet:UnlockedWallet,label:'signer-entered'|'intent-readback'|'post-entered'|'outcome-readback'):void {
+    const state=syntheticLeaderWallets.get(wallet);if(!state)return;
+    syntheticLeaderCurrent(state);if(!state.fundingUsed||state.trace.length>=16)throw new Error('Synthetic funding observation refused.');
+    state.trace.push(label);
+  }
+  static syntheticLeaderFundingObservation(reference:SyntheticLeaderCreation,owner:WalletKeystore,wallet:UnlockedWallet):readonly string[] {
+    WalletKeystore.assertSyntheticLeaderCreation(reference,owner,wallet);
+    return Object.freeze([...syntheticLeaderCreations.get(reference)!.trace]);
+  }
+  static revokeSyntheticLeaderQualification(wallet:UnlockedWallet):void {
+    const state=syntheticLeaderWallets.get(wallet);if(state)revokeSyntheticLeaderCreation(state);
+  }
+  static assertSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
+    const state=syntheticLeaderCreations.get(reference);
+    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||!state.fundingUsed)throw new Error('Synthetic leader funding is not claimed.');
+    return state.configuration;
+  }
+  static consumeSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
+    const state=syntheticLeaderCreations.get(reference);
+    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||state.fundingUsed)throw new Error('Synthetic leader funding refused.');
+    state.fundingUsed=true;return state.configuration;
   }
 
   /** One explicit native unlock attempt, bound to the original session and backend. */

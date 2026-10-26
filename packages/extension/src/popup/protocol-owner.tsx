@@ -1,3 +1,6 @@
+import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
+import { WalletKeystore, type SyntheticLeaderCreation } from '../../../core/dist/keystore.js';
+import { claimSyntheticLeaderQualificationHost } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 /** Foreground-owned native swap journals and settlement operations. */
@@ -131,7 +134,7 @@ interface MakerLeaderAssociation {readonly reference:ProtocolUnsignedRef;readonl
 interface MakerPolicyState {readonly relays:readonly string[];readonly wowAddress:string;leader?:MakerLeaderAssociation;origin?:Readonly<{tip:number;leader:MakerLeaderAssociation;observedAt:number}>;lastTip?:number}
 interface Session {
   wallet: UnlockedWallet; signal: AbortSignal; controller: AbortController; generation: bigint;
-  readonly trade: boolean;readonly walletExpiryMs?:number;makerPolicy?:MakerPolicyState;
+  readonly trade: boolean;readonly walletExpiryMs?:number;makerPolicy?:MakerPolicyState;syntheticLeaderCreation?:SyntheticLeaderCreation;
   captureMakerRead(action:string,binding:string):MakerReadGrant;
   readonly foregroundEpoch:NativeSwapForeground;
   trackTerminal(terminal:Promise<unknown>):void;
@@ -601,12 +604,28 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
 }
 
 export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal):Promise<NativeMakerCoordinator>{
+  return createNativeMakerOwned(input,relayUrls,discoveryRecipient,cancelSignal);
+}
+export async function createSyntheticLeaderQualificationMaker(creation:SyntheticLeaderCreation,input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal:AbortSignal):Promise<NativeMakerCoordinator>{
+  const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
+  if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
+  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
+  const now=Math.floor(clock()/1000),until=Number(p.deadline),valid=Number(p.time_valid);
+  if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||!Number.isSafeInteger(valid)
+    ||valid<720||valid>1200||until-now<840||until-now>1800||valid+120>until-now
+    ||wallet.sessionExpiresAtMs!==undefined&&until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
+  if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
+  return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal,creation);
+}
+async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal,synthetic?:SyntheticLeaderCreation):Promise<NativeMakerCoordinator>{
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
   const relays=nativeMakerRelaySelection(relayUrls);
   if(typeof discoveryRecipient!=='string'||!/^(02|03)[0-9a-f]{64}$/.test(discoveryRecipient))return fail('arguments');
   let coordinator:NativeMakerCoordinator|undefined;
   await createJournal(input,true,(owner,s,cache)=>{
+    if(synthetic){WalletKeystore.assertSyntheticLeaderCreation(synthetic,walletKeystore,s.wallet);s.syntheticLeaderCreation=synthetic;}
     configureMakerPolicy(s,relays);
     coordinator=new NativeMakerCoordinator(owner,makerIo(s,cache,relays),discoveryRecipient);
   },cancelSignal);
@@ -1126,7 +1145,7 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
     wallet:original.wallet,lease,
     ...(original.settlementStore?{settlementStore:original.settlementStore,
       captureSettlementRelays:()=>original.settlementRelays??fail('capability'),
-      onSettlementOpened:(host:NativeSettlementHost)=>{if(original.settlementHost)return fail('capability');original.settlementHost=host;},
+      onSettlementOpened:(host:NativeSettlementHost)=>{if(original.settlementHost)return fail('capability');if(original.syntheticLeaderCreation)claimSyntheticLeaderQualificationHost(host,original.syntheticLeaderCreation);original.settlementHost=host;},
       assertSettlementAction:(binding:string)=>original.assertStage('prepare-funded-leader',binding),
       assertFundingAction:(binding:string)=>assertOriginalFundingAction(original,binding),
       backupSignal:original.controller.signal,
@@ -1760,7 +1779,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return own(()=>run(action[kind],cap=>native.dispatchPreparedRecovery(cap,kind,retry)));
     },
     fundLock:()=>own(async()=>{
-      if(original.makerPolicy)assertMakerInitialFundingAdmission();
+      if(original.makerPolicy&&!original.syntheticLeaderCreation)assertMakerInitialFundingAdmission();
       return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);}),()=>fail('capability'));
     }),
     retryFundingIntent:()=>own(async()=>{

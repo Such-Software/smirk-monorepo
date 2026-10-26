@@ -1,3 +1,4 @@
+import { sameNativeBackupStorageRecord } from './swaps/basicswap/settlement-backup-format';
 import { assertNativeRestoreStorage, nativeRestoreBook, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import type { UnlockedWallet } from './keystore';
 import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withLtcBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
@@ -188,7 +189,7 @@ export async function prepareLtcBookInstallation(storage: PlatformStorage, finge
   current();
   const back = await storage.readPresence?.(key);
   current();
-  if (!back?.present || !validState(back.value) || JSON.stringify(back.value) !== JSON.stringify(state)) throw new LtcLedgerRefusal('address_book_readback');
+  if (!back?.present || !sameNativeBackupStorageRecord(back.value, state as Readonly<Record<string, string | number>>) || !validState(back.value)) throw new LtcLedgerRefusal('address_book_readback');
 }
 
 export type UtxoBookAsset = 'btc' | 'ltc';
@@ -249,7 +250,7 @@ export class UtxoAddressBook {
       await this.storage.set(this.key, next);
       if (enrolled) {
         const back = await this.storage.readPresence?.(this.key);
-        if (!back?.present || !validState(back.value) || JSON.stringify(back.value) !== JSON.stringify(next)) throw new LtcLedgerRefusal('address_book_readback');
+        if (!back?.present || !sameNativeBackupStorageRecord(back.value, next as unknown as Readonly<Record<string, string | number>>) || !validState(back.value)) throw new LtcLedgerRefusal('address_book_readback');
       }
       return result;
     };

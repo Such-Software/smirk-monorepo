@@ -970,6 +970,7 @@ class Session {
     return Object.freeze({ id: admitted.id, planDigest: admitted.planDigest, unsignedLockTxid: native.unsignedLockTxid,
       signAndSubmit: async (sign: (plan: LtcSpendPlan) => string) => {
         if (used) return fail('submission_already_reserved'); used = true;check();
+        const observe=(label:'signer-entered'|'intent-readback'|'post-entered'|'outcome-readback')=>{const wallet=cursor?fundingLeaseProofs.get(cursor.proof)?.wallet:undefined;if(wallet)WalletKeystore.observeSyntheticLeaderFunding(wallet,label);};
         let op = operation();
         let wire: string;
         if (op.attempted) {
@@ -980,7 +981,7 @@ class Session {
           if (!allowSignature || op.state !== 'ReservedUnsigned' || op.funding || typeof sign !== 'function') return fail('intent_retained');
           // The fixed caller signs only this frozen plan. No transaction leaves before exact readback.
           if(!cursor||cursor.signingUsed)return fail('funding_continuity_used');cursor.signingUsed=true;
-          wire = sign(plan); check();
+          observe('signer-entered');wire = sign(plan); check();
           const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
           if (actual.txid !== native.unsignedLockTxid) return fail('protocol_funding_txid');
           const intent=this.fundingSuccessor(cursor!,native as ReturnType<typeof consumeNativeFundingBinding>,wire,actual);
@@ -995,14 +996,14 @@ class Session {
               funding: { capsuleDigest32: native.capsuleDigest32, authorityHistory32: native.authorityHistory,
                 unsignedLockTxid: native.unsignedLockTxid } });
           },intent);
-          check(); op = operation();
+          check(); op = operation();observe('intent-readback');
         }
         const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
         if (actual.txid !== native.unsignedLockTxid || actual.txid !== op.txid || actual.wireDigest !== op.wireDigest
           || wire !== op.wire) return fail('intent_retained');
         check(); let submitted = false;
         try {
-          const response = await this.fundingRoute.broadcast(wire, {
+          observe('post-entered');const response = await this.fundingRoute.broadcast(wire, {
             signal: this.fundingAbort.signal, timeoutMs: 10000, maxResponseBytes: 4096, assertCurrent: check,
             trackTerminal: terminal => {
               this.fundingIo.add(terminal);
@@ -1019,7 +1020,7 @@ class Session {
               || retained.wireDigest !== actual.wireDigest || retained.funding.capsuleDigest32 !== native.capsuleDigest32)
               return fail('intent_retained');
             retained.state = submitted ? 'Submitted' : 'Unknown';
-          },outcome), 10000);
+          },outcome), 10000);observe('outcome-readback');
         } catch { return { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' }; }
         return submitted ? { ok: true, txid: actual.txid }
           : { ok: false, txid: actual.txid, error: 'LTC funding outcome unknown; exact intent and inputs remain reserved.' };
@@ -1467,14 +1468,20 @@ export class WalletLtcSpendGate {
     }
   }
   async install(wallet: UnlockedWallet): Promise<void> {
-    if (!LTC_SPEND_LEDGER_INSTALLATION_ENABLED)
-      return fail('installation_closed');
+    const synthetic=!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+    if (synthetic) {
+      try {WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}
+      catch {return fail('installation_closed');}
+    }
+    try{await this.installOwned(wallet);}catch(error){if(synthetic)WalletKeystore.revokeSyntheticLeaderQualification(wallet);throw error;}
+  }
+  private async installOwned(wallet:UnlockedWallet):Promise<void> {
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.mnemonic && !wallet.seed)
       return fail('enrollment_password_unlock_required');
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);
     const transition = await lock(PROFILE_LOCK, 'exclusive', signal, true);
-    let database: Database | undefined, bookPermit: object | undefined;
+    let database: Database | undefined, bookPermit: object | undefined,primary:unknown,caught=false;
     try {
       codec.assertCurrent();
       if (WalletKeystore.ltcSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
@@ -1499,7 +1506,7 @@ export class WalletLtcSpendGate {
       await this.storage.set(key, marker);
       codec.assertCurrent();
       const written = await presence(this.storage, key);
-      if (!written.present || JSON.stringify(written.value) !== JSON.stringify(marker))
+      if (!written.present || !sameNativeBackupStorageRecord(written.value, {...marker}))
         return fail('enrollment_readback');
       database = await Database.open(signal);
       codec.assertCurrent();
@@ -1519,14 +1526,14 @@ export class WalletLtcSpendGate {
       await this.storage.set(key, marker);
       codec.assertCurrent();
       const done = await presence(this.storage, key);
-      if (!done.present || JSON.stringify(done.value) !== JSON.stringify(marker))
+      if (!done.present || !sameNativeBackupStorageRecord(done.value, {...marker}))
         return fail('enrollment_readback');
-    }
-    finally {
-      if (bookPermit) bookInstallationGrants.delete(bookPermit);
-      await database?.close();
-      await transition.close();
-    }
+    } catch(error){caught=true;primary=error;}
+    const cleanup:unknown[]=[];
+    for(const close of [()=>{if(bookPermit)bookInstallationGrants.delete(bookPermit);},()=>database?.close(),()=>transition.close()])
+      try{await close();}catch(error){cleanup.push(error);}
+    if(cleanup.length)throw new AggregateError([...(caught?[primary]:[]),...cleanup],'LTC enrollment or retirement refused.');
+    if(caught)throw primary;
   }
 }
 

@@ -568,3 +568,12 @@ test('shared prefix preserves first falsy refusal and independently joins cleanu
  }
  const value=await initialFundingPrefixModel('cleanup',false,undefined);await assert.rejects(value.model.run(true,async()=>assert.fail('no operation'),()=>assert.fail('no publication before cleanup')),(error:unknown)=>error instanceof AggregateError&&error.errors[0]===value.denial&&error.errors[1]===undefined);assert.equal(value.model.state().retirementFailed,true);assert(value.events.includes('end'));
 });
+
+test('fixed synthetic maker refuses closed source before observing wallet or creating a coordinator',async()=>{
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createSyntheticLeaderQualificationMaker');assert(declaration);
+ const code=ts.transpileModule(declaration.getText(source).replace('export ',''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const primary=Object.freeze({});let touched=0;
+ const actual=new Function('currentNativeLeaderFundingQualification','walletKeystore',code+';return createSyntheticLeaderQualificationMaker;')(()=>{throw primary;},{getUnlocked(){touched++;throw Error('Unexpected wallet observation');}});
+ await assert.rejects(actual({}, {}, [], '',new AbortController().signal),error=>error===primary);assert.equal(touched,0);
+});

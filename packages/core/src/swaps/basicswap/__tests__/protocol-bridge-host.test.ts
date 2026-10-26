@@ -566,3 +566,9 @@ test('readonly final-release projection never reads forged copied or hostile err
  const {projectInitialFundingReleaseRefusal}=await import('../protocol-bridge-host');let reads=0;const getter=Object.defineProperty({},'kind',{get(){reads++;throw Error('PRIVATE_CANARY');}}),proxy=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');},ownKeys(){reads++;throw Error('PRIVATE_CANARY');}});
  for(const value of [undefined,false,null,new Error('PRIVATE_CANARY'),getter,proxy,{kind:'fundless-continuity-boundary',stage:'release-table',continuityValidated:true,bindingConsumed:true,releaseGranted:false}])assert.equal(projectInitialFundingReleaseRefusal(value),undefined);assert.equal(reads,0);
 });
+
+test('synthetic leader host claim requires an actual settlement owner before creation consumption',async()=>{
+ const {claimSyntheticLeaderQualificationHost}=await import('../protocol-bridge-host');const f=make();
+ for(const host of[{} as never,f.host as never])assert.throws(()=>claimSyntheticLeaderQualificationHost(host,{type:'synthetic-leader-creation'}));
+ f.abort.abort();
+});

@@ -1,3 +1,4 @@
+import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
 import { assertLtcBackupInventoryUnfunded, claimLtcFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
@@ -10,7 +11,7 @@ import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
 import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
-import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type SyntheticLeaderCreation } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
@@ -544,6 +545,15 @@ interface SettlementHostState {
   backupAbort?: () => void;
 }
 const settlementHosts = new WeakMap<NativeSettlementHost, SettlementHostState>();
+const syntheticLeaderHosts=new WeakMap<NativeSettlementHost,{creation:SyntheticLeaderCreation;continuity?:FundingContinuityState}>();
+/** Actual Core host registration must precede this private source qualification claim. */
+export function claimSyntheticLeaderQualificationHost(host:NativeSettlementHost,creation:SyntheticLeaderCreation):void {
+  const state=settlementOwner(host);
+  if(!state.original||state.completed||syntheticLeaderHosts.has(host))throw refused();
+  WalletKeystore.claimSyntheticLeaderHost(creation,state.wallet,host);
+  syntheticLeaderHosts.set(host,{creation});
+}
+
 const fundingBindings = new WeakMap<NativePreparedFundingBinding, {
   state: SettlementHostState; acknowledgement: NativeSettlementAcknowledgement;
 }>();
@@ -1389,6 +1399,21 @@ export function projectInitialFundingReleaseRefusal(error:unknown):Readonly<Init
 }
 
 function assertInitialFundingRelease(saved:FundingContinuityState):void {
+  const qualified=syntheticLeaderHosts.get(saved.facts.host);
+  if(qualified){
+    if(qualified.continuity&&qualified.continuity!==saved)throw refused();
+    const configuration=qualified.continuity
+      ?WalletKeystore.assertSyntheticLeaderFunding(qualified.creation,saved.state.wallet,saved.facts.host)
+      :WalletKeystore.consumeSyntheticLeaderFunding(qualified.creation,saved.state.wallet,saved.facts.host);
+    const source=saved.facts.stamp.source;
+    if(source.nativeInputsDigest32!==configuration.nativeSourceDigest32||source.productWasmDigest32!==configuration.productWasmDigest32
+      ||source.productGlueDigest32!==configuration.productGlueDigest32||source.walletWasmDigest32!==configuration.walletWasmDigest32
+      ||api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'
+      ||saved.state.relayUrls.length!==1||saved.state.relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay'
+      ||!saved.state.original)throw refused();
+    qualified.continuity=saved;return;
+  }
+
   const surface=saved.facts.file.flow?readyBackupFilePlatform(saved.facts.file.flow):null;
   if(!initialFundingReleases.some(row=>row.schema===saved.facts.schema&&row.algorithm===saved.facts.stamp.source.algorithmId
     &&row.sourceDigest32===saved.facts.stamp.sourceDigest&&row.surface===surface)){const error=refused();initialFundingReleaseDenials.add(error);throw error;}
