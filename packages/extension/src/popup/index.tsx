@@ -108,7 +108,6 @@ import {
   legacyFindingNeedsAttention,
   type LegacyCheckRecord,
   type BackendCapabilities,
-  settleForLaunch,
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
@@ -137,7 +136,7 @@ import { storage, store, router, walletKeystore, sessionStorage } from './single
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
 import { readSessionOnboarding, SessionOnboardingError, type SessionOnboarding } from './session-onboarding';
-import { FINISHED_FLOW_RULES, markResultShown } from './launch-restore';
+import { settlePopupForLaunch, markResultShown } from './launch-restore';
 import { readBalanceSnapshot, writeBalanceSnapshot, clearBalanceSnapshot } from './balance-snapshot';
 import { bootBackendSelection, DEFAULT_BACKEND } from '../backend-boot';
 import { COMMUNITY_SERVERS } from './server-directory';
@@ -1676,7 +1675,7 @@ function App() {
     // receipt, a settled swap, a tip or claim result); drafts and operations
     // still in flight resume. Issued before refresh(), whose unlock is what
     // first renders a routed screen. See launch-restore.ts.
-    const launchSettled = settleForLaunch(store, FINISHED_FLOW_RULES).catch((e) => {
+    const launchSettled = settlePopupForLaunch(store).catch((e) => {
       console.warn('[popup] could not settle finished flows at launch:', e);
     });
     const unsubscribe = subscribeWalletLock(walletKeystore, sessionStorage, refresh);

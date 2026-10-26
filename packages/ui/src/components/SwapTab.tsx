@@ -669,6 +669,14 @@ export function SwapTab(props: SwapTabProps) {
     ...current, startedAt: Math.max(Date.now(), current.startedAt + 1),
     fields: { ...current.fields, viewDismissed: true },
   }));
+  const reset = () => void wizard.start(current => {
+    const trade = current.fields.inFlight as SwapInFlight | undefined;
+    if (current.startedAt !== wizard.startedAt || trade?.id !== wizard.fields.inFlight?.id ||
+        !trade || trade.state.state === 'pending') return current;
+    // A terminal view leaves the active slot, but its recovery data stays reachable.
+    const fresh = freshSwapView(current);
+    return { ...fresh, fields: { ...fresh.fields, viewDismissed: true } };
+  });
   const live2 = usingThor ? thor : usingNonlogs ? nl : undefined;
   const handlers = live2
     ? {
@@ -692,6 +700,7 @@ export function SwapTab(props: SwapTabProps) {
       step={stepFromFields}
       patchFields={(patch) => wizard.patchFields(patch, wizard.startedAt)}
       cancel={cancel}
+      reset={reset}
       fromAssets={handlers.fromAssets}
       toAssets={handlers.toAssets}
       resolveBalance={props.resolveBalance}
@@ -938,6 +947,7 @@ interface TrocadorWizardProps {
   step: 0 | 1 | 2 | 3;
   patchFields: (patch: Partial<TrocadorFields>) => Promise<void>;
   cancel: () => void;
+  reset: () => void;
   fromAssets: ReadonlyArray<string>;
   toAssets: ReadonlyArray<string>;
   resolveBalance: (assetId: string) => bigint | null;
@@ -1105,7 +1115,7 @@ function TrocadorWizard(props: TrocadorWizardProps) {
               },
             });
           }}
-          onReset={props.cancel}
+          onReset={props.reset}
         />
       )}
     </div>

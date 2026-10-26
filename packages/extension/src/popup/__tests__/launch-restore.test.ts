@@ -17,7 +17,6 @@ import {
   RouteController,
   SessionStateStore,
   routeIsFinished,
-  settleForLaunch,
   type SessionState,
   type WizardState,
 } from '@smirk/core';
@@ -29,7 +28,7 @@ import {
   type SwapInFlight,
 } from '@smirk/ui';
 
-import { FINISHED_FLOW_RULES, markResultShown } from '../launch-restore';
+import { FINISHED_FLOW_RULES, settlePopupForLaunch, markResultShown } from '../launch-restore';
 
 type Closed = (store: SessionStateStore, router: RouteController) => Promise<void>;
 
@@ -40,7 +39,7 @@ async function relaunch(close: Closed): Promise<SessionState> {
   await close(before, new RouteController(before));
   before.destroy();
   const after = new SessionStateStore(storage);
-  await settleForLaunch(after, FINISHED_FLOW_RULES);
+  await settlePopupForLaunch(after);
   const opened = await after.load();
   after.destroy();
   return opened;
@@ -122,7 +121,7 @@ test('legacy failed swap opens Home while its unresolved recovery remains reacha
     await put(store, TROCADOR_WIZARD_ID, failed);
   });
   assert.equal(opened.route.current, 'home');
-  assert.deepEqual(opened.wizards[TROCADOR_WIZARD_ID], failed);
+  assert.deepEqual(opened.wizards[TROCADOR_WIZARD_ID], { ...failed, fields: { ...failed.fields, viewDismissed: true } });
 });
 
 test('closed on a settled swap, the wallet reopens on Home', async () => {

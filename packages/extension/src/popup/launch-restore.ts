@@ -13,7 +13,7 @@
  * so they mark their own route with `router.markFinished` instead.
  */
 
-import type { FinishedFlowRule, RouteController, WizardState } from '@smirk/core';
+import { stateForLaunch, type FinishedFlowRule, type RouteController, type SessionState, type SessionStateStore, type WizardState } from '@smirk/core';
 import {
   GRIN_PASTE_INCOMING_WIZARD_ID,
   GRIN_PAY_INVOICE_WIZARD_ID,
@@ -56,4 +56,24 @@ export function markResultShown(router: Pick<RouteController, 'markFinished'>, r
   void router.markFinished(routeId).catch((e: unknown) => {
     console.warn('[popup] could not mark a finished result screen:', e);
   });
+}
+
+/** Legacy failed status views must not take over a later visit to the Swap tab. */
+export async function settlePopupForLaunch(store: SessionStateStore): Promise<SessionState> {
+  const settle = (state: SessionState): SessionState => {
+    let next = stateForLaunch(state, FINISHED_FLOW_RULES);
+    for (const id of [TROCADOR_WIZARD_ID, THORCHAIN_WIZARD_ID, NONLOGS_WIZARD_ID]) {
+      const wizard = next.wizards[id];
+      const fields = wizard?.fields as { step?: number; viewDismissed?: boolean; inFlight?: { state?: { state?: string } } } | undefined;
+      if (wizard && fields?.step === 3 && fields.viewDismissed !== true && fields.inFlight?.state?.state === 'failed') {
+        next = { ...next, wizards: { ...next.wizards, [id]: {
+          ...wizard, fields: { ...wizard.fields, viewDismissed: true },
+        } } };
+      }
+    }
+    return next;
+  };
+  const current = await store.load();
+  if (settle(current) === current) return current;
+  return store.update(settle);
 }

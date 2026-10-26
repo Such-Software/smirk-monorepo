@@ -30,6 +30,7 @@ import {
   type ThorchainHandlers,
 } from '../SwapTab';
 import { byTestId, click, installMiniDom, miniDocument, type MiniElement } from './mini-dom';
+import { settlePopupForLaunch } from '../../../../extension/src/popup/launch-restore';
 
 /** Let promise chains, store writes and their re-renders run to rest. */
 async function settle(): Promise<void> {
@@ -81,6 +82,7 @@ interface Mounted {
   store: SessionStateStore;
   handedOff: SwapInFlight[];
   remount: () => void;
+  reopen: () => Promise<void>;
 }
 
 let restoreDom: (() => void) | null = null;
@@ -126,7 +128,8 @@ async function mountOnDepositStep(
   providerConfirm?: () => Promise<SwapInFlight>,
   dismissedThorCheck?: () => void,
 ): Promise<Mounted> {
-  const store = new SessionStateStore(new InMemoryStorage());
+  const storage = new InMemoryStorage();
+  let store = new SessionStateStore(storage);
   await store.update((s) => {
     s.route = { current: 'swap' };
     s.wizards[wizardId] = { step: 0, startedAt: 1, fields: { step: 2, inFlight: deposit, ...(dismissedThorCheck ? { viewDismissed: true } : {}) } };
@@ -158,7 +161,16 @@ async function mountOnDepositStep(
   await settle();
   mount();
   await settle();
-  mounted = { root, store, handedOff, remount: () => { render(null, root as unknown as Element); mount(); } };
+  mounted = { root, store, handedOff, remount: () => { render(null, root as unknown as Element); mount(); },
+    reopen: async () => {
+      render(null, root as unknown as Element); await settle(); store.destroy();
+      store = new SessionStateStore(storage);
+      await settlePopupForLaunch(store);
+      mounted!.store = store;
+      if ((await store.load()).route.current === 'swap') mount();
+      await settle();
+    },
+  };
   return mounted;
 }
 
@@ -229,7 +241,12 @@ for (const outcome of [{ state: 'failed', reason: 'expired' }, { state: 'failed'
     const leave = byTestId(m.root, outcome.state === 'pending' ? 'swap-wizard-cancel' : 'swap-status-start-another');
     assert.ok(leave); click(leave); await settle();
     assert.ok(byTestId(m.root, 'swap-provider-trocador'));
-    assert.deepEqual((await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields.inFlight, trade);
+    const closed = (await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+    if (outcome.state === 'pending') assert.deepEqual(closed.inFlight, trade);
+    else {
+      assert.equal(closed.inFlight, undefined);
+      assert.deepEqual((closed.retainedViews as Array<{ inFlight: SwapInFlight }>).map(view => view.inFlight), [trade]);
+    }
     m.remount(); await settle();
     assert.ok(byTestId(m.root, 'swap-provider-trocador'), 'persisted dismissal survives remount');
     const oldGeneration = 1;
@@ -300,4 +317,89 @@ test('dismissed THOR view never checks provider until explicit selection', async
   assert.ok(byTestId(m.root, 'swap-provider-thorchain'));
   click(byTestId(m.root, 'swap-provider-thorchain')!); await settle();
   assert.equal(checks, 1, 'explicit provider choice may check');
+});
+
+
+async function mountTrocadorStatus(trade: SwapInFlight): Promise<Mounted> {
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { confirm: () => false, setInterval, clearInterval } });
+  const current = await mountOnDepositStep(TROCADOR_WIZARD_ID, trade, () => false);
+  await current.store.update(state => {
+    const fields = state.wizards[TROCADOR_WIZARD_ID]!.fields;
+    fields.step = 3;
+    fields.trackedAt = 'https://backend-a.example/api/v1';
+  });
+  await settle();
+  return current;
+}
+
+test('expired Trocador Start another clears persisted resume, keeps history and stays at entry after relaunch/revisit', async () => {
+  const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, state: { state: 'failed', reason: 'Quote expired or provider could not complete in time.' } };
+  const current = await mountTrocadorStatus(trade);
+  const reset = byTestId(current.root, 'swap-status-start-another'); assert.ok(reset);
+  click(reset); await settle();
+  let fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.equal(fields.inFlight, undefined, 'the expired result no longer owns active resume');
+  assert.equal(fields.viewDismissed, true);
+  assert.deepEqual((fields.retainedViews as Array<{ inFlight: SwapInFlight }>).map(view => view.inFlight), [trade]);
+  assert.ok(byTestId(current.root, 'swap-provider-trocador'));
+  await current.reopen();
+  assert.equal((await current.store.load()).route.current, 'home');
+  await new RouteController(current.store).navigate('swap'); current.remount(); await settle();
+  assert.ok(byTestId(current.root, 'swap-provider-trocador'));
+  assert.equal(byTestId(current.root, 'swap-status-start-another'), null);
+  const history = byTestId(current.root, 'swap-retained-0-0'); assert.ok(history);
+  click(history); await settle();
+  fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.deepEqual(fields.inFlight, trade);
+  assert.equal(fields.trackedAt, 'https://backend-a.example/api/v1');
+  click(byTestId(current.root, 'swap-status-start-another')!); await settle();
+  click(byTestId(current.root, 'swap-provider-trocador')!); await settle();
+  fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.equal(fields.step, 0); assert.equal(fields.inFlight, undefined); assert.equal(fields.quote, undefined);
+  await new RouteController(current.store).navigate('home');
+  await new RouteController(current.store).navigate('swap'); current.remount(); await settle();
+  assert.equal(byTestId(current.root, 'swap-status-start-another'), null, 'revisiting never resurrects the old expired view');
+});
+
+test('legacy expired Trocador dismissal is persisted at real launch before revisiting Swap', async () => {
+  const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, state: { state: 'failed', reason: 'expired' } };
+  const current = await mountTrocadorStatus(trade);
+  await current.reopen();
+  let state = await current.store.load();
+  assert.equal(state.route.current, 'home');
+  assert.equal(state.wizards[TROCADOR_WIZARD_ID]!.fields.viewDismissed, true);
+  assert.deepEqual(state.wizards[TROCADOR_WIZARD_ID]!.fields.inFlight, trade);
+  await new RouteController(current.store).navigate('swap'); current.remount(); await settle();
+  assert.ok(byTestId(current.root, 'swap-provider-trocador'));
+  assert.equal(byTestId(current.root, 'swap-status-start-another'), null);
+  const history = byTestId(current.root, 'swap-retained-0-0'); assert.ok(history);
+  click(history); await settle();
+  state = await current.store.load();
+  assert.deepEqual(state.wizards[TROCADOR_WIZARD_ID]!.fields.inFlight, trade);
+  assert.ok(byTestId(current.root, 'swap-status-start-another'), 'recovery remains reachable only by explicit choice');
+});
+
+test('pending funded Trocador retains its route, deposit and backend across launch', async () => {
+  const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, depositTxid: 'public-fixture-deposit', state: { state: 'pending', reason: 'awaiting_confirmations' } };
+  const current = await mountTrocadorStatus(trade);
+  await current.reopen();
+  const state = await current.store.load();
+  assert.equal(state.route.current, 'swap');
+  assert.deepEqual(state.wizards[TROCADOR_WIZARD_ID]!.fields.inFlight, trade);
+  assert.equal(state.wizards[TROCADOR_WIZARD_ID]!.fields.trackedAt, 'https://backend-a.example/api/v1');
+  assert.ok(byTestId(current.root, 'swap-status-state'));
+});
+
+test('a stale expired-result button cannot dismiss a newer funded trade', async () => {
+  const current = await mountTrocadorStatus({ ...TROCADOR_DEPOSIT, state: { state: 'failed', reason: 'expired' } });
+  const stale = byTestId(current.root, 'swap-status-start-another'); assert.ok(stale);
+  const funded: SwapInFlight = { ...TROCADOR_DEPOSIT, id: 'new-funded-trade', depositTxid: 'public-fixture-deposit', state: { state: 'pending', reason: 'awaiting_confirmations' } };
+  await current.store.update(state => {
+    const wizard = state.wizards[TROCADOR_WIZARD_ID]!;
+    wizard.startedAt += 1; wizard.fields.inFlight = funded;
+  });
+  click(stale); await settle();
+  const fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.deepEqual(fields.inFlight, funded);
+  assert.notEqual(fields.viewDismissed, true);
 });
