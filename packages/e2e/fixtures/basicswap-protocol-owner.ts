@@ -46,7 +46,15 @@ function memoryChrome(){
  Object.assign(globalThis,{chrome:{runtime:{getURL:()=>new URL('/smirk_wasm_bg.wasm',location.href).href},storage:{local,session,onChanged:{addListener:(fn:never)=>listeners.add(fn),removeListener:(fn:never)=>listeners.delete(fn)}}}});
 }
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
-async function rejected(work:Promise<unknown>,owner:Owner,cause?:string){try{await work;}catch(error){check(error instanceof owner.ProtocolOwnerRefusal,'Unexpected owner refusal type.');if(cause)check((error as InstanceType<Owner['ProtocolOwnerRefusal']>).cause===cause,'Unexpected owner refusal cause.');return error as InstanceType<Owner['ProtocolOwnerRefusal']>;}throw new Error('Owner operation unexpectedly succeeded.');}
+async function rejected(work:Promise<unknown>,owner:Owner,cause?:string){
+ try{await work;}catch(error){
+  let matches=false;
+  try{matches=error instanceof owner.ProtocolOwnerRefusal && (!cause || error.cause===cause);}catch{}
+  if(!matches)throw error;
+  return error as InstanceType<Owner['ProtocolOwnerRefusal']>;
+ }
+ throw new Error('Owner operation unexpectedly succeeded.');
+}
 async function button(id:string,signal?:AbortSignal){await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'Foreground control unavailable.',signal);signal?.throwIfAborted();const button=document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;signal?.throwIfAborted();button.click();}
 async function db():Promise<IDBDatabase>{return await new Promise((yes,no)=>{const r=indexedDB.open(PROTOCOL_DB,1);r.onsuccess=()=>yes(r.result);r.onerror=()=>no(new Error('Fixture database unavailable.'));});}
 async function records():Promise<Map<string,string>>{const d=await db();try{return await new Promise((yes,no)=>{const t=d.transaction('records');const keys=t.objectStore('records').getAllKeys(),values=t.objectStore('records').getAll();t.oncomplete=()=>{check(keys.result.length<=16,'Fixture record bound exceeded.');yes(new Map(keys.result.map((k,i)=>[String(k),bytesToHex(sha256(values.result[i] as Uint8Array))])));};t.onabort=()=>no(new Error('Fixture record observation aborted.'));});}finally{d.close();}}

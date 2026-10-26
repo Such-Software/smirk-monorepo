@@ -960,3 +960,51 @@ test('ordinary and diagnostic BID deadlines and malformed timing refuse with joi
   await assert.rejects(f.api.__createPeer(inertPeerCapture(),()=>{spawned++;},true,{jobMs:120000}),safe);assert.equal(spawned,0);
  }finally{context.mock.timers.reset();Object.defineProperty(globalThis,'performance',descriptor);await f.close();}
 });
+
+
+async function actualRefusalExpectation(){
+ const path=fileURLToPath(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url));
+ const source=ts.createSourceFile(path,await readFile(path,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const helper=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='rejected');assert.ok(helper);
+ const ownerPath=fileURLToPath(new URL('../../extension/src/popup/protocol-owner.tsx',import.meta.url));
+ const owner=ts.createSourceFile(ownerPath,await readFile(ownerPath,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const refusal=owner.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='ProtocolOwnerRefusal');assert.ok(refusal);
+ const registry=owner.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>ts.isIdentifier(value.name)&&value.name.text==='continuationFailures'));assert.ok(registry);
+ // Isolated actual-source model; its registry cannot create a production diagnostic.
+ const contents=registry.getText(owner)+'\n'+refusal.getText(owner)+'\n'+helper.getText(source)+'\nexport {rejected};export const seed=(error,snapshot)=>continuationFailures.set(error,{snapshot});';
+ const compiled=await build({stdin:{contents,loader:'ts'},write:false,format:'esm',platform:'node'});
+ return await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
+}
+
+test('actual expected-refusal helper retains matching rejection and refuses unexpected fulfillment',async()=>{
+ const model=await actualRefusalExpectation(),owner={ProtocolOwnerRefusal:model.ProtocolOwnerRefusal};
+ const clock=new owner.ProtocolOwnerRefusal('clock');
+ assert.equal(await model.rejected(Promise.reject(clock),owner,'clock'),clock);
+ assert.equal(await model.rejected(Promise.reject(clock),owner),clock);
+ await assert.rejects(model.rejected(Promise.resolve(clock),owner,'clock'),error=>error instanceof Error&&error!==clock);
+});
+
+test('actual mismatched owner refusal preserves typed cause and private continuation diagnostic',async()=>{
+ const model=await actualRefusalExpectation(),owner={ProtocolOwnerRefusal:model.ProtocolOwnerRefusal};
+ const original=new owner.ProtocolOwnerRefusal('storage',Object.freeze({kind:'Refused',operation:1n,notWritten:null,cause:'owner live context refused'}));
+ const snapshot=Object.freeze({firstSubcause:'stage-monotonic-expired',cleanupFailed:false});model.seed(original,snapshot);
+ let caught=false;
+ try{await model.rejected(Promise.reject(original),owner,'clock');}catch(error){
+  caught=true;assert.equal(error,original);assert.equal(owner.ProtocolOwnerRefusal.continuationDiagnostic(error),snapshot);
+  assert.deepEqual(boundedOwnerRefusal(error,17),{kind:'Refused',cause:'owner live context refused',notWritten:null,elapsedMs:17});
+ }
+ assert.equal(caught,true);
+});
+
+test('actual refusal expectation preserves falsy and hostile original rejection identities',async()=>{
+ const model=await actualRefusalExpectation(),canonical={ProtocolOwnerRefusal:model.ProtocolOwnerRefusal};
+ const hostileCause=new canonical.ProtocolOwnerRefusal('storage');let causeReads=0;
+ Object.defineProperty(hostileCause,'cause',{get(){causeReads++;throw Error(canary);}});
+ let classReads=0;const hostileClass=Object.defineProperty({},'ProtocolOwnerRefusal',{get(){classReads++;throw Error(canary);}});
+ class HostileInstance{static [Symbol.hasInstance](){throw Error(canary);}}
+ for(const [original,owner]of [[undefined,canonical],[false,canonical],[null,canonical],[0,canonical],['',canonical],
+  [hostileCause,canonical],[Object.freeze({}),hostileClass],[Object.freeze({}),{ProtocolOwnerRefusal:HostileInstance}]]){
+  let caught=false;try{await model.rejected(Promise.reject(original),owner,'clock');}catch(error){caught=true;assert.equal(error,original);}assert.equal(caught,true);
+ }
+ assert.equal(causeReads,1);assert.equal(classReads,1);
+});
