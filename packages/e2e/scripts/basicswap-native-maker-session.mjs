@@ -347,7 +347,7 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal, s
     await delay(25);
    }
    if (!endpoint) throw Error('Owned Chromium CDP endpoint did not become ready');
-   browser = await chromium.connectOverCDP(endpoint, savedFile ? { noDefaults: true, timeout: 10000, artifactsDir: savedFile.directory } : { noDefaults: true, timeout: 10000 });
+   browser = await chromium.connectOverCDP(endpoint, savedFile ? { noDefaults: true, timeout: 10000, artifactsDir: savedFile.directory, isLocal: true } : { noDefaults: true, timeout: 10000 });
    const contexts = browser.contexts(); if (contexts.length !== 1) throw Error('Owned Chromium default context unavailable');
    let context=contexts[0];
    if(savedFile){

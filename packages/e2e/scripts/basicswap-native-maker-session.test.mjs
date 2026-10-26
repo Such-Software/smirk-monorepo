@@ -231,13 +231,13 @@ test('saved-file helper requires its own fresh private artifact leaf and preserv
  }finally{await rm(out,{recursive:true,force:true});}
 });
 
-test('actual connect call gives only the saved-file owner its artifact directory',async()=>{
+test('actual connect call declares the spawned saved-file browser local and leaves other callers unchanged',async()=>{
  const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let call;
  const visit=node=>{if(ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='connectOverCDP')call=node;ts.forEachChild(node,visit);};visit(source);assert.ok(call);
  const actual=new Function('chromium','endpoint','savedFile','return '+call.getText(source));
  const seen=[];const chromium={connectOverCDP:(...args)=>seen.push(args)};
  actual(chromium,'ws://127.0.0.1:3000/devtools/browser/owned',undefined);actual(chromium,'ws://127.0.0.1:3000/devtools/browser/owned',{directory:'/owned/new-case/browser-downloads'});
- assert.deepEqual(seen[0][1],{noDefaults:true,timeout:10000});assert.deepEqual(seen[1][1],{noDefaults:true,timeout:10000,artifactsDir:'/owned/new-case/browser-downloads'});
+ assert.equal(seen[0][1].noDefaults,true);assert.equal(seen[0][1].timeout,10000);assert.equal(Object.hasOwn(seen[0][1],'isLocal'),false);assert.equal(Object.hasOwn(seen[0][1],'artifactsDir'),false);assert.equal(seen[1][1].isLocal,true);assert.equal(seen[1][1].noDefaults,true);assert.equal(seen[1][1].timeout,seen[0][1].timeout);assert.equal(seen[1][1].artifactsDir,'/owned/new-case/browser-downloads');
 });
 
 async function savedWorkRetirementModel({joinTimeout=false,profileAbsent=false}={}) {
@@ -308,4 +308,14 @@ test('actual tracker joins rejected focus work without reporting cleanup failure
 });
 test('actual profile retirement waits for late focus acquisition and detached terminal after cancellation',async()=>{
  const model=await focusPageModel({hold:true});const work=model.prepare(model.page,model.controller.signal);void work.catch(()=>{});await Promise.resolve();model.controller.abort();let done=false;const closed=model.retire(true).then(value=>{done=true;return value;});await Promise.resolve();assert.equal(done,false);model.release();await assert.rejects(work);assert.equal((await closed).state,'absent');assert.deepEqual(model.saved.retirementFailures,[]);
+});
+
+test('installed upload routing keeps real pathname for local browser and serializes only remote payloads',async()=>{
+ const {createRequire}=await import('node:module');const {dirname,resolve}=await import('node:path');const require=createRequire(import.meta.url);
+ const root=dirname(require.resolve('playwright-core/package.json'));const source=await readFile(resolve(root,'lib/coreBundle.js'),'utf8');
+ const start=source.indexOf('async function prepareFilesForUpload(');assert.ok(start>=0);const end=source.indexOf('\n}',start)+2;assert.ok(end>start);
+ let reads=0;const actual=new Function('import_path12','assert','filesExceedUploadLimit','import_fs13','mime4',source.slice(start,end)+';return prepareFilesForUpload;')({default:{isAbsolute:value=>value.startsWith('/'),resolve:value=>value,basename:value=>value.split('/').at(-1)}},assert,async()=>false,{default:{promises:{readFile:async()=>{reads++;return Buffer.from('public inert bytes');},stat:async()=>({mtimeMs:1})}}},{getType:()=>null});
+ const path='/owned/new-case/saved-recovery.smkr',params={localPaths:[path]},frame=local=>({attribution:{playwright:{options:{isClientCollocatedWithServer:true}}},_page:{browserContext:{_browser:{_isBrowserCollocatedWithServer:local}}}});
+ const local=await actual(frame(true),params);assert.deepEqual(local.localPaths,[path]);assert.equal(local.filePayloads,undefined);assert.equal(reads,0);
+ const remote=await actual(frame(false),params);assert.equal(remote.localPaths,undefined);assert.equal(remote.filePayloads[0].name,'saved-recovery.smkr');assert.equal(reads,1);
 });
