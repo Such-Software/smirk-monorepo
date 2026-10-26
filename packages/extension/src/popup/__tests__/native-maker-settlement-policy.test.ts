@@ -70,3 +70,43 @@ test('the final public context predicate rejects any intervening revision or cas
  for(const change of [{revision:5},{scopeKey:'other'},{session32:h(6)},{graphDigest32:h(6)},{capsuleDigest32:h(6)},{checkpointDigest32:h(6)},{checkpointRevision:'8'},{unsignedLockTxid:h(6)}])
   assert.throws(()=>assertMakerSettlementContext(context,{...context,...change}),denied);
 });
+
+import {currentFirstNativeLeaderAdmission,firstNativeLeaderClientSourceIdentity,validateFirstNativeLeaderAdmission,assertFirstNativeLeaderPlan,nativeLeaderApprovalCommitment} from '../../../../core/src/internal/native-first-leader-admission';
+import {assertFirstMakerConstraints,assertFirstMakerFundingCaps} from '../native-maker-settlement-policy';
+function firstPolicyData(){return{schema:1,purpose:'first-native-ltc-leader',campaign32:h(1),case32:h(2),allocationDigest32:h(3),walletFingerprint:h(4),extensionId:'a'.repeat(32),surface:'persistent-browser-mv3',
+ ltcAllocationAtoms:'203100',wowAllocationAtoms:'50000000100',proposal:{protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'900',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000',deadline:'2000000000',message_nets:'nostr'},
+ relayUrls:['wss://relay.example.invalid/'],discoveryRecipient33:'02'+'11'.repeat(32),backend:{url:'https://backend.example.invalid/api/v1',dialect:'namespaced',identity32:h(5)},
+ source:{sourceCommit40:'1'.repeat(40),nativeInputsDigest32:h(6),productWasmDigest32:h(7),productGlueDigest32:h(8),walletWasmDigest32:h(9),algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'},clientSourceCommit40:'2'.repeat(40),
+ fees:{fundingAtoms:'100',successAtoms:'1000',refundAtoms:'101000',refundSpendAtoms:'101000',wowSweepAtoms:'100'}};}
+test('real-maker policy remains unavailable without full source provenance and pure validation grants nothing',()=>{
+ assert.equal(firstNativeLeaderClientSourceIdentity(),null);assert.throws(()=>currentFirstNativeLeaderAdmission());
+ const input=firstPolicyData(),policy=validateFirstNativeLeaderAdmission(input);assert(Object.isFrozen(policy));assert(Object.isFrozen(policy.proposal));
+ assertFirstMakerConstraints(policy,policy.proposal,policy.backend.url,policy.backend.dialect,policy.relayUrls,policy.walletFingerprint,Number(policy.proposal.deadline));
+ assert.throws(()=>assertMakerInitialFundingAdmission());
+ for(const changed of [{...input,approval:true},{...input,fees:{...input.fees,refundAtoms:'100999'}},{...input,ltcAllocationAtoms:'203099'},
+   {...input,proposal:{...input.proposal,lock_value:'7680'}},{...input,proposal:{...input.proposal,message_nets:'smsg'}},
+   {...input,proposal:{...input.proposal,min_bid_amount:'100001'}}])assert.throws(()=>validateFirstNativeLeaderAdmission(changed));
+ let reads=0;assert.throws(()=>validateFirstNativeLeaderAdmission({...input,get source(){reads++;throw Error('PRIVATE_CANARY');}}));assert.equal(reads,0);
+ const altered={...policy.proposal,amount_to:'50000000001'};assert.throws(()=>assertFirstMakerConstraints(policy,altered,policy.backend.url,policy.backend.dialect,policy.relayUrls,policy.walletFingerprint,2000000000));
+ for(const [url,dialect,relays,wallet,until] of [[policy.backend.url,'flat',policy.relayUrls,policy.walletFingerprint,2000000000],['https://other.invalid/',policy.backend.dialect,policy.relayUrls,policy.walletFingerprint,2000000000],[policy.backend.url,policy.backend.dialect,['wss://other.invalid/'],policy.walletFingerprint,2000000000],[policy.backend.url,policy.backend.dialect,policy.relayUrls,h(10),2000000000],[policy.backend.url,policy.backend.dialect,policy.relayUrls,policy.walletFingerprint,2000000001]] as const)
+  assert.throws(()=>assertFirstMakerConstraints(policy,policy.proposal,url,dialect,relays,wallet,until));
+});
+test('actual lock amount reserves a conservative combined recovery bound separately from fee rates',()=>{
+ const policy=validateFirstNativeLeaderAdmission(firstPolicyData());
+ assertFirstNativeLeaderPlan(policy,{amountAtoms:'101000',feeAtoms:'100'});assertFirstMakerFundingCaps(policy,'101000','100','100');
+ for(const plan of [{amountAtoms:'101001',feeAtoms:'100'},{amountAtoms:'101000',feeAtoms:'101'}])assert.throws(()=>assertFirstNativeLeaderPlan(policy,plan));
+ assert.throws(()=>assertFirstMakerFundingCaps(policy,'101000','101'));assert.throws(()=>assertFirstMakerFundingCaps(policy,'101000','100','101'));
+ assert.throws(()=>assertFirstNativeLeaderPlan({...policy,fees:{...policy.fees,refundSpendAtoms:'100999'}},{amountAtoms:'101000',feeAtoms:'100'}));
+ const same=nativeLeaderApprovalCommitment(h(1),h(2),policy.proposal);assert.equal(same,nativeLeaderApprovalCommitment(h(1),h(2),{...policy.proposal}));
+ assert.notEqual(same,nativeLeaderApprovalCommitment(h(1),h(2),{...policy.proposal,amount_to:'50000000001'}));
+});
+
+test('actual compiled client getter is unavailable absent producer and recognizes only fixed full source metadata',async()=>{
+ const {build}=await import('esbuild'),{fileURLToPath}=await import('node:url');
+ for(const value of [undefined,null,'display-short','0'.repeat(40),'A'.repeat(40),'2'.repeat(40)]){
+  const result=await build({entryPoints:[fileURLToPath(new URL('../../../../core/dist/internal/native-first-leader-admission.js',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',
+   ...(value===undefined?{}:{define:{'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__':JSON.stringify(value)}})});
+  const entry=result.outputFiles[0];assert(entry);const module=await import('data:text/javascript;base64,'+Buffer.from(entry.contents).toString('base64'));
+  assert.equal(module.firstNativeLeaderClientSourceIdentity(),value==='2'.repeat(40)?value:null);assert.throws(()=>module.currentFirstNativeLeaderAdmission());
+ }
+});

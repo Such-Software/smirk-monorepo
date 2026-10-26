@@ -12,7 +12,7 @@ import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity} from '../protocol-owner';
+import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -493,7 +493,7 @@ async function privateFundingControllerMethods() {
  const owned=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ownedSettlement');assert(owned);
  const actions=new Map<string,ts.Node>();const visit=(node:ts.Node)=>{if(ts.isPropertyAssignment(node)&&['fundLock','verifyReadyBackupFile'].includes(node.name.getText(ast))&&ts.isArrowFunction(node.initializer)&&ts.isCallExpression(node.initializer.body)){const work=node.initializer.body.arguments[0];assert(work&&ts.isArrowFunction(work));actions.set(node.name.getText(ast),work);}ts.forEachChild(node,visit);};visit(owned);
  const compile=async(name:string)=>{const work=actions.get(name);assert(work);return(await import('esbuild')).transform('const operation='+work.getText(ast)+';', {loader:'ts',format:'esm',target:'node22'});};
- return{async funding(){return new Function('original','assertMakerInitialFundingAdmission',(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup;'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
+ return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap();'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup;'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
 }
 test('funding continuity fixed initial maker path refuses before source prompts or signing',async()=>{
  const helper=await privateFundingControllerMethods(),factory=await helper.funding();const {assertMakerInitialFundingAdmission,NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy');
@@ -576,4 +576,33 @@ test('fixed synthetic maker refuses closed source before observing wallet or cre
  const primary=Object.freeze({});let touched=0;
  const actual=new Function('currentNativeLeaderFundingQualification','walletKeystore',code+';return createSyntheticLeaderQualificationMaker;')(()=>{throw primary;},{getUnlocked(){touched++;throw Error('Unexpected wallet observation');}});
  await assert.rejects(actual({}, {}, [], '',new AbortController().signal),error=>error===primary);assert.equal(touched,0);
+});
+
+test('fixed real-maker default refuses before foreground password storage or native construction',async()=>{
+ const before=body.childNodes.length;await assert.rejects(createFirstNativeLeaderMaker(new AbortController().signal));assert.equal(body.childNodes.length,before);assert.equal(outbound,0);
+});
+/** Private dialog lifetime model. No source, persistent MV3 surface or enrollment is minted. */
+async function firstPasswordLifetimeModel(){
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='confirmFirstMakerPassword');assert(node);
+ const transformed=ts.transform(node,[context=>root=>{const visit=(n:ts.Node):ts.VisitResult<ts.Node>=>{if(ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(n.arguments[0]?.getText(source),"'./operation-password-dialog'");return ts.factory.createCallExpression(ts.factory.createIdentifier('loadDialog'),undefined,[]);}return ts.visitEachChild(n,visit,context);};return ts.visitNode(root,visit) as ts.FunctionDeclaration;}]);
+ const code=ts.transpileModule(ts.createPrinter().printNode(ts.EmitHint.Unspecified,transformed.transformed[0]!,source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;transformed.dispose();
+ let finish!:(ref:object)=>void,verify!:(password:string)=>Promise<void>,cancel!:(error:unknown)=>void,ready!:()=>void,revoked=0,active=true,dialogCalls=0;const entered=new Promise<void>(r=>{ready=r;}),held=new Promise<object>(r=>{finish=r;}),pending=new Set<Promise<unknown>>(),policy={},wallet={},controller=new AbortController();
+ const session={wallet,controller,foregroundEpoch:{capture:()=>({signal:controller.signal,assertCurrent(){if(!active)throw false;}})},checkOwner(){if(!active)throw false;},trackTerminal(p:Promise<unknown>){pending.add(p);}};
+ const values={loadDialog:async()=>({promptOperationPassword:(_message:string,callback:typeof verify)=>{dialogCalls++;verify=callback;ready();return new Promise<void>((_yes,no)=>{cancel=no;});}}),walletKeystore:{captureFirstNativeLeaderEnrollment:()=>held},WalletKeystore:{revokeFirstNativeLeaderEnrollment(){revoked++;},assertFirstNativeLeaderEnrollment:()=>policy},ProtocolOwnerRefusal,fail:(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);}};
+ const run=new Function(...Object.keys(values),code+';return confirmFirstMakerPassword;')(...Object.values(values));
+ return{run:()=>run(session,policy),entered,start:()=>verify('inert-password'),cancel(error:unknown){active=false;cancel(error);},finish,revoked:()=>revoked,pending,dialogs:()=>dialogCalls};
+}
+test('actual password continuation owns late verification and revokes it before exposing a canceled dialog',async()=>{
+ for(const primary of [undefined,false,null]){const f=await firstPasswordLifetimeModel(),work=f.run();void work.catch(()=>{});await f.entered;const verify=f.start();void verify.catch(()=>{});assert.equal(f.pending.size,1);f.cancel(primary);let done=false;void work.finally(()=>{done=true;}).catch(()=>{});await Promise.resolve();assert.equal(done,false);f.finish({});await assert.rejects(work,error=>error===primary);await assert.rejects(verify);assert(f.revoked()>0);assert.equal(f.dialogs(),1);}
+});
+
+test('actual journal failure retirement keeps falsy primary and attempts all cleanup before held drain',async()=>{
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='retireJournalInitialization');assert(node);
+ const code=ts.transpileModule(node.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ for(const primary of [undefined,false,null])for(const hasLife of [false,true]){
+  const events:string[]=[];let release!:()=>void;const held=new Promise<void>(r=>{release=r;}),session={controller:new AbortController(),dispose(){events.push('dispose');throw false;},async drain(){events.push('drain');await held;}},life={async close(){events.push('life');await held;}};
+  const run=new Function('firstMakerCases','WalletKeystore',code+';return retireJournalInitialization;')(new WeakMap([[session,{enrollment:{}}]]),{revokeFirstNativeLeaderEnrollment(){events.push('revoke');}});
+  let done=false;const work=run(session,hasLife?life:undefined,()=>{events.push('detach');throw undefined;},primary);const refused=assert.rejects(work,(error:unknown)=>error instanceof AggregateError&&error.errors[0]===primary&&error.errors.includes(false)&&error.errors.includes(undefined)).then(()=>{done=true;});
+  await Promise.resolve();assert.equal(done,false);assert(events.includes('revoke'));assert(events.includes('detach'));assert(events.includes('dispose'));assert(events.includes(hasLife?'life':'drain'));release();await refused;
+ }
 });

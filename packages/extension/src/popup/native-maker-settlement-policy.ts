@@ -1,3 +1,4 @@
+import type { FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 /** Public calculations and closed request parsing. These values grant no execution authority. */
 import { validateSettlementPolicy } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapSettlementMetadata, NativeSwapSettlementRequest } from '@smirk/ui';
@@ -116,4 +117,21 @@ export function makerSettlementContext(scopeKey:string,revision:number,metadata:
 export function assertMakerSettlementContext(expected:MakerSettlementViewContext,current:MakerSettlementViewContext):void {
   const a=makerSettlementViewContext(expected),b=makerSettlementViewContext(current);
   for(const key of contextKeys)if(a[key as keyof MakerSettlementViewContext]!==b[key as keyof MakerSettlementViewContext])return refuse('context');
+}
+
+/** Exact public constraints only. The original controller and Core retain authority. */
+export function assertFirstMakerConstraints(policy:Readonly<FirstNativeLeaderAdmission>,proposal:unknown,backendUrl:string,dialect:string,
+  relayUrls:readonly string[],walletFingerprint:string,ownerDeadline:number):void {
+  const terms=data(proposal,Object.keys(policy.proposal),'request');
+  if(Object.keys(policy.proposal).some(key=>terms[key]!==policy.proposal[key as keyof typeof policy.proposal])
+    ||backendUrl!==policy.backend.url||dialect!==policy.backend.dialect||walletFingerprint!==policy.walletFingerprint
+    ||ownerDeadline!==Number(policy.proposal.deadline)||relayUrls.length!==policy.relayUrls.length
+    ||relayUrls.some((url,i)=>url!==policy.relayUrls[i]))refuse('context');
+}
+export function assertFirstMakerFundingCaps(policy:Readonly<FirstNativeLeaderAdmission>,amountAtoms:string,feeAtoms:string,wowMaximum?:string):void {
+  const lock=positive(amountAtoms,'cap'),fee=positive(feeAtoms,'cap');
+  if(amountAtoms!==policy.proposal.amount_from||fee>BigInt(policy.fees.fundingAtoms)
+    ||BigInt(policy.fees.refundAtoms)<lock||BigInt(policy.fees.refundSpendAtoms)<lock
+    ||BigInt(policy.ltcAllocationAtoms)<lock+BigInt(policy.fees.fundingAtoms)+BigInt(policy.fees.successAtoms)+lock
+    ||wowMaximum!==undefined&&wowMaximum!==policy.fees.wowSweepAtoms)refuse('cap');
 }

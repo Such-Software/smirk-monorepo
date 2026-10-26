@@ -1,3 +1,4 @@
+import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, assertFirstNativeLeaderPlan, type FirstNativeLeaderAdmission } from '../../internal/native-first-leader-admission';
 import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
@@ -11,7 +12,7 @@ import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
 import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
-import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type SyntheticLeaderCreation } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
@@ -545,6 +546,55 @@ interface SettlementHostState {
   backupAbort?: () => void;
 }
 const settlementHosts = new WeakMap<NativeSettlementHost, SettlementHostState>();
+interface FirstNativeLeaderOriginal {
+  readonly enrollment:FirstNativeLeaderEnrollment;readonly wallet:UnlockedWallet;readonly parent:State;
+  readonly policy:Readonly<FirstNativeLeaderAdmission>;readonly descriptor:Readonly<Record<string,unknown>>;
+  readonly source:NativeSettlementBackupBundle['source'];continuity?:FundingContinuityState;
+}
+const firstNativeLeaderOriginals=new WeakMap<State,FirstNativeLeaderOriginal>();
+const firstNativeLeaderHosts=new WeakMap<SettlementHostState,FirstNativeLeaderOriginal>();
+/** Only an initialized actual original host can bind a password-verified enrollment. */
+export function bindFirstNativeLeaderOriginal(host:ProtocolBridgeHost,enrollment:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,
+  descriptor:unknown,source:NativeSettlementBackupBundle['source']):void {
+  const parent=owner(host);
+  if(parent.stopped||parent.leader||parent.follower||!parent.grant||firstNativeLeaderOriginals.has(parent)
+    ||!parent.committedDigest||!parent.readbackDigest||!sameBytes(parent.committedDigest,parent.readbackDigest))throw refused();
+  parent.supervisor.checkLive(parent.grant);parent.admission.assertCurrent();
+  const policy=WalletKeystore.assertFirstNativeLeaderEnrollment(enrollment,wallet,parent.admission.signal);
+  const v=Object.freeze({...settlementObject(descriptor,['schema','kdfVersion','codec','network','role','direction','walletScope32','approvalID32','approvalCommitment32','backendIdentity32','storeNamespace32'])});
+  const sourceCopy=Object.freeze({...settlementObject(source,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId'])}) as unknown as NativeSettlementBackupBundle['source'];
+  const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),new Uint8Array([1]))));
+  if(v.schema!==1||v.kdfVersion!==1||v.codec!=='owned-offer-v2'||v.network!=='mainnet'||v.role!=='leader'||v.direction!=='ltc-for-wow'
+    ||parent.deadline!==BigInt(policy.proposal.deadline)||v.walletScope32!==scope||v.storeNamespace32!==bytesToHex(parent.namespace)||v.backendIdentity32!==policy.backend.identity32
+    ||v.approvalCommitment32!==nativeLeaderApprovalCommitment(scope,settlementHash(v.approvalID32),policy.proposal)
+    ||canonicalJson(sourceCopy)!==canonicalJson(policy.source)||api.getBaseUrl()!==policy.backend.url||api.getWalletApiStyle()!==policy.backend.dialect)throw refused();
+  WalletKeystore.bindFirstNativeLeaderOriginal(enrollment,wallet,parent.admission.signal,parent);
+  firstNativeLeaderOriginals.set(parent,{enrollment,wallet,parent,policy,descriptor:Object.freeze({...v}),source:sourceCopy});
+}
+/** Read-only original association check; no permit, profile or funding data is returned. */
+export function assertFirstNativeLeaderOriginal(host:ProtocolBridgeHost,enrollment:FirstNativeLeaderEnrollment,wallet:UnlockedWallet):void {
+  const parent=owner(host),saved=firstNativeLeaderOriginals.get(parent);
+  if(!saved||saved.enrollment!==enrollment||saved.wallet!==wallet||parent.stopped)throw refused();
+  parent.admission.assertCurrent();
+  if(WalletKeystore.assertFirstNativeLeaderEnrollment(enrollment,wallet,parent.admission.signal)!==saved.policy
+    ||currentFirstNativeLeaderAdmission()!==saved.policy||api.getBaseUrl()!==saved.policy.backend.url||api.getWalletApiStyle()!==saved.policy.backend.dialect)throw refused();
+}
+/** The actual descendant registry, never a descriptor, supplies the parent association. */
+export function claimFirstNativeLeaderHost(host:NativeSettlementHost,enrollment:FirstNativeLeaderEnrollment):void {
+  const state=settlementOwner(host),original=state.original,terms=original?.leader?.trade;
+  const saved=original?.leader?firstNativeLeaderOriginals.get(original.leader.parent):undefined;
+  if(!saved||!original||!terms||saved.enrollment!==enrollment||saved.wallet!==state.wallet||terms.wallet!==saved.wallet
+    ||state.completed||firstNativeLeaderHosts.has(state)||!original.createdPlan||!original.reservation
+    ||bytesToHex(original.leader!.approval)!==saved.descriptor.approvalCommitment32
+    ||original.createdPlan.feeRate!==Number(saved.policy.proposal.fee_from)/1000
+    ||state.descriptor.backendIdentity32!==saved.descriptor.backendIdentity32
+    ||canonicalJson(JSON.parse(validateRecoveryDescriptor(state.descriptor.recoveryDescriptorJson).ownerDescriptorJson))!==canonicalJson(saved.descriptor))throw refused();
+  assertFirstNativeLeaderPlan(saved.policy,original.createdPlan);
+  if(canonicalJson(state.relayUrls)!==canonicalJson(saved.policy.relayUrls)
+    ||validateSettlementPolicy(state.descriptor.policyJson).wowMaxFee!==saved.policy.fees.wowSweepAtoms)throw refused();
+  WalletKeystore.claimFirstNativeLeaderHost(enrollment,state.wallet,saved.parent,state);
+  firstNativeLeaderHosts.set(state,saved);
+}
 const syntheticLeaderHosts=new WeakMap<NativeSettlementHost,{creation:SyntheticLeaderCreation;continuity?:FundingContinuityState}>();
 /** Actual Core host registration must precede this private source qualification claim. */
 export function claimSyntheticLeaderQualificationHost(host:NativeSettlementHost,creation:SyntheticLeaderCreation):void {
@@ -1414,9 +1464,22 @@ function assertInitialFundingRelease(saved:FundingContinuityState):void {
     qualified.continuity=saved;return;
   }
 
+  const real=firstNativeLeaderHosts.get(saved.state);
+  if(real){
+    const original=saved.state.original;
+    const policy=WalletKeystore.assertFirstNativeLeaderHost(real.enrollment,saved.state.wallet,real.parent,saved.state);
+    if(policy!==real.policy||currentFirstNativeLeaderAdmission()!==policy||!original?.createdPlan
+      ||firstNativeLeaderOriginals.get(original.leader!.parent)!==real||canonicalJson(saved.facts.stamp.source)!==canonicalJson(real.source)
+      ||api.getBaseUrl()!==policy.backend.url||api.getWalletApiStyle()!==policy.backend.dialect
+      ||saved.state.descriptor.backendIdentity32!==policy.backend.identity32)throw refused();
+    assertFirstNativeLeaderPlan(policy,original.createdPlan);
+    if(real.continuity){if(real.continuity!==saved)throw refused();WalletKeystore.assertFirstNativeLeaderFunding(real.enrollment,saved.state.wallet,real.parent,saved.state,saved);}
+    else{WalletKeystore.consumeFirstNativeLeaderFunding(real.enrollment,saved.state.wallet,real.parent,saved.state,saved);real.continuity=saved;}
+  }
   const surface=saved.facts.file.flow?readyBackupFilePlatform(saved.facts.file.flow):null;
   if(!initialFundingReleases.some(row=>row.schema===saved.facts.schema&&row.algorithm===saved.facts.stamp.source.algorithmId
     &&row.sourceDigest32===saved.facts.stamp.sourceDigest&&row.surface===surface)){const error=refused();initialFundingReleaseDenials.add(error);throw error;}
+  if(!real||surface!=='browser')throw refused();
 }
 function fundingContinuityOwner(saved:FundingContinuityState,action=false):void {
   const {state,facts}=saved,original=state.original,terms=original?.leader?.trade;

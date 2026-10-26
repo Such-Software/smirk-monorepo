@@ -1325,6 +1325,7 @@ export class WalletLtcSpendGate {
     if (failure) throw failure;
   }
   async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+    const firstCaseRequired=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
     const authority = storageAuthority(this.storage);
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet), fingerprint = codec.fingerprint;
     const profile = await lock(PROFILE_LOCK, 'shared', signal, false);
@@ -1363,7 +1364,7 @@ export class WalletLtcSpendGate {
       current();
       const key = ltcLedgerLatchKey(fingerprint), p = await presence(this.storage, key);
       current();
-      const required = p.present || requiredProfiles.has(key);
+      const required = firstCaseRequired || p.present || requiredProfiles.has(key);
       if (required) {
         requiredProfiles.add(key);
         if (authority !== 'persistent') return fail('persistent_storage_required');
@@ -1468,25 +1469,33 @@ export class WalletLtcSpendGate {
     }
   }
   async install(wallet: UnlockedWallet): Promise<void> {
-    const synthetic=!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
-    if (synthetic) {
-      try {WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}
-      catch {return fail('installation_closed');}
+    const firstCase=WalletKeystore.firstNativeLeaderRequiresLedger(wallet),synthetic=!firstCase&&!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+    if(firstCase)WalletKeystore.consumeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
+    else if(synthetic){try{WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}catch{return fail('installation_closed');}}
+    try{
+      await this.installOwned(wallet,firstCase);
+      if(firstCase)WalletKeystore.completeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
+    }catch(error){
+      if(firstCase)WalletKeystore.revokeFirstNativeLeaderWallet(wallet);
+      if(synthetic)WalletKeystore.revokeSyntheticLeaderQualification(wallet);
+      throw error;
     }
-    try{await this.installOwned(wallet);}catch(error){if(synthetic)WalletKeystore.revokeSyntheticLeaderQualification(wallet);throw error;}
   }
-  private async installOwned(wallet:UnlockedWallet):Promise<void> {
+  private async installOwned(wallet:UnlockedWallet,firstCase=false):Promise<void> {
+    const checkEnrollment=()=>{if(firstCase)WalletKeystore.assertFirstNativeLeaderInstallation(wallet,this.owner,this.storage);};checkEnrollment();
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.mnemonic && !wallet.seed)
       return fail('enrollment_password_unlock_required');
-    const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);
+    const codec = await this.owner.captureLtcLedgerCodec(wallet);checkEnrollment();
+    const current=()=>{codec.assertCurrent();checkEnrollment();};
+    const signal=firstCase?WalletKeystore.firstNativeLeaderInstallationSignal(wallet,this.owner,this.storage):this.owner.captureSessionSignal(wallet);
     const transition = await lock(PROFILE_LOCK, 'exclusive', signal, true);
     let database: Database | undefined, bookPermit: object | undefined,primary:unknown,caught=false;
     try {
-      codec.assertCurrent();
+      current();
       if (WalletKeystore.ltcSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
       const key = ltcLedgerLatchKey(codec.fingerprint), prior = await presence(this.storage, key);
-      codec.assertCurrent();
+      current();
       if (prior.present || requiredProfiles.has(key))
         return fail('enrollment_already_required');
       const marker: Latch = {
@@ -1496,36 +1505,36 @@ export class WalletLtcSpendGate {
       bookInstallationGrants.set(bookPermit, {
         storage: this.storage, fingerprint: codec.fingerprint, owner: this.owner, wallet, transition,
         assertCurrent: () => {
-          codec.assertCurrent();
+          current();
           if (WalletKeystore.ltcSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
         },
       });
       await prepareLtcBookInstallation(this.storage, codec.fingerprint, bookPermit);
-      codec.assertCurrent();
+      current();
       requiredProfiles.add(key);
-      await this.storage.set(key, marker);
-      codec.assertCurrent();
-      const written = await presence(this.storage, key);
+      current();await this.storage.set(key, marker);
+      current();
+      const written = await presence(this.storage, key);current();
       if (!written.present || !sameNativeBackupStorageRecord(written.value, {...marker}))
         return fail('enrollment_readback');
-      database = await Database.open(signal);
-      codec.assertCurrent();
-      if (await database.read(codec.namespace))
-        return fail('unexpected_ledger');
+      current();database = await Database.open(signal);
+      current();
+      const existing=await database.read(codec.namespace);current();
+      if (existing) return fail('unexpected_ledger');
       const state: WalletLtcLedgerSnapshot = {
         schema: 1, namespace: codec.namespace, genesis: marker.genesis, revision: 0, fence: randomID(), operations: []
       };
       const sealed = codec.seal(state);
       await database.write(codec.namespace, null, sealed);
-      codec.assertCurrent();
-      const readback = await database.read(codec.namespace);
+      current();
+      const readback = await database.read(codec.namespace);current();
       if (!readback || envelopeDigest(readback) !== envelopeDigest(sealed))
         return fail('exact_readback_required');
       codec.open(readback);
       marker.state = 'Enrolled';
-      await this.storage.set(key, marker);
-      codec.assertCurrent();
-      const done = await presence(this.storage, key);
+      current();await this.storage.set(key, marker);
+      current();
+      const done = await presence(this.storage, key);current();
       if (!done.present || !sameNativeBackupStorageRecord(done.value, {...marker}))
         return fail('enrollment_readback');
     } catch(error){caught=true;primary=error;}

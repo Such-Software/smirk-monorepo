@@ -74,6 +74,7 @@ test('serialize -> storage-mangle -> revive restores Uint8Array key material', (
 test('revive self-heals a legacy numeric-object cache (no __u8 marker)', () => {
   // A pre-fix cache stored the raw Uint8Array, which chrome flattened to {0:..}.
   const broken = throughStorage(fakeKeys()) as Record<string, { privateKey: unknown }>;
+  assert.ok(broken.btc);
   assert.ok(!(broken.btc.privateKey instanceof Uint8Array)); // precondition: mangled
   const revived = reviveForSessionCache(broken) as ReturnType<typeof fakeKeys>;
   assert.ok(revived.btc.privateKey instanceof Uint8Array);
@@ -594,4 +595,60 @@ test('canceled actual synthetic creation retains partial encrypted target but ca
  const f=await syntheticCreationModel(),storage=new f.Area(),owner=new f.Actual(storage),signal=new AbortController(),held=f.hold();
  const work=owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal);await held.ready;signal.abort();held.release();await assert.rejects(work);
  assert(storage.value);assert.equal(owner.cached,null);assert.equal(f.cleared(),1);assert.equal(storage.listeners.size,0);
+});
+
+import {FirstNativeLeaderRefusal} from '../internal/native-first-leader-admission';
+test('real-case enrollment defaults closed before password custody or storage observation',async()=>{
+ const owner=new WalletKeystore(new InMemoryStorage());let reads=0;
+ owner.getUnlocked=()=>{reads++;throw Error('PRIVATE_CANARY');};
+ await assert.rejects(owner.captureFirstNativeLeaderEnrollment('',new AbortController().signal),error=>error instanceof FirstNativeLeaderRefusal&&error.cause==='closed');assert.equal(reads,0);
+ assert.throws(()=>WalletKeystore.assertFirstNativeLeaderEnrollment({type:'first-native-leader-enrollment'},{} as never));
+});
+/** Actual private enrollment/verification bodies with inert surface/storage and RAM-only unlock stand-in. */
+async function firstEnrollmentModel(){
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('keystore.ts',await(await import('node:fs/promises')).readFile(new URL('../keystore.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const declaration=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='WalletKeystore');assert(declaration&&ts.isClassDeclaration(declaration));
+ const names=['captureFirstNativeLeaderEnrollment','verifyPassword','assertFirstNativeLeaderEnrollment','consumeFirstNativeLeaderInstallation','assertFirstNativeLeaderInstallation','firstNativeLeaderInstallationSignal','completeFirstNativeLeaderInstallation','bindFirstNativeLeaderOriginal','claimFirstNativeLeaderHost','assertFirstNativeLeaderHost','consumeFirstNativeLeaderFunding','assertFirstNativeLeaderFunding','revokeFirstNativeLeaderEnrollment'];
+ const methods=names.map(name=>{const node=declaration.members.find(n=>n.name?.getText(source)===name);assert(node);return node.getText(source);}).join('\n');
+ const functions=['revokeFirstNativeLeaderEnrollment','firstNativeLeaderCurrent'].map(name=>{const node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(source);}).join('\n');
+ const code=ts.transpileModule(functions+'\nclass WalletKeystore {lockGeneration=0;sessionResources=new AbortController();syntheticLeaderOrigin=false;constructor(storage,wallet){this.storage=storage;this.cached=wallet;}getUnlocked(){return this.cached;}assertUnlockedWallet(wallet){if(this.cached!==wallet||this.sessionResources.signal.aborted)throw new FirstNativeLeaderRefusal("wallet");}async loadKeystore(){return this.storage.value;}'+methods+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ class Area{value={fingerprint:'1'.repeat(64),encrypted:'ciphertext'};listeners=new Set<(key:string)=>void>();subscribe(fn:(key:string)=>void){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}}
+ const policy=Object.freeze({walletFingerprint:'1'.repeat(64)}),wallet={fingerprint:policy.walletFingerprint},storage=new Area(),owners=new WeakMap(),enrollments=new WeakMap(),wallets=new WeakMap();
+ let hold:Promise<void>|undefined,enter:(()=>void)|undefined,unlockFailure=false,cleared=0,wall=1000,mono=100;
+ const values={FirstNativeLeaderRefusal,currentFirstNativeLeaderAdmission:()=>policy,firstNativeLeaderSurface:()=>{},firstNativeLeaderEnrollments:enrollments,firstNativeLeaderWallets:wallets,firstNativeLeaderAttempts:new WeakSet(),syntheticLeaderWallets:new WeakMap(),ltcWalletOwners:owners,KEYSTORE_KEY:'keystore',bytesToHex:(value:Uint8Array)=>Buffer.from(value).toString('hex'),sha256:(await import('@noble/hashes/sha256')).sha256,canonicalJson:JSON.stringify,unlockKeystore:async()=>{enter?.();await hold;if(unlockFailure)throw new FirstNativeLeaderRefusal('wallet');return{};},clearUnlockedWallet:()=>{cleared++;},WalletLockedError:Error,Date:{now:()=>wall},performance:{now:()=>mono}};
+ const Actual=new Function(...Object.keys(values),code+';return WalletKeystore;')(...Object.values(values)),owner=new Actual(storage,wallet);owners.set(wallet,owner);
+ return{Actual,owner,wallet,storage,policy,cleared:()=>cleared,now(value:number){wall=value;mono=value;},wrong(){unlockFailure=true;},hold(){let release!:()=>void,announce!:()=>void;hold=new Promise<void>(r=>{release=r;});const ready=new Promise<void>(r=>{announce=r;});enter=announce;return{release,ready};}};
+}
+test('actual enrollment bodies keep install original host and first funding consumption separate and one-use',async()=>{
+ const f=await firstEnrollmentModel(),signal=new AbortController(),ref=await f.owner.captureFirstNativeLeaderEnrollment('inert-password',signal.signal),parent={},host={},attempt={};
+ assert.equal(f.cleared(),1);assert.equal(f.Actual.assertFirstNativeLeaderEnrollment(ref,f.wallet,signal.signal),f.policy);
+ assert.throws(()=>f.Actual.assertFirstNativeLeaderEnrollment({...ref},f.wallet));assert.throws(()=>f.Actual.assertFirstNativeLeaderEnrollment(ref,{...f.wallet}));assert.throws(()=>f.Actual.assertFirstNativeLeaderEnrollment(ref,f.wallet,new AbortController().signal));
+ assert.throws(()=>f.Actual.bindFirstNativeLeaderOriginal(ref,f.wallet,signal.signal,parent));f.Actual.consumeFirstNativeLeaderInstallation(f.wallet,f.owner,f.storage);
+ assert.throws(()=>f.Actual.consumeFirstNativeLeaderInstallation(f.wallet,f.owner,f.storage));f.Actual.completeFirstNativeLeaderInstallation(f.wallet,f.owner,f.storage);
+ f.Actual.bindFirstNativeLeaderOriginal(ref,f.wallet,signal.signal,parent);assert.throws(()=>f.Actual.bindFirstNativeLeaderOriginal(ref,f.wallet,signal.signal,{}));
+ f.Actual.claimFirstNativeLeaderHost(ref,f.wallet,parent,host);assert.throws(()=>f.Actual.claimFirstNativeLeaderHost(ref,f.wallet,parent,{}));
+ f.Actual.consumeFirstNativeLeaderFunding(ref,f.wallet,parent,host,attempt);f.Actual.assertFirstNativeLeaderFunding(ref,f.wallet,parent,host,attempt);assert.throws(()=>f.Actual.consumeFirstNativeLeaderFunding(ref,f.wallet,parent,host,{}));assert.throws(()=>f.Actual.assertFirstNativeLeaderFunding(ref,f.wallet,parent,host,{}));
+ signal.abort();assert.throws(()=>f.Actual.assertFirstNativeLeaderFunding(ref,f.wallet,parent,host,attempt));assert.equal(f.storage.listeners.size,0);
+});
+test('actual enrollment late cancellation password failure replacement storage drift and expiry cannot stamp custody',async()=>{
+ for(const fault of ['cancel','generation','replacement','storage','synthetic','password','expiry']){
+  const f=await firstEnrollmentModel(),signal=new AbortController();if(fault==='synthetic')f.owner.syntheticLeaderOrigin=true;if(fault==='password')f.wrong();
+  if(fault==='synthetic'){await assert.rejects(f.owner.captureFirstNativeLeaderEnrollment('inert-password',signal.signal));continue;}
+  const held=f.hold(),work=f.owner.captureFirstNativeLeaderEnrollment('inert-password',signal.signal);void work.catch(()=>{});await held.ready;
+  if(fault==='cancel')signal.abort();if(fault==='generation')f.owner.lockGeneration++;if(fault==='replacement')f.owner.cached={...f.wallet};if(fault==='storage')for(const fn of [...f.storage.listeners])fn('keystore');if(fault==='expiry')f.now(32000);
+  held.release();await assert.rejects(work);assert.equal(f.storage.listeners.size,0);assert.throws(()=>f.Actual.consumeFirstNativeLeaderInstallation(f.wallet,f.owner,f.storage));
+ }
+});
+
+test('actual password verification retains original custody and never creates enrollment by itself',async()=>{
+ const f=await catalogCodecFixture(),wallet=f.keystore.getUnlocked(),generation=f.keystore.captureSessionGeneration(),expiry=wallet.sessionExpiresAtMs;
+ try{await f.keystore.verifyPassword(f.password,wallet);await assert.rejects(f.keystore.verifyPassword(crypto.randomUUID(),wallet));assert.equal(f.keystore.getUnlocked(),wallet);assert.equal(f.keystore.captureSessionGeneration(),generation);assert.equal(wallet.sessionExpiresAtMs,expiry);assert.throws(()=>WalletKeystore.consumeFirstNativeLeaderInstallation(wallet,f.keystore,f.storage));}
+ finally{await f.keystore.lock();}
+});
+test('actual persistent-surface guard rejects foreign storage wrong extension and non-MV3 models',async()=>{
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('keystore.ts',await(await import('node:fs/promises')).readFile(new URL('../keystore.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='firstNativeLeaderSurface');assert(node);
+ const code=ts.transpileModule(node.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ class Area{};class Derived extends Area{};const id='a'.repeat(32),runtime={id,getManifest:()=>({manifest_version:3})},location={protocol:'chrome-extension:',hostname:id};
+ const guard=new Function('ChromeLocalStorage','location','globalThis','FirstNativeLeaderRefusal',code+';return firstNativeLeaderSurface;')(Area,location,{chrome:{runtime}},FirstNativeLeaderRefusal);
+ guard(new Area(),{extensionId:id});assert.throws(()=>guard(new Derived(),{extensionId:id}));assert.throws(()=>guard({}, {extensionId:id}));runtime.id='b'.repeat(32);assert.throws(()=>guard(new Area(),{extensionId:id}));runtime.id=id;runtime.getManifest=()=>({manifest_version:2});assert.throws(()=>guard(new Area(),{extensionId:id}));
 });

@@ -1,3 +1,4 @@
+import { currentFirstNativeLeaderAdmission, firstNativeLeaderRequiresLedger, FirstNativeLeaderRefusal, type FirstNativeLeaderAdmission } from './internal/native-first-leader-admission';
 import { currentNativeLeaderFundingQualification, type NativeLeaderFundingQualification } from './internal/native-leader-funding-qualification';
 import { canonicalJson } from './state/session-state';
 /**
@@ -607,7 +608,42 @@ function syntheticLeaderCurrent(state: SyntheticLeaderCreationState): UnlockedWa
     state.owner.assertUnlockedWallet(wallet);return wallet;
   } catch(error) {revokeSyntheticLeaderCreation(state);throw error;}
 }
+/** An operation password enrolls only this existing live wallet, never a restored grant. */
+export interface FirstNativeLeaderEnrollment { readonly type: 'first-native-leader-enrollment' }
+interface FirstNativeLeaderEnrollmentState {
+  readonly owner: WalletKeystore; readonly storage: PlatformStorage; readonly wallet: UnlockedWallet;
+  readonly policy: Readonly<FirstNativeLeaderAdmission>; readonly signal: AbortSignal;
+  readonly started: number; readonly startedMono: number; last: number; lastMono: number;
+  readonly assertOwned: () => void;
+  revoked: boolean; installationUsed: boolean; installed: boolean; original?: object; host?: object; funding?: object;
+  detach?: () => void; cleanup: unknown[];
+}
+const firstNativeLeaderEnrollments = new WeakMap<FirstNativeLeaderEnrollment, FirstNativeLeaderEnrollmentState>();
+const firstNativeLeaderWallets = new WeakMap<UnlockedWallet, FirstNativeLeaderEnrollmentState>();
+const firstNativeLeaderAttempts = new WeakSet<WalletKeystore>();
+function revokeFirstNativeLeaderEnrollment(state: FirstNativeLeaderEnrollmentState): void {
+  state.revoked=true;const detach=state.detach;delete state.detach;try{detach?.();}catch(error){state.cleanup.push(error);}
+}
+function firstNativeLeaderCurrent(state: FirstNativeLeaderEnrollmentState): void {
+  try {
+    if (state.revoked || state.cleanup.length || state.signal.aborted || currentFirstNativeLeaderAdmission() !== state.policy) throw new FirstNativeLeaderRefusal('wallet');
+    state.assertOwned();
+    if(state.revoked||state.cleanup.length||state.signal.aborted)throw new FirstNativeLeaderRefusal('wallet');
+    const now=Date.now(),mono=performance.now();
+    if (!Number.isSafeInteger(now) || now < state.last || !Number.isFinite(mono) || mono < state.lastMono
+      || !state.original && (now-state.started>=30000 || mono-state.startedMono>=30000)) throw new FirstNativeLeaderRefusal('lifetime');
+    state.last=now;state.lastMono=mono;
+  } catch(error) {revokeFirstNativeLeaderEnrollment(state);throw error;}
+}
+function firstNativeLeaderSurface(storage: PlatformStorage, policy: Readonly<FirstNativeLeaderAdmission>): void {
+  const host=(globalThis as {chrome?:{runtime?:{id?:unknown;getManifest?:()=>{manifest_version?:unknown}}}}).chrome?.runtime;
+  if (Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype || typeof location==='undefined'
+    || location.protocol!=='chrome-extension:' || location.hostname!==policy.extensionId || host?.id!==policy.extensionId
+    || typeof host.getManifest!=='function' || host.getManifest().manifest_version!==3) throw new FirstNativeLeaderRefusal('surface');
+}
+
 export class WalletKeystore {
+  private syntheticLeaderOrigin = false;
   private cached: UnlockedWallet | null = null;
   private lockGeneration = 0;
   private sessionResources = new AbortController();
@@ -1567,6 +1603,90 @@ export class WalletKeystore {
     return wallet;
   }
 
+  /** Fixed real-case password verification; ordinary create/unlock never enrolls. */
+  async captureFirstNativeLeaderEnrollment(password:string,ownerSignal:AbortSignal):Promise<FirstNativeLeaderEnrollment> {
+    const policy=currentFirstNativeLeaderAdmission();
+    if(typeof password!=='string'||password.length===0||password.length>1024||!(ownerSignal instanceof AbortSignal)||ownerSignal.aborted)throw new FirstNativeLeaderRefusal('wallet');
+    const wallet=this.getUnlocked(),storage=this.storage,generation=this.lockGeneration,resources=this.sessionResources.signal;
+    const expiry=wallet.sessionExpiresAtMs,fingerprint=wallet.fingerprint,started=Date.now(),startedMono=performance.now();
+    if(ltcWalletOwners.get(wallet)!==this||fingerprint!==policy.walletFingerprint||this.syntheticLeaderOrigin||syntheticLeaderWallets.has(wallet)
+      ||this.nativeRestoreTarget||this.nativeRestartActive||firstNativeLeaderWallets.has(wallet)||firstNativeLeaderAttempts.has(this))throw new FirstNativeLeaderRefusal('wallet');
+    firstNativeLeaderSurface(storage,policy);
+    const state:FirstNativeLeaderEnrollmentState={owner:this,storage,wallet,policy,signal:ownerSignal,started,startedMono,last:started,lastMono:startedMono,
+      revoked:false,installationUsed:false,installed:false,cleanup:[],assertOwned:()=>{
+        if(this.storage!==storage||this.cached!==wallet||this.lockGeneration!==generation||this.sessionResources.signal!==resources||resources.aborted
+          ||ltcWalletOwners.get(wallet)!==this||wallet.fingerprint!==fingerprint||wallet.sessionExpiresAtMs!==expiry)throw new FirstNativeLeaderRefusal('wallet');
+        this.assertUnlockedWallet(wallet);firstNativeLeaderSurface(storage,policy);
+      }};
+    firstNativeLeaderAttempts.add(this);
+    const detaches:(()=>void)[]=[];
+    const ownDetach=(detach:()=>void)=>{if(state.revoked){try{detach();}catch(error){state.cleanup.push(error);}}else detaches.push(detach);};
+    state.detach=()=>{for(const detach of detaches.splice(0))try{detach();}catch(error){state.cleanup.push(error);}};
+    const revoke=()=>revokeFirstNativeLeaderEnrollment(state);
+    let caught=false,primary:unknown,reference:FirstNativeLeaderEnrollment|undefined;
+    try{
+      ownDetach(()=>ownerSignal.removeEventListener('abort',revoke));ownerSignal.addEventListener('abort',revoke,{once:true});
+      ownDetach(()=>resources.removeEventListener('abort',revoke));resources.addEventListener('abort',revoke,{once:true});
+      ownDetach(storage.subscribe(key=>{if(key===KEYSTORE_KEY)revoke();}));firstNativeLeaderCurrent(state);
+      const before=await this.loadKeystore();firstNativeLeaderCurrent(state);
+      if(!before||before.fingerprint!==fingerprint)throw new FirstNativeLeaderRefusal('storage');
+      const digest=bytesToHex(sha256(new TextEncoder().encode(canonicalJson(before))));
+      await this.verifyPassword(password,wallet);firstNativeLeaderCurrent(state);
+      const after=await this.loadKeystore();firstNativeLeaderCurrent(state);
+      if(!after||bytesToHex(sha256(new TextEncoder().encode(canonicalJson(after))))!==digest)throw new FirstNativeLeaderRefusal('storage');
+      reference=Object.freeze({type:'first-native-leader-enrollment'});firstNativeLeaderEnrollments.set(reference,state);firstNativeLeaderWallets.set(wallet,state);
+      firstNativeLeaderCurrent(state);
+    }catch(error){caught=true;primary=error;revokeFirstNativeLeaderEnrollment(state);}
+    finally{firstNativeLeaderAttempts.delete(this);}
+    if(caught||state.cleanup.length)throw state.cleanup.length?new AggregateError([...(caught?[primary]:[]),...state.cleanup],'First maker enrollment or retirement refused.'):primary;
+    return reference!;
+  }
+  static firstNativeLeaderRequiresLedger(wallet:UnlockedWallet):boolean {return firstNativeLeaderRequiresLedger(wallet.fingerprint);}
+  static assertFirstNativeLeaderEnrollment(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,signal?:AbortSignal):Readonly<FirstNativeLeaderAdmission> {
+    const state=reference&&typeof reference==='object'?firstNativeLeaderEnrollments.get(reference):undefined;
+    if(!state||state.wallet!==wallet||signal!==undefined&&state.signal!==signal)throw new FirstNativeLeaderRefusal('association');
+    firstNativeLeaderCurrent(state);return state.policy;
+  }
+  static consumeFirstNativeLeaderInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage):void {
+    const state=firstNativeLeaderWallets.get(wallet);
+    if(!state||state.owner!==owner||state.storage!==storage||state.installationUsed||state.installed)throw new FirstNativeLeaderRefusal('installation');
+    firstNativeLeaderCurrent(state);state.installationUsed=true;
+  }
+  static assertFirstNativeLeaderInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage):void {
+    const state=firstNativeLeaderWallets.get(wallet);
+    if(!state||state.owner!==owner||state.storage!==storage||!state.installationUsed||state.installed||state.original)throw new FirstNativeLeaderRefusal('installation');
+    firstNativeLeaderCurrent(state);
+  }
+  static firstNativeLeaderInstallationSignal(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage):AbortSignal {
+    WalletKeystore.assertFirstNativeLeaderInstallation(wallet,owner,storage);return firstNativeLeaderWallets.get(wallet)!.signal;
+  }
+  static completeFirstNativeLeaderInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage):void {
+    WalletKeystore.assertFirstNativeLeaderInstallation(wallet,owner,storage);firstNativeLeaderWallets.get(wallet)!.installed=true;
+  }
+  static bindFirstNativeLeaderOriginal(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,signal:AbortSignal,parent:object):void {
+    WalletKeystore.assertFirstNativeLeaderEnrollment(reference,wallet,signal);const state=firstNativeLeaderEnrollments.get(reference)!;
+    if(!state.installed||!state.installationUsed||state.original)throw new FirstNativeLeaderRefusal('association');state.original=parent;
+  }
+  static claimFirstNativeLeaderHost(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,parent:object,host:object):void {
+    WalletKeystore.assertFirstNativeLeaderEnrollment(reference,wallet);const state=firstNativeLeaderEnrollments.get(reference)!;
+    if(state.original!==parent||state.host||!state.installed)throw new FirstNativeLeaderRefusal('association');state.host=host;
+  }
+  static assertFirstNativeLeaderHost(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,parent:object,host:object):Readonly<FirstNativeLeaderAdmission> {
+    const policy=WalletKeystore.assertFirstNativeLeaderEnrollment(reference,wallet),state=firstNativeLeaderEnrollments.get(reference)!;
+    if(state.original!==parent||state.host!==host||!state.installed)throw new FirstNativeLeaderRefusal('association');return policy;
+  }
+  static consumeFirstNativeLeaderFunding(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,parent:object,host:object,attempt:object):void {
+    WalletKeystore.assertFirstNativeLeaderHost(reference,wallet,parent,host);const state=firstNativeLeaderEnrollments.get(reference)!;
+    if(state.funding)throw new FirstNativeLeaderRefusal('funding');state.funding=attempt;
+  }
+  static assertFirstNativeLeaderFunding(reference:FirstNativeLeaderEnrollment,wallet:UnlockedWallet,parent:object,host:object,attempt:object):void {
+    WalletKeystore.assertFirstNativeLeaderHost(reference,wallet,parent,host);if(firstNativeLeaderEnrollments.get(reference)!.funding!==attempt)throw new FirstNativeLeaderRefusal('funding');
+  }
+  static revokeFirstNativeLeaderEnrollment(reference:FirstNativeLeaderEnrollment):void {
+    const state=reference&&typeof reference==='object'?firstNativeLeaderEnrollments.get(reference):undefined;if(state)revokeFirstNativeLeaderEnrollment(state);
+  }
+  static revokeFirstNativeLeaderWallet(wallet:UnlockedWallet):void {const state=firstNativeLeaderWallets.get(wallet);if(state)revokeFirstNativeLeaderEnrollment(state);}
+
   /** Generates fresh synthetic custody only in the fixed qualification build. */
   async createSyntheticLeaderQualification(password:string,signal:AbortSignal):Promise<SyntheticLeaderCreation> {
     const configuration=currentNativeLeaderFundingQualification();
@@ -1575,6 +1695,7 @@ export class WalletKeystore {
     const generation=this.lockGeneration,resources=this.sessionResources.signal;
     await (this.storage as ChromeLocalStorage).assertEmpty();
     if(signal.aborted||this.cached!==null||this.lockGeneration!==generation||this.sessionResources.signal!==resources)throw new Error('Synthetic creation target changed.');
+    this.syntheticLeaderOrigin=true;
     const state:SyntheticLeaderCreationState={owner:this,storage:this.storage,configuration,signal,generation,resources,revoked:false,installationUsed:false,fundingUsed:false,cleanup:[],trace:[]};
     const abort=()=>revokeSyntheticLeaderCreation(state);signal.addEventListener('abort',abort,{once:true});syntheticLeaderAttempts.add(state);
     let primary:unknown,caught=false,result:SyntheticLeaderCreation|undefined;
