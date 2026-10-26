@@ -22,6 +22,248 @@ NOW = 1_800_000_000
 PREFIX = 118  # Particl testnet/regtest messaging address namespace.
 
 
+class _DirectNostrOfflineRefusal(Exception):
+    def __init__(self, stage, errors):
+        super().__init__("direct Nostr offline property refused at " + stage)
+        self.errors = tuple(errors)  # Process-local only; never format caught payloads.
+
+
+def _direct_nostr_nonmined_property():
+    """Fixed encrypted-transport property, not negotiation, relay or bridge admission."""
+    import logging
+    import socket
+    import sqlite3
+    import time
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    stage = "reference-admission"
+    caught = False
+    primary = None
+    primary_stage = None
+    errors = []
+    connection = None
+    clients = []
+    guards = ExitStack()
+    network_attempts = 0
+    checks = 0
+
+    def deny_network(*_args, **_kwargs):
+        nonlocal network_attempts
+        network_attempts += 1
+        raise RuntimeError("offline network access refused")
+
+    try:
+        for owner, name in [(socket.socket, "connect"), (socket.socket, "connect_ex"),
+                            (socket, "create_connection"), (socket, "getaddrinfo")]:
+            guards.enter_context(patch.object(owner, name, deny_network))
+        from basicswap.util import smsg as stock_smsg
+        reference = Path(stock_smsg.__file__).resolve().parents[2]
+
+        def reference_current():
+            head = subprocess.check_output(["git", "-C", str(reference), "rev-parse", "HEAD"], text=True).strip()
+            dirty = subprocess.check_output(["git", "-C", str(reference), "status", "--porcelain"], text=True)
+            assert head == REFERENCE_COMMIT and not dirty, "pinned reference source differs"
+
+        reference_current()
+        from coincurve import PrivateKey
+        from Crypto.Cipher import AES
+        from basicswap.chainparams import Coins
+        from basicswap.interface.part.chainparams import params
+        from basicswap.messages_npb import OfferMessage
+        from basicswap.network.nostr.client import NostrClient, signEvent, verifyEvent
+        from basicswap.network.nostr.nostr import parseNostrEvent
+        from basicswap.util.address import pubkeyToAddress, toWIF
+        from basicswap.util.smsg import smsgEncrypt, smsgGetID, smsgGetPOWHash
+
+        stage = "synthetic-envelope"
+        sender, recipient, route, discovery, other = (PrivateKey() for _ in range(5))
+        public_roles = set()
+        for key in (sender, recipient, route, discovery, other):
+            public = key.public_key.format()
+            assert public not in public_roles, "synthetic key roles alias"
+            public_roles.add(public)
+        prefix = params["mainnet"]["pubkey_address"]
+        recipient_address = pubkeyToAddress(prefix, recipient.public_key.format())
+        sender_address = pubkeyToAddress(prefix, sender.public_key.format())
+        sent = int(time.time())
+        terms = OfferMessage(protocol_version=7, coin_from=3, coin_to=9,
+            amount_from=101000, amount_to=50000000000, min_bid_amount=101000,
+            time_valid=3600, lock_type=2, lock_value=172800, swap_type=5,
+            fee_rate_from=1000, fee_rate_to=260000000, message_nets="nostr")
+        payload = b"\x01" + terms.to_bytes()
+        target = 0xFFFFFF << (8 * 27)
+
+        def nonce_zero_checksum(raw):
+            assert len(raw) > 108, "synthetic envelope is truncated"
+            candidate = bytes(8) + raw[8:]
+            digest = smsgGetPOWHash(candidate)
+            assert len(digest) == 32, "stock work hash length differs"
+            if int.from_bytes(digest, "little") <= target:
+                return None
+            return digest[:4] + candidate[4:]
+
+        # Avoid a randomly mined nonce0, never search for a successful proof.
+        for _ in range(4):
+            original = smsgEncrypt(sender.secret, recipient.public_key.format(), payload,
+                smsg_timestamp=sent, smsg_ttl=3600, difficulty_target=0x207FFFFF)
+            raw = nonce_zero_checksum(original)
+            if raw is not None:
+                break
+        else:
+            raise RuntimeError("fixed nonmined construction bound exhausted")
+        assert raw[4:8] == bytes(4), "nonce is not canonical zero"
+        assert raw[:4] == smsgGetPOWHash(raw)[:4], "actual stock checksum differs"
+        assert int.from_bytes(smsgGetPOWHash(raw), "little") > target, "nonce0 unexpectedly meets standard target"
+        assert raw[8:] == original[8:] and raw[72:104] == original[72:104], "encrypted data or secret MAC changed"
+        assert smsgGetID(raw) == smsgGetID(original), "work header changed SMSG identity"
+        checks += 1
+
+        stage = "direct-recipient-storage"
+        connection = sqlite3.connect(":memory:")
+        connection.executescript("""
+            CREATE TABLE bids(bid_addr TEXT,state INTEGER,active_ind INTEGER,was_sent INTEGER,was_received INTEGER,expire_at INTEGER,offer_id BLOB);
+            CREATE TABLE bidstates(state_id INTEGER,in_progress INTEGER,swap_ended INTEGER);
+            CREATE TABLE offers(addr_from TEXT,offer_id BLOB,active_ind INTEGER,was_sent INTEGER,expire_at INTEGER);
+            CREATE TABLE direct_message_routes(smsg_addr_local TEXT,active_ind INTEGER);
+            CREATE TABLE smsgaddresses(addr TEXT,active_ind INTEGER,use_type INTEGER);
+        """)
+        connection.execute("INSERT INTO direct_message_routes VALUES (?,2)", (recipient_address,))
+        connection.commit()
+        lookups = []
+
+        def recipient_key(_cursor, address):
+            assert address == recipient_address, "stock requested another recipient"
+            lookups.append(True)
+            return recipient.secret
+
+        def coin_interface(coin):
+            assert coin == Coins.PART, "stock requested another address namespace"
+            return SimpleNamespace(pubkey_to_address=lambda public: pubkeyToAddress(prefix, public))
+
+        peer = SimpleNamespace(ci=coin_interface,
+            network_key=toWIF(params["mainnet"]["key_prefix"], discovery.secret),
+            network_addr=pubkeyToAddress(prefix, discovery.public_key.format()),
+            getTime=lambda: sent, openDB=lambda: connection.cursor(),
+            closeDB=lambda cursor, commit=False: cursor.close(),
+            getPrivkeyForAddress=recipient_key, num_nostr_messages_received=0)
+        logger = logging.Logger("offline-direct-nostr")
+        logger.disabled = True
+        logger.propagate = False
+
+        def event_for(raw_bytes, expiration=None):
+            return signEvent(route.secret, {"created_at": sent, "kind": 4859,
+                "tags": [["t", "bsx"], ["expiration", str(sent + 3600 if expiration is None else expiration)]],
+                "content": base64.b64encode(raw_bytes).decode()})
+
+        def receive(event):
+            # Verification and the actual unstarted stock receiver precede decryption.
+            if not verifyEvent(event):
+                return None
+            client = NostrClient([], route.secret, logger, pow_target=0, min_incoming_pow=0)
+            clients.append(client)
+            client.receiveEvent("offline-direct-nostr", event)
+            queued = client.queue_get()
+            if queued is None:
+                return None
+            return parseNostrEvent(peer, {"client": client}, queued)
+
+        stage = "stock-direct-receive"
+        event = event_for(raw)
+        assert verifyEvent(event), "actual stock event verification refused"
+        decoded = receive(event)
+        assert decoded is not None and lookups, "actual stock direct decryption refused"
+        assert decoded["hex"] == payload.hex(), "stock recovered another payload"
+        assert decoded["pubkey_from"] == sender.public_key.format().hex(), "stock recovered another sender"
+        assert decoded["from"] == sender_address and decoded["to"] == recipient_address, "stock party addresses differ"
+        assert decoded["msgid"] == smsgGetID(raw).hex() and decoded["msg_net"] == "nostr", "stock message identity or network differs"
+        assert decoded["nostr_pubkey_from"] == route.public_key_xonly.format().hex(), "stock event route signer differs"
+        assert decoded["nostr_event_id"] == event["id"], "stock event identity differs"
+        alternate = bytearray(raw)
+        alternate[4:8] = (1).to_bytes(4, "little")
+        alternate[:4] = smsgGetPOWHash(alternate)[:4]
+        assert smsgGetID(alternate) == smsgGetID(raw), "alternate work header changed SMSG id"
+        alternate_event = event_for(bytes(alternate))
+        assert alternate_event["id"] != event["id"], "different raw content retained the event id"
+        checks += 1
+
+        stage = "authenticated-mutations"
+        for offset in [72, 108]:
+            changed = bytearray(raw)
+            changed[offset] ^= 1
+            altered = event_for(bytes(changed))
+            assert verifyEvent(altered), "mutation did not reach actual secret-MAC check"
+            assert receive(altered) is None, "stock accepted altered secret MAC or ciphertext"
+            checks += 1
+
+        # A valid secret MAC cannot disguise a broken recovered-sender signature.
+        shared = recipient.ecdh(raw[39:72])
+        keys = hashlib.sha512(shared).digest()
+        plaintext = AES.new(keys[:32], AES.MODE_CBC, raw[23:39]).decrypt(raw[108:])
+        for offset in [2, 23]:
+            changed = bytearray(plaintext)
+            changed[offset] ^= 1
+            ciphertext = AES.new(keys[:32], AES.MODE_CBC, raw[23:39]).encrypt(bytes(changed))
+            mac = hmac.new(keys[32:], raw[11:19] + raw[23:39] + ciphertext, hashlib.sha256).digest()
+            altered = event_for(raw[:72] + mac + raw[104:108] + ciphertext)
+            assert verifyEvent(altered), "sender mutation did not reach actual decryption"
+            assert receive(altered) is None, "stock accepted altered recovered sender"
+            checks += 1
+        original_key_reader = peer.getPrivkeyForAddress
+        peer.getPrivkeyForAddress = lambda _cursor, _address: other.secret
+        try:
+            assert receive(event) is None, "stock decrypted for another recipient key"
+        finally:
+            peer.getPrivkeyForAddress = original_key_reader
+        checks += 1
+
+        stage = "outer-authentication"
+        for field in ["id", "sig", "pubkey"]:
+            changed = copy.deepcopy(event)
+            changed[field] = ("00" * (64 if field == "sig" else 32))
+            assert not verifyEvent(changed) and receive(changed) is None, "stock accepted altered event authentication"
+            checks += 1
+        for offset in [0, 4]:
+            changed_raw = bytearray(raw)
+            changed_raw[offset] ^= 1
+            changed = copy.deepcopy(event)
+            changed["content"] = base64.b64encode(changed_raw).decode()
+            assert smsgGetID(changed_raw) == smsgGetID(raw), "public work mutation changed SMSG id"
+            assert not verifyEvent(changed) and receive(changed) is None, "stock accepted post-sign work mutation"
+            checks += 1
+        assert receive(event_for(raw, sent - 1)) is None, "stock accepted expired event"
+        checks += 1
+        stage = "reference-postcheck"
+        reference_current()
+        assert network_attempts == 0, "offline network guard was invoked"
+    except BaseException as error:
+        caught, primary, primary_stage = True, error, stage
+    finally:
+        for client in clients:
+            try:
+                client.stop()
+                client.join()
+                assert not client._publisher.is_alive(), "stock publisher unexpectedly ran"
+            except BaseException as error:
+                errors.append(error)
+        if connection is not None:
+            try:
+                connection.close()
+            except BaseException as error:
+                errors.append(error)
+        try:
+            guards.close()
+        except BaseException as error:
+            errors.append(error)
+    if caught or errors:
+        raise _DirectNostrOfflineRefusal(primary_stage if caught else "retirement",
+            ([primary] if caught else []) + errors) from None
+    return {"checks": checks, "nonceZero": True, "standardTargetFailed": True,
+        "actualStockDirectReceive": True, "mainnetAddressNamespace": True,
+        "workHeaderExcludedFromSmsgId": True, "postSignWorkMutationRefused": True,
+        "networkAttempts": network_attempts, "resourcesRetired": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, required=True)
@@ -43,7 +285,7 @@ def main():
 
     maker, taker, broadcast = PrivateKey(), PrivateKey(), PrivateKey()
     maker_route, taker_route, relay_signer = PrivateKey(), PrivateKey(), PrivateKey()
-    checks = 0
+    checks = _direct_nostr_nonmined_property()["checks"]
 
     def run(envelopes, flow=False, now=NOW, accept=True, outbound=None):
         nonlocal checks
