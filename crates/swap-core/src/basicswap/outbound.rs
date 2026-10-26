@@ -37,10 +37,16 @@ pub struct MessageDraft {
     pub(super) expires: u64,
     pub(super) valid_until: u64,
     next_nonce: u32,
-    ready: bool,
+    work: MessageWork,
     binding: Option<Binding>,
     #[cfg(feature = "basicswap-native-follower")]
     request_terms: Option<(u64, u64)>,
+}
+enum MessageWork {
+    PendingSmsg,
+    MinedSmsg,
+    #[cfg(feature = "basicswap-native-leader")]
+    DirectNostr(super::outbox::owned_offer::DirectNostrLeaderAdmission),
 }
 /// Connection preparation uses the same bounded envelope worker.
 pub type ConnectionDraft = MessageDraft;
@@ -240,6 +246,26 @@ pub(super) fn encrypt_leader_protocol(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
+/// Only the original leader owner can supply this direct-transport admission.
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) fn encrypt_direct_nostr_leader_protocol(
+    plaintext: &[u8],
+    context: &MessageContext<'_>,
+    admission: super::outbox::owned_offer::DirectNostrLeaderAdmission,
+    rng: &mut impl CryptoRngCore,
+) -> Result<MessageDraft> {
+    admission.check_payload(plaintext, context)?;
+    let mut draft = encrypt_bounded(plaintext, context, rng, super::MAX_PAYLOAD_BYTES)?;
+    // The canonical zero nonce has one checksum, never a mined-work claim.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&[0; 32])
+        .map_err(|_| Error("invalid work key"))?;
+    mac.update(&draft.raw[4..]);
+    draft.raw[..4].copy_from_slice(&mac.finalize().into_bytes()[..4]);
+    draft.valid_until = draft.valid_until.min(admission.deadline());
+    draft.work = MessageWork::DirectNostr(admission);
+    Ok(draft)
+}
+
 #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
 pub(super) fn encrypt_leader_preparation_fixture(payload: &[u8], context: &MessageContext<'_>, rng: &mut impl CryptoRngCore) -> Result<MessageDraft> {
     encrypt_bounded(payload, context, rng, super::MAX_PAYLOAD_BYTES)
@@ -310,20 +336,32 @@ fn encrypt_bounded(
         expires,
         valid_until: expires,
         next_nonce: 0,
-        ready: false,
+        work: MessageWork::PendingSmsg,
         binding: None,
         #[cfg(feature = "basicswap-native-follower")]
         request_terms: None,
     })
 }
 impl MessageDraft {
+    #[cfg(feature = "basicswap-native-leader")]
+    pub(super) fn check_direct_nostr_owner(
+        &self, session: [u8; 32], transcript: [u8; 32], deadline: u64,
+    ) -> Result<()> {
+        match &self.work {
+            MessageWork::DirectNostr(admission) => {
+                admission.check_owner(session, transcript, self.sent, self.signer, deadline)
+            }
+            MessageWork::PendingSmsg | MessageWork::MinedSmsg => Ok(()),
+        }
+    }
     /// Match the reference SMSG target 0x1effffff. Nostr NIP-13 work is separate
     /// and is not added. A call performs at most 4096 attempts; total work is capped.
+    /// A directly admitted Nostr draft is already ready without claiming SMSG work.
     pub fn advance_work(&mut self, attempts: u32) -> Result<WorkProgress> {
         if attempts == 0 || attempts > 4096 {
             return Err(Error("invalid work batch size"));
         }
-        if self.ready {
+        if !matches!(self.work, MessageWork::PendingSmsg) {
             return Ok(WorkProgress::Ready);
         }
         let end = self.next_nonce.saturating_add(attempts).min(1_000_000);
@@ -343,7 +381,7 @@ impl MessageDraft {
             self.next_nonce += 1;
             if hash.iter().rev().cmp(target.iter().rev()).is_le() {
                 self.raw[..4].copy_from_slice(&hash[..4]);
-                self.ready = true;
+                self.work = MessageWork::MinedSmsg;
                 return Ok(WorkProgress::Ready);
             }
         }
@@ -360,7 +398,7 @@ impl MessageDraft {
         now: u64,
         rng: &mut impl CryptoRngCore,
     ) -> Result<PreparedEnvelope> {
-        if !self.ready {
+        if matches!(self.work, MessageWork::PendingSmsg) {
             return Err(Error("SMSG work is incomplete"));
         }
         if now >= self.valid_until || self.sent > now.saturating_add(600) {
@@ -543,7 +581,12 @@ mod tests {
             expires: draft.expires,
             valid_until: draft.valid_until,
             next_nonce: draft.next_nonce,
-            ready: draft.ready,
+            work: match draft.work {
+                MessageWork::PendingSmsg => MessageWork::PendingSmsg,
+                MessageWork::MinedSmsg => MessageWork::MinedSmsg,
+                #[cfg(feature = "basicswap-native-leader")]
+                MessageWork::DirectNostr(_) => panic!("direct admission cannot be copied"),
+            },
             binding: draft.binding.clone(),
             #[cfg(feature = "basicswap-native-follower")]
             request_terms: draft.request_terms,

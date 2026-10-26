@@ -7,7 +7,7 @@ use super::super::{
     MessageContext, MessageDraft, OfferPublication, WorkProgress,
 };
 use super::*;
-use k256::{schnorr, PublicKey};
+use k256::{elliptic_curve::sec1::ToSec1Point, schnorr, PublicKey};
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -44,6 +44,48 @@ pub(in crate::basicswap) struct FollowerMessageMetadata {
     pub parent_id: [u8; 28],
     pub sequence: Option<u8>,
     pub valid_until: u64,
+}
+/// Private transport provenance, consumed by one encrypted leader draft.
+#[cfg(feature = "basicswap-native-leader")]
+pub(in crate::basicswap) struct DirectNostrLeaderAdmission {
+    session: [u8; 32],
+    transcript: [u8; 32],
+    payload: [u8; 32],
+    sender: [u8; 33],
+    recipient: [u8; 33],
+    signer: [u8; 32],
+    sent: u64,
+    deadline: u64,
+}
+#[cfg(feature = "basicswap-native-leader")]
+impl DirectNostrLeaderAdmission {
+    pub(in crate::basicswap) fn check_payload(&self, plaintext: &[u8], context: &MessageContext<'_>) -> Result<()> {
+        if self.payload != digest(plaintext) || self.sender != public(context.sender)
+            || self.recipient.as_slice() != context.recipient.to_sec1_point(true).as_bytes()
+            || self.signer != xonly(context.event_signer) || self.sent != context.sent
+            || self.sent >= self.deadline {
+            return Err(Error("direct Nostr leader draft differs"));
+        }
+        Ok(())
+    }
+    pub(in crate::basicswap) fn deadline(&self) -> u64 { self.deadline }
+    pub(in crate::basicswap) fn check_owner(&self, session: [u8; 32], transcript: [u8; 32], sent: u64, signer: [u8; 32], deadline: u64) -> Result<()> {
+        if self.session != session || self.transcript != transcript || self.sent != sent
+            || self.signer != signer || self.deadline != deadline {
+            return Err(Error("direct Nostr leader owner differs"));
+        }
+        Ok(())
+    }
+}
+#[cfg(feature = "basicswap-native-leader")]
+fn direct_nostr_leader_payload(plaintext: &[u8], bid: [u8; 28]) -> Result<[u8; 32]> {
+    use crate::basicswap::negotiation::NegotiationPayload;
+    match NegotiationPayload::decode(plaintext)? {
+        NegotiationPayload::Accept(v) if v.bid_id == bid => {}
+        NegotiationPayload::Split(v) if v.bid_id == bid && v.subtype == 2 && (1..=4).contains(&v.sequence) => {}
+        _ => return Err(Error("direct Nostr leader frame differs")),
+    }
+    Ok(digest(plaintext))
 }
 const HEADER: &[u8] = b"smirk-basicswap-outbox-own-offer-v2";
 #[derive(Clone, Copy)]
@@ -1009,6 +1051,31 @@ mod leader_owner {
         deadline: u64,
         trade: bool,
     }
+    impl<S: CheckpointStore, C: OwnerContext> BoundOwnedResponderMessaging<S, C> {
+        fn direct_nostr_admission(&self, payload: &ReservedLeaderEnvelope, context: &MessageContext<'_>) -> Result<DirectNostrLeaderAdmission> {
+            let state = self.owner.owner.owned()?;
+            state.approval.validate()?;
+            let route = &self.owner.route;
+            let offer = state.offer.as_ref().ok_or(Error("owned offer missing"))?;
+            let ack = state.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            if state.approval.commitment() != route.approval || state.scope != route.scope
+                || offer.record.id != route.offer_id || offer.record.event_id != route.offer_event
+                || ack.record.event_id != route.ack_event || ack.request_event != route.request_event
+                || public(context.sender) != route.maker
+                || context.recipient.to_sec1_point(true).as_bytes() != route.taker
+                || xonly(context.event_signer) != route.maker_route {
+                return Err(Error("direct Nostr leader route differs"));
+            }
+            let encoded = payload.encode()?;
+            let bid = self.owner.verified.as_ref().ok_or(Error("verified follower missing"))?.binding().parent_id;
+            let payload_digest = direct_nostr_leader_payload(&encoded, bid)?;
+            Ok(DirectNostrLeaderAdmission {
+                session: self.session, transcript: route.transcript, payload: payload_digest,
+                sender: route.maker, recipient: route.taker, signer: route.maker_route,
+                sent: payload.sent(), deadline: self.deadline,
+            })
+        }
+    }
     impl<S: CheckpointStore, C: OwnerContext> leader_materializer::sealed::Sealed
         for BoundOwnedResponderMessaging<S, C>
     {
@@ -1300,9 +1367,12 @@ mod leader_owner {
                 sent: payload.sent(),
                 ttl_seconds: 3600,
             };
-            let mut draft = super::super::super::outbound::encrypt_leader_protocol(
-                payload,
+            let admission = self.direct_nostr_admission(payload, &context)?;
+            let encoded = payload.encode()?;
+            let mut draft = super::super::super::outbound::encrypt_direct_nostr_leader_protocol(
+                &encoded,
                 &context,
+                admission,
                 &mut leader_materializer::BorrowedRng(rng),
             )?;
             draft.valid_until = draft.valid_until.min(self.deadline);
@@ -1325,6 +1395,7 @@ mod leader_owner {
                 .as_ref()
                 .ok_or(Error("owned ACK missing"))?;
             let route = key(&a.route)?;
+            draft.check_direct_nostr_owner(self.session, self.owner.route.transcript, self.deadline)?;
             let result = draft.finish(
                 &route,
                 now.max(current),

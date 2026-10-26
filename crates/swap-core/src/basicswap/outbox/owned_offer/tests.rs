@@ -778,3 +778,117 @@ fn original_owned_checkpoint_omits_initial_trade_policy_and_rejects_malformed_po
     let raw = super::super::super::checkpoint::encode(&invalid, &owner.key, &aad(&owner.scope), &mut rng).unwrap();
     assert!(decode(&raw, &owner.key, &owner.scope).is_err());
 }
+
+#[cfg(feature = "basicswap-native-leader")]
+mod direct_nostr {
+    use super::*;
+    use b::negotiation::{Accept, NegotiationPayload, Split, ViewShare, CHUNK_LENGTHS, PREFIX_BYTES};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use hmac::{Hmac, Mac};
+
+    // Invalid public markers exercise framing, not protocol-proof validity.
+    fn frame(sequence: Option<usize>) -> NegotiationPayload {
+        match sequence {
+            Some(i) => NegotiationPayload::Split(Split {
+                bid_id: [1; 28], subtype: 2, sequence: (i + 1) as u64,
+                dleag: Zeroizing::new(vec![8; CHUNK_LENGTHS[i]]), parent_id: [5; 28],
+            }),
+            None => NegotiationPayload::Accept(Accept {
+                bid_id: [1; 28], pkal: [3; 33], kbvl: ViewShare::from_bytes(Zeroizing::new([255; 32])),
+                kbsl_dleag: Zeroizing::new(vec![7; PREFIX_BYTES]),
+                lock_tx: Zeroizing::new(vec![1]), lock_script: Zeroizing::new(vec![2]),
+                refund_tx: Zeroizing::new(vec![3]), refund_script: Zeroizing::new(vec![4]),
+                refund_spend_tx: Zeroizing::new(vec![5]), leader_refund_signature: Zeroizing::new(vec![6]),
+            }),
+        }
+    }
+    fn token(plaintext: &[u8], context: &MessageContext<'_>) -> DirectNostrLeaderAdmission {
+        DirectNostrLeaderAdmission {
+            session: [7; 32], transcript: [8; 32], payload: direct_nostr_leader_payload(plaintext, [1; 28]).unwrap(),
+            sender: public(context.sender), recipient: context.recipient.to_sec1_point(true).as_bytes().try_into().unwrap(),
+            signer: xonly(context.event_signer), sent: context.sent, deadline: 1000,
+        }
+    }
+    #[test]
+    fn only_accept_and_four_leader_splits_admit_exact_payloads() {
+        for sequence in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let frame = frame(sequence);
+            let bytes = frame.encode().unwrap();
+            assert_eq!(direct_nostr_leader_payload(&bytes, [1; 28]).unwrap(), digest(&bytes));
+            assert!(direct_nostr_leader_payload(&bytes, [2; 28]).is_err());
+            if let NegotiationPayload::Split(mut split) = frame {
+                split.subtype = 1;
+                assert!(direct_nostr_leader_payload(&NegotiationPayload::Split(split).encode().unwrap(), [1; 28]).is_err());
+            }
+        }
+        let other = NegotiationPayload::ReverseIntent(b::negotiation::ReverseIntent {
+            protocol_version: 7, offer_id: [1; 28], time_valid: 600,
+            amount_from: 1, amount_to: 2, message_nets: "nostr".into(),
+        });
+        assert!(direct_nostr_leader_payload(&other.encode().unwrap(), [1; 28]).is_err());
+        for route in ["", "smsg", "simplex", "nostr,smsg", "b.nostr", "b.smsg", "unknown"] {
+            let mut t = terms(); t.message_nets = route.into();
+            assert!(MakerApproval::new([1; 32], [2; 32], &t, 1000, 260000000, 1000, SignerRole::Leader, Direction::LtcForWow).is_err());
+        }
+    }
+    #[test]
+    fn direct_nonce_checksum_owner_and_signed_payload_are_immutable() {
+        let mut rng = rng();
+        let sender = SecretKey::from_slice(&[21; 32]).unwrap();
+        let recipient = SecretKey::from_slice(&[22; 32]).unwrap();
+        let signer = SecretKey::from_slice(&[23; 32]).unwrap();
+        let public_recipient = recipient.public_key();
+        let context = MessageContext { sender: &sender, recipient: &public_recipient, event_signer: &signer, address_prefix: 118, sent: 100, ttl_seconds: 3600 };
+        for sequence in [None, Some(0), Some(1), Some(2), Some(3)] {
+            let payload = frame(sequence).encode().unwrap();
+            let admission = token(&payload, &context);
+            let mut draft = b::outbound::encrypt_direct_nostr_leader_protocol(&payload, &context, admission, &mut rng).unwrap();
+            assert!(draft.check_direct_nostr_owner([9; 32], [8; 32], 1000).is_err());
+            assert!(draft.check_direct_nostr_owner([7; 32], [9; 32], 1000).is_err());
+            assert!(draft.check_direct_nostr_owner([7; 32], [8; 32], 1001).is_err());
+            draft.check_direct_nostr_owner([7; 32], [8; 32], 1000).unwrap();
+            assert_eq!(draft.advance_work(4096).unwrap(), WorkProgress::Ready);
+            let envelope = draft.finish(&signer, 100, &mut rng).unwrap();
+            let stored = envelope.as_bytes().to_vec();
+            let mut event: Event = serde_json::from_slice(&stored).unwrap();
+            let raw = STANDARD.decode(&event.content).unwrap();
+            assert_eq!(&raw[4..8], &[0; 4]);
+            let mut checksum = Hmac::<Sha256>::new_from_slice(&[0; 32]).unwrap(); checksum.update(&raw[4..]);
+            assert_eq!(&raw[..4], &checksum.finalize().into_bytes()[..4]);
+            assert_eq!(envelope.valid_until(), 1000);
+            let received = b::envelope::receive_with(&stored, &recipient, 100, NegotiationPayload::decode).unwrap();
+            assert_eq!(&received.payload.encode().unwrap()[..], &payload[..]);
+            assert_eq!(received.metadata.id, *envelope.id());
+            let mut changed = raw; changed[4] ^= 1; event.content = STANDARD.encode(&changed);
+            assert!(b::envelope::receive_with(&serde_json::to_vec(&event).unwrap(), &recipient, 100, NegotiationPayload::decode).is_err());
+            assert_eq!(envelope.as_bytes(), stored);
+        }
+    }
+    #[test]
+    fn direct_admission_substitutions_refuse_before_entropy_and_expiry_still_refuses() {
+        let mut rng = rng();
+        let sender = SecretKey::from_slice(&[21; 32]).unwrap();
+        let recipient = SecretKey::from_slice(&[22; 32]).unwrap().public_key();
+        let signer = SecretKey::from_slice(&[23; 32]).unwrap();
+        let foreign = SecretKey::from_slice(&[24; 32]).unwrap();
+        let context = MessageContext { sender: &sender, recipient: &recipient, event_signer: &signer, address_prefix: 118, sent: 100, ttl_seconds: 3600 };
+        let payload = frame(Some(0)).encode().unwrap();
+        for change in 0..5 {
+            let mut admission = token(&payload, &context);
+            match change { 0 => admission.payload[0] ^= 1, 1 => admission.sender = public(&foreign), 2 => admission.recipient = public(&foreign), 3 => admission.signer = xonly(&foreign), _ => admission.sent += 1 }
+            let before = rng.draws.get();
+            assert!(b::outbound::encrypt_direct_nostr_leader_protocol(&payload, &context, admission, &mut rng).is_err());
+            assert_eq!(before, rng.draws.get());
+        }
+        for now in [1000, 4600] {
+            let draft = b::outbound::encrypt_direct_nostr_leader_protocol(&payload, &context, token(&payload, &context), &mut rng).unwrap();
+            let before = rng.draws.get();
+            assert!(draft.finish(&signer, now, &mut rng).is_err());
+            assert_eq!(before, rng.draws.get());
+        }
+        let draft = b::outbound::encrypt_direct_nostr_leader_protocol(&payload, &context, token(&payload, &context), &mut rng).unwrap();
+        assert!(draft.finish(&foreign, 100, &mut rng).is_err());
+        let pending = b::outbound::encrypt(&payload[..16], &context, &mut rng).unwrap();
+        assert!(pending.finish(&signer, 100, &mut rng).is_err());
+    }
+}
