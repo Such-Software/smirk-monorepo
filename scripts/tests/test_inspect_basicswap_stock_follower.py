@@ -252,4 +252,68 @@ class RpcTests(unittest.TestCase):
             with self.assertRaises(p.Refusal): client.call('send_raw_transaction', {})
 
 
+def mv3_case(now=1000):
+    proposal={'protocol_version':'7','coin_from':'3','coin_to':'9','amount_from':'101000','amount_to':'50000000000','min_bid_amount':'101000',
+              'time_valid':'3600','lock_type':'2','lock_value':'172800','swap_type':'5','fee_from':'1000','fee_to':'260000000','message_nets':'nostr','deadline':str(now+7200)}
+    return {'schema':1,'kind':'native-first-leader-public-case','network':'mainnet','direction':'LtcForWow','case32':'5'*64,'campaign32':'6'*64,'allocationDigest32':'7'*64,'clientSourceCommit40':'8'*40,
+       'source':{'sourceCommit40':'9'*40,'nativeInputsDigest32':'a'*64,'productWasmDigest32':'b'*64,'productGlueDigest32':'c'*64,'walletWasmDigest32':'d'*64,'algorithmId':'BasicSwap/LTC-WOW/leader-settlement/v1'},
+       'descriptor':{'schema':1,'kdfVersion':1,'codec':'owned-offer-v2','network':'mainnet','role':'leader','direction':'ltc-for-wow','walletScope32':'1'*64,'approvalID32':'2'*64,'approvalCommitment32':'3'*64,'backendIdentity32':'4'*64,'storeNamespace32':'a'*64},
+       'offer':{'schema':1,'kind':'offer','digest32':'b'*64,'eventId32':'c'*64,'offerId28':'d'*56,'sender33':'0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798','route32':'e'*64,'validUntil':str(now+3600),'proposal':{k:v for k,v in proposal.items()if k!='deadline'}},
+       'proposal':proposal,'discoveryRecipient33':'035758c4a22d7dd59165db02a56156e790224361eb3191f02197addcb3bde903d2','relayUrls':['wss://relay.example.invalid/'],
+       'publication':{'eventId32':'c'*64,'outcome':'unknown','relayAcknowledgements':0},'financialAuthority':False,'stockReceiptVerified':False}
+
+
+class Mv3Files:
+    """Disposable public budget evidence, no wallet/profile/credential or grant."""
+    def __init__(self,root):
+        self.root=root;self.case=mv3_case();self.campaign={'campaignId':'existing-campaign','reviewDigest':self.case['campaign32'],'network':'mainnet','caps':dict(p.MV3_CAPS)}
+        def intent(name,case,asset,amount,fee):return {'intentId':name,'caseId':case,'asset':asset,'amount':str(amount),'maxSourceFee':str(fee),'sourceWalletScope':'known-'+asset,'backend':'selected-'+asset,'targetIdentity':'current-target'}
+        self.intents=[intent('new-ltc',self.case['case32'],'LTC',101000,1000),intent('new-wow',self.case['case32'],'WOW',50000000000,1000000000)]
+        self.rows=[{'intent':intent('retained-ltc','legacy-case','LTC',1402000,0),'reportedTransactionId':None},
+                   {'intent':intent('retained-wow','legacy-case','WOW',1402000000000,0),'reportedTransactionId':None}]+[{'intent':v,'reportedTransactionId':None}for v in self.intents]
+        self.checkpoint={'version':1,'campaign':self.campaign,'reservations':self.rows};self.totals={a:str(sum(int(v['intent']['amount'])+int(v['intent']['maxSourceFee'])for v in self.rows if v['intent']['asset']==a))for a in p.MV3_CAPS}
+        (root/'budget').mkdir(mode=0o700)
+        self.snapshot={'snapshot':{**self.checkpoint,'cumulativeReserved':self.totals,'sendPermission':False,'chainConfirmation':'unknown'}}
+        self.allocation={'status':'reserved','reservationPersisted':True,'reconciliationRequired':False,'sendPermission':False,'budgetEvidenceOnly':True,'chainConfirmation':'unknown','reservation':self.rows[-1],'cumulativeReserved':self.totals}
+        self.review={'campaign_checkpoint':self.write('budget/checkpoint.json',self.checkpoint),'campaign_snapshot':self.write('snapshot.json',self.snapshot),'allocation':self.write('allocation.json',self.allocation),'budget_scope':{'campaign':self.campaign,'intents':self.intents}}
+        self.case['allocationDigest32']=self.review['allocation']['sha256']
+    def write(self,name,value):
+        path=self.root/name;raw=json.dumps(value,separators=(',',':')).encode()+b'\n';path.write_bytes(raw);path.chmod(0o600);return {'path':str(path),'sha256':p.sha(raw)}
+
+
+class Mv3PublicTests(unittest.TestCase):
+    def test_exact_exporter_shape_has_no_native_grant_and_identities_are_distinct(self):
+        value=mv3_case();self.assertEqual(p.mv3_export(value,1000)['publication']['outcome'],'unknown')
+        for edit in (lambda x:x.update(financialAuthority=True),lambda x:x.update(fee_caps={}),lambda x:x['descriptor'].update(schema=True),lambda x:x['offer'].update(offerId28=x['offer']['eventId32']),lambda x:x['offer'].update(proposal={}),lambda x:x.update(relayUrls=[{}])):
+            changed=copy.deepcopy(value);edit(changed)
+            with self.assertRaises(p.Refusal):p.mv3_export(changed,1000)
+        with self.assertRaises(p.Refusal):p.mv3_export(value,5000)
+    def test_public_smsg_conversion_is_prefix56_hash160_not_nostr_route_or_funding_address(self):
+        value=mv3_case();address=p.stock_smsg_address(value['offer']['sender33']);alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';n=0
+        for c in address:n=n*58+alphabet.index(c)
+        raw=n.to_bytes(25,'big');self.assertEqual(raw[0],56);self.assertEqual(raw[1:21],hashlib.new('ripemd160',hashlib.sha256(bytes.fromhex(value['offer']['sender33'])).digest()).digest())
+        self.assertEqual(raw[-4:],hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4]);self.assertNotEqual(address,p.stock_smsg_address(value['discoveryRecipient33']))
+        with self.assertRaises(p.Refusal):p.stock_smsg_address(value['offer']['route32'])
+    def test_actual_reserve_result_checkpoint_and_snapshot_bind_without_releasing_history(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)as root:
+            files=Mv3Files(Path(root));result=p.mv3_budget(files.review,files.case)
+            self.assertFalse(result['live_lease_verified']);self.assertFalse(result['financial_authority']);self.assertGreaterEqual(result['historical']['LTC'],1402000)
+            bad=copy.deepcopy(files.review);bad['budget_scope']['campaign']['campaignId']='replacement-campaign'
+            with self.assertRaises(p.Refusal):p.mv3_budget(bad,files.case)
+            badcase=copy.deepcopy(files.case);badcase['campaign32']='a'*64
+            with self.assertRaises(p.Refusal):p.mv3_budget(files.review,badcase)
+            changed=copy.deepcopy(files.allocation);changed['sendPermission']=True;files.review['allocation']=files.write('allocation.json',changed);files.case['allocationDigest32']=files.review['allocation']['sha256']
+            with self.assertRaises(p.Refusal):p.mv3_budget(files.review,files.case)
+    def test_missing_historical_hold_unknown_current_or_old_allocation_totals_refuse(self):
+        for mutation in ('history','current','totals','caps'):
+            with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)as root:
+                files=Mv3Files(Path(root))
+                if mutation=='history':files.checkpoint['reservations'][0]['intent']['amount']='1'
+                if mutation=='current':files.checkpoint['reservations'][-1]['reportedTransactionId']='f'*64
+                if mutation=='totals':files.allocation['cumulativeReserved']={a:'1'for a in p.MV3_CAPS}
+                if mutation=='caps':files.checkpoint['reservations'][-1]['intent']['maxSourceFee']=str(2**64-1)
+                files.review['campaign_checkpoint']=files.write('budget/checkpoint.json',files.checkpoint);files.review['campaign_snapshot']=files.write('snapshot.json',files.snapshot);files.review['allocation']=files.write('allocation.json',files.allocation);files.case['allocationDigest32']=files.review['allocation']['sha256']
+                with self.assertRaises(p.Refusal):p.mv3_budget(files.review,files.case)
+
+
 if __name__ == '__main__': unittest.main()

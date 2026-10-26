@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 PIN = '277b46b0278f1cc76199f7e847988647a1b36e38'
@@ -124,6 +125,145 @@ def reference(value, maximum=256 * 1024):
     raw = read_bytes(Path(value['path']), private=False, maximum=maximum)
     need(sha(raw) == value['sha256'], 'reviewed_metadata_digest_changed')
     return raw
+
+
+def mv3_error_cause(error):
+    # Only literal guards and exact registered classes from pinned support cross this boundary.
+    if any(type(error)is kind for kind,_ in SUPPORT_CAUSES):return cause(error)
+    if type(error)is Refusal:
+        code=error.args[0] if len(error.args)==1 else None
+        guards={n.value for n in ast.walk(ast.parse(Path(__file__).read_text()))if isinstance(n,ast.Constant)and type(n.value)is str and re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+        if type(code)is str and code in guards:return code
+        return 'current_stock_guard_refused'
+    return cause(error)
+
+
+def mv3_export(value, now):
+    """Exact readonly exporter DTO. Matching this data never grants native custody."""
+    exact(value, ('schema','kind','network','direction','case32','campaign32','allocationDigest32','clientSourceCommit40',
+                  'source','descriptor','offer','proposal','discoveryRecipient33','relayUrls','publication','financialAuthority','stockReceiptVerified'))
+    need(type(value['schema']) is int and value['schema'] == 1 and value['kind'] == 'native-first-leader-public-case'
+         and value['network'] == 'mainnet' and value['direction'] == 'LtcForWow'
+         and value['financialAuthority'] is False and value['stockReceiptVerified'] is False, 'current_public_native_case_required')
+    for key in ('case32','campaign32','allocationDigest32'): digest(value[key]); need(value[key] != '0' * 64, 'nonzero_case_identity_required')
+    need(type(value['clientSourceCommit40']) is str and re.fullmatch('[0-9a-f]{40}', value['clientSourceCommit40']), 'full_client_source_required')
+    source = value['source']; exact(source, ('sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId'))
+    need(type(source['sourceCommit40']) is str and re.fullmatch('[0-9a-f]{40}', source['sourceCommit40'])
+         and source['algorithmId'] == 'BasicSwap/LTC-WOW/leader-settlement/v1', 'native_artifact_source_required')
+    for key in ('nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'): digest(source[key])
+    descriptor = value['descriptor']; exact(descriptor, ('schema','kdfVersion','codec','network','role','direction','walletScope32','approvalID32','approvalCommitment32','backendIdentity32','storeNamespace32'))
+    need(type(descriptor['schema']) is int and type(descriptor['kdfVersion']) is int and descriptor['schema'] == descriptor['kdfVersion'] == 1 and descriptor['codec'] == 'owned-offer-v2'
+         and descriptor['network'] == 'mainnet' and descriptor['role'] == 'leader' and descriptor['direction'] == 'ltc-for-wow', 'original_leader_descriptor_required')
+    for key in ('walletScope32','approvalID32','approvalCommitment32','backendIdentity32','storeNamespace32'): digest(descriptor[key])
+    terms = ('protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type','fee_from','fee_to','message_nets')
+    proposal = value['proposal']; exact(proposal, terms + ('deadline',))
+    for key in terms:
+        if key != 'message_nets': atoms(proposal[key])
+    deadline = atoms(proposal['deadline']); need(now < deadline <= 2**53 - 1, 'current_original_deadline_required')
+    need(all(proposal[k] == v for k,v in {'protocol_version':'7','coin_from':'3','coin_to':'9','lock_type':'2','lock_value':'172800','swap_type':'5','message_nets':'nostr'}.items()), 'mainnet_ltc_wow_terms_required')
+    need(atoms(proposal['amount_from']) > 100000 and atoms(proposal['amount_to']) > 100000000
+         and proposal['min_bid_amount'] == proposal['amount_from'] and 600 <= atoms(proposal['time_valid']) <= 86400
+         and 0 < atoms(proposal['fee_from']) <= 2**53-1 and 0 < atoms(proposal['fee_to']) <= 2000000000, 'bounded_full_offer_required')
+    offer = value['offer']; exact(offer, ('schema','kind','digest32','eventId32','offerId28','sender33','route32','validUntil','proposal'))
+    need(type(offer['schema']) is int and offer['schema'] == 1 and offer['kind'] == 'offer', 'authenticated_offer_projection_required')
+    for key in ('digest32','eventId32','route32'): digest(offer[key])
+    need(type(offer['offerId28']) is str and re.fullmatch('[0-9a-f]{56}', offer['offerId28']) and offer['offerId28'] != '0'*56, 'actual_smsg_offer_id_required')
+    for pub in (offer['sender33'], value['discoveryRecipient33']):
+        need(type(pub) is str and re.fullmatch('(02|03)[0-9a-f]{64}', pub), 'compressed_public_smsg_identity_required')
+    need(offer['proposal'] == {k:proposal[k] for k in terms} and now < atoms(offer['validUntil']) <= deadline, 'offer_projection_terms_or_deadline_changed')
+    relays = value['relayUrls']; need(type(relays) is list and 1 <= len(relays) <= 8 and all(type(x) is str for x in relays) and len(set(relays)) == len(relays), 'bounded_fixed_relays_required')
+    for relay in relays:
+        need(type(relay) is str and len(relay)<=2048, 'bounded_fixed_relays_required')
+        try: endpoint=urlsplit(relay)
+        except ValueError: raise Refusal('public_mainnet_nostr_relay_required') from None
+        need(endpoint.scheme in ('ws','wss') and endpoint.hostname and endpoint.username is None and endpoint.password is None and not endpoint.query and not endpoint.fragment
+             and (endpoint.scheme=='wss' or endpoint.hostname in ('127.0.0.1','::1')), 'public_mainnet_nostr_relay_required')
+    publication=value['publication']; exact(publication, ('eventId32','outcome','relayAcknowledgements'))
+    need(publication['eventId32'] == offer['eventId32'] and publication['outcome'] in ('submitted','unknown'), 'truthful_offer_submission_required')
+    uint(publication['relayAcknowledgements'], 0, len(relays)); return value
+
+
+def stock_smsg_address(public33):
+    """Stock277 mainnet public-key address, never a Nostr route or funding address."""
+    need(type(public33) is str and re.fullmatch('(02|03)[0-9a-f]{64}', public33), 'compressed_public_smsg_identity_required')
+    payload = bytes([56]) + hashlib.new('ripemd160', hashlib.sha256(bytes.fromhex(public33)).digest()).digest()
+    raw = payload + hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'; number=int.from_bytes(raw, 'big'); result=''
+    while number: number, digit = divmod(number, 58); result=alphabet[digit]+result
+    return '1'*(len(raw)-len(raw.lstrip(b'\0')))+result
+
+
+MV3_CAPS = {'LTC':'10000000','WOW':'100000000000000'}
+MV3_HISTORICAL = {'LTC':1402000,'WOW':1402000000000}
+LEGACY_INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
+
+
+def mv3_intent(value):
+    exact(value, ('intentId','caseId','asset','amount','maxSourceFee','sourceWalletScope','backend','targetIdentity'))
+    for key in ('intentId','caseId','sourceWalletScope','backend','targetIdentity'):
+        need(type(value[key]) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,159}', value[key]), 'existing_budget_identifier_required')
+    need(value['asset'] in MV3_CAPS and atoms(value['amount']) > 0, 'bounded_existing_budget_intent_required'); atoms(value['maxSourceFee'])
+    return value
+
+
+def mv3_budget(review, case):
+    """campaign32 is existing reviewDigest, not a new campaignId hash or permit."""
+    scope=review['budget_scope']; exact(scope, ('campaign','intents')); campaign=scope['campaign']
+    exact(campaign, ('campaignId','reviewDigest','network','caps'))
+    need(type(campaign['campaignId']) is str and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,159}', campaign['campaignId'])
+         and campaign['network']=='mainnet' and campaign['caps']==MV3_CAPS
+         and campaign['reviewDigest']==case['campaign32'], 'existing_campaign_scope_changed')
+    checkpoint_path=Path(review['campaign_checkpoint']['path']); need(checkpoint_path.name=='checkpoint.json', 'actual_existing_checkpoint_required')
+    reference(review['campaign_checkpoint']);checkpoint_raw=read_bytes(checkpoint_path,private=True);need(sha(checkpoint_raw)==review['campaign_checkpoint']['sha256'], 'current_checkpoint_digest_changed')
+    directory=checkpoint_path.parent.lstat();need(stat.S_ISDIR(directory.st_mode) and directory.st_uid==os.getuid() and stat.S_IMODE(directory.st_mode)==0o700, 'actual_private_campaign_directory_required')
+    checkpoint=decode(checkpoint_raw); exact(checkpoint, ('version','campaign','reservations'))
+    need(type(checkpoint['version']) is int and checkpoint['version']==1 and checkpoint['campaign']==campaign, 'current_campaign_checkpoint_changed')
+    snapshot=decode(reference(review['campaign_snapshot'])); need(type(snapshot) is dict and type(snapshot.get('snapshot')) is dict, 'existing_campaign_export_required')
+    snapshot=snapshot['snapshot']; exact(snapshot, ('version','campaign','reservations','cumulativeReserved','sendPermission','chainConfirmation'))
+    need(all(snapshot[k]==checkpoint[k] for k in checkpoint) and snapshot['sendPermission'] is False and snapshot['chainConfirmation']=='unknown', 'snapshot_checkpoint_readback_changed')
+    rows=checkpoint['reservations']; need(type(rows) is list and 4<=len(rows)<=64, 'complete_bounded_campaign_rows_required')
+    totals=dict.fromkeys(MV3_CAPS,0); historical=dict.fromkeys(MV3_CAPS,0); own={}; seen=set()
+    for row in rows:
+        exact(row, ('intent','reportedTransactionId')); intent=mv3_intent(row['intent']); asset=intent['asset']; key=intent['intentId']
+        need(key not in seen, 'duplicate_budget_intent');seen.add(key)
+        if row['reportedTransactionId'] is not None:digest(row['reportedTransactionId'])
+        amount=atoms(intent['amount'])+atoms(intent['maxSourceFee']); need(amount<2**64, 'budget_sum_overflow'); totals[asset]+=amount
+        if intent['caseId']==case['case32']:
+            need(asset not in own and row['reportedTransactionId'] is None, 'current_initial_case_already_reported_or_duplicate');own[asset]=row
+        else:historical[asset]+=amount
+    need(set(own)==set(MV3_CAPS) and all(totals[a]<=int(MV3_CAPS[a]) and historical[a]>=MV3_HISTORICAL[a] for a in MV3_CAPS), 'campaign_caps_or_historical_holds_changed')
+    need(snapshot['cumulativeReserved']=={a:str(totals[a]) for a in MV3_CAPS}, 'campaign_totals_changed')
+    wanted=scope['intents']; need(type(wanted) is list and len(wanted)==2 and {mv3_intent(v)['asset'] for v in wanted}==set(MV3_CAPS)
+         and all(own[v['asset']]['intent']==v for v in wanted), 'independent_requested_intents_changed')
+    need(own['LTC']['intent']['amount']==case['proposal']['amount_from'] and own['WOW']['intent']['amount']==case['proposal']['amount_to'], 'case_principal_reservations_changed')
+    # The WOW reserve result is written after LTC, so its totals include both current assets.
+    need(review['allocation']['sha256']==case['allocationDigest32'], 'actual_allocation_bytes_changed')
+    allocation=decode(reference(review['allocation'])); exact(allocation, ('status','reservationPersisted','reconciliationRequired','sendPermission','budgetEvidenceOnly','chainConfirmation','reservation','cumulativeReserved'))
+    need(allocation['status']=='reserved' and allocation['reservationPersisted'] is True and allocation['reconciliationRequired'] is False
+         and allocation['sendPermission'] is False and allocation['budgetEvidenceOnly'] is True and allocation['chainConfirmation']=='unknown'
+         and allocation['reservation']==own['WOW'] and allocation['cumulativeReserved']==snapshot['cumulativeReserved'], 'existing_wow_reserve_readback_changed')
+    return {'own':own,'totals':totals,'historical':historical,'live_lease_verified':False,'financial_authority':False}
+
+
+def mv3_inputs(review, own_sha, now, operation):
+    exact(review, ('schema','operation','source_sha256','reviewed_at','valid_until','case_export','allocation','campaign_checkpoint','campaign_snapshot','budget_scope','stock','sources','history','stock_history'))
+    need(type(review['schema']) is int and review['schema']==2 and review['operation']==operation and review['source_sha256']==own_sha, 'fixed_current_stock_review_required')
+    uint(review['reviewed_at'],1,now);uint(review['valid_until'],now+1,review['reviewed_at']+86400)
+    case=mv3_export(decode(reference(review['case_export'])),now);need(review['valid_until']<=min(atoms(case['proposal']['deadline']),atoms(case['offer']['validUntil'])), 'stock_review_exceeds_original_offer')
+    budget=mv3_budget(review,case)
+    # This is only the existing stock-side observation view, no native engine or custody record is fabricated.
+    inspection={'schema':1,'operation':'inspect_passive_stock_follower','source_sha256':own_sha,'reviewed_at':review['reviewed_at'],'valid_until':review['valid_until'],
+                'native_case':{'case_id':case['case32'],'source_commit':case['clientSourceCommit40'],'wasm_sha256':case['source']['productWasmDigest32'],
+                  'backend_identity32':case['descriptor']['backendIdentity32'],'direction':'LtcForWow','ltc_atoms':case['proposal']['amount_from'],'wow_atoms':case['proposal']['amount_to'],
+                  'max_wow_source_fee_atoms':budget['own']['WOW']['intent']['maxSourceFee']},
+                'stock':review['stock'],'sources':review['sources'],'history':review['history'],'campaign_snapshot':review['campaign_snapshot']}
+    validate(inspection,own_sha,now);inputs=metadata(inspection)
+    history=review['stock_history'];exact(history, ('source','review','intent','completion'))
+    need(history['source']['sha256']==LEGACY_INVENTORY_SHA, 'original_inventory_history_source_required')
+    extra=[review[k] for k in ('case_export','allocation','campaign_checkpoint')]+list(history.values())
+    for ref in extra:reference(ref)
+    inputs['additional_refs']=extra
+    return {'review':review,'case':case,'budget':budget,'inspection':inspection,'inputs':inputs}
 
 
 def validate(review, own_sha, now):
@@ -364,10 +504,11 @@ def observe_inner(review, inputs, budget):
          and stock['wallet']['executable_sha256'] == inputs['plan']['executables']['wow_wallet_rpc']['sha256'],
          'original_wallet_image_binding_changed')
     profile = Path(stock['profile']); original_nodes = {}
-    for value in list(review['sources'].values()) + [stock['plan'], stock['configuration_complete'], review['history']['e655_completion'], review['campaign_snapshot']]:
+    for value in list(review['sources'].values()) + [stock['plan'], stock['configuration_complete'], review['history']['e655_completion'], review['campaign_snapshot']] + inputs.get('additional_refs', []):
         path = Path(value['path']); original_nodes[path] = identity(path.lstat())
     def guard():
         budget.check()
+        for ref in inputs.get('additional_refs', []): reference(ref)
         for path, node in original_nodes.items(): need(identity(path.lstat()) == node, 'inspection_inputs_changed')
         no_links(profile); node = profile.lstat()
         need(stat.S_ISDIR(node.st_mode) and stat.S_IMODE(node.st_mode) == 0o700 and node.st_uid == os.getuid()
@@ -440,9 +581,12 @@ def run(argv=None):
     parser = Parser(description=__doc__); parser.add_argument('--review', required=True, type=Path)
     mode = parser.add_mutually_exclusive_group(); mode.add_argument('--check', action='store_true'); mode.add_argument('--observe', action='store_true')
     parser.add_argument('--expect-review'); args = parser.parse_args(argv)
-    raw = read_bytes(args.review); review = validate(decode(raw), sha(read_bytes(Path(__file__), private=False)), int(time.time()))
+    raw = read_bytes(args.review); decoded=decode(raw); current=None
+    if type(decoded)is dict and decoded.get('schema')==2:
+        current=mv3_inputs(decoded,sha(read_bytes(Path(__file__), private=False)),int(time.time()),'inspect_mv3_stock_follower');review=current['inspection']
+    else:review=validate(decoded,sha(read_bytes(Path(__file__), private=False)),int(time.time()))
     if args.observe: need(args.expect_review == sha(raw), 'exact_fresh_review_required')
-    inputs = metadata(review); inputs['review_sha256'] = sha(raw)
+    inputs = current['inputs'] if current else metadata(review); inputs['review_sha256'] = sha(raw)
     if not args.observe:
         return {'ok': True, 'mode': 'check', 'review_sha256': sha(raw), 'source_pin': PIN,
                 'auth_read': False, 'process_checked': False, 'network_requested': False, 'wallet_maintenance_requested': False,

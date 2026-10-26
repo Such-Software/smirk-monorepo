@@ -9,6 +9,7 @@ Neither observation proves complete custody, canonical chain, or affordability.
 Stock maintenance can continue after a client timeout; uncertain calls freeze.
 """
 import argparse
+import ast
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -51,6 +52,7 @@ r = load_source(RETIRE_PATH, RETIRE_SHA, 'inventory_retirement_support')
 m = r.m
 ltc = load_source(LTC_PATH, LTC_SHA, 'inventory_ltc_public_decoder')
 Refusal, need, canonical, sha = m.Refusal, m.need, m.canonical, m.sha
+MV3_INSPECTOR_SHA = '6ab4e941dccc20f0b4a8bdc63ad771d3c3e4f3a677f8ecc779e8f5acbad27c7d'
 PEERS = ('peer-a', 'peer-b')
 ASSETS = ('LTC', 'WOW')
 MAX_ADDRESSES, MAX_OUTPOINTS = 128, 64
@@ -656,6 +658,12 @@ class Slot:
         self.fd = os.open(self.path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=self.parent_fd)
         self.write('intent.json', {'schema': 1, 'case_id': self.case_id, 'review_sha256': self.digest, 'operation': 'observe_known_wallet_inventory', 'maintenance': {name: 'one_GET_json_wallets_WOW' for name in PEERS}, 'campaign_snapshot': context['campaign_ref'], 'state': 'maintenance_may_occur_no_retry', 'financial_authority': False})
 
+    def begin_mv3(self,context):
+        self.unused();self.parent_fd=os.open(self.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        os.mkdir(self.path.name,0o700,dir_fd=self.parent_fd);os.fsync(self.parent_fd);self.fd=os.open(self.path.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=self.parent_fd)
+        self.write('intent.json',{'schema':2,'case32':self.case_id,'review_sha256':self.digest,'operation':'observe_mv3_stock_inventory',
+                   'case_export_sha256':context['review']['case_export']['sha256'],'state':'readonly_observation_in_progress','financial_authority':False})
+
     def arm(self, name):
         need(name in PEERS, 'fixed_inventory_peer_required')
         self.write(name + '.intent.json', {'schema': 1, 'review_sha256': self.digest, 'peer': name, 'path': '/json/wallets/WOW', 'state': 'maintenance_may_occur_no_retry'})
@@ -754,7 +762,132 @@ def observe(review, context, digest, home):
         slot.close()
 
 
+_MV3_PUBLIC_OWNER=None
+_MV3_CURRENT_DIAGNOSTIC=False
+
+
+def mv3_stock_module():
+    global _MV3_PUBLIC_OWNER
+    _MV3_PUBLIC_OWNER=load_source(ROOT/'scripts/inspect-basicswap-stock-follower.py', MV3_INSPECTOR_SHA, 'mv3_stock_public_owner');return _MV3_PUBLIC_OWNER
+
+
+def mv3_history(context):
+    p=context['module'];refs=context['review']['stock_history'];old=p.decode(p.reference(refs['review']));intent=p.decode(p.reference(refs['intent']));done=p.decode(p.reference(refs['completion']))
+    need(old.get('schema')==1 and old.get('operation')=='observe_known_wallet_inventory' and old.get('self_sha256')==p.LEGACY_INVENTORY_SHA, 'original_stock_inventory_review_required')
+    need(intent.get('review_sha256')==refs['review']['sha256'] and done.get('source_sha256')==p.LEGACY_INVENTORY_SHA
+         and intent.get('case_id')==done.get('case_id') and done.get('offer_id')==old.get('offer_id') and done.get('bid_id')==old.get('bid_id'), 'original_inventory_readbacks_changed')
+    original=p.decode(p.reference(old['original_publication']));case=original['case'];peer=original['peers']['peer-b'];prior=p.decode(p.reference(case['retired_offer']['review']))
+    need(all(type(v)is str and re.fullmatch('[0-9a-f]{56}',v)for v in (old.get('offer_id'),old.get('bid_id'),prior['original']['offer']['offer_id']))
+         and len({old['offer_id'],prior['original']['offer']['offer_id'],context['case']['offer']['offerId28']})==3, 'distinct_known_historical_offer_ids_required')
+    atomic(case['ltc_atoms']);atomic(case['wow_atoms'])
+    need(original.get('schema')==3 and case['case_id']==done['case_id'] and done['case_id']!=context['case']['case32']
+         and peer['profile_node']==context['review']['stock']['profile_node'], 'original_peer_b_history_scope_changed')
+    need(original['sources']['self_sha256']==r.MAKER_SHA and original['sources']['helper_sha256']==r.LIFECYCLE_SHA
+         and original['sources']['stock_plan_sha256']==context['review']['stock']['plan']['sha256'], 'original_stock_history_source_changed')
+    return {'offers':{old['offer_id'],prior['original']['offer']['offer_id']},'bid':old['bid_id'],'case':case,'peer':peer,
+            'refs':[old['original_publication'],case['retired_offer']['review']]}
+
+
+def mv3_database_projection(connection,context,now,bid_id=None):
+    """The one known stock peer, exact retained quiet history plus this public offer."""
+    connection.set_authorizer(sql_authorizer);p=context['module'];public=context['case'];history=context['history'];stock=context['review']['stock']
+    versions=connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+    need(len(versions)==2 and dict(versions)=={'db_version':40,'db_data_version':10}, 'pinned_database_versions_required')
+    for table in ('actions','prefunded_transactions'):
+        need(connection.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0, 'stock_pending_work_present')
+    offers=connection.execute('SELECT offer_id,expire_at FROM offers ORDER BY offer_id LIMIT 4').fetchall();wanted=history['offers']|{public['offer']['offerId28']}
+    need(len(offers)==len(wanted) and {v[0].hex() for v in offers if isinstance(v[0],bytes)}==wanted, 'current_stock_offer_inventory_changed')
+    need(all(type(expire)is int and (expire>now if identity.hex()==public['offer']['offerId28'] else 0<expire<now) for identity,expire in offers), 'current_or_historical_offer_expiry_changed')
+    bids=connection.execute('SELECT bid_id,offer_id,state,in_progress,amount,amount_to,was_sent,was_received FROM bids ORDER BY bid_id LIMIT 3').fetchall()
+    need(len(bids)==(2 if bid_id else 1), 'known_stock_bid_inventory_changed')
+    old=[v for v in bids if isinstance(v[0],bytes) and v[0].hex()==history['bid']]
+    need(len(old)==1 and isinstance(old[0][1],bytes) and old[0][1].hex() in history['offers'] and old[0][2:6]==(8,0,int(history['case']['ltc_atoms']),int(history['case']['wow_atoms']))
+         and old[0][7]==1 and old[0][6] in (None,0), 'retained_stock_bid_history_changed')
+    if bid_id:
+        fresh=[v for v in bids if isinstance(v[0],bytes) and v[0].hex()==bid_id]
+        need(len(fresh)==1 and isinstance(fresh[0][1],bytes) and fresh[0][1].hex()==public['offer']['offerId28'] and fresh[0][2:6]==(1,0,int(public['proposal']['amount_from']),int(public['proposal']['amount_to']))
+             and fresh[0][6]==1 and fresh[0][7] in (None,0), 'single_actual_sent_bid_required')
+    for table in ('wallet_locked_utxos','wallet_pending_txs'):
+        clause='coin_type=9'+(' AND (confirmed_at IS NULL OR confirmed_at=0)' if table=='wallet_pending_txs' else '')
+        need(connection.execute('SELECT COUNT(*) FROM '+table+' WHERE '+clause).fetchone()[0]==0, 'wow_pending_or_reserved_state_unknown')
+    identities=[dict(zip(('addr','pubkey','use_type','active_ind'),v)) for v in connection.execute('SELECT addr,pubkey,use_type,active_ind FROM smsgaddresses ORDER BY addr LIMIT 5')]
+    sender=p.stock_smsg_address(public['offer']['sender33']);base=[];extra=0
+    for row in identities:
+        if row['addr']==sender:
+            need(row['pubkey']==public['offer']['sender33'] and row['use_type']==4 and row['active_ind']==1, 'current_received_sender_identity_changed');extra+=1
+        else:base.append(row)
+    need(extra<=1 and sha(canonical(base))==history['peer']['identity_inventory_sha256'], 'original_messaging_inventory_changed')
+    locals=[v for v in base if v['use_type']==3 and v['active_ind']==1];network=[v for v in base if v['use_type']==1 and v['active_ind']==1]
+    need(len(locals)==1 and len(network)==1 and network[0]['addr']==p.stock_smsg_address(public['discoveryRecipient33']), 'original_stock_discovery_or_local_identity_changed')
+    cache=connection.execute("SELECT key,value FROM kv_string WHERE key IN ('main_wallet_addr_wownero','receive_addr_wownero') LIMIT 3").fetchall()
+    need(len(cache)==2 and len(dict(cache))==2, 'cached_wallet_identities_required');cache=dict(cache)
+    need(all(type(v)is str and v.isascii() and 20<=len(v)<=128 for v in cache.values()) and sha(cache['main_wallet_addr_wownero'].encode())==stock['main_address_sha256']
+         and sha(cache['receive_addr_wownero'].encode())==stock['deposit_address_sha256'], 'original_cached_wow_identity_changed')
+    summary={'offers':sorted(wanted),'bids':[[v.hex() if isinstance(v,bytes) else v for v in row]for row in bids],
+             'identities':identities,'wallet_address_sha256s':{k:sha(v.encode())for k,v in cache.items()}}
+    return {'sha256':sha(canonical(summary)),'local_smsg_address':locals[0]['addr'],'known_offer_count':len(offers),'known_bid_count':len(bids),
+            'in_memory_reservations_checked':False,'complete_wallet_inventory':False,'financial_authority':False}
+
+
+def mv3_snapshot(context,budget,bid_id=None):
+    stock=context['review']['stock']
+    with readonly_database(Path(stock['profile']),stock['profile_node'],budget)as connection:
+        return mv3_database_projection(connection,context,int(time.time()),bid_id)
+
+
+def mv3_context(review,own_sha,now):
+    p=mv3_stock_module();context=p.mv3_inputs(review,own_sha,now,'observe_mv3_stock_inventory');context['module']=p;context['history']=mv3_history(context)
+    context['inputs']['additional_refs']+=context['history']['refs'];return context
+
+
+class Mv3InventoryRetirement(Refusal):
+    def __init__(self,caught,primary,cleanup):
+        super().__init__('current_inventory_retirement_failed');self.primary_caught=caught;self.primary=primary;self.cleanup=tuple(cleanup)
+
+
+def mv3_failure_cause(error):
+    if _MV3_PUBLIC_OWNER is not None and (type(error)is _MV3_PUBLIC_OWNER.Refusal or any(type(error)is kind for kind,_ in _MV3_PUBLIC_OWNER.SUPPORT_CAUSES)):return _MV3_PUBLIC_OWNER.mv3_error_cause(error)
+    if type(error)is Refusal:
+        code=error.args[0]if len(error.args)==1 else None
+        guards={n.value for n in ast.walk(ast.parse(Path(__file__).read_text()))if isinstance(n,ast.Constant)and type(n.value)is str and re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+        if type(code)is str and (code in guards or re.fullmatch(r'sqlite_[0-9]{1,10}',code) and int(code[7:])<=2**31-1):return code
+        return 'current_inventory_guard_refused'
+    return m.cause(error)
+
+
+def finish_mv3_slot(slot,caught,primary):
+    cleanup=[]
+    for name in ('fd','parent_fd'):
+        descriptor=getattr(slot,name);setattr(slot,name,None)
+        if descriptor is not None:
+            try:os.close(descriptor)
+            except BaseException as error:cleanup.append(error)
+    if cleanup:raise Mv3InventoryRetirement(caught,primary,cleanup)
+    if caught:raise primary
+
+
+def observe_mv3(review,context,digest,home):
+    need(sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'macos_with_disabled_core_dumps_required')
+    p=context['module'];slot=Slot(home,context['case']['case32'],digest);caught=False;primary=None;summary=None
+    try:
+        with Budget()as budget:
+            slot.begin_mv3(context);before=mv3_snapshot(context,budget)
+            passive=p.observe_inner(context['inspection'],{**context['inputs'],'review_sha256':digest},p.Budget(review['valid_until']))
+            after=mv3_snapshot(context,budget);need(before==after, 'stock_inventory_changed_during_passive_observation')
+            need(passive['accepted_socket_before_auth']is True and passive['wallet']['cached_unlocked_covers_requested_atoms']is True, 'cached_principal_and_fee_coverage_unknown')
+            result={'schema':2,'operation':'observe_mv3_stock_inventory','case32':context['case']['case32'],'case_export_sha256':review['case_export']['sha256'],
+                    'source_sha256':review['source_sha256'],'review_sha256':digest,'observed_at':utc_now(),'stock_profile_node':review['stock']['profile_node'],
+                    'database':after,'wallet':passive['wallet'],'accepted_socket_before_auth':True,'wallet_maintenance_requested':False,
+                    'live_campaign_lease_verified':False,'financial_authority':False,'complete_wallet_inventory':False}
+            slot.write('peer-b.receipt.json',result);slot.write('completion.json',result)
+            summary={'ok':True,'mode':'observe','case32':result['case32'],'receipt_path':str(slot.path/'completion.json'),'receipt_sha256':slot.records['completion.json'],
+                    'live_campaign_lease_verified':False,'financial_authority':False,'complete_wallet_inventory':False}
+    except BaseException as error:caught=True;primary=error
+    finish_mv3_slot(slot,caught,primary);return summary
+
+
 def run(argv=None):
+    global _MV3_CURRENT_DIAGNOSTIC
     class Parser(argparse.ArgumentParser):
         def error(self, _):
             raise Refusal('invalid_public_arguments')
@@ -771,10 +904,11 @@ def run(argv=None):
     if args.observe:
         need(args.expect_review == sha(data), 'exact_inventory_review_required')
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    context = validate(review, home, int(time.time()))
+    current=type(review)is dict and review.get('schema')==2;_MV3_CURRENT_DIAGNOSTIC=current
+    context = mv3_context(review,sha(m.read_bytes(Path(__file__))),int(time.time())) if current else validate(review, home, int(time.time()))
     if not args.observe:
         return {'ok': True, 'mode': 'check', 'review_sha256': sha(data), 'auth_read': False, 'http_requested': False, 'live_sql_read': False, 'durable_state_changed': False, 'wallet_maintenance_requested': False, 'financial_authority': False}
-    return observe(review, context, sha(data), home)
+    return observe_mv3(review,context,sha(data),home) if current else observe(review, context, sha(data), home)
 
 
 if __name__ == '__main__':
@@ -783,5 +917,6 @@ if __name__ == '__main__':
     except BaseException as error:
         if isinstance(error, SystemExit):
             raise
-        print(json.dumps({'ok': False, 'cause': m.cause(error), 'uncertain_maintenance_must_not_be_retried': True, 'financial_authority': False, 'settlement_verified': False}, sort_keys=True))
+        detail={'primary':mv3_failure_cause(error.primary) if error.primary_caught else None,'retirement':[mv3_failure_cause(v)for v in error.cleanup]}if type(error)is Mv3InventoryRetirement else None
+        print(json.dumps({'ok': False, 'cause': detail['primary']if detail and error.primary_caught else detail['retirement'][0]if detail else mv3_failure_cause(error)if _MV3_CURRENT_DIAGNOSTIC else m.cause(error), 'retirement':detail, 'uncertain_maintenance_must_not_be_retried': True, 'financial_authority': False, 'settlement_verified': False}, sort_keys=True))
         raise SystemExit(1)

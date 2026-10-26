@@ -574,5 +574,67 @@ if '--reference' in sys.argv:
                 c.close()
 
 
+def mv3_sql_fixture():
+    public=load('current_public_fixture',SOURCE.parent/'tests/test_inspect_basicswap_stock_follower.py');case=public.mv3_case();module=public.p
+    db=sqlite3.connect(':memory:')
+    db.executescript('CREATE TABLE kv_int(key TEXT,value INTEGER);CREATE TABLE actions(id INTEGER);CREATE TABLE prefunded_transactions(id INTEGER);CREATE TABLE offers(offer_id BLOB,expire_at INTEGER);CREATE TABLE bids(bid_id BLOB,offer_id BLOB,state INTEGER,in_progress INTEGER,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER);CREATE TABLE wallet_locked_utxos(coin_type INTEGER);CREATE TABLE wallet_pending_txs(coin_type INTEGER,confirmed_at INTEGER);CREATE TABLE smsgaddresses(addr TEXT,pubkey TEXT,use_type INTEGER,active_ind INTEGER);CREATE TABLE kv_string(key TEXT,value TEXT);CREATE TABLE private_watch(private_key_encrypted TEXT);')
+    db.executemany('INSERT INTO kv_int VALUES(?,?)',[('db_version',40),('db_data_version',10)])
+    db.executemany('INSERT INTO offers VALUES(?,?)',[(bytes.fromhex('a'*56),500),(bytes.fromhex('b'*56),500),(bytes.fromhex(case['offer']['offerId28']),4600)])
+    db.execute('INSERT INTO bids VALUES(?,?,?,?,?,?,?,?)',(bytes.fromhex('c'*56),bytes.fromhex('a'*56),8,0,101000,50000000000,None,1))
+    local='03'+case['offer']['sender33'][2:];remote='02'+case['discoveryRecipient33'][2:]
+    identities=[{'addr':module.stock_smsg_address(case['discoveryRecipient33']),'pubkey':None,'use_type':1,'active_ind':1},
+                {'addr':module.stock_smsg_address(local),'pubkey':local,'use_type':3,'active_ind':1},
+                {'addr':module.stock_smsg_address(remote),'pubkey':remote,'use_type':4,'active_ind':1}];identities.sort(key=lambda x:x['addr'])
+    db.executemany('INSERT INTO smsgaddresses VALUES(?,?,?,?)',[(v['addr'],v['pubkey'],v['use_type'],v['active_ind'])for v in identities])
+    db.executemany('INSERT INTO kv_string VALUES(?,?)',[('main_wallet_addr_wownero','M'*40),('receive_addr_wownero','D'*40)])
+    context={'module':module,'case':case,'history':{'offers':{'a'*56,'b'*56},'bid':'c'*56,'case':{'ltc_atoms':'101000','wow_atoms':'50000000000'},'peer':{'identity_inventory_sha256':i.sha(i.canonical(identities))}},
+             'review':{'stock':{'main_address_sha256':i.sha(('M'*40).encode()),'deposit_address_sha256':i.sha(('D'*40).encode())}}}
+    return db,context
+
+
+class Mv3InventoryTests(unittest.TestCase):
+    def test_single_original_stock_peer_sql_is_readonly_and_never_invents_native_or_peer_a(self):
+        db,context=mv3_sql_fixture()
+        try:
+            value=i.mv3_database_projection(db,context,1000);self.assertEqual(value['known_offer_count'],3);self.assertEqual(value['known_bid_count'],1)
+            self.assertFalse(value['complete_wallet_inventory']);self.assertFalse(value['financial_authority']);self.assertFalse(value['in_memory_reservations_checked'])
+            with self.assertRaises(sqlite3.DatabaseError):db.execute('SELECT private_key_encrypted FROM private_watch').fetchall()
+        finally:db.close()
+    def test_unknown_rows_pending_spend_and_wrong_original_identity_refuse(self):
+        for mutation in ('offer','pending','action','identity'):
+            db,context=mv3_sql_fixture()
+            try:
+                if mutation=='offer':db.execute('INSERT INTO offers VALUES(?,?)',(bytes.fromhex('f'*56),500))
+                if mutation=='pending':db.execute('INSERT INTO wallet_pending_txs VALUES(9,0)')
+                if mutation=='action':db.execute('INSERT INTO actions VALUES(1)')
+                if mutation=='identity':db.execute('UPDATE kv_string SET value=? WHERE key=?',('X'*40,'main_wallet_addr_wownero'))
+                with self.assertRaises(i.Refusal):i.mv3_database_projection(db,context,1000)
+            finally:db.close()
+    def test_only_authenticated_current_sender_delta_and_exact_acknowledged_bid_allowed(self):
+        db,context=mv3_sql_fixture()
+        try:
+            first=i.mv3_database_projection(db,context,1000);db.set_authorizer(None);offer=context['case']['offer'];address=context['module'].stock_smsg_address(offer['sender33'])
+            db.execute('INSERT INTO smsgaddresses VALUES(?,?,4,1)',(address,offer['sender33']));second=i.mv3_database_projection(db,context,1000);self.assertNotEqual(first['sha256'],second['sha256'])
+            db.set_authorizer(None);bid_id='e'*56;db.execute('INSERT INTO bids VALUES(?,?,?,?,?,?,?,?)',(bytes.fromhex(bid_id),bytes.fromhex(offer['offerId28']),1,0,101000,50000000000,1,None))
+            with self.assertRaises(i.Refusal):i.mv3_database_projection(db,context,1000)
+            i.mv3_database_projection(db,context,1000,bid_id)
+            db.set_authorizer(None);db.execute('UPDATE bids SET in_progress=1 WHERE bid_id=?',(bytes.fromhex(bid_id),))
+            with self.assertRaises(i.Refusal):i.mv3_database_projection(db,context,1000,bid_id)
+        finally:db.close()
+    def test_real_close_attempts_keep_falsy_first_exception_and_both_cleanup_causes(self):
+        class Falsy(Exception):
+            def __bool__(self):return False
+        original=Falsy('PUBLIC SYNTHETIC PRIMARY');slot=SimpleNamespace(fd=21,parent_fd=22);calls=[]
+        def close(fd):calls.append(fd);raise OSError(5,'PUBLIC SYNTHETIC CLOSE')
+        with patch.object(i.os,'close',side_effect=close),self.assertRaises(i.Mv3InventoryRetirement)as caught:i.finish_mv3_slot(slot,True,original)
+        self.assertIs(caught.exception.primary,original);self.assertTrue(caught.exception.primary_caught);self.assertEqual(calls,[21,22]);self.assertEqual(len(caught.exception.cleanup),2);self.assertIsNone(slot.fd);self.assertIsNone(slot.parent_fd)
+    def test_current_inspector_pin_is_actual_changed_bytes_not_historical_inventory_receipt(self):
+        current=SOURCE.with_name('inspect-basicswap-stock-follower.py').read_bytes();self.assertEqual(i.sha(current),i.MV3_INSPECTOR_SHA)
+        self.assertNotEqual(i.sha(SOURCE.read_bytes()),i.mv3_stock_module().LEGACY_INVENTORY_SHA)
+        with patch.object(i,'MV3_INSPECTOR_SHA','0'*64),self.assertRaises(SystemExit):i.mv3_stock_module()
+        before=i.sha(i.canonical({'source_sha256':i.mv3_stock_module().LEGACY_INVENTORY_SHA,'case_id':'historical-case'}))
+        i.mv3_stock_module();self.assertEqual(before,i.sha(i.canonical({'source_sha256':i.mv3_stock_module().LEGACY_INVENTORY_SHA,'case_id':'historical-case'})))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -26,6 +26,9 @@ OFFER, BID = 'a' * 56, 'b' * 56
 CASE, REVIEW = 'c' * 64, 'd' * 64
 CANARY = 'PRIVATE_CANARY_DO_NOT_REFLECT'
 REFERENCE = None
+OBSERVER_REFERENCE = None
+if '--observer-source' in sys.argv:
+    index = sys.argv.index('--observer-source'); OBSERVER_REFERENCE = Path(sys.argv[index+1]).resolve();del sys.argv[index:index+2]
 INVENTORY_REFERENCE = SOURCE.with_name('observe-basicswap-wallet-inventory.py')
 if '--inventory-source' in sys.argv:
     index = sys.argv.index('--inventory-source')
@@ -917,6 +920,108 @@ class ReferenceTests(unittest.TestCase):
         raw = actual['roles']['Taker']['wire']
         baseline.profile['mandate']['peer_messaging_address'] = raw['addr_from']
         t.bid_check(raw, actual['roles']['Taker']['bid_id'], baseline, review['context'] | {'offer_id': raw['offer_id']}, {'valid_for_seconds': 3600}, 1001)
+
+
+class Mv3TakerTests(unittest.TestCase):
+    def context(self):
+        spec = importlib.util.spec_from_file_location('public_mv3_inspector_fixture', SOURCE.parent / 'tests/test_inspect_basicswap_stock_follower.py')
+        fixture_module = importlib.util.module_from_spec(spec); spec.loader.exec_module(fixture_module)
+        case = fixture_module.mv3_case()
+        helper = fixture_module.p
+        proposal = case['proposal']
+        offer = {'offer_id':case['offer']['offerId28'],'coin_from':'Litecoin','coin_to':'Wownero','swap_type':5,'message_nets':'nostr',
+          'addr_from':helper.stock_smsg_address(case['offer']['sender33']),'addr_to':helper.stock_smsg_address(case['discoveryRecipient33']),
+          'is_public':True,'is_own_offer':False,'is_expired':False,'is_revoked':False,'rate_negotiable':False,'amount_negotiable':False,'auto_accept_type':None,
+          'amount_from':t.m.decimal(proposal['amount_from'],8),'min_bid_amount':t.m.decimal(proposal['amount_from'],8),'amount_to':t.m.decimal(proposal['amount_to'],11),
+          'lock_time_1':((172800+511)//512)|(1<<22),'lock_time_2':((172800+511)//512)|(1<<22),
+          'feerate_from':int(proposal['fee_from']),'feerate_to':int(proposal['fee_to']),'created_at':1000,'expire_at':4600}
+        return {'case':case,'module':helper,'inventory':{'database':{'local_smsg_address':'public-local'}}},offer
+
+    def test_current_preparation_binds_inventory_age_before_any_send(self):
+        clock=[1000.0];events=[]
+        with tempfile.TemporaryDirectory(prefix='smirk-public-current-age-') as folder:
+            root=Path(folder);file=root/'public.json';file.write_text('{}');file.chmod(0o600)
+            ref={'path':str(file),'sha256':t.m.sha(file.read_bytes())}
+            helper=SimpleNamespace(check=lambda _:None,read_private=lambda *_:events.append('auth'),validate_retained_config=lambda *_:None)
+            observer=SimpleNamespace(HELPER_SHA='public',PLAN_SHA=ref['sha256'],ConnectedOwner=lambda *_:SimpleNamespace(engine={'pid':123},supervisor={},check=lambda:None))
+            public=SimpleNamespace(SUPPORT={'lifecycle':'public'},support_modules=lambda _: {'lifecycle':helper,'observer':observer},identity=lambda node:(node.st_dev,node.st_ino))
+            review={'valid_until':4600,'stock':{'plan':ref,'engine':{'pid':123},'supervisor':{},'configuration_complete':ref},'sources':{},'history':{'e655_completion':ref},'campaign_snapshot':ref}
+            context={'case':{'relayUrls':[]},'review':review,'module':public,'inputs':{'plan':{'relays':[]},'additional_refs':[]},'inventory':{'database':{}},'inventory_module':object(),'inventory_expires_at':1002}
+            with patch.object(t.sys,'platform','darwin'),patch.object(t.resource,'getrlimit',return_value=(0,0)),patch.object(t.time,'time',side_effect=lambda:clock[0]),patch.object(t.time,'monotonic',side_effect=lambda:clock[0]),patch.object(t.http.client,'HTTPConnection',side_effect=AssertionError('no connection')):
+                _,post,_,deadline=t.prepare_mv3_runtime(context,object())
+                self.assertEqual(deadline.valid_until,4600);self.assertLessEqual(deadline.end,1002)
+                clock[0]=1003
+                body={'offer_id':OFFER,'addr_from':'B'*34,'amount_from':'0.00101000','amount_to':'0.10000000000','valid_for_seconds':600}
+                with self.assertRaises(t.Refusal):post(body)
+                self.assertEqual(events,[])
+
+    def test_real_distinct_inventory_guard_and_numeric_sqlite_cause_survive(self):
+        module=t.mv3_inventory_module();public=module.mv3_stock_module()
+        self.assertIsNot(module.Refusal,t.Refusal)
+        for code in ('stock_pending_work_present','sqlite_5'):
+            error=module.Refusal(code)
+            self.assertEqual(t.public_cause(error),code)
+        class Refusal(Exception):pass
+        self.assertNotIn(CANARY,t.public_cause(Refusal(CANARY)))
+        self.assertNotEqual(t.public_cause(Refusal('stock_pending_work_present')),'stock_pending_work_present')
+        self.assertNotEqual(module.mv3_failure_cause(module.Refusal('sqlite_99999999999')),'sqlite_99999999999')
+
+    @unittest.skipUnless(OBSERVER_REFERENCE, 'retained pinned public observer source not selected')
+    def test_actual_registered_connected_owner_namespace_survives_both_boundaries(self):
+        inventory=t.mv3_inventory_module();public=inventory.mv3_stock_module()
+        raw=OBSERVER_REFERENCE.read_bytes();self.assertEqual(t.m.sha(raw),public.SUPPORT['observer'])
+        module=public.support_modules({'sources':{'observer':(raw,OBSERVER_REFERENCE)}})['observer']
+        with self.assertRaises(module.Refusal) as caught:
+            module.ConnectedOwner(None,None,'peer-b',False)
+        error=caught.exception;expected=public.cause(error)
+        self.assertNotEqual(expected,'passive_result_unknown')
+        self.assertEqual(inventory.mv3_failure_cause(error),expected)
+        self.assertEqual(t.public_cause(error),expected)
+        class Refusal(Exception):pass
+        self.assertNotEqual(t.public_cause(Refusal(expected)),expected)
+        unknown=object()
+        with self.assertRaises(inventory.Mv3InventoryRetirement) as retired:
+            with patch.object(inventory.os,'close',side_effect=[inventory.Refusal('stock_pending_work_present'),None]):
+                inventory.finish_mv3_slot(SimpleNamespace(fd=123,parent_fd=456),True,unknown)
+        self.assertIs(retired.exception.primary,unknown)
+        self.assertNotEqual(t.public_cause(retired.exception.primary),expected)
+
+    def test_public_discovery_and_actual_lock_are_required(self):
+        context,offer=self.context(); self.assertEqual(t.mv3_offer_check([offer],context,1001),4600)
+        for key,value in [('is_public',False),('is_own_offer',True),('addr_from',offer['addr_to']),('lock_time_1',172800),('feerate_to',True)]:
+            changed=copy.deepcopy(offer);changed[key]=value
+            with self.assertRaises(t.Refusal):t.mv3_offer_check([changed],context,1001)
+
+    def test_durable_attempt_precedes_single_post_and_unknown_never_rearms(self):
+        context,offer=self.context();events=[]
+        class Journal:
+            attempted=False
+            def exists(self,name):return self.attempted and name=='take.intent.json'
+            def begin_take(self,body):self.attempted=True;events.append('intent')
+            def finish_take(self,*args):raise AssertionError('unknown must not complete')
+        journal=Journal()
+        class Deadline:
+            valid_until=4600
+            def check(self):return 1001
+            def narrow(self,value):self.valid_until=min(self.valid_until,value)
+        def post(body):
+            self.assertTrue(journal.attempted);events.append('post');raise RuntimeError(CANARY)
+        for attempt in range(2):
+            with self.assertRaises((RuntimeError,t.Refusal)):
+                t.execute_mv3_once(context,journal,lambda *_:[offer],post,lambda *_:None,Deadline())
+        self.assertEqual(events,['intent','post'])
+
+    def test_current_execution_pin_never_aliases_historical_bytes(self):
+        actual=t.m.sha(INVENTORY_REFERENCE.read_bytes())
+        self.assertEqual(actual,t.INVENTORY_SHA);self.assertNotEqual(actual,t.LEGACY_INVENTORY_SHA)
+        t.qualified_inventory_source({'path':str(INVENTORY_REFERENCE),'sha256':actual})
+        with self.assertRaises(t.Refusal):t.qualified_inventory_source({'path':str(INVENTORY_REFERENCE),'sha256':t.LEGACY_INVENTORY_SHA})
+
+    def test_standalone_current_execute_refuses_before_transport(self):
+        with tempfile.TemporaryDirectory(prefix='smirk-public-closed-current-') as folder:
+            path=Path(folder)/'review.json';raw=t.m.canonical({'schema':2});path.write_bytes(raw);path.chmod(0o600)
+            with patch.object(t,'mv3_take_context',return_value={}),patch.object(t,'prepare_mv3_runtime',side_effect=AssertionError('transport prohibited')):
+                with self.assertRaises(t.Refusal):t.run(['--review',str(path),'--execute','--expect-review',t.m.sha(raw)])
 
 
 if not REFERENCE:

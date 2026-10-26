@@ -35,7 +35,8 @@ QUIET_HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-case-h
 QUIET_HISTORY_SHA = '0caaac0c8661d2d25cd4a91a0fb4a5e18da4f868b26a9bbd23a0c4414259a5f0'
 QUIET_PATH = Path(__file__).resolve().with_name('observe-basicswap-quiet-inventory.py')
 QUIET_SHA = '8affa4790ab2db1bbadac95f8508ad3b7d7fe7ac003f2e73625196c60eb96399'
-INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
+LEGACY_INVENTORY_SHA = '76aba3141b3fdbb902b121c8b990b8e95ef32bb7c2f3310e91a7ba1af9f84f81'
+INVENTORY_SHA = 'e675b359480544ecf2cf163b36fb6b7c427c7e83db7e1a984fcf8cc20cdd258d'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() != MAKER_SHA:
     raise SystemExit('reviewed maker support source changed')
@@ -44,8 +45,9 @@ m = importlib.util.module_from_spec(_spec)
 exec(compile(_source, str(MAKER_PATH), 'exec'), m.__dict__)
 Refusal = m.Refusal
 PEERS = ('peer-a', 'peer-b')
-PUBLIC_CAUSES = {'stock_taker_slot_already_exists', 'stock_post_deadline', 'invalid_public_arguments'}
+PUBLIC_CAUSES = {'stock_taker_slot_already_exists', 'stock_post_deadline', 'invalid_public_arguments','mv3_fixed_budget_operator_required'}
 _HISTORY = None
+_MV3_MODULE = None
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
 MAKER_CAUSES = {node.value for node in ast.walk(ast.parse(_source))
@@ -59,7 +61,15 @@ def need(value, code):
 
 
 def public_cause(error, history=None):
+    if _MV3_MODULE is not None:
+        public_owner=_MV3_MODULE._MV3_PUBLIC_OWNER
+        if type(error)is _MV3_MODULE.Refusal or public_owner is not None and (type(error)is public_owner.Refusal or any(type(error)is kind for kind,_ in public_owner.SUPPORT_CAUSES)):
+            return _MV3_MODULE.mv3_failure_cause(error)
     history = history if history is not None else _HISTORY
+    if _MV3_MODULE is not None and type(error)is Refusal:
+        code=error.args[0]if len(error.args)==1 else None
+        guards={n.value for n in ast.walk(ast.parse(Path(__file__).read_text()))if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+        if type(code)is str and code in guards:return code
     if type(error) is Refusal:
         code = error.args[0] if len(error.args) == 1 else None
         if isinstance(code, str) and (code in PUBLIC_CAUSES or code in MAKER_CAUSES
@@ -217,7 +227,7 @@ def qualified_inventory_source(ref):
         return
     event = ref['sha256'] == EVENT_SHA
     need(Path(ref['path']).name == ('observe-basicswap-offer-inventory.py' if event else 'observe-basicswap-wallet-inventory.py')
-         and ref['sha256'] in (INVENTORY_SHA, EVENT_SHA), 'qualified_inventory_source_required')
+         and ref['sha256'] in (INVENTORY_SHA, LEGACY_INVENTORY_SHA, EVENT_SHA), 'qualified_inventory_source_required')
     referenced(ref, private=False)
     if event:
         need(Path(ref['path']) == EVENT_PATH, 'fixed_event_source_required')
@@ -336,7 +346,7 @@ def legacy_inventory_records(review, baseline, home, now):
     iv, intent, result = [values[key] for key in ('review', 'intent', 'completion')]
     m.exact(iv, ('schema', 'operation', 'self_sha256', 'reviewed_at', 'valid_until', 'original_publication', 'native', 'campaign_snapshot', 'offer_id', 'bid_id', 'identities', 'policy', 'operator'))
     need(type(iv['schema']) is int and iv['schema'] == 1 and iv['operation'] == 'observe_known_wallet_inventory'
-         and iv['self_sha256'] == INVENTORY_SHA and iv['original_publication'] == baseline.review['original']['publication_review'], 'inventory_original_source_or_case_changed')
+         and iv['self_sha256'] == refs['source']['sha256'] and iv['original_publication'] == baseline.review['original']['publication_review'], 'inventory_original_source_or_case_changed')
     m.integer(iv['reviewed_at'], 1, int(now))
     m.integer(iv['valid_until'], iv['reviewed_at'] + 1, iv['reviewed_at'] + 86400)
     m.exact(iv['policy'], ('max_wow_scan_lag', 'max_observation_span_seconds'))
@@ -728,6 +738,119 @@ def prepare_runtime(review, baseline, h, journal):
     return requests, post, ready, deadline
 
 
+def mv3_inventory_module():
+    global _MV3_MODULE
+    path=Path(__file__).resolve().with_name('observe-basicswap-wallet-inventory.py')
+    need(m.sha(m.read_bytes(path))==INVENTORY_SHA, 'current_stock_inventory_source_changed')
+    _MV3_MODULE=m.load_module('mv3_stock_known_inventory',str(path));return _MV3_MODULE
+
+
+def mv3_take_context(review,own_sha,now):
+    need(type(review)is dict and 'inventory' in review, 'current_inventory_reference_required')
+    base={k:v for k,v in review.items()if k!='inventory'};inventory=mv3_inventory_module();p=inventory.mv3_stock_module()
+    context=p.mv3_inputs(base,own_sha,now,'take_mv3_stock_once');context['review']=review;context['module']=p;context['inventory_module']=inventory;context['history']=inventory.mv3_history(context)
+    context['inputs']['additional_refs']+=context['history']['refs']
+    refs=review['inventory'];m.exact(refs,('source','review','intent','completion','max_age_seconds'));m.integer(refs['max_age_seconds'],1,300)
+    need(refs['source']['sha256']==INVENTORY_SHA, 'current_mv3_inventory_source_required');qualified_inventory_source(refs['source'])
+    iv=m.decode(referenced(refs['review']));intent=m.decode(referenced(refs['intent']));done=m.decode(referenced(refs['completion']))
+    need(iv.get('schema')==2 and iv.get('operation')=='observe_mv3_stock_inventory' and iv.get('source_sha256')==INVENTORY_SHA
+         and all(iv.get(k)==base.get(k)for k in base if k not in ('operation','source_sha256','reviewed_at','valid_until')), 'inventory_case_budget_or_original_peer_changed')
+    need(intent.get('schema')==2 and intent.get('operation')=='observe_mv3_stock_inventory' and intent.get('case32')==context['case']['case32']
+         and intent.get('review_sha256')==refs['review']['sha256'] and done.get('review_sha256')==refs['review']['sha256']
+         and done.get('case_export_sha256')==base['case_export']['sha256'] and done.get('source_sha256')==INVENTORY_SHA
+         and done.get('stock_profile_node')==base['stock']['profile_node'] and done.get('accepted_socket_before_auth')is True
+         and done.get('financial_authority')is False and done.get('live_campaign_lease_verified')is False, 'source_inventory_readbacks_changed')
+    at=inventory_time(done.get('observed_at'));need(iv['reviewed_at']<=at<=now and now-at<=refs['max_age_seconds'] and now<iv['valid_until'] and review['valid_until']<=iv['valid_until'], 'current_inventory_expired')
+    wallet=done['wallet'];wanted=int(context['case']['proposal']['amount_to'])+int(context['budget']['own']['WOW']['intent']['maxSourceFee'])
+    need(nonnegative_atoms(wallet.get('unlocked_atoms'))>=wanted and wallet.get('cached_unlocked_covers_requested_atoms')is True, 'stock_wow_principal_and_fee_unavailable')
+    context['inventory']=done;context['inventory_expires_at']=at+refs['max_age_seconds'];context['inputs']['additional_refs']+=list(refs[k]for k in ('source','review','intent','completion'));return context
+
+
+def mv3_offer_check(raw,context,now):
+    need(type(raw)is list and len(raw)==1 and type(raw[0])is dict, 'one_current_received_offer_required')
+    o=raw[0];case=context['case'];p=case['proposal'];helper=context['module']
+    need(o.get('offer_id')==case['offer']['offerId28'] and o.get('coin_from')=='Litecoin' and o.get('coin_to')=='Wownero'
+         and type(o.get('swap_type'))is int and o['swap_type']==5 and o.get('message_nets')=='nostr'
+         and o.get('addr_from')==helper.stock_smsg_address(case['offer']['sender33'])
+         and o.get('addr_to')==helper.stock_smsg_address(case['discoveryRecipient33']), 'public_discovery_offer_identity_changed')
+    need(all(k in o for k in ('is_public','is_own_offer','is_expired','is_revoked','rate_negotiable','amount_negotiable'))
+         and m.flag(o.get('is_public')) and not m.flag(o.get('is_own_offer')) and not m.flag(o.get('is_expired'))
+         and not m.flag(o.get('is_revoked')) and not m.flag(o.get('rate_negotiable')) and not m.flag(o.get('amount_negotiable'))
+         and 'auto_accept_type'in o and (o['auto_accept_type']is None or type(o['auto_accept_type'])is int and o['auto_accept_type']==0), 'current_received_offer_policy_changed')
+    need(m.atoms(o.get('amount_from'),8)==int(p['amount_from']) and m.atoms(o.get('min_bid_amount'),8)==int(p['amount_from'])
+         and m.atoms(o.get('amount_to'),11)==int(p['amount_to']), 'current_received_offer_amount_changed')
+    sequence=((int(p['lock_value'])+511)//512)|(1<<22)
+    need(all(type(o.get(k))is int and o[k]==sequence for k in ('lock_time_1','lock_time_2'))
+         and type(o.get('feerate_from'))is int and type(o.get('feerate_to'))is int and o['feerate_from']==int(p['fee_from']) and o['feerate_to']==int(p['fee_to']), 'current_received_offer_lock_or_fee_changed')
+    need(type(o.get('created_at'))is int and type(o.get('expire_at'))is int and o['created_at']<=now<o['expire_at']
+         and o['expire_at']==int(case['offer']['validUntil']) and o['expire_at']-o['created_at']==int(p['time_valid']), 'current_offer_time_changed')
+    return o['expire_at']
+
+
+def prepare_mv3_runtime(context,journal):
+    """Original Mac owner and fixed transports, no permission inferred from public references."""
+    need(sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'macos_with_disabled_core_dumps_required')
+    review=context['review'];p=context['module'];inputs=context['inputs'];stock=review['stock'];plan=inputs['plan'];modules=p.support_modules(inputs)
+    helper,observer=modules['lifecycle'],modules['observer'];helper.check(plan)
+    need(observer.HELPER_SHA==p.SUPPORT['lifecycle'] and observer.PLAN_SHA==stock['plan']['sha256'] and list(plan['relays'])==context['case']['relayUrls'], 'original_stock_owner_or_relays_changed')
+    owner=observer.ConnectedOwner(helper,plan,'peer-b',stock['engine']['pid'])
+    need(owner.engine==stock['engine'] and owner.supervisor==stock['supervisor'], 'original_controller_lifetime_changed')
+    deadline=m.Deadline(review['valid_until']);bound_inventory_deadline(deadline,context['inventory_expires_at'])
+    initial_database=context['inventory']['database'];inv=context['inventory_module']
+    refs=list(review['sources'].values())+[stock['plan'],stock['configuration_complete'],review['history']['e655_completion'],review['campaign_snapshot']]+inputs['additional_refs']
+    nodes={Path(ref['path']):p.identity(Path(ref['path']).lstat())for ref in refs}
+    def current():
+        deadline.check();journal.check();owner.check()
+        for ref in refs:p.reference(ref)
+        need(all(p.identity(path.lstat())==node for path,node in nodes.items()), 'current_stock_inputs_changed')
+        m.no_links(Path(stock['profile']));node=Path(stock['profile']).lstat()
+        need(stat.S_ISDIR(node.st_mode) and node.st_uid==os.getuid() and stat.S_IMODE(node.st_mode)==0o700
+             and stock['profile_node']=={'device':str(node.st_dev),'inode':str(node.st_ino)}, 'original_stock_profile_changed')
+        p.mv3_budget(review,context['case']);deadline.check()
+    def authorization():
+        current();helper.validate_retained_config(Path(stock['profile']),stock['plan']['sha256'])
+        auth=helper.read_private(Path(stock['profile'])/'local-controller-auth.json');password=auth.get('http_password')
+        need(type(password)is str and password.isascii() and 20<=len(password)<=128, 'generated_controller_auth_invalid')
+        return 'Basic '+base64.b64encode((':'+password).encode()).decode()
+    def request(method,path):
+        need(method=='GET' and(path in('/json','/json/updatestatus','/json/networks')or path=='/json/offers/'+context['case']['offer']['offerId28']+'?with_extra_info=true'
+             or m.re.fullmatch('/json/bids/[0-9a-f]{56}',path)), 'fixed_mv3_stock_get_required')
+        current();return m.exchange(owner,authorization,deadline,method,path)
+    def ready(bid_id):
+        current();snapshot=inv.mv3_snapshot(context,inv.Budget(),bid_id);deadline.check()
+        need(snapshot['local_smsg_address']==initial_database['local_smsg_address'], 'original_stock_local_sender_changed')
+        if bid_id is None:need(snapshot==initial_database, 'stock_inventory_changed_before_bid')
+        summary=request('GET','/json');wanted={'num_network_offers':1,'num_sent_active_offers':0,'num_swapping':0,'num_watched_outputs':0,
+          'num_sent_active_bids':int(bid_id is not None),'num_recv_active_bids':0,'num_available_bids':0,'num_sent_offers':2,'num_recv_bids':1,'num_sent_bids':int(bid_id is not None)}
+        need(type(summary)is dict and summary.get('network')=='mainnet' and all(type(summary.get(k))is int and summary[k]==v for k,v in wanted.items()), 'current_stock_readiness_changed')
+        version=request('GET','/json/updatestatus');need(type(version)is dict and version.get('current_version')=='0.19.0', 'stock_version_unknown')
+        networks=request('GET','/json/networks');need(type(networks)is list, 'stock_network_shape_unknown');net=observer.project_networks(networks,plan['relays'])
+        need(net['enabled']and net['active']and not net['key_pending_restart']and not net['restart_required']and net['relays_receiving']>0
+             and all(v['connected']and v['receiving']for v in net['relays'])and all(v.get('type')=='nostr'or v.get('enabled')is False for v in networks), 'isolated_nostr_readiness_unknown')
+        current()
+    post=lambda body:post_bid(owner,authorization,deadline,body,current)
+    return request,post,ready,deadline
+
+
+def execute_mv3_once(context,journal,request,post,ready,deadline):
+    """Fixed one-POST body, reachable from a future genuine budget-owning operator only."""
+    need(not journal.exists('take.intent.json') and not journal.exists('take.receipt.json'), 'stock_taker_operation_already_attempted')
+    ready(None);now=deadline.check();case=context['case'];expires=mv3_offer_check(request('GET','/json/offers/'+case['offer']['offerId28']+'?with_extra_info=true'),context,now)
+    deadline.narrow(expires);ttl=min(int(case['proposal']['time_valid']),deadline.valid_until-deadline.check());need(ttl>=600, 'insufficient_bid_admission_remaining')
+    body={'offer_id':case['offer']['offerId28'],'addr_from':context['inventory']['database']['local_smsg_address'],
+          'amount_from':m.decimal(case['proposal']['amount_from'],8),'amount_to':m.decimal(case['proposal']['amount_to'],11),'valid_for_seconds':ttl}
+    journal.begin_take(body);deadline.check();ready(None);ack=post(body)
+    need(type(ack)is dict and set(ack)=={'bid_id'} and type(ack['bid_id'])is str and m.ID.fullmatch(ack['bid_id']) and ack['bid_id']!='0'*56, 'bid_acknowledgement_unknown')
+    bid_id=ack['bid_id'];bid=request('GET','/json/bids/'+bid_id)
+    need(type(bid)is dict and bid.get('offer_id')==body['offer_id'] and bid.get('coin_from')=='Litecoin' and bid.get('coin_to')=='Wownero'
+         and bid.get('addr_from')==body['addr_from'] and bid.get('message_nets')=='nostr' and all(k in bid for k in ('was_sent','was_received','reverse_bid','bid_state_ind')) and m.flag(bid.get('was_sent'))
+         and (bid['was_received']is None or bid['was_received']is False or type(bid['was_received'])is int and bid['was_received']==0) and not m.flag(bid.get('reverse_bid')) and type(bid['bid_state_ind'])is int and bid['bid_state_ind']==1
+         and m.atoms(bid.get('amt_from'),8)==int(case['proposal']['amount_from']) and m.atoms(bid.get('amt_to'),11)==int(case['proposal']['amount_to']), 'actual_sent_bid_readback_changed')
+    created=m.integer(bid.get('created_at'),1,deadline.check()+600);need(type(bid.get('expired_at'))is int and bid['expired_at']-created==ttl and bid['expired_at']>deadline.check(), 'actual_bid_expiry_changed')
+    ready(bid_id);journal.finish_take(body['offer_id'],bid_id)
+    return {'operation':'take','offer_id':body['offer_id'],'bid_id':bid_id,'stock_acknowledgement_only':True,'maker_receipt_verified':False,'settlement_verified':False,'financial_authority':False}
+
+
 def run(argv=None):
     class Parser(argparse.ArgumentParser):
         def error(self, _):
@@ -740,7 +863,14 @@ def run(argv=None):
     parser.add_argument('--expect-review')
     args = parser.parse_args(argv)
     raw = m.read_bytes(m.absolute(args.review), private=True)
-    review = validate(m.decode(raw))
+    decoded=m.decode(raw);current=type(decoded)is dict and decoded.get('schema')==2
+    if current:
+        need(m.canonical(decoded)==raw, 'canonical_review_required');context=mv3_take_context(decoded,m.sha(m.read_bytes(Path(__file__))),int(time.time()))
+        if args.execute:
+            need(args.expect_review==m.sha(raw), 'exact_stock_taker_review_required')
+            raise Refusal('mv3_fixed_budget_operator_required')
+        return {'ok':True,'mode':'check','review_sha256':m.sha(raw),'auth_read':False,'http_requested':False,'durable_state_changed':False,'financial_authority':False,'execution':'closed-until-genuine-budget-owner-entry'}
+    review = validate(decoded)
     need(m.canonical(review) == raw, 'canonical_review_required')
     if args.execute:
         need(args.expect_review == m.sha(raw), 'exact_stock_taker_review_required')
