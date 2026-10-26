@@ -8,6 +8,7 @@ import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, type NativeProdu
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
+const CLIENT_SOURCE_DEFINE = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const hex = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 function need(v: unknown, cause: string): asserts v { if (!v) throw new Error(cause); }
@@ -123,20 +124,83 @@ export function readNativeProductAdmission(path: string, expected: string): Admi
     qualificationSha256: qualification.sha256, moduleSha256: value.moduleSha256, wasmSha256: value.wasmSha256, wasmBytes: wasm.length }) };
 }
 
+/** Full client source identity is distinct from the admitted native artifact build source. */
+export function captureNativeClientSource(root: string): Readonly<{ sourceCommit40: string; check(): void }> {
+  need(isAbsolute(root) && resolve(root) === root && realpathSync(root) === root, 'Client source root must be canonical.');
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' };
+  const git = (operation: 'repository-root' | 'commit' | 'tracked-status', args: readonly string[]): string => {
+    try { return execFileSync('git', ['-C', root, ...args], { env, encoding: 'utf8', timeout: 5000,
+      maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+    catch (error) {
+      // Read only own subprocess metadata, never stderr, message, stack or accessors.
+      const own = (key: string): unknown => {
+        try { if (error !== null && typeof error === 'object') return Object.getOwnPropertyDescriptor(error, key)?.value; }
+        catch { /* An unreadable diagnostic remains unknown. */ }
+        return undefined;
+      };
+      const code = own('code'), status = own('status'), signal = own('signal');
+      const signals = ['SIGTERM', 'SIGKILL', 'SIGINT', 'SIGABRT', 'SIGSEGV', 'SIGBUS', 'SIGHUP', 'SIGQUIT', 'SIGPIPE', 'SIGILL', 'SIGTRAP', 'SIGFPE', 'SIGXCPU', 'SIGXFSZ'];
+      const outcome = Object.freeze(code === 'ENOENT' ? { kind: 'missing-executable' as const }
+        : code === 'ETIMEDOUT' ? { kind: 'timeout' as const }
+        : code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? { kind: 'output-bound' as const }
+        : code === 'EACCES' || code === 'EPERM' ? { kind: 'permission' as const, code }
+        : typeof status === 'number' && Number.isSafeInteger(status) && status >= 0 && status <= 255 ? { kind: 'exit' as const, status }
+        : typeof signal === 'string' && signals.includes(signal) ? { kind: 'signal' as const, signal }
+        : { kind: 'unknown' as const });
+      const label = outcome.kind === 'exit' ? `exit ${outcome.status}` : outcome.kind === 'signal' ? outcome.signal : outcome.kind;
+      throw new Error(`Client source Git ${operation} refused: ${label}.`, { cause: Object.freeze({ operation, outcome }) });
+    }
+  };
+  const read = (): string => {
+    need(realpathSync(git('repository-root', ['rev-parse', '--show-toplevel'])) === root, 'Client source requires its actual repository root.');
+    const head = git('commit', ['rev-parse', '--verify', 'HEAD']);
+    need(/^[0-9a-f]{40}$/.test(head), 'Client source requires a full Git commit.');
+    need(git('tracked-status', ['status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=none']) === '',
+      'Client source tracked files must be clean.');
+    return head;
+  };
+  const sourceCommit40 = read();
+  return Object.freeze({ sourceCommit40, check() {
+    need(read() === sourceCommit40, 'Client source commit changed during build.');
+  } });
+}
+
 /** Shared desktop/extension boundary. Absence of explicit evidence emits no product. */
 export function nativeSwapProductPlugin(): Plugin {
   const admissionPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION;
   const admissionSha = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   let admitted: Admission | undefined, wasmAsset: string | undefined;
+  let clientSource: ReturnType<typeof captureNativeClientSource> | undefined;
+  let resolvedConfiguration: { readonly define?: Record<string, unknown> | undefined } | undefined;
   let command = '';
   return {
     name: 'native-swap-product',
-    configResolved(config) { command = config.command; },
+    config(config, environment) {
+      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
+      if (!admissionPath) return;
+      need(environment.command === 'build', 'Native product admission supports explicit builds only.');
+      admitted = readNativeProductAdmission(admissionPath, admissionSha!);
+      clientSource = captureNativeClientSource(ROOT);
+      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40) } };
+    },
+    configResolved(config) {
+      resolvedConfiguration = config;
+      command = config.command;
+      if (admitted) {
+        need(clientSource && config.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40),
+          'Client source define changed after fixed producer selection.');
+        clientSource.check();
+      } else need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE), 'Disabled product has no client source define.');
+    },
     buildStart() {
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       if (!admissionPath) return;
       need(command === 'build', 'Native product admission supports explicit builds only.');
-      admitted = readNativeProductAdmission(admissionPath, admissionSha!);
+      need(admitted && clientSource, 'Native product source was not captured by the fixed producer.');
+      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+      clientSource.check(); admitted.check();
       wasmAsset = this.emitFile({ type: 'asset', fileName: 'native-swap/swap_core_bg.wasm', source: admitted.wasm });
       this.emitFile({ type: 'chunk', id: PRODUCT, fileName: 'native-swap/swap_core.js' });
     },
@@ -164,17 +228,25 @@ export function nativeSwapProductPlugin(): Plugin {
         need(admitted, 'Native product was not admitted.');
         return { code: admitted.module.toString('utf8'), map: null };
       }
-      if (id === CONFIG) return admitted
-        ? `export const configuration=Object.freeze({enabled:true,metadata:Object.freeze(${JSON.stringify(admitted.metadata)}),wasmUrl:import.meta.ROLLUP_FILE_URL_${wasmAsset}});export const loadProduct=()=>import(${JSON.stringify(PRODUCT)});`
+      if (id === CONFIG) {
+        if (admitted) { need(clientSource, 'Client source identity is missing.');
+          need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+          clientSource.check(); }
+        return admitted
+        ? `export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(clientSource!.sourceCommit40)},metadata:Object.freeze(${JSON.stringify(admitted.metadata)}),wasmUrl:import.meta.ROLLUP_FILE_URL_${wasmAsset}});export const loadProduct=()=>import(${JSON.stringify(PRODUCT)});`
         : 'export const configuration=Object.freeze({enabled:false});export const loadProduct=()=>Promise.reject(new Error("Native swap product is disabled in this build."));';
+      }
       return null;
     },
     generateBundle: { order: 'post', handler(_options, bundle) {
       if (!admitted) return;
+      need(clientSource, 'Client source identity is missing.');
+      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+      clientSource.check();
       admitted.check();
       const output = bundle['native-swap/swap_core.js'];
       need(output?.type === 'chunk', 'Native product bundled module is missing.');
-      this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata,
+      this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata, clientSourceCommit40: clientSource.sourceCommit40,
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
         bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), financialActivation: false }, null, 2) + '\n' });
     } },

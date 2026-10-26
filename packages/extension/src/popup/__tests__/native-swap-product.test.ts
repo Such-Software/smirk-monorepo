@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, writeFile, readFile, rm, symlink, mkdir, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
-import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs } from '../../../native-swap-product-plugin';
+import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
 import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
@@ -134,6 +135,7 @@ async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): numbe
   visit(owner); assert.equal(hooks.length, 1, 'one source-owned provenance hook must be found');
   // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
   const diagnostic = `import {createHash} from 'node:crypto';
+    const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40)}};
     let checked=0;const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     function need(value,cause){if(!value)throw new Error(cause);}
@@ -287,6 +289,75 @@ test('actual dedicated resolver emits only fixed purpose and checked native/wall
   const input=join(directory,'entry.mjs');await writeFile(input,'export {configuration} from '+JSON.stringify(id)+';');
   const generated=await build({configFile:false,root:directory,logLevel:'silent',plugins:[nativeSwapProductPlugin(),{name:'actual-private-qualification-copy',enforce:'pre',resolveId:actual.resolveId,load:actual.load}],build:{outDir:join(directory,'out'),minify:false,rollupOptions:{input,preserveEntrySignatures:'strict',output:{entryFileNames:'entry.mjs'}}}});assert(!Array.isArray(generated)&&'output'in generated);assert(checks>0);
   const loaded=await import(pathToFileURL(join(directory,'out/entry.mjs')).href);assert.deepEqual(loaded.configuration,{enabled:true,purpose:'synthetic-ready-saved-file-continuity',product:metadata,walletJavaScriptDigest32:createHash('sha256').update(walletJs).digest('hex'),walletWasmDigest32:createHash('sha256').update(walletWasm).digest('hex')});assert(Object.isFrozen(loaded.configuration));
-  changed=true;assert.throws(()=>actual.load(actual.resolveId(id)));assert.equal(actual.resolveId(id+'/anything'),null);
+  changed=true;await assert.rejects(()=>actual.load(actual.resolveId(id)));assert.equal(actual.resolveId(id+'/anything'),null);
  }finally{if(path===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION;else process.env.SMIRK_NATIVE_SWAP_ADMISSION=path;if(sha===undefined)delete process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;else process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256=sha;await rm(directory,{recursive:true,force:true});}
+});
+
+test('actual client source capture binds clean full Git identity independently of native metadata', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'native-client-git-')));
+  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git('init', '--quiet'); await writeFile(join(directory, 'client.ts'), 'export const value = 1;\n'); git('add', '--', 'client.ts');
+    const commit = () => git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=Source Test', '-c', 'user.email=source-test@example.invalid', 'commit', '--quiet', '-m', 'test: public source fixture');
+    commit(); const first = captureNativeClientSource(directory), actual = git('rev-parse', 'HEAD');
+    assert.equal(first.sourceCommit40, actual); assert(Object.isFrozen(first)); first.check();
+    await writeFile(join(directory, 'client.ts'), 'export const value = 2;\n');
+    assert.throws(() => first.check()); assert.throws(() => captureNativeClientSource(directory));
+    git('add', '--', 'client.ts'); assert.throws(() => first.check()); commit();
+    assert.throws(() => first.check()); const second = captureNativeClientSource(directory); second.check();
+    assert.equal(second.sourceCommit40, git('rev-parse', 'HEAD')); assert.notEqual(second.sourceCommit40, first.sourceCommit40);
+    git('checkout', '--quiet', '--detach', actual); assert.throws(() => second.check()); first.check();
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('fixed config hook alone binds identical Core and readonly client identities and rejects overrides', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'native-client-config-')));
+  const git = (...args: string[]) => execFileSync('git', ['-C', directory, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try {
+    git('init', '--quiet'); await writeFile(join(directory, 'client.ts'), 'export const value = 1;\n'); git('add', '--', 'client.ts');
+    git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=Source Test', '-c', 'user.email=source-test@example.invalid', 'commit', '--quiet', '-m', 'test: public config fixture');
+    const source = await readFile(new URL('../../../native-swap-product-plugin.ts', import.meta.url), 'utf8');
+    const tree = ts.createSourceFile('plugin.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const owner = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'nativeSwapProductPlugin'); assert(owner && ts.isFunctionDeclaration(owner));
+    let methods: ts.ObjectLiteralElementLike[] = [];
+    function visit(node: ts.Node) { if (ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression) && node.expression.properties.some(p=>p.name?.getText(tree)==='config')) methods = node.expression.properties.filter(p => p.name && ['config', 'configResolved', 'load'].includes(p.name.getText(tree))); ts.forEachChild(node, visit); }
+    visit(owner); assert(methods.some(p => p.name?.getText(tree) === 'config'));
+    // Extract only actual configuration methods, using inert native metadata, never native admission or execution.
+    // Function body transpilation retains the same source-owned methods without importing a native product.
+    const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+    const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
+    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT',
+      'let admitted,clientSource,command,resolvedConfiguration;const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
+    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product');
+    assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
+    const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
+    assert.equal(selected.define[key],JSON.stringify(expected));
+    const resolved = {command:'build',define:{...selected.define}};actual.configResolved(resolved);
+    resolved.define[key]=JSON.stringify('e'.repeat(40));assert.throws(()=>actual.load('config'));
+    actual.configResolved({command:'build',define:selected.define});
+    assert.throws(()=>actual.configResolved({command:'build',define:{[key]:JSON.stringify('d'.repeat(40))}}));
+    actual.configResolved({command:'build',define:selected.define});
+    const code = actual.load('config');
+    assert.equal(JSON.parse(/clientSourceCommit40:("[0-9a-f]{40}")/.exec(code)![1]!),expected);
+    assert.notEqual(expected,'b'.repeat(40));
+    await writeFile(join(directory,'client.ts'),'export const value = 2;\n');
+    assert.throws(()=>actual.configResolved({command:'build',define:selected.define})); assert.throws(()=>actual.load('config'));
+  } finally { await rm(directory,{recursive:true,force:true}); }
+});
+
+test('an actual empty repository retains the Git operation and bounded subprocess exit without stderr', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'native-client-empty-')));
+  try {
+    execFileSync('git', ['-C', directory, 'init', '--quiet'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let caught: unknown;
+    try { captureNativeClientSource(directory); } catch (error) { caught = error; }
+    assert(caught instanceof Error);
+    const cause = Object.getOwnPropertyDescriptor(caught, 'cause')?.value;
+    assert.deepEqual(Object.keys(cause).sort(), ['operation', 'outcome']); assert(Object.isFrozen(cause));
+    assert.equal(cause.operation, 'commit'); assert.equal(cause.outcome.kind, 'exit');
+    assert(Number.isSafeInteger(cause.outcome.status) && cause.outcome.status > 0 && cause.outcome.status <= 255);
+    assert.deepEqual(Object.keys(cause.outcome).sort(), ['kind', 'status']); assert(Object.isFrozen(cause.outcome));
+    for (const key of ['stderr', 'stdout', 'stack', 'message', 'command', 'arguments']) assert(!Object.hasOwn(cause, key) && !Object.hasOwn(cause.outcome, key));
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

@@ -1,6 +1,7 @@
 declare module '@smirk/internal/native-swap-product-config' {
   export const configuration: Readonly<{ enabled: false }> | Readonly<{
     enabled: true;
+    clientSourceCommit40: string;
     metadata: import('./native-swap-product-policy').NativeProductMetadata;
     wasmUrl: string;
   }>;
