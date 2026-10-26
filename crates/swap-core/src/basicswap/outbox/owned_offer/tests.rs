@@ -783,8 +783,6 @@ fn original_owned_checkpoint_omits_initial_trade_policy_and_rejects_malformed_po
 mod direct_nostr {
     use super::*;
     use b::negotiation::{Accept, NegotiationPayload, Split, ViewShare, CHUNK_LENGTHS, PREFIX_BYTES};
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use hmac::{Hmac, Mac};
 
     // Invalid public markers exercise framing, not protocol-proof validity.
     fn frame(sequence: Option<usize>) -> NegotiationPayload {
@@ -833,6 +831,8 @@ mod direct_nostr {
     }
     #[test]
     fn direct_nonce_checksum_owner_and_signed_payload_are_immutable() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use hmac::{Hmac, Mac};
         let mut rng = rng();
         let sender = SecretKey::from_slice(&[21; 32]).unwrap();
         let recipient = SecretKey::from_slice(&[22; 32]).unwrap();

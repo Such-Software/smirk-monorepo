@@ -46,7 +46,7 @@ enum MessageWork {
     PendingSmsg,
     MinedSmsg,
     #[cfg(feature = "basicswap-native-leader")]
-    DirectNostr(super::outbox::owned_offer::DirectNostrLeaderAdmission),
+    DirectNostr(Box<super::outbox::owned_offer::DirectNostrLeaderAdmission>),
 }
 /// Connection preparation uses the same bounded envelope worker.
 pub type ConnectionDraft = MessageDraft;
@@ -236,16 +236,6 @@ pub(super) fn encrypt_protocol(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
-#[cfg(feature = "basicswap-native-leader")]
-pub(super) fn encrypt_leader_protocol(
-    payload: &super::protocol_vault_async::leader_materializer::ReservedLeaderEnvelope,
-    context: &MessageContext<'_>,
-    rng: &mut impl CryptoRngCore,
-) -> Result<MessageDraft> {
-    let plaintext = payload.encode()?;
-    encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
-}
-
 /// Only the original leader owner can supply this direct-transport admission.
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) fn encrypt_direct_nostr_leader_protocol(
@@ -262,7 +252,7 @@ pub(super) fn encrypt_direct_nostr_leader_protocol(
     mac.update(&draft.raw[4..]);
     draft.raw[..4].copy_from_slice(&mac.finalize().into_bytes()[..4]);
     draft.valid_until = draft.valid_until.min(admission.deadline());
-    draft.work = MessageWork::DirectNostr(admission);
+    draft.work = MessageWork::DirectNostr(Box::new(admission));
     Ok(draft)
 }
 
