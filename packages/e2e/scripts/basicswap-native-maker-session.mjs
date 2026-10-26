@@ -177,34 +177,44 @@ function ownReadySavedFileWork(work) {
  try{Promise.resolve(work()).then(yes,no);}catch(error){no(error);}return owner;
 }
 const READY_SAVED_FILE_OUTER_MS = 480000;
-/** Fixed download policy owner. Acquisition, commands and late detachment stay observed. */
-function createReadySavedFileDownloadPolicy(browser, directory) {
- let session, closing, detachWork, acquired = false, readyEnded = false, detached = false, detachFailed = false;
- const detach = () => detachWork ??= Promise.resolve().then(() => session.detach()).then(() => { detached = true; }, error => { detached = true; detachFailed = true; throw error; });
- const acquisition = Promise.resolve().then(() => browser.newBrowserCDPSession()).then(value => {
-  acquired = true; session = value;
-  if (closing) void detach().catch(() => {});
-  return value;
- }, error => { acquired = true; throw error; });
- const ready = acquisition.then(async value => {
-  if (closing) throw Error('Owned saved-file download policy closed during acquisition');
-  await value.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: directory, eventsEnabled: true });
- });
- void ready.then(() => { readyEnded = true; }, () => { readyEnded = true; });
- return Object.freeze({ ready,
-  close() {
-   if (closing) return closing;
-   let yes, no; closing = new Promise((resolve, reject) => { yes = resolve; no = reject; });
-   void (async () => {
-    try { await acquisition; } catch { /* Setup failure remains the caller's primary cause. */ }
-    let caught = false, failure;
-    if (session) try { await detach(); } catch (error) { caught = true; failure = error; }
-    await ready.catch(() => {});
-    if (caught) throw failure;
-   })().then(yes, no); return closing;
+/** Saved-file context only. The public context API owns the driver's root download events. */
+function createReadySavedFileContext(browser) {
+ let context, closing, closeWork, acquired = false, readyEnded = false, closed = false, closeFailed = false;
+ const close = () => closeWork ??= Promise.resolve().then(() => context.close()).then(() => {closed=true;},error=>{closeFailed=true;throw error;});
+ const acquisition=Promise.resolve().then(()=>browser.newContext({acceptDownloads:true,serviceWorkers:'block'})).then(value=>{
+  acquired=true;context=value;if(closing)void close().catch(()=>{});return value;
+ },error=>{acquired=true;throw error;});
+ const ready=acquisition.then(value=>{if(closing)throw Error('Owned saved-file context closed during acquisition');return value;});
+ void ready.then(()=>{readyEnded=true;},()=>{readyEnded=true;});
+ return Object.freeze({ready,
+  close(){
+   if(closing)return closing;
+   let yes,no;closing=new Promise((resolve,reject)=>{yes=resolve;no=reject;});
+   void(async()=>{try{await acquisition;}catch{/* Original setup refusal remains primary. */}if(context)await close();})().then(yes,no);return closing;
   },
-  retired: () => acquired && readyEnded && (!session || detached) && !detachFailed,
+  retired:()=>acquired&&readyEnded&&(!context||closed)&&!closeFailed,
  });
+}
+/** Disable DOM focus emulation only on an actual owned saved-file page, after its initialization. */
+export function prepareReadyBackupSavedFilePage(page, signal) {
+ const saved=signal&&typeof signal==='object'?readySavedFileSignalOwners.get(signal):undefined;
+ if(!saved)throw Error('Original saved-file page owner required');
+ const check=()=>{
+  if(saved.finished||saved.expired||saved.controller.signal.aborted||!saved.context||page.context()!==saved.context||!saved.context.pages().includes(page))throw Error('Owned saved-file page unavailable');
+ };
+ // Publish ownership before invoking any public CDP acquisition, including synchronous reentry.
+ let joined,retirementFailed;
+ const retirement=new Promise((resolve,reject)=>{joined=resolve;retirementFailed=reject;});
+ trackReadyBackupSavedFileRetirement(signal,retirement);
+ const task=Promise.resolve().then(async()=>{
+  let session,primary,caught=false,cleanup,cleanupCaught=false;
+  try{check();session=await saved.context.newCDPSession(page);check();await session.send('Emulation.setFocusEmulationEnabled',{enabled:false});check();}
+  catch(error){caught=true;primary=error;}
+  try{await session?.detach();}catch(error){cleanupCaught=true;cleanup=error;}
+  if(cleanupCaught)retirementFailed(cleanup);else joined();
+  if(caught)throw primary;if(cleanupCaught)throw cleanup;
+ });
+ void task.catch(()=>{});return task;
 }
 /** Saved-file fixture only. It creates one private artifact leaf, never selects an existing browser. */
 export async function withReadyBackupSavedFileFocus(chromium, caseDirectory, work, observeTerminal) {
@@ -234,7 +244,7 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal, s
  let original = null, identityError;
  try { original = identity(await lstat(profile, { bigint: true })); if (!sameOwnedChromiumProfile(original, original)) throw Error('Owned Chromium profile identity unavailable'); } catch (error) { identityError = error; }
  const profileIdentity = { pathHash: createHash('sha256').update(profile).digest('hex'), ...(original ?? {}), captureCause: identityError ? chromiumCleanupCause('profile-identity', identityError) : null };
- let child, browser, downloadPolicy, savedFileWork, launchError, childClosed = false, cleanupPromise, childClose = Promise.resolve();
+ let child, browser, savedContextOwner, savedFileWork, launchError, childClosed = false, cleanupPromise, childClose = Promise.resolve();
  const groupAlive = () => {
   if (!child?.pid) return false;
   try { process.kill(-child.pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
@@ -245,8 +255,8 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal, s
   closeCdp: async () => {
    if (!savedFile) { if (browser) await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out'); return; }
    const errors = [];
-   // Retire the policy while the owned browser is still alive; always attempt Browser.close next.
-   if (downloadPolicy) try { await deadline(() => downloadPolicy.close(), 1000, 'Owned saved-file download policy retirement timed out'); } catch (error) { errors.push(error); }
+   // Retire the owned context first; always attempt Browser.close even if its close refuses.
+   if (savedContextOwner) try { await deadline(() => savedContextOwner.close(), 1000, 'Owned saved-file context retirement timed out'); } catch (error) { errors.push(error); }
    if (browser) try { await deadline(async () => { const session = await browser.newBrowserCDPSession(); await session.send('Browser.close'); }, 3000, 'Owned Chromium CDP close timed out'); } catch (error) { errors.push(error); }
    if (errors.length) throw new AggregateError(errors, 'Owned saved-file CDP retirement refused');
   },
@@ -291,7 +301,7 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal, s
    return { disconnected: !browser || !browser.isConnected(), cause, processAfterDisconnect: { group: child?.pid ?? null, groupAbsent: finalGroup.known && !finalGroup.present, groupIdentity: !child?.pid ? 'not-started' : finalGroup.reappeared ? 'reappeared-unproved' : finalGroup.known ? 'owned' : 'unknown', directChildTerminal: Boolean(directTerminal()), notes: observationCause ? [observationCause] : [] } };
   },
   retireProfile: async terminal => {
-   if (savedFile && downloadPolicy && !downloadPolicy.retired()) terminal = false;
+   if (savedFile && savedContextOwner && !savedContextOwner.retired()) terminal = false;
    if(savedFileWork){
     try{await deadline(async()=>{
       await savedFileWork.task.then(()=>undefined,()=>undefined);
@@ -338,9 +348,15 @@ export async function withChromiumNativeFocus(chromium, work, observeTerminal, s
    }
    if (!endpoint) throw Error('Owned Chromium CDP endpoint did not become ready');
    browser = await chromium.connectOverCDP(endpoint, savedFile ? { noDefaults: true, timeout: 10000, artifactsDir: savedFile.directory } : { noDefaults: true, timeout: 10000 });
-   if (savedFile) { downloadPolicy = createReadySavedFileDownloadPolicy(browser, savedFile.directory); await deadline(() => downloadPolicy.ready, 10000, 'Owned saved-file download policy timed out'); }
    const contexts = browser.contexts(); if (contexts.length !== 1) throw Error('Owned Chromium default context unavailable');
-   const context = contexts[0]; context.setDefaultTimeout(30000);
+   let context=contexts[0];
+   if(savedFile){
+    if(context.serviceWorkers().length||context.pages().some(page=>page.url()!=='about:blank'))throw Error('Initial saved-file context is not inert');
+    await context.route('**/*',route=>route.abort());
+    await context.routeWebSocket(()=>true,route=>route.close());
+    savedContextOwner=createReadySavedFileContext(browser);context=await deadline(()=>savedContextOwner.ready,10000,'Owned saved-file context timed out');savedFile.context=context;
+   }
+   context.setDefaultTimeout(30000);
    if (context.serviceWorkers().length) throw Error('New owned Chromium unexpectedly has service workers');
    if (!savedFile) return work(context);
    const remaining = READY_SAVED_FILE_OUTER_MS - (performance.now() - savedFile.started);

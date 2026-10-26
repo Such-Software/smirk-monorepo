@@ -8,7 +8,7 @@ import { readFile, writeFile, mkdir, lstat, realpath, open } from 'node:fs/promi
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { admitCoreIdentity } from './basicswap-native-swap-app.mjs';
-import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBackupSavedFileRetirement } from './basicswap-native-maker-session.mjs';
+import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBackupSavedFileRetirement, prepareReadyBackupSavedFilePage } from './basicswap-native-maker-session.mjs';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 
@@ -18,7 +18,7 @@ const admitted = new WeakSet(), preparations = new WeakSet();
 const savedFileFailureProjections = new WeakMap();
 function savedFileFailure(primaryCaught, primary, cleanup, message) {
   const failure=new AggregateError([...(primaryCaught?[primary]:[]),...cleanup],message);
-  savedFileFailureProjections.set(failure,Object.freeze({...cause(primaryCaught?primary:cleanup[0])}));return failure;
+  savedFileFailureProjections.set(failure,Object.freeze({projection:Object.freeze({...cause(primaryCaught?primary:cleanup[0])}),cleanupFailed:cleanup.length>0}));return failure;
 }
 export const READY_BACKUP_RUN_SCOPE = Object.freeze({archiveAuthenticationClaim:false, description:'Attempt to authenticate a synthetic original-product prefunding archive in browser RAM. Authentication is credited only by the separately validated result. No privileged Chrome storage, archive transfer/file, R0/R1a restore, funding, mainnet or release claim.'});
 const stages = new Set(['not-started', 'admission', 'preparation', 'launch', 'wallet', 'factory', 'offer', 'ack', 'ack-answer', 'ack-publish', 'ack-listener', 'peer-bid', 'bid-delivery', 'bid-wait', 'bid-verify', 'leader', 'accept', 'ready', 'settlement', 'watch', 'export', 'export-request', 'export-returned', 'archive-open', 'archive-association', 'archive-source', 'archive-final', 'archive-handoff', 'saved-file-prepare', 'saved-file-save-ready', 'saved-file-save', 'saved-file-reopen-ready', 'saved-file-reopen', 'saved-file-resume-ready', 'saved-file-resume', 'saved-file-final', 'complete']);
@@ -124,13 +124,14 @@ async function inspectReadySavedFile(path) {
 /** Fixed trusted page interaction. Resources are registered before any click. */
 function createReadySavedFileInteraction(page, context, origin, directory, ownerSignal) {
   const controller = new AbortController(), tasks = new Set(), cleanup = [], waiters = new Set();
-  let closed = false, failed = false, finished = false, action = 'waiting', first, auxiliary, chooserHandle, download, downloadCount = 0, chooserCount = 0, result, running, closing;
-  const own = work => { const task = Promise.resolve().then(work); tasks.add(task); void task.then(() => tasks.delete(task), () => tasks.delete(task)); return task; };
+  let closed = false, failed = false, finished = false, runFailed = false, ownerCanceled = false, action = 'waiting', first, auxiliary, chooserHandle, download, downloadCount = 0, chooserCount = 0, result, running, closing;
+  const own = work => { const task = Promise.resolve().then(work); tasks.add(task); void task.then(() => tasks.delete(task), error => {tasks.delete(task);if(error!==null&&(typeof error==='object'||typeof error==='function')&&savedFileFailureProjections.get(error)?.cleanupFailed)cleanup.push(error);}); return task; };
+  const retire = async work => {try{return await own(work);}catch(error){cleanup.push(error);throw error;}};
   const fail = error => { if (!failed) { failed = true; first = error; } controller.abort(); };
   const check = () => { if (failed) throw first; need(!closed && !controller.signal.aborted && page.context() === context && page.mainFrame().url() === origin + '/' && page.url() === origin + '/', 'saved-file-page-owner'); };
-  const ownerAbort=()=>fail(new Refusal('saved-file-owner-revoked'));
+  const ownerAbort=()=>{if(!failed){ownerCanceled=true;fail(new Refusal('saved-file-owner-revoked'));}};
   if(ownerSignal){need(ownerSignal instanceof AbortSignal,'saved-file-owner-signal');ownerSignal.addEventListener('abort',ownerAbort,{once:true});if(ownerSignal.aborted)ownerAbort();}
-  const stopWaiters = () => { for (const stop of [...waiters]) stop(); };
+  const stopWaiters = () => { for (const stop of [...waiters]) try{stop();}catch(error){cleanup.push(error);} };
   controller.signal.addEventListener('abort', stopWaiters, {once:true});
   const event = name => {
     let yes, no, used = false;
@@ -147,8 +148,9 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
     }
   };
   const click = async name => { await poll(() => page.getByTestId('ready-backup-file-'+name).isVisible(), name === 'save' ? 420000 : 20000); check(); action=name; await own(() => page.getByTestId('ready-backup-file-'+name).click({timeout:10000}));check(); };
-  const guardDownload = value => { downloadCount++; if (downloadCount !== 1 || action !== 'save' || value.page() !== page) fail(new Refusal('saved-file-download-owner')); };
-  const guardChooser = value => { chooserCount++; if (chooserCount !== 1 || action !== 'reopen' || value.page() !== page) fail(new Refusal('saved-file-chooser-owner')); };
+  const eventFailure=error=>{if(finished||ownerCanceled)cleanup.push(error);fail(error);};
+  const guardDownload = value => { downloadCount++; if (downloadCount !== 1 || action !== 'save' || value.page() !== page) eventFailure(new Refusal('saved-file-download-owner')); };
+  const guardChooser = value => { chooserCount++; if (chooserCount !== 1 || action !== 'reopen' || value.page() !== page) eventFailure(new Refusal('saved-file-chooser-owner')); };
   page.on('download',guardDownload); page.on('filechooser',guardChooser);
   return Object.freeze({
     run() {
@@ -159,22 +161,22 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
         need(download.page() === page && await own(() => download.failure()) === null, 'saved-file-download'); check();
         const path = join(directory,'saved-recovery.smkr');
         // This reserves a path; saveAs is not assumed to preserve its inode.
-        const reserved = await own(() => open(path,'wx',0o600)); await own(() => reserved.close()); check();
+        const reserved = await own(() => open(path,'wx',0o600)); await retire(() => reserved.close()); check();
         await own(() => download.saveAs(path));check();await own(()=>normalizeReadySavedFile(path)); check(); result = await own(() => inspectReadySavedFile(path));downloadedAt=performance.now();check();
         const chosen = event('filechooser'); await click('reopen'); const chooser = await chosen;check();
         need(chooser.page() === page && !chooser.isMultiple(), 'saved-file-chooser'); chooserHandle = chooser.element();
         need(await own(() => chooserHandle.evaluate(input => input instanceof HTMLInputElement && input.isConnected && input.type === 'file' && !input.multiple && input.files?.length === 0)), 'saved-file-input');check();
-        auxiliary = await own(async () => { const acquired=await context.newPage();if(closed){await acquired.close();throw new Refusal('saved-file-late-page');}return acquired; });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
-        await own(() => auxiliary.bringToFront());
+        auxiliary = await own(async () => { const acquired=await context.newPage();if(closed){await retire(()=>acquired.close());throw new Refusal('saved-file-late-page');}return acquired; });check();need(auxiliary !== page && auxiliary.url() === 'about:blank' && context.pages().every(item => item === page || item === auxiliary), 'saved-file-auxiliary');
+        await own(() => prepareReadyBackupSavedFilePage(auxiliary,ownerSignal));check();await own(() => auxiliary.bringToFront());
         await poll(async () => (await page.getByTestId('ready-backup-file-state').getAttribute('data-pending')) === 'true'
           && (await page.getByTestId('ready-backup-file-state').getAttribute('data-blur')) === 'true');
         check(); await own(() => chooser.setFiles(path,{timeout:10000}));check();
         await poll(() => page.getByTestId('ready-backup-file-resume').isVisible());
-        const retiredInput=chooserHandle;chooserHandle=undefined;await own(() => retiredInput.dispose());
-        const retiredAuxiliary=auxiliary;auxiliary=undefined;await own(() => retiredAuxiliary.close());check();await own(() => page.bringToFront());
+        const retiredInput=chooserHandle;chooserHandle=undefined;await retire(() => retiredInput.dispose());
+        const retiredAuxiliary=auxiliary;auxiliary=undefined;await retire(() => retiredAuxiliary.close());check();await own(() => page.bringToFront());
         reopenedAt=performance.now();await click('resume');check();const after=await own(() => inspectReadySavedFile(path));need(JSON.stringify(after) === JSON.stringify(result),'saved-file-changed-after-verification');return Object.freeze({file:result,timingsMs:Object.freeze({waitingForSave:savedAt-started,download:downloadedAt-savedAt,reopenAndBlur:reopenedAt-downloadedAt,resumeDispatch:performance.now()-reopenedAt})});
       })();
-      void running.then(()=>{finished=true;},fail); return running;
+      void running.then(()=>{finished=true;},error=>{runFailed=true;fail(error);}); return running;
     },
     close() {
       if (closing) return closing;
@@ -184,7 +186,9 @@ function createReadySavedFileInteraction(page, context, origin, directory, owner
           ()=>{const actual=chooserHandle;chooserHandle=undefined;return actual?.dispose();},()=>{const actual=auxiliary;auxiliary=undefined;return actual?.close();},()=>!finished?download?.cancel():undefined])try{await own(work);}catch(error){cleanup.push(error);}
         if(running)await running.catch(()=>{});
         while(tasks.size)await Promise.allSettled([...tasks]);
-        if(failed||cleanup.length)throw savedFileFailure(failed,first,cleanup,'Saved-file interaction or retirement refused.');
+        // The caller already owns run failure. A joined canceled operation is not a cleanup failure.
+        if(cleanup.length)throw savedFileFailure(false,undefined,cleanup,'Saved-file interaction retirement refused.');
+        if(failed&&!runFailed&&!ownerCanceled)throw savedFileFailure(true,first,[],'Saved-file interaction refused after completion.');
       })().then(yes,no);return closing;
     },
   });
@@ -366,7 +370,7 @@ export async function prepareReadyBackup(options) {
   preparations.add(value); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
 }
 function cause(error) {
-  try { const projection=error&&typeof error==='object'?savedFileFailureProjections.get(error):undefined;if(projection)return projection; if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  try { const projection=error&&typeof error==='object'?savedFileFailureProjections.get(error):undefined;if(projection)return projection.projection; if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
     return { kind: 'unknown', cause: typeof code === 'string' && errno.has(code) ? code : 'underlying-payload-withheld' }; } catch { return { kind: 'unknown', cause: 'unreadable-diagnostic' }; }
 }
 async function runPrepared(options, prepared, recovery) {
@@ -422,7 +426,7 @@ async function runPrepared(options, prepared, recovery) {
       await context.routeWebSocket(url => url.href !== selectedRelay, route => { denied++; route.close(); });
     }, async page => {
       if (recovery) { recovery.handoff = createReadyBackupHandoff(page, context, origin, prepared); await recovery.handoff.install(); }
-      await page.goto(origin); await page.bringToFront(); const passwordBytes = recovery?.passwordBytes ?? randomBytes(32); let password = passwordBytes.toString('hex'); if (!recovery) passwordBytes.fill(0);
+      await page.goto(origin); if(options.savedFile)await prepareReadyBackupSavedFilePage(page,ownerSignal); await page.bringToFront(); const passwordBytes = recovery?.passwordBytes ?? randomBytes(32); let password = passwordBytes.toString('hex'); if (!recovery) passwordBytes.fill(0);
       let interaction, interactionTask, evaluationCaught=false, evaluationPrimary;const caseStarted=performance.now();
       try {
         if(options.savedFile){interaction=createReadySavedFileInteraction(page,context,origin,options.out,ownerSignal);interactionTask=interaction.run();void interactionTask.catch(()=>{});}

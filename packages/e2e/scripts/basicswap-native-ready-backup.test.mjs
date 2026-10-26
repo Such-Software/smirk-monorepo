@@ -371,7 +371,7 @@ async function savedFileOwners(bindings = {}) {
   const names=['createReadySavedFileInteraction','normalizeReadySavedFile','inspectReadySavedFile','savedFileFailure','cause'];
   const refusal=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Refusal');assert.ok(refusal);
   const bodies=refusal.getText(source)+'\n'+names.map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.ok(node);return node.getText(source);}).join('\n');
-  const defaults={savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
+  const defaults={prepareReadyBackupSavedFilePage:async()=>{},savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
   const values={...defaults,...bindings};return new Function(...Object.keys(values),bodies+'\nreturn {createReadySavedFileInteraction,normalizeReadySavedFile,inspectReadySavedFile,savedFileFailure,cause};')(...Object.values(values));
 }
 function savedSummary(){return {schema:1,kind:'synthetic-ready-backup-saved-file',state:'authenticated-prefunding-saved-file',platform:'browser',metadataDigest32:hash('metadata'),descriptorDigest32:hash('descriptor'),...expected,
@@ -386,11 +386,11 @@ test('saved-file mode is one fixed terminal option and cannot alter legacy resul
   for(const value of [result(),{...savedSummary(),archive:new Uint8Array(1)},{...savedSummary(),fileFlowVerified:false},{...savedSummary(),trustedBlurObserved:false},{...savedSummary(),canonicalFundingRefused:false},{...savedSummary(),observedWalletFundingSigns:1},{...savedSummary(),productWasmDigest32:hash('foreign')}])assert.throws(()=>validateReadyBackupSavedFileSummary(value,expected));
   let invoked=false;const value=savedSummary();Object.defineProperty(value,'sameMakerResumed',{get(){invoked=true;return true;}});assert.throws(()=>validateReadyBackupSavedFileSummary(value,expected));assert.equal(invoked,false);
 });
-async function savedInteractionModel({failure,foreign=false,hold=false,ownerSignal}={}){
+async function savedInteractionModel({failure,foreign=false,hold=false,ownerSignal,cleanupFailure=false}={}){
   const {EventEmitter}=await import('node:events');const events=new EventEmitter(),order=[],origin='http://127.0.0.1:9001';let selected,phase='ready-to-save',auxiliary,closed=0,resume=0,release;
   const bytes=Buffer.from('Public inert ciphertext representation');const identity={isFile:()=>true,isSymbolicLink:()=>false,nlink:1n,uid:BigInt(process.getuid()),mode:0o600n,size:BigInt(bytes.length),dev:1n,ino:2n,birthtimeNs:3n,mtimeNs:4n,ctimeNs:5n};
-  const file={chmod:async mode=>{identity.mode=BigInt(mode);order.push('chmod');},stat:async()=>identity,read:async(buffer,offset,length,position)=>{const count=Math.min(length,Math.max(0,bytes.length-position));bytes.copy(buffer,offset,position,position+count);return{bytesRead:count};},close:async()=>{order.push('file-close');}};
-  const bindings={lstat:async()=>identity,open:async(path,flags)=>{order.push(flags==='wx'?'reserve':'read');return file;},fsConstants:{O_RDONLY:0,O_NOFOLLOW:1}};
+  const file={chmod:async mode=>{identity.mode=BigInt(mode);order.push('chmod');},stat:async()=>identity,read:async(buffer,offset,length,position)=>{const count=Math.min(length,Math.max(0,bytes.length-position));bytes.copy(buffer,offset,position,position+count);return{bytesRead:count};},close:async()=>{order.push('file-close');if(cleanupFailure)throw false;}};
+  const bindings={prepareReadyBackupSavedFilePage:async(page)=>{assert.equal(page,auxiliary);order.push('disable-focus-emulation');},lstat:async()=>identity,open:async(path,flags)=>{order.push(flags==='wx'?'reserve':'read');return file;},fsConstants:{O_RDONLY:0,O_NOFOLLOW:1}};
   const ownerApi=await savedFileOwners(bindings);const {createReadySavedFileInteraction}=ownerApi;
   const handle={evaluate:async()=>true,dispose:async()=>{closed++;order.push('dispose-input');}};
   const download={page:()=>foreign?{}:page,failure:async()=>null,saveAs:async path=>{assert.equal(typeof path,'string');order.push('saveAs');phase='needs-reopen';if(failure==='save')throw undefined;},cancel:async()=>{order.push('cancel-download');}};
@@ -404,14 +404,14 @@ async function savedInteractionModel({failure,foreign=false,hold=false,ownerSign
 }
 test('actual saved-file owner registers events before clicks and chooses only the saved pathname',async()=>{
   const model=await savedInteractionModel();const receipt=await model.owner.run();await model.owner.close();assert.equal(receipt.file.digest32,hash('Public inert ciphertext representation'));assert.equal(model.selected,'/owned/new-case/saved-recovery.smkr');assert.equal(model.resumed,1);
-  assert.ok(model.order.indexOf('saveAs')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('blur')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('aux-close')<model.order.indexOf('click:ready-backup-file-resume'));assert.equal(model.closed,1);assert.equal(model.events.eventNames().length,0);
+  assert.ok(model.order.indexOf('saveAs')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('disable-focus-emulation')<model.order.indexOf('blur'));assert.ok(model.order.indexOf('blur')<model.order.indexOf('setFiles'));assert.ok(model.order.indexOf('aux-close')<model.order.indexOf('click:ready-backup-file-resume'));assert.equal(model.closed,1);assert.equal(model.events.eventNames().length,0);
 });
 test('actual saved-file owner retains falsy failures and refuses wrong-page events',async()=>{
-  for(const options of [{failure:'save'},{foreign:true}]){const model=await savedInteractionModel(options);await assert.rejects(model.owner.run(),error=>options.foreign?error.cause==='saved-file-download-owner':error===undefined);await assert.rejects(model.owner.close());assert.equal(model.resumed,0);assert.equal(model.selected,undefined);assert.equal(model.events.eventNames().length,0);}
+  for(const options of [{failure:'save'},{foreign:true}]){const model=await savedInteractionModel(options);await assert.rejects(model.owner.run(),error=>options.foreign?error.cause==='saved-file-download-owner':error===undefined);await model.owner.close();assert.equal(model.resumed,0);assert.equal(model.selected,undefined);assert.equal(model.events.eventNames().length,0);}
 });
 test('close joins a held path selection and forbids late resume',async()=>{
   const model=await savedInteractionModel({hold:true});const operation=model.owner.run();void operation.catch(()=>{});
-  while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));let terminal=false;const closing=model.owner.close();void closing.then(()=>{terminal=true;},()=>{terminal=true;});await new Promise(resolve=>setTimeout(resolve,2));assert.equal(terminal,false);model.release();await assert.rejects(operation);await assert.rejects(closing);assert.equal(model.resumed,0);assert.equal(model.closed,1);
+  while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));let terminal=false;const closing=model.owner.close();void closing.then(()=>{terminal=true;},()=>{terminal=true;});await new Promise(resolve=>setTimeout(resolve,2));assert.equal(terminal,false);model.release();await assert.rejects(operation);await closing;assert.equal(model.resumed,0);assert.equal(model.closed,1);
 });
 test('idle duplicate download cannot qualify a successful saved-file interaction',async()=>{
   const model=await savedInteractionModel();await model.owner.run();model.events.emit('download',{page:()=>model.page});await assert.rejects(model.owner.close());assert.equal(model.events.eventNames().length,0);
@@ -443,8 +443,8 @@ test('private saved-file controls reject untrusted and duplicate work without in
 });
 
 test('saved-file events outside their immediate action and foreign main frames refuse without a click',async()=>{
-  const model=await savedInteractionModel();model.events.emit('download',{page:()=>model.page});await assert.rejects(model.owner.run());await assert.rejects(model.owner.close());assert.equal(model.order.some(item=>item.startsWith('click:')),false);
-  const foreign=await savedInteractionModel();foreign.page.mainFrame=()=>({url:()=>'http://127.0.0.1:9002/'});await assert.rejects(foreign.owner.run());await assert.rejects(foreign.owner.close());assert.equal(foreign.order.some(item=>item.startsWith('click:')),false);
+  const model=await savedInteractionModel();model.events.emit('download',{page:()=>model.page});await assert.rejects(model.owner.run());await model.owner.close();assert.equal(model.order.some(item=>item.startsWith('click:')),false);
+  const foreign=await savedInteractionModel();foreign.page.mainFrame=()=>({url:()=>'http://127.0.0.1:9002/'});await assert.rejects(foreign.owner.run());await foreign.owner.close();assert.equal(foreign.order.some(item=>item.startsWith('click:')),false);
 });
 test('ciphertext observer refuses unsafe shape before opening and wipes bounded buffers on failure',async()=>{
   const {constants}=await import('node:fs');let opens=0;
@@ -494,20 +494,18 @@ test('actual private guard projection survives saved-flow wrapping and never upg
   const wrapper=model.wrap(true,primary,[failure]);assert.deepEqual(model.project(wrapper),{cause:'unknown-refusal',causeDigest32:null});assert.equal(JSON.stringify(model.project(wrapper)).includes('PRIVATE'),false);assert.equal(wrapper.errors[0],primary);
  }
 });
-test('actual Node refusal projection survives interaction and final wrapper with first-cause identity',async()=>{
+test('actual run primary remains private and is not duplicated as cleanup after successful drain',async()=>{
  const model=await savedInteractionModel({foreign:true});let primary;try{await model.owner.run();}catch(error){primary=error;}
- let retirement;try{await model.owner.close();}catch(error){retirement=error;}
- const helper=await savedFileOwners();
- // A different extracted registry cannot upgrade a similar wrapper. The original value still retains its own first error.
- assert.equal(retirement.errors[0],primary);assert.equal(model.diagnose(retirement).cause,'saved-file-download-owner');assert.equal(helper.cause(retirement).cause,'underlying-payload-withheld');
- const outer=model.wrap(true,retirement,[false],'PRIVATE_WRAPPER');assert.equal(model.diagnose(outer).cause,'saved-file-download-owner');
- for(const first of [undefined,false])assert.equal(model.diagnose(model.wrap(true,first,[retirement],'PRIVATE_WRAPPER')).cause,'underlying-payload-withheld');
+ await model.owner.close();assert.ok(primary);assert.equal(model.diagnose(primary).cause,'saved-file-download-owner');
+ const helper=await savedFileOwners();assert.equal(helper.cause(primary).cause,'underlying-payload-withheld');
+ const outer=model.wrap(true,primary,[false],'PRIVATE_WRAPPER');assert.equal(model.diagnose(outer).cause,'saved-file-download-owner');
+ for(const first of [undefined,false])assert.equal(model.diagnose(model.wrap(true,first,[primary],'PRIVATE_WRAPPER')).cause,'underlying-payload-withheld');
  let invoked=false;Object.defineProperty(outer,'errors',{get(){invoked=true;throw Error('PRIVATE_ERRORS');}});assert.equal(model.diagnose(outer).cause,'saved-file-download-owner');assert.equal(invoked,false);
 });
 
 test('saved-only outer revocation stops all later clicks while held selection remains joined',async()=>{
  const controller=new AbortController(),model=await savedInteractionModel({hold:true,ownerSignal:controller.signal});const work=model.owner.run();void work.catch(()=>{});
- while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));controller.abort();const closed=model.owner.close();void closed.catch(()=>{});model.release();await assert.rejects(work);await assert.rejects(closed);assert.equal(model.resumed,0);assert.equal(model.diagnose(model.wrap(true,undefined,[],'' )).cause,'underlying-payload-withheld');
+ while(!model.selected)await new Promise(resolve=>setTimeout(resolve,1));controller.abort();const closed=model.owner.close();void closed.catch(()=>{});model.release();await assert.rejects(work);await closed;assert.equal(model.resumed,0);assert.equal(model.diagnose(model.wrap(true,undefined,[],'' )).cause,'underlying-payload-withheld');
 });
 
 test('actual saved-only finalizer registers the exact close before its bounded race and preserves falsy primary',async()=>{
@@ -517,4 +515,25 @@ test('actual saved-only finalizer registers the exact close before its bounded r
  const actual=new (Object.getPrototypeOf(async function(){}).constructor)('interaction','ownerSignal','trackReadyBackupSavedFileRetirement','deadline','savedFileFailure','let password="";const evaluationCaught=true,evaluationPrimary=undefined;try{}finally'+finalizer.getText(source));
  await assert.rejects(actual({close(){order.push('close');return closing;}},{},(_signal,promise)=>{order.push('register');registered=promise;},async promise=>{order.push('race');assert.equal(promise,registered);throw false;},helper.savedFileFailure),error=>error instanceof AggregateError&&error.errors[0]===undefined&&error.errors[1]===false);
  assert.equal(registered,closing);assert.deepEqual(order,['close','register','race']);
+});
+
+test('actual main page focus preparation follows navigation and precedes first fixture work only in saved mode',async()=>{
+ const ts=(await import('typescript')).default;const source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let statements;
+ const visit=node=>{if(ts.isBlock(node)){const items=node.statements;const at=items.findIndex(item=>item.getText(source)==='await page.goto(origin);');if(at>=0)statements=items.slice(at,at+3);}ts.forEachChild(node,visit);};visit(source);assert.equal(statements?.length,3);
+ const run=new Function('page','origin','options','ownerSignal','prepareReadyBackupSavedFilePage','return(async()=>{'+statements.map(node=>node.getText(source)).join('\n')+'})();');
+ for(const savedFile of [true,false]){const order=[];const page={async goto(){order.push('navigation-initialized');},async bringToFront(){order.push('front');}};await run(page,'http://127.0.0.1:1',{savedFile},{},async actual=>{assert.equal(actual,page);order.push('disable-dom-focus');});assert.deepEqual(order,savedFile?['navigation-initialized','disable-dom-focus','front']:['navigation-initialized','front']);}
+});
+
+test('genuine resource close failure stays cleanup failure even when run also failed with a falsy value',async()=>{
+ const model=await savedInteractionModel({cleanupFailure:true});let caught=false;try{await model.owner.run();}catch(error){caught=true;assert.equal(error,false);}assert(caught);
+ await assert.rejects(model.owner.close(),error=>error instanceof AggregateError&&error.errors[0]===false);assert.equal(model.events.eventNames().length,0);assert.equal(model.resumed,0);
+});
+
+test('fulfilled interaction owner cancellation drains while separate verification failure remains the primary',async()=>{
+ const controller=new AbortController(),model=await savedInteractionModel({ownerSignal:controller.signal});await model.owner.run();let rejectVerification;const verification=new Promise((_,reject)=>{rejectVerification=reject;});void verification.catch(()=>{});
+ controller.abort();await model.owner.close();assert.equal(model.events.eventNames().length,0);rejectVerification(undefined);let caught=false;try{await verification;}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);
+});
+test('owner cancellation cannot hide an unexpected late foreign download after interaction fulfilled',async()=>{
+ const controller=new AbortController(),model=await savedInteractionModel({ownerSignal:controller.signal});await model.owner.run();controller.abort();model.events.emit('download',{page:()=>({})});
+ await assert.rejects(model.owner.close(),error=>error instanceof AggregateError);assert.equal(model.events.eventNames().length,0);
 });

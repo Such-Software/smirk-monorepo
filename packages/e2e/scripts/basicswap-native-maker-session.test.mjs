@@ -201,24 +201,25 @@ test('actual owner settlement preserves caught falsy primary values through clea
  }
 });
 
-async function savedDownloadPolicy(browser) {
+async function savedContext(browser) {
  const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
- const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createReadySavedFileDownloadPolicy');assert.ok(node);
- return new Function(node.getText(source)+';return createReadySavedFileDownloadPolicy;')()(browser,'/owned/private-case/browser-downloads');
+ const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createReadySavedFileContext');assert.ok(node);
+ return new Function(node.getText(source)+';return createReadySavedFileContext;')()(browser);
 }
-test('saved-file CDP owner sets only its fixed policy and detaches exactly once',async()=>{
- const commands=[];let detached=0;
- const owner=await savedDownloadPolicy({async newBrowserCDPSession(){return{async send(...args){commands.push(args);},async detach(){detached++;}};}});
- await owner.ready;const closing=owner.close();assert.equal(owner.close(),closing);await closing;
- assert.deepEqual(commands,[['Browser.setDownloadBehavior',{behavior:'allowAndName',downloadPath:'/owned/private-case/browser-downloads',eventsEnabled:true}]]);assert.equal(detached,1);assert.equal(owner.retired(),true);
+test('saved-file public context owns driver download policy and closes exactly once',async()=>{
+ const commands=[];let closed=0;
+ const context={async close(){closed++;}};
+ const owner=await savedContext({async newContext(options){commands.push(options);return context;},newBrowserCDPSession(){throw Error('Attached policy must not be used');}});
+ assert.equal(await owner.ready,context);const closing=owner.close();assert.equal(owner.close(),closing);await closing;
+ assert.deepEqual(commands,[{acceptDownloads:true,serviceWorkers:'block'}]);assert.equal(closed,1);assert.equal(owner.retired(),true);
 });
-test('late CDP acquisition stays owned through detach and cannot install download policy',async()=>{
- let resolve,detaches=0,sends=0;const owner=await savedDownloadPolicy({newBrowserCDPSession:()=>new Promise(done=>{resolve=done;})});
+test('late public context acquisition stays owned until close and cannot escape ready',async()=>{
+ let resolve,closes=0;const owner=await savedContext({newContext:()=>new Promise(done=>{resolve=done;})});
  const ready=owner.ready;void ready.catch(()=>{});let finished=false;const closing=owner.close();void closing.then(()=>{finished=true;});await Promise.resolve();assert.equal(finished,false);assert.equal(owner.retired(),false);
- resolve({send:async()=>{sends++;},detach:async()=>{detaches++;}});await assert.rejects(ready);await closing;assert.equal(detaches,1);assert.equal(sends,0);assert.equal(owner.retired(),true);
+ resolve({close:async()=>{closes++;}});await assert.rejects(ready);await closing;assert.equal(closes,1);assert.equal(owner.retired(),true);
 });
-test('download policy detach refusal is sticky even for a falsy rejection',async()=>{
- const owner=await savedDownloadPolicy({newBrowserCDPSession:async()=>({send:async()=>{},detach:async()=>{throw undefined;}})});await owner.ready;
+test('context close refusal stays unknown even for falsy rejection',async()=>{
+ const owner=await savedContext({newContext:async()=>({close:async()=>{throw undefined;}})});await owner.ready;
  let caught=false;try{await owner.close();}catch(error){caught=true;assert.equal(error,undefined);}assert.equal(caught,true);assert.equal(owner.retired(),false);await assert.rejects(owner.close());
 });
 test('saved-file helper requires its own fresh private artifact leaf and preserves failed case data',async()=>{
@@ -249,7 +250,7 @@ async function savedWorkRetirementModel({joinTimeout=false,profileAbsent=false}=
  const register=terminal=>track(saved.controller.signal,terminal);
  const retained=new Set(),factory=new Function('retainedReadySavedFileWork',own.getText(source)+';return ownReadySavedFileWork;')(retained);let release;const work=factory(()=>new Promise(resolve=>{release=resolve;}));const order=[];
  const original={directory:true,symbolicLink:false,device:'1',inode:'2',birthNs:'3'};let present=!profileAbsent;
- const retire=new Function('savedFile','downloadPolicy','savedFileWork','deadline','identity','lstat','profile','original','sameOwnedChromiumProfile','rm','chromiumCleanupCause','return '+retirement.getText(source))(saved,undefined,work,async fn=>{order.push('join');if(joinTimeout)throw Error('Inert join timeout');return fn();},()=>original,async()=>{if(!present)throw Object.assign(new Error('Absent'),{code:'ENOENT'});return{};},'/owned/new-profile',original,sameOwnedChromiumProfile,async()=>{order.push('remove');present=false;},chromiumCleanupCause);
+ const retire=new Function('savedFile','savedContextOwner','savedFileWork','deadline','identity','lstat','profile','original','sameOwnedChromiumProfile','rm','chromiumCleanupCause','return '+retirement.getText(source))(saved,undefined,work,async fn=>{order.push('join');if(joinTimeout)throw Error('Inert join timeout');return fn();},()=>original,async()=>{if(!present)throw Object.assign(new Error('Absent'),{code:'ENOENT'});return{};},'/owned/new-profile',original,sameOwnedChromiumProfile,async()=>{order.push('remove');present=false;},chromiumCleanupCause);
  return{work,retained,retire,release,order,saved,register};
 }
 test('saved-only callback survives its race and must join after browser retirement before profile removal',async()=>{
@@ -267,4 +268,44 @@ test('late never-terminal close or its rejection prevents success even with a co
  const model=await savedWorkRetirementModel({joinTimeout:true});model.release();await model.work.task;let fail;const terminal=new Promise((_,reject)=>{fail=reject;});model.register(terminal);
  const result=await model.retire(true);assert.equal(result.state,'saved-file-terminal-unknown');assert.equal(result.removalAttempted,false);fail(undefined);await terminal.catch(()=>{});assert.deepEqual(model.saved.retirementFailures,[undefined]);assert.equal((await model.retire(true)).state,'saved-file-terminal-unknown');
  const {trackReadyBackupSavedFileRetirement}=await import('./basicswap-native-maker-session.mjs');assert.throws(()=>trackReadyBackupSavedFileRetirement(new AbortController().signal,Promise.resolve()));
+});
+
+async function focusPageModel({hold=false,sendFailure=false,detachFailure=false}={}) {
+ const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='prepareReadyBackupSavedFilePage');assert.ok(node);
+ const controller=new AbortController(),saved={controller,retirements:new Set(),retirementFailures:[],finished:false,expired:false},order=[];let release;
+ const session={async send(...args){order.push(['send',...args]);if(sendFailure)throw undefined;},async detach(){order.push(['detach']);if(detachFailure)throw false;}};
+ const page={context:()=>context};const context={pages:()=>[page],newCDPSession(actual){assert.equal(actual,page);assert.equal(saved.retirements.size,1);order.push(['acquire']);return hold?new Promise(resolve=>{release=()=>resolve(session);}):Promise.resolve(session);}};saved.context=context;
+ const registry=new WeakMap([[controller.signal,saved]]);
+ const tracking=source.statements.filter(node=>ts.isFunctionDeclaration(node)&&['forgetReadySavedFileSignal','trackReadyBackupSavedFileRetirement'].includes(node.name?.text)).map(node=>node.getText(source).replace(/^export /,'')).join('\n');
+ const prepare=new Function('readySavedFileSignalOwners',tracking+'\n'+node.getText(source).replace(/^export /,'')+';return prepareReadyBackupSavedFilePage;')(registry);
+ let body;const visit=item=>{if(ts.isPropertyAssignment(item)&&item.name.getText(source)==='retireProfile')body=item.initializer;ts.forEachChild(item,visit);};visit(source);assert.ok(body);
+ const original={directory:true,symbolicLink:false,device:'1',inode:'2',birthNs:'3'};let present=true;
+ const retire=new Function('savedFile','savedContextOwner','savedFileWork','deadline','identity','lstat','profile','original','sameOwnedChromiumProfile','rm','chromiumCleanupCause','return '+body.getText(source))(saved,{retired:()=>true},{task:Promise.resolve(),terminal:true},fn=>fn(),()=>original,async()=>{if(!present)throw Object.assign(new Error('Absent'),{code:'ENOENT'});return{};},'/owned/focus-profile',original,sameOwnedChromiumProfile,async()=>{present=false;},chromiumCleanupCause);
+ return{prepare,page,saved,controller,order,retire,release:()=>release?.()};
+}
+test('owned focus preparation registers before public acquisition and sends only DOM focus=false',async()=>{
+ const model=await focusPageModel();await model.prepare(model.page,model.controller.signal);
+ assert.deepEqual(model.order,[['acquire'],['send','Emulation.setFocusEmulationEnabled',{enabled:false}],['detach']]);assert.equal(model.saved.retirements.size,0);
+ let reads=0;const hostile=new Proxy({},{get(){reads++;throw undefined;}});assert.throws(()=>model.prepare(hostile,new AbortController().signal));assert.equal(reads,0);
+});
+test('late page session is detached after cancellation and cannot send emulation work',async()=>{
+ const model=await focusPageModel({hold:true});const task=model.prepare(model.page,model.controller.signal);void task.catch(()=>{});await Promise.resolve();model.controller.abort();let terminal=false;void task.finally(()=>{terminal=true;}).catch(()=>{});await Promise.resolve();assert.equal(terminal,false);assert.equal(model.saved.retirements.size,1);model.release();await assert.rejects(task);assert.deepEqual(model.order,[['acquire'],['detach']]);assert.equal(model.saved.retirements.size,0);assert.deepEqual(model.saved.retirementFailures,[]);assert.equal((await model.retire(true)).state,'absent');
+});
+test('focus session preserves falsy command primary and separately retains detach failure',async()=>{
+ const model=await focusPageModel({sendFailure:true,detachFailure:true});let caught=false;try{await model.prepare(model.page,model.controller.signal);}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert.deepEqual(model.saved.retirementFailures,[false]);assert.equal(model.order.at(-1)[0],'detach');assert.equal((await model.retire(true)).state,'saved-file-terminal-unknown');
+});
+test('actual saved context retirement attempts Browser.close even when context close fails',async()=>{
+ const source=ts.createSourceFile('maker-session.mjs',await readFile(new URL('./basicswap-native-maker-session.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let body;
+ const visit=node=>{if(ts.isPropertyAssignment(node)&&node.name.getText(source)==='closeCdp')body=node.initializer;ts.forEachChild(node,visit);};visit(source);assert.ok(body);
+ const order=[];const close=new Function('savedFile','savedContextOwner','browser','deadline','return '+body.getText(source))(true,{async close(){order.push('context');throw undefined;}},{async newBrowserCDPSession(){order.push('browser-session');return{async send(method){order.push(method);}};}},async fn=>fn());
+ await assert.rejects(close(),error=>error instanceof AggregateError&&error.errors[0]===undefined);assert.deepEqual(order,['context','browser-session','Browser.close']);
+});
+
+test('actual tracker joins rejected focus work without reporting cleanup failure when detach succeeded',async()=>{
+ const model=await focusPageModel({sendFailure:true});let caught=false;try{await model.prepare(model.page,model.controller.signal);}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);
+ assert.deepEqual(model.saved.retirementFailures,[]);assert.equal(model.saved.retirements.size,0);assert.equal((await model.retire(true)).state,'absent');
+});
+test('actual profile retirement waits for late focus acquisition and detached terminal after cancellation',async()=>{
+ const model=await focusPageModel({hold:true});const work=model.prepare(model.page,model.controller.signal);void work.catch(()=>{});await Promise.resolve();model.controller.abort();let done=false;const closed=model.retire(true).then(value=>{done=true;return value;});await Promise.resolve();assert.equal(done,false);model.release();await assert.rejects(work);assert.equal((await closed).state,'absent');assert.deepEqual(model.saved.retirementFailures,[]);
 });
