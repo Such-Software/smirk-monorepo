@@ -945,7 +945,7 @@ class Mv3TakerTests(unittest.TestCase):
             helper=SimpleNamespace(check=lambda _:None,read_private=lambda *_:events.append('auth'),validate_retained_config=lambda *_:None)
             observer=SimpleNamespace(HELPER_SHA='public',PLAN_SHA=ref['sha256'],ConnectedOwner=lambda *_:SimpleNamespace(engine={'pid':123},supervisor={},check=lambda:None))
             public=SimpleNamespace(SUPPORT={'lifecycle':'public'},support_modules=lambda _: {'lifecycle':helper,'observer':observer},identity=lambda node:(node.st_dev,node.st_ino))
-            review={'valid_until':4600,'stock':{'plan':ref,'engine':{'pid':123},'supervisor':{},'configuration_complete':ref},'sources':{},'history':{'e655_completion':ref},'campaign_snapshot':ref}
+            review={'source_sha256':t.m.sha(SOURCE.read_bytes()),'valid_until':4600,'stock':{'plan':ref,'engine':{'pid':123},'supervisor':{},'configuration_complete':ref},'sources':{},'history':{'e655_completion':ref},'campaign_snapshot':ref}
             context={'case':{'relayUrls':[]},'review':review,'module':public,'inputs':{'plan':{'relays':[]},'additional_refs':[]},'inventory':{'database':{}},'inventory_module':object(),'inventory_expires_at':1002}
             with patch.object(t.sys,'platform','darwin'),patch.object(t.resource,'getrlimit',return_value=(0,0)),patch.object(t.time,'time',side_effect=lambda:clock[0]),patch.object(t.time,'monotonic',side_effect=lambda:clock[0]),patch.object(t.http.client,'HTTPConnection',side_effect=AssertionError('no connection')):
                 _,post,_,deadline=t.prepare_mv3_runtime(context,object())
@@ -1022,6 +1022,103 @@ class Mv3TakerTests(unittest.TestCase):
             path=Path(folder)/'review.json';raw=t.m.canonical({'schema':2});path.write_bytes(raw);path.chmod(0o600)
             with patch.object(t,'mv3_take_context',return_value={}),patch.object(t,'prepare_mv3_runtime',side_effect=AssertionError('transport prohibited')):
                 with self.assertRaises(t.Refusal):t.run(['--review',str(path),'--execute','--expect-review',t.m.sha(raw)])
+
+
+class OwnedStockChildTests(unittest.TestCase):
+    def test_actual_parent_command_refuses_wrong_entry_or_extra_arguments(self):
+        channel=object.__new__(t.OwnedStockChannel);channel.parent=123
+        channel.parent_source=SOURCE.parents[1]/'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
+        channel.review_path=Path('/owned/public-review.json');channel.review_digest='a'*64
+        command=f"/owned/node {channel.parent_source} --review {channel.review_path} --expect-review {channel.review_digest}"
+        result=SimpleNamespace(returncode=0,stdout=(str(os.getuid())+' Mon Oct 26 12:00:00 2026 '+command).encode())
+        with patch.object(t.os,'getppid',return_value=123),patch.object(t.subprocess,'run',return_value=result):
+            original=channel.observe_parent();self.assertEqual(original[-1][-1],channel.review_digest)
+            for changed in [command+' --role anything',command.replace(str(channel.parent_source),'/foreign/entry.mjs'),command.replace('/owned/node','/owned/python')]:
+                result.stdout=(str(os.getuid())+' Mon Oct 26 12:00:00 2026 '+changed).encode()
+                with self.assertRaises(t.Refusal):channel.observe_parent()
+
+    def test_actual_channel_claims_one_boundary_and_refuses_duplicate_or_eof(self):
+        channel=object.__new__(t.OwnedStockChannel);channel.review_digest='a'*64;channel.case32='b'*64;channel.phase='ready'
+        events=[];channel.check=lambda:events.append('check');channel.send=lambda value:events.append(value['phase'])
+        channel.receive=lambda phase,digest:events.append(phase)
+        with tempfile.TemporaryDirectory(dir=SOURCE.parent/'tests',prefix='owned-public-intent-') as folder:
+            root=Path(folder);file=root/'take.intent.json';raw=t.m.canonical({'state':'submission_may_occur'});file.write_bytes(raw);file.chmod(0o600)
+            journal=SimpleNamespace(path=root,take_intent_digest=t.m.sha(raw))
+            channel.before_post(journal);self.assertEqual(channel.phase,'spent')
+            with self.assertRaises(t.Refusal):channel.before_post(journal)
+            self.assertEqual(events.count('pre-post'),1);self.assertEqual(events.count('go'),1)
+        channel.buffer=b'';channel.bytes=0
+        with patch.object(t.select,'select',return_value=([4],[],[])),patch.object(t.os,'read',return_value=b''):
+            with self.assertRaises(t.Refusal):t.OwnedStockChannel.receive(channel,'go','c'*64)
+        duplicate=t.m.canonical({'schema':1,'phase':'go','case32':channel.case32,'reviewSha256':channel.review_digest,'intentDigest32':'c'*64})+b'\n'
+        with patch.object(t.select,'select',return_value=([4],[],[])),patch.object(t.os,'read',return_value=duplicate*2):
+            with self.assertRaises(t.Refusal):t.OwnedStockChannel.receive(channel,'go','c'*64)
+
+    def exercise_entry(self,unknown=False,cleanup_failure=False,known_primary=False,publication_failure=False):
+        context,offer=Mv3TakerTests().context();context['inventory']['database']['local_smsg_address']='B'*34
+        original_channel=t.OwnedStockChannel;events=[];frames=[];primary=t.Refusal('fixed_parent_revoked')if known_primary else RuntimeError('public synthetic unknown acknowledgement');cleanup=RuntimeError('public synthetic channel retirement');publication=RuntimeError('public synthetic publication failure')
+        self_outer=self
+        class Channel:
+            before_post=original_channel.before_post
+            complete=original_channel.complete
+            def __init__(self,path,digest,case):self.phase='ready';self.fd_open=True;self.case32=case;self.review_digest=digest;events.append('bound')
+            def check(self):events.append('parent-current')
+            def send(self,value):
+                self_outer.assertTrue(self.fd_open);events.append(value['phase'])
+                if publication_failure and value['phase']=='failure':raise publication
+                frames.append(value)
+            def receive(self,phase,digest):events.append(phase)
+            def close(self):
+                self.fd_open=False;events.append('channel-close')
+                if cleanup_failure:raise cleanup
+        class Deadline:
+            valid_until=4600
+            def check(self):return 1001
+            def narrow(self,n):self.valid_until=min(self.valid_until,n)
+        with tempfile.TemporaryDirectory(dir=SOURCE.parent/'tests',prefix='owned-public-child-') as folder:
+            home=Path(folder);(home/'Library'/'Application Support').mkdir(parents=True,mode=0o700);(home/'Library').chmod(0o700)
+            review=home/'review.json';raw=t.m.canonical({'schema':2});review.write_bytes(raw);review.chmod(0o600)
+            journal_path=home/'Library'/'Application Support'/('Smirk-stock-taker-'+context['case']['case32'])
+            def request(method,path):
+                if '/offers/'in path:return [offer]
+                return {'offer_id':context['case']['offer']['offerId28'],'coin_from':'Litecoin','coin_to':'Wownero','addr_from':'B'*34,'message_nets':'nostr','was_sent':True,'was_received':False,'reverse_bid':False,'bid_state_ind':1,'amt_from':offer['amount_from'],'amt_to':offer['amount_to'],'created_at':1001,'expired_at':4600}
+            def post(body):
+                self.assertTrue((journal_path/'take.intent.json').is_file());self.assertIn('go',events);events.append('POST')
+                if unknown:raise primary
+                return {'bid_id':'c'*56}
+            with patch.object(t.sys,'platform','darwin'),patch.object(t.resource,'getrlimit',return_value=(0,0)),patch.object(t,'mv3_take_context',return_value=context),patch.object(t,'OwnedStockChannel',Channel),patch.object(t,'_MV3_PARENT_CHANNEL',None),patch.object(t.pwd,'getpwuid',return_value=SimpleNamespace(pw_dir=str(home))),patch.object(t,'prepare_mv3_runtime',return_value=(request,post,lambda *_:None,Deadline())):
+                if unknown or cleanup_failure:
+                    with self.assertRaises(t.OwnedStockRetirement) as caught:t.run_owned_mv3_child(['--owned-mv3-child',str(review),'--expect-review',t.m.sha(raw)])
+                    if unknown:self.assertIs(caught.exception.primary,primary)
+                    if cleanup_failure:self.assertIn(cleanup,caught.exception.cleanup)
+                    if publication_failure:self.assertIn(publication,caught.exception.cleanup)
+                else:
+                    result=t.run_owned_mv3_child(['--owned-mv3-child',str(review),'--expect-review',t.m.sha(raw)]);self.assertFalse(result['financial_authority'])
+                self.assertEqual(events.count('POST'),1);self.assertEqual(events.count('pre-post'),1);self.assertIn('channel-close',events)
+                self.assertTrue((journal_path/'take.intent.json').exists())
+                if unknown:self.assertFalse((journal_path/'take.receipt.json').exists())
+                with self.assertRaises((t.OwnedStockRetirement,t.Refusal)):t.run_owned_mv3_child(['--owned-mv3-child',str(review),'--expect-review',t.m.sha(raw)])
+                self.assertEqual(events.count('POST'),1)
+        return events,frames
+
+    def test_actual_private_entry_failure_is_published_before_owned_channel_closes(self):
+        events,frames=self.exercise_entry(unknown=True,known_primary=True)
+        self.assertLess(events.index('failure'),events.index('channel-close'))
+        frame=next(value for value in frames if value['phase']=='failure')
+        self.assertEqual(frame['cause'],'fixed_parent_revoked');self.assertFalse(frame['cleanupFailed'])
+
+    def test_actual_entry_publication_failure_still_retires_and_preserves_first(self):
+        events,frames=self.exercise_entry(unknown=True,known_primary=True,publication_failure=True)
+        self.assertLess(events.index('failure'),events.index('channel-close'));self.assertFalse(any(value['phase']=='failure'for value in frames))
+
+    def test_actual_final_failure_projection_keeps_unknown_first_and_known_cleanup_separate(self):
+        unknown=object();known=t.Refusal('fixed_parent_revoked')
+        frame=t.owned_child_failure_frame(True,unknown,[known])
+        self.assertNotEqual(frame['cause'],'fixed_parent_revoked');self.assertTrue(frame['cleanupFailed'])
+
+    def test_actual_private_entry_uses_real_journal_and_existing_one_post_body(self):self.exercise_entry()
+    def test_actual_private_entry_unknown_post_preserves_primary_and_never_rearms(self):self.exercise_entry(unknown=True)
+    def test_actual_private_entry_keeps_primary_separate_from_cleanup(self):self.exercise_entry(unknown=True,cleanup_failure=True)
 
 
 if not REFERENCE:

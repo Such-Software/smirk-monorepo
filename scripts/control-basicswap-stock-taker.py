@@ -19,6 +19,9 @@ from pathlib import Path
 import pwd
 import resource
 import signal
+import select
+import shlex
+import subprocess
 import stat
 import sys
 import time
@@ -151,7 +154,7 @@ def validate(review, now=None):
 
 
 def check_sources(review):
-    need(m.sha(m.read_bytes(Path(__file__))) == review['self_sha256'], 'stock_taker_source_changed')
+    need(m.sha(m.read_bytes(Path(__file__),maximum=128*1024)) == review['self_sha256'], 'stock_taker_source_changed')
     need(m.sha(m.read_bytes(MAKER_PATH)) == MAKER_SHA, 'fixed_maker_support_changed')
     path, digest = (QUIET_HISTORY_PATH, QUIET_HISTORY_SHA) if 'history' in review else (HISTORY_PATH, HISTORY_SHA)
     need(digest != '0' * 64 and review['history_sha256'] == digest, 'qualified_history_source_required')
@@ -505,8 +508,8 @@ class TakeJournal(m.Journal):
 
     def begin_take(self, body):
         self.uncertain = True
-        self.write('take.intent.json', self.binding | {'operation': 'take', 'path': '/json/bids/new',
-                   'body': body, 'body_sha256': m.sha(m.canonical(body)), 'state': 'submission_may_occur'})
+        value=self.binding | {'operation':'take','path':'/json/bids/new','body':body,'body_sha256':m.sha(m.canonical(body)),'state':'submission_may_occur'}
+        self.write('take.intent.json',value);self.take_intent_digest=m.sha(m.canonical(value))
 
     def finish_take(self, offer_id, bid_id):
         self.write('take.receipt.json', self.binding | {'operation': 'take', 'offer_id': offer_id,
@@ -738,6 +741,124 @@ def prepare_runtime(review, baseline, h, journal):
     return requests, post, ready, deadline
 
 
+_MV3_PARENT_CHANNEL = None
+
+
+class OwnedStockRetirement(Exception):
+    def __init__(self,caught,primary,cleanup):
+        self.primary_caught,self.primary,self.cleanup=caught,primary,tuple(cleanup)
+        super().__init__('owned_stock_retirement')
+
+
+class OwnedStockChannel:
+    """One fixed source-owned child channel, not an independently transferable permit."""
+    def __init__(self, review_path, review_digest, case32):
+        self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
+        self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
+        need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
+        self.parent_source=Path(__file__).resolve().parents[1]/'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
+        m.no_links(self.parent_source);self.parent_source_digest=m.sha(m.read_bytes(self.parent_source,private=False))
+        self.parent_identity=self.observe_parent()
+        self.nodes={fd:os.fstat(fd)for fd in (3,4)}
+        need(all(stat.S_ISSOCK(node.st_mode)and node.st_uid==os.getuid()for node in self.nodes.values()), 'owned_private_socketpair_required')
+        self.check();self.send({'schema':1,'phase':'bound','case32':case32,'reviewSha256':review_digest})
+        self.receive('bound-go');self.phase='ready'
+
+    def observe_parent(self):
+        need(os.getppid()==self.parent, 'fixed_parent_changed')
+        result=subprocess.run(['/bin/ps','-p',str(self.parent),'-o','uid=,lstart=,command='],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2,check=False)
+        need(result.returncode==0 and 0<len(result.stdout)<=4096, 'fixed_parent_observation_unknown')
+        raw=result.stdout.decode('ascii').strip().split(None,6)
+        need(len(raw)==7 and raw[0]==str(os.getuid()), 'fixed_parent_identity_changed')
+        args=shlex.split(raw[6]);expected=str(self.parent_source)
+        need(len(args)==6 and Path(args[0]).name=='node' and args[1]==expected and args[2:] == ['--review',str(self.review_path),'--expect-review',self.review_digest], 'fixed_parent_entry_required')
+        return tuple(raw[:6])+(tuple(args),)
+
+    def check(self):
+        need(self.phase!='closed' and self.observe_parent()==self.parent_identity, 'fixed_parent_revoked')
+        need(m.sha(m.read_bytes(self.parent_source,private=False))==self.parent_source_digest, 'fixed_parent_source_changed')
+        for fd,prior in self.nodes.items():
+            node=os.fstat(fd);need((node.st_dev,node.st_ino,node.st_mode,node.st_uid)==(prior.st_dev,prior.st_ino,prior.st_mode,prior.st_uid), 'owned_channel_replaced')
+        ready,_,_=select.select([4],[],[],0)
+        if ready:
+            raw=os.read(4,4097);need(raw, 'owned_parent_eof');raise Refusal('unexpected_parent_data')
+
+    def send(self,value):
+        raw=m.canonical(value)+b'\n';need(len(raw)<=4096, 'owned_frame_bound')
+        offset=0
+        while offset<len(raw):
+            _,w,_=select.select([],[3],[],2);need(w, 'owned_channel_write_deadline')
+            n=os.write(3,raw[offset:]);need(n>0, 'owned_channel_write_failed');offset+=n
+
+    def receive(self,phase,intent_digest=None):
+        end=time.monotonic()+2
+        while b'\n'not in self.buffer:
+            remaining=end-time.monotonic();need(remaining>0, 'owned_parent_response_deadline')
+            ready,_,_=select.select([4],[],[],remaining);need(ready, 'owned_parent_response_deadline')
+            raw=os.read(4,4097);need(raw, 'owned_parent_eof');self.bytes+=len(raw);need(self.bytes<=8192, 'owned_parent_bytes_bound');self.buffer+=raw
+            need(len(self.buffer)<=4096, 'owned_parent_frame_bound')
+        raw,self.buffer=self.buffer.split(b'\n',1);need(not self.buffer, 'owned_parent_overlap')
+        value=m.decode(raw);keys=('schema','phase','case32','reviewSha256')+(('intentDigest32',)if intent_digest is not None else ())
+        m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
+        if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
+
+    def before_post(self,journal):
+        need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
+        raw=m.read_bytes(journal.path/'take.intent.json');digest=m.sha(raw)
+        need(journal.take_intent_digest==digest, 'owned_durable_intent_changed')
+        self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest})
+        self.receive('go',digest);self.check()
+
+    def complete(self,result):
+        need(self.phase=='spent', 'owned_dispatch_not_started');self.check();self.phase='completed'
+        self.send({'schema':1,'phase':'result','offerId28':result['offer_id'],'bidId28':result['bid_id']})
+
+    def close(self):
+        self.phase='closed';failures=[]
+        for fd in (3,4):
+            try:os.close(fd)
+            except BaseException as error:failures.append(error)
+        if failures:raise failures[0]
+
+
+def owned_child_failure_frame(caught,primary,cleanup):
+    selected=primary if caught else cleanup[0]
+    code=public_cause(selected)
+    if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child')]
+        allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+        if selected.args[0]in allowed:code=selected.args[0]
+    return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
+
+
+def run_owned_mv3_child(argv):
+    global _MV3_PARENT_CHANNEL
+    need(len(argv)==4 and argv[0]=='--owned-mv3-child' and argv[2]=='--expect-review', 'fixed_owned_child_arguments')
+    need(_MV3_PARENT_CHANNEL is None and sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'fixed_owned_child_only')
+    path=m.absolute(argv[1]);raw=m.read_bytes(path);need(m.sha(raw)==argv[3], 'fixed_owned_review_changed')
+    review=m.decode(raw);need(m.canonical(review)==raw, 'canonical_review_required')
+    context=mv3_take_context(review,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
+    channel=OwnedStockChannel(path,argv[3],context['case']['case32']);_MV3_PARENT_CHANNEL=channel
+    journal=None;caught=False;primary=None;cleanup=[];result=None
+    try:
+        home=Path(pwd.getpwuid(os.getuid()).pw_dir);journal=TakeJournal(context['case']['case32'],argv[3],home)
+        request,post,ready,deadline=prepare_mv3_runtime(context,journal)
+        result=execute_mv3_once(context,journal,request,post,ready,deadline);channel.complete(result)
+    except BaseException as error:caught=True;primary=error
+    if journal is not None:
+        try:journal.close()
+        except BaseException as error:cleanup.append(error)
+    # Publish the first bounded cause while fd3 is still owned. Last-channel close
+    # faults remain separate and use the fixed cleanup exit status at the parent.
+    if caught or cleanup:
+        try:channel.send(owned_child_failure_frame(caught,primary,cleanup))
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
+
+
 def mv3_inventory_module():
     global _MV3_MODULE
     path=Path(__file__).resolve().with_name('observe-basicswap-wallet-inventory.py')
@@ -800,6 +921,9 @@ def prepare_mv3_runtime(context,journal):
     refs=list(review['sources'].values())+[stock['plan'],stock['configuration_complete'],review['history']['e655_completion'],review['campaign_snapshot']]+inputs['additional_refs']
     nodes={Path(ref['path']):p.identity(Path(ref['path']).lstat())for ref in refs}
     def current():
+        need(m.sha(m.read_bytes(Path(__file__),maximum=128*1024))==review['source_sha256'], 'fixed_owned_child_source_changed')
+        if _MV3_PARENT_CHANNEL is not None:
+            need(type(_MV3_PARENT_CHANNEL)is OwnedStockChannel, 'fixed_owned_channel_required');_MV3_PARENT_CHANNEL.check()
         deadline.check();journal.check();owner.check()
         for ref in refs:p.reference(ref)
         need(all(p.identity(path.lstat())==node for path,node in nodes.items()), 'current_stock_inputs_changed')
@@ -839,7 +963,10 @@ def execute_mv3_once(context,journal,request,post,ready,deadline):
     deadline.narrow(expires);ttl=min(int(case['proposal']['time_valid']),deadline.valid_until-deadline.check());need(ttl>=600, 'insufficient_bid_admission_remaining')
     body={'offer_id':case['offer']['offerId28'],'addr_from':context['inventory']['database']['local_smsg_address'],
           'amount_from':m.decimal(case['proposal']['amount_from'],8),'amount_to':m.decimal(case['proposal']['amount_to'],11),'valid_for_seconds':ttl}
-    journal.begin_take(body);deadline.check();ready(None);ack=post(body)
+    journal.begin_take(body);deadline.check();ready(None)
+    if _MV3_PARENT_CHANNEL is not None:
+        need(type(_MV3_PARENT_CHANNEL)is OwnedStockChannel, 'fixed_owned_channel_required');_MV3_PARENT_CHANNEL.before_post(journal)
+    ack=post(body)
     need(type(ack)is dict and set(ack)=={'bid_id'} and type(ack['bid_id'])is str and m.ID.fullmatch(ack['bid_id']) and ack['bid_id']!='0'*56, 'bid_acknowledgement_unknown')
     bid_id=ack['bid_id'];bid=request('GET','/json/bids/'+bid_id)
     need(type(bid)is dict and bid.get('offer_id')==body['offer_id'] and bid.get('coin_from')=='Litecoin' and bid.get('coin_to')=='Wownero'
@@ -865,7 +992,7 @@ def run(argv=None):
     raw = m.read_bytes(m.absolute(args.review), private=True)
     decoded=m.decode(raw);current=type(decoded)is dict and decoded.get('schema')==2
     if current:
-        need(m.canonical(decoded)==raw, 'canonical_review_required');context=mv3_take_context(decoded,m.sha(m.read_bytes(Path(__file__))),int(time.time()))
+        need(m.canonical(decoded)==raw, 'canonical_review_required');context=mv3_take_context(decoded,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
         if args.execute:
             need(args.expect_review==m.sha(raw), 'exact_stock_taker_review_required')
             raise Refusal('mv3_fixed_budget_operator_required')
@@ -890,6 +1017,17 @@ def run(argv=None):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2]==['--owned-mv3-child']:
+        try:run_owned_mv3_child(sys.argv[1:])
+        except BaseException as error:
+            retired=type(error)is OwnedStockRetirement
+            # The owned finalizer already attempted publication before fd3 close.
+            # Only pre-acquisition failures still have the inherited channel here.
+            if not retired:
+                try:os.write(3,m.canonical(owned_child_failure_frame(True,error,[]))+b'\n')
+                except BaseException:raise SystemExit(2)
+            raise SystemExit(2 if retired and error.cleanup else 1)
+        raise SystemExit(0)
     try:
         print(json.dumps(run(), sort_keys=True))
     except BaseException as error:
