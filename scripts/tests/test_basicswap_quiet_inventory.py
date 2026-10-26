@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode=True
-SOURCE=Path(__file__).resolve().parents[1]/'observe-basicswap-quiet-inventory.py'
+ORIGINAL_SOURCE=Path(__file__).resolve().parents[1]/'observe-basicswap-quiet-inventory.py'
 REFERENCE=None
 if '--reference' in sys.argv:
     n=sys.argv.index('--reference')
@@ -25,9 +25,10 @@ if '--reference' in sys.argv:
 def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);obj=importlib.util.module_from_spec(spec);spec.loader.exec_module(obj);return obj
 
+f=load('quiet_event_fixtures',ORIGINAL_SOURCE.parent/'tests/test_basicswap_offer_inventory.py')
+SOURCE=f.fixture_source('scripts/observe-basicswap-quiet-inventory.py')
 q=load('quiet_inventory',SOURCE)
 history=q.source(SOURCE.with_name('verify-basicswap-case-history.py'),q.HISTORY_SHA,'quiet_test_actual_history')
-f=load('quiet_event_fixtures',SOURCE.parent/'tests/test_basicswap_offer_inventory.py')
 CANARY='PRIVATE_QUIET_INVENTORY_CANARY'
 
 class QuietTests(unittest.TestCase):
@@ -537,7 +538,7 @@ class ValidationFenceTests(unittest.TestCase):
         with self.assertRaises(q.fencing.Refusal):fence.check()
 
     def test_actual_history_epoch_transitive_closure_is_captured(self):
-        fixture=load('quiet_fence_actual_history_fixture',SOURCE.parent/'tests/test_basicswap_case_history.py')
+        fixture=load('quiet_fence_actual_history_fixture',ORIGINAL_SOURCE.parent/'tests/test_basicswap_case_history.py')
         case=fixture.EpochTests('test_epoch_changes_only_current_peers_and_preserves_immutable_baseline')
         case.setUp();self.addCleanup(case.doCleanups)
         refs=copy.deepcopy(case.refs);refs['epoch']=case.epoch_refs

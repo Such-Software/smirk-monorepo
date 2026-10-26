@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Disposable public SQL and inert transports, never real profiles or wallets."""
 import copy
+import ast
+import atexit
+import hashlib
 from datetime import datetime, timezone
 import importlib.util
 import json
@@ -16,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-SOURCE = Path(__file__).resolve().parents[1] / 'observe-basicswap-offer-inventory.py'
+ORIGINAL_SOURCE = Path(__file__).resolve().parents[1] / 'observe-basicswap-offer-inventory.py'
 REFERENCE = None
 if '--reference' in sys.argv:
     n = sys.argv.index('--reference')
@@ -29,11 +32,136 @@ def load(name, path):
     obj = importlib.util.module_from_spec(spec); spec.loader.exec_module(obj); return obj
 
 
+# One disposable public source family. Operational originals are never rewritten.
+MEMBERS = ('scripts/observe-basicswap-offer-inventory.py',
+           'scripts/observe-basicswap-quiet-inventory.py',
+           'scripts/control-basicswap-stock-taker.py',
+           'scripts/observe-basicswap-wallet-inventory.py',
+           'scripts/retire-basicswap-unstarted-case.py',
+           'scripts/control-basicswap-stock-maker.py',
+           'scripts/verify-basicswap-completed-history.py',
+           'scripts/verify-basicswap-case-history.py',
+           'scripts/lib/basicswap-electrum-inventory.py',
+           'scripts/lib/basicswap-validation-fence.py',
+           'packages/e2e/fixtures/basicswap-ltc-reconciliation.py')
+
+
+def with_digest_literals(raw, replacements):
+    original = ast.parse(raw)
+    literals = {}
+    for name in replacements:
+        assignments = [node for node in original.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == name for target in node.targets)]
+        if len(assignments) != 1 or not isinstance(assignments[0].value, ast.Constant) or type(assignments[0].value.value) is not str:
+            raise AssertionError('one explicit digest literal is required')
+        literals[name] = assignments[0].value
+    lines = raw.splitlines(keepends=True)
+    edits = []
+    for name, node in literals.items():
+        start = sum(map(len, lines[:node.lineno - 1])) + node.col_offset
+        end = sum(map(len, lines[:node.end_lineno - 1])) + node.end_col_offset
+        old = raw[start:end]
+        if len(old) != 66 or old[:1] not in (b"'", b'"') or old[-1:] != old[:1]:
+            raise AssertionError('canonical source digest literal required')
+        edits.append((start, end, old[:1] + replacements[name].encode('ascii') + old[-1:]))
+    changed = raw
+    for start, end, value in sorted(edits, reverse=True):
+        changed = changed[:start] + value + changed[end:]
+    restored = ast.parse(changed)
+    for name, old in literals.items():
+        assignment = next(node for node in restored.body if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == name for target in node.targets))
+        assignment.value.value = old.value
+    if ast.dump(restored) != ast.dump(original):
+        raise AssertionError('public fixture changed another source node')
+    return changed
+
+
+def public_fixture_family():
+    # The actual strict readers reject world-writable temporary ancestors.
+    owned = tempfile.TemporaryDirectory(prefix='.ci14314-public-', dir=ORIGINAL_SOURCE.parents[1])
+    root = Path(owned.name).resolve()
+    atexit.register(owned.cleanup)
+    try:
+        raw = {name: (ORIGINAL_SOURCE.parents[1] / name).read_bytes() for name in MEMBERS}
+        generated = dict(raw)
+        generated['scripts/observe-basicswap-offer-inventory.py'] = with_digest_literals(
+            raw['scripts/observe-basicswap-offer-inventory.py'],
+            {'INVENTORY_SHA': hashlib.sha256(raw['scripts/observe-basicswap-wallet-inventory.py']).hexdigest()})
+        generated['scripts/observe-basicswap-quiet-inventory.py'] = with_digest_literals(
+            raw['scripts/observe-basicswap-quiet-inventory.py'],
+            {'EVENT_SHA': hashlib.sha256(generated['scripts/observe-basicswap-offer-inventory.py']).hexdigest()})
+        generated['scripts/control-basicswap-stock-taker.py'] = with_digest_literals(
+            raw['scripts/control-basicswap-stock-taker.py'],
+            {'EVENT_SHA': hashlib.sha256(generated['scripts/observe-basicswap-offer-inventory.py']).hexdigest(),
+             'QUIET_SHA': hashlib.sha256(generated['scripts/observe-basicswap-quiet-inventory.py']).hexdigest()})
+        for name, data in generated.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with path.open('xb') as stream:stream.write(data)
+            path.chmod(0o600)
+        return owned, root, raw, generated
+    except BaseException:
+        owned.cleanup()
+        raise
+
+
+FAMILY, FAMILY_ROOT, ORIGINAL_BYTES, FIXTURE_BYTES = public_fixture_family()
+def fixture_source(name):
+    if name not in MEMBERS:raise AssertionError('unknown public fixture member')
+    return FAMILY_ROOT / name
+
+
+SOURCE = fixture_source('scripts/observe-basicswap-offer-inventory.py')
 e = load('event_inventory', SOURCE)
-f = load('event_history_fixture', SOURCE.parent / 'tests/test_basicswap_completed_history.py')
-w = load('event_wallet_fixture', SOURCE.parent / 'tests/test_basicswap_wallet_inventory.py')
-tf = load('event_taker_fixture', SOURCE.parent / 'tests/test_basicswap_stock_taker.py')
+f = load('event_history_fixture', ORIGINAL_SOURCE.parent / 'tests/test_basicswap_completed_history.py')
+w = load('event_wallet_fixture', ORIGINAL_SOURCE.parent / 'tests/test_basicswap_wallet_inventory.py')
+tf = load('event_taker_fixture', ORIGINAL_SOURCE.parent / 'tests/test_basicswap_stock_taker.py')
+# This private fixture namespace uses the same generated loader and referenced bytes.
+tf.SOURCE = fixture_source('scripts/control-basicswap-stock-taker.py')
+tf.t = load('event_taker_current_fixture', tf.SOURCE)
 CANARY = 'PRIVATE_EVENT_CANARY_NEVER_PROJECT'
+
+
+class CurrentDependencyLoaderTests(unittest.TestCase):
+    def test_public_family_preserves_all_non_digest_source_and_original_refusal(self):
+        changed = {'scripts/observe-basicswap-offer-inventory.py': ('INVENTORY_SHA',),
+                   'scripts/observe-basicswap-quiet-inventory.py': ('EVENT_SHA',),
+                   'scripts/control-basicswap-stock-taker.py': ('EVENT_SHA', 'QUIET_SHA')}
+        for name in MEMBERS:
+            actual = fixture_source(name).read_bytes()
+            self.assertEqual(actual, FIXTURE_BYTES[name])
+            if name not in changed:self.assertEqual(actual, ORIGINAL_BYTES[name])
+            else:
+                original = ast.parse(ORIGINAL_BYTES[name])
+                current = ast.parse(actual)
+                for field in changed[name]:
+                    before = next(node.value for node in original.body if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == field for t in node.targets))
+                    after = next(node.value for node in current.body if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == field for t in node.targets))
+                    after.value = before.value
+                self.assertEqual(ast.dump(current), ast.dump(original))
+        self.assertEqual(e.__file__, str(SOURCE))
+        with self.assertRaises(SystemExit):load('unmodified_historical_offer', ORIGINAL_SOURCE)
+
+    def test_actual_quiet_stable_reader_hashes_the_executed_fixture_bytes(self):
+        quiet = load('current_public_quiet_reader', fixture_source('scripts/observe-basicswap-quiet-inventory.py'))
+        with tempfile.TemporaryDirectory(dir=FAMILY_ROOT) as temporary:
+            root=Path(temporary).resolve();source=root/'public.py';marker=root/'must-not-execute'
+            source.write_text('public_value = 1\n');source.chmod(0o600)
+            expected=hashlib.sha256(source.read_bytes()).hexdigest()
+            self.assertEqual(quiet.source(source,expected,'stable_public_fixture').public_value,1)
+            source.write_text('from pathlib import Path\nPath('+repr(str(marker))+').touch()\n')
+            with self.assertRaises(SystemExit):quiet.source(source,expected,'changed_stable_fixture')
+            self.assertFalse(marker.exists())
+
+    def test_actual_loader_refuses_dependency_mutation_before_execution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve();source=root/'public.py';marker=root/'must-not-execute'
+            source.write_text('public_value = 1\n');expected=hashlib.sha256(source.read_bytes()).hexdigest()
+            self.assertEqual(e.load(source,expected,'matching_public_fixture').public_value,1)
+            source.write_text('from pathlib import Path\nPath('+repr(str(marker))+').touch()\n')
+            with self.assertRaises(SystemExit):e.load(source,expected,'mutated_public_fixture')
+            self.assertFalse(marker.exists())
 
 
 class OfferEventTests(unittest.TestCase):

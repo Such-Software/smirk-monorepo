@@ -237,11 +237,20 @@ class FundedTests(unittest.TestCase):
             b.main()
         key.assert_not_called();cipher.assert_not_called();self.assertFalse(self.recovery.exists())
 
+    def test_public_dependency_mutation_is_refused_before_execution(self):
+        source=self.base/'public_dependency.py';marker=self.base/'must-not-execute'
+        b.write_file(source,b'public_value = 1\n');expected=b.digest(source.read_bytes())
+        self.assertEqual(b.public_dependency(source,expected,'public_backup_fixture').public_value,1)
+        source.write_text('from pathlib import Path\nPath('+repr(str(marker))+').touch()\n')
+        with self.assertRaises(b.Refusal):b.public_dependency(source,expected,'mutated_backup_fixture')
+        self.assertFalse(marker.exists())
+
     def test_stopped_history_reads_both_public_databases_and_rejects_changed_rows(self):
         ctx=self.funded()
         other=self.parent/'peer-b';other.mkdir(mode=0o700)
         ctx.current_peers['peer-b']['profile_node']=b.root_id(other.stat())
-        inventory=b.public_dependency(SOURCE.with_name('observe-basicswap-wallet-inventory.py'),b.INVENTORY_SHA,'backup_test_inventory')
+        inventory_path=SOURCE.with_name('observe-basicswap-wallet-inventory.py')
+        inventory=b.public_dependency(inventory_path,b.digest(inventory_path.read_bytes()),'backup_test_inventory')
         for directory in (self.profile,other):
             database=directory/'db.sqlite'
             with sqlite3.connect(database) as connection:

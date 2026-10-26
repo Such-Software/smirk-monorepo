@@ -28,7 +28,9 @@ CANARY = 'PRIVATE_CANARY_DO_NOT_REFLECT'
 REFERENCE = None
 OBSERVER_REFERENCE = None
 if '--observer-source' in sys.argv:
-    index = sys.argv.index('--observer-source'); OBSERVER_REFERENCE = Path(sys.argv[index+1]).resolve();del sys.argv[index:index+2]
+    index = sys.argv.index('--observer-source')
+    if index + 1 == len(sys.argv):raise SystemExit('explicit pinned observer source required')
+    OBSERVER_REFERENCE = Path(sys.argv[index+1]).resolve();del sys.argv[index:index+2]
 INVENTORY_REFERENCE = SOURCE.with_name('observe-basicswap-wallet-inventory.py')
 if '--inventory-source' in sys.argv:
     index = sys.argv.index('--inventory-source')
@@ -966,25 +968,6 @@ class Mv3TakerTests(unittest.TestCase):
         self.assertNotEqual(t.public_cause(Refusal('stock_pending_work_present')),'stock_pending_work_present')
         self.assertNotEqual(module.mv3_failure_cause(module.Refusal('sqlite_99999999999')),'sqlite_99999999999')
 
-    @unittest.skipUnless(OBSERVER_REFERENCE, 'retained pinned public observer source not selected')
-    def test_actual_registered_connected_owner_namespace_survives_both_boundaries(self):
-        inventory=t.mv3_inventory_module();public=inventory.mv3_stock_module()
-        raw=OBSERVER_REFERENCE.read_bytes();self.assertEqual(t.m.sha(raw),public.SUPPORT['observer'])
-        module=public.support_modules({'sources':{'observer':(raw,OBSERVER_REFERENCE)}})['observer']
-        with self.assertRaises(module.Refusal) as caught:
-            module.ConnectedOwner(None,None,'peer-b',False)
-        error=caught.exception;expected=public.cause(error)
-        self.assertNotEqual(expected,'passive_result_unknown')
-        self.assertEqual(inventory.mv3_failure_cause(error),expected)
-        self.assertEqual(t.public_cause(error),expected)
-        class Refusal(Exception):pass
-        self.assertNotEqual(t.public_cause(Refusal(expected)),expected)
-        unknown=object()
-        with self.assertRaises(inventory.Mv3InventoryRetirement) as retired:
-            with patch.object(inventory.os,'close',side_effect=[inventory.Refusal('stock_pending_work_present'),None]):
-                inventory.finish_mv3_slot(SimpleNamespace(fd=123,parent_fd=456),True,unknown)
-        self.assertIs(retired.exception.primary,unknown)
-        self.assertNotEqual(t.public_cause(retired.exception.primary),expected)
 
     def test_public_discovery_and_actual_lock_are_required(self):
         context,offer=self.context(); self.assertEqual(t.mv3_offer_check([offer],context,1001),4600)
@@ -1168,6 +1151,28 @@ class RelayRootIdentityTests(unittest.TestCase):
                 owner.reset_mock()
                 with self.assertRaises(t.Refusal):t.prepare_mv3_runtime(context,object())
                 owner.assert_not_called()
+
+
+if OBSERVER_REFERENCE is not None:
+    class RegisteredObserverTests(unittest.TestCase):
+        def test_actual_registered_connected_owner_namespace_survives_both_boundaries(self):
+            inventory=t.mv3_inventory_module();public=inventory.mv3_stock_module()
+            raw=OBSERVER_REFERENCE.read_bytes();self.assertEqual(t.m.sha(raw),public.SUPPORT['observer'])
+            module=public.support_modules({'sources':{'observer':(raw,OBSERVER_REFERENCE)}})['observer']
+            with self.assertRaises(module.Refusal) as caught:
+                module.ConnectedOwner(None,None,'peer-b',False)
+            error=caught.exception;expected=public.cause(error)
+            self.assertNotEqual(expected,'passive_result_unknown')
+            self.assertEqual(inventory.mv3_failure_cause(error),expected)
+            self.assertEqual(t.public_cause(error),expected)
+            class Refusal(Exception):pass
+            self.assertNotEqual(t.public_cause(Refusal(expected)),expected)
+            unknown=object()
+            with self.assertRaises(inventory.Mv3InventoryRetirement) as retired:
+                with patch.object(inventory.os,'close',side_effect=[inventory.Refusal('stock_pending_work_present'),None]):
+                    inventory.finish_mv3_slot(SimpleNamespace(fd=123,parent_fd=456),True,unknown)
+            self.assertIs(retired.exception.primary,unknown)
+            self.assertNotEqual(t.public_cause(retired.exception.primary),expected)
 
 
 if __name__ == '__main__':
