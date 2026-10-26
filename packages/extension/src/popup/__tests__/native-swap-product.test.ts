@@ -361,3 +361,24 @@ test('an actual empty repository retains the Git operation and bounded subproces
     for (const key of ['stderr', 'stdout', 'stack', 'message', 'command', 'arguments']) assert(!Object.hasOwn(cause, key) && !Object.hasOwn(cause.outcome, key));
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+// Consumers outside Extension must receive the same handwritten optional boundary.
+test('a transitive controller consumer loads the owning optional WASM declaration', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'native-controller-types-'));
+  try {
+    const owner = fileURLToPath(new URL('../protocol-owner.tsx', import.meta.url));
+    const declaration = fileURLToPath(new URL('../protocol-owner-wasm.d.ts', import.meta.url));
+    const input = join(directory, 'consumer.ts');
+    await writeFile(input, `export type Controller = typeof import(${JSON.stringify(owner)});\n`);
+    const program = ts.createProgram([input], {
+      noEmit: true, skipLibCheck: true, strict: true, allowImportingTsExtensions: true,
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'preact',
+    });
+    assert.ok(program.getSourceFile(owner), 'The actual controller must be a transitive compiler input.');
+    assert.ok(program.getSourceFile(declaration), 'The actual optional-artifact declaration must be a compiler input.');
+    const missing = ts.getPreEmitDiagnostics(program).filter(value => value.code === 2307 &&
+      ts.flattenDiagnosticMessageText(value.messageText, ' ').includes('@smirk/internal/protocol-owner-wasm'));
+    assert.deepEqual(missing.map(value => value.code), []);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

@@ -1,9 +1,9 @@
+/// <reference path="./protocol-owner-wasm.d.ts" />
+/// <reference path="./native-swap-product-config.d.ts" />
 import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
 import { assertFirstNativeLeaderOriginal, bindFirstNativeLeaderOriginal, claimFirstNativeLeaderHost, claimSyntheticLeaderQualificationHost } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
-/// <reference path="./protocol-owner-wasm.d.ts" />
-/// <reference path="./native-swap-product-config.d.ts" />
 /** Foreground-owned native swap journals and settlement operations. */
 import { render } from 'preact';
 import { readyBackupMetadata, assertBackupMetadataUnchanged, nativeBackupArtifactSource } from './native-settlement-backup-export';

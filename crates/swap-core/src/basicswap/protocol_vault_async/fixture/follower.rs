@@ -9,6 +9,8 @@ use crate::basicswap::{
     protocol_vault_async::admission::{AdmittedPreBid, FrozenProtocolRoute, LocalTradeIntent},
 };
 use k256::SecretKey;
+// Independent stock-mainnet fixture oracle, available without own-offer actor features.
+const STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX: u8 = 56;
 struct HandshakeStore(Option<Vec<u8>>);
 impl CheckpointStore for HandshakeStore {
     async fn load(&mut self) -> b::Result<Option<Vec<u8>>> {
@@ -81,7 +83,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &maker,
                 recipient: &discovery.public_key(),
                 event_signer: &offer_route,
-                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
+                address_prefix: STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -101,7 +103,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &keys.messaging,
                 recipient: &maker.public_key(),
                 event_signer: &keys.route,
-                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
+                address_prefix: STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -112,7 +114,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
         &mut rng,
     );
     let request_received = b::receive(request.as_bytes(), &maker, 100).unwrap();
-    let request_checked = CheckedConnect::from_received(&request_received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
+    let request_checked = CheckedConnect::from_received(&request_received, STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     assert_eq!(request_checked.amounts, Some((101000, 50_000_000_000)));
     let ack = finish(
         b::prepare_ack(
@@ -121,7 +123,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                 sender: &maker,
                 recipient: &keys.messaging.public_key(),
                 event_signer: &maker_route,
-                address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
+                address_prefix: STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX,
                 sent: 100,
                 ttl_seconds: 3600,
             },
@@ -132,7 +134,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
         &mut rng,
     );
     let ack_received = b::receive(ack.as_bytes(), &keys.messaging, 100).unwrap();
-    let ack_checked = CheckedConnect::from_received(&ack_received, b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
+    let ack_checked = CheckedConnect::from_received(&ack_received, STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX, 100).unwrap();
     let mut outbox = ready(Outbox::create(
         HandshakeStore(None),
         Zeroizing::new([20; 32]),
@@ -173,7 +175,7 @@ fn setup_checked(check_transplants: bool) -> (Harness, Peer) {
                     sender: &maker,
                     recipient: &discovery.public_key(),
                     event_signer: &offer_route,
-                    address_prefix: b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,
+                    address_prefix: STOCK_MAINNET_MESSAGING_ADDRESS_PREFIX,
                     sent: 100,
                     ttl_seconds: 3600,
                 },
