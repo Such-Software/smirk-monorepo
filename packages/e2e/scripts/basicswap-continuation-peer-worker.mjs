@@ -28,7 +28,7 @@ export function validateContinuationPolicy(value) {
 export function continuationJobMs(kind, selector) {
   validateContinuationPolicy(selector);
   if (!kinds.includes(kind)) fail('sequence');
-  return kind === 'bid' && selector === CONTINUATION_BID_DIAGNOSTIC ? 120_000 : PUBLIC_PEER_LIMITS.jobMs;
+  return kind === 'bid' ? 120_000 : PUBLIC_PEER_LIMITS.jobMs;
 }
 export function validateContinuationElapsed(kind, elapsedMs, selector) {
   if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0 || elapsedMs >= continuationJobMs(kind, selector)) fail('deadline');

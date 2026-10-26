@@ -398,6 +398,7 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false,
     failed ??= peerError(stage, error === undefined ? [] : [error]); ready.reject(failed); pending?.reject(failed); pending = undefined;
     clearTimeout(initializationTimer); clearTimeout(jobTimer); void owner.close().catch(() => {});
   };
+  // Proof production has a separate bound; stateless peer limits remain unchanged.
   const send = async request => {
     requests++; pending = { ...peerDeferred(), started: performance.now(), kind: request.kind,
       jobMs: continuation ? continuationJobMs(request.kind, selector) : PEER.jobMs }; const work = pending.promise;

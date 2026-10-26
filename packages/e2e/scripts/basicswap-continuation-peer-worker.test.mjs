@@ -76,12 +76,14 @@ test('stateful peer retains original fixed initialization, job, transport and re
  for(const key of ['frameBytes','frames','requests','initializeMs','jobMs','closeMs','moduleBytes','wasmBytes'])assert.equal(LIMITS[key],ORIGINAL_LIMITS[key]);
 });
 
-test('only the fixed diagnostic BID gets its strict completed-call bound',()=>{
+test('only continuation BID has the proof-production bound in ordinary and diagnostic modes',()=>{
  for(const kind of ['connect','bid','msg3','public']){
-  assert.equal(continuationJobMs(kind),20000);assert.equal(validateContinuationElapsed(kind,19999),19999);assert.throws(()=>validateContinuationElapsed(kind,20000));
   const bound=kind==='bid'?120000:20000;
-  assert.equal(continuationJobMs(kind,CONTINUATION_BID_DIAGNOSTIC),bound);
-  assert.equal(validateContinuationElapsed(kind,bound-1,CONTINUATION_BID_DIAGNOSTIC),bound-1);assert.throws(()=>validateContinuationElapsed(kind,bound,CONTINUATION_BID_DIAGNOSTIC));
+  for(const selector of [undefined,CONTINUATION_BID_DIAGNOSTIC]){
+   assert.equal(continuationJobMs(kind,selector),bound);
+   assert.equal(validateContinuationElapsed(kind,bound-1,selector),bound-1);
+   assert.throws(()=>validateContinuationElapsed(kind,bound,selector));
+  }
  }
  for(const selector of [null,true,120000,'firefox',{},'chromium-continuation-bid-extra'])assert.throws(()=>validateContinuationPolicy(selector));
  assert.throws(()=>continuationJobMs('anything',CONTINUATION_BID_DIAGNOSTIC));
