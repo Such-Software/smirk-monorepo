@@ -1124,5 +1124,51 @@ class OwnedStockChildTests(unittest.TestCase):
 if not REFERENCE:
     del ReferenceTests
 
+class RelayRootIdentityTests(unittest.TestCase):
+    def test_empty_root_matches_only_same_exact_authority_and_preserves_inputs(self):
+        for original,actual in [(['ws://127.0.0.1:48767'],['ws://127.0.0.1:48767/']),
+                                (['wss://relay.example'],['wss://relay.example/']),
+                                (['wss://relay.example/a'],['wss://relay.example/a']),
+                                (['ws://[::1]:48767'],['ws://[::1]:48767/'])]:
+            saved=copy.deepcopy((original,actual))
+            self.assertTrue(t.mv3_relay_urls_match(original,actual))
+            self.assertEqual((original,actual),saved)
+        for other in ['wss://127.0.0.1:48767/','ws://127.0.0.1:48768/','ws://localhost:48767/',
+                      'ws://127.0.0.1:48767/path','ws://127.0.0.1:48767/?q=1','ws://127.0.0.1:48767/#x',
+                      'ws://127.0.0.1:48767/?','ws://127.0.0.1:48767/#','ws://user@127.0.0.1:48767/',
+                      'ws://127.0.0.1:48767/%2f','ws://127.0.0.1:48767//','WS://127.0.0.1:48767/',
+                      'ws://127.0.0.1:48767/\n','ws://127.0.0.1:48767/\\other']:
+            self.assertFalse(t.mv3_relay_urls_match(['ws://127.0.0.1:48767'],[other]))
+        for original,actual in [(['wss://relay.example/a'],['wss://relay.example/a/']),
+                                (['wss://relay.example'],['wss://relay.example:443/']),
+                                (['wss://Relay.example'],['wss://relay.example/']),
+                                (['wss://one.example','wss://two.example'],['wss://two.example/','wss://one.example/'])]:
+            self.assertFalse(t.mv3_relay_urls_match(original,actual))
+
+    def test_actual_runtime_checks_owner_and_root_equivalence_before_any_transport(self):
+        class ReachedOwner(Exception):pass
+        for actual,accepted in [('ws://127.0.0.1:48767/',True),('ws://127.0.0.1:48768/',False)]:
+            plan={'relays':['ws://127.0.0.1:48767']}
+            stock={'plan':{'sha256':'b'*64},'engine':{'pid':17}}
+            helper=SimpleNamespace(check=lambda selected:self.assertIs(selected,plan))
+            observer=SimpleNamespace(HELPER_SHA='a'*64,PLAN_SHA='b'*64,ConnectedOwner=lambda *args:None)
+            public=SimpleNamespace(SUPPORT={'lifecycle':'a'*64},support_modules=lambda inputs:{'lifecycle':helper,'observer':observer})
+            context={'review':{'stock':stock},'module':public,'inputs':{'plan':plan},'case':{'relayUrls':[actual]}}
+            saved=copy.deepcopy(plan)
+            with patch.object(t.sys,'platform','darwin'),patch.object(t.resource,'getrlimit',return_value=(0,0)),patch.object(observer,'ConnectedOwner',side_effect=ReachedOwner)as owner:
+                if accepted:
+                    with self.assertRaises(ReachedOwner):t.prepare_mv3_runtime(context,object())
+                    owner.assert_called_once()
+                else:
+                    with self.assertRaises(t.Refusal)as caught:t.prepare_mv3_runtime(context,object())
+                    self.assertEqual(t.public_cause(caught.exception),'original_stock_owner_or_relays_changed')
+                    owner.assert_not_called()
+                self.assertEqual(plan,saved)
+                observer.HELPER_SHA='c'*64
+                owner.reset_mock()
+                with self.assertRaises(t.Refusal):t.prepare_mv3_runtime(context,object())
+                owner.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -25,6 +25,7 @@ import subprocess
 import stat
 import sys
 import time
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
@@ -908,12 +909,29 @@ def mv3_offer_check(raw,context,now):
     return o['expire_at']
 
 
+def mv3_relay_urls_match(original, actual):
+    """Only the empty WebSocket root path and '/' are equivalent."""
+    def identity(raw):
+        if (type(raw)is not str or not raw or len(raw)>2048 or any(ord(c)<=32 or ord(c)==127 for c in raw)
+                or any(c in raw for c in ('?', '#', '\\'))):return None
+        try:
+            parsed=urlsplit(raw)
+            if (parsed.scheme not in ('ws','wss') or not raw.startswith(parsed.scheme+'://') or not parsed.netloc
+                    or not parsed.hostname or parsed.username is not None or parsed.password is not None):return None
+            parsed.port
+        except ValueError:return None
+        return raw+'/' if parsed.path=='' else raw
+    if type(original)not in(list,tuple) or type(actual)is not list:return False
+    left=[identity(value)for value in original];right=[identity(value)for value in actual]
+    return None not in left and None not in right and left==right
+
+
 def prepare_mv3_runtime(context,journal):
     """Original Mac owner and fixed transports, no permission inferred from public references."""
     need(sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'macos_with_disabled_core_dumps_required')
     review=context['review'];p=context['module'];inputs=context['inputs'];stock=review['stock'];plan=inputs['plan'];modules=p.support_modules(inputs)
     helper,observer=modules['lifecycle'],modules['observer'];helper.check(plan)
-    need(observer.HELPER_SHA==p.SUPPORT['lifecycle'] and observer.PLAN_SHA==stock['plan']['sha256'] and list(plan['relays'])==context['case']['relayUrls'], 'original_stock_owner_or_relays_changed')
+    need(observer.HELPER_SHA==p.SUPPORT['lifecycle'] and observer.PLAN_SHA==stock['plan']['sha256'] and mv3_relay_urls_match(plan['relays'],context['case']['relayUrls']), 'original_stock_owner_or_relays_changed')
     owner=observer.ConnectedOwner(helper,plan,'peer-b',stock['engine']['pid'])
     need(owner.engine==stock['engine'] and owner.supervisor==stock['supervisor'], 'original_controller_lifetime_changed')
     deadline=m.Deadline(review['valid_until']);bound_inventory_deadline(deadline,context['inventory_expires_at'])
