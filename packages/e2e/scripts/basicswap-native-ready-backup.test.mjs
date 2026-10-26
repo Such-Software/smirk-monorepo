@@ -595,13 +595,17 @@ test('actual persistent qualification owner retains exact profile across two pub
  const {mkdir,lstat}=await import('node:fs/promises'),out=await realpath(await mkdtemp(join(tmpdir(),'leader-persistent-inert-')));await chmod(out,0o700);
  try{
   const options=admitReadyBackup([...args(out),'--signed-intent'],{}),prepared={},activeLeaderPreparations=new WeakMap([[options,prepared]]),persistentLeaderProfiles=new WeakMap(),persistentLeaderSignals=new WeakMap(),admitted=new WeakSet([options]);
+  let releaseObservation;const observationStarted=Promise.withResolvers();const observationTimer=(work,ms)=>{if(ms===250){releaseObservation=work;observationStarted.resolve();return;}return setTimeout(work,ms);};
   const closes=[],launches=[],receipts=[];const context=()=>({serviceWorkers:()=>[{url:()=>`chrome-extension://${'a'.repeat(32)}/recovery-identity.js`}],pages:()=>[],close:async()=>{closes.push('context');}});
   const chromium={executablePath:()=>'/owned/pinned/chromium',async launchPersistentContext(directory,configuration){launches.push({directory,configuration});return context();}};
   class Refusal extends Error{constructor(cause){super('Inert refusal');this.cause=cause;}}
-  const {withPersistentLeaderPhase}=await postsignPrivateFunctions(['ownedLeaderDeadline','withPersistentLeaderPhase'],{admitted,activeLeaderPreparations,persistentLeaderProfiles,persistentLeaderSignals,join,mkdir,lstat,realpath,Refusal,savedFileFailure:(caught,primary,cleanup)=>new AggregateError([...(caught?[primary]:[]),...cleanup],'Inert all-cause refusal')});
+  const {withPersistentLeaderPhase}=await postsignPrivateFunctions(['ownedLeaderDeadline','withPersistentLeaderPhase'],{setTimeout:observationTimer,admitted,activeLeaderPreparations,persistentLeaderProfiles,persistentLeaderSignals,join,mkdir,lstat,realpath,Refusal,savedFileFailure:(caught,primary,cleanup)=>new AggregateError([...(caught?[primary]:[]),...cleanup],'Inert all-cause refusal')});
   const original=await withPersistentLeaderPhase(chromium,options,prepared,'original',async(_context,_downloads,signal)=>{assert.equal(signal.aborted,false);return 'original';},value=>receipts.push(value));
   assert.equal(original,'original');const first=await lstat(join(out,'profile'),{bigint:true});
-  await withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=> 'retry',value=>receipts.push(value));const after=await lstat(join(out,'profile'),{bigint:true});
+  const retry=withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=> 'retry',value=>receipts.push(value));
+  await observationStarted.promise;assert.deepEqual(closes,['context']);assert.equal(launches.length,1);
+  await assert.rejects(withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=>assert.fail('No overlapping retry')));
+  releaseObservation();await retry;const after=await lstat(join(out,'profile'),{bigint:true});
   assert.equal(first.dev,after.dev);assert.equal(first.ino,after.ino);assert.equal(launches[0].directory,launches[1].directory);assert.deepEqual(closes,['context','context']);
   for(const {configuration}of launches){assert.equal(configuration.acceptDownloads,true);assert.equal(configuration.handleSIGTERM,false);assert.equal(configuration.executablePath,'/owned/pinned/chromium');}
   for(const receipt of receipts){assert.equal(receipt.profile.state,'retained');assert.equal(receipt.profile.identityUnchanged,true);assert.equal(receipt.cleanupFailed,false);assert.equal(receipt.physicalProcessProof,'external-supervisor-required');}

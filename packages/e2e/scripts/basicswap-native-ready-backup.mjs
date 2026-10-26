@@ -259,6 +259,8 @@ async function withPersistentLeaderPhase(chromium,options,prepared,phase,work,ob
  if(!profile){need(phase==='original','persistent-order');const directory=join(options.out,'profile');await mkdir(directory,{mode:0o700});await mkdir(join(options.out,'browser-downloads'),{mode:0o700});const stat=await lstat(directory,{bigint:true});
   profile={directory,device:stat.dev,inode:stat.ino,birth:stat.birthtimeNs,uid:stat.uid,phase:'new',extensionId:undefined};persistentLeaderProfiles.set(options,profile);}
  need(profile.phase===(phase==='original'?'new':'original-closed'),'persistent-order');profile.phase='active';
+ // Leave an observation window after original retirement; external process proof remains mandatory.
+ if(phase==='retry')await new Promise(resolve=>setTimeout(resolve,250));
  const stat=await lstat(profile.directory,{bigint:true});need(stat.isDirectory()&&!stat.isSymbolicLink()&&stat.dev===profile.device&&stat.ino===profile.inode&&stat.birthtimeNs===profile.birth&&stat.uid===profile.uid&&stat.uid===BigInt(process.getuid())&&(stat.mode&0o7777n)===0o700n&&await realpath(profile.directory)===profile.directory,'persistent-profile-identity');
  const controller=new AbortController(),owner={controller,context:undefined,closed:false,jobs:new Set(),cleanup:[],entry:undefined};persistentLeaderSignals.set(controller.signal,owner);
  let caught=false,primary,result,context,workTask;const extension=join(options.out,'extension');
