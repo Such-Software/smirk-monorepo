@@ -1,5 +1,5 @@
 /** Two genuine disposable controller owners. No real chain or caller custody. */
-import { initialize } from '../../wasm/src/index';
+import { initializeWithArtifactDigest } from '../../wasm/src/index';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { awaitOwnerConsent } from './basicswap-protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT } from '../../extension/src/popup/native-swap-policy';
@@ -50,7 +50,7 @@ function publicOutputFixture(publicSpend:string,publicView:string){
 export async function initializeRole(input:{role:'leader'|'follower';password:string;epoch:number}){
  check(!wallet&&['leader','follower'].includes(input.role)&&/^[0-9a-f]{64}$/.test(input.password)&&Number.isSafeInteger(input.epoch),'initialize_arguments');
  role=input.role;password=input.password;epoch=input.epoch;memoryChrome();
- const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initialize(await response.arrayBuffer());
+ const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());
  const {walletKeystore,storage}=await import('../../extension/src/popup/singletons');
  wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password,iterations:1000});
  wallet.sessionExpiresAtMs=(epoch+172860)*1000;

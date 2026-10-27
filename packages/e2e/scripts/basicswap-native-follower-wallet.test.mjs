@@ -77,3 +77,13 @@ test('actual product follower creation uses the stage approval control before re
  const invoke=new Function('load','approved','check',`let role='follower',follower,phase;${js};return followerConnect`)(async()=>({createInitialActiveOwnedFollower:async()=>child}),async (work,control='protocol-stage-confirm')=>{controls.push(control);return work},value=>assert.ok(value));
  assert.deepEqual(await invoke([7]),[9]);assert.equal(controls[0],'protocol-stage-confirm');
 });
+
+
+test('actual wallet initialization establishes module provenance before constructing custody',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='initializeRole');assert.ok(node);const events=[],stop={};
+ const artifact=new Uint8Array([0,97,115,109]).buffer;
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
+ const invoke=new Function('initializeWithArtifactDigest','initialize','load','check','memoryChrome','fetch','generateMnemonicPhrase',`let wallet,role,password,epoch;${js};return initializeRole`)(async bytes=>{assert.equal(bytes,artifact);events.push('tracked')},async()=>events.push('legacy'),async()=>({walletKeystore:{async createWallet(){events.push('custody');throw stop}},storage:{}}),value=>assert.ok(value),()=>{},async()=>({ok:true,arrayBuffer:async()=>artifact}),()=> 'disposable');
+ await assert.rejects(invoke({role:'follower',password:'11'.repeat(32),epoch:1}),error=>error===stop);assert.deepEqual(events,['tracked','custody']);
+});
