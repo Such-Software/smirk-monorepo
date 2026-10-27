@@ -1,6 +1,6 @@
 # Wallet browser integration tests
 
-> Status: active · Updated 2026-10-22 · Applies to: Smirk client source
+> Status: active · Updated 2026-10-27 · Applies to: Smirk client source
 
 Playwright drives the real MV3 extension against an explicitly selected backend.
 The suite supplies release evidence for the scenarios that execute. It does not
@@ -349,6 +349,25 @@ and unchanged artifact hashes. This regression covers follower funding and
 resource cleanup. It does not qualify settlement, cold recovery, a packaged
 wallet or a funded mainnet trade. Required source CI runs its offline guards
 and checks the fixture types; the artifact-bound browser run is separate.
+
+### Native follower redemption and restart recovery
+
+`basicswap-native-follower-economic.mjs` uses the same arguments, artifact
+admission and Linux sandbox as the follower funding runner. Its live case
+continues the exact signed WOW deposit through the native LTC claim and maker
+WOW redemption. Its restart case first submits an invalid maker release, checks
+that committed recovery ciphertext is unchanged, retires the original owner,
+restarts the browser profile and opens the saved file through `NativeSwapSession`.
+The restored controller must refuse new funding and accept the authenticated
+release before claiming. HTTP arrival counters retain refused duplicate attempts.
+
+The maker fixture constructs synthetic selected-node evidence for the actual
+public deposit bytes. Product admission and transaction validation remain in
+the native consumers. These cases use loopback chain sources and disposable
+wallets. They do not establish mainnet acceptance, a complete BasicSwap peer,
+packaged wallet behavior or standalone recovery after losing the wallet profile.
+Required CI runs the source guards and fixture type checks; a completed browser
+run requires its separate artifact-bound result.
 
 ### Required before native swaps are enabled
 
