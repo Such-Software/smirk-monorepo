@@ -478,7 +478,7 @@ impl AsyncFencedStore for FakeStore {
         let expected = candidate.ciphertext().to_vec();
         let mut c = command(Kind::AcquireSuccessor, candidate.namespace(), None, id);
         c.successor = Some(candidate);
-        let grant = match self.request(c).await? { Reply::Grant(grant) => grant, _ => unreachable!() };
+        let Reply::Grant(grant) = self.request(c).await? else { unreachable!() };
         if self.readback_under_grant(&grant, id).await? != expected {
             return Err(StoreError::OutcomeUnknown(id));
         }
