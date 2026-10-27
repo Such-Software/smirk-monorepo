@@ -112,12 +112,18 @@ test('recovery profile excludes raw custody and cannot enter a previous follower
   '__wbg_platformfollowerrecoveryissued_free','platformfollowerrecoveryissued_locator','platformfollowerrecoveryissued_create',
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_recheckFunding',
+  'platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
+  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+  'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close'];
  const names=[...funded,...follower,...recovery];
  await inspectArtifact('recovery-product',await artifact(t,names));
  await inspectArtifact('recovery-fixture',await artifact(t,[...names,...fixture]));
  await assert.rejects(inspectArtifact('f1-product',await artifact(t,names)),FundedGuardRefusal);
- await assert.rejects(inspectArtifact('recovery-product',await artifact(t,names.filter(name=>name!=='platformfollowerrecovery_close'))),FundedGuardRefusal);
+ for(const required of ['platformfollowerrecovery_close','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
+   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest'])
+   await assert.rejects(inspectArtifact('recovery-product',await artifact(t,names.filter(name=>name!==required))),FundedGuardRefusal);
  for(const extra of ['platformfollowerrecovery_exportKeys','platformfollowerrecoveryissued_forge','platformfollowerrecovery_resetIntent'])
    await assert.rejects(inspectArtifact('recovery-product',await artifact(t,[...names,extra])),FundedGuardRefusal);
 });
