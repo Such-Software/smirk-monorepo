@@ -189,7 +189,7 @@ export class NativeSwapSession {
     const input = handle.readyBackupFileView(), fields = Object.getOwnPropertyDescriptors(input);
     if (Reflect.ownKeys(input).length !== 2 || !fields.phase || !('value' in fields.phase) || !fields.platform || !('value' in fields.platform)) return refuse('record');
     const phase = fields.phase.value, platform = fields.platform.value;
-    if (!['unavailable','not-prepared','ready-to-save','needs-reopen','pending-verification','verifying','verified','failed','closed'].includes(phase)
+    if (typeof phase !== 'string' || platform === undefined || !['unavailable','not-prepared','ready-to-save','needs-reopen','pending-verification','verifying','verified','failed','closed'].includes(phase)
       || ![null,'browser','desktop'].includes(platform) || ['unavailable','not-prepared'].includes(phase) && platform !== null
       || ['ready-to-save','needs-reopen','pending-verification','verifying','verified'].includes(phase) && platform === null) return refuse('record');
     this.#backupFile = Object.freeze({phase, platform});
