@@ -709,3 +709,53 @@ test('action clock and deadline mutation remains refused even after the mutable 
   const deadline=f.action.deadline;f.action.deadline++;assert.throws(()=>f.api.followerAction({},f.action));
   f.action.deadline=deadline;assert.throws(()=>f.api.followerAction({},f.action));
 });
+
+
+/** Actual host Watch and actual transport bodies, isolated SDK/registry model only. */
+async function followerWatchModel(mode:'success'|'reject'|'missing'|'terminal-reject') {
+  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const names=new Set(['ownFollowerWatchTerminals','followerWatchRefusal','registerFollowerRecoveryWatchWork','registerFollowerRecoveryWatch','ownedFollowerJob']);
+  const js=ts.transpileModule(tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)).map(n=>n.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const state:any={stopped:false,lastOperation:1n},hold=terminalGate(),controller=new AbortController(),parent=new Set<Promise<void>>();
+  const prepared={action:{},request:{digest:'11'.repeat(32),address:'synthetic-watch',amount:'10',origin:1}};
+  let entered=false;
+  const transport=await import('../settlement-transport');
+  const terms:any={transport:{signal:controller.signal,assertCurrent(){if(state.stopped||controller.signal.aborted)throw new Error('revoked')},trackTerminal(t:Promise<void>){parent.add(t);void t.catch(()=>{})},client:{getWalletApiStyle:()=> 'namespaced',async registerWowSwapWatch(request:any,read:any){
+    entered=true;assert.ok(state.followerJobs.size>0,'source ownership precedes SDK entry');
+    if(mode!=='missing')read.trackTerminal(mode==='terminal-reject'?Promise.reject(new Error('PRIVATE_CANARY')):hold.promise);
+    if(mode==='reject')throw new Error('PRIVATE_CANARY');
+    return {data:{preparation_digest:request.preparation_digest,address:request.address,restore_origin:request.restore_origin,start_height:1,scanned_height:2,tip_height:2,tip_hash:'22'.repeat(32)}};
+  }}}};
+  const factory=new Function('owner','followerPreparations','followerAction','followerJson','copyBytes','transportWatch','canonicalJson','refused','ProtocolStoreError',js+';return registerFollowerRecoveryWatch');
+  const run=factory(()=>state,new WeakMap([[state,prepared]]),()=>{terms.transport.assertCurrent();return terms},JSON.parse,(v:Uint8Array,n:number)=>{assert.equal(v.length,n);return new Uint8Array(v)},transport.registerSettlementWowWatch,JSON.stringify,()=>new ProtocolStoreError('ConfirmedNotWritten',1n,'arguments','NotSubmitted'),ProtocolStoreError);
+  const view=new Uint8Array(32).fill(7),pending:Promise<string>=run({},JSON.stringify({schema:1,preparationDigest32:prepared.request.digest,address:prepared.request.address,restoreOrigin:'1'}),view);
+  void pending.catch(()=>{});let settled=false;void pending.then(()=>settled=true,()=>settled=true);
+  await new Promise<void>(yes=>setImmediate(yes));
+  return {state,hold,controller,parent,view,pending,settled:()=>settled,entered:()=>entered};
+}
+test('Watch affirmative response waits for actual transport terminal and wipes both transferred views before ACK',async()=>{
+  const f=await followerWatchModel('success');assert.equal(f.entered(),true);assert.equal(f.settled(),false);assert.ok(f.view.every(x=>x===0));
+  f.hold.resolve();const ack=JSON.parse(await f.pending);assert.equal(ack.address,'synthetic-watch');assert.equal(f.state.followerJobs.size,0);
+});
+test('Watch API refusal preserves bounded primary while joining a held terminal',async()=>{
+  const f=await followerWatchModel('reject');assert.equal(f.settled(),false);f.hold.resolve();
+  await assert.rejects(f.pending,(error:unknown)=>{assert.ok(error instanceof ProtocolStoreError);assert.equal(error.kind,'OutcomeUnknown');assert.ok(!error.message.includes('PRIVATE_CANARY'));return true});
+  assert.equal(f.state.followerJobs.size,0);
+});
+test('Watch missing terminal never becomes ACK or successful retirement',async()=>{
+  const f=await followerWatchModel('missing');assert.equal(f.settled(),false);assert.ok(f.state.followerJobs.size>0);
+  let closed=false;void Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);f.state.stopped=true;f.controller.abort();
+  await new Promise<void>(yes=>setImmediate(yes));assert.equal(closed,false);assert.equal(f.settled(),false);
+});
+test('Watch rejected terminal refuses with bounded cleanup and retains uncertain ownership',async()=>{
+  const f=await followerWatchModel('terminal-reject');
+  await assert.rejects(f.pending,(error:unknown)=>{assert.ok(error instanceof AggregateError);assert.ok(error.errors.every((e:unknown)=>e instanceof ProtocolStoreError));assert.ok(!String(error).includes('PRIVATE_CANARY'));return true});
+  assert.ok(f.state.followerJobs.size>0);let closed=false;void Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);
+  await Promise.resolve();assert.equal(closed,false);
+});
+test('native cancellation cannot report host closure until the held Watch terminal and actual callback settle',async()=>{
+  const f=await followerWatchModel('success');f.state.stopped=true;f.controller.abort();
+  let closed=false;const close=Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);
+  await Promise.resolve();assert.equal(closed,false);f.hold.resolve();await assert.rejects(f.pending);await close;
+  assert.equal(closed,true);assert.equal(f.state.followerJobs.size,0);
+});

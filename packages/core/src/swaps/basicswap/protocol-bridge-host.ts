@@ -1847,19 +1847,60 @@ export function claimOriginalFollowerRecoveryHost(sibling: ProtocolBridgeHost, r
     || child.deadline > original.deadline || child.deadline <= BigInt(original.admission.now())) throw refused();
   group.handedOff = true; return child.deadline;
 }
-export async function registerFollowerRecoveryWatch(host: ProtocolBridgeHost, requestJson: string, suppliedView: Uint8Array): Promise<string> {
+function ownFollowerWatchTerminals(state: State, trackParent: (terminal: Promise<void>) => void) {
+  let release!: () => void;
+  const ownership = new Promise<void>(resolve => { release = resolve; });
+  state.followerJobs ??= new Set(); state.followerJobs.add(ownership);
+  trackParent(ownership);
+  const terminals = new Set<Promise<void>>();
+  return {
+    trackTerminal(terminal: Promise<void>) {
+      terminals.add(terminal); void terminal.catch(() => {}); trackParent(terminal);
+    },
+    async finish(): Promise<boolean> {
+      if (!terminals.size) return false;
+      const results = await Promise.allSettled([...terminals]);
+      // No terminal proof or a rejected proof stays retained as unknown ownership.
+      if (results.some(result => result.status === 'rejected')) return false;
+      state.followerJobs!.delete(ownership); release(); return true;
+    },
+  };
+}
+function followerWatchRefusal(state: State): ProtocolStoreError {
+  return new ProtocolStoreError('OutcomeUnknown', state.lastOperation, 'worker');
+}
+async function registerFollowerRecoveryWatchWork(host: ProtocolBridgeHost, requestJson: string, suppliedView: Uint8Array): Promise<string> {
   let ownedView: Uint8Array | undefined;
   try {
     ownedView = copyBytes(suppliedView, 32); const state = owner(host), prepared = followerPreparations.get(state);
     if (!prepared) throw refused(); const terms = followerAction(state, prepared.action), request = followerJson(requestJson);
     if (request.schema !== 1 || request.preparationDigest32 !== prepared.request.digest || request.address !== prepared.request.address || request.restoreOrigin !== String(prepared.request.origin)) throw refused();
-    const response = await transportWatch({ ...terms.transport, assertCurrent() { followerAction(state, prepared.action); terms.transport.assertCurrent(); } }, {
-      preparation_digest: prepared.request.digest, address: prepared.request.address, restore_origin: prepared.request.origin, joint_view_key: ownedView });
+    const terminals = ownFollowerWatchTerminals(state, terminal => terms.transport.trackTerminal(terminal));
+    let failed = false, primary: ProtocolStoreError | undefined;
+    let response: Awaited<ReturnType<typeof transportWatch>> | undefined;
+    try {
+      response = await transportWatch({ ...terms.transport,
+        trackTerminal: terminal => terminals.trackTerminal(terminal),
+        assertCurrent() { followerAction(state, prepared.action); terms.transport.assertCurrent(); } }, {
+        preparation_digest: prepared.request.digest, address: prepared.request.address, restore_origin: prepared.request.origin, joint_view_key: ownedView });
+      if (response.error || !response.data) { failed = true; primary = followerWatchRefusal(state); }
+    } catch { failed = true; primary = followerWatchRefusal(state); }
+    finally { ownedView.fill(0); suppliedView.fill(0); }
+    const terminal = await terminals.finish();
+    if (!terminal) {
+      const cleanup = followerWatchRefusal(state);
+      throw new AggregateError([...(failed ? [primary] : []),cleanup], 'Follower Watch terminal ownership unknown');
+    }
+    if (failed) throw primary;
     followerAction(state, prepared.action);
-    if (response.error || !response.data) throw refused();
+    if (!response?.data) throw followerWatchRefusal(state);
     prepared.acknowledged = canonicalJson(response.data); return JSON.stringify(response.data);
   } finally { ownedView?.fill(0); if (suppliedView instanceof Uint8Array) suppliedView.fill(0); }
 }
+export function registerFollowerRecoveryWatch(host: ProtocolBridgeHost, requestJson: string, suppliedView: Uint8Array): Promise<string> {
+  return ownedFollowerJob(owner(host), () => registerFollowerRecoveryWatchWork(host,requestJson,suppliedView));
+}
+
 export async function observeFollowerRecoveryLtc(host: ProtocolBridgeHost, requestJson: string): Promise<string> {
   const state = owner(host), terms = followerTerms(state), action = terms.action(); followerAction(state, action);
   const result = await transportLtc({ ...terms.transport, assertCurrent() { followerAction(state, action); terms.transport.assertCurrent(); } }, followerJson(requestJson) as unknown as LtcEvidenceRequest);
