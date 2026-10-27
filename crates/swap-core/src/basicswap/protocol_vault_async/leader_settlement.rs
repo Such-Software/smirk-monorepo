@@ -1430,6 +1430,15 @@ impl SettlementCapsule {
     ) -> Vec<u8> {
         wow_deposit_evidence::synthetic_capsule_evidence(&self.settlement_view(), ring)
     }
+    pub(in crate::basicswap::protocol_vault_async) fn synthetic_public_transaction_evidence(
+        &self,
+        transaction: &[u8],
+        ring: bool,
+    ) -> Result<Vec<u8>> {
+        wow_deposit_evidence::synthetic_public_transaction_evidence(
+            &self.settlement_view(), transaction, ring,
+        ).map_err(|_| Failure::Statement)
+    }
 }
 
 impl SettlementCapsule {

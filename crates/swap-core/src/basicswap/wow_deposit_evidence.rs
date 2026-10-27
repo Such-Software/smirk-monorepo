@@ -882,13 +882,10 @@ fn synthetic_capsule_evidence_inner(
     use curve25519_dalek::scalar::Scalar as EdScalar;
     use monero_wallet::{
         address::{AddressType, MoneroAddress, Network},
-        block::BlockHeader,
         interface::FeeRate,
         send::{Change, SignableTransaction},
-        transaction::TransactionPrefix,
     };
     use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
-    use serde_json::json;
     use std::{
         collections::BTreeMap,
         sync::{Mutex, OnceLock},
@@ -953,6 +950,44 @@ fn synthetic_capsule_evidence_inner(
         &Zeroizing::new(scalar(17)),
     )
     .unwrap();
+    synthetic_transaction_evidence(capsule, ring, changed_prior, tx)
+}
+
+/// Synthetic selected-node evidence for an already-public exact transaction.
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+pub(in crate::basicswap::protocol_vault_async) fn synthetic_public_transaction_evidence(
+    capsule: &SettlementCapsule,
+    raw: &[u8],
+    ring: bool,
+) -> Result<Vec<u8>> {
+    capsule.validate().map_err(|_| EvidenceError::Binding)?;
+    let tx = parse_transaction(raw)?;
+    let view = Zeroizing::new(Scalar::read(&mut capsule.wow_view.as_slice())
+        .map_err(|_| EvidenceError::Malformed)?);
+    let spend = point(capsule.wow_joint_spend32)?;
+    let mut owned = false;
+    for index in 0..tx.prefix().outputs.len() {
+        if let Some(output) = owned_output(&tx, index, spend, &view)? {
+            if owned { return Err(EvidenceError::Ownership); }
+            if output.2.amount != capsule.wow_amount { return Err(EvidenceError::Amount); }
+            owned = true;
+        }
+    }
+    if !owned { return Err(EvidenceError::Ownership); }
+    Ok(synthetic_transaction_evidence(capsule, ring, false, tx))
+}
+
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+fn synthetic_transaction_evidence(
+    capsule: &SettlementCapsule,
+    ring: bool,
+    changed_prior: bool,
+    tx: Transaction,
+) -> Vec<u8> {
+    use curve25519_dalek::scalar::Scalar as EdScalar;
+    use monero_wallet::{block::BlockHeader, transaction::TransactionPrefix};
+    use serde_json::json;
+    let pubkey = |n: u64| Point::from(ED25519_BASEPOINT_POINT * EdScalar::from(n));
     let view = Zeroizing::new(Scalar::read(&mut capsule.wow_view.as_slice()).unwrap());
     let owned = (0..tx.prefix().outputs.len())
         .find_map(|i| {

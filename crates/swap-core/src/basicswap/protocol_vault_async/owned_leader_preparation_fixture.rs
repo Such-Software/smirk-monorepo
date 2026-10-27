@@ -1774,7 +1774,19 @@ mod funded_tests {
         let mut entropy = Zeroizing::new([0u8; 64]);
         rand_core::OsRng.fill_bytes(entropy.as_mut());
 
-        let first=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&first).unwrap();
+        let first=fresh.capsule.synthetic_evidence(false);
+        let first_source: serde_json::Value = serde_json::from_slice(&first).unwrap();
+        let public_transaction = hex::decode(first_source["transaction_blob"].as_str().unwrap()).unwrap();
+        let exact = fresh.capsule.synthetic_public_transaction_evidence(&public_transaction, false).unwrap();
+        assert_eq!(exact, first, "exact public deposit retains its wire and chain association");
+        let ring = fresh.capsule.synthetic_public_transaction_evidence(&public_transaction, true).unwrap();
+        let ring_source: serde_json::Value = serde_json::from_slice(&ring).unwrap();
+        assert_eq!(ring_source["transaction"], first_source["transaction"]);
+        assert_eq!(ring_source["transaction_blob"], first_source["transaction_blob"]);
+        assert!(ring_source["ring"].as_array().unwrap().iter().any(|row| row["transaction"] == first_source["transaction"]));
+        assert!(fresh.capsule.synthetic_public_transaction_evidence(&[], false).is_err());
+        assert!(fresh.capsule.synthetic_public_transaction_evidence(&public_transaction[..public_transaction.len()-1], false).is_err());
+        fresh.retain_deposit(&first).unwrap();
         let old_anchor=fresh.wow_prior_height().unwrap();
         let changed=fresh.capsule.changed_prior_evidence();assert!(fresh.retain_deposit(&changed).is_err());
         let advanced=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&advanced).expect("actual advancing WOW tip retains prior anchor");

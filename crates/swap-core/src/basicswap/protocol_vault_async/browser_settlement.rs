@@ -523,6 +523,24 @@ impl PlatformLeaderSettlement {
         self.inner.store.check_live().map_err(leader_failure)?;
         Ok(bytes)
     }
+    /// Public transaction bytes only. The normal native deposit admission remains mandatory.
+    #[cfg(feature = "browser-funded-leader-fixtures")]
+    #[wasm_bindgen(js_name=fixtureWowTransactionEvidence)]
+    pub fn fixture_wow_transaction_evidence(
+        &self,
+        transaction: &[u8],
+        ring: bool,
+    ) -> std::result::Result<Vec<u8>, JsValue> {
+        self.inner.store.check_live().map_err(leader_failure)?;
+        let bytes = {
+            let record = self.inner.record.borrow();
+            record.as_ref().ok_or_else(|| refused("fixture case unavailable", None))?
+                .capsule.synthetic_public_transaction_evidence(transaction, ring)
+                .map_err(leader_failure)?
+        };
+        self.inner.store.check_live().map_err(leader_failure)?;
+        Ok(bytes)
+    }
     #[cfg(feature = "browser-funded-leader-fixtures")]
     #[wasm_bindgen(js_name=fixtureLtcEvidence)]
     pub fn fixture_ltc_evidence(
