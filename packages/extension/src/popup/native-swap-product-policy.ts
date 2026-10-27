@@ -58,7 +58,8 @@ const optional = new Set(['platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectFollowerMessage',
   'platformownedjournal_inspectLeaderRecovery']);
 export const FOLLOWER_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower' as const;
-export type NativeProductSelector = 'browser-funded-leader' | typeof FOLLOWER_PRODUCT_SELECTOR;
+export const FOLLOWER_RECOVERY_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower-recovery' as const;
+export type NativeProductSelector = 'browser-funded-leader' | typeof FOLLOWER_PRODUCT_SELECTOR | typeof FOLLOWER_RECOVERY_PRODUCT_SELECTOR;
 export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExportKind>>=Object.freeze(Object.fromEntries([
   '__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
   'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
@@ -67,15 +68,23 @@ export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExpo
   'platformownedfollower_createInitialActive','platformownedfollower_retainLockSpend',
   'platformownedfollower_ltcLockEvidenceRequest','platformownedfollower_retainLtcLockEvidenceOnce',
 ].map(name=>[name,'function' as const])));
+export const nativeFollowerRecoveryExports:Readonly<Record<string,WebAssembly.ImportExportKind>>=Object.freeze(Object.fromEntries([
+  'platformownedfollower_recoveryPreparation','platformownedfollower_recoveryLtcRequest','platformownedfollower_recoveryWatchRequest','platformownedfollower_issueRecovery',
+  '__wbg_platformfollowerrecoveryissued_free','platformfollowerrecoveryissued_locator','platformfollowerrecoveryissued_create',
+  '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
+  'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_recheckFunding',
+  'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close',
+].map(name=>[name,'function' as const])));
 export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
-  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR)policyRefusal('selector');
+  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR&&selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR)policyRefusal('selector');
   return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','initSync','default',
-    ...(selector===FOLLOWER_PRODUCT_SELECTOR?['PlatformOwnedFollower']:[])];
+    ...(selector!=='browser-funded-leader'?['PlatformOwnedFollower']:[]),
+    ...(selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?['PlatformFollowerRecoveryIssued','PlatformFollowerRecovery']:[])];
 }
 export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[],selector:NativeProductSelector='browser-funded-leader'): void {
   nativeProductModuleNames(selector);
   const fixed = Object.fromEntries(Object.entries(nativeProductExports).filter(([name]) => !closureNames.has(name)));
-  const required=selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
+  const required=selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports}:selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
   const seen = new Set<string>();
   for (const entry of entries) {
     if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !((optional.has(entry.name) || closureNames.has(entry.name)) && entry.kind === 'function')))

@@ -11,7 +11,7 @@ import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
 import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, FOLLOWER_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
@@ -390,4 +390,21 @@ test('active follower observation ABI admits no spending or omitted bridge opera
   assert.throws(()=>assertNativeProductExports([...base,...follower.filter(entry=>entry.name!==operation)],FOLLOWER_PRODUCT_SELECTOR));
  }
  for(const name of ['platformownedfollower_broadcast','platformownedfollower_prepareClaim','platformownedfollower_spend'])assert.throws(()=>assertNativeProductExports([...base,...follower,{name,kind:'function'}],FOLLOWER_PRODUCT_SELECTOR));
+});
+
+
+test('recovery ABI requires its separate explicit profile and complete custody lifecycle',()=>{
+ const follower=Object.entries(nativeFollowerExports).map(([name,kind])=>({name,kind}));
+ const recovery=Object.entries(nativeFollowerRecoveryExports).map(([name,kind])=>({name,kind}));
+ const entries=[...full(),...follower,...recovery];
+ assertNativeProductExports(entries,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
+ for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
+ for(const name of ['platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create']){
+   assert(recovery.some(row=>row.name===name));
+   assert.throws(()=>assertNativeProductExports(entries.filter(row=>row.name!==name),FOLLOWER_RECOVERY_PRODUCT_SELECTOR));
+ }
+ for(const name of ['platformfollowerrecovery_exportRoot','platformfollowerrecovery_rawViewKey','platformfollowerrecovery_rearmBroadcast'])
+   assert.throws(()=>assertNativeProductExports([...entries,{name,kind:'function'}],FOLLOWER_RECOVERY_PRODUCT_SELECTOR));
+ assert(nativeProductModuleNames(FOLLOWER_RECOVERY_PRODUCT_SELECTOR).includes('PlatformFollowerRecovery'));
+ assert(!nativeProductModuleNames(FOLLOWER_PRODUCT_SELECTOR).includes('PlatformFollowerRecovery'));
 });

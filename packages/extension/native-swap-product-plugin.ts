@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
-import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
+import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
@@ -88,7 +88,7 @@ export function readNativeProductAdmission(path: string, expected: string): Admi
   need(digest(admissionBytes) === expected, 'Native product admission digest differs.');
   const value: unknown = parse(admissionBytes);
   exact(value, ['schema', 'selector', 'bindingsVersion', 'buildSourceCommit', 'directory', 'moduleSha256', 'wasmSha256', 'sourceManifest', 'qualification']);
-  need(value.schema === 1 && (value.selector === 'browser-funded-leader' || value.selector === FOLLOWER_PRODUCT_SELECTOR) && value.bindingsVersion === '0.2.121'
+  need(value.schema === 1 && (value.selector === 'browser-funded-leader' || value.selector === FOLLOWER_PRODUCT_SELECTOR || value.selector === FOLLOWER_RECOVERY_PRODUCT_SELECTOR) && value.bindingsVersion === '0.2.121'
     && typeof value.buildSourceCommit === 'string' && /^[0-9a-f]{40}$/.test(value.buildSourceCommit)
     && typeof value.directory === 'string' && hex(value.moduleSha256) && hex(value.wasmSha256), 'Native product selector or build identity differs.');
   const source = referenced(value.sourceManifest, 256 * 1024), qualification = referenced(value.qualification, 256 * 1024);

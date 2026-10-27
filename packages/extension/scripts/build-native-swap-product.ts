@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { constants as osConstants } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nativeCompileInputs, readNativeProductAdmission } from '../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExportRefusalCause, FOLLOWER_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExportRefusalCause, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from '../src/popup/native-swap-product-policy';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const RUST = '1.97.1', BINDINGS = '0.2.121';
@@ -18,7 +18,7 @@ export class NativeProductBuildRefusal extends Error {
 }
 function requireThat(value: unknown, cause: string): asserts value { if (!value) throw new NativeProductBuildRefusal(cause); }
 export interface NativeProductBuildOptions {
-  readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string; readonly profile: 'leader'|'maker-taker-f1';
+  readonly out: string; readonly cargo: string; readonly bindgen: string; readonly target: string; readonly prior: string; readonly profile: 'leader'|'maker-taker-f1'|'follower-recovery';
 }
 const flags = ['--out', '--cargo', '--wasm-bindgen', '--target-dir', '--prior-product'] as const;
 export function parseNativeProductBuildArguments(args: readonly string[]): NativeProductBuildOptions {
@@ -26,13 +26,13 @@ export function parseNativeProductBuildArguments(args: readonly string[]): Nativ
   for (let at = 0; at < args.length; at += 2) {
     const flag = args[at], value = args[at + 1];
     requireThat(flag && (flag==='--profile'||flags.some(name => name === flag)) && !options.has(flag) && value && !value.startsWith('--'), 'Unknown, repeated or incomplete native product build option.');
-    if(flag==='--profile')requireThat(value==='leader'||value==='maker-taker-f1','Native product profile is not admitted.');
+    if(flag==='--profile')requireThat(value==='leader'||value==='maker-taker-f1'||value==='follower-recovery','Native product profile is not admitted.');
     else requireThat(isAbsolute(value) && resolve(value) === value, 'Native product build paths must be absolute and canonical.');
     options.set(flag, value);
   }
   requireThat(flags.every(flag => options.has(flag)), 'All native product build options are required before any build.');
   return Object.freeze({ out: options.get('--out')!, cargo: options.get('--cargo')!, bindgen: options.get('--wasm-bindgen')!,
-    target: options.get('--target-dir')!, prior: options.get('--prior-product')!, profile:(options.get('--profile')??'leader') as 'leader'|'maker-taker-f1' });
+    target: options.get('--target-dir')!, prior: options.get('--prior-product')!, profile:(options.get('--profile')??'leader') as 'leader'|'maker-taker-f1'|'follower-recovery' });
 }
 function safeAncestors(path: string): void {
   for (let part = path; ; part = dirname(part)) {
@@ -175,11 +175,11 @@ async function execute(out: string, name: string, executable: string, args: read
     log: { path, sha256: digest(log), bytes: log.length } }, stdout: Buffer.concat(stdout) };
 }
 export async function buildNativeSwapProduct(options: NativeProductBuildOptions): Promise<void> {
-  requireThat(options.profile==='leader'||options.profile==='maker-taker-f1','Native product profile is not admitted.');
-  const follower=options.profile==='maker-taker-f1';
-  const productSelector=follower?FOLLOWER_PRODUCT_SELECTOR:'browser-funded-leader';
-  const fixtureSelector=follower?'browser-funded-leader-fixtures,browser-owned-follower-fixtures':'browser-funded-leader-fixtures';
-  const productFlag=follower?'--f1-product':'--product',fixtureFlag=follower?'--f1-fixture':'--fixture';
+  requireThat(options.profile==='leader'||options.profile==='maker-taker-f1'||options.profile==='follower-recovery','Native product profile is not admitted.');
+  const recovery=options.profile==='follower-recovery',follower=options.profile!=='leader';
+  const productSelector=recovery?FOLLOWER_RECOVERY_PRODUCT_SELECTOR:follower?FOLLOWER_PRODUCT_SELECTOR:'browser-funded-leader';
+  const fixtureSelector=recovery?'browser-funded-leader-fixtures,browser-owned-follower-fixtures,browser-owned-follower-recovery':follower?'browser-funded-leader-fixtures,browser-owned-follower-fixtures':'browser-funded-leader-fixtures';
+  const productFlag=recovery?'--recovery-product':follower?'--f1-product':'--product',fixtureFlag=recovery?'--recovery-fixture':follower?'--f1-fixture':'--fixture';
 
   requireThat(['darwin', 'linux'].includes(process.platform), 'Native product producer supports reviewed Darwin and Linux build hosts only.');
   assertNewNativeProductOutput(options.out); safeAncestors(options.target);

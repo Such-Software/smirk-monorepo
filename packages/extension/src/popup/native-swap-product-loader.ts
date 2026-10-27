@@ -1,7 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration, loadProduct } from '@smirk/internal/native-swap-product-config';
-import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR } from './native-swap-product-policy';
+import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
 
 // Live bindings become available only after the verified product initializes.
 export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
@@ -52,7 +52,8 @@ async function initializeProduct(): Promise<void> {
     if (Object.keys(product).some(name => !allowed.has(name)) || typeof product.default !== 'function'
         || typeof product.PlatformOwnedJournal !== 'function' || typeof product.PlatformHistoricalPrepared !== 'function'
         || typeof product.PlatformLeaderSettlement !== 'function'
-        || expected.selector===FOLLOWER_PRODUCT_SELECTOR && typeof product.PlatformOwnedFollower!=='function') throw new Error('Native swap bindings differ from the admitted ABI.');
+        || (expected.selector===FOLLOWER_PRODUCT_SELECTOR||expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR) && typeof product.PlatformOwnedFollower!=='function'
+        || expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR && (typeof product.PlatformFollowerRecoveryIssued!=='function'||typeof product.PlatformFollowerRecovery!=='function')) throw new Error('Native swap bindings differ from the admitted ABI.');
     await product.default({ module_or_path: module }); check();
     PlatformOwnedJournal = product.PlatformOwnedJournal;
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
