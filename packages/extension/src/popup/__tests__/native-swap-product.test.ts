@@ -402,7 +402,7 @@ test('recovery ABI requires its separate explicit profile and complete custody l
  for(const name of ['platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create',
    'platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim',
    'platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
-   'platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest']){
+   'platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata']){
    assert(recovery.some(row=>row.name===name));
    assert.throws(()=>assertNativeProductExports(entries.filter(row=>row.name!==name),FOLLOWER_RECOVERY_PRODUCT_SELECTOR));
  }

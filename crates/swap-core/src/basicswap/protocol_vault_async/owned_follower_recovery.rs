@@ -1032,6 +1032,13 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.funding_current()?;
         Ok(out)
     }
+    /// One immutable projection between fresh original-owner funding observations.
+    pub(super) fn funding_metadata(&mut self) -> Result<String> {
+        self.funding_current()?;
+        let out = self.state.metadata(self.digest)?;
+        self.funding_current()?;
+        Ok(out)
+    }
     pub(super) fn funding_current(&mut self) -> Result<()> {
         let now = self.require_original()?;
         let f = self.funding.as_ref().ok_or(Failure::Reserved)?;

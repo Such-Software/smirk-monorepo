@@ -111,7 +111,7 @@ test('recovery profile excludes raw custody and cannot enter a previous follower
  const recovery=['platformownedfollower_recoveryPreparation','platformownedfollower_recoveryLtcRequest','platformownedfollower_recoveryWatchRequest','platformownedfollower_issueRecovery',
   '__wbg_platformfollowerrecoveryissued_free','platformfollowerrecoveryissued_locator','platformfollowerrecoveryissued_create',
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
-  'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_recheckFunding',
+  'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
   'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
@@ -122,7 +122,7 @@ test('recovery profile excludes raw custody and cannot enter a previous follower
  await assert.rejects(inspectArtifact('f1-product',await artifact(t,names)),FundedGuardRefusal);
  for(const required of ['platformfollowerrecovery_restore','platformfollowerrecovery_close','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
    'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
-   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest'])
+   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata'])
    await assert.rejects(inspectArtifact('recovery-product',await artifact(t,names.filter(name=>name!==required))),FundedGuardRefusal);
  for(const extra of ['platformfollowerrecovery_exportKeys','platformfollowerrecoveryissued_forge','platformfollowerrecovery_resetIntent'])
    await assert.rejects(inspectArtifact('recovery-product',await artifact(t,[...names,extra])),FundedGuardRefusal);

@@ -637,23 +637,32 @@ async function followerFundingConsumerModel() {
   const names=new Set(['assertNativeFollowerWowFundingBinding','associateNativeFollowerWowFundingOperation','completeFollowerC1ReservationWork','completeFollowerSignedDepositWork','followerAction','followerInputDigest']);
   const bodies=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name&&names.has(node.name.text)).map(node=>node.getText(ast).replace(/^export /,''));
   const compiled=await transform(bodies.join('\n')+'\nreturn {assertNativeFollowerWowFundingBinding,associateNativeFollowerWowFundingOperation,completeFollowerC1ReservationWork,completeFollowerSignedDepositWork,followerAction,followerInputDigest}',{loader:'ts',target:'es2022'});
-  let clock=Date.now(),mono=performance.now(), nativeCalls=0, associated=false;
+  let clock=Date.now(),mono=performance.now(), nativeCalls=0, legacyCalls=0, metadataReads=0, associated=false;
   const action={kind:'fund-wow',signal:new AbortController().signal,deadline:clock+30000,monotonicDeadline:mono+30000,assertCurrent(){}};
   const original={}, wallet={},admission={assertCurrent(){}},reference={};
   const purpose={schema:1,bindingDigest32:'11'.repeat(32),targetDigest32:'22'.repeat(32),recoveryPolicyDigest32:'33'.repeat(32),baseCapsuleDigest32:'44'.repeat(32)};
   let row:any={operation32:'55'.repeat(32),kind:'FollowerWow',phase:'Reserved',purpose:{...purpose,queryDigest32:'66'.repeat(32)},planDigest32:'77'.repeat(32),attempts:[]};
   const recovery:any={original,purpose,preparation:{address:'synthetic',amount:'10'},base:{baseCapsuleDigest32:'44'.repeat(32)},busy:false,
-    native:{fundingCurrent(){nativeCalls++},async reserveOnce(){associated=true},async signedDepositOnce(){associated=true}}};
+    native:{fundingCurrent(){legacyCalls++;nativeCalls++},fundingMetadata(){nativeCalls++;return "combined-native-metadata"},async reserveOnce(){associated=true},async signedDepositOnce(){associated=true}}};
   const state:any={recovery,wallet,admission,action,purpose,reference,query:'66'.repeat(32)};
   const terms={action:()=>action,negotiatedFeeRateCeiling:'1000',maxFee:'100',assertOwner(){}};
   const valid=()=>state;
-  const meta=()=>({c1:associated?{operation32:row.operation32,planDigest32:row.planDigest32,purposeDigest32:'88'.repeat(32)}:null,
-    signedDeposit:associated?{transaction32:row.txid32,wireDigest32:row.wireDigest32}:null});
+  const meta=(_state:unknown,read?:()=>string)=>{if(read){metadataReads++;assert.equal(read(),'combined-native-metadata')}return {c1:associated?{operation32:row.operation32,planDigest32:row.planDigest32,purposeDigest32:'88'.repeat(32)}:null,
+    signedDeposit:associated?{transaction32:row.txid32,wireDigest32:row.wireDigest32}:null}};
   const factory=new Function('followerActionPins','actualFollowerBinding','followerTerms','assertOwnedOperation','validateFollowerRow','recoveryMetadata','actualRecovery','nativeFollowerPurposeDigest','canonicalJson','refused','stop','Date','performance','bytesToHex','sha256','concatBytes',compiled.code);
   const api=factory(new WeakMap(),valid,()=>terms,()=>row,()=>{},meta,()=>recovery,()=> '88'.repeat(32),JSON.stringify,()=>new Error('refused'),()=>{}, {now:()=>clock},{now:()=>mono},bytesToHex,sha256,concatBytes);
-  return {api,state,recovery,row:()=>row,replace:(next:any)=>{row=next},action,reference,wallet,admission,nativeCalls:()=>nativeCalls,
+  return {api,state,recovery,row:()=>row,replace:(next:any)=>{row=next},action,reference,wallet,admission,nativeCalls:()=>nativeCalls,legacyCalls:()=>legacyCalls,metadataReads:()=>metadataReads,
     advance(){clock+=30001;mono+=30001},terms};
 }
+test('follower funding consumer reads combined native metadata and rechecks clocks after that callback',async()=>{
+  const f=await followerFundingConsumerModel();
+  assert.doesNotThrow(()=>f.api.assertNativeFollowerWowFundingBinding({},f.wallet,f.admission,null,'query'));
+  assert.equal(f.nativeCalls(),1);assert.equal(f.metadataReads(),1);assert.equal(f.legacyCalls(),0);
+  const original=f.recovery.native.fundingMetadata;
+  f.recovery.native.fundingMetadata=()=>{f.advance();return original()};
+  assert.throws(()=>f.api.assertNativeFollowerWowFundingBinding({},f.wallet,f.admission,null,'query'));
+  assert.equal(f.legacyCalls(),0);
+});
 test('follower consumer retains captured action identity and final clocks after source callbacks',async()=>{
   const f=await followerFundingConsumerModel();
   assert.doesNotThrow(()=>f.api.followerAction({},f.action));

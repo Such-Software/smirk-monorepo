@@ -29,7 +29,7 @@ export function normalizedFixtureFailure(error,normalize){
  }catch{return original;}
 }
 export function closedCosts(value){
- const names=new Set(['fundingCurrent','metadata','deriveOutputKeyImage','isTorsionFree','reserveFollower','prepareFollowerAndSignExact']);try{const result={};for(const [name,descriptor]of Object.entries(Object.getOwnPropertyDescriptors(value))){if(!names.has(name)||!('value'in descriptor))continue;const row=descriptor.value,fields=Object.getOwnPropertyDescriptors(row);if(!['calls','totalMs','maxMs'].every(key=>fields[key]&&'value'in fields[key]&&Number.isSafeInteger(fields[key].value)&&fields[key].value>=0&&fields[key].value<=2000000))continue;result[name]=Object.fromEntries(['calls','totalMs','maxMs'].map(key=>[key,fields[key].value]));}return result;}catch{return {};}
+ const names=new Set(['fundingCurrent','fundingMetadata','metadata','deriveOutputKeyImage','isTorsionFree','reserveFollower','prepareFollowerAndSignExact']);try{const result={};for(const [name,descriptor]of Object.entries(Object.getOwnPropertyDescriptors(value))){if(!names.has(name)||!('value'in descriptor))continue;const row=descriptor.value,fields=Object.getOwnPropertyDescriptors(row);if(!['calls','totalMs','maxMs'].every(key=>fields[key]&&'value'in fields[key]&&Number.isSafeInteger(fields[key].value)&&fields[key].value>=0&&fields[key].value<=2000000))continue;result[name]=Object.fromEntries(['calls','totalMs','maxMs'].map(key=>[key,fields[key].value]));}return result;}catch{return {};}
 }
 export function closedFailure(value){
  try{const own=(v,key)=>v&&typeof v==='object'?Object.getOwnPropertyDescriptor(v,key)?.value:undefined,phase=own(value,'phase'),failure=own(value,'failure');
@@ -77,7 +77,7 @@ export function activateFundingQualificationSource(source,configuration){
  assert.equal(projected.slice(0,start)+'null'+projected.slice(start+replacement.length),source);
  return {source:projected,provenance:{kind:'fresh-synthetic-follower-funding-configuration',path:'packages/core/src/internal/native-leader-funding-qualification.ts',start,end,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,syntheticOnly:true}};
 }
-export function admitExports(product,fixture,wallet){for(const name of ['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'])assert.ok(product.includes(name),'Actual product follower export absent');
+export function admitExports(product,fixture,wallet){for(const name of ['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'])assert.ok(product.includes(name),'Actual product follower export absent');
  for(const name of ['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'])assert.ok(fixture.includes(name),'Actual leader fixture evidence export absent');
  for(const name of ['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'])assert.ok(wallet.includes(name),'Actual feature-wallet export absent');
  for(const name of [...product,...fixture])assert.ok(!/get_?(private|spend)_?key|raw_?share|secret_?share|recovery_?pair/i.test(name),'Private export refused');

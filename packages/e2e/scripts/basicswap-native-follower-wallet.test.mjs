@@ -24,7 +24,7 @@ test('only reviewed installer and initial follower initializers change and every
  }
 });
 test('artifact surface requires actual follower product, actual leader fixture and scoped wallet signing',()=>{
- const product=['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'],fixture=['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'],wallet=['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
+ const product=['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'],fixture=['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'],wallet=['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
  assert.doesNotThrow(()=>admitExports(product,fixture,wallet));
  for(const [p,f,w]of [[product.slice(1),fixture,wallet],[product,fixture.slice(1),wallet],[product,fixture,wallet.slice(1)],[product.concat('get_private_key'),fixture,wallet]])assert.throws(()=>admitExports(p,f,w));
 });
@@ -169,7 +169,7 @@ test('the decoy fixture matches the actual namespaced API oversampling request',
 
 
 test('runtime cost observation permits only fixed labels and bounded numeric fields',()=>{
- const actual=closedCosts({fundingCurrent:{calls:3,totalMs:10,maxMs:5,message:'PRIVATE_CANARY'},PRIVATE_CANARY:{calls:1,totalMs:1,maxMs:1}});assert.deepEqual(actual,{fundingCurrent:{calls:3,totalMs:10,maxMs:5}});
+ const actual=closedCosts({fundingCurrent:{calls:3,totalMs:10,maxMs:5,message:'PRIVATE_CANARY'},fundingMetadata:{calls:2,totalMs:8,maxMs:4},PRIVATE_CANARY:{calls:1,totalMs:1,maxMs:1}});assert.deepEqual(actual,{fundingCurrent:{calls:3,totalMs:10,maxMs:5},fundingMetadata:{calls:2,totalMs:8,maxMs:4}});
  let read=false;assert.deepEqual(closedCosts({get metadata(){read=true;throw Error('PRIVATE_CANARY')}}),{});assert.equal(read,false);assert.ok(!JSON.stringify(actual).includes('PRIVATE_CANARY'));
 });
 

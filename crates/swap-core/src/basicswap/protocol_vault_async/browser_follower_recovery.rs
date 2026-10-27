@@ -778,6 +778,13 @@ impl PlatformFollowerRecovery {
         }
         public_json(&self.control.read(NativeRecovery::funding_ltc_request)?)
     }
+    #[wasm_bindgen(js_name = fundingMetadata)]
+    pub fn funding_metadata(&self) -> std::result::Result<String, JsValue> {
+        if self.control.parent.is_none() {
+            return Err(failure(Failure::Reserved));
+        }
+        self.control.read(NativeRecovery::funding_metadata)
+    }
     #[wasm_bindgen(js_name = fundingCurrent)]
     pub fn funding_current(&self) -> std::result::Result<(), JsValue> {
         if self.control.parent.is_none() {

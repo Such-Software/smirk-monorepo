@@ -1665,6 +1665,7 @@ export interface FollowerRecoveryNative {
   fundingLtcRequest(): string;
   recheckFunding(rawLtc: string): Promise<unknown>;
   fundingCurrent(): unknown;
+  fundingMetadata(): string;
   reserveOnce(reservationJson: string): Promise<unknown>;
   signedDepositOnce(depositJson: string): Promise<unknown>;
 }
@@ -1776,8 +1777,8 @@ function followerAction(state: State, action: FollowerFundingActionScope): Creat
   } catch (error) { saved.failed = true; throw error; }
 }
 
-function recoveryMetadata(state: FollowerRecoveryState): NativeFollowerRecoveryMetadata {
-  const terms = followerTerms(state.original), meta = nativeFollowerRecoveryMetadata(followerJson(state.native.metadata()));
+function recoveryMetadata(state: FollowerRecoveryState, read: () => string = () => state.native.metadata()): NativeFollowerRecoveryMetadata {
+  const terms = followerTerms(state.original), meta = nativeFollowerRecoveryMetadata(followerJson(read()));
   const child = owner(state.host), facts = nativeFollowerBackupSourceFacts(terms.source), base = state.base;
   if (!child.grant || child.recoveryGroup?.original !== state.original || !child.committedDigest || !child.readbackDigest
     || !sameBytes(child.committedDigest,child.readbackDigest) || meta.checkpointDigest32 !== bytesToHex(child.readbackDigest)) throw refused();
@@ -2015,7 +2016,7 @@ export function assertNativeFollowerWowFundingBinding(binding: NativeFollowerWow
     if (phase === 'sign' && !['Prepared','SigningStarted','Signed'].includes(row.phase)) throw refused();
     if (phase === 'broadcast' && (!row.txid32 || !row.wireDigest32 || row.phase !== 'Signed' || recovery.signed !== row.wireDigest32 || recovery.archive !== row.wireDigest32)) throw refused();
   } else if (!['query','reserve','reconcile'].includes(phase) || (phase === 'reconcile' ? !recovery.row : !!recovery.row)) throw refused();
-  recovery.native.fundingCurrent(); recoveryMetadata(recovery); followerAction(recovery.original, state.action);
+  recoveryMetadata(recovery, () => recovery.native.fundingMetadata()); followerAction(recovery.original, state.action);
   const terms = followerTerms(recovery.original);
   return Object.freeze({ signal: state.action.signal, deadline: state.action.deadline, monotonicDeadline: state.action.monotonicDeadline,
     target: Object.freeze({ address: recovery.preparation.address, amount: recovery.preparation.amount, feeRateCeiling: terms.negotiatedFeeRateCeiling, maxFee: terms.maxFee }), purpose: state.purpose });

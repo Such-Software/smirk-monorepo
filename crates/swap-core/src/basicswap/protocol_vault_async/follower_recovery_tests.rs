@@ -411,9 +411,44 @@ pub(super) fn exercise(
         advance(&backend, original.close()).unwrap();
         return;
     }
+    if mode == 70 {
+        assert_eq!(original.funding_metadata(), Err(Failure::Reserved));
+    }
     let proof = advance(&backend, original.recheck_funding(&fresh.to_string())).unwrap();
     assert_eq!(proof["schema"], 1);
     original.funding_current().unwrap();
+    if mode == 70 {
+        let before = backend.borrow().record.clone();
+        let expected = original.metadata().unwrap();
+        assert_eq!(original.funding_metadata().unwrap(), expected);
+        assert!(backend.borrow().record == before);
+        let observed = Rc::new(Cell::new(0));
+        let count = Rc::clone(&observed);
+        let clock = Rc::clone(&ctx);
+        let until = proof["validUntil"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        ctx.hook.replace(Some(Box::new(move || {
+            let next = count.get() + 1;
+            count.set(next);
+            if next == 2 {
+                clock.now.set(until);
+            }
+            false
+        })));
+        assert_eq!(original.funding_metadata(), Err(Failure::Clock));
+        assert!(
+            observed.get() >= 2,
+            "post-projection context was not observed"
+        );
+        assert!(backend.borrow().record == before);
+        ctx.hook.replace(None);
+        assert_eq!(original.funding_metadata(), Err(Failure::Clock));
+        advance(&backend, original.close()).unwrap();
+        return;
+    }
     if mode == 68 {
         let writes = backend.borrow().writes.len();
         let watched = Rc::clone(&backend);
@@ -1229,6 +1264,11 @@ fn original_recovery_post_cas_clock_floor_survives_readback() {
 #[test]
 fn original_recovery_metadata_uses_authenticated_immutable_projection() {
     original_follower_chain(69, true);
+}
+
+#[test]
+fn original_recovery_combined_funding_metadata_rechecks_freshness() {
+    original_follower_chain(70, true);
 }
 
 fn mutate_metadata_input(value: &mut Value) -> bool {

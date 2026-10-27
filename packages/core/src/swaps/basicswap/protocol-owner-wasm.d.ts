@@ -44,6 +44,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     fundingLtcRequest():string;
     recheckFunding(raw:string):Promise<string>;
     fundingCurrent():void;
+    fundingMetadata():string;
     reserveOnce(reservationJson:string):Promise<string>;
     signedDepositOnce(depositJson:string):Promise<string>;
     close():Promise<void>;
