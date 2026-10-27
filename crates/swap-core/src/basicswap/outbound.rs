@@ -45,6 +45,8 @@ pub struct MessageDraft {
 enum MessageWork {
     PendingSmsg,
     MinedSmsg,
+    #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
+    FixtureNostr,
     #[cfg(feature = "basicswap-native-leader")]
     DirectNostr(Box<super::outbox::owned_offer::DirectNostrLeaderAdmission>),
 }
@@ -258,7 +260,14 @@ pub(super) fn encrypt_direct_nostr_leader_protocol(
 
 #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
 pub(super) fn encrypt_leader_preparation_fixture(payload: &[u8], context: &MessageContext<'_>, rng: &mut impl CryptoRngCore) -> Result<MessageDraft> {
-    encrypt_bounded(payload, context, rng, super::MAX_PAYLOAD_BYTES)
+    let mut draft = encrypt_bounded(payload, context, rng, super::MAX_PAYLOAD_BYTES)?;
+    // The disposable Nostr peer uses a checksum, without claiming mined SMSG work.
+    let mut mac = Hmac::<Sha256>::new_from_slice(&[0; 32])
+        .map_err(|_| Error("invalid fixture checksum key"))?;
+    mac.update(&draft.raw[4..]);
+    draft.raw[..4].copy_from_slice(&mac.finalize().into_bytes()[..4]);
+    draft.work = MessageWork::FixtureNostr;
+    Ok(draft)
 }
 
 fn encrypt_bounded(
@@ -342,6 +351,8 @@ impl MessageDraft {
                 admission.check_owner(session, transcript, self.sent, self.signer, deadline)
             }
             MessageWork::PendingSmsg | MessageWork::MinedSmsg => Ok(()),
+            #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
+            MessageWork::FixtureNostr => Err(Error("fixture has no direct Nostr owner admission")),
         }
     }
     /// Match the reference SMSG target 0x1effffff. Nostr NIP-13 work is separate
@@ -547,6 +558,49 @@ mod tests {
         draft.next_nonce = 1_000_000;
         assert!(draft.advance_work(1).is_err());
     }
+    #[cfg(feature = "basicswap-owned-leader-preparation")]
+    #[test]
+    fn nostr_peer_fixture_uses_canonical_checksum_without_smsg_work() {
+        let mut rng = rng();
+        let sender = random_secret(&mut rng).unwrap();
+        let signer = random_secret(&mut rng).unwrap();
+        let recipient = random_secret(&mut rng).unwrap();
+        let context = MessageContext {
+            sender: &sender,
+            recipient: &recipient.public_key(),
+            event_signer: &signer,
+            address_prefix: 118,
+            sent: 1000,
+            ttl_seconds: 3600,
+        };
+        let payload = vec![17; 16 * 1024];
+        let mut draft = encrypt_leader_preparation_fixture(&payload, &context, &mut rng).unwrap();
+        assert_eq!(draft.advance_work(1).unwrap(), WorkProgress::Ready);
+        assert_eq!(draft.next_nonce, 0);
+        assert_eq!(&draft.raw[4..8], &[0; 4]);
+        let mut checksum = Hmac::<Sha256>::new_from_slice(&[0; 32]).unwrap();
+        checksum.update(&draft.raw[4..]);
+        assert_eq!(&draft.raw[..4], &checksum.finalize().into_bytes()[..4]);
+        assert!(draft.check_direct_nostr_owner([0; 32], [0; 32], 4600).is_err());
+        let prepared = draft.finish(&signer, 1000, &mut rng).unwrap();
+        let received = super::super::envelope::receive_with(
+            prepared.as_bytes(), &recipient, 1000, |bytes| Ok(bytes.to_vec()),
+        ).unwrap();
+        assert_eq!(received.payload, payload);
+        assert_eq!(received.metadata.sender, public(&sender));
+        assert_eq!(received.metadata.route_signer, xonly(&signer));
+        assert_eq!(received.metadata.expires, 4600);
+        assert!(super::super::envelope::receive_with(
+            prepared.as_bytes(), &recipient, 4600, |_| Ok(()),
+        ).is_err());
+        let mut changed: Event = serde_json::from_slice(prepared.as_bytes()).unwrap();
+        changed.sig.replace_range(..2, if changed.sig.starts_with("00") { "01" } else { "00" });
+        assert!(super::super::envelope::receive_with(
+            &serde_json::to_vec(&changed).unwrap(), &recipient, 1000, |_| Ok(()),
+        ).is_err());
+        let ordinary = encrypt(b"ordinary message", &context, &mut rng).unwrap();
+        assert!(ordinary.finish(&signer, 1000, &mut rng).is_err());
+    }
     #[test]
     fn completed_work_binds_expiry_key_and_stable_retry_bytes() {
         let mut rng = rng();
@@ -574,6 +628,8 @@ mod tests {
             work: match draft.work {
                 MessageWork::PendingSmsg => MessageWork::PendingSmsg,
                 MessageWork::MinedSmsg => MessageWork::MinedSmsg,
+                #[cfg(any(all(test, feature = "basicswap-owned-leader-preparation"), feature = "browser-owned-leader-preparation-fixtures"))]
+                MessageWork::FixtureNostr => panic!("fixture state is not mined SMSG work"),
                 #[cfg(feature = "basicswap-native-leader")]
                 MessageWork::DirectNostr(_) => panic!("direct admission cannot be copied"),
             },
