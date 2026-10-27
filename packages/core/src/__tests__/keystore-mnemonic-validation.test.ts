@@ -74,10 +74,10 @@ test('seed zeroing and mutable session roots remain fresh checks outside mnemoni
 test('the actual keystore still enforces expiry, wallet identity and lock followed by unlock', async () => {
   const keystore = new WalletKeystore(new InMemoryStorage()), password = crypto.getRandomValues(new Uint8Array(32)).join(',');
   const wallet = await keystore.createWallet({ mnemonic: generateMnemonicPhrase(), password, iterations: 1000 });
-  assert.equal(keystore.getUnlocked(), wallet); assert.throws(() => keystore.assertUnlockedWallet({ ...wallet }));
+  assert.ok(keystore.getUnlocked() === wallet); assert.throws(() => keystore.assertUnlockedWallet({ ...wallet }));
   await keystore.lock(); assert.throws(() => keystore.getUnlocked());
-  const reopened = await keystore.unlock(password); assert.notEqual(reopened, wallet);
-  assert.throws(() => keystore.assertUnlockedWallet(wallet)); assert.equal(keystore.getUnlocked(), reopened);
+  const reopened = await keystore.unlock(password); assert.ok(reopened !== wallet);
+  assert.throws(() => keystore.assertUnlockedWallet(wallet)); assert.ok(keystore.getUnlocked() === reopened);
   reopened.sessionExpiresAtMs = Date.now() - 1; assert.throws(() => keystore.getUnlocked());
-  assert.equal(reopened.mnemonic, undefined); assert.equal(reopened.seed, undefined);
+  assert.ok(reopened.mnemonic === undefined); assert.ok(reopened.seed === undefined);
 });
