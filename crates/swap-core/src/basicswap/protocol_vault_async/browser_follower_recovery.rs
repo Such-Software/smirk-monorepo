@@ -863,8 +863,8 @@ impl RecoveryControl {
             return Err(failure(Failure::Revoked));
         }
         available(&self.parent)?;
-        observe_economic_action(&self.host, grant)?;
         let metadata = owner.metadata().map_err(failure)?;
+        observe_economic_action(&self.host, grant)?;
         if self.closed.get() || self.closing.borrow().is_some() {
             return Err(failure(Failure::Revoked));
         }
