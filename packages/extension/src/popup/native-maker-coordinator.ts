@@ -40,9 +40,26 @@ export interface NativeMakerView {
   readonly recoveryCatalogEnrolled: boolean;
   readonly settlementStoreEnrolled: boolean;
 }
+export interface NativeMakerFailureDetail {
+  readonly sourceCause: string | null;
+  readonly storageKind: 'Refused' | 'Conflict' | 'LeaseLost' | 'ConfirmedNotWritten' | 'OutcomeUnknown' | null;
+}
+/** Retain closed failure codes without copying error messages, stacks or payloads. */
+export function nativeMakerFailureDetail(error: unknown): NativeMakerFailureDetail {
+  const own = (value: unknown, key: string): unknown => {
+    try { return value && typeof value === 'object' ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined; }
+    catch { return undefined; }
+  };
+  const causes = new Set(['arguments','wallet','backend','clock','foreground','canceled','password','entropy','capability','artifact','storage','peer','busy',
+    'owner','closed','phase','candidate','bounds','operation']);
+  const kinds = new Set(['Refused','Conflict','LeaseLost','ConfirmedNotWritten','OutcomeUnknown']);
+  const source = own(error, 'cause'), kind = own(own(error, 'storage'), 'kind');
+  return Object.freeze({ sourceCause: typeof source === 'string' && causes.has(source) ? source : null,
+    storageKind: typeof kind === 'string' && kinds.has(kind) ? kind as NativeMakerFailureDetail['storageKind'] : null });
+}
 export class NativeMakerCoordinatorRefusal extends Error {
-  constructor(readonly cause: 'owner' | 'closed' | 'busy' | 'phase' | 'candidate' | 'bounds' | 'operation' | 'foreground') {
-    super(`Native maker refused: ${cause}.`);
+  constructor(readonly cause: 'owner' | 'closed' | 'busy' | 'phase' | 'candidate' | 'bounds' | 'operation' | 'foreground', readonly detail: NativeMakerFailureDetail | null = null) {
+    super(`Native maker refused: ${cause}${detail?.sourceCause ? ` (${detail.sourceCause})` : ''}.`);
   }
 }
 const refuse = (cause: ConstructorParameters<typeof NativeMakerCoordinatorRefusal>[0]): never => {
@@ -148,9 +165,9 @@ export class NativeMakerCoordinator {
     const pending = Promise.resolve().then(() => {
       this.#check();
       return operation(() => { this.#check(); invoked = true; });
-    }).then(value => { this.#check(); return value; }).catch(() => {
+    }).then(value => { this.#check(); return value; }).catch(error => {
       if (invoked) void this.close().catch(() => {});
-      throw new NativeMakerCoordinatorRefusal('operation');
+      throw new NativeMakerCoordinatorRefusal('operation', nativeMakerFailureDetail(error));
     });
     let retirement!: Promise<void>;
     const completed = pending.finally(() => {

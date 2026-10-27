@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils';
-import { NativeMakerCoordinator, NativeMakerCoordinatorRefusal, type NativeMakerIo } from '../native-maker-coordinator';
+import { NativeMakerCoordinator, NativeMakerCoordinatorRefusal, nativeMakerFailureDetail, type NativeMakerIo } from '../native-maker-coordinator';
 import type { OwnedJournalHandle, OwnedSettlementHandle } from '../protocol-owner';
 const enc = new TextEncoder();
 const h = (text: string) => bytesToHex(sha256(enc.encode(text)));
@@ -275,4 +275,30 @@ test('a suspension from the actual I/O owner reaches coordinator progress and ex
   assert.equal(f.calls.ownerClose, undefined);
   f.coordinator.resumeForeground(); assert.equal(f.coordinator.view().foregroundSuspended, false);
   assert.equal(f.coordinator.view().phase, 'awaiting-bid'); await f.coordinator.close();
+});
+
+
+test('operation refusal retains the caught source and storage codes while retiring its owner', async () => {
+  const f = fixture();
+  f.owner.prepareOfferOnce = async () => { throw { cause: 'storage', storage: { kind: 'OutcomeUnknown' }, message: 'private canary' }; };
+  await assert.rejects(f.coordinator.prepareOffer(), error => {
+    assert(error instanceof NativeMakerCoordinatorRefusal);
+    assert.equal(error.cause, 'operation');
+    assert.deepEqual(error.detail, { sourceCause: 'storage', storageKind: 'OutcomeUnknown' });
+    assert(!JSON.stringify(error).includes('private canary'));
+    return true;
+  });
+  await f.coordinator.close(); assert.equal(f.calls.ownerClose, 1);
+});
+test('failure projection does not inspect getters, messages or unrecognized payloads', () => {
+  let getters = 0;
+  const error = Object.defineProperties({}, {
+    cause: { get() { getters++; return 'clock'; } },
+    storage: { get() { getters++; return { kind: 'OutcomeUnknown' }; } },
+    message: { get() { getters++; return 'private canary'; } },
+  });
+  assert.deepEqual(nativeMakerFailureDetail(error), { sourceCause: null, storageKind: null });
+  assert.equal(getters, 0);
+  assert.deepEqual(nativeMakerFailureDetail({ cause: 'private canary', storage: { kind: 'private canary' } }), { sourceCause: null, storageKind: null });
+  assert.deepEqual(nativeMakerFailureDetail({ cause: 'clock' }), { sourceCause: 'clock', storageKind: null });
 });
