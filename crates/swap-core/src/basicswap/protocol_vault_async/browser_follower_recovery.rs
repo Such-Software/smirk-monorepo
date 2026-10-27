@@ -13,6 +13,37 @@ extern "C" {
         request: &str,
         view: &Uint8Array,
     ) -> std::result::Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = claimFollowerRecoveryAction)]
+    fn claim_economic_action(
+        host: &JsValue,
+        capability: &JsValue,
+        action: &str,
+        binding: &str,
+    ) -> std::result::Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = observeFollowerRecoveryAction)]
+    fn observe_economic_action(host: &JsValue, grant: &JsValue)
+        -> std::result::Result<(), JsValue>;
+    #[wasm_bindgen(catch, js_name = observeFollowerEconomicLtc)]
+    fn observe_economic_ltc(
+        host: &JsValue,
+        grant: &JsValue,
+        request: &str,
+    ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = readFollowerRecoveryWowEvidence)]
+    fn observe_economic_wow(
+        host: &JsValue,
+        grant: &JsValue,
+        request: &str,
+    ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = dispatchFollowerRecoveryEffect)]
+    fn dispatch_economic_effect(
+        host: &JsValue,
+        grant: &JsValue,
+        kind: &str,
+        wire: &Uint8Array,
+        digest: &str,
+        local_id: &str,
+    ) -> std::result::Result<Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = claimOriginalFollowerRecoveryHost)]
     fn claim_recovery_host(
         sibling: &JsValue,
@@ -343,6 +374,7 @@ impl PlatformFollowerRecoveryIssued {
             Err(e) => return Promise::reject(&e),
         };
         let parent = Rc::clone(&self.control);
+        let host = host.clone();
         let promise = future_to_promise(async move {
             let created = issued
                 .create(store.clone(), context, OsRng)
@@ -386,6 +418,8 @@ impl PlatformFollowerRecoveryIssued {
                 control: Rc::new(RecoveryControl {
                     owner: RefCell::new(Some(owner)),
                     store,
+                    host,
+                    retained_cleanup: RefCell::new(None),
                     parent,
                     active: RefCell::new(None),
                     closed: Cell::new(false),
@@ -402,6 +436,8 @@ impl PlatformFollowerRecoveryIssued {
 struct RecoveryControl {
     owner: RefCell<Option<NativeRecovery>>,
     store: BrowserFencedStore,
+    host: JsValue,
+    retained_cleanup: RefCell<Option<Failure>>,
     parent: Rc<Control>,
     active: RefCell<Option<Promise>>,
     closed: Cell<bool>,
@@ -530,6 +566,7 @@ impl RecoveryControl {
                 let _ = JsFuture::from(active).await;
             }
             let owner = c.owner.borrow_mut().take();
+            let retained = c.retained_cleanup.borrow_mut().take();
             let first = if let Some(owner) = owner {
                 owner.close().await.err().map(|e| e.primary)
             } else {
@@ -541,10 +578,14 @@ impl RecoveryControl {
                 .await
                 .err()
                 .map(Failure::Storage);
-            let result = if let Some(primary) = first.or(second) {
+            let result = if let Some(primary) = retained.or(first).or(second) {
                 let error = failure(primary);
-                if first.is_some() {
-                    if let Some(extra) = second {
+                if retained.or(first).is_some() {
+                    if let Some(extra) = if retained.is_some() {
+                        first.or(second)
+                    } else {
+                        second
+                    } {
                         let _ = Reflect::set(&error, &"cleanupCause".into(), &failure(extra));
                     }
                 }
@@ -575,8 +616,7 @@ pub struct PlatformFollowerRecovery {
 #[wasm_bindgen]
 impl PlatformFollowerRecovery {
     pub fn metadata(&self) -> std::result::Result<String, JsValue> {
-        self.control
-            .read(|owner| Ok(owner.archive()?.metadata_json))
+        self.control.read(NativeRecovery::metadata)
     }
     #[wasm_bindgen(js_name = authenticateArchive)]
     pub fn authenticate_archive(&self, locator_json: &str, checkpoint: &JsValue) -> Promise {
@@ -675,5 +715,345 @@ impl PlatformFollowerRecovery {
 impl Drop for PlatformFollowerRecovery {
     fn drop(&mut self) {
         self.control.stop();
+    }
+}
+
+// Fixed economic operations retain the actual native owner across every host await.
+enum EconomicMutation {
+    ObserveDeposit,
+    Claim(Vec<u8>),
+    Swipe,
+    Sweep,
+    SignSweep,
+    Dispatch(state::EffectKind),
+}
+impl EconomicMutation {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::ObserveDeposit => "observe-deposit",
+            Self::Claim(_) => "prepare-claim",
+            Self::Swipe => "prepare-swipe",
+            Self::Sweep => "prepare-sweep",
+            Self::SignSweep => "sign-sweep",
+            Self::Dispatch(state::EffectKind::Claim) => "dispatch-claim",
+            Self::Dispatch(state::EffectKind::Swipe) => "dispatch-swipe",
+            Self::Dispatch(state::EffectKind::WowSweep) => "dispatch-wow-sweep",
+        }
+    }
+    fn frame(&self) -> &[u8] {
+        match self {
+            Self::Claim(frame) => frame,
+            _ => &[],
+        }
+    }
+}
+fn economic_kind(kind: state::EffectKind) -> &'static str {
+    match kind {
+        state::EffectKind::Claim => "claim",
+        state::EffectKind::Swipe => "swipe",
+        state::EffectKind::WowSweep => "wow-sweep",
+    }
+}
+fn economic_dispatch_kind(name: &str) -> std::result::Result<state::EffectKind, JsValue> {
+    match name {
+        "claim" => Ok(state::EffectKind::Claim),
+        "swipe" => Ok(state::EffectKind::Swipe),
+        "wow-sweep" => Ok(state::EffectKind::WowSweep),
+        _ => Err(failure(Failure::Reserved)),
+    }
+}
+fn economic_operation(
+    action: &str,
+    frame: &JsValue,
+) -> std::result::Result<EconomicMutation, JsValue> {
+    if action == "prepare-claim" {
+        return Ok(EconomicMutation::Claim(wire(frame)?));
+    }
+    if !frame.is_undefined() && !frame.is_null() {
+        return Err(failure(Failure::Encoding));
+    }
+    match action {
+        "observe-deposit" => Ok(EconomicMutation::ObserveDeposit),
+        "prepare-swipe" => Ok(EconomicMutation::Swipe),
+        "prepare-sweep" => Ok(EconomicMutation::Sweep),
+        "sign-sweep" => Ok(EconomicMutation::SignSweep),
+        "dispatch-claim" => Ok(EconomicMutation::Dispatch(state::EffectKind::Claim)),
+        "dispatch-swipe" => Ok(EconomicMutation::Dispatch(state::EffectKind::Swipe)),
+        "dispatch-wow-sweep" => Ok(EconomicMutation::Dispatch(state::EffectKind::WowSweep)),
+        _ => Err(failure(Failure::Reserved)),
+    }
+}
+fn economic_identity(
+    owner: &mut NativeRecovery,
+    op: &EconomicMutation,
+) -> std::result::Result<Option<(String, String)>, JsValue> {
+    let EconomicMutation::Dispatch(kind) = op else {
+        return Ok(None);
+    };
+    let value = owner.effect_identity(*kind).map_err(failure)?;
+    let digest = value["wireDigest32"]
+        .as_str()
+        .ok_or_else(|| failure(Failure::Encoding))?;
+    let local = value["localId"]
+        .as_str()
+        .ok_or_else(|| failure(Failure::Encoding))?;
+    Ok(Some((digest.to_owned(), local.to_owned())))
+}
+fn economic_binding(
+    metadata: &str,
+    request: &str,
+    op: &EconomicMutation,
+    identity: &Option<(String, String)>,
+) -> [u8; 32] {
+    parts_digest(&[
+        b"Smirk/native-follower/economic-action/v1\0".to_vec(),
+        op.action().as_bytes().to_vec(),
+        metadata.as_bytes().to_vec(),
+        request.as_bytes().to_vec(),
+        op.frame().to_vec(),
+        identity
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.0.as_bytes().to_vec()),
+        identity
+            .as_ref()
+            .map_or_else(Vec::new, |v| v.1.as_bytes().to_vec()),
+    ])
+}
+async fn economic_source(
+    value: std::result::Result<Promise, JsValue>,
+    maximum: u32,
+) -> std::result::Result<String, JsValue> {
+    let value = JsFuture::from(value?).await?;
+    let raw = text(&value, maximum)?;
+    if raw.is_empty() || raw.len() > maximum as usize {
+        return Err(failure(Failure::Encoding));
+    }
+    Ok(raw)
+}
+fn economic_outcome(
+    value: &JsValue,
+    kind: &str,
+    digest: &str,
+    local_id: &str,
+) -> std::result::Result<state::Outcome, JsValue> {
+    exact(
+        value,
+        &["schema", "kind", "wireDigest32", "localId", "outcome"],
+    )?;
+    if field(value, "schema")?.as_f64() != Some(1.0)
+        || field(value, "kind")?.as_string().as_deref() != Some(kind)
+        || field(value, "wireDigest32")?.as_string().as_deref() != Some(digest)
+        || field(value, "localId")?.as_string().as_deref() != Some(local_id)
+    {
+        return Err(failure(Failure::Identity));
+    }
+    match field(value, "outcome")?.as_string().as_deref() {
+        Some("submitted") => Ok(state::Outcome::Submitted),
+        Some("unknown") => Ok(state::Outcome::Unknown),
+        _ => Err(failure(Failure::Identity)),
+    }
+}
+impl RecoveryControl {
+    fn economic_current(
+        &self,
+        owner: &mut NativeRecovery,
+        grant: &JsValue,
+    ) -> std::result::Result<String, JsValue> {
+        if self.closed.get() || self.closing.borrow().is_some() {
+            return Err(failure(Failure::Revoked));
+        }
+        available(&self.parent)?;
+        observe_economic_action(&self.host, grant)?;
+        let metadata = owner.metadata().map_err(failure)?;
+        if self.closed.get() || self.closing.borrow().is_some() {
+            return Err(failure(Failure::Revoked));
+        }
+        Ok(metadata)
+    }
+    fn economic(self: &Rc<Self>, capability: &JsValue, op: EconomicMutation) -> Promise {
+        let _entry = match self.enter() {
+            Ok(entry) => entry,
+            Err(error) => return Promise::reject(&error),
+        };
+        if let Err(error) = self.check() {
+            return Promise::reject(&error);
+        }
+        let claimed = (|| {
+            let (metadata, request, identity) = {
+                let mut held = self
+                    .owner
+                    .try_borrow_mut()
+                    .map_err(|_| failure(Failure::Busy))?;
+                let owner = held.as_mut().ok_or_else(|| failure(Failure::Busy))?;
+                let request = owner.wow_request().map_err(failure)?;
+                if matches!(op, EconomicMutation::Sweep) && request["realGlobalIndex"].is_null() {
+                    return Err(failure(Failure::Reserved));
+                }
+                (
+                    owner.metadata().map_err(failure)?,
+                    public_json(&request)?,
+                    economic_identity(owner, &op)?,
+                )
+            };
+            let binding = hex::encode(economic_binding(&metadata, &request, &op, &identity));
+            let grant = claim_economic_action(&self.host, capability, op.action(), &binding)?;
+            self.check()?;
+            Ok((grant, request, identity))
+        })();
+        let (grant, request, identity) = match claimed {
+            Ok(grant) => grant,
+            Err(error) => return Promise::reject(&error),
+        };
+        let Some(mut owner) = self.owner.borrow_mut().take() else {
+            return Promise::reject(&failure(Failure::Busy));
+        };
+        let c = Rc::clone(self);
+        let promise = future_to_promise(async move {
+            let result=async {
+                c.economic_current(&mut owner,&grant)?;
+                match op {
+                    EconomicMutation::ObserveDeposit=>{
+                        let wow=economic_source(observe_economic_wow(&c.host,&grant,&request),8*1024*1024).await?;
+                        c.economic_current(&mut owner,&grant)?;
+                        owner.observe_deposit(wow.as_bytes()).await.map_err(failure)?;
+                    }
+                    EconomicMutation::SignSweep=>owner.sign_sweep().await.map_err(failure)?,
+                    op=>{
+                        let ltc_request=public_json(&owner.ltc_request().map_err(failure)?)?;
+                        let ltc=economic_source(observe_economic_ltc(&c.host,&grant,&ltc_request),u32::try_from(follower_funding::MAX_SOURCE_BYTES).map_err(|_|failure(Failure::Encoding))?).await?;
+                        c.economic_current(&mut owner,&grant)?;
+                        let wow=economic_source(observe_economic_wow(&c.host,&grant,&request),8*1024*1024).await?;
+                        c.economic_current(&mut owner,&grant)?;
+                        match op {
+                            EconomicMutation::Claim(frame)=>owner.prepare_claim(&frame,ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
+                            EconomicMutation::Swipe=>owner.prepare_swipe(ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
+                            EconomicMutation::Sweep=>owner.prepare_sweep(ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
+                            EconomicMutation::Dispatch(kind)=>{
+                                let digest=owner.begin_effect(kind,ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?;
+                                c.economic_current(&mut owner,&grant)?;
+                                let envelope=owner.take_effect(kind,digest).map_err(failure)?;
+                                let kind=economic_kind(envelope.kind);let digest=hex::encode(envelope.digest);
+                                let bytes=Zeroizing::new(envelope.into_wire());
+                                let local_id=if kind=="wow-sweep" {digest.clone()} else {let tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&bytes).map_err(|_|failure(Failure::Encoding))?;tx.compute_txid().to_string()};
+                                if identity.as_ref()!=Some(&(digest.clone(),local_id.clone())) {return Err(failure(Failure::Identity));}
+                                let transfer=Transfer(Uint8Array::from(bytes.as_slice()));
+                                // Intent and the native freshness latch are consumed before the fixed transport.
+                                let sent=async {let response=JsFuture::from(dispatch_economic_effect(&c.host,&grant,kind,&transfer.0,&digest,&local_id)?).await?;economic_outcome(&response,kind,&digest,&local_id)}.await;
+                                let outcome=sent.as_ref().copied().unwrap_or(state::Outcome::Unknown);
+                                let finished=owner.finish_effect(economic_dispatch_kind(kind)?,outcome).await;
+                                if let Err(primary)=sent {
+                                    if let Err(cleanup)=finished {c.retained_cleanup.replace(Some(cleanup));}
+                                    return Err(primary);
+                                }
+                                finished.map_err(failure)?;
+                                let metadata=c.economic_current(&mut owner,&grant)?;
+                                return public_json(&serde_json::json!({"schema":1,"kind":kind,"wireDigest32":digest,"localId":local_id,"outcome":if outcome==state::Outcome::Submitted {"submitted"}else{"unknown"},"metadataJson":metadata})).map(JsValue::from);
+                            }
+                            EconomicMutation::SignSweep|EconomicMutation::ObserveDeposit=>unreachable!(),
+                        }
+                    }
+                }
+                c.economic_current(&mut owner,&grant).map(JsValue::from)
+            }.await;
+            match result {
+                Ok(value) => {
+                    c.owner.replace(Some(owner));
+                    c.active.borrow_mut().take();
+                    Ok(value)
+                }
+                Err(primary) => {
+                    c.stop();
+                    if let Err(cleanup) = owner.close().await {
+                        if c.retained_cleanup.borrow().is_none() {
+                            c.retained_cleanup.replace(Some(cleanup.primary));
+                        }
+                    }
+                    c.active.borrow_mut().take();
+                    Err(primary)
+                }
+            }
+        });
+        self.active.replace(Some(promise.clone()));
+        promise
+    }
+}
+#[wasm_bindgen]
+impl PlatformFollowerRecovery {
+    #[wasm_bindgen(js_name=ltcRequest)]
+    pub fn ltc_request(&self) -> std::result::Result<String, JsValue> {
+        public_json(&self.control.read(NativeRecovery::ltc_request)?)
+    }
+    #[wasm_bindgen(js_name=previewAction)]
+    pub fn preview_action(
+        &self,
+        action: &str,
+        frame: &JsValue,
+    ) -> std::result::Result<String, JsValue> {
+        let op = economic_operation(action, frame)?;
+        let (metadata, request, identity) = self.control.read(|owner| {
+            let identity = match &op {
+                EconomicMutation::Dispatch(kind) => Some(owner.effect_identity(*kind)?),
+                _ => None,
+            };
+            Ok((owner.metadata()?, owner.wow_request()?, identity))
+        })?;
+        if matches!(op, EconomicMutation::Sweep) && request["realGlobalIndex"].is_null() {
+            return Err(failure(Failure::Reserved));
+        }
+        let identity = identity
+            .map(|value| {
+                Ok::<_, JsValue>((
+                    value["wireDigest32"]
+                        .as_str()
+                        .ok_or_else(|| failure(Failure::Encoding))?
+                        .to_owned(),
+                    value["localId"]
+                        .as_str()
+                        .ok_or_else(|| failure(Failure::Encoding))?
+                        .to_owned(),
+                ))
+            })
+            .transpose()?;
+        let request = public_json(&request)?;
+        let binding = economic_binding(&metadata, &request, &op, &identity);
+        public_json(
+            &serde_json::json!({"schema":1,"action":op.action(),"bindingDigest32":hex::encode(binding),"metadataDigest32":hex::encode(Sha256::digest(metadata.as_bytes())),"frameDigest32":if op.frame().is_empty(){None}else{Some(hex::encode(Sha256::digest(op.frame())))},"wowRequestJson":request,"wireDigest32":identity.as_ref().map(|v|&v.0),"localId":identity.as_ref().map(|v|&v.1)}),
+        )
+    }
+    #[wasm_bindgen(js_name=observeDeposit)]
+    pub fn observe_deposit(&self, capability: &JsValue) -> Promise {
+        self.control
+            .economic(capability, EconomicMutation::ObserveDeposit)
+    }
+    #[wasm_bindgen(js_name=prepareClaim)]
+    pub fn prepare_claim(&self, capability: &JsValue, frame: &JsValue) -> Promise {
+        match wire(frame) {
+            Ok(frame) => self
+                .control
+                .economic(capability, EconomicMutation::Claim(frame)),
+            Err(error) => Promise::reject(&error),
+        }
+    }
+    #[wasm_bindgen(js_name=prepareSwipe)]
+    pub fn prepare_swipe(&self, capability: &JsValue) -> Promise {
+        self.control.economic(capability, EconomicMutation::Swipe)
+    }
+    #[wasm_bindgen(js_name=prepareSweep)]
+    pub fn prepare_sweep(&self, capability: &JsValue) -> Promise {
+        self.control.economic(capability, EconomicMutation::Sweep)
+    }
+    #[wasm_bindgen(js_name=signSweep)]
+    pub fn sign_sweep(&self, capability: &JsValue) -> Promise {
+        self.control
+            .economic(capability, EconomicMutation::SignSweep)
+    }
+    #[wasm_bindgen(js_name=dispatchPreparedRecovery)]
+    pub fn dispatch_prepared_recovery(&self, capability: &JsValue, kind: &str) -> Promise {
+        match economic_dispatch_kind(kind) {
+            Ok(kind) => self
+                .control
+                .economic(capability, EconomicMutation::Dispatch(kind)),
+            Err(error) => Promise::reject(&error),
+        }
     }
 }

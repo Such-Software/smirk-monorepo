@@ -356,6 +356,32 @@ pub(super) fn exercise(
         }),
     )
     .unwrap();
+    let request = original.wow_request().unwrap();
+    assert_eq!(request["transaction32"], hex::encode(deposit));
+    assert!(request["realGlobalIndex"].is_null() && request["priorHeight"].is_null());
+    let nonring = original.test_capsule().test_wow_evidence(false);
+    let expected = {
+        let view =
+            crate::basicswap::protocol_vault_async::wow_settlement::Capsule::FollowerRefundSpend(
+                original.test_capsule(),
+            )
+            .view();
+        let verified =
+            crate::basicswap::protocol_vault_async::wow_settlement::wow_deposit_evidence::admit(
+                &view, &nonring,
+            )
+            .unwrap();
+        (verified.global_index(), verified.anchor().height)
+    };
+    let before = backend.borrow().writes.len();
+    let observed = advance(&backend, original.observe_deposit(&nonring)).unwrap();
+    assert_eq!(observed["realGlobalIndex"], expected.0.to_string());
+    assert_eq!(observed["priorHeight"], expected.1.to_string());
+    assert!(backend.borrow().writes.len() > before);
+    let saved = backend.borrow().record.clone();
+    let repeated = advance(&backend, original.observe_deposit(&nonring)).unwrap();
+    assert_eq!(observed, repeated);
+    assert!(backend.borrow().record == saved);
     let archived = original.archive().unwrap();
     assert_eq!(archived.schema, 1);
     assert_eq!(original.metadata().unwrap(), archived.metadata_json);
@@ -648,6 +674,21 @@ pub(super) fn exercise(
         follower_claim::recovery_completions().len(),
         computation_count
     );
+    let identity = recovered
+        .effect_identity(durable::EffectKind::Claim)
+        .unwrap();
+    let key = requester_owner_keys::recovery_protector(
+        &setup.root,
+        locator.wallet,
+        locator.scope,
+        locator.session,
+    );
+    let record = backend.borrow().record.clone().unwrap();
+    let actual = durable::State::decode(&record, &key, &locator).unwrap();
+    let wire = actual.wire(durable::EffectKind::Claim).unwrap();
+    let tx: Transaction = deserialize(wire).unwrap();
+    assert_eq!(identity["wireDigest32"], hex::encode(hash(wire)));
+    assert_eq!(identity["localId"], tx.compute_txid().to_string());
     let claim_intent = advance(
         &backend,
         recovered.begin_effect(

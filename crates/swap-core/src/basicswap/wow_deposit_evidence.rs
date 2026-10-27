@@ -578,6 +578,9 @@ pub(in crate::basicswap::protocol_vault_async) fn ring_for_sweep(
 /// Historical input reconstruction is deliberately a different type from a fresh deposit proof.
 pub(in crate::basicswap::protocol_vault_async) struct StoredWowInput(VerifiedWowDeposit);
 impl StoredWowInput {
+    pub(in crate::basicswap::protocol_vault_async) fn global_index(&self) -> u64 {
+        self.0.global_index
+    }
     pub(in crate::basicswap::protocol_vault_async) fn transaction(&self) -> [u8; 32] {
         self.0.transaction
     }

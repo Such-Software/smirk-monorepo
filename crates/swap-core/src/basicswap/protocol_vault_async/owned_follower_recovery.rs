@@ -1147,3 +1147,67 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         Ok(out)
     }
 }
+
+impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    /// Public evidence coordinates from the actual associated and authenticated input.
+    pub(super) fn wow_request(&mut self) -> Result<serde_json::Value> {
+        self.current()?;
+        let transaction = self
+            .state
+            .signed_deposit
+            .as_ref()
+            .ok_or(Failure::Reserved)?
+            .transaction;
+        let index = if self.state.deposit.is_empty() {
+            None
+        } else {
+            let view =
+                super::wow_settlement::Capsule::FollowerRefundSpend(&self.state.capsule).view();
+            let input = super::wow_settlement::wow_deposit_evidence::restore_for_sweep(
+                &view,
+                &self.state.deposit,
+            )?;
+            if input.transaction() != transaction {
+                return Err(Failure::Identity);
+            }
+            Some(input.global_index().to_string())
+        };
+        let prior = self
+            .state
+            .capsule
+            .wow_anchor
+            .as_ref()
+            .map(|anchor| anchor.height.to_string());
+        let out = serde_json::json!({"transaction32":hex::encode(transaction),"realGlobalIndex":index,"priorHeight":prior});
+        self.current()?;
+        Ok(out)
+    }
+    pub(super) async fn observe_deposit(&mut self, raw: &[u8]) -> Result<serde_json::Value> {
+        self.current()?;
+        self.check_deposit(raw)?;
+        if self.state.deposit.is_empty() {
+            self.retain_initial_deposit(raw)?;
+            self.save().await?;
+        }
+        self.wow_request()
+    }
+}
+
+impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    /// Exact cached effect data only; no wire or authoring capability leaves this projection.
+    pub(super) fn effect_identity(&mut self, kind: state::EffectKind) -> Result<serde_json::Value> {
+        self.current()?;
+        let wire = self.state.wire(kind)?;
+        let digest = hex::encode(hash(wire));
+        let local = if kind == state::EffectKind::WowSweep {
+            digest.clone()
+        } else {
+            let tx: bitcoin::Transaction =
+                bitcoin::consensus::deserialize(wire).map_err(|_| Failure::Encoding)?;
+            tx.compute_txid().to_string()
+        };
+        let value = serde_json::json!({"wireDigest32":digest,"localId":local});
+        self.current()?;
+        Ok(value)
+    }
+}
