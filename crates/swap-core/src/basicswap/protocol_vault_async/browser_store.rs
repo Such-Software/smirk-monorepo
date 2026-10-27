@@ -20,6 +20,13 @@ extern "C" {
         operation: &BigInt,
         namespace: &Uint8Array,
     ) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = beginSuccessor)]
+    fn host_begin_successor(host: &JsValue, operation: &BigInt, namespace: &Uint8Array)
+        -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = acquireSuccessor)]
+    fn host_acquire_successor(host: &JsValue, operation: &BigInt, namespace: &Uint8Array,
+        candidate_operation: &BigInt, predecessor_fence: &Uint8Array,
+        predecessor_released: bool, digest: &Uint8Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = openObservation)]
     fn host_observe(
         host: &JsValue,
@@ -213,6 +220,8 @@ struct Shared {
     binding: Binding,
     fence: Cell<Option<[u8; 32]>>,
     operation: Cell<u64>,
+    successor_started: Cell<bool>,
+    successor_candidate: Cell<Option<OperationId>>,
     now: Cell<u64>,
 }
 #[derive(Clone)]
@@ -304,6 +313,8 @@ impl BrowserFencedStore {
                 binding,
                 fence: Cell::new(None),
                 operation: Cell::new(0),
+                successor_started: Cell::new(false),
+                successor_candidate: Cell::new(None),
                 now: Cell::new(now),
             })))
         } else {
@@ -400,6 +411,46 @@ impl LiveContext for BrowserLiveContext {
     }
 }
 impl AsyncFencedStore for BrowserFencedStore {
+    async fn begin_successor(&self, namespace: Namespace, id: OperationId)
+        -> StoreResult<SuccessorCandidate> {
+        self.begin(namespace, id)?;
+        if self.0.successor_started.replace(true) || self.0.fence.get().is_some() {
+            self.revoke();
+            return Err(StoreError::ConfirmedNotWritten(id, NotWritten::NotSubmitted));
+        }
+        let value = self.receive(host_begin_successor(&self.0.host, &BigInt::from(id.0), &wire(&namespace.0)),
+            id, "successor-observed", &["predecessorFence", "predecessorReleased", "ciphertext"], false).await?;
+        let candidate = SuccessorCandidate::from_adapter(self.0.binding.epoch, id, namespace,
+            array(&value, "predecessorFence").ok_or(StoreError::OutcomeUnknown(id))?,
+            get(&value, "predecessorReleased").and_then(|v| v.as_bool()).ok_or(StoreError::OutcomeUnknown(id))?,
+            record(&value).ok_or(StoreError::OutcomeUnknown(id))?).ok_or(StoreError::OutcomeUnknown(id))?;
+        self.0.successor_candidate.set(Some(id));
+        self.continued(id)?;
+        Ok(candidate)
+    }
+    async fn acquire_successor(&self, candidate: SuccessorCandidate, id: OperationId)
+        -> StoreResult<LeaseGrant> {
+        self.begin(candidate.namespace(), id)?;
+        if !candidate.belongs_to(self.0.binding.epoch)
+            || self.0.successor_candidate.take() != Some(candidate.operation()) || self.0.fence.get().is_some() {
+            self.revoke();
+            return Err(StoreError::ConfirmedNotWritten(id, NotWritten::NotSubmitted));
+        }
+        let value = self.receive(host_acquire_successor(&self.0.host, &BigInt::from(id.0),
+            &wire(&candidate.namespace().0), &BigInt::from(candidate.operation().0),
+            &wire(&candidate.predecessor_fence()), candidate.predecessor_released(), &wire(&candidate.digest())),
+            id, "successor-acquired", &["ciphertext"], true).await?;
+        let fence = array(&value, "fence").ok_or(StoreError::OutcomeUnknown(id))?;
+        if fence == candidate.predecessor_fence() || record(&value).as_deref() != Some(candidate.ciphertext()) {
+            self.revoke();
+            return Err(StoreError::OutcomeUnknown(id));
+        }
+        let grant = LeaseGrant::from_platform(candidate.namespace(), fence).ok_or(StoreError::OutcomeUnknown(id))?;
+        self.0.fence.set(Some(fence));
+        self.continued(id)?;
+        self.check_live(&grant).map_err(|_| StoreError::OutcomeUnknown(id))?;
+        Ok(grant)
+    }
     async fn acquire_create(
         &self,
         namespace: Namespace,

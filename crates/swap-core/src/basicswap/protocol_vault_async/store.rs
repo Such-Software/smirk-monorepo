@@ -41,7 +41,7 @@ impl LeaseGrant {
     }
     /// Import the exact committed platform fence after the adapter validates its
     /// owned host receipt. A fresh Rust token would not identify that fence.
-    #[cfg(feature = "browser-protocol-store")]
+    #[cfg(any(feature = "browser-protocol-store", test, feature = "basicswap-protocol-vault-async-fixtures", feature = "basicswap-native-follower-fixtures", feature = "basicswap-native-leader-fixtures", feature = "browser-owned-messaging-fixtures"))]
     pub(super) fn from_platform(namespace: Namespace, fence: [u8; 32]) -> Option<Self> {
         (fence != [0; 32]).then_some(Self { namespace, fence })
     }
@@ -51,6 +51,35 @@ impl LeaseGrant {
     pub(super) fn fence(&self) -> [u8; 32] {
         self.fence
     }
+}
+
+/// Non-authoring snapshot retained by one adapter. The external fence is observed
+/// coordination data, not authenticated by the encrypted record. Only the fixed
+/// recovery factory authenticates all three records before consuming candidates.
+pub(super) struct SuccessorCandidate {
+    adapter: [u8; 32],
+    operation: OperationId,
+    namespace: Namespace,
+    predecessor_fence: [u8; 32],
+    predecessor_released: bool,
+    ciphertext: Vec<u8>,
+}
+impl SuccessorCandidate {
+    pub(super) fn from_adapter(adapter: [u8; 32], operation: OperationId,
+        namespace: Namespace, predecessor_fence: [u8; 32],
+        predecessor_released: bool, ciphertext: Vec<u8>) -> Option<Self> {
+        (adapter != [0; 32] && operation.0 != 0 && predecessor_fence != [0; 32]
+            && (40..=MAX_CHECKPOINT_BYTES).contains(&ciphertext.len())).then_some(Self {
+                adapter, operation, namespace, predecessor_fence, predecessor_released, ciphertext,
+            })
+    }
+    pub(super) fn namespace(&self) -> Namespace { self.namespace }
+    pub(super) fn predecessor_fence(&self) -> [u8; 32] { self.predecessor_fence }
+    pub(super) fn predecessor_released(&self) -> bool { self.predecessor_released }
+    pub(super) fn ciphertext(&self) -> &[u8] { &self.ciphertext }
+    pub(super) fn digest(&self) -> [u8; 32] { Sha256::digest(&self.ciphertext).into() }
+    pub(super) fn operation(&self) -> OperationId { self.operation }
+    pub(super) fn belongs_to(&self, adapter: [u8; 32]) -> bool { self.adapter == adapter }
 }
 
 /// An owned bounded ciphertext prevents a caller changing bytes after enqueue.
@@ -103,6 +132,19 @@ impl CommitAck {
 }
 
 pub(super) trait AsyncFencedStore {
+    /// Dedicated non-authoring recovery lane, never promotion of an observer.
+    /// Legacy adapters refuse before I/O. The platform retains lock and candidate.
+    async fn begin_successor(&self, _namespace: Namespace, operation: OperationId)
+        -> StoreResult<SuccessorCandidate> {
+        Err(StoreError::ConfirmedNotWritten(operation, NotWritten::NotSubmitted))
+    }
+    /// Only the private recovery factory calls this after authenticating every
+    /// fixed candidate. Consumes the original snapshot, performs exact fence CAS
+    /// and unchanged-record readback, and never retries an uncertain attempt.
+    async fn acquire_successor(&self, _candidate: SuccessorCandidate, operation: OperationId)
+        -> StoreResult<LeaseGrant> {
+        Err(StoreError::ConfirmedNotWritten(operation, NotWritten::NotSubmitted))
+    }
     /// Requires absent ciphertext AND absent fence metadata. Orphaned initial
     /// state refuses; cancellation is never permission to regenerate a key.
     async fn acquire_create(

@@ -7,7 +7,7 @@ use crate::basicswap::{
 };
 use rand_core::{CryptoRng, Error as RngError, RngCore};
 use std::{collections::VecDeque, task::Waker};
-use store::{CommitAck, NotWritten, StoreResult};
+use store::{CommitAck, NotWritten, StoreResult, SuccessorCandidate};
 
 struct Rng {
     counter: u64,
@@ -82,6 +82,8 @@ impl LiveContext for Rc<Live> {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    BeginSuccessor,
+    AcquireSuccessor,
     Acquire,
     Load,
     Commit,
@@ -121,8 +123,11 @@ struct Command {
     id: OperationId,
     expected: Option<[u8; 32]>,
     next: Option<NextRecord>,
+    adapter: Option<[u8; 32]>,
+    successor: Option<SuccessorCandidate>,
 }
 enum Reply {
+    Successor(SuccessorCandidate),
     Grant(LeaseGrant),
     Loaded(Option<Vec<u8>>),
     Bytes(Vec<u8>),
@@ -135,10 +140,21 @@ struct Job {
     reply: Option<StoreResult<Reply>>,
     lost: bool,
 }
+struct PendingSuccessor {
+    adapter: [u8; 32],
+    operation: OperationId,
+    predecessor: [u8; 32],
+    released: bool,
+    digest: [u8; 32],
+}
 struct Backend {
     namespace: Option<Namespace>,
     fence: Option<[u8; 32]>,
     own_fence: Option<[u8; 32]>,
+    released_fence: Option<[u8; 32]>,
+    pending_successor: Option<PendingSuccessor>,
+    successor_attempted: bool,
+    successor_tokens: usize,
     record: Option<Vec<u8>>,
     revoked: bool,
     serial: u64,
@@ -154,6 +170,10 @@ impl Backend {
             namespace: None,
             fence: None,
             own_fence: None,
+            released_fence: None,
+            pending_successor: None,
+            successor_attempted: false,
+            successor_tokens: 0,
             record: None,
             revoked: false,
             serial: 0,
@@ -165,13 +185,56 @@ impl Backend {
         }
     }
     fn matches(&self, c: &Command) -> bool {
-        self.namespace == Some(c.namespace) && self.fence == c.fence && self.fence.is_some()
+        self.namespace == Some(c.namespace) && self.fence == c.fence && self.fence.is_some() && self.own_fence == c.fence
     }
     fn apply(&mut self, c: &mut Command) -> StoreResult<Reply> {
         match c.kind {
+            Kind::BeginSuccessor => {
+                if self.namespace != Some(c.namespace) || self.own_fence.is_some()
+                    || self.successor_attempted || self.unterminal() {
+                    return Err(StoreError::Conflict);
+                }
+                let predecessor = self.fence.or(self.released_fence).ok_or(StoreError::Conflict)?;
+                let bytes = self.record.clone().ok_or(StoreError::Conflict)?;
+                let adapter = c.adapter.ok_or(StoreError::Conflict)?;
+                let released = self.fence.is_none();
+                let candidate = SuccessorCandidate::from_adapter(adapter, c.id, c.namespace,
+                    predecessor, released, bytes).ok_or(StoreError::Conflict)?;
+                self.pending_successor = Some(PendingSuccessor { adapter, operation: c.id, predecessor,
+                    released, digest: candidate.digest() });
+                self.successor_attempted = true;
+                self.revoked = false;
+                Ok(Reply::Successor(candidate))
+            }
+            Kind::AcquireSuccessor => {
+                let candidate = c.successor.take().ok_or(StoreError::Conflict)?;
+                let pending = self.pending_successor.take().ok_or(StoreError::Conflict)?;
+                if !candidate.belongs_to(pending.adapter) || candidate.operation() != pending.operation
+                    || candidate.namespace() != c.namespace || candidate.predecessor_fence() != pending.predecessor
+                    || candidate.predecessor_released() != pending.released || candidate.digest() != pending.digest
+                    || self.namespace != Some(c.namespace) || self.own_fence.is_some()
+                    || self.fence.or(self.released_fence) != Some(pending.predecessor)
+                    || self.fence.is_none() != pending.released
+                    || self.record.as_deref() != Some(candidate.ciphertext()) {
+                    return Err(StoreError::Conflict);
+                }
+                if self.fault == Fault::Abort {
+                    return Err(StoreError::ConfirmedNotWritten(c.id, NotWritten::TerminalAbort));
+                }
+                // Deterministic synthetic coordination token, not a production nonce source.
+                let mut input = b"fixture-successor-fence/v1".to_vec();
+                input.extend_from_slice(&pending.predecessor); input.extend_from_slice(&c.id.0.to_be_bytes());
+                let fence = hash(&input);
+                if fence == pending.predecessor { return Err(StoreError::Conflict); }
+                self.successor_tokens += 1;
+                self.fence = Some(fence); self.released_fence = None; self.own_fence = Some(fence);
+                if self.fault == Fault::UnknownAfterCommit { return Err(StoreError::OutcomeUnknown(c.id)); }
+                Ok(Reply::Grant(LeaseGrant::from_platform(c.namespace, fence).expect("actual model fence")))
+            }
             Kind::Acquire => {
                 if self.namespace.is_some()
                     || self.fence.is_some()
+                    || self.released_fence.is_some()
                     || self.record.is_some()
                     || self.revoked
                 {
@@ -248,11 +311,9 @@ impl Backend {
                         NotWritten::TerminalAbort,
                     ));
                 }
-                // The fake adapter retains the actual grant independently. A new
-                // grant here constructs only a simulated terminal acknowledgement.
-                let mut grant =
-                    LeaseGrant::issue(c.namespace, &mut Rng::new(Rc::new(Cell::new(0))))
-                        .expect("fixture fence");
+                // The terminal ACK binds the actual current fence, including a successor.
+                let mut grant = LeaseGrant::from_platform(c.namespace, c.fence.expect("checked current fence"))
+                    .expect("actual fixture fence");
                 if self.fault == Fault::WrongFenceAck {
                     let mut rng = Rng::new(Rc::new(Cell::new(0)));
                     rng.next_u32();
@@ -334,18 +395,18 @@ impl FakeStore {
     async fn request(&self, c: Command) -> StoreResult<Reply> {
         let serial = {
             let mut b = self.0.borrow_mut();
-            if c.kind == Kind::Commit && b.fault == Fault::NotSubmitted {
+            if matches!(c.kind, Kind::Commit | Kind::AcquireSuccessor) && b.fault == Fault::NotSubmitted {
                 return Err(StoreError::ConfirmedNotWritten(
                     c.id,
                     NotWritten::NotSubmitted,
                 ));
             }
-            if b.revoked && c.kind != Kind::Observe {
+            if b.revoked && !matches!(c.kind, Kind::Observe | Kind::BeginSuccessor) {
                 return Err(StoreError::LeaseLost);
             }
             b.serial += 1;
             let serial = b.serial;
-            let lost = c.kind == Kind::Commit && b.fault == Fault::LostReply;
+            let lost = matches!(c.kind, Kind::Commit | Kind::AcquireSuccessor) && b.fault == Fault::LostReply;
             b.trace.push((c.kind, Phase::Queued));
             b.jobs.push_back(Job {
                 serial,
@@ -371,9 +432,34 @@ fn command(kind: Kind, namespace: Namespace, fence: Option<[u8; 32]>, id: Operat
         id,
         expected: None,
         next: None,
+        adapter: None,
+        successor: None,
     }
 }
 impl AsyncFencedStore for FakeStore {
+    async fn begin_successor(&self, n: Namespace, id: OperationId) -> StoreResult<SuccessorCandidate> {
+        let mut c = command(Kind::BeginSuccessor, n, None, id);
+        // Identity of this live model backend, never a persisted authority label.
+        c.adapter = Some(hash(&(Rc::as_ptr(&self.0) as usize).to_ne_bytes()));
+        match self.request(c).await? {
+            Reply::Successor(candidate) => Ok(candidate),
+            _ => unreachable!(),
+        }
+    }
+    async fn acquire_successor(&self, candidate: SuccessorCandidate, id: OperationId) -> StoreResult<LeaseGrant> {
+        if !candidate.belongs_to(hash(&(Rc::as_ptr(&self.0) as usize).to_ne_bytes())) {
+            return Err(StoreError::ConfirmedNotWritten(id, NotWritten::NotSubmitted));
+        }
+        let expected = candidate.ciphertext().to_vec();
+        let mut c = command(Kind::AcquireSuccessor, candidate.namespace(), None, id);
+        c.successor = Some(candidate);
+        let grant = match self.request(c).await? { Reply::Grant(grant) => grant, _ => unreachable!() };
+        if self.readback_under_grant(&grant, id).await? != expected {
+            return Err(StoreError::OutcomeUnknown(id));
+        }
+        self.check_live(&grant)?;
+        Ok(grant)
+    }
     async fn acquire_create(&self, n: Namespace, id: OperationId) -> StoreResult<LeaseGrant> {
         match self.request(command(Kind::Acquire, n, None, id)).await? {
             Reply::Grant(g) => Ok(g),
@@ -426,7 +512,7 @@ impl AsyncFencedStore for FakeStore {
     fn check_live(&self, g: &LeaseGrant) -> StoreResult<()> {
         let mut b = self.0.borrow_mut();
         b.live_checks += 1;
-        if b.revoked || b.namespace != Some(g.namespace()) || b.fence != Some(g.fence()) {
+        if b.revoked || b.namespace != Some(g.namespace()) || b.fence != Some(g.fence()) || b.own_fence != Some(g.fence()) {
             Err(StoreError::LeaseLost)
         } else {
             Ok(())
@@ -442,6 +528,7 @@ impl AsyncFencedStore for FakeStore {
                 return Poll::Pending;
             }
             if b.fence == b.own_fence {
+                b.released_fence = b.fence.or(b.released_fence);
                 b.fence = None;
             }
             b.own_fence = None;
@@ -1049,3 +1136,82 @@ pub(super) mod owned_leader_preparation;
 #[cfg(all(test,feature = "basicswap-owned-follower"))]
 #[path = "owned_follower_fixture.rs"]
 mod owned_follower;
+
+#[cfg(test)]
+mod successor_tests {
+    use super::*;
+    fn initial() -> (Harness, FakeStore, LeaseGrant, Vec<u8>) {
+        let h = Harness::ordinary();
+        let store = FakeStore(Rc::clone(&h.backend));
+        let grant = drive(&h, store.acquire_create(Namespace([9; 32]), OperationId(1))).unwrap();
+        let record = vec![6; 64];
+        let ack = drive(&h, store.compare_replace(&grant, OperationId(2), None,
+            NextRecord::new(record.clone()).unwrap())).unwrap();
+        assert!(ack.matches(&grant, OperationId(2), hash(&record)));
+        store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+        (h, store, grant, record)
+    }
+    #[test]
+    fn successor_exact_pair_and_current_fence_ack() {
+        let (h, store, old, record) = initial();
+        let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+        assert_eq!(candidate.ciphertext(), record); assert!(candidate.predecessor_released());
+        assert_eq!(h.backend.borrow().successor_tokens, 0);
+        let grant = drive(&h, store.acquire_successor(candidate, OperationId(4))).unwrap();
+        assert_ne!(grant.fence(), old.fence()); assert_eq!(h.backend.borrow().record.as_ref(), Some(&record));
+        assert!(matches!(store.check_live(&old), Err(StoreError::LeaseLost)));
+        let next = vec![8; 64];
+        let ack = drive(&h, store.compare_replace(&grant, OperationId(5), Some(hash(&record)),
+            NextRecord::new(next.clone()).unwrap())).unwrap();
+        assert!(ack.matches(&grant, OperationId(5), hash(&next)), "successor CAS ACK must bind the actual new fence");
+        assert!(!ack.matches(&old, OperationId(5), hash(&next)));
+        store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+    }
+    #[test]
+    fn successor_changed_pair_refuses_without_token() {
+        for change_record in [false, true] {
+            let (h, store, old, _) = initial();
+            let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+            if change_record { h.backend.borrow_mut().record = Some(vec![19; 64]); }
+            else { h.backend.borrow_mut().released_fence = Some([11; 32]); }
+            assert!(drive(&h, store.acquire_successor(candidate, OperationId(4))).is_err());
+            assert_eq!(h.backend.borrow().successor_tokens, 0);
+            assert!(drive(&h, store.begin_successor(old.namespace(), OperationId(5))).is_err());
+            store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+        }
+    }
+    #[test]
+    fn successor_unknown_and_bad_readback_never_rearm() {
+        for fault in [Fault::UnknownAfterCommit, Fault::TamperReadback] {
+            let (h, store, old, record) = initial();
+            let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+            h.backend.borrow_mut().fault = fault;
+            assert!(matches!(drive(&h, store.acquire_successor(candidate, OperationId(4))), Err(StoreError::OutcomeUnknown(_))));
+            assert_eq!(h.backend.borrow().successor_tokens, 1);
+            assert_eq!(h.backend.borrow().record.as_ref(), Some(&record));
+            h.backend.borrow_mut().fault = Fault::None;
+            assert!(drive(&h, store.begin_successor(old.namespace(), OperationId(5))).is_err());
+            assert_eq!(h.backend.borrow().successor_tokens, 1);
+            store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+        }
+    }
+    #[test]
+    fn successor_dropped_reply_retains_terminal_obligation() {
+        let (h, store, old, record) = initial();
+        let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+        h.backend.borrow_mut().fault = Fault::LostReply;
+        let mut pending = Box::pin(store.acquire_successor(candidate, OperationId(4)));
+        assert!(poll(pending.as_mut()).is_pending());
+        h.backend.borrow_mut().advance();
+        assert!(poll(pending.as_mut()).is_pending());
+        assert_eq!(h.backend.borrow().successor_tokens, 1);
+        let mut cleanup = Box::pin(store.quiesce_and_release());
+        assert!(poll(cleanup.as_mut()).is_pending(), "an applied effect is not terminal");
+        h.backend.borrow_mut().advance();
+        assert!(poll(cleanup.as_mut()).is_ready());
+        assert!(poll(pending.as_mut()).is_pending());drop(pending);drop(cleanup);
+        assert_eq!(h.backend.borrow().record.as_ref(), Some(&record));
+        assert_eq!(h.backend.borrow().successor_tokens, 1);
+        assert!(h.backend.borrow().own_fence.is_none());
+    }
+}
