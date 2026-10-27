@@ -15,7 +15,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
   <h2>Restore a WOW for LTC swap</h2>
-  <p>Open the encrypted recovery file using the original wallet in its existing browser profile or desktop data directory. The three local recovery records must still be present. A copied file alone cannot restore a lost profile.</p>
+  <p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. The file alone cannot recover a lost profile.</p>
   {!props.available&&<p role="status">Follower recovery is unavailable in this build.</p>}
   {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.busy||props.activeSession}
    onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
