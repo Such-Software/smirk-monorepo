@@ -1,0 +1,48 @@
+/** Recovery presentation carries public metadata and explicit choices only. */
+import {useState} from 'preact/hooks';
+import {Button} from '@smirk/ui';
+import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
+import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+export interface NativeFollowerRecoveryPanelProps {
+ readonly available:boolean;readonly busy:boolean;readonly activeSession:boolean;readonly view:NativeFollowerRecoveryView|null;
+ readonly relays:readonly string[];readonly onOpen:(file:File)=>void;readonly onAction:(action:FollowerEconomicAction,digest32?:string)=>void;
+ readonly onMessage:(text:string)=>void;readonly onScan:()=>void;readonly onResume:()=>void;readonly onClose:()=>void;
+}
+export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
+ const [text,setText]=useState('');const view=props.view;
+ const live=props.available&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
+ const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
+  onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
+ return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
+  <h2>Restore a WOW for LTC swap</h2>
+  <p>Open the encrypted recovery file using the original wallet in its existing browser profile or desktop data directory. The three local recovery records must still be present. A copied file alone cannot restore a lost profile.</p>
+  {!props.available&&<p role="status">Follower recovery is unavailable in this build.</p>}
+  {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.busy||props.activeSession}
+   onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
+  {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
+  {view&&<>
+   <p role="status">Recovery: {view.phase}. {view.busy?'Action pending.':''}</p>
+   <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
+   {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
+   {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
+   <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
+    <p role="status">Release scan: {view.messageScan}.</p><p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 30 seconds.</p>
+    <Button testid="native-saved-scan" disabled={!live||view.listening||!props.relays.length} onClick={()=>{if(live&&!view.listening&&props.relays.length)props.onScan();}}>Scan selected relays for release messages</Button>
+    <label>Paste an encrypted maker release event<textarea data-testid="native-saved-message" maxLength={73728} value={text} disabled={!live}
+     onInput={event=>{if(live)setText(event.currentTarget.value);}} style={{display:'block',width:'100%',boxSizing:'border-box'}}/></label>
+    <Button testid="native-saved-add" disabled={!live||!text.trim()} onClick={()=>{if(live&&text.trim()){props.onMessage(text);setText('');}}}>Add unverified message</Button>
+    {view.messages.map((message,index)=><div key={message.digest32}><p>Unverified candidate {index+1}.</p>{action('prepare-claim','Verify release and prepare LTC claim',true,message.digest32)}</div>)}
+   </details>
+   {action('dispatch-claim','Review and broadcast retained LTC claim')}
+   <details><summary>Refund and recovery</summary><p>Preparation verifies current chain conditions. Each broadcast requires separate approval. These controls cannot fund a new swap.</p>
+    {action('prepare-swipe','Check LTC refund conditions')}
+    {action('dispatch-swipe','Review and broadcast retained LTC recovery')}
+    {action('prepare-sweep','Check WOW refund conditions')}
+    {action('sign-sweep','Review and sign retained WOW recovery')}
+    {action('dispatch-wow-sweep','Review and broadcast retained WOW recovery')}
+   </details>
+   {view.effect&&<p role="status">{view.effect.kind}: {view.effect.outcome}. Transaction {view.effect.localId}. Submission is not confirmation. An unknown response does not authorize a replacement transaction.</p>}
+   <Button testid="native-saved-close" variant="secondary" disabled={props.busy||view.busy} onClick={()=>{if(!props.busy&&!view.busy)props.onClose();}}>Close recovery session</Button>
+  </>}
+ </section>;
+}

@@ -2887,6 +2887,14 @@ function App() {
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow()))throw Error('The wallet changed before relay discovery.');
                 await manager.scanOffers(selected,signal);
               },
+              followerRecoveryAvailable:readNativeSwapSourcePolicy().followerRecovery==='available',
+              onOpenFollowerRecovery:async(file,signal)=>{
+                signal.throwIfAborted();const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
+                const current=()=>{signal.throwIfAborted();if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before recovery opened.');};
+                const originalRoute=await router.get();current();if(originalRoute.current!=='swap/native/saved')throw Error('The saved swap view changed.');
+                const manager=await ensureNativeManager();current();const route=await router.get();current();if(route.current!==originalRoute.current)throw Error('The saved swap view changed.');
+                await manager.openFollowerRecoveryFile(file,signal);
+              },
               onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },
             }} />,
           inbox: (

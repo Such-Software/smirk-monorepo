@@ -18,10 +18,10 @@ const flush = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
 let root: MiniElement, restore: () => void, store: SessionStateStore, router: RouteController;
 const hash = (n: number) => n.toString(16).padStart(64, '0');
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
-const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
+const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, followerRecoveryAvailable:false,onOpenFollowerRecovery:async()=>{},takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
- const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,takerAvailability:'unavailable',offers:[],offerScan:'idle', maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
+ const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,followerRecovery:null,takerAvailability:'unavailable',offers:[],offerScan:'idle', maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
  return { manager, calls, view };
 }
@@ -154,4 +154,27 @@ test('first explicit scan survives acquisition of its manager in the same wallet
  const props={...base(),availability:{state:'ready' as const},takerAuthoringAvailable:true,onScanOffers:async(_relays:readonly string[],signal:AbortSignal)=>{observed=signal;await pending;signal.throwIfAborted();}};
  show(props);await flush();click(byTestId(root,'native-taker-scan')!);await flush();assert.ok(observed&&!observed.aborted);
  const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available'});show({...props,manager:actual.manager});await flush();assert.equal(observed.aborted,false);release();await flush();
+});
+
+test('Saved recovery stays local on mount and a forced disabled file input cannot open custody',async()=>{
+ await router.navigate('swap/native/saved');let opens=0;show({...base(),onOpenFollowerRecovery:async()=>{opens++;}});await flush();
+ const file=byTestId(root,'native-saved-open')!;assert(file);assert(isDisabled(file));
+ const synthetic=new File([new Uint8Array(40)],'synthetic-recovery.bin');Object.assign(file,{files:[synthetic]});file.removeAttribute('disabled');
+ for(const listener of file.listeners.get('change')??[])listener.call(file,{type:'change',currentTarget:file,target:file,defaultPrevented:false,preventDefault(){},stopPropagation(){}});
+ await flush();assert.equal(opens,0);
+});
+test('Saved opens only the explicitly selected file and cancels pending custody acquisition on route exit',async()=>{
+ await router.navigate('swap/native/saved');const selected=new File([new Uint8Array(40)],'synthetic-recovery.bin');let signal:AbortSignal|undefined,opens=0;
+ show({...base(),availability:{state:'ready'},followerRecoveryAvailable:true,onOpenFollowerRecovery:async(file,cancel)=>{assert.equal(file,selected);signal=cancel;opens++;}});await flush();
+ assert.equal(opens,0);const file=byTestId(root,'native-saved-open')!;assert(!isDisabled(file));Object.assign(file,{files:[selected]});
+ for(const listener of file.listeners.get('change')??[])listener.call(file,{type:'change',currentTarget:file,target:file,defaultPrevented:false,preventDefault(){},stopPropagation(){}});
+ await flush();assert.equal(opens,1);assert(signal&&!signal.aborted);click(buttonsByText(root,/^Browse$/)[0]!);await flush();assert(signal.aborted);
+});
+test('Saved recovery cannot use an old wallet action after manager replacement',async()=>{
+ await router.navigate('swap/native/saved');const first=presentation('first'),second=presentation('second');
+ const recovery={closed:false,busy:false,foregroundSuspended:false,phase:'restored',metadata:{signedDeposit:{transaction32:hash(50)}},effect:null,messages:[],listening:false};
+ Object.assign(first.view,{maker:null,followerRecovery:recovery});Object.assign(second.view,{maker:null,followerRecovery:recovery});
+ Object.assign(first.manager,{requestFollowerRecovery(){first.calls.push('claim');}});Object.assign(second.manager,{requestFollowerRecovery(){second.calls.push('claim');}});
+ show({...base(),manager:first.manager,availability:{state:'ready'},followerRecoveryAvailable:true});await flush();const old=byTestId(root,'native-saved-dispatch-claim')!;assert(old);
+ show({...base(),manager:second.manager,availability:{state:'ready'},followerRecoveryAvailable:true});await flush();click(old);await flush();assert(!first.calls.includes('claim'));assert(!second.calls.includes('claim'));
 });

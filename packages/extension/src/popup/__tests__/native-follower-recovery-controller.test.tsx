@@ -1,0 +1,57 @@
+/** Actual controller body with modeled wallet/native ports. This does not prove native cryptography. */
+import {beforeEach,afterEach,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import ts from 'typescript';
+import {h,Fragment,render} from 'preact';
+import {NativeSwapForeground} from '../native-swap-foreground';
+import {nativeFollowerRecoveryMetadata} from '../../../../core/dist/swaps/basicswap/follower-backup.js';
+import {sha256} from '@noble/hashes/sha256';
+import {bytesToHex} from '@noble/hashes/utils';
+import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
+import type {NativeFollowerRecoveryController} from '../native-follower-recovery-controller';
+const flush=()=>new Promise<void>(yes=>setImmediate(yes));
+function deferred(){let resolve!:()=>void,reject!:(error:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
+let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
+beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body');Object.defineProperty(document,'body',{configurable:true,value:body});Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>true});});
+afterEach(()=>{render(null,body as unknown as Element);restore();});
+const hash=(n:number)=>n.toString(16).padStart(64,'0');
+function metadata(){return nativeFollowerRecoveryMetadata({schema:1,kind:'follower-recovery',wallet32:hash(1),session32:hash(2),graph32:hash(3),source32:hash(4),artifact32:hash(5),v4Digest32:hash(6),v4Revision:'1',msg4Receipt32:hash(7),baseCapsuleDigest32:hash(8),checkpointDigest32:hash(9),revision:'1',policyDigest32:hash(10),watchReceiptDigest32:hash(11),targetDigest32:hash(12),originalLtcProof32:hash(13),c1:{operation32:hash(14),planDigest32:hash(15),purposeDigest32:hash(16)},signedDeposit:{transaction32:hash(17),wireDigest32:hash(18)}});}
+async function fixture(){
+ const text=await readFile(new URL('../native-follower-recovery-controller.tsx',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('controller.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const statements=tree.statements.filter(node=>!ts.isImportDeclaration(node)&&!ts.isInterfaceDeclaration(node));
+ const source=statements.map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
+ const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
+ const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
+ let available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
+ let scope:any,actionScope:any,resultOverride:any,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
+ const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
+ const env={h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,
+  readNativeSwapSourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
+  walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;}},
+  async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
+  captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
+  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();
+   const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
+  },
+  async authorizeOperation(){calls.push('authorize');await auth?.promise;},
+  nativeMakerRelaySelection:(urls:any)=>{if(!urls.length)throw Error('No relay');return urls;},
+  NativeMakerRelay:class{done=deferred();closed=false;constructor(){calls.push('relay');relayDone=this.done;}listen(){calls.push('listen');relayHook?.();return {done:this.done.promise.then(()=>'closed'),close:async()=>{calls.push('listener-close');this.done.resolve();}};}async close(){calls.push('relay-close');this.closed=true;this.done.resolve();}},
+ };
+ const Constructor=new Function(...Object.keys(env),code+';return NativeFollowerRecoveryController;')(...Object.values(env)) as typeof NativeFollowerRecoveryController;
+ return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
+  disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;}};
+}
+async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
+test('opening uses the fixed wallet codec and restore host without network, signing or funding',async()=>{const f=await fixture(),controller=await f.open();assert.deepEqual(f.calls,['codec','restore']);assert.equal(controller.view().phase,'restored');assert.equal((controller as any).fund,undefined);await assert.rejects(controller.request('fund-wow' as any));await controller.close();assert.deepEqual(f.calls.slice(-2),['native-close','codec-close']);});
+test('default-closed recovery refuses before codec or native loading',async()=>{const f=await fixture();f.disabled();await assert.rejects(f.open(),/unavailable/);assert.deepEqual(f.calls,[]);});
+test('close retains a late restore result and joins actual native retirement',async()=>{const f=await fixture(),gate=f.holdOpen(),pending=f.open();await flush();f.lock();await flush();assert(!f.calls.includes('native-close'));gate.resolve();await assert.rejects(pending);assert(f.calls.includes('native-close'));assert.equal(f.calls.filter(call=>call==='codec-close').length,1);});
+test('release messages remain bounded unverified data until an explicit approved native action',async()=>{const f=await fixture(),controller=await f.open();for(let n=0;n<8;n++)controller.addMessage(JSON.stringify({id:hash(30+n)}));assert.throws(()=>controller.addMessage(JSON.stringify({id:hash(50)})),/capacity/);assert.equal(controller.view().messages.length,8);assert(!f.calls.some(call=>call.startsWith('capture')));const digest=controller.view().messages[0]!.digest32,pending=controller.request('prepare-claim',digest);await approve();await pending;assert.equal(controller.view().phase,'claim-ready');const action=f.getAction();assert(action.deadline-Date.now()<=30000);assert(action.monotonicDeadline-performance.now()<=30000);assert.throws(()=>action.assertCurrent());await controller.close();});
+test('foreground suspension during password authorization prevents native execution',async()=>{const f=await fixture(),controller=await f.open(),gate=f.holdAuth(),pending=controller.request('prepare-swipe');await approve();await controller.suspendForeground();gate.resolve();await assert.rejects(pending);assert(!f.calls.includes('execute-prepare-swipe'));await controller.close();});
+test('close waits for an in-flight economic action and suppresses its late success',async()=>{const f=await fixture(),controller=await f.open(),gate=f.holdExecute(),pending=controller.request('prepare-swipe');await approve();let ended=false;const closing=controller.close().then(()=>{ended=true;});await flush();assert.equal(ended,false);gate.resolve();await assert.rejects(pending);await closing;assert.equal(controller.view().phase,'closed');});
+test('native result drift cannot be promoted to a prepared claim or broadcast success',async()=>{const f=await fixture(),controller=await f.open();f.override({signedDeposit:{transaction32:hash(90),wireDigest32:hash(18)}});const pending=controller.request('prepare-swipe'),rejected=assert.rejects(pending,/association/);await approve();await rejected;assert.equal(controller.view().effect,null);assert.equal(controller.view().closed,true);await controller.close();});
+test('unknown dispatch retains the exact preview identity and never reports confirmation',async()=>{const f=await fixture(),controller=await f.open();const pending=controller.request('dispatch-claim');await approve();await pending;assert.deepEqual(controller.view().effect,{kind:'claim',wireDigest32:hash(21),localId:hash(22),outcome:'unknown'});await controller.close();});
+test('relay acquisition during revocation remains owned and physically retired',async()=>{const f=await fixture(),controller=await f.open();f.relayHook(()=>f.lock());assert.throws(()=>controller.scanMessages(['wss://selected.invalid/']));await controller.close();assert(f.calls.includes('relay-close'));await Promise.allSettled(f.terminals);});
+
+test('failed release scan reports unknown and retains retirement failure instead of claiming an empty healthy scan',async()=>{const f=await fixture(),controller=await f.open();controller.scanMessages(['wss://selected.invalid/']);assert.equal(controller.view().messageScan,'listening');f.failRelay();await flush();assert.equal(controller.view().messageScan,'unknown');assert.equal(controller.view().listening,false);assert(f.calls.includes('relay-close'));await assert.rejects(controller.close(),/retirement/);});

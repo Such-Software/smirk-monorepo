@@ -12,6 +12,7 @@ export interface NativeSwapSourcePolicy {
   readonly funding: 'unavailable';
   readonly settlementPreparation:'available'|'unavailable';
   readonly settlementActions:readonly NativeSwapSettlementActionName[];
+  readonly followerRecovery:'available'|'unavailable';
   readonly historicalRecovery: 'available' | 'unavailable';
   readonly makerReason: 'product-unavailable' | 'installation-unavailable' | null;
 }
@@ -24,6 +25,7 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
     // Complete backup/restore, inventory, monitor and case admission are still missing.
     settlementActions:Object.freeze([]),
+    followerRecovery:productAvailable&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?'available':'unavailable',
     historicalRecovery: productAvailable ? 'available' : 'unavailable',
     makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
 }

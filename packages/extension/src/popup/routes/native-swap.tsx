@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
+import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
 import { NativeFollowerPanel } from '../native-follower-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
@@ -21,6 +22,8 @@ export interface NativeSwapRouteProps {
  readonly onLoadRecoveries: () => Promise<void>;
  readonly onInitialize: () => Promise<void>;
  readonly takerAuthoringAvailable:boolean;
+ readonly followerRecoveryAvailable:boolean;
+ readonly onOpenFollowerRecovery:(file:File,signal:AbortSignal)=>Promise<void>;
  readonly onScanOffers:(relays:readonly string[],signal:AbortSignal)=>Promise<void>;
  readonly onFullUnlock: (password: string) => Promise<void>;
  readonly onCancelUnlock: () => void;
@@ -125,10 +128,18 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onSettings={()=>{void navigate('settings');}} onUnlock={()=>setUnlocking(true)} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div>
+   <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready')} view={view?.followerRecovery??null} relays={props.draft.relays}
+    onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
+    onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
+    onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
+    onClose={()=>{if(view)report(invoke(manager=>manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}} />
+   {view?.taker&&<Button testid="native-close-taker" variant="secondary" disabled={view.busy||view.taker.busy} onClick={()=>{if(!view.busy&&!view.taker?.busy)report(invoke(manager=>manager.closeTaker({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>}
    <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={() => setUnlocking(true)}>Unlock fully to open a record</Button>}
    {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
-   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && view?.settlement.state !== 'ready'} openingReason={view?.maker || view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
+   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
     onRefresh={() => report(props.onLoadRecoveries)}
     onOpen={id => {
      if (props.availability.state === 'needs-persistent-window') { report(props.onOpenPersistent); return; }
