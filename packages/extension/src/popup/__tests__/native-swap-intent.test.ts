@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InMemoryStorage } from '@smirk/core';
-import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, readNativeSwapIntent, nativeSwapProposal, writeNativeSwapIntent, readNativeSwapHandoff } from '../native-swap-intent';
+import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, readNativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, writeNativeSwapIntent, readNativeSwapHandoff } from '../native-swap-intent';
 const now = 1800000000000;
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1.234', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
 const context = { fingerprint: 'public_wallet', backendUrl: 'https://backend.example.invalid/api/v1', apiStyle: 'namespaced', backendChosenAt: now - 1000 };
@@ -49,4 +49,14 @@ test('an interleaved old handoff read cannot erase a newly written public prefer
  set: actual.set.bind(actual), remove: async () => { throw Error('A public preference reader must not remove storage.'); }, subscribe: actual.subscribe.bind(actual) };
  const old = readNativeSwapHandoff(delayed, first); await reading; await writeNativeSwapIntent(actual, second, value, wall); release(); assert.ok(await old);
  const retained = await readNativeSwapHandoff(actual, second); assert.ok(retained); assert.equal(readNativeSwapIntent(retained, context, wall).fingerprint, context.fingerprint);
+});
+
+test('recovery-profile maker and follower deadlines overlap the unchanged native completion budget',()=>{
+ const expires=now+4*60*60*1000,maker=nativeSwapRecoveryProposal(draft(),now,expires);
+ const followerDeadline=Math.min(Math.floor(expires/1000),Math.floor(now/1000)+172800);
+ assert.ok(Math.min(Number(maker.deadline),followerDeadline)-Math.floor(now/1000)>11400);
+ assert.equal(maker.lock_value,'172800');assert.equal(Number(maker.deadline),Math.floor(expires/1000));
+ assert.equal(Number(nativeSwapProposal(draft(),now,expires).deadline),Math.floor(now/1000)+1800);
+ for(const expiry of [undefined,now+11400*1000,now+60*60*1000])assert.throws(()=>nativeSwapRecoveryProposal(draft(),now,expiry));
+ assert.equal(expires,now+4*60*60*1000);
 });

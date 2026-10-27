@@ -70,6 +70,10 @@ async function wallet() {
 test('normal manager construction and view subscriptions do not create an actor, enroll or dial out', async () => {
   const actual = await wallet(), manager = new module.NativeSwapSession(actual), first = manager.view();
   assert.equal(first.maker, null); assert.equal(first.availability.state, 'unavailable');
+  assert.equal(first.taker,null);assert.deepEqual(first.offers,[]);assert.equal(first.offerScan,'idle');assert.equal(first.takerAvailability,'unavailable');
+  await assert.rejects(manager.scanOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
+  await assert.rejects(manager.takeOffer('11'.repeat(32),'1',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
+  await assert.rejects(manager.requestTaker('broadcast-deposit',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   assert.equal(first.recoveries.state, 'not-loaded'); assert.equal(outbound, 0);
   const remove = manager.subscribe(() => {}); remove();
   const next = manager.subscribe(() => {}); assert.equal(manager.view().scopeKey, first.scopeKey); next();

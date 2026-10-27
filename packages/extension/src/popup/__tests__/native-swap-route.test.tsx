@@ -18,10 +18,10 @@ const flush = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
 let root: MiniElement, restore: () => void, store: SessionStateStore, router: RouteController;
 const hash = (n: number) => n.toString(16).padStart(64, '0');
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
-const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
+const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
- const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
+ const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,takerAvailability:'unavailable',offers:[],offerScan:'idle', maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
  return { manager, calls, view };
 }
@@ -121,4 +121,37 @@ test('both settlement routes preserve synchronous file gestures and reject detac
   const replacement=presentation('replacement');show({...props,manager:replacement.manager});await flush();inClick=true;click(old);inClick=false;
   assert.equal(first.calls.filter(value=>value==='file-save').length,1);assert(!replacement.calls.includes('file-save'));
  }
+});
+
+test('Browse connects only on explicit scan and detached scan callbacks cannot follow a replaced wallet',async()=>{
+ await router.navigate('swap/native/browse');let scans=0;
+ const first=presentation('first');Object.assign(first.view,{maker:null,takerAvailability:'available'});
+ const props={...base(),manager:first.manager,availability:{state:'ready' as const},takerAuthoringAvailable:true,onScanOffers:async()=>{scans++;}};
+ show(props);await flush();assert.equal(scans,0);const old=byTestId(root,'native-taker-scan')!;assert.ok(old,root.textContent);click(old);await flush();assert.equal(scans,1);
+ const next=presentation('next');Object.assign(next.view,{maker:null,takerAvailability:'available'});render(null,root as unknown as Element);show({...props,manager:next.manager});await flush();click(old);await flush();assert.equal(scans,1);
+});
+test('Signed backup gate rejects a forced deposit broadcast click',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'deposit-signed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'base',signedDeposit:{operation32:hash(1),txid32:hash(2),feeAtoms:'1'},depositOutcome:'none',economic:null}});
+ Object.assign(actual.manager,{requestTaker:async()=>{actual.calls.push('fund');}});show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
+ const button=byTestId(root,'native-taker-broadcast-deposit')!;assert.ok(isDisabled(button));button.removeAttribute('disabled');click(button);await flush();assert.ok(!actual.calls.includes('fund'));
+});
+test('taker file save enters the manager on the original click stack',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'deposit-signed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'save',platform:'browser'},backupVersion:'none',signedDeposit:{operation32:hash(1),txid32:hash(2),feeAtoms:'1'},depositOutcome:'none',economic:null}});
+ Object.assign(actual.manager,{takerFileGesture:async()=>{actual.calls.push('save-file');}});show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
+ click(byTestId(root,'native-taker-save')!);assert.ok(actual.calls.includes('save-file'));await flush();
+});
+
+test('leaving Browse aborts a pending explicit discovery request',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available'});
+ let observed:AbortSignal|undefined,release!:()=>void;const pending=new Promise<void>(yes=>{release=yes;});
+ const props={...base(),manager:actual.manager,availability:{state:'ready' as const},takerAuthoringAvailable:true,onScanOffers:async(_relays:readonly string[],signal:AbortSignal)=>{observed=signal;await pending;signal.throwIfAborted();}};
+ show(props);await flush();click(byTestId(root,'native-taker-scan')!);await flush();assert.ok(observed&&!observed.aborted);
+ click(buttonsByText(root,/^My offers$/)[0]!);assert.equal(observed.aborted,true);release();await flush();
+});
+
+test('first explicit scan survives acquisition of its manager in the same wallet and backend',async()=>{
+ await router.navigate('swap/native/browse');let observed:AbortSignal|undefined,release!:()=>void;const pending=new Promise<void>(yes=>{release=yes;});
+ const props={...base(),availability:{state:'ready' as const},takerAuthoringAvailable:true,onScanOffers:async(_relays:readonly string[],signal:AbortSignal)=>{observed=signal;await pending;signal.throwIfAborted();}};
+ show(props);await flush();click(byTestId(root,'native-taker-scan')!);await flush();assert.ok(observed&&!observed.aborted);
+ const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available'});show({...props,manager:actual.manager});await flush();assert.equal(observed.aborted,false);release();await flush();
 });

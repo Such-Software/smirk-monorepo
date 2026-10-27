@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
+import { NativeFollowerPanel } from '../native-follower-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
-import { nativeSwapProposal, type NativeSwapDraft } from '../native-swap-intent';
+import { nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
@@ -19,6 +20,8 @@ export interface NativeSwapRouteProps {
  readonly onDraftPatch: (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => void;
  readonly onLoadRecoveries: () => Promise<void>;
  readonly onInitialize: () => Promise<void>;
+ readonly takerAuthoringAvailable:boolean;
+ readonly onScanOffers:(relays:readonly string[],signal:AbortSignal)=>Promise<void>;
  readonly onFullUnlock: (password: string) => Promise<void>;
  readonly onCancelUnlock: () => void;
  readonly onOpenPersistent: () => Promise<void>;
@@ -28,9 +31,12 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const { route, navigate } = useRoute();
  const [snapshot, setSnapshot] = useState<{ manager: NativeSwapSession | null; view: NativeSwapSessionView | null }>(() => ({ manager: props.manager, view: props.manager?.view() ?? null }));
  const latest = useRef(props); latest.current = props;
- const alive = useRef(true);
+ const alive = useRef(true),scanAbort=useRef<AbortController|null>(null);
+ const cancelScan=()=>{scanAbort.current?.abort();scanAbort.current=null;};
+ useLayoutEffect(()=>{cancelScan();return cancelScan;},[route.current,props.draftScope?.fingerprint,props.draftScope?.backendUrl,props.draftScope?.apiStyle,props.draftScope?.apiEpoch]);
+ const previousScanManager=useRef(props.manager);useLayoutEffect(()=>{const previous=previousScanManager.current;previousScanManager.current=props.manager;if(previous&&previous!==props.manager)cancelScan();},[props.manager]);
  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
- const [sweepFee,setSweepFee]=useState(''),[wowTransaction,setWowTransaction]=useState('');
+ const [sweepFee,setSweepFee]=useState(''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState('');
  const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
  useEffect(() => {
   const manager = props.manager; setSnapshot({ manager, view: manager?.view() ?? null });
@@ -54,7 +60,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    if (alive.current && latest.current === captured) setMessage(error instanceof Error ? error.message : 'The action did not complete. Its outcome is unknown.');
   });
  };
- const closeView = () => { props.onCancelUnlock(); void navigate('swap'); };
+ const closeView = () => { cancelScan();props.onCancelUnlock(); void navigate('swap'); };
  const sourcePolicy={settlementPreparation:view?.settlementPreparation??'unavailable',settlementActions:view?.settlementActions??[]};
  const settlementRequest=(request:Parameters<NativeSwapSession['requestSettlement']>[0])=>{
   if(!view||view.settlement.state!=='ready')return Promise.reject(Error('The settlement view changed.'));
@@ -66,7 +72,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
 
  const availability = props.availability.state === 'ready' && view ? view.availability : props.availability;
  let preview: ReturnType<typeof nativeSwapProposal> | null = null, draftError: string | null = null;
- try { preview = nativeSwapProposal(props.draft, Date.now(), props.walletExpiryMs); }
+ try { preview = props.takerAuthoringAvailable?nativeSwapRecoveryProposal(props.draft,Date.now(),props.walletExpiryMs):nativeSwapProposal(props.draft, Date.now(), props.walletExpiryMs); }
  catch (error) { draftError = error instanceof Error ? error.message : 'Review the public offer terms.'; }
  const proposal = view?.proposal ?? preview;
  const terms = proposal ? [
@@ -103,13 +109,21 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  return <section data-testid="native-swap-route" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
   <h1>Peer-to-peer swaps</h1>
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-   {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}
+   {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}
   </nav>
   {message && <p role="alert">{message}</p>}
   {unlocking ? <div data-testid="native-full-unlock"><p>A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.</p>
    <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await props.onFullUnlock(password); if (!alive.current) return; setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
    <Button variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); }}>Cancel full unlock</Button>
-  </div> : section === 'browse' ? <div><h2>Browse peer offers</h2><p>Taker browsing is unavailable in this build. No relay discovery was attempted.</p><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
+  </div> : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+   canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
+   onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
+   onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
+   onTake={digest=>{const value=parseAmount('wow',takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
+   onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
+   onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
+   onSettings={()=>{void navigate('settings');}} onUnlock={()=>setUnlocking(true)} onPersistent={()=>report(props.onOpenPersistent)}
+  /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div>
    <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={() => setUnlocking(true)}>Unlock fully to open a record</Button>}
@@ -135,7 +149,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
       style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0 }} />
     </label>
     {draftError && <p role="status">{draftError}</p>}
-    <p>The local authoring deadline is at most 30 minutes and never exceeds the captured wallet unlock. It must leave the offer lifetime plus 120 seconds before initialization. Consent delays may make a later action expire.</p>
+    <p>The local authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the captured wallet unlock. {props.takerAuthoringAvailable?'The recovery profile also requires more than three hours and ten minutes remaining. ':''}It must leave the offer lifetime plus 120 seconds before initialization. Consent delays may make a later action expire.</p>
    </div>}
    <NativeSwapMaker scopeKey={view?.scopeKey ?? 'native-public-draft'} revision={view?.revision ?? 0} availability={availability} view={view?.maker ?? null}
     terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />

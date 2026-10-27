@@ -51,6 +51,14 @@ export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendL
  lockSeconds: '172800', feeLtc: '', feeWow: '', relays: Object.freeze([]) });
 /** Public terms only; native authoring independently validates every field and clock. */
 export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, walletExpiryMs?: number): OwnedJournalProposal {
+ return proposalWithWindow(draft,nowMs,walletExpiryMs,1800,0);
+}
+/** Explicit recovery-profile terms retain enough time for both original native roles. */
+export function nativeSwapRecoveryProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal {
+ if(walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
+ return proposalWithWindow(draft,nowMs,walletExpiryMs,14400,11400);
+}
+function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined,maximumSeconds:number,completionSeconds:number):OwnedJournalProposal {
  const checked = nativeSwapDraft(draft);
  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || (walletExpiryMs !== undefined && !Number.isSafeInteger(walletExpiryMs))) throw Error('Wallet authoring deadline is unavailable.');
  const amountFrom = parseAmount('ltc', checked.sendLtc), amountTo = parseAmount('wow', checked.receiveWow), feeTo = parseAmount('wow', checked.feeWow);
@@ -61,7 +69,8 @@ export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, wallet
  if (amountFrom === null || amountFrom <= 100000n || amountFrom >= 1000000000000000n || amountTo === null || amountTo <= 100000000n || amountTo >= 1000000000000000000n
   || feeFrom === null || feeFrom <= 0n || feeFrom > 0xffffffffffffffffn || feeTo === null || feeTo <= 0n || feeTo > 0xffffffffffffffffn
   || lifetime < 600n || lifetime > 172800n || checked.lockSeconds !== '172800' || checked.relays.length === 0) throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
- const now = Math.floor(nowMs / 1000), deadline = Math.min(now + 1800, walletExpiryMs === undefined ? now + 1800 : Math.floor(walletExpiryMs / 1000));
+ const now = Math.floor(nowMs / 1000), deadline = Math.min(now + maximumSeconds, walletExpiryMs === undefined ? now + maximumSeconds : Math.floor(walletExpiryMs / 1000));
+ if(deadline-now<=completionSeconds)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
  if (BigInt(deadline - now) < lifetime + 120n) throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
  return Object.freeze({ protocol_version: '7', coin_from: '3', coin_to: '9', amount_from: amountFrom.toString(), amount_to: amountTo.toString(),
   min_bid_amount: amountFrom.toString(), time_valid: lifetime.toString(), lock_type: '2', lock_value: '172800', swap_type: '5',

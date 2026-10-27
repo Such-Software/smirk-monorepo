@@ -261,7 +261,7 @@ import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
 import { NativeSwapSession } from './native-swap-session';
 import { readNativeSwapSourcePolicy } from './native-swap-policy';
-import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
@@ -2867,11 +2867,26 @@ function App() {
               onDraftPatch: patchNativeDraft, onInitialize: async () => {
                 const wallet = nativeCurrentWallet(), owner = nativeOwnerNow();
                 if (ACTION_POPUP || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64) throw new Error('Open a persistent surface and unlock this wallet fully before initializing.');
-                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), proposal = nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
+                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), proposal = readNativeSwapSourcePolicy().takerAuthoring==='available'?nativeSwapRecoveryProposal(draft,Date.now(),wallet.sessionExpiresAtMs):nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
                 assertNativeDraft(captured);
                 if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
                 await manager.initializeMaker(proposal, draft.relays);
               }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
+              takerAuthoringAvailable:readNativeSwapSourcePolicy().takerAuthoring==='available',
+              onScanOffers:async(relays,signal)=>{
+                signal.throwIfAborted();
+                if(readNativeSwapSourcePolicy().takerAuthoring!=='available')throw Error('Taker discovery is unavailable in this build.');
+                const captured=captureNativeDraft(),wallet=nativeCurrentWallet(),owner=nativeOwnerNow();
+                const selected=nativeSwapDraft({...captured.snapshot.draft,relays}).relays;
+                if(JSON.stringify(selected)!==JSON.stringify(nativeSwapDraft(captured.snapshot.draft).relays))throw Error('The selected relay list changed. Review it again.');
+                assertNativeDraft(captured);const originalRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(originalRoute.current!=='swap/native/browse')throw Error('The offer browsing view changed.');
+                const manager=await ensureNativeManager();signal.throwIfAborted();assertNativeDraft(captured);
+                const currentRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(currentRoute.current!==originalRoute.current)throw Error('The offer browsing view changed.');
+                if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow()))throw Error('The wallet changed before relay discovery.');
+                await manager.scanOffers(selected,signal);
+              },
               onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },
             }} />,
           inbox: (

@@ -1,12 +1,14 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration } from '@smirk/internal/native-swap-product-config';
+import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './protocol-owner';
+import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';
-import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
 
 export interface NativeSwapSourcePolicy {
   readonly productAvailable: boolean;
   readonly makerAuthoring: 'available' | 'unavailable';
-  readonly takerAuthoring: 'unavailable';
+  readonly takerAuthoring: 'available' | 'unavailable';
   readonly funding: 'unavailable';
   readonly settlementPreparation:'available'|'unavailable';
   readonly settlementActions:readonly NativeSwapSettlementActionName[];
@@ -17,8 +19,9 @@ export interface NativeSwapSourcePolicy {
 export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const productAvailable = configuration.enabled;
   const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+  const taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED&&INITIAL_ACTIVE_FOLLOWER_ENABLED;
   return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
-    takerAuthoring: 'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
+    takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
     // Complete backup/restore, inventory, monitor and case admission are still missing.
     settlementActions:Object.freeze([]),
     historicalRecovery: productAvailable ? 'available' : 'unavailable',
