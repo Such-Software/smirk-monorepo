@@ -1,4 +1,5 @@
 /** Fixed original-maker entry. Build metadata and public export never grant funding. */
+import { readRecoveryNativeProduct } from '../../../scripts/lib/native-recovery-product.mjs';
 import { createHash } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { constants } from 'node:fs';
@@ -188,6 +189,11 @@ function pageRouteAllowed(url,method,saved,origin) {
   if(value.protocol==='chrome-extension:'&&'chrome-extension://'+value.host===origin)return !value.search&&value.pathname==='/' + decodeURIComponent(value.pathname.slice(1))&&saved.inventory.bytes.has(value.pathname.slice(1));
   const base=new URL(saved.policy.backend.url);if(value.origin!==base.origin||!value.pathname.startsWith(base.pathname+'/'))return false;
   if(method==='GET')return true;
+  if(saved.fundedSelected&&saved.recovery&&method==='POST'&&!value.search){
+   const route=value.pathname.slice(base.pathname.length),namespaced=saved.policy.backend.dialect==='namespaced';
+   if([namespaced?'/wallet/utxo/broadcast':'/wallet/broadcast',namespaced?'/wallet/lws/random_outs':'/wallet/lws/decoys',namespaced?'/wallet/lws/submit_tx':'/wallet/lws/submit'].includes(route))return true;
+   if(namespaced&&route==='/wallet/lws/wow_evidence')return true;
+  }
   if(saved.recovery&&method==='POST'&&['/wallet/lws/wow_watch','/wallet/utxo/ltc_evidence'].includes(value.pathname.slice(base.pathname.length)))return true;
   return method==='POST'&&['/auth/check-restore','/auth/nostr','/auth/refresh','/wallet/utxo/balance','/wallet/utxo/balance_multi','/wallet/utxo/utxos','/wallet/utxo/utxos_multi','/wallet/utxo/history','/wallet/utxo/history_multi','/wallet/utxo/fee','/wallet/balance','/wallet/utxos','/wallet/history','/wallet/fees','/wallet/heights','/wallet/lws/unspent_outs','/wallet/lws/unspent','/wallet/lws/balance','/wallet/lws/history'].includes(value.pathname.slice(base.pathname.length));
  }catch{return false;}
@@ -217,6 +223,7 @@ async function fixture(page,name) {
   try {
    if(action==='prepare'){module.prepareNativeFirstLeaderEntry();return {ok:true,value:module.nativeFirstLeaderView()};}
    if(action==='view')return {ok:true,value:module.nativeFirstLeaderView()};
+   if(action==='economic-view')return {ok:true,value:module.firstNativeLeaderEconomicView()};
    if(action==='ready-view')return {ok:true,value:module.firstNativeLeaderReadyView()};
    if(action==='export')return {ok:true,value:await module.exportNativeFirstLeaderCase()};
    if(action==='close'){await module.closeNativeFirstLeaderEntry();return {ok:true,value:null};}
@@ -228,7 +235,7 @@ async function fixture(page,name) {
  const accepted=closed(result,['ok','value'],'entry');need(accepted.ok===true,'entry');return accepted.value;
 }
 function entryView(input) {
- const v=closed(input,['schema','phase','busy','cause'],'entry');need(v.schema===1&&['not-started','ready-to-create','creating','ready-to-prepare','preparing','ready-to-publish','publishing','published','failed','closed',...READY_PHASES].includes(v.phase)&&typeof v.busy==='boolean'&&typeof v.cause==='string'&&/^[a-z][a-z_-]{0,63}$/.test(v.cause),'entry');return v;
+ const v=closed(input,['schema','phase','busy','cause'],'entry');need(v.schema===1&&['not-started','ready-to-create','creating','ready-to-prepare','preparing','ready-to-publish','publishing','published','failed','closed',...READY_PHASES,'economic-ready','economic-action-ready','economic-running'].includes(v.phase)&&typeof v.busy==='boolean'&&typeof v.cause==='string'&&/^[a-z][a-z_-]{0,63}$/.test(v.cause),'entry');return v;
 }
 function entryRefusal(view) {
  const error=new Refusal('entry');const saved=failures.get(error);saved.entryCause=view.cause;return error;
@@ -346,7 +353,9 @@ async function readyRecoveryBuild(value,policy,head){
  need(v.schema===1&&v.kind==='native-settlement-ready-archive-build'&&v.purpose==='ready-archive'&&v.sourceCommit===head&&v.extensionDirectory===join(dirname(value.recoveryBuild),'extension')&&hex(v.artifactDigest32),'artifact');
  const native=closed(v.nativeAdmission,['path','sha256'],'artifact');need(native.path===value.admission&&native.sha256===value.admissionSha256,'artifact');
  closed(v.product,['schema','selector','bindingsVersion','buildSourceCommit','admissionSha256','sourceManifestSha256','qualificationSha256','moduleSha256','wasmSha256','wasmBytes'],'artifact');closed(v.wallet,['javascriptDigest32','wasmDigest32'],'artifact');
- need(v.product.schema===1&&v.product.selector==='browser-funded-leader,browser-owned-follower'&&v.product.bindingsVersion==='0.2.121'&&v.product.admissionSha256===value.admissionSha256&&hex(v.product.qualificationSha256)&&Number.isSafeInteger(v.product.wasmBytes)&&v.product.wasmBytes>0&&v.product.wasmBytes<=16*1024*1024&&hex(v.wallet.javascriptDigest32),'artifact');
+ const admitted=await readRecoveryNativeProduct(value.admission,value.admissionSha256);
+ need(Object.keys(admitted.metadata).every(key=>admitted.metadata[key]===v.product[key]),'artifact');
+ need(v.product.schema===1&&v.product.bindingsVersion==='0.2.121'&&v.product.admissionSha256===value.admissionSha256&&hex(v.product.qualificationSha256)&&Number.isSafeInteger(v.product.wasmBytes)&&v.product.wasmBytes>0&&v.product.wasmBytes<=16*1024*1024&&hex(v.wallet.javascriptDigest32),'artifact');
  need(v.product.moduleSha256===policy.source.productGlueDigest32&&v.product.wasmSha256===policy.source.productWasmDigest32&&v.product.buildSourceCommit===policy.source.sourceCommit40&&v.product.sourceManifestSha256===policy.source.nativeInputsDigest32&&v.wallet.wasmDigest32===policy.source.walletWasmDigest32,'artifact');
  need(Array.isArray(v.inputs)&&v.inputs.length>0&&v.inputs.length<=1024&&Array.isArray(v.tools)&&v.tools.length>0&&v.tools.length<=16,'artifact');
  for(const row of v.inputs){closed(row,['path','sha256'],'artifact');need(absolute(row.path)&&row.path.startsWith(ROOT+'/')&&!relative(ROOT,row.path).split('/').some(part=>!part||part.startsWith('.'))&&(['Cargo.toml','Cargo.lock','scripts/lib/native-settlement-recovery-browser.mjs'].includes(relative(ROOT,row.path))||relative(ROOT,row.path).startsWith('packages/')||relative(ROOT,row.path).startsWith('crates/'))&&hex(row.sha256),'artifact');need(digest(await readBounded(row.path,32*1024*1024))===row.sha256,'artifact');}
@@ -466,7 +475,7 @@ export async function continueFirstNativeLeaderReady(ref){
   await active(state,()=>verifyPrepared(state.saved));
   result=Object.freeze({schema:1,kind:'first-native-leader-prefunding-ready',archiveDigest32:context.archiveDigest32,metadataDigest32:context.metadataDigest32,savedFileVerified:true,watchAcknowledged:true,sameOriginalMaker:true,coldHistoricalVerified:true,externalProcessBoundaryQualified:false,initialFundingAttempted:false,financialAuthority:false,cold});
  }catch(error){firstFailure(state,error);closing=closeCase(state);void closing.catch(()=>{});}
- state.password='';archive?.fill(0);state.archive=undefined;
+ if(!state.fundedClaimed||state.closed||state.failed)state.password='';archive?.fill(0);state.archive=undefined;
  for(const owner of [state.fileInteraction,state.recoveryOwner])if(owner)try{await owner.close();}catch(error){cleanup.push(error);firstFailure(state,error);closing??=closeCase(state);void closing.catch(()=>{});}
  if(!state.closed&&!state.failed&&!cleanup.length)try{
   await active(state,()=>verifyPrepared(state.saved));const final=await active(state,()=>fixture(state.page,'ready-view'));
@@ -477,6 +486,79 @@ export async function continueFirstNativeLeaderReady(ref){
  }
  need(cases.get(ref)===state&&!state.closed&&!state.failed&&!state.controller.signal.aborted&&result,'canceled');state.readyCompleted=true;return result;
 
+}
+
+
+const economicPrompts=Object.freeze({
+ fund:['Fund P2P swap','Fund the approved LTC/WOW swap.'],
+ 'retry-funding':['Retry saved funding transaction','Retry only the saved funding transaction.'],
+ 'publish-msg4':['Send swap funding proof','Send swap funding proof'],'retry-msg4':['Send swap funding proof','Send swap funding proof'],
+ 'observe-wow':['Check the WOW deposit','Check the WOW deposit'],
+ 'release-msg5':['Authorize the swap claim','Authorize the swap claim'],'retry-msg5':['Authorize the swap claim','Authorize the swap claim'],
+ 'prepare-wow-sweep':['Prepare the WOW claim','Prepare the WOW claim'],
+ 'wow-sweep':['Send the WOW claim','Send the WOW claim'],'retry-wow-sweep':['Send the WOW claim','Send the WOW claim'],
+ refund:['Send the LTC refund','Send the LTC refund'],'retry-refund':['Send the LTC refund','Send the LTC refund'],
+ 'refund-spend':['Complete the LTC refund','Complete the LTC refund'],'retry-refund-spend':['Complete the LTC refund','Complete the LTC refund'],
+});
+function economicView(input){
+ const v=closed(input,['schema','kind','session32','lockTransaction32','fundingAttempted','funding','nativeFundingObserved','effects'],'entry');
+ need(v.schema===1&&v.kind==='first-native-leader-economic'&&hex(v.session32)&&hex(v.lockTransaction32)&&v.fundingAttempted===true&&typeof v.nativeFundingObserved==='boolean'&&Array.isArray(v.effects)&&v.effects.length<=5,'entry');
+ let funding=null;if(v.funding!==null){funding=closed(v.funding,['state','transaction32'],'entry');need(['submitted','unknown'].includes(funding.state)&&funding.transaction32===v.lockTransaction32,'entry');funding=Object.freeze(funding);}
+ const kinds=new Set();const effects=v.effects.map(input=>{const row=closed(input,['kind','state','attempts'],'entry');need(['msg4','msg5','refund','refund-spend','wow-sweep'].includes(row.kind)&&!kinds.has(row.kind)&&['prepared','intent','submitted','unknown','confirmed'].includes(row.state)&&Number.isSafeInteger(row.attempts)&&row.attempts>=0,'entry');kinds.add(row.kind);return Object.freeze(row);});
+ return Object.freeze({...v,funding,effects:Object.freeze(effects)});
+}
+async function economicReceipt(state,action){
+ const view=economicView(await active(state,()=>fixture(state.page,'economic-view')));
+ if(state.economicIdentity)need(view.session32===state.economicIdentity.session32&&view.lockTransaction32===state.economicIdentity.lockTransaction32,'entry');
+ else state.economicIdentity=Object.freeze({session32:view.session32,lockTransaction32:view.lockTransaction32});
+ const receipt=Object.freeze({schema:1,action,observedAt:Date.now(),case32:state.saved.policy.case32,
+  sourceCommit40:state.saved.head,artifactDigest32:state.saved.inventory.digest32,...view,kind:'first-native-leader-economic-observation',confirmation:'not-inferred',settlementQualified:false});
+ const sequence=(state.economicReceiptSequence??0)+1;state.economicReceiptSequence=sequence;
+ await active(state,()=>writeNew(join(state.readyDirectory,'economic-'+String(sequence).padStart(4,'0')+'.json'),Buffer.from(JSON.stringify(receipt)+'\n')));return receipt;
+}
+async function trustedEconomicAction(state,action,transaction){
+ need(Object.hasOwn(economicPrompts,action)&&!state.economicBusy,'arguments');state.economicBusy=true;
+ try{
+  await active(state,()=>verifyPrepared(state.saved));
+  const selected={action,...(transaction===undefined?{}:{transaction})};
+  const result=await active(state,()=>state.page.evaluate(async input=>{const module=await import(chrome.runtime.getURL('native-first-leader.js'));try{module.prepareFirstLeaderEconomicAction(input.action,input.transaction);return {ok:true,value:module.nativeFirstLeaderView()};}catch{return {ok:false,view:module.nativeFirstLeaderView()};}},selected));
+  if(result?.ok!==true)throw entryRefusal(entryView(result.view));need(entryView(result.value).phase==='economic-action-ready','entry');
+  await active(state,()=>state.page.getByTestId('first-native-leader-economic').click());const [heading,password]=economicPrompts[action];let approved=false,authenticated=false;
+  const end=Math.min(Number(state.saved.policy.proposal.deadline)*1000,Date.now()+120000);
+  for(;;){
+   need(!state.closed&&!state.failed&&Date.now()<end,'deadline');const view=entryView(await active(state,()=>fixture(state.page,'view')));
+   if(view.phase==='failed'||view.phase==='closed')throw entryRefusal(view);
+   if(view.phase==='economic-ready'&&!view.busy){need(approved&&authenticated,'prompt');return await economicReceipt(state,action);}
+   const confirm=state.page.getByTestId('settlement-approve'),input=state.page.getByTestId('operation-password');
+   if(!approved&&await active(state,()=>confirm.isVisible())){need(await active(state,()=>confirm.evaluate(node=>node.closest('[role="dialog"]')?.querySelector('h2')?.textContent))===heading,'prompt');await active(state,()=>confirm.click());approved=true;}
+   if(!authenticated&&await active(state,()=>input.isVisible())){need(approved&&await active(state,()=>input.isEditable()),'prompt');need(await active(state,()=>input.evaluate(node=>node.closest('form')?.querySelector('p')?.textContent))===password,'prompt');await active(state,()=>input.fill(casePassword(state)));await active(state,()=>state.page.getByTestId('operation-password-confirm').click());authenticated=true;}
+   await delay(20);
+  }
+ }catch(error){firstFailure(state,error);const cleanup=[];try{await closeCase(state);}catch(error){cleanup.push(error);}throw caseFailure(state,'entry',cleanup);}
+ finally{state.economicBusy=false;}
+}
+/** Exact original case only. Every effect still requires its native grant and trusted wallet approval. */
+export async function continueFirstNativeLeaderFunded(ref){
+ const state=cases.get(ref);need(state&&!state.closed&&!state.failed&&state.saved.recovery&&!state.readyClaimed&&!state.fundedClaimed,'arguments');
+ state.fundedClaimed=true;
+ try{
+  await continueFirstNativeLeaderReady(ref);need(state.readyCompleted&&!state.closed&&!state.failed&&cases.get(ref)===state,'canceled');
+  // Routing is opened only for this claimed exact case after the original encrypted file is verified.
+  state.saved.fundedSelected=true;
+  let monitor;
+  return Object.freeze({
+   fundLock:()=>trustedEconomicAction(state,'fund'),retryFundingIntent:()=>trustedEconomicAction(state,'retry-funding'),
+   publishMsg4:(retry=false)=>trustedEconomicAction(state,retry?'retry-msg4':'publish-msg4'),
+   observeWowDeposit:transaction=>{need(hex(transaction),'arguments');return trustedEconomicAction(state,'observe-wow',transaction);},
+   releaseMsg5:(retry=false)=>trustedEconomicAction(state,retry?'retry-msg5':'release-msg5'),
+   prepareWowSweep:()=>trustedEconomicAction(state,'prepare-wow-sweep'),
+   publishRecovery:(kind,retry=false)=>{need(['wow-sweep','refund','refund-spend'].includes(kind),'arguments');return trustedEconomicAction(state,(retry?'retry-':'')+kind);},
+   observe:()=>{need(!state.economicBusy,'arguments');return active(state,()=>economicReceipt(state,'observe')).catch(async error=>{if(!state.closed){firstFailure(state,error);const cleanup=[];try{await closeCase(state);}catch(error){cleanup.push(error);}throw caseFailure(state,'entry',cleanup);}throw error;});},
+   // Monitoring records local native state; chain reads and effects remain explicit actions.
+   monitor:()=>{need(!monitor,'arguments');monitor=active(state,async()=>{let observations=0;while(!state.closed&&!state.failed&&observations<3600){if(state.economicIdentity&&!state.economicBusy){await economicReceipt(state,'monitor');observations++;}await delay(1000);}}).catch(async error=>{if(!state.closed){firstFailure(state,error);const cleanup=[];try{await closeCase(state);}catch(error){cleanup.push(error);}throw caseFailure(state,'entry',cleanup);}throw error;});void monitor.catch(()=>{});return monitor;},
+   close:()=>closeCase(state),
+  });
+ }catch(error){firstFailure(state,error);try{await closeCase(state);}catch{}throw caseFailure(state,'entry');}
 }
 
 export function closeFirstNativeLeaderCase(ref) {const state=cases.get(ref);need(state,'arguments');return closeCase(state);}

@@ -1,4 +1,5 @@
 /** Fixed synthetic Ready export to two-process privileged recovery. Private RAM only. */
+import { readRecoveryNativeProduct } from './lib/native-recovery-product.mjs';
 import { createHash } from 'node:crypto';
 import { constants as osConstants, homedir } from 'node:os';
 import { lstat, realpath, readFile, open, mkdir, writeFile } from 'node:fs/promises';
@@ -87,7 +88,9 @@ async function readRecoveryBuild(options) {
   const wallet = closed(value.wallet, ['javascriptDigest32','wasmDigest32']);
   need(hex(wallet.javascriptDigest32) && hex(wallet.wasmDigest32), 'wallet-artifact-digests');
   const product = closed(value.product, ['schema','selector','bindingsVersion','buildSourceCommit','admissionSha256','sourceManifestSha256','qualificationSha256','moduleSha256','wasmSha256','wasmBytes']);
-  need(product.schema === 1 && product.selector === 'browser-funded-leader,browser-owned-follower' && product.bindingsVersion === '0.2.121'
+  const admitted = await readRecoveryNativeProduct(options.admission, options.admissionSha);
+  need(Object.keys(admitted.metadata).every(key => admitted.metadata[key] === product[key]), 'same-product-artifact');
+  need(product.schema === 1 && product.bindingsVersion === '0.2.121'
     && product.admissionSha256 === options.admissionSha && /^[0-9a-f]{40}$/.test(product.buildSourceCommit)
     && ['sourceManifestSha256','qualificationSha256','moduleSha256','wasmSha256'].every(key => hex(product[key]))
     && Number.isSafeInteger(product.wasmBytes) && product.wasmBytes > 0 && product.wasmBytes <= 16 * 1024 * 1024, 'same-product-artifact');

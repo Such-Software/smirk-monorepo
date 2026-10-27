@@ -11,11 +11,14 @@ import { NativeMakerCoordinatorRefusal, type NativeMakerCoordinator } from '../.
 
 type ReadyPhase = 'listening-connect'|'ack-prepared'|'awaiting-bid'|'bid-verified'|'leader-prepared'|'catalog-ready'|'accept-prepared'|'awaiting-msg3'|'recovery-prepared'|'store-ready'|'settlement-ready'|'watch-ready'|'file-save-ready'|'file-saving'|'file-reopen-ready'|'file-reopening'|'file-resume-ready'|'file-verifying'|'file-verified';
 type ReadyAction = 'listen'|'answer'|'ack'|'verify'|'leader'|'catalog'|'accept'|'publish-accept'|'recovery'|'store'|'settlement'|'watch'|'file-prepare'|'file-save'|'file-reopen'|'file-resume'|'resume-original';
-type Phase = 'not-started' | 'ready-to-create' | 'creating' | 'ready-to-prepare' | 'preparing' | 'ready-to-publish' | 'publishing' | 'published' | 'failed' | 'closed' | ReadyPhase;
+export type FirstLeaderEconomicAction='fund'|'retry-funding'|'publish-msg4'|'retry-msg4'|'observe-wow'|'release-msg5'|'retry-msg5'|'prepare-wow-sweep'|'wow-sweep'|'retry-wow-sweep'|'refund'|'retry-refund'|'refund-spend'|'retry-refund-spend';
+type Phase = 'economic-ready'|'economic-action-ready'|'economic-running'|'not-started' | 'ready-to-create' | 'creating' | 'ready-to-prepare' | 'preparing' | 'ready-to-publish' | 'publishing' | 'published' | 'failed' | 'closed' | ReadyPhase;
 type Action = 'create' | 'prepare' | 'publish' | ReadyAction;
 let settlement: OwnedSettlementHandle|undefined, selectedBid:string|undefined, removeMakerListener:(()=>void)|undefined;
 let filePending=false,reopenPending=false,blurSeen=false,pause:Promise<void>|undefined,archiveClaimed=false;
 let fileStatus:HTMLOutputElement|undefined;
+let economic:Readonly<{action:FirstLeaderEconomicAction;transaction?:string}>|undefined,fundingAttempted=false,economicStarted=false;
+let fundingResult:Readonly<{state:'submitted'|'unknown';transaction32:string}>|undefined;
 const readyActions:Partial<Record<Phase,ReadyAction>>={published:'listen','ack-prepared':'ack','bid-verified':'leader','leader-prepared':'catalog','catalog-ready':'accept','accept-prepared':'publish-accept','recovery-prepared':'store','store-ready':'settlement','settlement-ready':'watch','watch-ready':'file-prepare','file-save-ready':'file-save','file-reopen-ready':'file-reopen','file-resume-ready':'file-resume'};
 const controller = new AbortController(), pending = new Set<Promise<unknown>>();
 let phase: Phase = 'not-started', maker: NativeMakerCoordinator | undefined, panel: HTMLElement | undefined;
@@ -68,6 +71,10 @@ function renderControls(): void {
   if(phase==='awaiting-msg3'&&maker?.view().recoveryReplies.length===1)action='recovery';
   if(phase==='file-verified'&&maker?.view().foregroundSuspended)action='resume-original';
   publishFileStatus();
+  if(phase==='economic-action-ready'&&economic&&!closing){
+    const button=document.createElement('button');button.type='button';button.dataset.testid='first-native-leader-economic';button.textContent=economic.action.replace(/-/g,' ');
+    button.addEventListener('click',event=>{try{if(!event.isTrusted||!button.isConnected||document.visibilityState!=='visible'||!document.hasFocus())return fail('gesture');void performEconomic().catch(error=>{remember(error);renderControls();});}catch(error){remember(error);renderControls();}});panel.append(button);return;
+  }
   if (!action || closing) return;
   const button = document.createElement('button'); button.type = 'button'; button.dataset.testid = action==='file-save'?'ready-backup-file-save':action==='file-reopen'?'ready-backup-file-reopen':action==='file-resume'?'ready-backup-file-resume':'first-native-leader-' + action;
   button.textContent = action === 'create' ? 'Initialize first maker' : action === 'prepare' ? 'Prepare offer' : action==='publish'?'Publish offer':action.replace(/-/g,' ');
@@ -185,6 +192,49 @@ export function firstNativeLeaderReadyView():Readonly<Record<string,unknown>>{
     originalForegroundSuspended:maker.view().foregroundSuspended,initialFundingAttempted:false,financialAuthority:false});
 }
 
+
+/** Selection is data only. Existing settlement grants, prompts and native checks authorize each action. */
+export function prepareFirstLeaderEconomicAction(action:FirstLeaderEconomicAction,transaction?:string):void {
+  current();if(pending.size||!maker||!settlement||economic||!['file-verified','economic-ready'].includes(phase))return fail('phase');
+  const allowed:readonly string[]=['fund','retry-funding','publish-msg4','retry-msg4','observe-wow','release-msg5','retry-msg5','prepare-wow-sweep','wow-sweep','retry-wow-sweep','refund','retry-refund','refund-spend','retry-refund-spend'];
+  if(!allowed.includes(action)||(action==='observe-wow'?typeof transaction!=='string'||!(/^[0-9a-f]{64}$/).test(transaction)||!/[1-9a-f]/.test(transaction):transaction!==undefined))return fail('candidate');
+  if(action==='fund'?(fundingAttempted||economicStarted||settlement.readyBackupFileView().phase!=='verified'):!fundingAttempted)return fail('phase');
+  economic=Object.freeze({action,...(transaction?{transaction}:{})});phase='economic-action-ready';renderControls();
+}
+async function performEconomic():Promise<void>{
+  current();if(pending.size||phase!=='economic-action-ready'||!economic||!maker||!settlement)return fail('phase');
+  const selected=economic,original=maker,handle=settlement;economic=undefined;phase='economic-running';
+  if(selected.action==='fund'){if(fundingAttempted)return fail('phase');fundingAttempted=true;}economicStarted=true;
+  return owned(async()=>{try{
+    readyCurrent(original);if(settlement!==handle)return fail('phase');
+    const action=selected.action;
+    if(action==='fund'||action==='retry-funding'){
+      const result=await(action==='fund'?handle.fundLock():handle.retryFundingIntent());readyCurrent(original);
+      const transaction32=JSON.parse(handle.metadata()).unsignedLockTxid;
+      if(typeof result.ok!=='boolean'||typeof result.txid!=='string'||!(/^[0-9a-f]{64}$/).test(transaction32)||(result.txid!==''&&result.txid!==transaction32)||(result.ok&&result.txid!==transaction32))return fail('candidate');
+      // A successful POST is submission only. Confirmation is independently admitted by native evidence.
+      fundingResult=Object.freeze({state:result.ok?'submitted':'unknown',transaction32});
+    }else if(action==='publish-msg4'||action==='retry-msg4')await handle.publishMsg4(action==='retry-msg4');
+    else if(action==='observe-wow')await handle.observeWowDeposit(selected.transaction!);
+    else if(action==='release-msg5'||action==='retry-msg5')await handle.releaseMsg5(action==='retry-msg5');
+    else if(action==='prepare-wow-sweep')await handle.prepareWowSweep();
+    else{const kind=action.replace(/^retry-/,'') as 'wow-sweep'|'refund'|'refund-spend';await handle.publishRecovery(kind,action.startsWith('retry-'));}
+    readyCurrent(original);if(settlement!==handle)return fail('phase');phase='economic-ready';
+  }catch(error){remember(error);throw error;}finally{renderControls();}});
+}
+/** Public durable state only, with no inferred completion or confirmation. */
+export function firstNativeLeaderEconomicView():Readonly<Record<string,unknown>>{
+  current();if(!settlement||!economicStarted)return fail('phase');
+  const metadata=JSON.parse(settlement.metadata()) as Record<string,unknown>;
+  if(metadata.schema!==1||metadata.tag!=='leader-settlement'||typeof metadata.fundingObserved!=='boolean'||!Array.isArray(metadata.effects))return fail('candidate');
+  for(const key of ['session32','unsignedLockTxid'])if(typeof metadata[key]!=='string'||!(/^[0-9a-f]{64}$/).test(metadata[key] as string))return fail('candidate');
+  const effects=metadata.effects.map((raw:unknown)=>{if(!raw||typeof raw!=='object')return fail('candidate');const row=raw as Record<string,unknown>;
+    if(!['msg4','msg5','refund','refund-spend','wow-sweep'].includes(String(row.kind))||!['prepared','intent','submitted','unknown','confirmed'].includes(String(row.state))||!Number.isSafeInteger(row.attempts)||Number(row.attempts)<0)return fail('candidate');
+    return Object.freeze({kind:row.kind,state:row.state,attempts:row.attempts});});
+  return Object.freeze({schema:1,kind:'first-native-leader-economic',session32:metadata.session32,lockTransaction32:metadata.unsignedLockTxid,
+    fundingAttempted,funding:fundingResult??null,nativeFundingObserved:metadata.fundingObserved,effects:Object.freeze(effects)});
+}
+
 /** Called only by the fixed packaged runner after normal popup unlock. */
 export function prepareNativeFirstLeaderEntry(): void {
   if (phase !== 'not-started' || panel || closing) return fail('phase');
@@ -207,7 +257,7 @@ export async function exportNativeFirstLeaderCase(): Promise<FirstNativeLeaderPu
 export function closeNativeFirstLeaderEntry(): Promise<void> {
   if (closing) return closing;
   let resolve!: () => void, reject!: (error: unknown) => void;
-  closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); phase = 'closed';
+  closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); economic=undefined;phase = 'closed';
   const cleanup: unknown[] = [];
   try { controller.abort(); } catch (error) { cleanup.push(error); }
   try { removeMakerListener?.();window.removeEventListener('blur',onFileBlur);fileStatus?.remove();fileStatus=undefined; } catch(error){cleanup.push(error);}
