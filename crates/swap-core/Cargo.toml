@@ -71,7 +71,7 @@ browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol
 # Closed foreground journal constructor, without delivery or protocol producers.
 basicswap-fenced-outbox = ["basicswap-own-offer"]
 # Fixed original ordinary requester, without funding or authoring reopen.
-basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund"]
+basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund", "dep:monero-base58"]
 basicswap-owned-follower-fixtures = ["basicswap-owned-follower", "basicswap-native-refund-fixtures"]
 browser-owned-follower = ["browser-protocol-store", "basicswap-owned-follower"]
 browser-owned-follower-fixtures = ["browser-owned-follower", "browser-protocol-store-fixtures", "basicswap-owned-follower-fixtures"]

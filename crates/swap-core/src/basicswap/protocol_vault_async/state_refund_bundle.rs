@@ -28,6 +28,9 @@ pub(super) struct State {
     #[cfg(feature="basicswap-owned-follower")]
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(super) follower_claim: Option<super::follower_claim::StoredClaim>,
+    #[cfg(feature="basicswap-owned-follower")]
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(super) ltc_lock_evidence: Option<super::follower_funding::StoredLtcLockEvidence>,
 }
 pub(super) struct V4Engine {
     pub(super) original: Box<state_v2::V2Engine>,
@@ -178,6 +181,8 @@ pub(super) fn upgrade(
         lock_spend: None,
         #[cfg(feature="basicswap-owned-follower")]
         follower_claim: None,
+        #[cfg(feature="basicswap-owned-follower")]
+        ltc_lock_evidence: None,
     };
     state.operation = operation(&state);
     state.intent = intent(&state);
@@ -328,6 +333,11 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
     #[cfg(feature="basicswap-owned-follower")]
     { if !_allow_child && s.follower_claim.is_some(){return Err(Failure::Identity);}
       if let Some(claim)=&s.follower_claim {claim.validate(&s,original)?;claim.validate_transcript(original,_messages.ok_or(Failure::Identity)?)?;} }
+    #[cfg(feature="basicswap-owned-follower")]
+    if let Some(observation)=&s.ltc_lock_evidence {
+        if !_allow_child {return Err(Failure::Identity);}
+        observation.validate(&s,original)?;
+    }
     Ok(s)
 }
 /// Observation decodes v4 in the original v2 namespace. It cannot construct an actor.
@@ -372,11 +382,11 @@ pub(super) fn test_b2_mutations(v: &V4Engine, protector: &[u8; 32], rng: &mut im
 
 #[cfg(feature="basicswap-owned-follower")]
 pub(super) fn same_parent(child:&State,parent:&State)->Result<()> {
-    if parent.lock_spend.is_some() || parent.follower_claim.is_some() || parent.revision.checked_add(super::follower_claim::revision_offset(child) )!=Some(child.revision) {return Err(Failure::Revision);}
+    if parent.lock_spend.is_some() || parent.follower_claim.is_some() || parent.ltc_lock_evidence.is_some() || parent.revision.checked_add(super::follower_claim::revision_offset(child)? )!=Some(child.revision) {return Err(Failure::Revision);}
     // Normalize only the permitted one-step revision and child addition; compare every other field.
     let bytes=Zeroizing::new(serde_json::to_vec(child).map_err(|_|Failure::Encoding)?);
     let mut normalized:State=serde_json::from_slice(&bytes).map_err(|_|Failure::Encoding)?;
-    normalized.lock_spend=None;normalized.follower_claim=None;normalized.revision=parent.revision;
+    normalized.lock_spend=None;normalized.follower_claim=None;normalized.ltc_lock_evidence=None;normalized.revision=parent.revision;
     let current=Zeroizing::new(serde_json::to_vec(&normalized).map_err(|_|Failure::Encoding)?);
     let previous=Zeroizing::new(serde_json::to_vec(parent).map_err(|_|Failure::Encoding)?);
     if current.as_slice()!=previous.as_slice(){return Err(Failure::Identity);}

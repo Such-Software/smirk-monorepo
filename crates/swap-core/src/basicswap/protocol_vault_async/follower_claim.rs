@@ -38,10 +38,11 @@ pub(in crate::basicswap) struct ClaimVerification<'a>{adaptor:&'a[u8],leader:&'a
 type VerificationParts<'a>=(&'a[u8],&'a[u8;33],&'a[u8;33],&'a[u8;32],&'a[u8]);
 impl<'a> ClaimVerification<'a>{pub(in crate::basicswap) fn parts(self)->VerificationParts<'a>{(self.adaptor,self.leader,self.peer,self.message,self.observed)}}
 
-pub(super) fn revision_offset(state:&state_refund_bundle::State)->u64{
-    match state.follower_claim.as_ref().map(|v|v.stage){None=>1,Some(ClaimStage::Started)=>2,Some(ClaimStage::Signed)=>3}
+pub(super) fn revision_offset(state:&state_refund_bundle::State)->Result<u64>{
+    let base:u64=match state.follower_claim.as_ref().map(|v|v.stage){None=>1,Some(ClaimStage::Started)=>2,Some(ClaimStage::Signed)=>3};
+    base.checked_add(u64::from(state.ltc_lock_evidence.is_some())).ok_or(Failure::Revision)
 }
-fn canonical_graph(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid)->Result<(SuppliedLockTransaction,Terms,Graph)> {
+pub(super) fn canonical_graph(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid)->Result<(SuppliedLockTransaction,Terms,Graph)> {
     let m=state.lock_spend.as_ref().ok_or(Failure::Identity)?;
     refund_materializer::verify_claim(state,original,&m.lock,&m.refund_spend,&m.claim)?;
     let lock=SuppliedLockTransaction::decode(&m.lock).map_err(Failure::Protocol)?;

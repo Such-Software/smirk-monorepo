@@ -841,6 +841,16 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
         state_refund_bundle::test_active_mutations(v,&e.protector,rng);
     }
+    pub(super) fn test_ltc_graph(&self)->follower_funding::FixtureGraph {
+        let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
+        let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
+        follower_funding::test_graph(&v.state,&v.original.admission)
+    }
+    pub(super) fn test_ltc_cold(&self,records:&[Vec<u8>],rng:&mut impl CryptoRngCore) {
+        let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
+        let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
+        follower_funding::test_cold_snapshot(v,&e.protector,records,rng);
+    }
     pub(super) fn test_claim_records(&self,records:&[Vec<u8>],rng:&mut impl CryptoRngCore){
         let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
         let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();
@@ -855,5 +865,27 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
         let mut engine=actor.vault.0.engine.borrow_mut();let e=engine.as_mut().unwrap();let StateEngine::FollowerRefundV4(v)=&mut e.flavor else{panic!("V4")};
         follower_claim::test_frame_substitutions(&v.state,&v.original.admission,&e.protector,v.original.messaging.as_mut(),wrong4,wrong5,rng);
+    }
+}
+
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) fn ltc_lock_evidence_request(&self)->super::Result<Value> {
+        self.inspect(|state,_|{let Phase::Actor(actor)=state else{return Err(Failure::NotInitialized);};
+            actor.vault.follower_inspection(|engine,_|{let v=engine.v4_mut()?;
+                let target=follower_funding::target(&v.state,&v.original.admission)?;
+                Ok((target.request(),v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until))
+            })})
+    }
+    pub(super) async fn retain_ltc_lock_evidence_once(self:&Rc<Self>,raw:&str)->super::Result<Value> {
+        if raw.is_empty() || raw.len()>follower_funding::MAX_SOURCE_BYTES {return Err(Failure::Encoding);}
+        self.inspect(|state,_|{let Phase::Actor(actor)=state else{return Err(Failure::NotInitialized);};
+            actor.vault.follower_inspection(|engine,now|Ok(((),follower_funding::inspect(engine.v4_mut()?,raw,now)?)))
+        })?;
+        let state=self.take()?;let Phase::Actor(actor)=state else{self.restore(state)?;return Err(Failure::Reserved);};
+        let mut reserved=Reservation{owner:Rc::clone(self),done:false};
+        let PublicResult::FollowerLtcLockEvidenceRetained(out)=actor.vault.begin(Request::RetainFollowerLtcLockEvidence{raw:raw.to_owned()})?.await? else{return Err(Failure::Identity);};
+        self.restore(Phase::Actor(actor))?;
+        if self.current()?>=out.valid_until {return Err(Failure::Clock);}
+        reserved.done=true;Ok(out.data)
     }
 }

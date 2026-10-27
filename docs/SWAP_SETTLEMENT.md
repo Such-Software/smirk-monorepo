@@ -1345,6 +1345,38 @@ whole-profile loss. Existing MSG4 observation and stock public graph-oracle pack
 formats remain unchanged; no browser export or application activation is added.
 
 
+### Historical follower LTC lock snapshot
+
+The private original follower can derive a fixed LTC evidence request and a
+standard mainnet WOW address from its authenticated V4 and MSG4 graph. The
+requested WOW amount and negotiated fee-rate ceiling are data, not a fee quote,
+wallet reservation or funding consent. No joint private view or spend scalar is
+returned or retained in the public target.
+
+One optional flat V4 sibling retains bounded source evidence after MSG4 and before
+claim preparation. It checks the exact unsigned lock after witness stripping,
+empty scriptSig, its reported unspent output, six confirmations, Merkle inclusion,
+linked eleven-header MTP windows and matching overlapping headers. Refund and
+claim observations, or a positive refund UTXO, refuse this prerequisite. The
+unchanged 11400-second completion allowance must fit strictly inside MSG4's
+lifetime, and tip MTP plus 15000 seconds must precede the lock's encoded CSV
+maturity. These checks are relative to the selected backend source, not independent
+PoW, script validation, consensus or proof of global absence. Its source ID is not
+the Core backend identity.
+
+The snapshot binds its raw UTF-8 evidence, source and tip anchor, original
+association, derived target and captured revision. Source input is limited to
+256 KiB and the existing checkpoint bound remains unchanged. Exact historical
+retry needs no new write or entropy; changed evidence refuses. The same encrypted
+childless MSG4 parent remains the sole ancestor through the snapshot and later
+claim transitions. Cold validation recomputes the complete observation with the
+original messaging verifier and cannot recreate a live owner.
+
+Every result reports `fundingReady: false` and `requiresFreshEvidence: true`.
+Later financial work must obtain fresh evidence under its original source and
+anchor, actual wallet admission, consent and release policy. This source slice
+adds no browser/Core export, wallet operation, funding action or activation.
+
 ### Closed same-follower MSG5 and LTC claim
 
 The optional ordinary follower continues its original V4 actor only after the

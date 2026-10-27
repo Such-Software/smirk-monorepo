@@ -2,6 +2,8 @@
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 use rand_core::CryptoRngCore;
+#[cfg(any(feature="basicswap-owned-follower",feature="basicswap-funded-leader"))]
+pub(super) mod ltc_evidence;
 // Stock active-bid transport lifetime, separate from negotiation and on-chain CSV.
 pub(in crate::basicswap) const ACTIVE_BID_MESSAGE_TTL_SECONDS: u32 = 172_800;
 #[cfg(feature = "basicswap-funded-leader")]
@@ -45,6 +47,8 @@ pub(super) mod refund_admission;
 pub(super) mod refund_materializer;
 #[cfg(feature="basicswap-owned-follower")]
 pub(super) mod follower_claim;
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) mod follower_funding;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod state_leader;
 #[cfg(feature = "basicswap-native-lock-spend")]
@@ -242,6 +246,8 @@ enum Request {
     #[cfg(feature = "basicswap-owned-follower")]
     RetainFollowerLockSpend { frame: Vec<u8> },
     #[cfg(feature="basicswap-owned-follower")]
+    RetainFollowerLtcLockEvidence { raw: String },
+    #[cfg(feature="basicswap-owned-follower")]
     MaterializeFollowerClaim { frame: Vec<u8> },
     #[cfg(feature = "basicswap-native-refund")]
     AdmitFollowerRefund {
@@ -299,6 +305,8 @@ enum PublicResult {
     FollowerLockSpendRetained(refund_materializer::LockSpendProjection),
     #[cfg(feature="basicswap-owned-follower")]
     FollowerClaimSigned(follower_claim::Projection),
+    #[cfg(feature="basicswap-owned-follower")]
+    FollowerLtcLockEvidenceRetained(follower_funding::Projection),
     #[cfg(feature = "basicswap-native-refund")]
     RefundReserved,
     #[cfg(feature = "basicswap-native-refund")]
@@ -917,7 +925,7 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
             || verified.bound != v.state.bound
             || {
                 #[cfg(feature = "basicswap-owned-follower")]
-                { verified.lock_spend != v.state.lock_spend || verified.follower_claim != v.state.follower_claim }
+                { verified.lock_spend != v.state.lock_spend || verified.follower_claim != v.state.follower_claim || verified.ltc_lock_evidence != v.state.ltc_lock_evidence }
                 #[cfg(not(feature = "basicswap-owned-follower"))]
                 { false }
             }
@@ -994,6 +1002,8 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         Request::RetainFollowerLockSpend { frame } => refund_materializer::retain_lock_spend(a, e, frame).await,
         #[cfg(feature="basicswap-owned-follower")]
         Request::MaterializeFollowerClaim { frame } => follower_claim::materialize(a,e,frame).await,
+        #[cfg(feature="basicswap-owned-follower")]
+        Request::RetainFollowerLtcLockEvidence { raw } => follower_funding::retain(a,e,raw).await,
         #[cfg(feature = "basicswap-native-refund")]
         Request::AdmitFollowerRefund {
             approval,

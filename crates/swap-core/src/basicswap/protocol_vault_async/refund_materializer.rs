@@ -491,7 +491,7 @@ impl StoredLockSpend {
     pub(super) fn validate(&self, state: &state_refund_bundle::State, original: &admission::AdmittedPreBid) -> Result<()> {
         let parent = state.envelope.as_ref().ok_or(Failure::Identity)?;
         if self.version != 1 || self.source_v4 == [0;32]
-            || self.source_revision.checked_add(super::follower_claim::revision_offset(state)) != Some(state.revision)
+            || self.source_revision.checked_add(super::follower_claim::revision_offset(state)?) != Some(state.revision)
             || state.stage != state_refund_bundle::Stage::Committed
             || self.session != original.session.digest() || self.operation != state.operation
             || self.intent != state.intent || self.graph != state.bound.graph

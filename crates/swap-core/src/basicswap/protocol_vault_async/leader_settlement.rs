@@ -23,30 +23,14 @@ mod wow_deposit_evidence;
 #[path = "../wow_settlement.rs"]
 mod wow_settlement;
 
+#[cfg(test)]
+pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::COMPLETION_BUDGET_SECONDS;
+
 const DOMAIN: &[u8] = b"Smirk/native-leader/settlement-capsule/v1\0";
-pub(in crate::basicswap::protocol_vault_async) const RELEASE_MARGIN_SECONDS: u64 = 3600;
-// Conservative admission allowance, not a bound on proof-of-work confirmation time.
-pub(in crate::basicswap::protocol_vault_async) const COMPLETION_BUDGET_SECONDS: u64 =
-    2 * (6 * 150 + 10 * 300) + 3600;
-pub(in crate::basicswap::protocol_vault_async) const MINIMUM_FUNDING_CSV_SECONDS: u64 =
-    COMPLETION_BUDGET_SECONDS + RELEASE_MARGIN_SECONDS;
-
-
-pub(in crate::basicswap::protocol_vault_async) fn check_completion_budget(
-    now: u64,
-    msg4_until: u64,
-    msg5_until: u64,
-    sequence: bitcoin::Sequence,
-) -> Result<u64> {
-    let completion_until = now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?;
-    let delay = state_leader_settlement::csv_seconds(sequence)?;
-    if completion_until >= msg4_until || completion_until >= msg5_until
-        || delay <= MINIMUM_FUNDING_CSV_SECONDS
-    {
-        return Err(Failure::Clock);
-    }
-    Ok(delay)
-}
+pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::{
+    RELEASE_MARGIN_SECONDS, MINIMUM_FUNDING_CSV_SECONDS,
+    check_completion_budget,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

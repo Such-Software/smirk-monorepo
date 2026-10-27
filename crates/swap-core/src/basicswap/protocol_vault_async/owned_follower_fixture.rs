@@ -300,7 +300,7 @@ fn original_follower_chain(_claim_mode:u8, active:bool) {
             .create_v2(handoff, FakeStore(Rc::clone(&setup.protocol))),
     )
     .unwrap();
-    if active && _claim_mode>=30 {
+    if active && (30..=32).contains(&_claim_mode) {
         let mut current=setup.context.owner.get();current.now=match _claim_mode{30=>connect.valid_until,31=>connect.valid_until-599,_=>99};setup.context.owner.set(current);
         let before=setup.protocol.borrow().record.clone();let writes=setup.protocol.borrow().writes.len();let draws=setup.draws.get();
         assert!(advance(&setup.protocol,setup.owner.materialize_bid()).is_err());
@@ -424,6 +424,7 @@ fn original_follower_chain(_claim_mode:u8, active:bool) {
             let sequence=bitcoin::Sequence::from_512_second_intervals((172800u32/512) as u16);
             assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
+            if _claim_mode>=40 {ltc_funding_tests::exercise(&setup,&release,_claim_mode);return;}
             let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
             assert_eq!(claim["fundingReady"],false);
             let record=setup.protocol.borrow().record.clone();let writes=setup.protocol.borrow().writes.len();let draws=setup.draws.get();
@@ -450,6 +451,8 @@ fn original_follower_chain(_claim_mode:u8, active:bool) {
         let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let mut bad=frame.clone();let last=bad.len()-2;bad[last]^=1;
         assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&bad)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
         let first=advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap();assert_eq!(first["fundingReady"],false);assert_eq!(first["kind"],"verified-msg4");
+        #[cfg(feature="basicswap-funded-leader")]
+        if _claim_mode==51 {ltc_funding_tests::prototype_refusal(&setup);return;}
         let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let writes=setup.protocol.borrow().writes.len();
         assert_eq!(first,advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap());assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert!(setup.protocol.borrow().record==record);
         assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&bad)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
@@ -828,3 +831,7 @@ fn original_active_policy_is_private_one_use_and_bound_to_original_inputs() {
 #[cfg(feature="basicswap-funded-leader")]
 #[test]
 fn active_follower_bid_still_requires_short_headroom_and_monotonic_original_clock(){for mode in [30,31,32]{original_follower_chain(mode,true);}}
+
+#[cfg(all(test,feature="basicswap-funded-leader"))]
+#[path="follower_funding_tests.rs"]
+mod ltc_funding_tests;
