@@ -3,7 +3,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -211,4 +211,16 @@ test('refused duplicate economic POSTs remain counted in the actual arrival owne
  const {recordEconomicArrival}=await import('./basicswap-native-follower-wallet.mjs');
  for(const [kind,key]of [['claim','claimPosts'],['wow-sweep','wowSweepPosts']]){const state={claimPosts:0,wowSweepPosts:0};recordEconomicArrival(state,kind);assert.equal(state[key],1);assert.throws(()=>recordEconomicArrival(state,kind));assert.equal(state[key],2);}
  const state={claimPosts:0,wowSweepPosts:0};assert.throws(()=>recordEconomicArrival(state,'fund-wow'));assert.equal(state.claimPosts,0);assert.equal(state.wowSweepPosts,0);
+});
+
+
+test('the native submit fixture uses the acknowledgement accepted by the actual namespaced SDK',async()=>{
+ const {tsImport}=require('tsx/esm/api');
+ const {createWalletLwsMethods}=await tsImport(new URL('../../core/src/api/wallet-lws.ts',import.meta.url).href,import.meta.url);
+ let posts=0;
+ const client={getWalletApiStyle:()=> 'namespaced',async request(){posts++;return {data:namespacedSubmitAck(),status:200}}};
+ const result=await createWalletLwsMethods(client).submitLwsTx('wow','deadbeef');
+ assert.equal(result.error,undefined);assert.equal(result.data.success,true);assert.equal(result.data.status,'OK');assert.equal(posts,1);
+ client.request=async()=>({data:{success:true,status:'OK'},status:200});
+ const legacy=await createWalletLwsMethods(client).submitLwsTx('wow','deadbeef');assert.ok(legacy.error);assert.equal(legacy.data,undefined);
 });
