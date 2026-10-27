@@ -48,7 +48,7 @@ for (const name of ['crates/swap-core/verification/verify.c', 'crates/swap-core/
 
 
 const input = join(directory, 'entry.ts'), output = join(directory, 'dist');
-await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformHistoricalPrepared,PlatformLeaderSettlement,PlatformOwnedFollower} from '@smirk/internal/protocol-owner-wasm';\n" + `export {createTradeOwnedJournal} from ${JSON.stringify(resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'))};\n`, { flag: 'wx', mode: 0o600 });
+await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformHistoricalPrepared,PlatformLeaderSettlement,PlatformOwnedFollower,PlatformFollowerRecoveryIssued,PlatformFollowerRecovery} from '@smirk/internal/protocol-owner-wasm';\n" + `export {createTradeOwnedJournal} from ${JSON.stringify(resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'))};\n`, { flag: 'wx', mode: 0o600 });
 process.env.SMIRK_NATIVE_SWAP_ADMISSION = path; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = expected;
 const parsed = new Set<string>();
 const result = await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin(),{name:'native-product-input-proof',moduleParsed(info){parsed.add(info.id);}}],
@@ -69,25 +69,29 @@ await writeFile(join(output, 'package.json'), '{"type":"module"}\n', { flag: 'wx
 const probe = join(directory, 'probe.mjs');
 await writeFile(probe, `
 import assert from 'node:assert/strict';import{readFile}from'node:fs/promises';import{pathToFileURL,fileURLToPath}from'node:url';import{resolve,join}from'node:path';
-const follower=process.argv[4]==='follower';
+const recovery=process.argv[4]==='recovery',follower=recovery||process.argv[4]==='follower';
 const base=process.argv[2],tampered=process.argv[3]==='tampered',stalled=process.argv[3]==='stalled';let fetches=0;const values=new Map();
 const area=()=>({async get(keys){const names=keys==null?[...values.keys()]:typeof keys==='string'?[keys]:keys;return Object.fromEntries(names.filter(k=>values.has(k)).map(k=>[k,values.get(k)]));},async set(items){for(const[k,v]of Object.entries(items))values.set(k,v);},async remove(keys){for(const k of typeof keys==='string'?[keys]:keys)values.delete(k);}});
 globalThis.chrome={storage:{local:area(),session:area(),onChanged:{addListener(){},removeListener(){}}},runtime:{getURL(path){return pathToFileURL(join(base,path)).href;}}};
 globalThis.location={href:pathToFileURL(join(base,'index.html')).href};
 globalThis.fetch=async(input,options)=>{fetches++;const url=String(input);assert.equal(url,pathToFileURL(join(base,'native-swap/swap_core_bg.wasm')).href);if(stalled)return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new Error('Fixture local read aborted')),{once:true}));const response=new Response(await readFile(fileURLToPath(url)));Object.defineProperty(response,'url',{value:url});return response;};
-const loaded=await import(pathToFileURL(join(base,'entry.mjs')).href);assert.equal(fetches,0);assert.equal(loaded.PlatformOwnedJournal,undefined);assert.equal(loaded.PlatformOwnedFollower,undefined);
+const loaded=await import(pathToFileURL(join(base,'entry.mjs')).href);assert.equal(fetches,0);assert.equal(loaded.PlatformOwnedJournal,undefined);assert.equal(loaded.PlatformOwnedFollower,undefined);assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);assert.equal(loaded.PlatformFollowerRecovery,undefined);
 await assert.rejects(loaded.initialize('https://fixture.invalid/replacement'));assert.equal(fetches,0);
 if(stalled){const start=performance.now();await assert.rejects(loaded.initialize());assert(performance.now()-start>=9000&&performance.now()-start<15000);assert.equal(loaded.PlatformOwnedJournal,undefined);assert.equal(values.size,0);}
 else if(tampered){await assert.rejects(loaded.initialize(),/digest differs/);assert.equal(loaded.PlatformOwnedJournal,undefined);assert.equal(values.size,0);}
 else{const first=loaded.initialize(),second=loaded.initialize();assert.equal(first,second);await first;
 const product=await import(pathToFileURL(join(base,'native-swap/swap_core.js')).href);for(const name of ['PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement'])assert.equal(loaded[name],product[name]);
 if(follower){assert.equal(loaded.PlatformOwnedFollower,product.PlatformOwnedFollower);for(const name of ['observe','prepareConnectOnce','inspectAck','acceptAckOnce','materializeBid','inspectLeaderMessage','inspectAcceptCandidate','prepareRefundOnce','retainLockSpend','ltcLockEvidenceRequest','retainLtcLockEvidenceOnce','close'])assert.equal(typeof loaded.PlatformOwnedFollower.prototype[name],'function');assert.equal(typeof loaded.PlatformOwnedFollower.inspectOffer,'function');assert.equal(typeof loaded.PlatformOwnedFollower.createInitialActive,'function');}else assert.equal(loaded.PlatformOwnedFollower,undefined);
+if(recovery){for(const name of ['PlatformFollowerRecoveryIssued','PlatformFollowerRecovery'])assert.equal(loaded[name],product[name]);
+for(const name of ['metadata','archive','authenticateArchive','fundingLtcRequest','fundingCurrent','recheckFunding','reserveOnce','signedDepositOnce','ltcRequest','previewAction','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery','close'])assert.equal(typeof loaded.PlatformFollowerRecovery.prototype[name],'function');
+assert.equal(typeof loaded.PlatformFollowerRecovery.restore,'function');assert.equal(typeof loaded.PlatformFollowerRecoveryIssued.prototype.create,'function');}
+else{assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);assert.equal(loaded.PlatformFollowerRecovery,undefined);}
 assert.equal(typeof loaded.PlatformOwnedJournal.prototype.prepareFundedLeader,'function');assert.equal(typeof loaded.PlatformHistoricalPrepared.open,'function');assert.equal(typeof loaded.PlatformLeaderSettlement.prototype.previewExactFundingRetry,'function');
 assert(!('BrowserOutbox'in loaded));assert(!('initSync'in loaded));assert.equal(values.size,0);await loaded.initialize();}
 assert.equal(fetches,1);console.log(JSON.stringify({schema:1,status:'passed',mode:stalled?'bounded-local-read-refusal':tampered?'tamper-refusal':'actual-product-initialization',startupFetches:0,localArtifactReads:fetches,actorsCreated:0,walletsCreatedOrUnlocked:0,financialCalls:0}));
 `, { flag: 'wx', mode: 0o600 });
 function execute(base: string, mode: 'normal'|'tampered'|'stalled' = 'normal'): unknown {
-  const run = spawnSync(process.execPath, [probe, base, mode, admitted.metadata.selector==='browser-funded-leader,browser-owned-follower'?'follower':'leader'], { encoding: 'utf8', timeout: 20000, maxBuffer: 128 * 1024, env: {PATH:process.env.PATH, LANG:'C', LC_ALL:'C'} });
+  const run = spawnSync(process.execPath, [probe, base, mode, admitted.metadata.selector==='browser-funded-leader,browser-owned-follower-recovery'?'recovery':admitted.metadata.selector==='browser-funded-leader,browser-owned-follower'?'follower':'leader'], { encoding: 'utf8', timeout: 20000, maxBuffer: 128 * 1024, env: {PATH:process.env.PATH, LANG:'C', LC_ALL:'C'} });
   if(run.status!==0){const codes=String(run.stderr).match(/\b(?:ReferenceError|TypeError|SyntaxError|ERR_[A-Z_]+)\b/g)??[];
     throw new Error('Bundled product execution refused: '+(run.error&&'code'in run.error&&typeof run.error.code==='string'?run.error.code:codes[0]??'unknown runtime refusal'));}
 

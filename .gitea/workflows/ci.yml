@@ -767,6 +767,22 @@ jobs:
             --admission "$NATIVE_F1_DIR/admission.json" --expect-admission "$NATIVE_F1_ADMISSION_SHA256" \
             --fixture "$NATIVE_F1_DIR/fixture" --out "$RUNNER_TEMP/native-swap-follower-loader"
 
+      - name: Explicit follower recovery product admission (fundless)
+        timeout-minutes: 10
+        run: |
+          ulimit -c 0
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          NATIVE_RECOVERY_DIR="$RUNNER_TEMP/native-swap-follower-recovery-product"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile follower-recovery --out "$NATIVE_RECOVERY_DIR" --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$PWD/target" --prior-product "$PWD/target/basicswap-historical-product/swap_core_bg.wasm"
+          read -r NATIVE_RECOVERY_ADMISSION_SHA256 < "$NATIVE_RECOVERY_DIR/admission.sha256"
+          node --import tsx packages/extension/scripts/check-native-swap-product.ts \
+            --admission "$NATIVE_RECOVERY_DIR/admission.json" --expect-admission "$NATIVE_RECOVERY_ADMISSION_SHA256" \
+            --fixture "$NATIVE_RECOVERY_DIR/fixture" --out "$RUNNER_TEMP/native-swap-follower-recovery-loader"
+
       - name: Native maker original-session I/O (fundless Chromium and Firefox)
         timeout-minutes: 10
         run: |

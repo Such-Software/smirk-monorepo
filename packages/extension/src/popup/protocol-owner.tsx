@@ -2281,7 +2281,7 @@ function followerRefusal(error:unknown):ProtocolOwnerRefusal {
 }
 
 // F1 has its own fixed capabilities, no financial or historical authoring methods.
-const INITIAL_ACTIVE_FOLLOWER_ENABLED = false;
+export const INITIAL_ACTIVE_FOLLOWER_ENABLED = false;
 const FOLLOWER_COMPLETION_SECONDS = 11400;
 type FollowerAction='prepare-connect'|'prepare-bid'|'materialize-bid'|'prepare-msg3'|'retain-msg4'|'retain-ltc-evidence'|'prepare-recovery';
 type FollowerDescriptor=Omit<JournalDescriptor,'codec'|'role'>&{readonly codec:'owned-request-v1'|'owned-request-active-v1';readonly role:'follower'};
