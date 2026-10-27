@@ -1136,3 +1136,41 @@ test('public verifier retains an actual bounded child refusal and withholds unkn
     }
   });
 });
+
+
+test('actual historical consent bodies retain early owner refusal before missing dialogs',async()=>{
+ const {awaitOwnerConsent}=await promptFixture();
+ const path=new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url);
+ const source=await readFile(path,'utf8'),tree=ts.createSourceFile(path.pathname,source,ts.ScriptTarget.Latest,true);
+ const bodies=new Map();
+ const visit=node=>{
+  if(ts.isBlock(node))for(let i=0;i<node.statements.length;i++){
+   const start=node.statements[i];if(!ts.isVariableStatement(start))continue;
+   const name=start.declarationList.declarations[0]?.name;
+   if(!name||!ts.isIdentifier(name)||!['canceled','expiring','opening'].includes(name.text))continue;
+   if(!start.getText(tree).includes('openHistoricalPrepared(expected.locatorId)'))continue;
+   const selected=[];
+   for(let j=i;j<node.statements.length;j++){
+    const statement=node.statements[j];
+    if(j>i&&(ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='historical')
+     ||ts.isExpressionStatement(statement)&&ts.isAwaitExpression(statement.expression)&&statement.expression.expression.getText(tree)==='walletKeystore.lock()'
+     ||ts.isExpressionStatement(statement)&&ts.isDeleteExpression(statement.expression)))break;
+    selected.push(statement.getText(tree));
+   }
+   bodies.set(name.text,ts.transpileModule(selected.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText);
+  }
+  ts.forEachChild(node,visit);
+ };visit(tree);
+ for(const name of ['canceled','expiring','opening']){
+  assert.ok(bodies.has(name),`actual historical ${name} body is exercised`);
+  for(const reason of [Object.freeze({cause:'storage'}),undefined,false]){
+   let promptCalls=0,caught=false;
+   const operation=Promise.reject(reason);
+   const run=new (Object.getPrototypeOf(async function(){}).constructor)('owner','expected','awaitOwnerConsent','wait','button','document',`let phase;${bodies.get(name)}`);
+   try{await run({openHistoricalPrepared:()=>operation},{locatorId:'synthetic-public-locator'},awaitOwnerConsent,
+    async()=>{promptCalls++;throw new Error('Synthetic unavailable prompt.');},async()=>{promptCalls++;throw new Error('Synthetic unavailable control.');},{});}
+   catch(error){caught=true;assert.equal(error,reason);}
+   assert.ok(caught);assert.equal(promptCalls,0,'already refused owner must not start dialog work');
+  }
+ }
+});

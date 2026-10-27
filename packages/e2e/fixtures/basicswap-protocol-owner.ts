@@ -799,23 +799,32 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
    check(refused&&!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Cold Pending exposed a usable handle or consent.');
   }else{
    if(expected.expiredRequired)check(Date.now()>expected.originalDeadline*1000,'Original authoring deadline is still live.');
-   phase='recovery_open';
+   phase='recovery_open_cancel';
    const canceled=owner.openHistoricalPrepared(expected.locatorId);
-   const observedCancel=canceled.then(()=>false,()=>true);await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Historical prompt unavailable.');
+   const observedCancel=canceled.then(()=>false,()=>true);
+   await awaitOwnerConsent(canceled,signal=>wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Historical prompt unavailable.',signal));
    await walletKeystore.lock();check(await observedCancel,'Wallet lock did not retire idle historical consent.');
    check(!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Wallet lock left historical consent open.');
    await walletKeystore.unlock(password);
    if(!expected.expiredRequired){
+    phase='recovery_open_expiry';
     const original=walletKeystore.getUnlocked();original.sessionExpiresAtMs=Date.now()+2000;
     const expiring=owner.openHistoricalPrepared(expected.locatorId),observedExpiry=expiring.then(()=>false,()=>true);
-    await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Finite-custody historical prompt unavailable.');
+    await awaitOwnerConsent(expiring,signal=>wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Finite-custody historical prompt unavailable.',signal));
     delete original.sessionExpiresAtMs;
     check(await observedExpiry,'Removing the mutable deadline revived an expired observation.');
     check(!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Original custody expiry left a prompt latched.');
    }
-   const opening=owner.openHistoricalPrepared(expected.locatorId);await button('protocol-owner-confirm');
-   await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Historical password unavailable.');
-   const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');
+   phase='recovery_open_consent';
+   const opening=owner.openHistoricalPrepared(expected.locatorId);
+   await awaitOwnerConsent(opening,async signal=>{
+    await button('protocol-owner-confirm',signal);
+    phase='recovery_open_password';
+    await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'Historical password unavailable.',signal);
+    signal.throwIfAborted();const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));
+    await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm',signal);
+   });
+   phase='recovery_open_readback';
    const historical=await opening;
    check(historical.session32===expected.session32&&historical.graphDigest32===expected.graphDigest32
     &&historical.preparedDigest32===expected.preparedDigest32&&historical.checkpointDigest32===expected.checkpointDigest32
@@ -825,6 +834,7 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
    const prototype=wasm.PlatformHistoricalPrepared.prototype,originalClose=prototype.close,originalFree=prototype.free;
    let closes=0,frees=0;
    prototype.close=async function(){closes++;await originalClose.call(this);if(!expected.expiredRequired)throw new Error('Injected post-drain refusal.');};prototype.free=function(){frees++;originalFree.call(this);};
+   phase='recovery_open_drain';
    try{await walletKeystore.lock();const terminal=await historical.close().then(()=>true,()=>false);check(terminal===expected.expiredRequired,'Controlled native drain refusal was not retained.');check(closes===1&&frees===1,'Historical abort and explicit close did not share one terminal drain.');}
    finally{prototype.close=originalClose;prototype.free=originalFree;}
   }
