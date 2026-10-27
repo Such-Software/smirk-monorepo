@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -62,10 +62,10 @@ test('actual leader offer targets stock public discovery accepted by the product
  const policy=await readFile(new URL('../../extension/src/popup/native-swap-policy.ts',import.meta.url),'utf8'),policyTree=ts.createSourceFile('policy.ts',policy,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let recipient;
  for(const statement of policyTree.statements)if(ts.isVariableStatement(statement))for(const d of statement.declarationList.declarations)if(d.name.getText(policyTree)==='NATIVE_SWAP_DISCOVERY_RECIPIENT')recipient=d.initializer?.text;
  const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(Buffer.from(recipient,'hex')).digest('hex'),'69ee2a567fe7a218171d54b1d90046b9dea0796adfefc172351584eabee1a6bc');
- let observed;const journal={async prepareOfferOnce(value){observed=value;return {wire:new Uint8Array([7])}}};
+ let observed;const child={async prepareOffer(){},async publish(stage){assert.equal(stage,'offer')}};
  const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
- const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',journal,phase;${js};return leaderOffer`)(recipient,async()=>({createTradeOwnedJournal:async()=>journal,owned_messaging_discovery:()=> '02'+'11'.repeat(32)}),async value=>value,(v)=>assert.ok(v),()=>({}));
- assert.deepEqual(await invoke(),[7]);assert.equal(observed,recipient);
+ const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',maker,phase,relayUrl,creation={},qualificationLife=new AbortController();${js};return leaderOffer`)(recipient,async()=>({createSyntheticFollowerFundingQualificationMaker:async(_creation,_proposal,_relays,value)=>{observed=value;return child}}),async value=>value,(v)=>assert.ok(v),()=>({}));
+ assert.deepEqual(await invoke('ws://127.0.0.1:9000/relay'),{published:true});assert.equal(observed,recipient);
 });
 
 
@@ -97,4 +97,22 @@ test('actual leader fixture does not fund while preparing recovery and requires 
  const runner=await readFile(new URL('./basicswap-native-follower-wallet.mjs',import.meta.url),'utf8'),runnerTree=ts.createSourceFile('runner.mjs',runner,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let ordered=[];
  const walk=n=>{if(ts.isCallExpression(n)&&n.expression.getText(runnerTree)==='perform'&&ts.isStringLiteral(n.arguments[1]))ordered.push(n.arguments[1].text);else if(ts.isCallExpression(n)&&n.expression.getText(runnerTree)==='savedFile')ordered.push('savedFile');ts.forEachChild(n,walk)};walk(runnerTree);
  const prepared=ordered.indexOf('leaderCapsule'),funded=ordered.indexOf('leaderFund');assert.ok(prepared>=0&&funded>prepared);assert.ok(ordered.slice(prepared+1,funded).includes('savedFile'));
+});
+
+
+test('fresh funding configuration projection preserves the reader and admits only the fixed public artifact tuple',async()=>{
+ const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
+ const config={schema:1,purpose:'synthetic-native-follower-funding',origin:'http://127.0.0.1:9000',clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'5a377b1f507e90cd6e7babd167a05c5d7cfa944f585def8aca15319fbca6260c',productWasmDigest32:ARTIFACT_PINS.productWasm,productGlueDigest32:ARTIFACT_PINS.productJavaScript,walletWasmDigest32:ARTIFACT_PINS.walletWasm};
+ const actual=activateFundingQualificationSource(source,config),{start,end}=actual.provenance;
+ const suffix=source.slice(end);assert.equal(actual.source.slice(0,start)+'null'+actual.source.slice(actual.source.length-suffix.length),source);
+ assert.throws(()=>activateFundingQualificationSource(actual.source,config));
+ for(const bad of [{...config,purpose:'synthetic-native-leader-postsign'},{...config,origin:'https://external.invalid'},{...config,productWasmDigest32:'1'.repeat(64)},{...config,approved:true}])assert.throws(()=>activateFundingQualificationSource(source,bad));
+});
+
+test('actual leader initialization mints fresh branded custody before any backend profile writes',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='initializeRole');assert.ok(node);
+ const events=[],stop={},artifact=new Uint8Array([0,97,115,109]).buffer;
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
+ const invoke=new Function('initializeWithArtifactDigest','load','check','memoryChrome','fetch','generateMnemonicPhrase',`let wallet,role,password,epoch,creation,qualificationLife=new AbortController();${js};return initializeRole`)(async()=>events.push('tracked'),async()=>({walletKeystore:{async createWallet(){events.push('ordinary');throw stop},async createSyntheticLeaderQualification(){events.push('fresh-branded');throw stop}},storage:{}}),value=>assert.ok(value),()=>{},async()=>({ok:true,arrayBuffer:async()=>artifact}),()=> 'disposable');
+ await assert.rejects(invoke({role:'leader',password:'11'.repeat(32),epoch:1}),error=>error===stop);assert.deepEqual(events,['tracked','fresh-branded']);
 });

@@ -755,6 +755,7 @@ export async function createNativeMaker(input:unknown,relayUrls:readonly string[
 }
 export async function createSyntheticLeaderQualificationMaker(creation:SyntheticLeaderCreation,input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal:AbortSignal):Promise<NativeMakerCoordinator>{
   const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
+  if(configuration.purpose!=='synthetic-native-leader-postsign')return fail('capability');
   if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
   const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
   for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
@@ -762,6 +763,19 @@ export async function createSyntheticLeaderQualificationMaker(creation:Synthetic
   if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||!Number.isSafeInteger(valid)
     ||valid<720||valid>1200||until-now<840||until-now>1800||valid+120>until-now
     ||wallet.sessionExpiresAtMs!==undefined&&until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
+  if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
+  return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal,creation);
+}
+/** Fresh disposable maker for the fixed two-profile follower funding qualification. */
+export async function createSyntheticFollowerFundingQualificationMaker(creation:SyntheticLeaderCreation,input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal:AbortSignal):Promise<NativeMakerCoordinator>{
+  const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
+  if(configuration.purpose!=='synthetic-native-follower-funding')return fail('capability');
+  if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
+  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
+  const now=Math.floor(clock()/1000),until=Number(p.deadline);
+  if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)
+    ||until-now<172740||until-now>172800||wallet.sessionExpiresAtMs===undefined||until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
   if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
   return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal,creation);
 }

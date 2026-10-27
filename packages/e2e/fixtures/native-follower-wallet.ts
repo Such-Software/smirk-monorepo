@@ -13,6 +13,8 @@ import type { OwnedSettlementHandle, OwnedInitialActiveFollowerHandle } from '..
 const check=(value:unknown,cause:string):void=>{if(!value)throw new Error(cause)};
 let phase='initialize',password='',role:'leader'|'follower',epoch=0,wallet:UnlockedWallet;
 let journal:Awaited<ReturnType<typeof import('../../extension/src/popup/protocol-owner').createTradeOwnedJournal>>|undefined,settlement:OwnedSettlementHandle|undefined,follower:OwnedInitialActiveFollowerHandle|undefined;
+let maker:import('../../extension/src/popup/native-maker-coordinator').NativeMakerCoordinator|undefined,creation:import('../../core/src/keystore').SyntheticLeaderCreation|undefined;
+const qualificationLife=new AbortController();let relayUrl='';
 let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array}|undefined;
 let sourceOutput:ReturnType<typeof publicOutputFixture>|undefined;
 let nativeCloses=0,nativeFrees=0,wowNamespace='',signingStartedWrites=0,ledgerObserverFailed=false;let restoreLedgerObserver:(()=>void)|undefined;
@@ -52,7 +54,7 @@ export async function initializeRole(input:{role:'leader'|'follower';password:st
  role=input.role;password=input.password;epoch=input.epoch;memoryChrome();
  const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());
  const {walletKeystore,storage}=await import('../../extension/src/popup/singletons');
- wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password,iterations:1000});
+ if(role==='leader'){creation=await walletKeystore.createSyntheticLeaderQualification(password,qualificationLife.signal);wallet=walletKeystore.getUnlocked();}else wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password,iterations:1000});
  wallet.sessionExpiresAtMs=(epoch+172860)*1000;
  const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');await ensureSessionSecrets(wallet);
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
@@ -70,20 +72,31 @@ export async function initializeRole(input:{role:'leader'|'follower';password:st
  const reopen=document.createElement('button');reopen.id='qualification-file-reopen';reopen.textContent='Reopen encrypted recovery';reopen.addEventListener('click',()=>{check(role==='leader'?!!settlement:!!follower,'file_owner_missing');void (role==='leader'?settlement!.reopenReadyBackupFile():follower!.reopenRecoveryBackupFile()).catch(()=>{phase='file_failed'})});document.body.append(reopen);
  phase='initialized';return {role,finiteCustody:true};
 }
-export async function leaderOffer(){check(role==='leader'&&!journal,'leader_state');phase='leader_create';const owner=await import('../../extension/src/popup/protocol-owner');journal=await approved(owner.createTradeOwnedJournal(proposal()),'protocol-owner-confirm');
- phase='leader_offer';return Array.from((await approved(journal.prepareOfferOnce!(NATIVE_SWAP_DISCOVERY_RECIPIENT),'protocol-messaging-confirm')).wire)}
+async function resumeMaker(){check(!!maker,'leader_state');if(maker!.view().foregroundSuspended){await maker!.suspendForeground();maker!.resumeForeground();}}
+async function waitMaker(predicate:()=>boolean){const end=performance.now()+15000;while(!predicate()){check(performance.now()<end,'maker_peer_missing');await new Promise(r=>setTimeout(r,5));}}
+/** Copies authenticated public peer bytes through the actual loopback relay listener. */
+async function relayPeer(wire:readonly number[]){
+ const event=JSON.parse(new TextDecoder().decode(new Uint8Array(wire)));check(event.kind===4859,'peer_relay_event');
+ await new Promise<void>((yes,no)=>{const socket=new WebSocket(relayUrl);let acknowledged=false;const timer=setTimeout(()=>socket.close(),10000);
+  socket.addEventListener('open',()=>socket.send(JSON.stringify(['EVENT',event])));
+  socket.addEventListener('message',message=>{try{const value=JSON.parse(String(message.data));if(value[0]==='OK'&&value[1]===event.id&&value[2]===true){acknowledged=true;socket.close();}}catch{socket.close();}});
+  socket.addEventListener('error',()=>socket.close());socket.addEventListener('close',()=>{clearTimeout(timer);if(acknowledged)yes();else no(new Error('peer_relay_refused'));},{once:true});
+ });
+}
+export async function leaderOffer(relay:string){check(role==='leader'&&!maker&&!!creation,'leader_state');relayUrl=relay;phase='leader_create';const owner=await import('../../extension/src/popup/protocol-owner');
+ maker=await approved(owner.createSyntheticFollowerFundingQualificationMaker(creation!,proposal(),[relayUrl],NATIVE_SWAP_DISCOVERY_RECIPIENT,qualificationLife.signal),'protocol-owner-confirm');
+ phase='leader_offer';await approved(maker.prepareOffer(),'protocol-messaging-confirm');await approved(maker.publish('offer'),'protocol-stage-confirm');return {published:true};}
 export async function followerConnect(offer:number[]){check(role==='follower'&&!follower,'follower_state');phase='follower_create';const owner=await import('../../extension/src/popup/protocol-owner');follower=await approved(owner.createInitialActiveOwnedFollower(new Uint8Array(offer)));const observed=follower.observe();check(BigInt(observed.validUntil)-BigInt(Math.floor(Date.now()/1000))>11400n,'follower_headroom');phase='follower_configure';await approved(follower.configureRecovery('1000000000'));phase='follower_connect';return Array.from((await approved(follower.prepareConnectOnce())).wire)}
-export async function leaderAck(connect:number[]){check(!!journal,'leader_state');phase='leader_ack';return Array.from((await approved(journal!.answerConnectOnce!(new Uint8Array(connect)))).wire)}
+export async function leaderAck(connect:number[]){await resumeMaker();phase='leader_ack';maker!.listen();await relayPeer(connect);await waitMaker(()=>maker!.view().connects.length===1);await maker!.stopListening();await approved(maker!.answerConnect(maker!.view().connects[0]!.digest32));await approved(maker!.publish('ack'));return {published:true};}
 export async function followerBid(ack:number[]){check(!!follower,'follower_state');phase='follower_ack';await approved(follower!.acceptAckOnce(new Uint8Array(ack)));phase='follower_bid';return (await approved(follower!.materializeBid())).frames.map(frame=>Array.from(frame.wire))}
-export async function leaderAccept(frames:number[][]){check(!!journal&&frames.length===5,'leader_state');phase='leader_prepare';await approved(journal!.prepareLeaderOnce!(new Uint8Array(frames[0]!),frames.slice(1).map(frame=>new Uint8Array(frame))),'protocol-leader-confirm');phase='leader_catalog';await approved(journal!.enrollRecoveryCatalog!());phase='leader_materialize';return (await approved(journal!.materializeLeader!())).envelopes.map(frame=>Array.from(frame.wire))}
+export async function leaderAccept(frames:number[][]){check(frames.length===5,'leader_state');await resumeMaker();phase='leader_prepare';maker!.listen();for(const wire of frames)await relayPeer(wire);await waitMaker(()=>maker!.view().bids.length===1&&maker!.view().bids[0]!.state==='complete-unverified');await maker!.stopListening();const bid=maker!.view().bids[0]!.parentId28;maker!.verifyBid(bid);await approved(maker!.prepareLeader(bid),'protocol-leader-confirm');phase='leader_catalog';await approved(maker!.enrollRecoveryCatalog());phase='leader_materialize';await approved(maker!.materializeLeader());await approved(maker!.publish('accept'));return {published:true};}
 export async function followerMsg3(frames:number[][]){check(!!follower&&frames.length===5,'follower_state');phase='follower_msg3';return Array.from((await approved(follower!.prepareRefundOnce(new Uint8Array(frames[0]!),frames.slice(1).map(frame=>new Uint8Array(frame))))).wire)}
-export async function leaderCapsule(msg3:number[],relay:string){check(!!journal&&!settlement,'leader_state');phase='leader_recovery';await approved(journal!.prepareLeaderRecovery!(new Uint8Array(msg3)));phase='leader_store';await approved(journal!.enrollSettlementStore!());
- const policy=JSON.stringify({schema:1,wowDestination:wallet.addresses.wow,wowMaxFee:'1000000000',wowFeePerWeight:'1',wowFeeMask:'1',wowRestoreOrigin:'1',fundingValidUntil:String(Math.floor(Date.now()/1000)+600),wowMinConfirmations:10,ltcLockMinConfirmations:6,ltcReleaseMarginSeconds:3600,refundSpendMinConfirmations:6});
- phase='leader_capsule';settlement=await approved(journal!.prepareFundedLeader!(policy,[relay]),'settlement-approve');check(!!nativeCase,'leader_fixture_evidence');
+export async function leaderCapsule(msg3:number[],relay:string){check(!!maker&&!settlement&&relay===relayUrl,'leader_state');await resumeMaker();phase='leader_recovery';maker!.listen();await relayPeer(msg3);await waitMaker(()=>maker!.view().recoveryReplies.length===1);await maker!.stopListening();await approved(maker!.prepareRecovery(maker!.view().recoveryReplies[0]!.digest32));phase='leader_store';await approved(maker!.enrollSettlementStore());
+ phase='leader_capsule';settlement=await approved(maker!.prepareSettlement('1000000000'),'settlement-approve');check(!!nativeCase,'leader_fixture_evidence');
  const source=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));source.lock=null;source.refund=null;source.claim=null;source.unspent.lock.rows=[];source.unspent.refund.rows=[];source.refund_spend=null;source.swipe=null;await control({ltc:source});
  phase='leader_watch';await approved(settlement.registerWowWatch(),'settlement-approve');return {ready:true};
 }
-export async function leaderFund(){check(!!settlement&&!!nativeCase,'leader_state');phase='leader_fund';const funded=await approved(settlement!.fundLock(),'settlement-approve');check(funded.ok,'leader_funding_refused');
+export async function leaderFund(){check(!!settlement&&!!nativeCase,'leader_state');await resumeMaker();phase='leader_fund';const funded=await approved(settlement!.fundLock(),'settlement-approve');check(funded.ok,'leader_funding_refused');
  const full=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));full.refund_spend=null;full.swipe=null;await control({ltc:full});phase='leader_msg4';await approved(settlement!.publishMsg4(),'settlement-approve');return {funded:true};
 }
 export async function followerRetain(msg4:number[]){check(!!follower,'follower_state');phase='follower_msg4';await approved(follower!.retainLockSpend(new Uint8Array(msg4)));phase='follower_ltc';const request=follower!.ltcLockEvidenceRequest();const response=await fetch('/api/v1/wallet/utxo/ltc_evidence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request)});check(response.ok,'ltc_fixture_source');await approved(follower!.retainLtcLockEvidenceOnce(JSON.stringify(await response.json())));return {retained:true}}
@@ -100,12 +113,12 @@ export async function ledgerFacts(){const {walletKeystore}=await import('../../e
  const state=codec.open(envelope);check(!ledgerObserverFailed,'ledger_observer');return {revision:state.revision,signingStartedWrites,rows:state.operations.map(row=>({operation32:row.id32,kind:row.kind,phase:row.phase,planDigest32:row.planDigest32,purpose:row.purpose??null,recipient:row.plan.recipient,feeRate:row.plan.feeRate,maxFee:row.plan.maxFee,transaction32:row.signed?.txid??null,wireDigest32:row.signed?.wireDigest32??null,attempts:row.signed?.attempts.map(a=>({id32:a.id32,state:a.state,wireDigest32:a.wireDigest32}))??[]}))}}
 export async function cancelOwner(){phase='follower_cancel';const {walletKeystore}=await import('../../extension/src/popup/singletons');await walletKeystore.lock();return {canceled:true}}
 export async function closeRole(){
- phase='closing';const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close()]);let failed=false,primary:unknown;
+ phase='closing';const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close(),maker?.close()]);let failed=false,primary:unknown;
  for(const result of pending)if(result.status==='rejected'&&!failed){failed=true;primary=result.reason}
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
  try{await walletKeystore.lock()}catch(error){if(!failed){failed=true;primary=error}}
  password='';try{restoreLedgerObserver?.()}catch(error){if(!failed){failed=true;primary=error}}
- if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal),nativeCloses,nativeFrees};
+ if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker),nativeCloses,nativeFrees};
 }
 
 

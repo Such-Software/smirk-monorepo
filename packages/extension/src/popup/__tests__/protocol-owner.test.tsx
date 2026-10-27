@@ -1087,3 +1087,16 @@ test('claim capture rejects shared memory and owns its copied frame before an as
  let release!:()=>void;const held=new Promise<void>(yes=>release=yes);f.ports.confirm=async()=>{await held};const input=new Uint8Array([5,6]);const task=f.handle.prepareClaim(input);input.fill(9);await new Promise<void>(yes=>setImmediate(yes));
  assert.deepEqual([...f.captures[0]!.retained!],[5,6]);assert(f.captures[0]!.frame!.every(value=>value===0));release();await task;
 });
+
+test('fresh follower qualification maker binds purpose, custody, fixed terms and the original48-hour window',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createSyntheticFollowerFundingQualificationMaker');assert.ok(node);
+ const body=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function');
+ const now=2000000000,creation={},wallet={sessionExpiresAtMs:(now+172860)*1000},config={purpose:'synthetic-native-follower-funding',origin:'http://127.0.0.1:9000'},relay=config.origin.replace('http:','ws:')+'/relay',sentinel={};let forwarded=0;
+ const invoke=new Function('currentNativeLeaderFundingQualification','walletKeystore','WalletKeystore','proposal','clock','api','fail','createNativeMakerOwned',body+';return createSyntheticFollowerFundingQualificationMaker;')(()=>config,{getUnlocked:()=>wallet},{assertSyntheticLeaderCreation:(value:unknown)=>{if(value!==creation)throw sentinel;}},(value:unknown)=>value,()=>now*1000,{getBaseUrl:()=>config.origin+'/api/v1',getWalletApiStyle:()=>'namespaced'},(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},(...args:unknown[])=>{assert.equal(args[4],creation);forwarded++;return sentinel;});
+ const fixed={...p(),lock_value:'172800',deadline:String(now+172800)};
+ assert.equal(await invoke(creation,fixed,[relay],'03'+'11'.repeat(32),new AbortController().signal),sentinel);assert.equal(forwarded,1);
+ for(const bad of [{...fixed,time_valid:'1200'},{...fixed,amount_from:'2'},{...fixed,deadline:String(now+172739)},{...fixed,deadline:String(now+172801)},{...fixed,message_nets:'caller'}])await assert.rejects(invoke(creation,bad,[relay],'03'+'11'.repeat(32),new AbortController().signal));
+ await assert.rejects(invoke({},fixed,[relay],'03'+'11'.repeat(32),new AbortController().signal),error=>error===sentinel);
+ config.purpose='synthetic-native-leader-postsign';await assert.rejects(invoke(creation,fixed,[relay],'03'+'11'.repeat(32),new AbortController().signal));assert.equal(forwarded,1);
+});
