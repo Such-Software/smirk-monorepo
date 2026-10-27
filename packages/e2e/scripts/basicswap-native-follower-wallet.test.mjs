@@ -1,8 +1,9 @@
 import test from 'node:test';
+import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -134,4 +135,12 @@ test('the genuine fresh maker retains the closed installer branch while the foll
  const flag=text=>{const tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let kind;const walk=n=>{if(ts.isVariableDeclaration(n)&&n.name.getText(tree)==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')kind=n.initializer.kind;ts.forEachChild(n,walk)};walk(tree);return kind};
  assert.equal(flag(maker.source),ts.SyntaxKind.FalseKeyword);assert.equal(flag(follower.source),ts.SyntaxKind.TrueKeyword);
  assert.throws(()=>projectFixtureRoleSource('caller',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED'));
+});
+
+
+test('actual maker refusal projection preserves closed source details and never evaluates getters or payloads',()=>{
+ assert.equal(normalizedFixtureFailure({cause:'operation',detail:{sourceCause:'storage',storageKind:'ConfirmedNotWritten',message:'PRIVATE_CANARY'}},boundedOwnerRefusal).cause,'storage');
+ let read=false;const hostile={cause:'operation',get detail(){read=true;throw Error('PRIVATE_CANARY')}};
+ assert.equal(normalizedFixtureFailure(hostile,boundedOwnerRefusal).cause,'operation');assert.equal(read,false);
+ const refused=normalizedFixtureFailure({cause:'operation',detail:{sourceCause:'PRIVATE_CANARY',storageKind:'PRIVATE_CANARY'}},boundedOwnerRefusal);assert.equal(refused.cause,'operation');assert.ok(!JSON.stringify(refused).includes('PRIVATE_CANARY'));
 });
