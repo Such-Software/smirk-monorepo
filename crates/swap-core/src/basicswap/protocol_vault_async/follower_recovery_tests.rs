@@ -222,6 +222,160 @@ pub(super) fn exercise(
         ),
     )
     .unwrap();
+    if mode == 69 {
+        let expected = original.metadata().unwrap();
+        recovery::original_open_calls(true);
+        let started = std::time::Instant::now();
+        for _ in 0..32 {
+            assert_eq!(original.metadata().unwrap(), expected);
+        }
+        let opens = recovery::original_open_calls(false);
+        println!(
+            "{{\"metadataCalls\":32,\"originalRestores\":{opens},\"elapsedMicros\":{}}}",
+            started.elapsed().as_micros()
+        );
+        assert_eq!(
+            opens, 0,
+            "metadata repeated full original-capsule authentication"
+        );
+        let archive = original.archive().unwrap();
+        let key = requester_owner_keys::recovery_protector(
+            &setup.root,
+            locator.wallet,
+            locator.scope,
+            locator.session,
+        );
+        recovery::original_open_calls(true);
+        let mut saved = durable::State::decode(&archive.checkpoint, &key, &locator).unwrap();
+        assert!(
+            recovery::original_open_calls(false) > 0,
+            "restore omitted full authentication"
+        );
+        let serialized = serde_json::to_vec(&saved).unwrap();
+        let body: Value = serde_json::from_slice(&serialized).unwrap();
+        assert!(!body
+            .as_object()
+            .unwrap()
+            .contains_key("metadata_projection"));
+        let unvalidated: durable::State = serde_json::from_slice(&serialized).unwrap();
+        assert_eq!(serde_json::to_vec(&unvalidated).unwrap(), serialized);
+        assert!(unvalidated
+            .metadata(label("unvalidated checkpoint"))
+            .is_err());
+        let mut injection = body.clone();
+        injection["metadata_projection"] = json!({"capsule":[],"inputs":[],"msg4":[],"target":[]});
+        assert!(serde_json::from_value::<durable::State>(injection).is_err());
+        let capsule = body["capsule"].clone();
+        let baseline = saved.capsule.metadata_input_digest().unwrap();
+        let metadata = saved.metadata(label("current checkpoint")).unwrap();
+        let mut aad = b"Smirk/native-follower/recovery-checkpoint/v1\0".to_vec();
+        for bytes in [
+            locator.wallet,
+            locator.session,
+            locator.capsule,
+            locator.namespace,
+        ] {
+            aad.extend(bytes);
+        }
+        let positive =
+            checkpoint::encode(&saved, &key, &aad, &mut Rng::new(Rc::new(Cell::new(0)))).unwrap();
+        assert!(
+            durable::State::decode(&positive, &key, &locator).is_ok(),
+            "mutation fixture failed its valid encrypted control"
+        );
+        for name in capsule
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|name| name.as_str() != "wow_anchor")
+        {
+            let mut changed = capsule.clone();
+            assert!(
+                mutate_metadata_input(&mut changed[name]),
+                "immutable capsule input has no test mutation"
+            );
+            let candidate = serde_json::from_value::<recovery::RecoveryCapsule>(changed);
+            let Ok(candidate) = candidate else {
+                continue;
+            };
+            assert_ne!(
+                candidate.metadata_input_digest().unwrap(),
+                baseline,
+                "immutable capsule input omitted from cache binding: {name}"
+            );
+            saved.capsule = candidate;
+            assert!(
+                saved.metadata(label("current checkpoint")).is_err(),
+                "stale metadata accepted changed capsule input: {name}"
+            );
+            if [
+                "wallet",
+                "scope",
+                "parent_revision",
+                "msg4",
+                "v4",
+                "protocol_key",
+                "admission",
+                "messaging",
+            ]
+            .contains(&name.as_str())
+            {
+                if name == "messaging" {
+                    // The checkpoint bytes have separate archive authentication; corrupt the entry here.
+                    let mut invalid = capsule.clone();
+                    assert!(mutate_metadata_input(&mut invalid["messaging"]["entry"]));
+                    saved.capsule = serde_json::from_value(invalid).unwrap();
+                    assert!(saved.metadata(label("current checkpoint")).is_err());
+                }
+                assert!(
+                    saved.validate().is_err(),
+                    "durable validation accepted changed custody: {name}"
+                );
+                let cipher =
+                    checkpoint::encode(&saved, &key, &aad, &mut Rng::new(Rc::new(Cell::new(0))))
+                        .unwrap();
+                recovery::original_open_calls(true);
+                assert!(
+                    durable::State::decode(&cipher, &key, &locator).is_err(),
+                    "authenticated restore accepted changed custody: {name}"
+                );
+                if ["v4", "protocol_key"].contains(&name.as_str()) {
+                    assert!(recovery::original_open_calls(false) > 0);
+                }
+            }
+            saved.capsule = serde_json::from_value(capsule.clone()).unwrap();
+        }
+        assert_eq!(
+            saved.metadata(label("current checkpoint")).unwrap(),
+            metadata
+        );
+        saved.capsule.wow_anchor = Some(recovery::WowAnchor {
+            height: 1,
+            hash: label("mutable anchor"),
+        });
+        assert_eq!(saved.capsule.metadata_input_digest().unwrap(), baseline);
+        assert_eq!(
+            saved.metadata(label("current checkpoint")).unwrap(),
+            metadata
+        );
+        saved
+            .reserve_once(durable::Reservation {
+                operation: label("new C1"),
+                plan: label("new plan"),
+                purpose: label("new purpose"),
+            })
+            .unwrap();
+        let live: Value =
+            serde_json::from_str(&saved.metadata(label("current checkpoint")).unwrap()).unwrap();
+        assert_eq!(live["c1"]["operation32"], hex::encode(label("new C1")));
+        ctx.until.set(ctx.now.get());
+        assert!(
+            original.metadata().is_err(),
+            "metadata cache revived an expired live owner"
+        );
+        advance(&backend, original.close()).unwrap();
+        return;
+    }
     if mode == 62 {
         let writes = backend.borrow().writes.len();
         let watched = Rc::clone(&backend);
@@ -1070,4 +1224,34 @@ fn original_recovery_unknown_prepared_ack_never_regenerates() {
 #[test]
 fn original_recovery_post_cas_clock_floor_survives_readback() {
     original_follower_chain(68, true);
+}
+
+#[test]
+fn original_recovery_metadata_uses_authenticated_immutable_projection() {
+    original_follower_chain(69, true);
+}
+
+fn mutate_metadata_input(value: &mut Value) -> bool {
+    match value {
+        Value::Number(number) => {
+            let Some(n) = number.as_u64() else {
+                return false;
+            };
+            *value = json!(if n < 255 { n + 1 } else { n - 1 });
+            true
+        }
+        Value::String(text) => {
+            let size = text.chars().next().map_or(0, char::len_utf8);
+            let replacement = if text.starts_with('A') { "B" } else { "A" };
+            text.replace_range(..size, replacement);
+            true
+        }
+        Value::Bool(value) => {
+            *value = !*value;
+            true
+        }
+        Value::Array(values) => values.iter_mut().any(mutate_metadata_input),
+        Value::Object(values) => values.values_mut().any(mutate_metadata_input),
+        Value::Null => false,
+    }
 }

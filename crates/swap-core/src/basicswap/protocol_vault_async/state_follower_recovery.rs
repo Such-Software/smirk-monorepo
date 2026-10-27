@@ -33,6 +33,26 @@ pub(super) struct State {
     pub(super) swipe_prepared: Vec<u8>,
     pub(super) swipe_signed: Vec<u8>,
     pub(super) effects: Vec<Effect>,
+    #[serde(skip)]
+    metadata_projection: Option<MetadataProjection>,
+}
+struct MetadataProjection {
+    capsule: [u8; 32],
+    inputs: [u8; 32],
+    msg4: [u8; 32],
+    target: [u8; 32],
+}
+impl MetadataProjection {
+    // Only constructors following full capsule authentication may seed the cache.
+    fn capture(capsule: &RecoveryCapsule) -> Result<Self> {
+        let (original, state) = capsule.open_original()?;
+        Ok(Self {
+            capsule: capsule.digest(),
+            inputs: capsule.metadata_input_digest()?,
+            msg4: state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding,
+            target: follower_funding::target(&state, &original)?.digest()?,
+        })
+    }
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EffectKind {
@@ -56,6 +76,7 @@ pub(super) struct Effect {
 impl State {
     pub(super) fn new(capsule: RecoveryCapsule) -> Result<Self> {
         capsule.validate()?;
+        let metadata_projection = Some(MetadataProjection::capture(&capsule)?);
         let anchor = ltc_evidence::LtcAnchor {
             height: capsule.original_anchor.height,
             hash: capsule.original_anchor.hash,
@@ -77,6 +98,7 @@ impl State {
             swipe_prepared: Vec::new(),
             swipe_signed: Vec::new(),
             effects: Vec::new(),
+            metadata_projection,
         })
     }
     pub(super) fn validate(&self) -> Result<()> {
@@ -232,22 +254,28 @@ impl State {
         })
     }
     pub(super) fn decode(raw: &[u8], key: &[u8; 32], locator: &RecoveryLocator) -> Result<Self> {
-        let s: Self = checkpoint::decode(raw, key, &aad(locator)).map_err(|_| Failure::Encoding)?;
+        let mut s: Self =
+            checkpoint::decode(raw, key, &aad(locator)).map_err(|_| Failure::Encoding)?;
         if s.capsule.locator() != *locator {
             return Err(Failure::Identity);
         }
         s.validate()?;
+        s.metadata_projection = Some(MetadataProjection::capture(&s.capsule)?);
         Ok(s)
     }
     pub(super) fn metadata(&self, checkpoint: [u8; 32]) -> Result<String> {
-        let (a, s) = self.capsule.open_original()?;
-        let target = follower_funding::target(&s, &a)?;
+        let projection = self.metadata_projection.as_ref().ok_or(Failure::Identity)?;
+        if projection.capsule != self.capsule.digest()
+            || projection.inputs != self.capsule.metadata_input_digest()?
+        {
+            return Err(Failure::Identity);
+        }
         let r=self.reservation.as_ref().map(|r|serde_json::json!({"operation32":hex::encode(r.operation),"planDigest32":hex::encode(r.plan),"purposeDigest32":hex::encode(r.purpose)}));
         let d=self.signed_deposit.as_ref().map(|d|serde_json::json!({"transaction32":hex::encode(d.transaction),"wireDigest32":hex::encode(d.wire)}));
         owned_follower_recovery::canonical_json(
             &serde_json::json!({"schema":1,"kind":"follower-recovery","wallet32":hex::encode(self.capsule.wallet),"session32":hex::encode(self.capsule.session),"graph32":hex::encode(self.capsule.graph),
-            "source32":hex::encode(self.capsule.policy.source),"artifact32":hex::encode(self.capsule.policy.artifact),"v4Digest32":hex::encode(self.capsule.parent_digest),"v4Revision":self.capsule.parent_revision.to_string(),"msg4Receipt32":hex::encode(s.lock_spend.as_ref().ok_or(Failure::Identity)?.binding),
-            "baseCapsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"revision":self.revision.to_string(),"policyDigest32":hex::encode(hash(&serde_json::to_vec(&self.capsule.policy).map_err(|_|Failure::Encoding)?)),"watchReceiptDigest32":hex::encode(self.capsule.watch_digest()),"targetDigest32":hex::encode(target.digest()?),"originalLtcProof32":hex::encode(self.capsule.original_ltc_proof),"c1":r,"signedDeposit":d}),
+            "source32":hex::encode(self.capsule.policy.source),"artifact32":hex::encode(self.capsule.policy.artifact),"v4Digest32":hex::encode(self.capsule.parent_digest),"v4Revision":self.capsule.parent_revision.to_string(),"msg4Receipt32":hex::encode(projection.msg4),
+            "baseCapsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"revision":self.revision.to_string(),"policyDigest32":hex::encode(hash(&serde_json::to_vec(&self.capsule.policy).map_err(|_|Failure::Encoding)?)),"watchReceiptDigest32":hex::encode(self.capsule.watch_digest()),"targetDigest32":hex::encode(projection.target),"originalLtcProof32":hex::encode(self.capsule.original_ltc_proof),"c1":r,"signedDeposit":d}),
         )
     }
 }

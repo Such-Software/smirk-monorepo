@@ -118,6 +118,20 @@ impl RecoveryPolicy {
         Ok(h.finalize().into())
     }
 }
+#[cfg(test)]
+std::thread_local! {
+    static ORIGINAL_OPEN_CALLS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(super) fn original_open_calls(reset: bool) -> u64 {
+    ORIGINAL_OPEN_CALLS.with(|calls| {
+        let count = calls.get();
+        if reset {
+            calls.set(0);
+        }
+        count
+    })
+}
 impl RecoveryCapsule {
     fn issue(
         checkpoint: OriginalCheckpoint<'_>,
@@ -232,9 +246,63 @@ impl RecoveryCapsule {
             namespace: self.namespace().0,
         }
     }
+    /// Binds every immutable capsule input without retaining serialized custody.
+    pub(super) fn metadata_input_digest(&self) -> Result<[u8; 32]> {
+        let inputs = (
+            (
+                &self.version,
+                &self.wallet,
+                &self.scope,
+                &self.session,
+                &self.graph,
+                &self.msg4,
+                &self.message_until,
+                &self.original_checked,
+            ),
+            (
+                &self.admission,
+                &self.messaging,
+                self.v4.as_slice(),
+                &self.protocol_key,
+            ),
+            (
+                &self.policy,
+                &self.watch,
+                &self.parent_revision,
+                &self.parent_digest,
+                &self.original_ltc_proof,
+                &self.original_anchor,
+                &self.fresh_ltc_raw,
+                &self.fresh_ltc_checked,
+            ),
+            (
+                &self.wow_view,
+                &self.wow_spend,
+                &self.wow_peer_spend32,
+                &self.wow_joint_spend32,
+                &self.wow_joint_view32,
+                &self.wow_amount,
+                &self.wow_destination,
+                &self.wow_fee_rate,
+                &self.wow_fee_mask,
+                &self.wow_max_fee,
+                &self.wow_min_confirmations,
+                &self.wow_restore_origin,
+            ),
+        );
+        // wow_anchor is mutable chain evidence, validated outside this projection.
+        let mut encoded = Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *encoded, &inputs).map_err(|_| Failure::Encoding)?;
+        let mut digest = Sha256::new();
+        digest.update(b"Smirk/native-follower/metadata-inputs/v1\0");
+        digest.update(encoded.as_slice());
+        Ok(digest.finalize().into())
+    }
     pub(super) fn open_original(
         &self,
     ) -> Result<(admission::AdmittedPreBid, state_refund_bundle::State)> {
+        #[cfg(test)]
+        ORIGINAL_OPEN_CALLS.with(|calls| calls.set(calls.get() + 1));
         let a = self.admission.restore().map_err(Failure::Protocol)?;
         let messages = self.messaging.restore(&a).map_err(Failure::Protocol)?;
         let state =
