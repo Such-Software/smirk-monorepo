@@ -54,3 +54,16 @@ test('public sender fixture builds valid owned output and disjoint22-member ring
 test('fixed source artifact pins refuse every mismatched role or wallet identity',()=>{
  assert.doesNotThrow(()=>assertArtifactPins({...ARTIFACT_PINS}));for(const key of Object.keys(ARTIFACT_PINS))assert.throws(()=>assertArtifactPins({...ARTIFACT_PINS,[key]:'0'.repeat(64)}));
 });
+
+
+test('actual leader offer targets stock public discovery accepted by the product follower',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='leaderOffer');assert.ok(node);
+ const policy=await readFile(new URL('../../extension/src/popup/native-swap-policy.ts',import.meta.url),'utf8'),policyTree=ts.createSourceFile('policy.ts',policy,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let recipient;
+ for(const statement of policyTree.statements)if(ts.isVariableStatement(statement))for(const d of statement.declarationList.declarations)if(d.name.getText(policyTree)==='NATIVE_SWAP_DISCOVERY_RECIPIENT')recipient=d.initializer?.text;
+ const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(Buffer.from(recipient,'hex')).digest('hex'),'69ee2a567fe7a218171d54b1d90046b9dea0796adfefc172351584eabee1a6bc');
+ let observed;const journal={async prepareOfferOnce(value){observed=value;return {wire:new Uint8Array([7])}}};
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
+ const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',journal,phase;${js};return leaderOffer`)(recipient,async()=>({createTradeOwnedJournal:async()=>journal,owned_messaging_discovery:()=> '02'+'11'.repeat(32)}),async value=>value,(v)=>assert.ok(v),()=>({}));
+ assert.deepEqual(await invoke(),[7]);assert.equal(observed,recipient);
+});

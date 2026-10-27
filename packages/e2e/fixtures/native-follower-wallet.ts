@@ -2,6 +2,7 @@
 import { initialize } from '../../wasm/src/index';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { awaitOwnerConsent } from './basicswap-protocol-owner';
+import { NATIVE_SWAP_DISCOVERY_RECIPIENT } from '../../extension/src/popup/native-swap-policy';
 import { generateMnemonicPhrase, api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
@@ -70,7 +71,7 @@ export async function initializeRole(input:{role:'leader'|'follower';password:st
  phase='initialized';return {role,finiteCustody:true};
 }
 export async function leaderOffer(){check(role==='leader'&&!journal,'leader_state');phase='leader_create';const owner=await import('../../extension/src/popup/protocol-owner');journal=await approved(owner.createTradeOwnedJournal(proposal()),'protocol-owner-confirm');
- const native=await import('@smirk/internal/protocol-owner-wasm') as typeof import('@smirk/internal/protocol-owner-wasm')&{owned_messaging_discovery():string};phase='leader_offer';return Array.from((await approved(journal.prepareOfferOnce!(native.owned_messaging_discovery()),'protocol-messaging-confirm')).wire)}
+ phase='leader_offer';return Array.from((await approved(journal.prepareOfferOnce!(NATIVE_SWAP_DISCOVERY_RECIPIENT),'protocol-messaging-confirm')).wire)}
 export async function followerConnect(offer:number[]){check(role==='follower'&&!follower,'follower_state');phase='follower_create';const owner=await import('../../extension/src/popup/protocol-owner');follower=await approved(owner.createInitialActiveOwnedFollower(new Uint8Array(offer)),'protocol-owner-confirm');const observed=follower.observe();check(BigInt(observed.validUntil)-BigInt(Math.floor(Date.now()/1000))>11400n,'follower_headroom');phase='follower_configure';await approved(follower.configureRecovery('1000000000'));phase='follower_connect';return Array.from((await approved(follower.prepareConnectOnce())).wire)}
 export async function leaderAck(connect:number[]){check(!!journal,'leader_state');phase='leader_ack';return Array.from((await approved(journal!.answerConnectOnce!(new Uint8Array(connect)))).wire)}
 export async function followerBid(ack:number[]){check(!!follower,'follower_state');phase='follower_ack';await approved(follower!.acceptAckOnce(new Uint8Array(ack)));phase='follower_bid';return (await approved(follower!.materializeBid())).frames.map(frame=>Array.from(frame.wire))}
@@ -102,7 +103,7 @@ export async function closeRole(){
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
  try{await walletKeystore.lock()}catch(error){if(!failed){failed=true;primary=error}}
  password='';try{restoreLedgerObserver?.()}catch(error){if(!failed){failed=true;primary=error}}
- if(failed)throw primary;phase='closed';return {closed:true,nativeCloses,nativeFrees};
+ if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal),nativeCloses,nativeFrees};
 }
 
 

@@ -150,7 +150,7 @@ export async function main(args=process.argv.slice(2),env=process.env){
     }
     assert.equal(leader.blocked()+follower.blocked(),0);
    }catch(error){failed=true;cause=error;if(!runnerObservation.failure)runnerObservation.failure=caseFailures.get(error)??closedFailure({phase:'unknown'})}
-   const retirement=[];for(const page of [f,l])try{const observation=await perform(page,'retireRole');assert.equal(observation.closed,true);assert.ok(observation.nativeCloses>0&&observation.nativeFrees>0,'Native close/free not observed');retirement.push({closed:true,nativeCloses:observation.nativeCloses,nativeFrees:observation.nativeFrees})}catch(error){retire.push(error)}
+   const retirement=[];for(const page of [f,l])try{const observation=await perform(page,'retireRole');assert.equal(observation.closed,true);if(observation.nativeConstructed)assert.ok(observation.nativeCloses>0&&observation.nativeFrees>0,'Native close/free not observed');retirement.push({closed:true,nativeConstructed:observation.nativeConstructed,nativeCloses:observation.nativeCloses,nativeFrees:observation.nativeFrees})}catch(error){retire.push(error)}
    if(failed){runnerObservation.cleanupFailures+=retire.length;await report(mode+'-failure.json',{schema:1,mode,ok:false,...runnerObservation.failure,cleanupFailures:retire.length,wowPosts:state.wowPosts});throw cause}
    if(retire.length){runnerObservation.cleanupFailures+=retire.length;runnerObservation.failure??=caseFailures.get(retire[0])??closedFailure({phase:'closing'});throw Error('Actual role retirement failed')}return {...result,sandbox:leader.sandbox,rolesClosed:true,retirement};
   }));results.push(result);await report(mode+'.json',result);console.log(JSON.stringify(result));
