@@ -1,4 +1,4 @@
-//! Fixed capability-only ordinary follower facade. No network, funding or raw custody export.
+//! Capability-bound follower facade. Recovery I/O requires its separate feature.
 use super::{
     browser_store::{BrowserFencedStore, BrowserLiveContext},
     fenced_outbox::FencedOutboxStore,
@@ -241,6 +241,10 @@ struct Lifetime {
     initialized: Cell<bool>,
     stage: RefCell<Option<Rc<Stage>>>,
     protocol: RefCell<Option<BrowserFencedStore>>,
+    #[cfg(feature = "browser-owned-follower-recovery")]
+    protocol_host: RefCell<Option<JsValue>>,
+    #[cfg(feature = "browser-owned-follower-recovery")]
+    recovery_stores: RefCell<Vec<BrowserFencedStore>>,
 }
 impl Lifetime {
     fn stage_current(&self) -> crate::basicswap::Result<u64> {
@@ -374,6 +378,8 @@ impl OwnerContext for Lifetime {
 impl FollowerContext for Lifetime {
     fn revoke(&self) {
         self.closed.set(true);
+        #[cfg(feature = "browser-owned-follower-recovery")]
+        for store in self.recovery_stores.borrow().iter() { store.revoke(); }
         self.store.revoke();
         if let Some(store) = self.protocol.borrow().as_ref() {
             store.revoke();
@@ -523,6 +529,16 @@ impl Control {
             } else {
                 Ok(())
             };
+            #[cfg(feature = "browser-owned-follower-recovery")]
+            let second = {
+                let stores = c.life.recovery_stores.borrow().clone();
+                let mut result = second;
+                for store in stores {
+                    let next = store.quiesce_and_release().await;
+                    result = result.and(next);
+                }
+                result
+            };
             let result = first
                 .and(second)
                 .map(|()| JsValue::UNDEFINED)
@@ -583,6 +599,10 @@ impl PlatformOwnedFollower {
             initialized: Cell::new(false),
             stage: RefCell::new(None),
             protocol: RefCell::new(None),
+            #[cfg(feature = "browser-owned-follower-recovery")]
+            protocol_host: RefCell::new(None),
+            #[cfg(feature = "browser-owned-follower-recovery")]
+            recovery_stores: RefCell::new(Vec::new()),
             binding: Rc::clone(&binding),
         });
         life.observe().map_err(|e| {
@@ -691,6 +711,8 @@ impl PlatformOwnedFollower {
                 &handoff.session().deadline.to_string(),
             )
             .map_err(|_| Failure::Identity)?;
+            #[cfg(feature = "browser-owned-follower-recovery")]
+            work.life.protocol_host.replace(Some(host.clone()));
             let store = BrowserFencedStore::claim_follower_protocol(
                 host,
                 handoff.session(),
@@ -819,3 +841,7 @@ impl Drop for PlatformOwnedFollower {
         self.control.stop();
     }
 }
+
+#[cfg(feature = "browser-owned-follower-recovery")]
+#[path = "browser_follower_recovery.rs"]
+mod recovery;

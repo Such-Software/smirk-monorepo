@@ -16,6 +16,27 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     retainLockSpend(capability:object,wire:Uint8Array):Promise<string>;
     ltcLockEvidenceRequest():string;
     retainLtcLockEvidenceOnce(capability:object,raw:string):Promise<string>;
+    recoveryPreparation(policyJson:string):string;
+    recoveryLtcRequest():string;
+    recoveryWatchRequest(policyJson:string):Promise<string>;
+    issueRecovery(capability:object,policyJson:string,ackJson:string,rawLtc:string):Promise<PlatformFollowerRecoveryIssued>;
+    close():Promise<void>;
+    free():void;
+  }
+  export class PlatformFollowerRecoveryIssued {
+    locator():string;
+    create(host:object):Promise<PlatformFollowerRecovery>;
+    free():void;
+  }
+  export class PlatformFollowerRecovery {
+    metadata():string;
+    archive():Readonly<{schema:1;locatorJson:string;checkpoint:Uint8Array;metadataJson:string}>;
+    authenticateArchive(locatorJson:string,checkpoint:Uint8Array):Promise<string>;
+    fundingLtcRequest():string;
+    recheckFunding(raw:string):Promise<string>;
+    fundingCurrent():void;
+    reserveOnce(reservationJson:string):Promise<string>;
+    signedDepositOnce(depositJson:string):Promise<string>;
     close():Promise<void>;
     free():void;
   }

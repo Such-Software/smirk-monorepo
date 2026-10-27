@@ -281,6 +281,11 @@ impl BrowserFencedStore {
             || session.direction!=crate::basicswap::negotiation::Direction::LtcForWow{return Err(StoreError::LeaseLost);}
         Self::claim_bound(host,super::state_v2::namespace(session),session.digest(),session.deadline,Some(generation))
     }
+    #[cfg(all(feature = "browser-owned-follower", feature = "browser-owned-follower-recovery"))]
+    pub(super) fn claim_follower_recovery(host: JsValue, locator: &super::follower_recovery::RecoveryLocator,
+        deadline: u64, generation: u64) -> StoreResult<Self> {
+        Self::claim_bound(host, Namespace(locator.namespace), locator.session, deadline, Some(generation))
+    }
     fn claim_bound(
         host: JsValue,
         namespace: Namespace,

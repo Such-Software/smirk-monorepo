@@ -75,6 +75,8 @@ basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund"
 basicswap-owned-follower-recovery = ["basicswap-owned-follower", "dep:monero-wallet", "dep:rand_chacha"]
 basicswap-owned-follower-fixtures = ["basicswap-owned-follower", "basicswap-native-refund-fixtures"]
 browser-owned-follower = ["browser-protocol-store", "basicswap-owned-follower"]
+# Fixed recovery bridge only; existing follower selectors do not enable it.
+browser-owned-follower-recovery = ["browser-owned-follower", "basicswap-owned-follower-recovery"]
 browser-owned-follower-fixtures = ["browser-owned-follower", "browser-protocol-store-fixtures", "basicswap-owned-follower-fixtures"]
 browser-protocol-owner = ["browser-protocol-store", "basicswap-fenced-outbox"]
 browser-protocol-owner-fixtures = ["browser-protocol-owner"]
