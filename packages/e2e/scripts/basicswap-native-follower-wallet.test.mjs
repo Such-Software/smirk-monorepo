@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins} from './basicswap-native-follower-wallet.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
+test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
+ assert.equal(admit(base,{}).out,'/public/new-case');
+ for(const args of [base.slice(0,-1),[...base,'--enable','yes'],base.map(x=>x==='/public/new-case'?'/public/wallet':x),base.map(x=>x==='/public/wallet'?'/public/../wallet':x)])assert.throws(()=>admit(args,{}));
+ for(const name of ['NODE_OPTIONS','PWDEBUG','VITE_SWAP_ENABLED','CHROMIUM_PATH','PLAYWRIGHT_BROWSERS_PATH'])assert.throws(()=>admit(base,{[name]:'unreviewed'}));
+});
+test('loopback route admission is exact and refuses external, credentialed or query-bearing traffic',()=>{
+ const origin='http://127.0.0.1:9000';assert.equal(allowedRequest(origin+'/api/v1/wallet/lws/unspent_outs',origin),true);
+ for(const path of ['https://external.invalid/','http://127.0.0.1:9001/api/v1/capabilities',origin+'/api/v1/other',origin+'/api/v1/capabilities?token=PRIVATE_CANARY','http://user:PRIVATE_CANARY@127.0.0.1:9000/api/v1/capabilities'])assert.equal(allowedRequest(path,origin),false);
+});
+test('only reviewed installer and initial follower initializers change and every other byte survives',async()=>{
+ for(const [path,name]of [['packages/extension/src/popup/protocol-owner.tsx','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]){
+  const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),actual=activateFixtureSource(source,path,name);
+  assert.equal(actual.source.slice(0,actual.provenance.start)+'false'+actual.source.slice(actual.provenance.start+4),source);
+  assert.notEqual(actual.provenance.sourceSha256,actual.provenance.projectedSha256);
+  assert.throws(()=>activateFixtureSource(actual.source,path,name));assert.throws(()=>activateFixtureSource(source,path,'WOW_ORDINARY_OPERATION_PRODUCER_ENABLED'));
+ }
+});
+test('artifact surface requires actual follower product, actual leader fixture and scoped wallet signing',()=>{
+ const product=['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'],fixture=['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'],wallet=['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
+ assert.doesNotThrow(()=>admitExports(product,fixture,wallet));
+ for(const [p,f,w]of [[product.slice(1),fixture,wallet],[product,fixture.slice(1),wallet],[product,fixture,wallet.slice(1)],[product.concat('get_private_key'),fixture,wallet]])assert.throws(()=>admitExports(p,f,w));
+});
+test('closed diagnostics preserve known source kinds but never read canary getters or raw messages',()=>{
+ const actual=closedFailure({phase:'follower_recovery',failure:{kind:'ConfirmedNotWritten',cause:'clock',notWritten:'TerminalAbort',message:'PRIVATE_CANARY'}});
+ assert.equal(actual.kind,'ConfirmedNotWritten');assert.equal(actual.cause,'clock');assert.equal(actual.notWritten,'TerminalAbort');assert.ok(!JSON.stringify(actual).includes('PRIVATE_CANARY'));
+ let read=false;const hostile={get failure(){read=true;throw Error('PRIVATE_CANARY')}};assert.doesNotThrow(()=>closedFailure(hostile));assert.equal(read,false);
+ assert.equal(closedFailure({phase:'PRIVATE_CANARY',failure:{kind:'PRIVATE_CANARY',cause:'PRIVATE_CANARY'}}).phase,'unknown');
+});
+test('public sender fixture builds valid owned output and disjoint22-member ring without receiver secret inputs',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='publicOutputFixture');assert.ok(node);
+ assert.equal(node.parameters.length,2);const references=[];const visit=n=>{if(ts.isPropertyAccessExpression(n))references.push(n.name.text);ts.forEachChild(n,visit)};visit(node);
+ assert.ok(!references.some(name=>['privateSpendKey','privateViewKey','seed','mnemonic'].includes(name)));
+ const {ed25519}=require('@noble/curves/ed25519'),{bytesToHex,concatBytes}=require('@noble/hashes/utils'),{keccak_256}=require('@noble/hashes/sha3');
+ const L=ed25519.CURVE.n,G=ed25519.ExtendedPoint.BASE,le=bytes=>{let n=0n;for(let i=bytes.length-1;i>=0;i--)n=n*256n+BigInt(bytes[i]);return n},hs=bytes=>le(keccak_256(bytes))%L;
+ let draws=0;const random={getRandomValues(bytes){bytes.fill(++draws+16);return bytes}};
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const build=new Function('ed25519','crypto','concatBytes','keccak_256',js+';return publicOutputFixture')(ed25519,random,concatBytes,keccak_256);
+ const actual=build(G.multiply(11n).toHex(),G.multiply(7n).toHex()),real=actual.unspent.outputs[0],r=le(new Uint8Array(64).fill(17))%L;
+ assert.equal(real.tx_pub_key,G.multiply(r).toHex());const shared=hs(concatBytes(ed25519.ExtendedPoint.fromHex(real.tx_pub_key).multiply(56n).toRawBytes(),new Uint8Array([0])));
+ assert.equal(real.public_key,G.multiply(11n).add(G.multiply(shared)).toHex());
+ assert.equal(new Set([...actual.random.amount_outs[0].outputs.map(row=>row.global_index),real.global_index]).size,22);
+ for(const row of actual.random.amount_outs[0].outputs){assert.ok(ed25519.ExtendedPoint.fromHex(row.public_key).isTorsionFree());assert.notEqual(row.global_index,real.global_index)}
+ assert.equal(actual.unspent.per_byte_fee,1);assert.equal(actual.unspent.fee_mask,1);assert.ok(BigInt(real.amount)>50000000000n+1000000000n);
+});
+
+test('fixed source artifact pins refuse every mismatched role or wallet identity',()=>{
+ assert.doesNotThrow(()=>assertArtifactPins({...ARTIFACT_PINS}));for(const key of Object.keys(ARTIFACT_PINS))assert.throws(()=>assertArtifactPins({...ARTIFACT_PINS,[key]:'0'.repeat(64)}));
+});
