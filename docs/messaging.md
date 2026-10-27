@@ -1,6 +1,6 @@
 # Encrypted messages
 
-> Status: implementation; live qualification pending · Updated 2026-10-21 · Applies to: extension and desktop messaging
+> Status: implementation; live qualification pending · Updated 2026-10-27 · Applies to: extension and desktop messaging
 
 ## Protocol
 
@@ -22,6 +22,12 @@ stores sent history on the sender's configured relay. Failure to store that copy
 does not retry recipient delivery. Authorization is checked before signing and
 again before creating a history copy after asynchronous recipient acceptance.
 Relay acceptance is not a read receipt.
+
+The current NIP-17 specification requires a recipient kind-10050 inbox list and
+instructs clients not to send when it is absent. The NIP-05/configured-relay
+fallback above is therefore a conformance gap. Standard encrypted envelopes do
+not establish full client interoperability; the routing policy and actual
+cross-client delivery still need qualification.
 
 ## Local chat courtesy limits
 
