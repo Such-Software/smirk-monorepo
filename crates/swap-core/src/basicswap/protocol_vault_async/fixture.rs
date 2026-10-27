@@ -154,6 +154,9 @@ struct Backend {
     released_fence: Option<[u8; 32]>,
     pending_successor: Option<PendingSuccessor>,
     successor_attempted: bool,
+    successor_confirmed: bool,
+    successor_uncertain: bool,
+    adapter_retired: bool,
     successor_tokens: usize,
     record: Option<Vec<u8>>,
     revoked: bool,
@@ -173,6 +176,9 @@ impl Backend {
             released_fence: None,
             pending_successor: None,
             successor_attempted: false,
+            successor_confirmed: false,
+            successor_uncertain: false,
+            adapter_retired: false,
             successor_tokens: 0,
             record: None,
             revoked: false,
@@ -184,13 +190,29 @@ impl Backend {
             live_checks: 0,
         }
     }
+    /// Synthetic process restart after known retirement, not a grant or a reset of the old adapter.
+    fn restart_after_known_release(&mut self) -> StoreResult<Self> {
+        if self.adapter_retired || !self.revoked || self.own_fence.is_some() || self.fence.is_some()
+            || self.released_fence.is_none() || self.namespace.is_none() || self.record.is_none()
+            || self.pending_successor.is_some() || !self.jobs.is_empty() || self.successor_uncertain
+            || self.successor_attempted && !self.successor_confirmed {
+            return Err(StoreError::Conflict);
+        }
+        let mut next = Self::new();
+        next.namespace = self.namespace;
+        next.released_fence = self.released_fence;
+        next.record = self.record.clone();
+        next.successor_tokens = self.successor_tokens;
+        self.adapter_retired = true;
+        Ok(next)
+    }
     fn matches(&self, c: &Command) -> bool {
         self.namespace == Some(c.namespace) && self.fence == c.fence && self.fence.is_some() && self.own_fence == c.fence
     }
     fn apply(&mut self, c: &mut Command) -> StoreResult<Reply> {
         match c.kind {
             Kind::BeginSuccessor => {
-                if self.namespace != Some(c.namespace) || self.own_fence.is_some()
+                if self.adapter_retired || self.namespace != Some(c.namespace) || self.own_fence.is_some()
                     || self.successor_attempted || self.unterminal() {
                     return Err(StoreError::Conflict);
                 }
@@ -348,7 +370,9 @@ impl Backend {
         let mut job = self.jobs.remove(index).expect("queued job");
         match job.phase {
             Phase::Queued => {
-                job.reply = Some(self.apply(&mut job.command));
+                let reply = self.apply(&mut job.command);
+                if matches!(&reply, Err(StoreError::OutcomeUnknown(_))) { self.successor_uncertain = true; }
+                job.reply = Some(reply);
                 job.phase = Phase::Applied;
             }
             Phase::Applied => job.phase = Phase::Terminal,
@@ -395,6 +419,7 @@ impl FakeStore {
     async fn request(&self, c: Command) -> StoreResult<Reply> {
         let serial = {
             let mut b = self.0.borrow_mut();
+            if b.adapter_retired && c.kind != Kind::Observe { return Err(StoreError::LeaseLost); }
             if matches!(c.kind, Kind::Commit | Kind::AcquireSuccessor) && b.fault == Fault::NotSubmitted {
                 return Err(StoreError::ConfirmedNotWritten(
                     c.id,
@@ -458,6 +483,7 @@ impl AsyncFencedStore for FakeStore {
             return Err(StoreError::OutcomeUnknown(id));
         }
         self.check_live(&grant)?;
+        self.0.borrow_mut().successor_confirmed = true;
         Ok(grant)
     }
     async fn acquire_create(&self, n: Namespace, id: OperationId) -> StoreResult<LeaseGrant> {
@@ -1168,6 +1194,59 @@ mod successor_tests {
         store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
     }
     #[test]
+    fn fresh_adapter_replays_only_the_current_known_record() {
+        let (mut h, store, old, record) = initial();
+        let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+        assert!(h.backend.borrow_mut().restart_after_known_release().is_err(), "candidate is not retired ownership");
+        let first = drive(&h, store.acquire_successor(candidate, OperationId(4))).unwrap();
+        assert!(h.backend.borrow_mut().restart_after_known_release().is_err(), "current writer still owns its fence");
+        let started = vec![23; 64];
+        let ack = drive(&h, store.compare_replace(&first, OperationId(5), Some(hash(&record)), NextRecord::new(started.clone()).unwrap())).unwrap();
+        assert!(ack.matches(&first, OperationId(5), hash(&started)));
+        store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+        let predecessor = Rc::clone(&h.backend);
+        let next = predecessor.borrow_mut().restart_after_known_release().unwrap();
+        assert!(predecessor.borrow_mut().restart_after_known_release().is_err(), "one old adapter cannot fork two fresh contexts");
+        h.backend = Rc::new(RefCell::new(next));
+        let fresh = FakeStore(Rc::clone(&h.backend));
+        assert!(drive(&h, store.begin_successor(old.namespace(), OperationId(6))).is_err(), "original adapter stays spent");
+        let candidate = drive(&h, fresh.begin_successor(old.namespace(), OperationId(7))).unwrap();
+        assert_eq!(candidate.ciphertext(), started);
+        assert_eq!(candidate.predecessor_fence(), first.fence());
+        assert_eq!(h.backend.borrow().successor_tokens, 1);
+        let second = drive(&h, fresh.acquire_successor(candidate, OperationId(8))).unwrap();
+        assert_ne!(first.fence(), second.fence());
+        assert_eq!(h.backend.borrow().record.as_ref(), Some(&started));
+        assert!(store.check_live(&first).is_err());
+        assert!(fresh.check_live(&first).is_err());
+        let signed = vec![24; 64];
+        let ack = drive(&h, fresh.compare_replace(&second, OperationId(9), Some(hash(&started)), NextRecord::new(signed.clone()).unwrap())).unwrap();
+        assert!(ack.matches(&second, OperationId(9), hash(&signed)));
+        fresh.revoke(); drive(&h, fresh.quiesce_and_release()).unwrap();
+        let third = h.backend.borrow_mut().restart_after_known_release().unwrap();
+        assert_eq!(third.record.as_ref(), Some(&signed));
+        assert_eq!(third.released_fence, Some(second.fence()));
+    }
+    #[test]
+    fn fresh_adapter_does_not_adopt_unknown_successor_or_commit() {
+        for during_acquire in [true, false] {
+            let (h, store, old, record) = initial();
+            let candidate = drive(&h, store.begin_successor(old.namespace(), OperationId(3))).unwrap();
+            if during_acquire {
+                h.backend.borrow_mut().fault = Fault::UnknownAfterCommit;
+                assert!(matches!(drive(&h, store.acquire_successor(candidate, OperationId(4))), Err(StoreError::OutcomeUnknown(_))));
+            } else {
+                let grant = drive(&h, store.acquire_successor(candidate, OperationId(4))).unwrap();
+                h.backend.borrow_mut().fault = Fault::UnknownAfterCommit;
+                assert!(matches!(drive(&h, store.compare_replace(&grant, OperationId(5), Some(hash(&record)), NextRecord::new(vec![25; 64]).unwrap())), Err(StoreError::OutcomeUnknown(_))));
+            }
+            h.backend.borrow_mut().fault = Fault::None;
+            store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+            assert!(h.backend.borrow_mut().restart_after_known_release().is_err());
+            assert_eq!(h.backend.borrow().successor_tokens, 1);
+        }
+    }
+    #[test]
     fn successor_changed_pair_refuses_without_token() {
         for change_record in [false, true] {
             let (h, store, old, _) = initial();
@@ -1193,6 +1272,7 @@ mod successor_tests {
             assert!(drive(&h, store.begin_successor(old.namespace(), OperationId(5))).is_err());
             assert_eq!(h.backend.borrow().successor_tokens, 1);
             store.revoke(); drive(&h, store.quiesce_and_release()).unwrap();
+            assert!(h.backend.borrow_mut().restart_after_known_release().is_err());
         }
     }
     #[test]
@@ -1213,5 +1293,6 @@ mod successor_tests {
         assert_eq!(h.backend.borrow().record.as_ref(), Some(&record));
         assert_eq!(h.backend.borrow().successor_tokens, 1);
         assert!(h.backend.borrow().own_fence.is_none());
+        assert!(h.backend.borrow_mut().restart_after_known_release().is_err());
     }
 }
