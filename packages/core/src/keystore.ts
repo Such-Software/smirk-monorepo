@@ -73,6 +73,9 @@ import {
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
+import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
+  encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
+  authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
 import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported,
   authenticateNativeSettlementRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
@@ -134,6 +137,15 @@ export interface NativeSettlementBackupCodec {
 const nativeSettlementBackupCodecs = new WeakMap<NativeSettlementBackupCodec, {
   wallet: UnlockedWallet; assertCurrent(): void;
 }>();
+/** Fixed follower archive primitive. It cannot authorize an initial deposit or a recovery effect. */
+export interface NativeFollowerBackupCodec {
+  readonly fingerprint: string; readonly signal: AbortSignal;
+  assertCurrent(): void;
+  seal(bundle: NativeFollowerBackupBundle): Uint8Array;
+  open(archive: Uint8Array): NativeFollowerBackupBundle;
+  close(): void;
+}
+const nativeFollowerBackupCodecs = new WeakMap<NativeFollowerBackupCodec, { wallet: UnlockedWallet; assertCurrent(): void }>();
 export interface NativeSettlementRestoreTarget { readonly type: 'native-settlement-restore-target' }
 const RESTORE_MARKER = 'smirk_native_settlement_quarantine_v1';
 const RESTORE_LIFETIME_MS = 300000;
@@ -1265,6 +1277,117 @@ export class WalletKeystore {
   static assertNativeSettlementBackupCodec(codec: NativeSettlementBackupCodec, wallet: UnlockedWallet): void {
     const actual = nativeSettlementBackupCodecs.get(codec);
     if (!actual || actual.wallet !== wallet) return backupFail('wallet_identity');
+    actual.assertCurrent();
+  }
+
+  /** Separate fixed backup purpose, full actual seed custody only, with immutable two-clock TTL. */
+  async captureNativeFollowerBackupCodec(wallet: UnlockedWallet): Promise<NativeFollowerBackupCodec> {
+    this.assertUnlockedWallet(wallet);
+    const fingerprint = wallet.fingerprint, generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
+    const expiry = wallet.sessionExpiresAtMs, initialWall = Date.now(), initialMono = performance.now();
+    let lastWall = initialWall, lastMono = initialMono, closed = false, retired = false, retirementFailed = false;
+    let abortAttached = false, unsubscribe: (() => void) | undefined;
+    const close = () => {
+      closed = true;
+      const detach = unsubscribe, attached = abortAttached;
+      unsubscribe = undefined; abortAttached = false;
+      if (!retired) {
+        retired = true;
+        try { if (attached) signal.removeEventListener('abort', stop); } catch { retirementFailed = true; }
+        try { detach?.(); } catch { retirementFailed = true; }
+      }
+      if (retirementFailed) return followerBackupFail('retirement');
+    };
+    const stop = () => { try { close(); } catch { /* Retained retirement failure is exposed by close/assertCurrent. */ } };
+    const check = () => {
+      if (retirementFailed) return followerBackupFail('retirement');
+      try { this.assertUnlockedWallet(wallet); } catch { stop(); return followerBackupFail('wallet_changed'); }
+      const now = Date.now(), mono = performance.now();
+      if (closed || signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
+        || wallet.fingerprint !== fingerprint || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64
+        || bytesToHex(sha256(sha256(wallet.seed))) !== fingerprint || !Number.isSafeInteger(initialWall)
+        || !Number.isFinite(initialMono) || !Number.isSafeInteger(now) || now < 0 || now < lastWall
+        || !Number.isFinite(mono) || mono < 0 || mono < lastMono
+        || (expiry !== undefined && (!Number.isSafeInteger(expiry) || now >= expiry || mono - initialMono >= expiry - initialWall)))
+        { stop(); return followerBackupFail('wallet_changed'); }
+      lastWall = now; lastMono = mono;
+    };
+    try {
+      check(); abortAttached = true;
+      signal.addEventListener('abort', stop, { once: true });
+      const acquired = this.storage.subscribe(key => { if (key === KEYSTORE_KEY) stop(); });
+      if (typeof acquired !== 'function') { retirementFailed = true; return followerBackupFail('retirement'); }
+      if (closed) {
+        // A synchronous subscription callback can retire before its detach handle is returned.
+        try { acquired(); } catch { retirementFailed = true; }
+        if (retirementFailed) return followerBackupFail('retirement');
+        return followerBackupFail('wallet_changed');
+      }
+      unsubscribe = acquired; check();
+      if (typeof this.storage.readPresence !== 'function') return followerBackupFail('keystore_presence');
+      const presence = await this.storage.readPresence(KEYSTORE_KEY); check();
+      if (!presence.present) return followerBackupFail('keystore_missing');
+      if (!Object.hasOwn(presence, 'value') || presence.value === undefined) return followerBackupFail('keystore_undefined');
+      const encryptedKeystoreJson = backupEncryptedKeystore(presence.value);
+      if ((presence.value as EncryptedKeystore).fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
+      const ledger = await this.captureWowLedgerCodec(wallet); check();
+      WalletKeystore.assertWowLedgerCodec(ledger, wallet); check();
+      const use = <T>(operation: (key: Uint8Array) => T): T => {
+        check();
+        const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-follower-backup/v1', 'BasicSwap/LTC-WOW/mainnet/follower');
+        let key: Uint8Array | undefined;
+        try {
+          key = hkdf(sha256, app.privateKey, hexToBytes(fingerprint),
+            new TextEncoder().encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/follower-backup-key/v1\0'), 32);
+          const result = operation(key); check(); return result;
+        } finally { key?.fill(0); app.privateKey.fill(0); }
+      };
+      const codec: NativeFollowerBackupCodec = Object.freeze({ fingerprint, signal, assertCurrent: check, close,
+        seal: (input: NativeFollowerBackupBundle) => {
+          check();
+          const body = encodeNativeFollowerBackupBody(input);
+          try {
+            const bundle = decodeNativeFollowerBackupBody(body);
+            if (bundle.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
+            authenticateNativeFollowerBackupBundle(bundle, ledger); check();
+            // Header always comes from the actual captured encrypted wallet record, never caller data.
+            const header = nativeFollowerBackupHeader(fingerprint, encryptedKeystoreJson, body.length + 40), aad = nativeFollowerBackupAad(header);
+            if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
+            return use(key => encodeNativeFollowerBackup(header, encryptWithAad(body, key, aad)));
+          } finally { body.fill(0); }
+        },
+        open: (archive: Uint8Array) => {
+          check();
+          const { header, ciphertext } = decodeNativeFollowerBackup(archive);
+          if (header.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
+          return use(key => {
+            let bytes: Uint8Array;
+            try { bytes = decryptWithAad(ciphertext, key, nativeFollowerBackupAad(header)); }
+            catch { return followerBackupFail('authentication'); }
+            try {
+              const bundle = decodeNativeFollowerBackupBody(bytes);
+              if (bundle.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
+              authenticateNativeFollowerBackupBundle(bundle, ledger); check(); return bundle;
+            } finally { bytes.fill(0); }
+          });
+        },
+      });
+      nativeFollowerBackupCodecs.set(codec, { wallet, assertCurrent: check });
+      return codec;
+    } catch (error) {
+      const primary = error instanceof NativeFollowerBackupRefusal ? error : new NativeFollowerBackupRefusal('capture');
+      try { close(); } catch (cleanup) {
+        throw new AggregateError([primary, cleanup instanceof NativeFollowerBackupRefusal ? cleanup : new NativeFollowerBackupRefusal('retirement')],
+          'Follower archive capture and retirement failed.');
+      }
+      throw primary;
+    }
+  }
+
+  /** Actual wallet codec identity only. This does not establish a saved backup or funding admission. */
+  static assertNativeFollowerBackupCodec(codec: NativeFollowerBackupCodec, wallet: UnlockedWallet): void {
+    const actual = nativeFollowerBackupCodecs.get(codec);
+    if (!actual || actual.wallet !== wallet) return followerBackupFail('wallet_identity');
     actual.assertCurrent();
   }
 
