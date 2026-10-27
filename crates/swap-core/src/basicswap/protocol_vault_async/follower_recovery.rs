@@ -1,0 +1,1176 @@
+//! Fixed recovery custody. Historical messages never authorize initial funding.
+use super::*;
+use bitcoin::{
+    consensus::{deserialize, serialize},
+    hashes::Hash,
+    Transaction, Witness,
+};
+use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar as EdScalar};
+#[path = "../wow_deposit_evidence.rs"]
+mod wow_deposit_evidence;
+#[path = "../wow_settlement.rs"]
+mod wow_settlement;
+type SettlementCapsule = RecoveryCapsule;
+type VerifiedClaim = VerifiedRefundSpend;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecoveryPolicy {
+    pub(super) source: [u8; 32],
+    pub(super) artifact: [u8; 32],
+    pub(super) wallet: [u8; 32],
+    pub(super) wow_destination: String,
+    pub(super) per_weight: u64,
+    pub(super) mask: u64,
+    pub(super) max_fee: u64,
+    pub(super) restore_origin: u64,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WatchAcknowledgement {
+    pub(super) preparation: [u8; 32],
+    pub(super) address: String,
+    pub(super) restore_origin: u64,
+    pub(super) start: u64,
+    pub(super) scanned: u64,
+    pub(super) tip: u64,
+    pub(super) tip_hash: [u8; 32],
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WowAnchor {
+    pub(super) height: u64,
+    pub(super) hash: [u8; 32],
+}
+pub(super) struct JointCustody {
+    pub(super) view: Zeroizing<[u8; 32]>,
+    pub(super) spend: Zeroizing<[u8; 32]>,
+    pub(super) peer: [u8; 32],
+    pub(super) joint_spend: [u8; 32],
+    pub(super) joint_view: [u8; 32],
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecoveryCapsule {
+    version: u8,
+    pub(super) wallet: [u8; 32],
+    scope: [u8; 32],
+    pub(super) session: [u8; 32],
+    pub(super) graph: [u8; 32],
+    msg4: [u8; 32],
+    message_until: u64,
+    original_checked: u64,
+    admission: admission::RecoveryAdmission,
+    messaging: super::super::outbox::RecoveryMessagingRecord,
+    #[serde(with = "sealed_bytes")]
+    v4: Zeroizing<Vec<u8>>,
+    protocol_key: Zeroizing<[u8; 32]>,
+    pub(super) policy: RecoveryPolicy,
+    watch: WatchAcknowledgement,
+    pub(super) parent_revision: u64,
+    pub(super) parent_digest: [u8; 32],
+    pub(super) original_ltc_proof: [u8; 32],
+    pub(super) original_anchor: ltc_evidence::LtcAnchor,
+    fresh_ltc_raw: String,
+    fresh_ltc_checked: u64,
+    pub(super) wow_view: Zeroizing<[u8; 32]>,
+    pub(super) wow_spend: Zeroizing<[u8; 32]>,
+    pub(super) wow_peer_spend32: [u8; 32],
+    pub(super) wow_joint_spend32: [u8; 32],
+    pub(super) wow_joint_view32: [u8; 32],
+    pub(super) wow_amount: u64,
+    pub(super) wow_destination: String,
+    pub(super) wow_fee_rate: u64,
+    pub(super) wow_fee_mask: u64,
+    pub(super) wow_max_fee: u64,
+    pub(super) wow_min_confirmations: u32,
+    pub(super) wow_restore_origin: u64,
+    pub(super) wow_anchor: Option<WowAnchor>,
+}
+impl RecoveryPolicy {
+    pub(super) fn check(&self, target: &follower_funding::Target) -> Result<()> {
+        let bytes = monero_base58::decode_check(&self.wow_destination).ok_or(Failure::Identity)?;
+        if bytes.len() != 66
+            || !matches!(bytes[..2], [0xb2, 0x20] | [0xb0, 0x5f])
+            || monero_base58::encode_check(bytes) != self.wow_destination
+            || self.source == [0; 32]
+            || self.artifact == [0; 32]
+            || self.wallet == [0; 32]
+            || self.per_weight == 0
+            || self.mask == 0
+            || self.max_fee == 0
+            || self.max_fee >= target.amount
+            || self.per_weight.checked_mul(1000).ok_or(Failure::Identity)? > target.fee_rate_ceiling
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(())
+    }
+    pub(super) fn preparation(
+        &self,
+        session: [u8; 32],
+        graph: [u8; 32],
+        parent: [u8; 32],
+    ) -> Result<[u8; 32]> {
+        let mut h = Sha256::new();
+        h.update(b"Smirk/native-follower/recovery-preparation/v1\0");
+        h.update(session);
+        h.update(graph);
+        h.update(parent);
+        h.update(serde_json::to_vec(self).map_err(|_| Failure::Encoding)?);
+        Ok(h.finalize().into())
+    }
+}
+impl RecoveryCapsule {
+    fn issue(
+        checkpoint: OriginalCheckpoint<'_>,
+        policy: RecoveryPolicy,
+        watch: WatchAcknowledgement,
+        fresh: follower_funding::FreshLtcProof,
+        now: u64,
+    ) -> Result<Self> {
+        let OriginalCheckpoint {
+            admission: a,
+            saved_admission: admission,
+            messaging,
+            state,
+            v4,
+            protocol_key,
+            scope,
+        } = checkpoint;
+        fresh.check(now)?;
+        if !fresh.recovery_supported {
+            return Err(Failure::Protocol(super::super::Error(
+                "recovery LTC roles unavailable",
+            )));
+        }
+        let target = follower_funding::target(state, a)?;
+        policy.check(&target)?;
+        if target.digest()? != fresh.target.digest()? || state.follower_claim.is_some() {
+            return Err(Failure::Identity);
+        }
+        let parent_digest = hash(&v4);
+        let prep = policy.preparation(a.session.digest(), state.bound.graph, parent_digest)?;
+        if watch.preparation != prep
+            || watch.address != target.address
+            || watch.restore_origin != policy.restore_origin
+            || watch.start > watch.restore_origin
+            || watch.scanned < watch.restore_origin
+            || watch.scanned > watch.tip
+            || watch.tip_hash == [0; 32]
+        {
+            return Err(Failure::Identity);
+        }
+        let keys = state.own.recovery_joint(&state.bound)?;
+        let out = Self {
+            version: 1,
+            wallet: policy.wallet,
+            scope,
+            session: a.session.digest(),
+            graph: state.bound.graph,
+            msg4: state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding,
+            message_until: state
+                .lock_spend
+                .as_ref()
+                .ok_or(Failure::Identity)?
+                .valid_until,
+            original_checked: a.checked_at,
+            admission,
+            messaging,
+            v4: Zeroizing::new(v4),
+            protocol_key,
+            policy: policy.clone(),
+            watch,
+            parent_revision: state.revision,
+            parent_digest,
+            original_ltc_proof: fresh.binding,
+            original_anchor: fresh.anchor,
+            fresh_ltc_raw: fresh.raw,
+            fresh_ltc_checked: fresh.checked,
+            wow_view: keys.view,
+            wow_spend: keys.spend,
+            wow_peer_spend32: keys.peer,
+            wow_joint_spend32: keys.joint_spend,
+            wow_joint_view32: keys.joint_view,
+            wow_amount: target.amount,
+            wow_destination: policy.wow_destination,
+            wow_fee_rate: policy.per_weight,
+            wow_fee_mask: policy.mask,
+            wow_max_fee: policy.max_fee,
+            wow_min_confirmations: 10,
+            wow_restore_origin: policy.restore_origin,
+            wow_anchor: None,
+        };
+        out.validate()?;
+        Ok(out)
+    }
+    pub(super) fn digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"Smirk/native-follower/recovery-capsule/v1\0");
+        h.update(self.session);
+        h.update(self.graph);
+        h.update(self.parent_digest);
+        h.update(self.original_ltc_proof);
+        h.update(
+            self.policy
+                .preparation(self.session, self.graph, self.parent_digest)
+                .expect("validated policy"),
+        );
+        h.update(serde_json::to_vec(&self.watch).expect("bounded watch acknowledgement"));
+        h.finalize().into()
+    }
+    pub(super) fn namespace(&self) -> Namespace {
+        let mut h = Sha256::new();
+        h.update(b"Smirk/native-follower/recovery-namespace/v1\0");
+        h.update(self.digest());
+        Namespace(h.finalize().into())
+    }
+    pub(super) fn locator(&self) -> RecoveryLocator {
+        RecoveryLocator {
+            wallet: self.wallet,
+            scope: self.scope,
+            session: self.session,
+            capsule: self.digest(),
+            namespace: self.namespace().0,
+        }
+    }
+    pub(super) fn open_original(
+        &self,
+    ) -> Result<(admission::AdmittedPreBid, state_refund_bundle::State)> {
+        let a = self.admission.restore().map_err(Failure::Protocol)?;
+        let messages = self.messaging.restore(&a).map_err(Failure::Protocol)?;
+        let state =
+            state_refund_bundle::decode_with_messages(&self.v4, &self.protocol_key, &a, &messages)?;
+        Ok((a, state))
+    }
+    pub(super) fn validate(&self) -> Result<()> {
+        let (a, state) = self.open_original()?;
+        let target = follower_funding::target(&state, &a)?;
+        self.policy.check(&target)?;
+        let keys = state.own.recovery_joint(&state.bound)?;
+        let fresh =
+            follower_funding::recheck(&state, &a, &self.fresh_ltc_raw, self.fresh_ltc_checked)?;
+        if fresh.binding != self.original_ltc_proof
+            || !fresh.recovery_supported
+            || fresh.anchor.source != self.original_anchor.source
+            || fresh.anchor.height != self.original_anchor.height
+            || fresh.anchor.hash != self.original_anchor.hash
+        {
+            return Err(Failure::Identity);
+        }
+        if self.version != 1
+            || self.scope != a.route.scope
+            || self.session != a.session.digest()
+            || self.graph != state.bound.graph
+            || self.msg4 != state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding
+            || self.message_until
+                != state
+                    .lock_spend
+                    .as_ref()
+                    .ok_or(Failure::Identity)?
+                    .valid_until
+            || self.original_checked != a.checked_at
+            || self.wallet != self.policy.wallet
+            || self.wallet != self.admission.wallet()
+            || self.parent_revision != state.revision
+            || self.parent_digest != hash(&self.v4)
+            || self.wow_amount != target.amount
+            || self.wow_destination != self.policy.wow_destination
+            || self.wow_fee_rate != self.policy.per_weight
+            || self.wow_fee_mask != self.policy.mask
+            || self.wow_max_fee != self.policy.max_fee
+            || self.wow_view != keys.view
+            || self.wow_spend != keys.spend
+            || self.wow_peer_spend32 != keys.peer
+            || self.wow_joint_spend32 != keys.joint_spend
+            || self.wow_joint_view32 != keys.joint_view
+            || self.wow_min_confirmations != 10
+            || self.wow_restore_origin != self.policy.restore_origin
+            || self.watch.preparation
+                != self
+                    .policy
+                    .preparation(self.session, self.graph, self.parent_digest)?
+            || self.watch.address != target.address
+            || self.watch.restore_origin != self.policy.restore_origin
+            || self.watch.start > self.watch.restore_origin
+            || self.watch.scanned < self.watch.restore_origin
+            || self.watch.scanned > self.watch.tip
+            || self.watch.tip_hash == [0; 32]
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(())
+    }
+    pub(super) fn messaging(
+        &self,
+        a: &admission::AdmittedPreBid,
+    ) -> Result<super::super::outbox::RecoveryMessaging<'_>> {
+        self.messaging.restore(a).map_err(Failure::Protocol)
+    }
+    pub(super) fn deposit(&mut self, raw: &[u8]) -> Result<(Zeroizing<Vec<u8>>, [u8; 32], u64)> {
+        let d = wow_deposit_evidence::admit(self, raw)?;
+        let anchor = d.anchor();
+        let id = d.transaction();
+        let index = d.global_index();
+        let stored = Zeroizing::new(d.stored_bytes());
+        self.wow_anchor = Some(anchor);
+        Ok((stored, id, index))
+    }
+    pub(super) fn prepare_sweep(
+        &self,
+        proof: &VerifiedRefundSpend,
+        raw: &[u8],
+        entropy: Zeroizing<[u8; 64]>,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let d = wow_deposit_evidence::admit(self, raw)?;
+        Ok(wow_settlement::prepare(self, proof, &d, raw, entropy)?.encode())
+    }
+    pub(super) fn sign_sweep(
+        &self,
+        proof: &VerifiedRefundSpend,
+        stored: &[u8],
+        prepared: &[u8],
+        revision: u64,
+        readback: owned_follower_recovery::AuthenticatedReadback,
+    ) -> Result<(Vec<u8>, [u8; 32])> {
+        if !readback.permits(
+            self.digest(),
+            state_follower_recovery::EffectKind::WowSweep,
+            hash(prepared),
+        ) {
+            return Err(Failure::Readback);
+        }
+        let p = wow_settlement::PreparedWowSweep::decode(self, proof, stored, prepared)?;
+        let seal = PreparedSweepSeal {
+            capsule: self.digest(),
+            prep_digest: p.digest(),
+            revision,
+        };
+        let signed = wow_settlement::sign_exact(self, proof, &seal, p)?;
+        Ok((signed.bytes, signed.transaction))
+    }
+}
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecoveryLocator {
+    #[serde(rename = "wallet32", with = "locator_hex32")]
+    pub(super) wallet: [u8; 32],
+    #[serde(rename = "scope32", with = "locator_hex32")]
+    pub(super) scope: [u8; 32],
+    #[serde(rename = "session32", with = "locator_hex32")]
+    pub(super) session: [u8; 32],
+    #[serde(rename = "capsule32", with = "locator_hex32")]
+    pub(super) capsule: [u8; 32],
+    #[serde(rename = "namespace32", with = "locator_hex32")]
+    pub(super) namespace: [u8; 32],
+}
+struct PreparedSweepSeal {
+    capsule: [u8; 32],
+    prep_digest: [u8; 32],
+    revision: u64,
+}
+pub(in crate::basicswap) struct RefundSpendExtraction {
+    capsule: [u8; 32],
+    transaction: [u8; 32],
+    digest: [u8; 32],
+    adaptor: Zeroizing<Vec<u8>>,
+    signer: [u8; 33],
+    peer: [u8; 33],
+    peer_ed: [u8; 32],
+    message: [u8; 32],
+    observed: Zeroizing<Vec<u8>>,
+}
+pub(in crate::basicswap) struct VerifiedRefundSpend {
+    capsule: [u8; 32],
+    claim_txid: [u8; 32],
+    claim_digest: [u8; 32],
+    peer_spend: Zeroizing<[u8; 32]>,
+}
+type RefundSpendParts<'a> = (&'a [u8], &'a [u8; 33], &'a [u8; 33], &'a [u8; 32], &'a [u8]);
+impl RefundSpendExtraction {
+    pub(in crate::basicswap) fn parts(&self) -> RefundSpendParts<'_> {
+        (
+            &self.adaptor,
+            &self.signer,
+            &self.peer,
+            &self.message,
+            &self.observed,
+        )
+    }
+    pub(in crate::basicswap) fn accept(
+        self,
+        mut scalar: Zeroizing<[u8; 32]>,
+    ) -> super::super::Result<VerifiedRefundSpend> {
+        scalar.reverse();
+        let ed = Zeroizing::new(
+            Option::<EdScalar>::from(EdScalar::from_canonical_bytes(*scalar))
+                .ok_or(super::super::Error("refund share outside Ed25519 domain"))?,
+        );
+        if *ed == EdScalar::ZERO
+            || (ED25519_BASEPOINT_POINT * *ed).compress().to_bytes() != self.peer_ed
+        {
+            return Err(super::super::Error(
+                "refund share differs from original DLEAG point",
+            ));
+        }
+        Ok(VerifiedRefundSpend {
+            capsule: self.capsule,
+            claim_txid: self.transaction,
+            claim_digest: self.digest,
+            peer_spend: scalar,
+        })
+    }
+}
+impl From<wow_deposit_evidence::EvidenceError> for Failure {
+    fn from(e: wow_deposit_evidence::EvidenceError) -> Self {
+        use wow_deposit_evidence::EvidenceError as E;
+        Failure::Protocol(super::super::Error(match e {
+            E::Bounds => "follower WOW evidence bounds",
+            E::Malformed => "follower WOW evidence malformed",
+            E::Unsupported => "follower WOW evidence unsupported",
+            E::Binding => "follower WOW evidence binding",
+            E::Ownership => "follower WOW evidence ownership",
+            E::Amount => "follower WOW evidence amount",
+            E::Immature => "follower WOW evidence immature",
+            E::Reorg => "follower WOW evidence reorg",
+            E::Unknown => "follower WOW evidence unknown",
+        }))
+    }
+}
+
+/// Token minted only from a durable exact Started swipe readback.
+pub(super) struct SwipeSeal {
+    message: [u8; 32],
+    prior_message: [u8; 32],
+    prior: Vec<u8>,
+    claim: Option<([u8; 32], Vec<u8>)>,
+}
+pub(super) struct SwipeSigning {
+    key: Zeroizing<[u8; 32]>,
+    seal: SwipeSeal,
+}
+type SwipeParts<'a> = (
+    &'a [u8; 32],
+    &'a [u8; 32],
+    &'a [u8; 32],
+    &'a [u8],
+    Option<(&'a [u8; 32], &'a [u8])>,
+);
+impl SwipeSigning {
+    pub(super) fn from_custody(key: &[u8], public: &[u8], seal: SwipeSeal) -> Result<Self> {
+        let key: Zeroizing<[u8; 32]> =
+            Zeroizing::new(key.try_into().map_err(|_| Failure::Identity)?);
+        if SigningKey::from_slice(&*key)
+            .map_err(|_| Failure::Identity)?
+            .verifying_key()
+            .to_sec1_point(true)
+            .as_bytes()
+            != public
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(Self { key, seal })
+    }
+    pub(super) fn parts(&self) -> SwipeParts<'_> {
+        (
+            &self.key,
+            &self.seal.message,
+            &self.seal.prior_message,
+            &self.seal.prior,
+            self.seal.claim.as_ref().map(|(m, s)| (m, s.as_slice())),
+        )
+    }
+}
+fn strip(tx: &Transaction) -> Result<Vec<u8>> {
+    let mut t = tx.clone();
+    for i in &mut t.input {
+        if !i.script_sig.is_empty() {
+            return Err(Failure::Identity);
+        }
+        i.witness = Witness::new();
+    }
+    Ok(serialize(&t))
+}
+fn source_shape(
+    raw: &ltc_evidence::RawLtcObservation,
+    tx: &Transaction,
+    which: &ltc_evidence::RawTransaction,
+) -> Result<()> {
+    if let Some(i) = &which.inclusion {
+        if raw
+            .tip
+            .headers
+            .iter()
+            .any(|h| h.height == i.height && h.hex != i.header)
+        {
+            return Err(Failure::Identity);
+        }
+    }
+    if which.transaction != tx.compute_txid().to_string() {
+        return Err(Failure::Identity);
+    }
+    Ok(())
+}
+pub(super) struct RecoveryChain {
+    pub(super) source: ltc_evidence::RawLtcObservation,
+    pub(super) anchor: ltc_evidence::LtcAnchor,
+    pub(super) mtp: u64,
+}
+impl RecoveryCapsule {
+    pub(super) fn chain(
+        &self,
+        raw: &[u8],
+        prior: &ltc_evidence::LtcAnchor,
+    ) -> Result<RecoveryChain> {
+        if prior.source != self.original_anchor.source || prior.height < self.original_anchor.height
+        {
+            return Err(Failure::Identity);
+        }
+        let (source, anchor, mtp) = ltc_evidence::inspect_ltc_source(raw, Some(prior))?;
+        if source.refund_spend.is_none() || source.swipe.is_none() {
+            return Err(Failure::Protocol(super::super::Error(
+                "recovery LTC roles unavailable",
+            )));
+        }
+        Ok(RecoveryChain {
+            source,
+            anchor,
+            mtp,
+        })
+    }
+    pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain) -> Result<()> {
+        let (a, state) = self.open_original()?;
+        let (lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
+        let raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
+        let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, true)?;
+        let tx = ltc_evidence::source_transaction(&checked)?;
+        source_shape(&chain.source, &tx, raw)?;
+        if strip(&tx)? != serialize(lock.transaction())
+            || chain.source.refund.is_some()
+            || chain
+                .source
+                .refund_spend
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || chain.source.swipe.as_ref().is_some_and(Option::is_some)
+            || !ltc_evidence::positive_unspent(
+                &chain.source.unspent.lock,
+                &tx,
+                graph_lock_index(&state, &a)?,
+            )?
+        {
+            return Err(Failure::Reserved);
+        }
+        ltc_evidence::confirmed(
+            &checked,
+            &ltc_evidence::LtcTip {
+                height: chain.anchor.height.to_string(),
+                median_time: chain.mtp.to_string(),
+            },
+            6,
+        )?;
+        Ok(())
+    }
+    fn checked_refund(
+        &self,
+        chain: &RecoveryChain,
+    ) -> Result<(
+        admission::AdmittedPreBid,
+        state_refund_bundle::State,
+        super::super::ltc_graph::Terms,
+        super::super::ltc_graph::Graph,
+        ltc_evidence::LtcTransaction,
+    )> {
+        let (a, state) = self.open_original()?;
+        let (_, terms, graph) = follower_claim::canonical_graph(&state, &a)?;
+        let raw = chain.source.refund.as_ref().ok_or(Failure::Reserved)?;
+        let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, true)?;
+        let tx = ltc_evidence::source_transaction(&checked)?;
+        source_shape(&chain.source, &tx, raw)?;
+        let w = tx.input.first().ok_or(Failure::Identity)?.witness.to_vec();
+        if strip(&tx)? != serialize(&graph.refund)
+            || w != vec![
+                vec![],
+                state.bound.leader_signature.clone(),
+                state.plain.to_vec(),
+                terms.lock_script().into_bytes(),
+            ]
+        {
+            return Err(Failure::Identity);
+        }
+        let tip = ltc_evidence::LtcTip {
+            height: chain.anchor.height.to_string(),
+            median_time: chain.mtp.to_string(),
+        };
+        let (refund_height, refund_birth) = ltc_evidence::confirmed(&checked, &tip, 6)?;
+        let lock_raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
+        let lock_checked = ltc_evidence::raw_transaction(lock_raw, chain.anchor.height, true)?;
+        let lock_tx = ltc_evidence::source_transaction(&lock_checked)?;
+        let (expected_lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
+        if strip(&lock_tx)? != serialize(expected_lock.transaction()) {
+            return Err(Failure::Identity);
+        }
+        let (lock_height, lock_birth) = ltc_evidence::confirmed(&lock_checked, &tip, 6)?;
+        if refund_height <= lock_height
+            || refund_birth
+                < lock_birth
+                    .checked_add(ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?)
+                    .ok_or(Failure::Clock)?
+        {
+            return Err(Failure::Clock);
+        }
+        Ok((a, state, terms, graph, checked))
+    }
+    pub(super) fn refund_spend(&self, chain: &RecoveryChain) -> Result<VerifiedRefundSpend> {
+        let (a, state, terms, graph, refund) = self.checked_refund(chain)?;
+        let raw = chain
+            .source
+            .refund_spend
+            .as_ref()
+            .and_then(Option::as_ref)
+            .ok_or(Failure::Reserved)?;
+        let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, false)?;
+        let tx = ltc_evidence::source_transaction(&checked)?;
+        source_shape(&chain.source, &tx, raw)?;
+        let w = tx.input.first().ok_or(Failure::Identity)?.witness.to_vec();
+        if strip(&tx)? != serialize(&graph.refund_spend)
+            || w.len() != 5
+            || !w[0].is_empty()
+            || w[3] != [1]
+            || w[4] != terms.refund_script().as_bytes()
+            || chain.source.swipe.as_ref().is_some_and(Option::is_some)
+        {
+            return Err(Failure::Identity);
+        }
+        let tip = ltc_evidence::LtcTip {
+            height: chain.anchor.height.to_string(),
+            median_time: chain.mtp.to_string(),
+        };
+        let (spend_height, _) = ltc_evidence::confirmed(&checked, &tip, 6)?;
+        let (refund_height, _) = ltc_evidence::confirmed(&refund, &tip, 6)?;
+        if spend_height <= refund_height {
+            return Err(Failure::Clock);
+        }
+        let (lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
+        let m = graph.sighashes(&lock, &terms).map_err(Failure::Protocol)?[1];
+        if m != state.bound.adaptor_sighash {
+            return Err(Failure::Identity);
+        }
+        plain_refund::verify(&state.bound.kal, &m, &w[1])?;
+        plain_refund::verify(&state.own.public, &m, &w[2])?;
+        let token = RefundSpendExtraction {
+            capsule: self.digest(),
+            transaction: tx.compute_txid().to_byte_array(),
+            digest: hash(&serialize(&tx)),
+            adaptor: Zeroizing::new(state.adaptor.to_vec()),
+            signer: state
+                .own
+                .public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            peer: state
+                .bound
+                .y
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            peer_ed: state.bound.peer_q,
+            message: m,
+            observed: Zeroizing::new(w[2].clone()),
+        };
+        super::super::otves_arithmetic::extract_follower_refund_spend(token)
+            .map_err(Failure::Protocol)
+    }
+    pub(super) fn swipe_recipe(&self, chain: &RecoveryChain) -> Result<Vec<u8>> {
+        let (a, state, terms, graph, refund) = self.checked_refund(chain)?;
+        let refund_tx = ltc_evidence::source_transaction(&refund)?;
+        if !ltc_evidence::positive_unspent(&chain.source.unspent.refund, &refund_tx, 0)?
+            || chain
+                .source
+                .refund_spend
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || chain.source.swipe.as_ref().is_some_and(Option::is_some)
+        {
+            return Err(Failure::Reserved);
+        }
+        let birth = ltc_evidence::decimal(
+            refund
+                .previous_median_time
+                .as_ref()
+                .ok_or(Failure::Reserved)?,
+        )?;
+        let delay = ltc_evidence::csv_seconds(graph.swipe.input[0].sequence)?;
+        if chain.mtp < birth.checked_add(delay).ok_or(Failure::Clock)? {
+            return Err(Failure::Clock);
+        }
+        let (lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
+        let m = graph.sighashes(&lock, &terms).map_err(Failure::Protocol)?[2];
+        if m == state.bound.sighash || m == state.bound.adaptor_sighash {
+            return Err(Failure::Identity);
+        }
+        Ok(serialize(&graph.swipe))
+    }
+    pub(super) fn sign_swipe(
+        &self,
+        unsigned: &[u8],
+        claim: Option<&follower_claim::StoredClaim>,
+        readback: owned_follower_recovery::AuthenticatedReadback,
+    ) -> Result<Vec<u8>> {
+        if !readback.permits(
+            self.digest(),
+            state_follower_recovery::EffectKind::Swipe,
+            hash(unsigned),
+        ) {
+            return Err(Failure::Readback);
+        }
+        let (a, state) = self.open_original()?;
+        let (lock, terms, graph) = follower_claim::canonical_graph(&state, &a)?;
+        if serialize(&graph.swipe) != unsigned {
+            return Err(Failure::Identity);
+        }
+        let m = graph.sighashes(&lock, &terms).map_err(Failure::Protocol)?[2];
+        let seal = SwipeSeal {
+            message: m,
+            prior_message: state.bound.sighash,
+            prior: state.plain.to_vec(),
+            claim: match claim {
+                Some(c) => follower_claim::recovery_plain_signature(c)?,
+                None => follower_claim::retained_plain_signature(&state)?,
+            },
+        };
+        let token = state.own.recovery_swipe(seal)?;
+        let signature = plain_refund::sign_follower_swipe(&token)?;
+        plain_refund::verify(&state.own.public, &m, &signature)?;
+        let mut tx = graph.swipe;
+        tx.input[0].witness =
+            Witness::from_slice(&[signature.as_slice(), &[], terms.refund_script().as_bytes()]);
+        Ok(serialize(&tx))
+    }
+    pub(super) fn ltc_request(&self, prior: &ltc_evidence::LtcAnchor) -> Result<serde_json::Value> {
+        let (a, s) = self.open_original()?;
+        let (lock, terms, g) = follower_claim::canonical_graph(&s, &a)?;
+        Ok(
+            serde_json::json!({"lock_txid":lock.transaction().compute_txid().to_string(),"lock_script_pubkey":hex::encode(terms.lock_script().to_p2wsh().as_bytes()),
+            "refund_txid":g.refund.compute_txid().to_string(),"refund_script_pubkey":hex::encode(terms.refund_script().to_p2wsh().as_bytes()),"claim_txid":g.claim.compute_txid().to_string(),
+            "refund_spend_txid":g.refund_spend.compute_txid().to_string(),"swipe_txid":g.swipe.compute_txid().to_string(),
+            "prior_tip_height":prior.height.to_string(),"prior_tip_hash":bitcoin::BlockHash::from_byte_array(prior.hash).to_string()}),
+        )
+    }
+}
+fn graph_lock_index(
+    state: &state_refund_bundle::State,
+    a: &admission::AdmittedPreBid,
+) -> Result<u32> {
+    let (_, _, g) = follower_claim::canonical_graph(state, a)?;
+    Ok(g.refund.input[0].previous_output.vout)
+}
+
+impl RecoveryCapsule {
+    pub(super) fn claim_started(&self, frame: &[u8]) -> Result<follower_claim::StoredClaim> {
+        let (a, s) = self.open_original()?;
+        follower_claim::recovery_start(&s, &a, &self.messaging(&a)?, frame)
+    }
+    pub(super) fn claim_complete(
+        &self,
+        record: &follower_claim::StoredClaim,
+        readback: owned_follower_recovery::AuthenticatedReadback,
+        prior_swipe: &[u8],
+    ) -> Result<follower_claim::StoredClaim> {
+        if !readback.permits(
+            self.digest(),
+            state_follower_recovery::EffectKind::Claim,
+            follower_claim::recovery_record_digest(record)?,
+        ) {
+            return Err(Failure::Readback);
+        }
+        let (a, s) = self.open_original()?;
+        record.validate(&s, &a)?;
+        record.validate_transcript(&a, &self.messaging(&a)?)?;
+        let signed = follower_claim::recovery_complete(&s, &a, record)?;
+        if !prior_swipe.is_empty() {
+            let (lock, terms, g) = follower_claim::canonical_graph(&s, &a)?;
+            self.validate_swipe(&serialize(&g.swipe), prior_swipe)?;
+            let tx: Transaction = deserialize(prior_swipe).map_err(|_| Failure::Encoding)?;
+            let (m, signature) =
+                follower_claim::recovery_plain_signature(&signed)?.ok_or(Failure::Identity)?;
+            s.own.recovery_nonce_pair(
+                &g.sighashes(&lock, &terms).map_err(Failure::Protocol)?[2],
+                tx.input[0].witness.iter().next().ok_or(Failure::Identity)?,
+                &m,
+                &signature,
+            )?;
+        }
+        Ok(signed)
+    }
+    pub(super) fn validate_claim(&self, record: &follower_claim::StoredClaim) -> Result<()> {
+        let (a, s) = self.open_original()?;
+        record.validate(&s, &a)?;
+        record.validate_transcript(&a, &self.messaging(&a)?)?;
+        Ok(())
+    }
+}
+
+impl RecoveryCapsule {
+    pub(super) fn watch_digest(&self) -> [u8; 32] {
+        hash(&serde_json::to_vec(&self.watch).expect("bounded watch acknowledgement"))
+    }
+    pub(super) fn refund_spend_body(&self, chain: &RecoveryChain) -> Result<Vec<u8>> {
+        self.refund_spend(chain)?;
+        ltc_evidence::bounded_hex(
+            &chain
+                .source
+                .refund_spend
+                .as_ref()
+                .and_then(Option::as_ref)
+                .ok_or(Failure::Reserved)?
+                .raw,
+            100_000,
+        )
+    }
+    /// Revalidates stored cryptographic history. Only the fresh-chain path admits new preparation.
+    pub(super) fn refund_spend_wire(&self, wire: &[u8]) -> Result<VerifiedRefundSpend> {
+        if wire.is_empty() || wire.len() > 100_000 {
+            return Err(Failure::Encoding);
+        }
+        let tx: Transaction = deserialize(wire).map_err(|_| Failure::Encoding)?;
+        if serialize(&tx) != wire {
+            return Err(Failure::Identity);
+        }
+        let (a, s) = self.open_original()?;
+        let (lock, terms, g) = follower_claim::canonical_graph(&s, &a)?;
+        let w = tx.input.first().ok_or(Failure::Identity)?.witness.to_vec();
+        if strip(&tx)? != serialize(&g.refund_spend)
+            || w.len() != 5
+            || !w[0].is_empty()
+            || w[3] != [1]
+            || w[4] != terms.refund_script().as_bytes()
+        {
+            return Err(Failure::Identity);
+        }
+        let m = g.sighashes(&lock, &terms).map_err(Failure::Protocol)?[1];
+        if m != s.bound.adaptor_sighash {
+            return Err(Failure::Identity);
+        }
+        plain_refund::verify(&s.bound.kal, &m, &w[1])?;
+        plain_refund::verify(&s.own.public, &m, &w[2])?;
+        let token = RefundSpendExtraction {
+            capsule: self.digest(),
+            transaction: tx.compute_txid().to_byte_array(),
+            digest: hash(wire),
+            adaptor: Zeroizing::new(s.adaptor.to_vec()),
+            signer: s
+                .own
+                .public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            peer: s
+                .bound
+                .y
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            peer_ed: s.bound.peer_q,
+            message: m,
+            observed: Zeroizing::new(w[2].clone()),
+        };
+        super::super::otves_arithmetic::extract_follower_refund_spend(token)
+            .map_err(Failure::Protocol)
+    }
+    pub(super) fn validate_swipe(&self, prepared: &[u8], signed: &[u8]) -> Result<()> {
+        let (a, s) = self.open_original()?;
+        let (lock, terms, g) = follower_claim::canonical_graph(&s, &a)?;
+        if serialize(&g.swipe) != prepared {
+            return Err(Failure::Identity);
+        }
+        if signed.is_empty() {
+            return Ok(());
+        }
+        let tx: Transaction = deserialize(signed).map_err(|_| Failure::Encoding)?;
+        if serialize(&tx) != signed || strip(&tx)? != prepared {
+            return Err(Failure::Identity);
+        }
+        let w = tx.input[0].witness.to_vec();
+        if w.len() != 3 || !w[1].is_empty() || w[2] != terms.refund_script().as_bytes() {
+            return Err(Failure::Identity);
+        }
+        plain_refund::verify(
+            &s.own.public,
+            &g.sighashes(&lock, &terms).map_err(Failure::Protocol)?[2],
+            &w[0],
+        )?;
+        Ok(())
+    }
+    pub(super) fn validate_sweep(
+        &self,
+        proof: &VerifiedRefundSpend,
+        deposit: &[u8],
+        prepared: &[u8],
+        signed: &[u8],
+    ) -> Result<()> {
+        if signed.is_empty() {
+            wow_settlement::PreparedWowSweep::decode(self, proof, deposit, prepared)?;
+        } else {
+            let tx = wow_deposit_evidence::parse_transaction(signed)?;
+            wow_settlement::validate_cached(self, proof, deposit, prepared, signed, &tx.hash())?;
+        }
+        Ok(())
+    }
+}
+
+impl RecoveryCapsule {
+    pub(super) fn check_initial_exposure(&self, now: u64) -> Result<()> {
+        if now < self.original_checked || now >= self.first_exposure_cutoff()? {
+            return Err(Failure::Clock);
+        }
+        Ok(())
+    }
+}
+pub(super) async fn capture<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
+    a: &Authority<S, C, R>,
+    e: &mut Engine<R>,
+    request: CaptureRequest,
+) -> Result<PublicResult> {
+    let CaptureRequest {
+        policy,
+        watch,
+        messaging,
+        raw,
+        wallet,
+        backend,
+        offer_digest,
+        scope,
+    } = request;
+    load_current(a, e).await?;
+    let now = a.guard(e)?;
+    let v = e.v4_mut()?;
+    let proof = follower_funding::recheck(&v.state, &v.original.admission, &raw, now)?;
+    let id = a.id()?;
+    let response = a
+        .store
+        .readback_under_grant(e.grant.as_ref().ok_or(Failure::Identity)?, id)
+        .await;
+    let bytes = a.resumed(e, id, response)?;
+    if e.revision != Some(hash(&bytes)) {
+        return Err(Failure::Readback);
+    }
+    let key = Zeroizing::new(*e.protector);
+    let now = a.guard(e)?;
+    proof.check(now)?;
+    let v = e.v4_mut()?;
+    let original = &v.original.admission;
+    if policy.wallet != wallet {
+        return Err(Failure::Identity);
+    }
+    let saved = admission::RecoveryAdmission::capture(original, wallet, backend, offer_digest)
+        .map_err(Failure::Protocol)?;
+    let recovery_key =
+        requester_owner_keys::recovery_from_protocol(&key, wallet, original.session.digest());
+    let capsule = RecoveryCapsule::issue(
+        OriginalCheckpoint {
+            admission: original,
+            saved_admission: saved,
+            messaging,
+            state: &v.state,
+            v4: bytes,
+            protocol_key: key,
+            scope,
+        },
+        policy,
+        watch,
+        proof,
+        now,
+    )?;
+
+    capsule.check_initial_exposure(a.guard(e)?)?;
+    Ok(PublicResult::RecoveryIssued(Box::new(
+        owned_follower_recovery::Issued {
+            capsule,
+            key: recovery_key,
+        },
+    )))
+}
+
+#[cfg(test)]
+impl RecoveryCapsule {
+    pub(super) fn test_wow_evidence(&self, ring: bool) -> Vec<u8> {
+        wow_deposit_evidence::synthetic_capsule_evidence(self, ring)
+    }
+}
+
+mod locator_hex32 {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(v: &[u8; 32], s: S) -> core::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(v))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> core::result::Result<[u8; 32], D::Error> {
+        let text = String::deserialize(d)?;
+        if text.len() != 64
+            || !text
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(serde::de::Error::custom("recovery locator encoding"));
+        }
+        hex::decode(text)
+            .map_err(|_| serde::de::Error::custom("recovery locator encoding"))?
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("recovery locator length"))
+    }
+}
+
+mod sealed_bytes {
+    use super::Zeroizing;
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(
+        bytes: &Zeroizing<Vec<u8>>,
+        s: S,
+    ) -> core::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> core::result::Result<Zeroizing<Vec<u8>>, D::Error> {
+        let text = String::deserialize(d)?;
+        if text.len() > super::checkpoint::MAX_CHECKPOINT_BYTES * 2 {
+            return Err(serde::de::Error::custom("recovery component bound"));
+        }
+        let bytes = Zeroizing::new(
+            base64::engine::general_purpose::STANDARD
+                .decode(&text)
+                .map_err(|_| serde::de::Error::custom("recovery component encoding"))?,
+        );
+        if bytes.len() > super::checkpoint::MAX_CHECKPOINT_BYTES
+            || base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()) != text
+        {
+            return Err(serde::de::Error::custom("recovery component encoding"));
+        }
+        Ok(bytes)
+    }
+}
+
+pub(super) struct CaptureRequest {
+    pub(super) policy: RecoveryPolicy,
+    pub(super) watch: WatchAcknowledgement,
+    pub(super) messaging: super::super::outbox::RecoveryMessagingRecord,
+    pub(super) raw: String,
+    pub(super) wallet: [u8; 32],
+    pub(super) backend: [u8; 32],
+    pub(super) offer_digest: [u8; 32],
+    pub(super) scope: [u8; 32],
+}
+
+impl RecoveryCapsule {
+    pub(super) fn first_exposure_cutoff(&self) -> Result<u64> {
+        self.message_until
+            .checked_sub(ltc_evidence::COMPLETION_BUDGET_SECONDS)
+            .ok_or(Failure::Clock)
+    }
+}
+
+impl RecoveryCapsule {
+    pub(super) fn authenticate_predecessors(
+        &self,
+        root: &[u8; 32],
+        requester: &[u8],
+        v4: &[u8],
+    ) -> Result<()> {
+        let original = self.admission.restore().map_err(Failure::Protocol)?;
+        let key = requester_owner_keys::recovery_outbox_key(root, self.wallet, self.scope);
+        self.messaging
+            .authenticate_current(requester, &key, &original)
+            .map_err(Failure::Protocol)?;
+        if hash(v4) != self.parent_digest || v4 != self.v4.as_slice() {
+            return Err(Failure::Readback);
+        }
+        state_refund_bundle::decode_with_messages(
+            v4,
+            &self.protocol_key,
+            &original,
+            &self.messaging(&original)?,
+        )?;
+        Ok(())
+    }
+    pub(super) fn predecessor_namespaces(&self) -> Result<[Namespace; 3]> {
+        let original = self.admission.restore().map_err(Failure::Protocol)?;
+        Ok([
+            Namespace(self.scope),
+            state_v2::namespace(&original.session),
+            self.namespace(),
+        ])
+    }
+}
+
+/// Consumed only by the fixed private Watch host call, never a JS key getter.
+pub(super) struct RecoveryWatchRequest {
+    pub(super) preparation: [u8; 32],
+    pub(super) address: String,
+    pub(super) joint_view: Zeroizing<[u8; 32]>,
+    pub(super) restore_origin: u64,
+}
+
+impl RecoveryCapsule {
+    pub(super) fn check_deposit(&self, raw: &[u8], transaction: [u8; 32]) -> Result<()> {
+        let d = wow_deposit_evidence::admit(self, raw)?;
+        if d.transaction() != transaction {
+            return Err(Failure::Identity);
+        }
+        Ok(())
+    }
+    pub(super) fn stored_deposit_transaction(&self, stored: &[u8]) -> Result<[u8; 32]> {
+        Ok(wow_deposit_evidence::restore_for_sweep(self, stored)?.transaction())
+    }
+}
+
+struct OriginalCheckpoint<'a> {
+    admission: &'a admission::AdmittedPreBid,
+    saved_admission: admission::RecoveryAdmission,
+    messaging: super::super::outbox::RecoveryMessagingRecord,
+    state: &'a state_refund_bundle::State,
+    v4: Vec<u8>,
+    protocol_key: Zeroizing<[u8; 32]>,
+    scope: [u8; 32],
+}
+
+impl RecoveryCapsule {
+    pub(super) fn match_original(
+        &self,
+        o: &owned_follower_recovery::OriginalSnapshot,
+    ) -> Result<()> {
+        if o.wallet != self.wallet
+            || o.session != self.session
+            || o.graph != self.graph
+            || o.v4 != self.parent_digest
+            || o.msg4 != self.msg4
+        {
+            return Err(Failure::Identity);
+        }
+        Ok(())
+    }
+}
+
+impl RecoveryCapsule {
+    pub(super) fn authenticate_archived(&self, root: &[u8; 32]) -> Result<()> {
+        let original = self.admission.restore().map_err(Failure::Protocol)?;
+        let key = requester_owner_keys::recovery_outbox_key(root, self.wallet, self.scope);
+        self.messaging
+            .authenticate_archived(&key, &original)
+            .map_err(Failure::Protocol)?;
+        let actual = requester_owner_keys::recovery_from_protocol(
+            &self.protocol_key,
+            self.wallet,
+            self.session,
+        );
+        let expected =
+            requester_owner_keys::recovery_protector(root, self.wallet, self.scope, self.session);
+        if actual != expected {
+            return Err(Failure::Identity);
+        }
+        self.validate()
+    }
+}

@@ -787,3 +787,85 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
         )
     }
 }
+
+/// Capsule-only messaging custody, captured from the actual acknowledged entry.
+#[cfg(feature="basicswap-owned-follower-recovery")]
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::basicswap) struct RecoveryMessagingRecord {
+    entry:Zeroizing<Vec<u8>>, checkpoint_raw:Vec<u8>, identity:[u8;32], checkpoint:[u8;32], session:[u8;32], scope:[u8;32], connection:[u8;32],
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<S:CheckpointStore> ProtocolOutbox<S> {
+    pub(super) async fn capture_recovery(&mut self,original:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<RecoveryMessagingRecord>{
+        self.outbox.verify_protocol_checkpoint().await?;
+        let raw=self.outbox.store.load().await?.ok_or(Error("recovery requester checkpoint missing"))?;
+        if Some(digest(&raw))!=self.outbox.revision{self.outbox.poisoned=true;return Err(Error("recovery requester readback changed"));}
+        let e=self.stored_entry(original)?;
+        Ok(RecoveryMessagingRecord{entry:Zeroizing::new(serde_json::to_vec(e).map_err(|_|Error("recovery messaging encoding"))?),
+            checkpoint_raw:raw,identity:self.entry_identity,checkpoint:self.outbox.revision.ok_or(Error("recovery original checkpoint missing"))?,session:self.session,scope:self.outbox.scope,connection:self.connection})
+    }
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(in crate::basicswap) struct RecoveryMessaging<'a> { record:&'a RecoveryMessagingRecord, entry:Entry }
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl RecoveryMessagingRecord {
+    pub(in crate::basicswap) fn restore(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<RecoveryMessaging<'_>>{
+        if self.entry.is_empty() || self.entry.len()>256*1024{return Err(Error("recovery messaging bounds"));}
+        let entry:Entry=serde_json::from_slice(&self.entry).map_err(|_|Error("recovery messaging decoding"))?;
+        let out=RecoveryMessaging{record:self,entry};out.check(original)?;Ok(out)
+    }
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl RecoveryMessaging<'_> {
+    fn check(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<&Entry>{
+        let e=&self.entry;let r=&a.route;let s=&a.session;
+        if self.record.session!=s.digest() || self.record.scope!=r.scope || self.record.connection!=r.connection
+            || protocol_entry_identity(e)?!=self.record.identity || e.event_id!=r.connection
+            || e.binding.sender!=r.local || e.binding.recipient!=r.remote || e.binding.route_key!=r.local_route
+            || e.peer_key!=Some(r.remote_route) || s.leader_messaging!=r.remote || s.follower_messaging!=r.local
+            || s.leader_route!=r.remote_route || s.follower_route!=r.local_route
+            || public(&SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?).as_slice()!=r.local
+            || xonly(&SecretKey::from_slice(e.route.as_ref()).map_err(|_|Error("recovery route key"))?)!=r.local_route {
+            return Err(Error("recovery original messaging differs"));
+        }Ok(e)
+    }
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl super::protocol_vault_async::materializer::sealed::Sealed for RecoveryMessaging<'_> {}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl super::protocol_vault_async::materializer::ProtocolMessaging for RecoveryMessaging<'_> {
+    fn verify_stored_refund_parent(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::negotiation::AuthenticatedNegotiation>{
+        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        super::negotiation::receive_negotiation(b,&k,t)
+    }
+    fn verify_stored_lock_spend(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>>{
+        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        super::envelope::receive_with(b,&k,t,super::lock_spend_messages::LockSpendMessage::decode)
+    }
+    fn verify_stored_release(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>>{
+        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        super::envelope::receive_with(b,&k,t,super::release_messages::LockReleaseMessage::decode)
+    }
+    fn receive_release(&mut self,_s:[u8;32],_b:&[u8],_t:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>>{Err(Error("recovery messaging is historical only"))}
+    fn receive_lock_spend(&mut self,_s:[u8;32],_b:&[u8],_t:u64)->Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>>{Err(Error("recovery messaging is historical only"))}
+    fn receive_refund_parent(&mut self,_s:[u8;32],_b:&[u8],_t:u64)->Result<super::negotiation::AuthenticatedNegotiation>{Err(Error("recovery cannot admit a refund"))}
+    fn guard_refund(&self,_s:[u8;32],_t:u64)->Result<()>{Err(Error("recovery cannot author MSG3"))}
+    fn prepare_refund(&mut self,_r:&super::protocol_vault_async::refund_materializer::ReservedRefundEnvelope,_t:u64,_rng:&mut dyn CryptoRngCore)->Result<super::MessageDraft>{Err(Error("recovery cannot author MSG3"))}
+    fn prepare(&mut self,_r:&super::protocol_vault_async::materializer::ReservedProtocolEnvelope,_t:u64,_rng:&mut dyn CryptoRngCore)->Result<super::MessageDraft>{Err(Error("recovery cannot author a Bid"))}
+    fn finish(&mut self,_s:[u8;32],_d:super::MessageDraft,_t:u64,_rng:&mut dyn CryptoRngCore)->Result<PreparedEnvelope>{Err(Error("recovery cannot finish a protocol frame"))}
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl RecoveryMessagingRecord {
+    pub(in crate::basicswap) fn authenticate_current(&self,raw:&[u8],key:&[u8;32],a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<()>{
+        if digest(raw)!=self.checkpoint || raw!=self.checkpoint_raw{return Err(Error("recovery requester checkpoint changed"));}
+        let state=decode(raw,key,&self.scope)?;let entry=state.entries.iter().find(|e|e.event_id==self.connection).ok_or(Error("recovery requester entry missing"))?;
+        if protocol_entry_identity(entry)?!=self.identity{return Err(Error("recovery requester entry changed"));}self.restore(a)?;Ok(())
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl RecoveryMessagingRecord{
+    pub(in crate::basicswap) fn authenticate_archived(&self,key:&[u8;32],a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<()>{self.authenticate_current(&self.checkpoint_raw,key,a)}
+}

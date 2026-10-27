@@ -209,3 +209,55 @@ pub(super) fn test_frame_substitutions(state:&state_refund_bundle::State,origina
     }
     assert!(accepted.is_empty(),"authenticated genuine wrong-Bid frame substitutions accepted: {accepted:?}");
 }
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn retained_plain_signature(state:&state_refund_bundle::State)->Result<Option<([u8;32],Vec<u8>)>>{
+    state.follower_claim.as_ref().map(recovery_plain_signature).transpose().map(Option::flatten)
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_plain_signature(saved:&StoredClaim)->Result<Option<([u8;32],Vec<u8>)>>{
+    if saved.stage!=ClaimStage::Signed{return Ok(None);}let tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&saved.signed).map_err(|_|Failure::Identity)?;
+    Ok(Some((saved.sighash,tx.input[0].witness.iter().nth(2).ok_or(Failure::Identity)?.to_vec())))
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_start(state:&state_refund_bundle::State,a:&admission::AdmittedPreBid,messages:&dyn materializer::ProtocolMessaging,frame:&[u8])->Result<StoredClaim>{
+    if frame.is_empty() || frame.len()>super::super::MAX_EVENT_BYTES{return Err(Failure::Identity);}
+    let event:super::super::envelope::Event=serde_json::from_slice(frame).map_err(|_|Failure::Encoding)?;
+    let received=messages.verify_stored_release(a,frame,event.created_at).map_err(Failure::Protocol)?;let md=received.metadata;
+    let msg4=state.lock_spend.as_ref().ok_or(Failure::Identity)?;
+    let(lock,terms,graph)=canonical_graph(state,a)?;let sighash=graph.sighashes(&lock,&terms).map_err(Failure::Protocol)?[3];
+    let mut out=StoredClaim{version:1,stage:ClaimStage::Started,msg4:msg4.binding,session:a.session.digest(),operation:state.operation,graph:state.bound.graph,
+        bid:state.bound.bid,accept:state.bound.accept,msg3:state.envelope.as_ref().ok_or(Failure::Identity)?.id,
+        id:md.id,event:md.event_id,frame:frame.to_vec(),sent:md.sent,expires:md.expires,valid_until:md.expires.min(msg4.valid_until),
+        adaptor:received.payload.adaptor,unsigned:msg4.claim.clone(),sighash,signed:Zeroizing::new(Vec::new()),txid:[0;32],witness:[0;32],binding:[0;32]};
+    if received.payload.bid!=out.bid{return Err(Failure::Identity);}out.binding=out.digest()?;out.validate(state,a)?;out.validate_transcript(a,messages)?;Ok(out)
+}
+/// Recovery owner supplies only its authenticated exact Started readback.
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_complete(state:&state_refund_bundle::State,a:&admission::AdmittedPreBid,saved:&StoredClaim)->Result<StoredClaim>{
+    saved.validate(state,a)?;if saved.stage==ClaimStage::Signed{return Ok(saved.clone());}
+    let seal=StartedSeal{adaptor:Zeroizing::new(saved.adaptor.to_vec()),leader:state.bound.kal.as_slice().try_into().map_err(|_|Failure::Identity)?,peer:state.own.claim_peer()?,message:saved.sighash};
+    let token=state.own.start_claim(seal)?;let(leader,follower)=super::super::otves_arithmetic::complete_follower_claim(token).map_err(Failure::Protocol)?;
+    state.own.recovery_nonce_pair(&state.bound.sighash,&state.plain,&saved.sighash,&follower)?;
+    let(_,terms,graph)=canonical_graph(state,a)?;let mut tx=graph.claim;tx.input[0].witness=bitcoin::Witness::from_slice(&[&[][..],leader.as_slice(),follower.as_slice(),terms.lock_script().as_bytes()]);
+    let mut out=saved.clone();out.stage=ClaimStage::Signed;out.signed=Zeroizing::new(bitcoin::consensus::serialize(&tx));out.txid=txid(&tx);out.witness=witness_digest(&tx);out.binding=out.digest()?;out.validate(state,a)?;
+    #[cfg(test)] RECOVERY_COMPLETIONS.with(|v|{let mut v=v.borrow_mut();assert!(v.len()<16);v.push(hash(&out.signed));});
+    Ok(out)
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_wire(saved:&StoredClaim)->Result<&[u8]>{if saved.stage!=ClaimStage::Signed{return Err(Failure::Reserved);}Ok(&saved.signed)}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_signed(saved:&StoredClaim)->bool{saved.stage==ClaimStage::Signed}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn same_recovery_claim(old:&StoredClaim,candidate:&StoredClaim)->bool{
+    let mut normalized=old.clone();normalized.stage=ClaimStage::Started;normalized.signed.clear();normalized.txid=[0;32];normalized.witness=[0;32];
+    let Ok(binding)=normalized.digest() else{return false;};normalized.binding=binding;&normalized==candidate
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_record_digest(saved:&StoredClaim)->Result<[u8;32]>{saved.digest()}
+
+#[cfg(all(test,feature="basicswap-owned-follower-recovery"))]
+thread_local!{static RECOVERY_COMPLETIONS:RefCell<Vec<[u8;32]>>=const{RefCell::new(Vec::new())};}
+#[cfg(all(test,feature="basicswap-owned-follower-recovery"))]
+pub(super) fn recovery_completions()->Vec<[u8;32]>{RECOVERY_COMPLETIONS.with(|v|v.borrow().clone())}

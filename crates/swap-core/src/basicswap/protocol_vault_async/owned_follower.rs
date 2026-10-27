@@ -140,6 +140,8 @@ struct Actor<P: AsyncFencedStore, C: Context, R> {
     msg3_exposed: bool,
     ltc_snapshot_pending: bool,
     accept: Option<([u8; 32], [u8; 32], u64)>,
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    recovery_messaging: Option<super::super::outbox::RecoveryMessagingRecord>,
 }
 enum Phase<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
     Initial(O),
@@ -171,6 +173,8 @@ impl<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> Drop for Reservatio
 pub(super) struct ProtocolHandoff<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
     reservation: Reservation<O, P, C, R>,
     admission: admission::AdmittedPreBid,
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    recovery_messaging:super::super::outbox::RecoveryMessagingRecord,
     messaging: ProtocolOutbox<O>,
     original: ReceivedMessage,
     rng: R,
@@ -363,12 +367,18 @@ impl<
             .admit(wire, &mut rng)
             .await
             .map_err(Failure::Protocol)?;
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        let mut messaging=messaging;
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        let recovery_messaging=messaging.capture_recovery(&admission).await.map_err(Failure::Protocol)?;
         if self.current()? >= admission.negotiation_deadline() {
             return Err(Failure::Clock);
         }
         Ok(ProtocolHandoff {
             reservation: reserved,
             admission,
+            #[cfg(feature="basicswap-owned-follower-recovery")]
+            recovery_messaging,
             messaging,
             original,
             rng,
@@ -394,6 +404,8 @@ impl<
             session: session.digest(),
             deadline: session.deadline,
         };
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        let recovery_messaging=handoff.recovery_messaging;
         let vault = AsyncVault::new_follower(
             store,
             live,
@@ -413,6 +425,8 @@ impl<
             msg3_exposed: false,
             ltc_snapshot_pending: false,
             accept: None,
+            #[cfg(feature="basicswap-owned-follower-recovery")]
+            recovery_messaging: Some(recovery_messaging),
         })))?;
         handoff.reservation.done = true;
         self.metadata()
@@ -821,6 +835,8 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
 
 impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
     pub(super) async fn prepare_claim(self:&Rc<Self>,frame:&[u8])->super::Result<Value>{
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        if matches!(&*self.phase.borrow(),Phase::Actor(actor) if actor.recovery_messaging.is_none()){return Err(Failure::Reserved);}
         self.inspect(|state,_|{let Phase::Actor(actor)=state else{return Err(Failure::NotInitialized);};
             actor.vault.follower_inspection(|engine,now|Ok(((),follower_claim::inspect(engine.v4_mut()?,frame,now)?)))
         })?;
@@ -904,4 +920,83 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         actor.ltc_snapshot_pending = false;
         reserved.done=true;Ok(out.data)
     }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R>{
+    pub(super) fn recovery_preparation(&self,policy:&follower_recovery::RecoveryPolicy)->super::Result<serde_json::Value>{
+        self.inspect(|phase,now|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};
+            if !actor.msg3_exposed || actor.ltc_snapshot_pending{return Err(Failure::Reserved);}
+            let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().ok_or(Failure::Busy)?;
+            let StateEngine::FollowerRefundV4(v)=&e.flavor else{return Err(Failure::Reserved);};
+            let until=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until;
+            if now.checked_add(ltc_evidence::COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?>=until || policy.wallet!=self.binding.descriptor().wallet(){return Err(Failure::Clock);}
+            let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;
+            let preparation=policy.preparation(e.session.digest(),v.state.bound.graph,e.revision.ok_or(Failure::Readback)?)?;
+            Ok(json!({"schema":1,"preparationDigest32":hex::encode(preparation),"address":target.address,"amountAtoms":target.amount.to_string(),"restoreOrigin":policy.restore_origin.to_string()}))
+        })
+    }
+    pub(super) async fn issue_recovery(self:&Rc<Self>,policy:follower_recovery::RecoveryPolicy,watch:follower_recovery::WatchAcknowledgement,raw:&str)->super::Result<OriginalIssued<O,P,C,R>>{
+        self.recovery_preparation(&policy)?;
+        let phase=self.take()?;let Phase::Actor(mut actor)=phase else{self.restore(phase)?;return Err(Failure::Reserved);};
+        let mut reservation=Reservation{owner:Rc::clone(self),done:false};
+        let messaging=actor.recovery_messaging.take().ok_or(Failure::Reserved)?;
+        let request=Request::CaptureFollowerRecovery(Box::new(follower_recovery::CaptureRequest{policy,watch,messaging,raw:raw.to_owned(),wallet:self.binding.descriptor().wallet(),
+            backend:self.binding.backend().map_err(Failure::Protocol)?,offer_digest:self.binding.offer_digest(),scope:self.binding.namespace()}));
+        let PublicResult::RecoveryIssued(issued)=actor.vault.begin(request)?.await? else{return Err(Failure::Identity);};
+        self.restore(Phase::Actor(actor))?;issued.capsule.check_initial_exposure(self.current()?)?;reservation.done=true;Ok(OriginalIssued{captured:*issued,parent:Rc::clone(self)})
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R>{
+    pub(super) fn recovery_ltc_request(&self)->super::Result<serde_json::Value>{self.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};let engine=actor.vault.0.engine.borrow();let StateEngine::FollowerRefundV4(v)=&engine.as_ref().ok_or(Failure::Busy)?.flavor else{return Err(Failure::Reserved);};follower_funding::recovery_request(&v.state,&v.original.admission)})}
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) struct OriginalIssued<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static>{captured:owned_follower_recovery::Issued,parent:Rc<Owner<O,P,C,R>>}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+#[derive(Debug)]
+pub(super) struct IssueFailure{pub(super) primary:Failure,pub(super) cleanup:Option<owned_follower_recovery::CleanupFailure>}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> OriginalIssued<O,P,C,R>{
+    pub(super) fn locator(&self)->super::Result<follower_recovery::RecoveryLocator>{self.check()?;Ok(self.captured.capsule.locator())}
+    fn check(&self)->super::Result<()>{self.parent.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};actor.vault.follower_inspection(|_,now|{self.captured.capsule.check_initial_exposure(now)?;Ok(((),self.captured.capsule.first_exposure_cutoff()?))})})?;self.captured.capsule.check_initial_exposure(self.parent.current()?) }
+    pub(super) async fn create<S:AsyncFencedStore,RC:owned_follower_recovery::Context,RR:CryptoRngCore>(self,store:S,context:RC,rng:RR)->core::result::Result<owned_follower_recovery::Owner<S,RC,RR>,IssueFailure>{
+        if let Err(primary)=self.check(){store.revoke();let cleanup=store.quiesce_and_release().await.err().map(|e|{let f=Failure::Storage(e);owned_follower_recovery::CleanupFailure{primary:f,failures:[None,None,Some(f)]}});return Err(IssueFailure{primary,cleanup});}
+        let parent=self.parent;let mut owner=owned_follower_recovery::Owner::create(store,context,self.captured.capsule,self.captured.key,rng).await.map_err(|failure|IssueFailure{primary:failure.primary,cleanup:failure.cleanup})?;
+        if let Err(primary)=owner.attach_original(Rc::clone(&parent) as Rc<dyn owned_follower_recovery::OriginalParent>){let cleanup=owner.close().await.err();return Err(IssueFailure{primary,cleanup});}
+        let checked=parent.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};actor.vault.follower_inspection(|_,now|{owner.check_initial_exposure(now)?;Ok(((),owner.first_exposure_cutoff()?))})});
+        let checked=checked.and_then(|()|owner.check_initial_exposure(parent.current()?));
+        if let Err(primary)=checked{let cleanup=owner.close().await.err();return Err(IssueFailure{primary,cleanup});}Ok(owner)
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R>{
+    pub(super) fn recovery_watch_request(&self,policy:&follower_recovery::RecoveryPolicy)->super::Result<follower_recovery::RecoveryWatchRequest>{
+        let(out,cutoff)=self.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};
+            actor.vault.follower_inspection(|e,now|{let parent=e.revision.ok_or(Failure::Readback)?;let session=e.session.digest();let v=e.v4_mut()?;
+                let cutoff=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until.checked_sub(ltc_evidence::COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?;
+                if now>=cutoff || policy.wallet!=self.binding.descriptor().wallet(){return Err(Failure::Clock);}
+                let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;let custody=v.state.own.recovery_joint(&v.state.bound)?;
+                let request=follower_recovery::RecoveryWatchRequest{preparation:policy.preparation(session,v.state.bound.graph,parent)?,address:target.address,joint_view:custody.view,restore_origin:policy.restore_origin};
+                Ok(((request,cutoff),cutoff))
+            })
+        })?;
+        if self.current()?>=cutoff{return Err(Failure::Clock);}Ok(out)
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> owned_follower_recovery::original_sealed::Sealed for Owner<O,P,C,R>{}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> owned_follower_recovery::OriginalParent for Owner<O,P,C,R>{
+    fn observe_original(&self)->super::Result<owned_follower_recovery::OriginalSnapshot>{
+        let mut out=self.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};actor.vault.follower_inspection(|e,now|{
+            let revision=e.revision.ok_or(Failure::Readback)?;let session=e.session.digest();let v=e.v4_mut()?;
+            Ok((owned_follower_recovery::OriginalSnapshot{wallet:self.binding.descriptor().wallet(),session,graph:v.state.bound.graph,v4:revision,msg4:v.state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding,now},v.state.bound.continuation_until()))
+        })})?;let last=self.current()?;if last<out.now{return Err(Failure::Clock);}out.now=last;Ok(out)
+    }
+    fn original_active(&self)->bool{matches!(&*self.phase.borrow(),Phase::Actor(actor) if actor.vault.0.status.get()==Status::Idle)}
 }

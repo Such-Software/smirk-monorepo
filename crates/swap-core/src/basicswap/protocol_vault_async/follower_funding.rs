@@ -12,9 +12,9 @@ pub(super) const MAX_SOURCE_BYTES: usize = 256 * 1024;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Target {
-    address: String,
-    amount: u64,
-    fee_rate_ceiling: u64,
+    pub(super) address: String,
+    pub(super) amount: u64,
+    pub(super) fee_rate_ceiling: u64,
     lock_txid: String,
     lock_index: u32,
     lock_value: u64,
@@ -31,7 +31,7 @@ impl Target {
             "refund_txid":self.refund_txid,"refund_script_pubkey":self.refund_script,
             "claim_txid":self.claim_txid})
     }
-    fn digest(&self) -> Result<[u8; 32]> {
+    pub(super) fn digest(&self) -> Result<[u8; 32]> {
         let bytes = serde_json::to_vec(self).map_err(|_| Failure::Encoding)?;
         let mut h = Sha256::new();
         h.update(b"Smirk/native-follower/wow-public-target/v1\0");
@@ -190,6 +190,9 @@ impl StoredLtcLockEvidence {
         raw: &str,
         now: u64,
     ) -> Result<Self> {
+        Self::checked_with_prior(state,original,raw,now,None)
+    }
+    fn checked_with_prior(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,raw:&str,now:u64,prior:Option<&LtcAnchor>)->Result<Self>{
         if raw.is_empty() || raw.len() > MAX_SOURCE_BYTES {
             return Err(Failure::Encoding);
         }
@@ -199,8 +202,9 @@ impl StoredLtcLockEvidence {
         }
         let target = target(state, original)?;
         window(now, m.valid_until, target.sequence)?;
-        let (source, anchor, mtp) = inspect_ltc_source(raw.as_bytes(), None)?;
-        if source.prior_anchor.is_some() || source.refund.is_some() || source.claim.is_some() {
+        let (source, anchor, mtp) = inspect_ltc_source(raw.as_bytes(), prior)?;
+        if source.prior_anchor.is_some()!=prior.is_some() || source.refund.is_some() || source.claim.is_some() || (prior.is_none() && (source.refund_spend.is_some() || source.swipe.is_some()))
+            || source.refund_spend.as_ref().is_some_and(Option::is_some) || source.swipe.as_ref().is_some_and(Option::is_some) {
             return Err(Failure::Reserved);
         }
         let source_lock = source.lock.as_ref().ok_or(Failure::Reserved)?;
@@ -508,4 +512,40 @@ pub(super) fn test_cold_snapshot(
             "resealed snapshot substitution accepted: {variant}"
         );
     }
+}
+
+
+/// Nonserializable, current original-owner prerequisite. Historical data cannot create it.
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) struct FreshLtcProof { pub(super) target:Target,pub(super) binding:[u8;32],pub(super) anchor:LtcAnchor,pub(super) recovery_supported:bool,pub(super) raw:String,until:u64,pub(super) checked:u64 }
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl FreshLtcProof {
+    pub(super) fn check(&self,now:u64)->Result<()>{if now<self.checked || now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?>=self.until{Err(Failure::Clock)}else{Ok(())}}
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recheck(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,raw:&str,now:u64)->Result<FreshLtcProof>{
+    let saved=state.ltc_lock_evidence.as_ref().ok_or(Failure::Reserved)?;saved.validate(state,original)?;
+    let prior=LtcAnchor{height:saved.tip_height,hash:saved.tip_hash,source:saved.source};
+    recheck_at_anchor(state,original,raw,now,&prior)
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recheck_at_anchor(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,raw:&str,now:u64,prior:&LtcAnchor)->Result<FreshLtcProof>{
+    let saved=state.ltc_lock_evidence.as_ref().ok_or(Failure::Reserved)?;saved.validate(state,original)?;
+    if prior.source!=saved.source || prior.height<saved.tip_height{return Err(Failure::Identity);}
+    let checked=StoredLtcLockEvidence::checked_with_prior(state,original,raw,now,Some(prior))?;
+    let (source,_,_)=inspect_ltc_source(raw.as_bytes(),Some(prior))?;let recovery_supported=source.refund_spend.is_some() && source.swipe.is_some();
+    Ok(FreshLtcProof{target:checked.target,binding:checked.binding,anchor:LtcAnchor{height:checked.tip_height,hash:checked.tip_hash,source:checked.source},recovery_supported,raw:raw.to_owned(),until:checked.valid_until,checked:now})
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) async fn fresh<S:AsyncFencedStore,C:LiveContext,R:CryptoRngCore>(a:&Authority<S,C,R>,e:&mut Engine<R>,raw:&str)->Result<PublicResult>{
+    load_current(a,e).await?;let now=a.guard(e)?;let v=e.v4_mut()?;let proof=recheck(&v.state,&v.original.admission,raw,now)?;
+    proof.check(a.guard(e)?)?;Ok(PublicResult::FreshFollowerLtc(Box::new(proof)))
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_request(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid)->Result<Value>{
+    let saved=state.ltc_lock_evidence.as_ref().ok_or(Failure::Reserved)?;saved.validate(state,original)?;
+    let(_,_,graph)=follower_claim::canonical_graph(state,original)?;let mut request=target(state,original)?.request();
+    request["refund_spend_txid"]=graph.refund_spend.compute_txid().to_string().into();request["swipe_txid"]=graph.swipe.compute_txid().to_string().into();
+    request["prior_tip_height"]=saved.tip_height.to_string().into();request["prior_tip_hash"]=bitcoin::BlockHash::from_byte_array(saved.tip_hash).to_string().into();Ok(request)
 }

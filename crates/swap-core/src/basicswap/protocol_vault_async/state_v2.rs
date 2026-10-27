@@ -693,3 +693,26 @@ impl State {
         super::follower_claim::StartedClaim::from_custody(seal,&self.signing,&self.spend,&self.public,&self.p)
     }
 }
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl State {
+    pub(super) fn recovery_joint(&self,b:&super::refund_admission::BoundRefund)->Result<super::follower_recovery::JointCustody>{
+        use curve25519_dalek::{scalar::Scalar,constants::ED25519_BASEPOINT_POINT};
+        let read=|bytes:&[u8]|->Result<Zeroizing<Scalar>>{let mut le=Zeroizing::new(<[u8;32]>::try_from(bytes).map_err(|_|Failure::Identity)?);le.reverse();let s=Option::<Scalar>::from(Scalar::from_canonical_bytes(*le)).ok_or(Failure::Identity)?;if s==Scalar::ZERO{return Err(Failure::Identity);}Ok(Zeroizing::new(s))};
+        b.check_joint(self)?;let own=read(&self.spend)?;let local=read(&self.view)?;let remote=read(&b.peer_view)?;let joint=Zeroizing::new(*local+*remote);
+        if (ED25519_BASEPOINT_POINT * *own).compress().to_bytes()!=self.q{return Err(Failure::Identity);}
+        let peer=curve25519_dalek::edwards::CompressedEdwardsY(b.peer_q).decompress().ok_or(Failure::Identity)?;
+        Ok(super::follower_recovery::JointCustody{view:Zeroizing::new(joint.to_bytes()),spend:Zeroizing::new(own.to_bytes()),peer:b.peer_q,
+            joint_spend:(ED25519_BASEPOINT_POINT * *own+peer).compress().to_bytes(),joint_view:(ED25519_BASEPOINT_POINT * *joint).compress().to_bytes()})
+    }
+    pub(super) fn recovery_swipe(&self,seal:super::follower_recovery::SwipeSeal)->Result<super::follower_recovery::SwipeSigning>{
+        if self.stage!=Stage::Committed{return Err(Failure::Reserved);}super::follower_recovery::SwipeSigning::from_custody(&self.signing,&self.public,seal)
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl State{
+    pub(super) fn recovery_nonce_pair(&self,prior_message:&[u8;32],prior:&[u8],message:&[u8;32],signature:&[u8])->Result<()>{
+        plain_refund::verify_recovery_nonce_pair(&self.signing,prior_message,prior,message,signature)
+    }
+}

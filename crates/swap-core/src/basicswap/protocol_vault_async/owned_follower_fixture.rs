@@ -184,6 +184,8 @@ struct Setup {
     outbox: Rc<RefCell<Backend>>,
     protocol: Rc<RefCell<Backend>>,
     draws: Rc<Cell<usize>>,
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    root:Zeroizing<[u8;32]>,
 }
 fn follower(offer: &[u8]) -> Setup { follower_policy(offer, false) }
 fn follower_policy(offer: &[u8], active: bool) -> Setup {
@@ -218,6 +220,8 @@ fn follower_from_binding(binding:Rc<RequesterBinding>)->Setup {
         outbox,
         protocol,
         draws,
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        root:key,
     }
 }
 type Responder = OwnedResponderMessaging<Journal, SyntheticContext>;
@@ -270,7 +274,8 @@ fn original_active_follower_retains_genuine_long_frames_after_negotiation_expiry
 }
 fn original_follower_chain(_claim_mode:u8, active:bool) {
     let maker = maker_policy(active);
-    let setup = follower_policy(maker.offer.bytes(), active);
+    let setup = if active && _claim_mode==62{let mut proposal=proposal();proposal["deadline"]="15401".into();let claim=requester_claim(maker.offer.bytes(),&proposal,"15401");
+        follower_from_binding(Rc::new(RequesterBinding::from_initial_active_test_claim(&claim.to_string()).unwrap()))}else{follower_policy(maker.offer.bytes(),active)};
     let connect = advance(&setup.outbox, setup.owner.prepare_connect()).unwrap();
     let connect_record = setup.outbox.borrow().record.clone();
     let draws = setup.draws.get();
@@ -424,6 +429,9 @@ fn original_follower_chain(_claim_mode:u8, active:bool) {
             let sequence=bitcoin::Sequence::from_512_second_intervals((172800u32/512) as u16);
             assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
+            #[cfg(feature="basicswap-owned-follower-recovery")]
+            if (60..=62).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
+                recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode);return;}
             if _claim_mode>=40 {ltc_funding_tests::exercise(&setup,&release,_claim_mode);return;}
             let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
             assert_eq!(claim["fundingReady"],false);
@@ -835,3 +843,7 @@ fn active_follower_bid_still_requires_short_headroom_and_monotonic_original_cloc
 #[cfg(all(test,feature="basicswap-funded-leader"))]
 #[path="follower_funding_tests.rs"]
 mod ltc_funding_tests;
+
+#[cfg(all(test,feature="basicswap-owned-follower-recovery",feature="basicswap-funded-leader"))]
+#[path="follower_recovery_tests.rs"]
+mod recovery_tests;

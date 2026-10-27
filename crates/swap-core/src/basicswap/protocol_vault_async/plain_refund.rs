@@ -136,7 +136,7 @@ pub(in crate::basicswap) fn verify_refund_public(
         .map_err(|_| super::super::Error("refund plain signature invalid"))
 }
 
-#[cfg(feature = "basicswap-native-leader-recovery")]
+#[cfg(any(feature="basicswap-native-leader-recovery",feature="basicswap-owned-follower-recovery"))]
 fn effective_recovery_nonce(
     key: &[u8; 32],
     message: &[u8; 32],
@@ -159,7 +159,7 @@ fn effective_recovery_nonce(
     }
     Ok(value)
 }
-#[cfg(feature = "basicswap-native-leader-recovery")]
+#[cfg(any(feature="basicswap-native-leader-recovery",feature="basicswap-owned-follower-recovery"))]
 fn distinct_recovery_nonces(prior: &Scalar, next: &Scalar) -> Result<()> {
     use k256::elliptic_curve::subtle::ConstantTimeEq;
     if bool::from(next.ct_eq(prior) | next.ct_eq(&(-*prior))) {
@@ -168,7 +168,7 @@ fn distinct_recovery_nonces(prior: &Scalar, next: &Scalar) -> Result<()> {
         Ok(())
     }
 }
-#[cfg(feature = "basicswap-native-leader-recovery")]
+#[cfg(any(feature="basicswap-native-leader-recovery",feature="basicswap-owned-follower-recovery"))]
 pub(super) fn verify_recovery_nonce_pair(
     key: &[u8],
     prior_message: &[u8; 32],
@@ -395,4 +395,10 @@ fn plain_sampling_does_not_hide_late_rng_unwind_after_selection(){
 #[cfg(feature="basicswap-owned-follower")]
 pub(in crate::basicswap) fn sign_follower_claim(started:&super::follower_claim::StartedClaim)->super::super::Result<Zeroizing<Vec<u8>>>{
     let(key,message)=started.signing_parts();compute(key,message).map_err(|_|super::super::Error("follower claim signature failed"))
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn sign_follower_swipe(input:&super::follower_recovery::SwipeSigning)->Result<Zeroizing<Vec<u8>>>{
+    let(k,m,prior,sig,claim)=input.parts();let out=compute(k,m)?;verify_recovery_nonce_pair(k,prior,sig,m,&out)?;
+    if let Some((cm,cs))=claim{verify_recovery_nonce_pair(k,cm,cs,m,&out)?;}Ok(out)
 }

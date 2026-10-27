@@ -306,3 +306,28 @@ impl RequesterBinding {
         protector
     }
 }
+
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_protector(root:&[u8;32],wallet:[u8;32],scope:[u8;32],session:[u8;32])->Zeroizing<[u8;32]>{
+    let mut info=b"Smirk/native-follower-protocol-sibling/v1\0".to_vec();info.extend(scope);
+    let sibling=hkdf(root,&wallet,&info);
+    let mut info=b"Smirk/native-follower-protocol-protector/v1\0".to_vec();info.extend(scope);info.extend(session);
+    let mut n=Sha256::new();n.update(b"Smirk/protocol-vault/async-namespace/v2\0");n.update(session);info.extend(<[u8;32]>::from(n.finalize()));
+    let original=hkdf(sibling.as_ref(),&wallet,&info);
+    recovery_from_protocol(&original,wallet,session)
+}
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_from_protocol(original:&[u8;32],wallet:[u8;32],session:[u8;32])->Zeroizing<[u8;32]>{
+    let mut info=b"Smirk/native-follower-recovery-protector/v1\0".to_vec();info.extend(session);hkdf(original,&wallet,&info)
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+impl RequesterBinding {
+    pub(super) fn backend(&self)->Result<[u8;32]>{hex32(&self.descriptor.backend_identity32)}
+}
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn recovery_outbox_key(root:&[u8;32],wallet:[u8;32],scope:[u8;32])->Zeroizing<[u8;32]>{
+    let mut info=b"Smirk/native-follower-outbox-protector/v1\0".to_vec();info.extend(scope);hkdf(root,&wallet,&info)
+}

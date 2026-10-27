@@ -214,7 +214,7 @@ pub(super) fn point(bytes: [u8; 32]) -> Result<Point> {
     }
     Ok(Point::from(value))
 }
-fn parse_transaction(bytes: &[u8]) -> Result<Transaction> {
+pub(super) fn parse_transaction(bytes: &[u8]) -> Result<Transaction> {
     if bytes.is_empty() || bytes.len() > MAX_TX {
         return Err(EvidenceError::Bounds);
     }
@@ -564,6 +564,8 @@ pub(super) fn ring_for_sweep(deposit: &VerifiedWowDeposit, raw: &[u8]) -> Result
 /// Historical input reconstruction is deliberately a different type from a fresh deposit proof.
 pub(super) struct StoredWowInput(VerifiedWowDeposit);
 impl StoredWowInput {
+    pub(super) fn transaction(&self)->[u8;32]{self.0.transaction}
+
     pub(super) fn digest(&self) -> [u8; 32] {
         self.0.digest()
     }

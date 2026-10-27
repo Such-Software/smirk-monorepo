@@ -49,6 +49,12 @@ pub(super) mod refund_materializer;
 pub(super) mod follower_claim;
 #[cfg(feature="basicswap-owned-follower")]
 pub(super) mod follower_funding;
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) mod follower_recovery;
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) mod state_follower_recovery;
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) mod owned_follower_recovery;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod state_leader;
 #[cfg(feature = "basicswap-native-lock-spend")]
@@ -223,6 +229,10 @@ impl<S: AsyncFencedStore, C, R> Drop for AsyncVault<S, C, R> {
     }
 }
 enum Request {
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    CaptureFollowerRecovery(Box<follower_recovery::CaptureRequest>),
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    FreshFollowerLtc {raw:String},
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     ObserveLeaderCommitted,
     #[cfg(feature = "basicswap-owned-leader-continuation")]
@@ -287,6 +297,10 @@ enum Request {
     Synthetic,
 }
 enum PublicResult {
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    RecoveryIssued(Box<owned_follower_recovery::Issued>),
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    FreshFollowerLtc(Box<follower_funding::FreshLtcProof>),
     #[cfg(feature = "basicswap-owned-leader-preparation")]
     LeaderPreview(owned_leader_preparation::FundingPreview),
     #[cfg(feature = "basicswap-native-lock-spend")]
@@ -986,6 +1000,10 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
 ) -> Result<PublicResult> {
     a.guard(e)?;
     match request {
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        Request::CaptureFollowerRecovery(request)=>follower_recovery::capture(a,e,*request).await,
+        #[cfg(feature="basicswap-owned-follower-recovery")]
+        Request::FreshFollowerLtc{raw}=>follower_funding::fresh(a,e,&raw).await,
         #[cfg(feature = "basicswap-owned-leader-continuation")]
         Request::ObserveLeaderCommitted => leader_materializer::committed(a, e).await,
         #[cfg(feature = "basicswap-owned-leader-continuation")]

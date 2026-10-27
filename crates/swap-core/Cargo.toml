@@ -72,6 +72,7 @@ browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol
 basicswap-fenced-outbox = ["basicswap-own-offer"]
 # Fixed original ordinary requester, without funding or authoring reopen.
 basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund", "dep:monero-base58"]
+basicswap-owned-follower-recovery = ["basicswap-owned-follower", "dep:monero-wallet", "dep:rand_chacha"]
 basicswap-owned-follower-fixtures = ["basicswap-owned-follower", "basicswap-native-refund-fixtures"]
 browser-owned-follower = ["browser-protocol-store", "basicswap-owned-follower"]
 browser-owned-follower-fixtures = ["browser-owned-follower", "browser-protocol-store-fixtures", "basicswap-owned-follower-fixtures"]

@@ -620,3 +620,9 @@ pub(super) fn verify_follower_claim(input:super::protocol_vault_async::follower_
     let(ct,x,y,message,observed)=input.parts();
     if !extract(ct,x,y,message,observed)?.matches(y){return Err(Error("follower claim extraction differs"));}Ok(())
 }
+
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn extract_follower_refund_spend(token:super::protocol_vault_async::follower_recovery::RefundSpendExtraction)->Result<super::protocol_vault_async::follower_recovery::VerifiedRefundSpend>{
+    let(ct,x,y,m,completed)=token.parts();let share=extract(ct,x,y,m,completed)?;
+    token.accept(Zeroizing::new(<[u8;32]>::from(share.0.to_bytes())))
+}

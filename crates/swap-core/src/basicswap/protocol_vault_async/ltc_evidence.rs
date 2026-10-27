@@ -113,10 +113,17 @@ pub(super) struct RawLtcObservation {
     pub(super) source_id: String,
     pub(super) tip: RawTip,
     pub(super) prior_anchor: Option<RawAnchor>,
+    #[serde(default,deserialize_with="present_transaction")]
+    pub(super) refund_spend: Option<Option<RawTransaction>>,
+    #[serde(default,deserialize_with="present_transaction")]
+    pub(super) swipe: Option<Option<RawTransaction>>,
     pub(super) lock: Option<RawTransaction>,
     pub(super) refund: Option<RawTransaction>,
     pub(super) claim: Option<RawTransaction>,
     pub(super) unspent: RawUnspentPair,
+}
+fn present_transaction<'de,D:serde::Deserializer<'de>>(d:D)->core::result::Result<Option<Option<RawTransaction>>,D::Error>{
+    Ok(Some(Option::<RawTransaction>::deserialize(d)?))
 }
 pub(super) fn inspect_ltc_source(
     raw: &[u8],
@@ -126,7 +133,7 @@ pub(super) fn inspect_ltc_source(
         return Err(Failure::Encoding);
     }
     let source: RawLtcObservation = serde_json::from_slice(raw).map_err(|_| Failure::Encoding)?;
-    if source.schema_version != 1 {
+    if source.schema_version != 1 || source.refund_spend.is_some()!=source.swipe.is_some() {
         return Err(Failure::Identity);
     }
     let source_id = owner_keys::hex32(&source.source_id).map_err(Failure::Protocol)?;

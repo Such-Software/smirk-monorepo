@@ -1391,8 +1391,9 @@ No transaction or component signature getter is added.
 The optional version 1 claim is a flat V4 sibling. It retains the sole MSG4 parent
 anchor and admits only its fixed Started and Signed revision offsets. Cold reads
 validate the exact graph, transcript, witness and OTVES extraction relation without
-signing. A cold Started record cannot resume signing; a cold Signed record exposes
-only status, IDs, digests and txid. Exact live cache repeats use no RNG, signing or
+signing. Ordinary cold observation cannot resume Started signing; its Signed result exposes
+only status, IDs, digests and txid. The separate recovery owner may replay the
+identical acknowledged Started input as described below. Exact live cache repeats use no RNG, signing or
 CAS; changed ciphertext and uncertain outcomes cannot rearm. The 2 MiB checkpoint
 limit remains unchanged. Both stored MSG4 and MSG5 require the original read-only
 messaging context to decrypt and compare all authenticated metadata and complete
@@ -1405,6 +1406,51 @@ owner guards remain unchanged.
 
 This source slice grants no publication, submission, real-wallet funding, chain
 acceptance or browser authority. Existing product and shipping gates remain closed.
+
+### Closed same-follower economic recovery
+
+The default-off `basicswap-owned-follower-recovery` feature issues a flat encrypted
+checkpoint from the actual original follower after MSG4, its historical LTC lock
+snapshot and a fresh check against the retained source anchor. Issuance binds the
+wallet return address, native source/artifact, per-weight WOW fee quote, fee mask,
+absolute recovery cap and positive joint-WOW Watch acknowledgement. The base
+capsule preparation digest precedes that acknowledgement. Original-parent checks
+and the strict completion margin cover the final issuer callbacks. Later C1
+operation/plan/purpose and Signed deposit associations are immutable, one-use steps.
+
+Recovery reconstructs the original admission and read-only requester messaging;
+it verifies the full Accept, MSG3 and MSG4 history and canonical graph. It cannot
+create CONNECT, BID, MSG3 or a new deposit. Original message deadlines authenticate
+history only. A separate current same-wallet recovery lease and fresh selected-source
+branch evidence authorize the exact economic action after protocol expiry.
+
+A confirmed canonical refund-spend witness completes the original KAF adaptor
+signature. Native extraction checks both its secp256k1 point and the leader's
+original DLEAG Ed25519 point before combining the share with KBSF. The existing
+WOW evidence and transaction builder then recover the exact recorded deposit to
+the bound wallet destination. Preparation, decoys and entropy are committed and
+read back before signing. Cached Signed outputs are validated without signing or
+sampling entropy. An uncertain preparation never generates a replacement recipe.
+
+The alternative compensation path signs only the canonical LTC swipe to the
+original follower destination. Its confirmed refund must satisfy CSV2 by source
+MTP and remain positively unspent. Refund-spend and swipe have distinct evidence
+roles; null reports are unknown. KAF refund, claim and swipe signatures undergo
+pairwise effective-nonce checks.
+
+Only an authenticated same-record Started readback can issue a private recovery
+signing seal. Claim replay uses the same RFC6979 input and OTVES completion;
+WOW replay uses the exact retained preparation and signing seed. Changed inputs,
+fees, destinations, frames or graph refuse. Transport intent precedes submission,
+and submitted or unknown attempts do not rearm.
+
+The recovery archive contains canonical locator and metadata JSON plus bounded
+ciphertext. Actual requester, V4 and recovery-state successor fences must be
+acquired, authenticated and read back through the platform adapter before restore.
+Observation alone cannot promote a record. An older archive cannot replace a
+current record or prove that no later effect occurred. Platform takeover, the
+original Core/C1 association, archive restore and fixed dispatch integration remain
+separately checked dependencies; the native checkpoint is not funding readiness.
 
 ### Closed same-leader recovery construction
 
