@@ -113,6 +113,7 @@ test('the thirty-second native unlock deadline cannot be renewed', async () => {
   const { owner, wallet, password } = await fixture(), cancel = new AbortController(), originalNow = Date.now;
   try {
     const now = originalNow(); wallet.sessionExpiresAtMs = now + 60000;
+    Date.now = () => now;
     const permit = owner.captureNativeUnlockAdmission(cancel.signal);
     wallet.sessionExpiresAtMs = now + 120000; Date.now = () => now + 30001;
     await assert.rejects(owner.unlockForNative(password, permit), reason('clock'));
