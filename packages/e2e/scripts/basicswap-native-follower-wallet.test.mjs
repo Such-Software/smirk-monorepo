@@ -144,3 +144,12 @@ test('actual maker refusal projection preserves closed source details and never 
  assert.equal(normalizedFixtureFailure(hostile,boundedOwnerRefusal).cause,'operation');assert.equal(read,false);
  const refused=normalizedFixtureFailure({cause:'operation',detail:{sourceCause:'PRIVATE_CANARY',storageKind:'PRIVATE_CANARY'}},boundedOwnerRefusal);assert.equal(refused.cause,'operation');assert.ok(!JSON.stringify(refused).includes('PRIVATE_CANARY'));
 });
+
+
+test('actual wallet gate observation preserves the receiver, arguments and original refusal',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='observeWalletGate');assert.ok(node);
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,make=new Function('gate',`let phase,walletFailure;${js};observeWalletGate(gate);return {failure:()=>walletFailure,phase:()=>phase};`);
+ const sentinel={},args=[{},{},{}];let calls=0;const gate={async reserveFollower(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel},prepareFollowerAndSignExact(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel}},observed=make(gate);
+ await assert.rejects(gate.reserveFollower(...args),error=>error===sentinel);assert.equal(observed.failure(),sentinel);assert.equal(observed.phase(),'follower_reserve_refused');
+ assert.throws(()=>gate.prepareFollowerAndSignExact(...args),error=>error===sentinel);assert.equal(observed.phase(),'follower_sign_refused');assert.equal(calls,2);
+});
