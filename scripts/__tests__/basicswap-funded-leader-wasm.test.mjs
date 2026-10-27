@@ -15,7 +15,7 @@ const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];
-const fixture=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
+const fixture=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
 const uint=value=>{const bytes=[];do{let part=value&127;value=Math.floor(value/128);if(value)part|=128;bytes.push(part);}while(value);return bytes;};
 const section=(kind,body)=>[kind,...uint(body.length),...body];
 function wasm(names){
@@ -42,7 +42,7 @@ test('compiled inspection accepts an explicitly selected product without executi
   const result=await inspectArtifact('product',await artifact(t,funded));assert.equal(result.mode,'product');assert.match(result.sha256,/^[0-9a-f]{64}$/);
 });
 test('compiled product rejects a fixture constructor and a missing fixed settlement entry',async t=>{
-  await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,fixture[0]])),FundedGuardRefusal);
+  for(const name of fixture)await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
   await assert.rejects(inspectArtifact('product',await artifact(t,funded.filter(v=>v!=='platformleadersettlement_open'))),FundedGuardRefusal);
 });
 test('prior products stay closed while synthetic fixtures require their fixed public helpers',async t=>{

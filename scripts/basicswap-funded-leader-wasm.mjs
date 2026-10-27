@@ -37,7 +37,7 @@ const FUNDED=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];
-const FIXTURE=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence',
+const FIXTURE=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence',
   'owned_leader_funded_peer_claim'];
 export class FundedGuardRefusal extends Error {}
 const requireThat=(value,cause)=>{if(!value)throw new FundedGuardRefusal(cause);};
