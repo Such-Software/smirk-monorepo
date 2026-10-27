@@ -248,6 +248,11 @@ impl RecoveryCapsule {
     }
     /// Binds every immutable capsule input without retaining serialized custody.
     pub(super) fn metadata_input_digest(&self) -> Result<[u8; 32]> {
+        // Hash the original checkpoint bytes directly instead of encoding each byte as JSON.
+        let original = (
+            self.v4.len(),
+            <[u8; 32]>::from(Sha256::digest(self.v4.as_slice())),
+        );
         let inputs = (
             (
                 &self.version,
@@ -262,7 +267,7 @@ impl RecoveryCapsule {
             (
                 &self.admission,
                 &self.messaging,
-                self.v4.as_slice(),
+                &original,
                 &self.protocol_key,
             ),
             (
