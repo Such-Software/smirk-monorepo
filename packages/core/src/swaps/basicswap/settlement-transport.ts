@@ -12,6 +12,7 @@ interface TrackedRead extends BoundedReadOptions { readonly trackTerminal: (term
 export interface LtcEvidenceRequest {
   lock_txid: string; lock_script_pubkey: string; refund_txid: string;
   refund_script_pubkey: string; claim_txid: string;
+  refund_spend_txid?: string; swipe_txid?: string;
   prior_tip_height?: string; prior_tip_hash?: string;
 }
 export interface LtcHeaderSample { height: string; hex: string }
@@ -23,6 +24,7 @@ export interface LtcChainEvidence {
   tip: { height: string; hash: string; headers: LtcHeaderSample[] };
   prior_anchor: { height: string; hash: string; hex: string } | null;
   lock: LtcTransactionEvidence | null; refund: LtcTransactionEvidence | null; claim: LtcTransactionEvidence | null;
+  refund_spend?: LtcTransactionEvidence | null; swipe?: LtcTransactionEvidence | null;
   unspent: { lock: LtcUnspent; refund: LtcUnspent };
 }
 export interface WowEvidenceRequest { transaction: string; prior_tip_height?: number; ring_indices?: number[] }
@@ -99,19 +101,26 @@ function unspent(v: unknown, script: string): boolean {
     v.rows.every(row => object(row, ['transaction', 'index', 'value', 'height']) && hash(row.transaction) && decimal(row.index) && decimal(row.value) && decimal(row.height));
 }
 function ltcResponse(v: unknown, request: LtcEvidenceRequest): v is LtcChainEvidence {
-  if (!object(v, ['schema_version', 'source_id', 'tip', 'prior_anchor', 'lock', 'refund', 'claim', 'unspent']) || v.schema_version !== 1 || !hash(v.source_id)) return false;
+  const recovery = request.refund_spend_txid !== undefined;
+  if (!object(v, ['schema_version', 'source_id', 'tip', 'prior_anchor', 'lock', 'refund', 'claim', 'unspent',
+    ...(recovery ? ['refund_spend', 'swipe'] : [])]) || v.schema_version !== 1 || !hash(v.source_id)) return false;
   const tip = v.tip, anchor = v.prior_anchor;
   return object(tip, ['height', 'hash', 'headers']) && decimal(tip.height) && hash(tip.hash) && samples(tip.headers, 11) &&
     (request.prior_tip_height === undefined ? anchor === null : object(anchor, ['height', 'hash', 'hex']) && anchor.height === request.prior_tip_height && anchor.hash === request.prior_tip_hash && typeof anchor.hex === 'string' && anchor.hex.length === 160 && hex(anchor.hex, 80)) &&
     tx(v.lock, request.lock_txid, true) && tx(v.refund, request.refund_txid, true) && tx(v.claim, request.claim_txid, false) &&
+    (!recovery || tx(v.refund_spend, request.refund_spend_txid!, false) && tx(v.swipe, request.swipe_txid!, false)) &&
     object(v.unspent, ['lock', 'refund']) && unspent(v.unspent.lock, request.lock_script_pubkey) && unspent(v.unspent.refund, request.refund_script_pubkey);
 }
 export async function readSettlementLtcEvidence(scope: SettlementTransportScope, request: LtcEvidenceRequest): Promise<ApiResponse<LtcChainEvidence>> {
   const r = { lock_txid: request.lock_txid, lock_script_pubkey: request.lock_script_pubkey, refund_txid: request.refund_txid,
     refund_script_pubkey: request.refund_script_pubkey, claim_txid: request.claim_txid,
+    ...(request.refund_spend_txid === undefined ? {} : { refund_spend_txid: request.refund_spend_txid }),
+    ...(request.swipe_txid === undefined ? {} : { swipe_txid: request.swipe_txid }),
     ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
     ...(request.prior_tip_hash === undefined ? {} : { prior_tip_hash: request.prior_tip_hash }) };
-  if (![r.lock_txid, r.refund_txid, r.claim_txid].every(hash) || new Set([r.lock_txid, r.refund_txid, r.claim_txid]).size !== 3 ||
+  const roles = [r.lock_txid, r.refund_txid, r.claim_txid,
+    ...(r.refund_spend_txid === undefined ? [] : [r.refund_spend_txid]), ...(r.swipe_txid === undefined ? [] : [r.swipe_txid])];
+  if ((r.refund_spend_txid === undefined) !== (r.swipe_txid === undefined) || !roles.every(hash) || new Set(roles).size !== roles.length ||
       ![r.lock_script_pubkey, r.refund_script_pubkey].every(s => typeof s === 'string' && s.length === 68 && s.startsWith('0020') && hex(s, 34)) ||
       r.lock_script_pubkey === r.refund_script_pubkey || (r.prior_tip_height === undefined) !== (r.prior_tip_hash === undefined) ||
       (r.prior_tip_height !== undefined && !decimal(r.prior_tip_height)) || (r.prior_tip_hash !== undefined && !hash(r.prior_tip_hash))) return failure();

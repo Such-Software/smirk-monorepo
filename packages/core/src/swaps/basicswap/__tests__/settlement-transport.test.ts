@@ -57,6 +57,57 @@ test('fixed LTC source preserves decimal precision and refuses unknown schema or
   f.client.terminal.resolve();
 });
 
+test('fixed recovery evidence requires the exact pair and rejects legacy or aliased responses', async () => {
+  const f=fixture(), legacy=ltcRequest(), r={...legacy,refund_spend_txid:hash('refund-spend'),swipe_txid:hash('swipe')};
+  f.client.reply=source(legacy);
+  assert.ok((await readSettlementLtcEvidence(f.scope,r)).error);
+  const recovery={...source(r),refund_spend:null,swipe:null};
+  f.client.reply=recovery;
+  assert.ok((await readSettlementLtcEvidence(f.scope,r)).data);
+  assert.deepEqual(f.client.calls.at(-1)?.body,r);
+  // Legacy requests retain their exact body and reject unsolicited new roles.
+  assert.ok((await readSettlementLtcEvidence(f.scope,legacy)).error);
+  f.client.reply=source(legacy);
+  assert.ok((await readSettlementLtcEvidence(f.scope,legacy)).data);
+  assert.deepEqual(f.client.calls.at(-1)?.body,legacy);
+  const transaction=(id:string)=>({transaction:id,raw:'00',inclusion:null,birth_previous_headers:[]});
+  f.client.reply={...recovery,refund_spend:transaction(r.refund_spend_txid),swipe:transaction(r.swipe_txid)};
+  assert.equal((await readSettlementLtcEvidence(f.scope,r)).data?.refund_spend?.transaction,r.refund_spend_txid);
+  for(const changed of [
+    {...recovery,refund_spend:transaction(r.claim_txid)},
+    {...recovery,swipe:transaction(r.refund_spend_txid)},
+    {...recovery,refund_spend:undefined},
+    {...recovery,swipe:undefined},
+    {...recovery,refund_spend:{...transaction(r.refund_spend_txid),birth_previous_headers:[{height:'1',hex:'00'.repeat(80)}]}},
+  ]) {
+    f.client.reply=changed;assert.ok((await readSettlementLtcEvidence(f.scope,r)).error);
+  }
+  const before=f.client.calls.length;
+  for(const changed of [
+    {...legacy,refund_spend_txid:r.refund_spend_txid},
+    {...legacy,swipe_txid:r.swipe_txid},
+    ...[r.lock_txid,r.refund_txid,r.claim_txid,r.refund_spend_txid].map(swipe_txid=>({...r,swipe_txid})),
+    {...r,refund_spend_txid:'malformed'},
+  ]) assert.ok((await readSettlementLtcEvidence(f.scope,changed)).error);
+  assert.equal(f.client.calls.length,before);
+  f.client.terminal.resolve();
+});
+
+test('recovery evidence preserves prior anchor and refuses authority loss before result exposure', async () => {
+  const f=fixture(),r={...ltcRequest(),refund_spend_txid:hash('refund-spend'),swipe_txid:hash('swipe'),
+    prior_tip_height:'20',prior_tip_hash:hash('prior-tip')};
+  const reply={...source(r),prior_anchor:{height:r.prior_tip_height,hash:r.prior_tip_hash,hex:'00'.repeat(80)},
+    refund_spend:null,swipe:null};
+  f.client.reply=reply;
+  assert.ok((await readSettlementLtcEvidence(f.scope,r)).data);
+  f.client.reply={...reply,prior_anchor:{...reply.prior_anchor,hash:hash('reorg')}};
+  assert.ok((await readSettlementLtcEvidence(f.scope,r)).error);
+  f.client.reply=reply;f.client.afterRequest=f.revoke;
+  assert.ok((await readSettlementLtcEvidence(f.scope,r)).error);
+  let retired=false;void Promise.all(f.terminals).then(()=>{retired=true;});await turn();assert.equal(retired,false);
+  f.client.terminal.resolve();await turn();assert.equal(retired,true);
+});
+
 test('exact broadcast POST has no automatic retry, no extra private fields and exact local txid', async () => {
   const f = fixture(), wire = randomBytes(64), id = hash('transaction'); f.client.reply = { txid: id };
   assert.ok((await broadcastSettlementLtc(f.scope, wire, id)).data);
