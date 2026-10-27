@@ -9,6 +9,8 @@ use k256::{
     ProjectivePoint, Scalar,
 };
 use rfc6979::HmacDrbg;
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+pub(super) const COMPACT_MESSAGE: &[u8] = b"proof key owned for swap";
 fn reduce(b: &[u8; 32]) -> Scalar {
     <Scalar as Reduce<k256::FieldBytes>>::reduce(&(*b).into())
 }
@@ -267,7 +269,7 @@ mod tests {
 #[cfg(feature = "basicswap-native-lock-spend")]
 type CompactBundle = (Zeroizing<Vec<u8>>, [Zeroizing<Scalar>; 3]);
 
-#[cfg(feature = "basicswap-native-lock-spend")]
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
 pub(super) fn verify_compact(public: &[u8], bytes: &[u8]) -> Result<()> {
     let sig = Signature::from_slice(bytes).map_err(|_| Failure::Identity)?;
     if sig.s().is_high().into() {
@@ -275,7 +277,7 @@ pub(super) fn verify_compact(public: &[u8], bytes: &[u8]) -> Result<()> {
     }
     VerifyingKey::from_sec1_bytes(public)
         .map_err(|_| Failure::Identity)?
-        .verify_prehash(&hash(leader_lock_spend::COMPACT_MESSAGE), &sig)
+        .verify_prehash(&hash(COMPACT_MESSAGE), &sig)
         .map_err(|_| Failure::Identity)
 }
 #[cfg(feature = "basicswap-native-lock-spend")]

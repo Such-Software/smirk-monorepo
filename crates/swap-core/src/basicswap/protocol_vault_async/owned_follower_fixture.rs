@@ -342,9 +342,39 @@ fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertex
     assert!(msg3.wire == same.wire, "MSG3 ciphertext changed");
     assert_eq!(setup.draws.get(), draws);
     assert!(setup.protocol.borrow().record == record);
+    #[cfg(feature="basicswap-native-lock-spend")]
+    {
+        advance(&leader_protocol,leader.begin(Request::AdmitLeaderRecovery{frame:msg3.wire.clone()}).unwrap()).unwrap();
+        advance(&leader_protocol,leader.begin(Request::MaterializeLeaderRecovery).unwrap()).unwrap();
+        let mut now=host.owner.get();now.now=200;host.owner.set(now);let mut now=setup.context.owner.get();now.now=200;setup.context.owner.set(now);
+        advance(&leader_protocol,leader.begin(Request::AdmitLockSpend).unwrap()).unwrap();
+        advance(&leader_protocol,leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
+        let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};v.state.prepared.as_ref().unwrap().frame.clone()};
+        let mut changed_second=None;
+        for variant in 0..4 {
+            let candidate={let mut e=leader.0.engine.borrow_mut();let e=e.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut e.flavor else{panic!("V6")};
+                let payload=v.state.prepared.as_ref().unwrap().hostile_peer_fixture(&v.state.binding,variant);
+                let mut draft=v.original.messaging.prepare_stock_lock_spend_fixture(&payload,&mut e.rng).unwrap();
+                let mut ready=false;for _ in 0..245{if draft.advance_work(4096).unwrap()==crate::basicswap::WorkProgress::Ready{ready=true;break;}}assert!(ready);
+                v.original.messaging.finish(payload.session(),draft,payload.sent(),&mut e.rng).unwrap().as_bytes().to_vec()};
+            if variant==3{changed_second=Some(candidate);continue;}
+            let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();
+            assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&candidate)).is_err(),"authenticated wrong Bid/claim/compact accepted");
+            assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+        }
+        let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let mut bad=frame.clone();let last=bad.len()-2;bad[last]^=1;
+        assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&bad)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+        let first=advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap();assert_eq!(first["fundingReady"],false);assert_eq!(first["kind"],"verified-msg4");
+        let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let writes=setup.protocol.borrow().writes.len();
+        assert_eq!(first,advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap());assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert!(setup.protocol.borrow().record==record);
+        assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&bad)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+        assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&changed_second.unwrap())).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+    }
     let metadata = setup.owner.metadata().unwrap();
     assert_eq!(metadata["phase"], "msg3");
     assert_eq!(metadata["fundingReady"], false);
+    let record = setup.protocol.borrow().record.clone();
+    let draws = setup.draws.get();
     // A cached ciphertext is not permission to outlive the original owner.
     let context = Rc::clone(&setup.context);
     setup.context.callback.replace(Some(Box::new(move || {

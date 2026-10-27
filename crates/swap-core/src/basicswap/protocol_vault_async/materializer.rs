@@ -8,7 +8,7 @@ pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
 pub(in crate::basicswap) trait ProtocolMessaging: sealed::Sealed {
-    #[cfg(feature = "basicswap-native-lock-spend")]
+    #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
     fn receive_lock_spend(
         &mut self,
         session: [u8; 32],

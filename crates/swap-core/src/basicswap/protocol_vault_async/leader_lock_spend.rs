@@ -10,7 +10,7 @@ use bitcoin::consensus::serialize;
 pub(in crate::basicswap) const ACTIVE_MESSAGE_TTL_SECONDS: u32 =
     if cfg!(feature = "basicswap-funded-leader") { 172_800 } else { 3600 };
 pub(super) const COMPACT_PROFILE: &[u8] = b"StockKalOwnershipCompactV1\0";
-pub(super) const COMPACT_MESSAGE: &[u8] = b"proof key owned for swap";
+pub(super) const COMPACT_MESSAGE: &[u8] = plain_refund::COMPACT_MESSAGE;
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
@@ -299,6 +299,19 @@ pub(in crate::basicswap) struct ReservedLockSpendEnvelope<'a> {
 }
 #[cfg(test)]
 impl Prepared {
+    #[cfg(all(test,feature="basicswap-owned-follower"))]
+    pub(super) fn hostile_peer_fixture<'a>(&self,binding:&'a Binding,variant:u8)->ReservedLockSpendEnvelope<'a> {
+        let mut message=self.message(binding);
+        match variant {
+            0=>message.bid[0]^=1,
+            1=>{let mut tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&message.claim).unwrap();tx.output[0].value=bitcoin::Amount::from_sat(tx.output[0].value.to_sat()+1);message.claim=bitcoin::consensus::serialize(&tx);},
+            2=>message.compact[0]^=1,
+            3=>{},
+            _=>panic!("fixed MSG4 fixture variant"),
+        }
+        ReservedLockSpendEnvelope{binding,message}
+    }
+
     pub(super) fn stock_fixture_payload<'a>(
         &self,
         binding: &'a Binding,

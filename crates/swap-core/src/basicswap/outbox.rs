@@ -590,7 +590,7 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Seal
 impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
     for ProtocolOutbox<S>
 {
-    #[cfg(feature = "basicswap-native-lock-spend")]
+    #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
     fn receive_lock_spend(
         &mut self,
         session: [u8; 32],

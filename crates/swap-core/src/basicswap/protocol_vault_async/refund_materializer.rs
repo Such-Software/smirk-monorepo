@@ -267,20 +267,21 @@ pub(super) fn validate_stored(
     Ok(())
 }
 
-#[cfg(feature = "basicswap-native-lock-spend")]
-pub(super) async fn observe_lock_spend<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
-    a: &Authority<S, C, R>,
-    e: &mut Engine<R>,
-    frame: Vec<u8>,
-) -> Result<PublicResult> {
-    load_current(a, e).await?;
-    let now = a.guard(e)?;
-    let result = (|| {
-        use super::super::ltc_graph::{
-            CsvDelay, Destination, FeeRate, Graph, SuppliedLockTransaction, Terms,
-        };
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+struct CheckedLockSpend {
+    metadata: super::super::envelope::EnvelopeMetadata,
+    #[cfg(feature = "basicswap-owned-follower")]
+    claim: Vec<u8>,
+    #[cfg(feature = "basicswap-owned-follower")]
+    compact: Zeroizing<Vec<u8>>,
+    #[cfg(feature = "basicswap-owned-follower")]
+    lock: Vec<u8>,
+    #[cfg(feature = "basicswap-owned-follower")]
+    refund_spend: Vec<u8>,
+}
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+fn check_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &[u8], now: u64) -> Result<CheckedLockSpend> {
         use super::super::negotiation::NegotiationPayload;
-        let v = e.v4_mut()?;
         if v.state.stage != state_refund_bundle::Stage::Committed
             || frame.is_empty()
             || frame.len() > super::super::MAX_EVENT_BYTES
@@ -291,7 +292,7 @@ pub(super) async fn observe_lock_spend<S: AsyncFencedStore, C: LiveContext, R: C
         let received = v
             .original
             .messaging
-            .receive_lock_spend(session.digest(), &frame, now)
+            .receive_lock_spend(session.digest(), frame, now)
             .map_err(Failure::Protocol)?;
         let b = &v.state.bound;
         let m = &received.metadata;
@@ -319,57 +320,28 @@ pub(super) async fn observe_lock_spend<S: AsyncFencedStore, C: LiveContext, R: C
         let NegotiationPayload::Accept(p) = accept.payload() else {
             return Err(Failure::Identity);
         };
-        let lock = SuppliedLockTransaction::decode(&p.lock_tx).map_err(Failure::Protocol)?;
-        let refund_spend: bitcoin::Transaction =
-            bitcoin::consensus::deserialize(&p.refund_spend_tx).map_err(|_| Failure::Identity)?;
-        if refund_spend.output.len() != 1 {
-            return Err(Failure::Identity);
-        }
-        let script = refund_spend.output[0].script_pubkey.as_bytes();
-        if script.len() != 22 || script[..2] != [0, 20] {
-            return Err(Failure::Identity);
-        }
-        let delay = CsvDelay::seconds(
-            u32::try_from(v.original.admission.terms.lock_value).map_err(|_| Failure::Identity)?,
-        )
-        .map_err(Failure::Protocol)?;
-        let terms = Terms::new(
-            b.kal.as_slice().try_into().map_err(|_| Failure::Identity)?,
-            v.state
-                .own
-                .public
-                .as_slice()
-                .try_into()
-                .map_err(|_| Failure::Identity)?,
-            v.original.admission.terms.amount_from,
-            delay,
-            delay,
-            FeeRate::sat_per_kvb(b.fee_from).map_err(Failure::Protocol)?,
-            Destination::p2wpkh(script[2..].try_into().map_err(|_| Failure::Identity)?),
-            Destination::p2wpkh(v.original.admission.destination),
-        )
-        .map_err(Failure::Protocol)?;
-        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
-        if super::super::otves_statement::graph_digest(&lock, &terms, &graph)
-            .map_err(Failure::Protocol)?
-            != b.graph
-            || bitcoin::consensus::serialize(&graph.claim) != received.payload.claim
-        {
-            return Err(Failure::Identity);
-        }
+        verify_claim(&v.state,&v.original.admission,&p.lock_tx,&p.refund_spend_tx,&received.payload.claim)?;
         plain_refund::verify_compact(&b.kal, &received.payload.compact)?;
-        Ok((m.id, m.expires))
-    })();
-    let after = a.guard(e)?;
-    let result = match result {
-        Ok((id, expires)) if after < expires => Some(id),
+        Ok(CheckedLockSpend { metadata: *m,
+            #[cfg(feature = "basicswap-owned-follower")] claim: received.payload.claim,
+            #[cfg(feature = "basicswap-owned-follower")] compact: received.payload.compact,
+            #[cfg(feature = "basicswap-owned-follower")] lock: p.lock_tx.to_vec(),
+            #[cfg(feature = "basicswap-owned-follower")] refund_spend: p.refund_spend_tx.to_vec(),
+        })
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+pub(super) async fn observe_lock_spend<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(a: &Authority<S,C,R>, e: &mut Engine<R>, frame: Vec<u8>) -> Result<PublicResult> {
+    load_current(a,e).await?;
+    let now=a.guard(e)?;
+    let result=e.v4_mut().and_then(|v| check_lock_spend(v, &frame, now));
+    let after=a.guard(e)?;
+    Ok(PublicResult::LockSpendObserved(match result {
+        Ok(checked) if after < checked.metadata.expires => Some(checked.metadata.id),
         Ok(_) => return Err(Failure::Clock),
         Err(_) => None,
-    };
-    Ok(PublicResult::LockSpendObserved(result))
+    }))
 }
-
-#[cfg(feature = "basicswap-native-lock-spend")]
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
 fn incoming_lock_spend_lifetime(sent: u64, expires: u64) -> bool {
     expires
         .checked_sub(sent)
@@ -432,4 +404,267 @@ pub(super) fn candidate_digest(session:[u8;32],frames:&[Vec<u8>])->Result<[u8;32
     let mut h=Sha256::new();h.update(b"Smirk/native-follower/accept-candidate/v1\0");h.update(session);
     for frame in frames{h.update(u64::try_from(frame.len()).map_err(|_|Failure::Encoding)?.to_be_bytes());h.update(frame);}
     Ok(h.finalize().into())
+}
+
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+fn verify_claim(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,lock_bytes:&[u8],refund_spend_bytes:&[u8],claim:&[u8])->Result<()> {
+    use super::super::ltc_graph::{CsvDelay,Destination,FeeRate,Graph,SuppliedLockTransaction,Terms};
+    let b=&state.bound;
+        let lock = SuppliedLockTransaction::decode(lock_bytes).map_err(Failure::Protocol)?;
+        let refund_spend: bitcoin::Transaction =
+            bitcoin::consensus::deserialize(refund_spend_bytes).map_err(|_| Failure::Identity)?;
+        if refund_spend.output.len() != 1 {
+            return Err(Failure::Identity);
+        }
+        let script = refund_spend.output[0].script_pubkey.as_bytes();
+        if script.len() != 22 || script[..2] != [0, 20] {
+            return Err(Failure::Identity);
+        }
+        let delay = CsvDelay::seconds(
+            u32::try_from(original.terms.lock_value).map_err(|_| Failure::Identity)?,
+        )
+        .map_err(Failure::Protocol)?;
+        let terms = Terms::new(
+            b.kal.as_slice().try_into().map_err(|_| Failure::Identity)?,
+            state
+                .own
+                .public
+                .as_slice()
+                .try_into()
+                .map_err(|_| Failure::Identity)?,
+            original.terms.amount_from,
+            delay,
+            delay,
+            FeeRate::sat_per_kvb(b.fee_from).map_err(Failure::Protocol)?,
+            Destination::p2wpkh(script[2..].try_into().map_err(|_| Failure::Identity)?),
+            Destination::p2wpkh(original.destination),
+        )
+        .map_err(Failure::Protocol)?;
+        let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
+        if super::super::otves_statement::graph_digest(&lock, &terms, &graph)
+            .map_err(Failure::Protocol)?
+            != b.graph
+            || bitcoin::consensus::serialize(&graph.claim) != claim
+            || bitcoin::consensus::serialize(&graph.refund_spend) != refund_spend_bytes
+        {
+            return Err(Failure::Identity);
+        }
+    Ok(())
+}
+
+/// A verified incoming continuation, never a producer or funding capability.
+#[cfg(feature = "basicswap-owned-follower")]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredLockSpend {
+    version: u8,
+    source_v4: [u8; 32],
+    parent_record: String,
+    source_revision: u64,
+    session: [u8; 32],
+    operation: [u8; 32],
+    intent: [u8; 32],
+    graph: [u8; 32],
+    bid: [u8; 28],
+    accept: [u8; 28],
+    msg3: [u8; 28],
+    msg3_event: [u8; 32],
+    id: [u8; 28],
+    event: [u8; 32],
+    frame: Vec<u8>,
+    lock: Vec<u8>,
+    refund_spend: Vec<u8>,
+    claim: Vec<u8>,
+    compact: Zeroizing<Vec<u8>>,
+    sent: u64,
+    expires: u64,
+    valid_until: u64,
+    binding: [u8; 32],
+}
+#[cfg(feature = "basicswap-owned-follower")]
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct LockSpendProjection {
+    pub(super) session: [u8; 32],
+    pub(super) graph: [u8; 32],
+    pub(super) bid: [u8; 28],
+    pub(super) accept: [u8; 28],
+    pub(super) msg3: [u8; 28],
+    pub(super) id: [u8; 28],
+    pub(super) event: [u8; 32],
+    pub(super) frame_digest: [u8; 32],
+    pub(super) receipt_digest: [u8; 32],
+    pub(super) valid_until: u64,
+}
+#[cfg(feature = "basicswap-owned-follower")]
+impl StoredLockSpend {
+    fn validate_event(&self,state:&state_refund_bundle::State,session:&ImmutableSession)->Result<()> {
+        validate_outer_msg4(&self.frame,StoredEventReference{id:self.id,event:self.event,sent:self.sent,expires:self.expires,valid_until:self.valid_until},state,session)
+    }
+    fn digest(&self) -> Result<[u8; 32]> {
+        let mut copy = self.clone();
+        copy.binding = [0; 32];
+        let bytes = Zeroizing::new(serde_json::to_vec(&copy).map_err(|_| Failure::Encoding)?);
+        let mut h = Sha256::new();
+        h.update(b"Smirk/native-follower/verified-msg4-receipt/v1\0");
+        h.update(bytes.as_slice());
+        Ok(h.finalize().into())
+    }
+    pub(super) fn validate(&self, state: &state_refund_bundle::State, original: &admission::AdmittedPreBid) -> Result<()> {
+        let parent = state.envelope.as_ref().ok_or(Failure::Identity)?;
+        if self.version != 1 || self.source_v4 == [0;32]
+            || self.source_revision.checked_add(1) != Some(state.revision)
+            || state.stage != state_refund_bundle::Stage::Committed
+            || self.session != original.session.digest() || self.operation != state.operation
+            || self.intent != state.intent || self.graph != state.bound.graph
+            || self.bid != state.bound.bid || self.accept != state.bound.accept
+            || self.msg3 != parent.id || self.msg3_event != parent.event_id
+            || self.id == [0;28] || self.event == [0;32]
+            || self.frame.is_empty() || self.frame.len() > super::super::MAX_EVENT_BYTES
+            || self.lock.is_empty() || self.lock.len() > 32768
+            || self.refund_spend.is_empty() || self.refund_spend.len() > 32768
+            || self.claim.is_empty() || self.claim.len() > 32768 || self.compact.len() != 64
+            || self.sent < parent.sent || self.sent >= self.valid_until
+            || self.valid_until != self.expires.min(state.bound.deadline).min(parent.valid_until).min(original.session.deadline)
+            || !incoming_lock_spend_lifetime(self.sent,self.expires)
+            || self.binding != self.digest()? {
+            return Err(Failure::Identity);
+        }
+        self.validate_event(state,&original.session)?;
+        verify_claim(state, original, &self.lock, &self.refund_spend, &self.claim)?;
+        plain_refund::verify_compact(&state.bound.kal, &self.compact)
+    }
+    pub(super) fn validate_parent(&self,state:&state_refund_bundle::State,protector:&[u8;32],original:&admission::AdmittedPreBid)->Result<()> {
+        use base64::Engine;
+        if self.parent_record.is_empty() || self.parent_record.len()>checkpoint::MAX_CHECKPOINT_BYTES {return Err(Failure::Encoding);}
+        let bytes=base64::engine::general_purpose::STANDARD.decode(&self.parent_record).map_err(|_|Failure::Encoding)?;
+        if hash(&bytes)!=self.source_v4 || base64::engine::general_purpose::STANDARD.encode(&bytes)!=self.parent_record {return Err(Failure::Identity);}
+        let parent=state_refund_bundle::decode_parent(&bounded(bytes)?,protector,original)?;
+        if self.source_revision!=parent.revision {return Err(Failure::Revision);}
+        state_refund_bundle::same_parent(state,&parent)
+    }
+    fn projection(&self) -> LockSpendProjection {
+        LockSpendProjection { session:self.session,graph:self.graph,bid:self.bid,accept:self.accept,msg3:self.msg3,id:self.id,event:self.event,frame_digest:hash(&self.frame),receipt_digest:self.binding,valid_until:self.valid_until }
+    }
+}
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) fn inspect_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &[u8], now: u64) -> Result<u64> {
+    if let Some(saved) = &v.state.lock_spend {
+        saved.validate(&v.state,&v.original.admission)?;
+        if frame != saved.frame || now >= saved.valid_until { return Err(Failure::Identity); }
+        return Ok(saved.valid_until);
+    }
+    let checked = check_lock_spend(v,frame,now)?;
+    let parent = v.state.envelope.as_ref().ok_or(Failure::Identity)?;
+    let until=checked.metadata.expires.min(v.state.bound.deadline).min(parent.valid_until).min(v.original.admission.session.deadline);
+    validate_outer_msg4(frame,StoredEventReference{id:checked.metadata.id,event:checked.metadata.event_id,sent:checked.metadata.sent,expires:checked.metadata.expires,valid_until:until},&v.state,&v.original.admission.session)?;
+    Ok(until)
+}
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) async fn retain_lock_spend<S: AsyncFencedStore,C: LiveContext,R: CryptoRngCore>(a:&Authority<S,C,R>,e:&mut Engine<R>,frame:Vec<u8>)->Result<PublicResult> {
+    let parent_record=load_current_record(a,e).await?.ok_or(Failure::NotInitialized)?;
+    let now=a.guard(e)?;
+    let source_v4=e.revision.ok_or(Failure::Revision)?;
+    let v=e.v4_mut()?;
+    if let Some(saved)=&v.state.lock_spend {
+        saved.validate(&v.state,&v.original.admission)?;
+        if saved.frame != frame || now >= saved.valid_until { return Err(Failure::Identity); }
+        let out=saved.projection();
+        a.guard(e)?;
+        return Ok(PublicResult::FollowerLockSpendRetained(out));
+    }
+    let checked=check_lock_spend(v,&frame,now)?;
+    let parent=v.state.envelope.as_ref().ok_or(Failure::Identity)?;
+    let mut receipt=StoredLockSpend {version:1,source_v4,parent_record:{use base64::Engine; base64::engine::general_purpose::STANDARD.encode(&parent_record)},source_revision:v.state.revision,session:v.original.admission.session.digest(),operation:v.state.operation,intent:v.state.intent,graph:v.state.bound.graph,bid:v.state.bound.bid,accept:v.state.bound.accept,msg3:parent.id,msg3_event:parent.event_id,id:checked.metadata.id,event:checked.metadata.event_id,frame,lock:checked.lock,refund_spend:checked.refund_spend,claim:checked.claim,compact:checked.compact,sent:checked.metadata.sent,expires:checked.metadata.expires,valid_until:checked.metadata.expires.min(v.state.bound.deadline).min(parent.valid_until).min(v.original.admission.session.deadline),binding:[0;32]};
+    receipt.validate_event(&v.state,&v.original.admission.session)?;
+    receipt.binding=receipt.digest()?;
+    let expected=receipt.clone();
+    v.state.lock_spend=Some(receipt);
+    persist(a,e).await?;
+    let after=a.guard(e)?;
+    let v=e.v4_mut()?;
+    let saved=v.state.lock_spend.as_ref().ok_or(Failure::Readback)?;
+    if saved != &expected || after >= saved.valid_until {return Err(Failure::Readback);}
+    saved.validate(&v.state,&v.original.admission)?;
+    Ok(PublicResult::FollowerLockSpendRetained(saved.projection()))
+}
+/// Read-only authenticated storage observation cannot construct an original owner.
+#[cfg(feature = "basicswap-owned-follower")]
+pub(super) async fn observe_retained_lock_spend<S:AsyncFencedStore>(store:&S,protector:&[u8;32],original:&admission::AdmittedPreBid)->Result<Option<LockSpendProjection>> {
+    let raw=store.open_observation(state_v2::namespace(&original.session),OperationId(1)).await.map_err(Failure::Storage)?;
+    let state=state_refund_bundle::decode(&bounded(raw)?,protector,original)?;
+    Ok(state.lock_spend.as_ref().map(StoredLockSpend::projection))
+}
+
+#[cfg(all(test,feature="basicswap-owned-follower"))]
+pub(super) fn test_recomputed_receipt_mutations(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid) {
+    let saved=state.lock_spend.as_ref().unwrap();
+    for variant in 0..12 {
+        let mut changed=saved.clone();
+        match variant {
+            0=>changed.frame[0]^=1,
+            1=>changed.event[0]^=1,
+            2=>changed.id=changed.bid,
+            3=>changed.id=changed.accept,
+            4=>changed.id=changed.msg3,
+            5=>changed.claim[0]^=1,
+            6=>changed.compact[0]^=1,
+            _=>{
+                let mut event:super::super::envelope::Event=serde_json::from_slice(&changed.frame).unwrap();
+                match variant {7=>event.pubkey=hex::encode([99;32]),8=>event.kind=1,9=>event.tags.push(vec!["expiration".into(),changed.expires.to_string()]),10=>event.content.push('A'),_=>event.sig=hex::encode([0;64])}
+                changed.frame=serde_json::to_vec(&event).unwrap();
+                changed.event=super::super::envelope::event_digest(&event).unwrap();
+            }
+        }
+        changed.binding=changed.digest().unwrap();
+        assert!(changed.validate(state,original).is_err(),"recomputed stored receipt mutation accepted");
+    }
+}
+
+#[cfg(feature="basicswap-owned-follower")]
+#[derive(Clone,Copy)]
+struct StoredEventReference {id:[u8;28],event:[u8;32],sent:u64,expires:u64,valid_until:u64}
+#[cfg(feature="basicswap-owned-follower")]
+fn validate_outer_msg4(frame:&[u8],m:StoredEventReference,state:&state_refund_bundle::State,session:&ImmutableSession)->Result<()> {
+    let parent=state.envelope.as_ref().ok_or(Failure::Identity)?;
+        use base64::Engine;
+        let event:super::super::envelope::Event=serde_json::from_slice(frame).map_err(|_|Failure::Encoding)?;
+        let digest=super::super::envelope::event_digest(&event).map_err(Failure::Protocol)?;
+        if digest!=m.event || event.id!=hex::encode(digest) || event.pubkey!=hex::encode(session.leader_route)
+            || event.kind!=4859 || event.created_at<m.sent || event.created_at>=m.valid_until
+            || !event.tags.iter().any(|tag|tag.as_slice()==["t","bsx"])
+            || event.tags.iter().filter(|tag|tag.first().is_some_and(|v|v=="expiration")).count()!=1
+            || !event.tags.iter().any(|tag|tag.first().is_some_and(|v|v=="expiration")&&tag.get(1).and_then(|v|v.parse::<u64>().ok())==Some(m.expires)) {
+            return Err(Failure::Identity);
+        }
+        let signature=super::super::hex_array::<64>(&event.sig).map_err(Failure::Protocol)?;
+        k256::schnorr::VerifyingKey::from_bytes((&session.leader_route).into()).map_err(|_|Failure::Identity)?
+            .verify_raw(&digest,&k256::schnorr::Signature::try_from(signature.as_slice()).map_err(|_|Failure::Identity)?)
+            .map_err(|_|Failure::Identity)?;
+        let data=base64::engine::general_purpose::STANDARD.decode(&event.content).map_err(|_|Failure::Encoding)?;
+        if data.len()<=108 || data[8..11]!=[2,1,0]
+            || u64::from_le_bytes(data[11..19].try_into().map_err(|_|Failure::Identity)?)!=m.sent
+            || m.sent.checked_add(u64::from(u32::from_le_bytes(data[19..23].try_into().map_err(|_|Failure::Identity)?)))!=Some(m.expires)
+            || usize::try_from(u32::from_le_bytes(data[104..108].try_into().map_err(|_|Failure::Identity)?)).ok()!=Some(data.len()-108)
+            || (data.len()-108)%16!=0 {
+            return Err(Failure::Identity);
+        }
+        let mut id=[0;28];id[..8].copy_from_slice(&m.sent.to_be_bytes());id[8..].copy_from_slice(&ripemd::Ripemd160::digest(&data[8..]));
+        if id!=m.id || m.id==state.bound.bid || m.id==state.bound.accept || m.id==parent.id || m.event==parent.event_id { return Err(Failure::Identity); }
+        Ok(())
+}
+
+#[cfg(all(test,feature="basicswap-owned-follower"))]
+pub(super) fn test_counterexample_rows(state:&state_refund_bundle::State)->Vec<(&'static str,serde_json::Value)> {
+    let mut result=Vec::new();
+    for variant in [0,1,2,3,5] {
+        let bytes=Zeroizing::new(serde_json::to_vec(state).unwrap());let mut changed:state_refund_bundle::State=serde_json::from_slice(&bytes).unwrap();
+        let receipt=changed.lock_spend.as_mut().unwrap();
+        let label=match variant {
+            0=>{receipt.source_v4[0]^=1;receipt.source_revision+=1;changed.revision+=1;"parent-reference"},
+            5=>{use base64::Engine;let mut raw=base64::engine::general_purpose::STANDARD.decode(&receipt.parent_record).unwrap();raw[0]^=1;receipt.source_v4=hash(&raw);receipt.parent_record=base64::engine::general_purpose::STANDARD.encode(raw);"parent-authentication"},
+            _=>{let mut tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&receipt.refund_spend).unwrap();match variant {1=>tx.input[0].previous_output.vout^=1,2=>tx.input[0].witness.push([1]),_=>tx.output[0].value=bitcoin::Amount::from_sat(tx.output[0].value.to_sat()+1)}receipt.refund_spend=bitcoin::consensus::serialize(&tx);"refund-spend"},
+        };
+        receipt.binding=receipt.digest().unwrap();result.push((label,serde_json::to_value(&changed).unwrap()));
+    }
+    result
 }

@@ -22,6 +22,9 @@ pub(super) struct State {
     pub(super) plain: Zeroizing<Vec<u8>>,
     pub(super) adaptor: Zeroizing<Vec<u8>>,
     pub(super) envelope: Option<refund_materializer::StoredRefundEnvelope>,
+    #[cfg(feature = "basicswap-owned-follower")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) lock_spend: Option<refund_materializer::StoredLockSpend>,
 }
 pub(super) struct V4Engine {
     pub(super) original: Box<state_v2::V2Engine>,
@@ -153,6 +156,8 @@ pub(super) fn upgrade(
         plain: Zeroizing::new(Vec::new()),
         adaptor: Zeroizing::new(Vec::new()),
         envelope: None,
+        #[cfg(feature = "basicswap-owned-follower")]
+        lock_spend: None,
     };
     state.operation = operation(&state);
     state.intent = intent(&state);
@@ -192,6 +197,13 @@ pub(super) fn decode(
     protector: &[u8; 32],
     original: &admission::AdmittedPreBid,
 ) -> Result<State> {
+    decode_inner(raw,protector,original,true)
+}
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn decode_parent(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid)->Result<State> {
+    decode_inner(raw,protector,original,false)
+}
+fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,_allow_child:bool)->Result<State> {
     let s: State = checkpoint::decode(raw, protector, &aad(&original.session))
         .map_err(|_| Failure::Encoding)?;
     state_v2::validate_observed(
@@ -269,6 +281,12 @@ pub(super) fn decode(
     } else if !s.plain.is_empty() || !s.adaptor.is_empty() || s.envelope.is_some() {
         return Err(Failure::Identity);
     }
+    #[cfg(feature = "basicswap-owned-follower")]
+    if let Some(receipt) = &s.lock_spend {
+        if !_allow_child {return Err(Failure::Identity);}
+        receipt.validate(&s, original)?;
+        receipt.validate_parent(&s,protector,original)?;
+    }
     Ok(s)
 }
 /// Observation decodes v4 in the original v2 namespace. It cannot construct an actor.
@@ -309,4 +327,17 @@ pub(super) fn test_b2_mutations(v: &V4Engine, protector: &[u8; 32], rng: &mut im
             "B2 association mutation accepted"
         );
     }
+}
+
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn same_parent(child:&State,parent:&State)->Result<()> {
+    if parent.lock_spend.is_some() || parent.revision.checked_add(1)!=Some(child.revision) {return Err(Failure::Revision);}
+    // Normalize only the permitted one-step revision and child addition; compare every other field.
+    let bytes=Zeroizing::new(serde_json::to_vec(child).map_err(|_|Failure::Encoding)?);
+    let mut normalized:State=serde_json::from_slice(&bytes).map_err(|_|Failure::Encoding)?;
+    normalized.lock_spend=None;normalized.revision=parent.revision;
+    let current=Zeroizing::new(serde_json::to_vec(&normalized).map_err(|_|Failure::Encoding)?);
+    let previous=Zeroizing::new(serde_json::to_vec(parent).map_err(|_|Failure::Encoding)?);
+    if current.as_slice()!=previous.as_slice(){return Err(Failure::Identity);}
+    Ok(())
 }

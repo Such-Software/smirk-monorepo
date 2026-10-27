@@ -18,7 +18,7 @@ pub mod dleag252_proof_fixture;
 #[cfg(feature = "basicswap-settlement-state")]
 pub mod effect_journal;
 mod envelope;
-#[cfg(feature = "basicswap-native-lock-spend")]
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
 pub(super) mod lock_spend_messages;
 mod messages;
 #[cfg(feature = "basicswap-negotiation")]

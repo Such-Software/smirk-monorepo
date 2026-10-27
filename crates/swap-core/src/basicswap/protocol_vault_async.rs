@@ -235,6 +235,8 @@ enum Request {
     ObserveLockSpend {
         frame: Vec<u8>,
     },
+    #[cfg(feature = "basicswap-owned-follower")]
+    RetainFollowerLockSpend { frame: Vec<u8> },
     #[cfg(feature = "basicswap-native-refund")]
     AdmitFollowerRefund {
         approval: Box<refund_admission::FollowerRefundApproval>,
@@ -287,6 +289,8 @@ enum PublicResult {
     LeaderRecoveryReserved,
     #[cfg(feature = "basicswap-native-leader-recovery")]
     LeaderRecoveryPrepared(leader_recovery::RecoveryMetadata),
+    #[cfg(feature = "basicswap-owned-follower")]
+    FollowerLockSpendRetained(refund_materializer::LockSpendProjection),
     #[cfg(feature = "basicswap-native-refund")]
     RefundReserved,
     #[cfg(feature = "basicswap-native-refund")]
@@ -778,10 +782,13 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
     }
 }
 
-async fn load_current<S: AsyncFencedStore, C: LiveContext, R>(
+async fn load_current<S: AsyncFencedStore,C:LiveContext,R>(a:&Authority<S,C,R>,e:&mut Engine<R>)->Result<()> {
+    load_current_record(a,e).await.map(|_|())
+}
+async fn load_current_record<S: AsyncFencedStore, C: LiveContext, R>(
     a: &Authority<S, C, R>,
     e: &mut Engine<R>,
-) -> Result<()> {
+) -> Result<Option<Vec<u8>>> {
     a.guard(e)?;
     let id = a.id()?;
     let response = a
@@ -793,7 +800,7 @@ async fn load_current<S: AsyncFencedStore, C: LiveContext, R>(
     if raw.as_deref().map(hash) != e.revision {
         return Err(Failure::Revision);
     }
-    Ok(())
+    Ok(raw)
 }
 async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
     a: &Authority<S, C, R>,
@@ -889,6 +896,12 @@ async fn persist<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
             || verified.source_v2 != v.state.source_v2
             || verified.intent != v.state.intent
             || verified.bound != v.state.bound
+            || {
+                #[cfg(feature = "basicswap-owned-follower")]
+                { verified.lock_spend != v.state.lock_spend }
+                #[cfg(not(feature = "basicswap-owned-follower"))]
+                { false }
+            }
         {
             return Err(Failure::Identity);
         }
@@ -958,6 +971,8 @@ async fn execute<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
         Request::ObserveLockSpend { frame } => {
             refund_materializer::observe_lock_spend(a, e, frame).await
         }
+        #[cfg(feature = "basicswap-owned-follower")]
+        Request::RetainFollowerLockSpend { frame } => refund_materializer::retain_lock_spend(a, e, frame).await,
         #[cfg(feature = "basicswap-native-refund")]
         Request::AdmitFollowerRefund {
             approval,

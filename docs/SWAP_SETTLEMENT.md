@@ -1,6 +1,6 @@
 # Native swap settlement
 
-> Status: draft · Updated 2026-10-25 · Applies to: Smirk native P2P settlement and qualification
+> Status: draft · Updated 2026-10-27 · Applies to: Smirk native P2P settlement and qualification
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
@@ -1262,6 +1262,32 @@ store remain platform contracts, not physical durability or rollback protection.
 Scalar copies, DRBG state, compiler spills and host-readable WASM memory prevent
 complete-erasure or blanket constant-time claims. Application activation and funds
 remain closed.
+
+### Closed same-follower verified MSG4 receipt
+
+The default-off `basicswap-owned-follower` continuation authenticates MSG4 through
+its original V4 messaging owner. It checks the original sender, recipient, route,
+Bid, Accept-derived LTC graph, unsigned claim, compact ownership signature and
+transport/semantic deadlines before reserving a durable operation. The original
+MSG3, KAF, namespace and fenced lease remain unchanged.
+
+A versioned optional child receipt retains the exact encrypted parent V4 record
+and binds its digest, revision, session, graph and message identities to MSG4 and checked
+public transaction/signature material. Its single compare-and-replace and full
+authenticated readback precede the IDs/digests/deadline projection. An exact repeat
+validates the retained record without another write or entropy draw; a changed
+frame is refused before mutation. Cancellation, uncertain storage, failed readback
+or lease loss retire the operation without rearming it. Legacy V4 records omit
+the child field and remain readable. Readback authenticates the parent with the
+same protector, forbids an existing child receipt in that parent, and compares
+every parent field except the one revision increment and new child. The fixed
+checkpoint size bound remains unchanged. Cold observation can validate a receipt,
+but cannot reconstruct an authoring owner.
+
+This receipt reports `fundingReady: false`. It proves neither LTC publication nor
+confirmation depth, WOW funding, settlement, browser custody or recovery after
+whole-profile loss. Existing MSG4 observation and stock public graph-oracle packet
+formats remain unchanged; no browser export or application activation is added.
 
 ### Closed same-leader recovery construction
 

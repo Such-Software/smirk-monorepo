@@ -780,3 +780,26 @@ impl<
         })
     }
 }
+
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) async fn retain_lock_spend(self:&Rc<Self>,frame:&[u8])->super::Result<Value> {
+        // Reject peer/candidate changes before reserving the existing actor.
+        self.inspect(|state,_|{
+            let Phase::Actor(actor)=state else{return Err(Failure::NotInitialized);};
+            actor.vault.follower_inspection(|engine,now|{
+                let until=refund_materializer::inspect_lock_spend(engine.v4_mut()?,frame,now)?;
+                Ok(((),until))
+            })
+        })?;
+        let state=self.take()?;
+        let Phase::Actor(actor)=state else{self.restore(state)?;return Err(Failure::Reserved);};
+        let mut reserved=Reservation{owner:Rc::clone(self),done:false};
+        let PublicResult::FollowerLockSpendRetained(out)=actor.vault.begin(Request::RetainFollowerLockSpend{frame:frame.to_vec()})?.await? else{return Err(Failure::Identity);};
+        self.restore(Phase::Actor(actor))?;
+        if self.current()? >= out.valid_until {return Err(Failure::Clock);}
+        let result=json!({"schema":1,"kind":"verified-msg4","session32":hex::encode(out.session),"graph32":hex::encode(out.graph),"bidId28":hex::encode(out.bid),"acceptId28":hex::encode(out.accept),"msg3Id28":hex::encode(out.msg3),"messageId28":hex::encode(out.id),"eventId32":hex::encode(out.event),"frameDigest32":hex::encode(out.frame_digest),"receiptDigest32":hex::encode(out.receipt_digest),"validUntil":out.valid_until.to_string(),"fundingReady":false});
+        if self.current()? >= out.valid_until {return Err(Failure::Clock);}
+        reserved.done=true;
+        Ok(result)
+    }
+}
