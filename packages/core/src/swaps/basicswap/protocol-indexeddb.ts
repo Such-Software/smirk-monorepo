@@ -39,6 +39,23 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+/** Observed coordination pair only, never a recovery authorization. */
+export interface ProtocolSuccessorSnapshot {
+  readonly predecessorFence: Uint8Array;
+  readonly predecessorReleased: boolean;
+  readonly ciphertext: Uint8Array;
+}
+export function copySuccessorSnapshot(value: ProtocolSuccessorSnapshot): ProtocolSuccessorSnapshot {
+  if (!value || typeof value !== 'object' || typeof value.predecessorReleased !== 'boolean'
+    || Object.keys(value).sort().join(',') !== 'ciphertext,predecessorFence,predecessorReleased') {
+    throw new ProtocolStoreError('ConfirmedNotWritten', 0n, 'arguments', 'NotSubmitted');
+  }
+  const predecessorFence = copyBytes(value.predecessorFence, 32);
+  if (!predecessorFence.some(Boolean)) throw new ProtocolStoreError('ConfirmedNotWritten', 0n, 'fence', 'NotSubmitted');
+  return { predecessorFence, predecessorReleased: value.predecessorReleased,
+    ciphertext: copyBytes(value.ciphertext, 40, MAX_PROTOCOL_BYTES) };
+}
+
 function fence(value: unknown, op: StorageOperation): Fence | null {
   if (value === undefined) return null;
   const row = value as Partial<Fence>;
@@ -330,6 +347,40 @@ export class ProtocolDatabase {
         current();
       });
     } finally { signal.removeEventListener('abort', abort); }
+  }
+
+  /** The fixed recovery supervisor retains the actual namespace lock. */
+  snapshotSuccessor(op: StorageOperation): Promise<ProtocolSuccessorSnapshot> {
+    return this.pair(op, 'readonly', (_tx, saved, bytes) => {
+      if (!saved || !bytes) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+      return { predecessorFence: new Uint8Array(saved.token), predecessorReleased: saved.state === 'released',
+        ciphertext: new Uint8Array(bytes) };
+    });
+  }
+
+  /** One terminal transaction rotates only the observed fence, never ciphertext. */
+  rotateSuccessor(op: StorageOperation, snapshot: ProtocolSuccessorSnapshot, nextToken: Uint8Array): Promise<void> {
+    const expected = copySuccessorSnapshot(snapshot), token = copyBytes(nextToken, 32);
+    if (!token.some(Boolean) || sameBytes(token, expected.predecessorFence)) {
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'fence', 'NotSubmitted');
+    }
+    return this.pair(op, 'readwrite', (tx, saved, bytes) => {
+      if (!saved || !bytes) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+      if (!sameBytes(saved.token, expected.predecessorFence)
+        || (saved.state === 'released') !== expected.predecessorReleased) {
+        throw new ProtocolStoreError('Conflict', op.id, 'fence');
+      }
+      if (!sameBytes(bytes, expected.ciphertext)) throw new ProtocolStoreError('Conflict', op.id, 'revision');
+      tx.objectStore(FENCES).put({ version: 1, token, state: 'held' } satisfies Fence, this.key);
+    });
+  }
+
+  readbackSuccessor(op: StorageOperation, token: Uint8Array, snapshot: ProtocolSuccessorSnapshot): Promise<void> {
+    const expected = copySuccessorSnapshot(snapshot), own = copyBytes(token, 32);
+    return this.pair(op, 'readonly', (_tx, saved, bytes) => {
+      this.match(saved, own, op);
+      if (!bytes || !sameBytes(bytes, expected.ciphertext)) throw new ProtocolStoreError('Conflict', op.id, 'revision');
+    });
   }
 
   create(op: StorageOperation, token: Uint8Array): Promise<void> {

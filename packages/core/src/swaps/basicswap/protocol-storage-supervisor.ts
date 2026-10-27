@@ -1,6 +1,6 @@
 import { bytesToHex } from '@noble/hashes/utils';
-import { MAX_PROTOCOL_BYTES, PROTOCOL_DB, ProtocolDatabase, ProtocolStoreError, copyBytes, sameBytes,
-  type StorageOperation, type StoreCause } from './protocol-indexeddb';
+import { MAX_PROTOCOL_BYTES, PROTOCOL_DB, ProtocolDatabase, ProtocolStoreError, copyBytes, sameBytes, copySuccessorSnapshot,
+  type StorageOperation, type StoreCause, type ProtocolSuccessorSnapshot } from './protocol-indexeddb';
 
 const DEADLINE_MS = 10_000;
 const MAX_OPERATION = (1n << 64n) - 1n;
@@ -14,6 +14,8 @@ export interface ProtocolAdmission {
 
 /** Tokens are meaningful only to their issuing supervisor, never by their shape. */
 export interface ProtocolGrant { readonly type: 'protocol-grant' }
+/** Private identity within one supervisor, not a writer grant or authentication claim. */
+export interface ProtocolSuccessorCandidate { readonly type: 'protocol-successor-candidate' }
 export interface ProtocolCommitAck {
   readonly epoch: Uint8Array;
   readonly namespace: Uint8Array;
@@ -78,7 +80,9 @@ export class ProtocolStorageSupervisor {
   private releaseLock: (() => void) | undefined;
   private ownsLock = false;
   private token: Uint8Array | undefined;
-  private role: 'new' | 'author' | 'observer' = 'new';
+  private role: 'new' | 'author' | 'observer' | 'recovery-candidate' | 'recovery-acquiring' = 'new';
+  private recoveryMode = false;
+  private successor: { ref: ProtocolSuccessorCandidate; snapshot: ProtocolSuccessorSnapshot; consumed: boolean } | undefined;
   private cleanup: Promise<void> | undefined;
   private terminalObservation: { promise: Promise<void>; resolve(): void; reject(error: unknown): void } | undefined;
   private port: MessagePort | undefined;
@@ -117,6 +121,14 @@ export class ProtocolStorageSupervisor {
     catch { throw new ProtocolStoreError('LeaseLost', id, 'session'); }
     // Admission callbacks can synchronously revoke this host while returning normally.
     if (this.revoked || this.admission.signal.aborted) throw new ProtocolStoreError('LeaseLost', id, 'revoked');
+    if (this.recoveryMode) {
+      // The trusted host callback can advance the clock while returning normally.
+      const after = this.sampleClock(id);
+      if (!Number.isSafeInteger(after) || after < this.lastClock || after >= this.admission.validUntil) {
+        throw new ProtocolStoreError('LeaseLost', id, 'clock');
+      }
+      this.lastClock = after;
+    }
   }
 
   private refuse(cause: StoreCause, operation: bigint): ProtocolStoreError {
@@ -200,6 +212,50 @@ export class ProtocolStorageSupervisor {
     await this.lockReady;
     this.current();
     if (!this.ownsLock) throw new ProtocolStoreError('LeaseLost', this.lastOperation, 'fence');
+  }
+
+  /** Only the fixed native recovery host uses this lane. No existing observer can promote. */
+  beginSuccessor(id: bigint): Promise<ProtocolSuccessorCandidate> {
+    return this.run(id, () => {
+      if (this.role !== 'new') throw this.refuse('operation', id);
+      this.role = 'recovery-candidate'; this.recoveryMode = true;
+      return async op => {
+        await this.lock(); this.current();
+        await this.database.open(false, op); this.current();
+        const snapshot = copySuccessorSnapshot(await this.database.snapshotSuccessor(op)); this.current();
+        const ref: ProtocolSuccessorCandidate = Object.freeze({ type: 'protocol-successor-candidate' });
+        this.successor = { ref, snapshot, consumed: false };
+        return ref;
+      };
+    });
+  }
+
+  successorSnapshot(candidate: ProtocolSuccessorCandidate): ProtocolSuccessorSnapshot {
+    try {
+      this.current();
+      if (!this.ownsLock || this.role !== 'recovery-candidate' || !this.successor
+        || this.successor.ref !== candidate || this.successor.consumed) throw this.refuse('operation', this.lastOperation);
+      return copySuccessorSnapshot(this.successor.snapshot);
+    } catch (error) { this.revoke(); throw error; }
+  }
+
+  /** Native authenticates all fixed records before the host consumes its exact candidate. */
+  acquireSuccessor(candidate: ProtocolSuccessorCandidate, id: bigint): Promise<ProtocolGrant> {
+    return this.run(id, () => {
+      const snapshot = this.successorSnapshot(candidate);
+      this.successor!.consumed = true; this.role = 'recovery-acquiring';
+      return async op => {
+        this.current();
+        // One token is retained before submission. Any failure poisons this owner.
+        this.token = randomToken();
+        if (sameBytes(this.token, snapshot.predecessorFence)) throw this.refuse('fence', id);
+        await this.database.rotateSuccessor(op, snapshot, this.token); this.current();
+        await this.database.readbackSuccessor(op, this.token, snapshot); this.current();
+        const grant: ProtocolGrant = Object.freeze({ type: 'protocol-grant' });
+        this.role = 'author'; this.grants.set(grant, this.token);
+        return grant;
+      };
+    });
   }
 
   acquireCreate(id: bigint): Promise<ProtocolGrant> {

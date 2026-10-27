@@ -238,3 +238,87 @@ test('controlled complete callback followed by lost admission reports unknown, n
     if (original) Object.defineProperty(globalThis, 'indexedDB', original); else Reflect.deleteProperty(globalThis, 'indexedDB');
   }
 });
+
+function recoverySnapshot(){return {predecessorFence:bytes(4),predecessorReleased:true,ciphertext:new Uint8Array(64).fill(7)};}
+function recoveryLocks(){
+ const held=new Set<string>();
+ const restore=installNavigator({locks:{async request(name:string,options:unknown,callback:(lock:unknown)=>Promise<void>){
+  assert.deepEqual(options,{mode:'exclusive',ifAvailable:true});
+  if(held.has(name))return callback(null);
+  held.add(name);try{return await callback({name});}finally{held.delete(name);}
+ }}});
+ return {held,restore};
+}
+function gate(){let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return {promise,resolve};}
+
+test('successor candidate is non-authoring and exact original identity survives copied data mutation',async t=>{
+ const lock=recoveryLocks(),f=fixture(),snap=recoverySnapshot();let rotations=0,readbacks=0,draws=0;const getRandom=crypto.getRandomValues.bind(crypto);
+ t.mock.method(crypto,'getRandomValues',(array:Uint8Array)=>{draws++;return getRandom(array);});
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});
+ t.mock.method(ProtocolDatabase.prototype,'snapshotSuccessor',async()=>snap);
+ t.mock.method(ProtocolDatabase.prototype,'rotateSuccessor',async(_op,snapshot)=>{rotations++;assert.equal(snapshot.ciphertext[0],7);assert.equal(snapshot.predecessorFence[0],4);});
+ t.mock.method(ProtocolDatabase.prototype,'readbackSuccessor',async()=>{readbacks++;});
+ t.mock.method(ProtocolDatabase.prototype,'release',async()=>{});
+ const store=new ProtocolStorageSupervisor(bytes(),f.admission);
+ try{
+  const initialDraws=draws,candidate=await store.beginSuccessor(1n);
+  assert.equal(draws,initialDraws,'candidate inspection has no successor-token draw');assert.equal(rotations,0);assert.equal(readbacks,0);
+  const exposed=store.successorSnapshot(candidate);exposed.ciphertext.fill(31);exposed.predecessorFence.fill(31);snap.ciphertext.fill(22);snap.predecessorFence.fill(22);
+  assert.equal(store.successorSnapshot(candidate).ciphertext[0],7);
+  const grant=await store.acquireSuccessor(candidate,2n);assert.equal(rotations,1);assert.equal(readbacks,1);assert.equal(draws,initialDraws+1);store.checkLive(grant);
+  assert.throws(()=>store.successorSnapshot(candidate),ProtocolStoreError,'consumed candidate cannot become a new attempt');
+  await store.quiesceAndRelease();assert.equal(lock.held.size,0);
+ }finally{await store.quiesceAndRelease();lock.restore();}
+});
+
+test('observation and foreign candidate labels cannot promote to a successor',async t=>{
+ const lock=recoveryLocks();let rotations=0;
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});t.mock.method(ProtocolDatabase.prototype,'load',async()=>new Uint8Array(64).fill(7));
+ t.mock.method(ProtocolDatabase.prototype,'snapshotSuccessor',async()=>recoverySnapshot());
+ t.mock.method(ProtocolDatabase.prototype,'rotateSuccessor',async()=>{rotations++;});t.mock.method(ProtocolDatabase.prototype,'release',async()=>{});
+ try{
+  const observed=new ProtocolStorageSupervisor(bytes(),fixture().admission);await observed.openObservation(1n);await assert.rejects(observed.beginSuccessor(2n),ProtocolStoreError);await observed.quiesceAndRelease();
+  const a=new ProtocolStorageSupervisor(bytes(),fixture().admission),b=new ProtocolStorageSupervisor(bytes(2),fixture().admission);
+  const candidate=await a.beginSuccessor(1n);await b.beginSuccessor(1n);
+  await assert.rejects(b.acquireSuccessor(candidate,2n),ProtocolStoreError);await b.quiesceAndRelease();
+  assert.throws(()=>a.successorSnapshot({type:'protocol-successor-candidate'}),ProtocolStoreError);await a.quiesceAndRelease();
+  assert.equal(rotations,0);assert.equal(lock.held.size,0);
+ }finally{lock.restore();}
+});
+
+test('unknown successor keeps the one token and actual lock until pending work retires',async t=>{
+ const lock=recoveryLocks(),f=fixture(),write=gate();let entered=false,draws=0,readbacks=0,releases=0;const getRandom=crypto.getRandomValues.bind(crypto);
+ t.mock.method(crypto,'getRandomValues',(array:Uint8Array)=>{draws++;return getRandom(array);});
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});t.mock.method(ProtocolDatabase.prototype,'snapshotSuccessor',async()=>recoverySnapshot());
+ t.mock.method(ProtocolDatabase.prototype,'rotateSuccessor',async(op)=>{op.submitted=true;entered=true;await write.promise;});
+ t.mock.method(ProtocolDatabase.prototype,'readbackSuccessor',async()=>{readbacks++;});t.mock.method(ProtocolDatabase.prototype,'release',async()=>{releases++;});
+ const store=new ProtocolStorageSupervisor(bytes(),f.admission);
+ try{
+  const candidate=await store.beginSuccessor(1n),initial=draws;
+  const operation=store.acquireSuccessor(candidate,2n),refused=assert.rejects(operation,(error:unknown)=>{assert.ok(error instanceof ProtocolStoreError);assert.equal(error.kind,'OutcomeUnknown');return true;});
+  for(let i=0;i<20&&!entered;i++)await Promise.resolve();assert.ok(entered);f.controller.abort();await refused;
+  let retired=false;const closing=store.quiesceAndRelease().then(()=>{retired=true;});await Promise.resolve();assert.equal(retired,false);assert.equal(lock.held.size,1);assert.equal(releases,0);
+  await assert.rejects(store.acquireSuccessor(candidate,3n),ProtocolStoreError);await assert.rejects(store.beginSuccessor(4n),ProtocolStoreError);assert.equal(draws,initial+1);
+  write.resolve();await closing;assert.equal(readbacks,0);assert.equal(releases,1);assert.equal(lock.held.size,0);
+ }finally{write.resolve();await store.quiesceAndRelease();lock.restore();}
+});
+
+test('normally returning final recovery callback cannot expose an expired successor grant',async t=>{
+ const lock=recoveryLocks(),f=fixture();let afterReadback=false,exposed=false;
+ f.admission.assertCurrent=()=>{if(afterReadback)f.time(1000);};
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});t.mock.method(ProtocolDatabase.prototype,'snapshotSuccessor',async()=>recoverySnapshot());
+ t.mock.method(ProtocolDatabase.prototype,'rotateSuccessor',async op=>{op.submitted=true;});t.mock.method(ProtocolDatabase.prototype,'readbackSuccessor',async()=>{afterReadback=true;});t.mock.method(ProtocolDatabase.prototype,'release',async()=>{});
+ const store=new ProtocolStorageSupervisor(bytes(),f.admission);
+ try{const candidate=await store.beginSuccessor(1n);await assert.rejects(store.acquireSuccessor(candidate,2n).then(value=>{exposed=true;return value;}),(error:unknown)=>{assert.ok(error instanceof ProtocolStoreError);assert.equal(error.kind,'OutcomeUnknown');assert.equal(error.cause,'clock');return true;});assert.equal(exposed,false);await store.quiesceAndRelease();assert.equal(lock.held.size,0);}
+ finally{await store.quiesceAndRelease();lock.restore();}
+});
+
+test('all three fixed recovery namespaces can remain read-only candidates and a held third refuses',async t=>{
+ const lock=recoveryLocks();let writes=0;
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});t.mock.method(ProtocolDatabase.prototype,'snapshotSuccessor',async()=>recoverySnapshot());
+ t.mock.method(ProtocolDatabase.prototype,'rotateSuccessor',async()=>{writes++;});t.mock.method(ProtocolDatabase.prototype,'release',async()=>{});
+ const namespaces=[bytes(10),bytes(11),bytes(12)],stores=namespaces.map(namespace=>new ProtocolStorageSupervisor(namespace,fixture().admission));
+ const thirdName=`smirk-protocol-ciphertext-v1:${Buffer.from(namespaces[2]!).toString('hex')}`;lock.held.add(thirdName);
+ try{await stores[0]!.beginSuccessor(1n);await stores[1]!.beginSuccessor(1n);await assert.rejects(stores[2]!.beginSuccessor(1n),ProtocolStoreError);assert.equal(writes,0);await Promise.all(stores.map(store=>store.quiesceAndRelease()));assert.deepEqual([...lock.held],[thirdName]);}
+ finally{await Promise.all(stores.map(store=>store.quiesceAndRelease()));lock.held.delete(thirdName);lock.restore();}
+});
