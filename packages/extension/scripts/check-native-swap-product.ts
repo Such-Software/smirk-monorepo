@@ -48,7 +48,7 @@ for (const name of ['crates/swap-core/verification/verify.c', 'crates/swap-core/
 
 
 const input = join(directory, 'entry.ts'), output = join(directory, 'dist');
-await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformHistoricalPrepared,PlatformLeaderSettlement,PlatformOwnedFollower,PlatformFollowerRecoveryIssued,PlatformFollowerRecovery} from '@smirk/internal/protocol-owner-wasm';\n" + `export {createTradeOwnedJournal} from ${JSON.stringify(resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'))};\n`, { flag: 'wx', mode: 0o600 });
+await writeFile(input, "export {default as initialize,PlatformOwnedJournal,PlatformHistoricalPrepared,PlatformLeaderSettlement,PlatformOwnedFollower,PlatformFollowerRecovery} from '@smirk/internal/protocol-owner-wasm';\n" + `export {createTradeOwnedJournal} from ${JSON.stringify(resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'))};\n`, { flag: 'wx', mode: 0o600 });
 process.env.SMIRK_NATIVE_SWAP_ADMISSION = path; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = expected;
 const parsed = new Set<string>();
 const result = await build({ configFile: false, root: directory, logLevel: 'silent', plugins: [nativeSwapProductPlugin(),{name:'native-product-input-proof',moduleParsed(info){parsed.add(info.id);}}],
@@ -82,9 +82,9 @@ else if(tampered){await assert.rejects(loaded.initialize(),/digest differs/);ass
 else{const first=loaded.initialize(),second=loaded.initialize();assert.equal(first,second);await first;
 const product=await import(pathToFileURL(join(base,'native-swap/swap_core.js')).href);for(const name of ['PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement'])assert.equal(loaded[name],product[name]);
 if(follower){assert.equal(loaded.PlatformOwnedFollower,product.PlatformOwnedFollower);for(const name of ['observe','prepareConnectOnce','inspectAck','acceptAckOnce','materializeBid','inspectLeaderMessage','inspectAcceptCandidate','prepareRefundOnce','retainLockSpend','ltcLockEvidenceRequest','retainLtcLockEvidenceOnce','close'])assert.equal(typeof loaded.PlatformOwnedFollower.prototype[name],'function');assert.equal(typeof loaded.PlatformOwnedFollower.inspectOffer,'function');assert.equal(typeof loaded.PlatformOwnedFollower.createInitialActive,'function');}else assert.equal(loaded.PlatformOwnedFollower,undefined);
-if(recovery){for(const name of ['PlatformFollowerRecoveryIssued','PlatformFollowerRecovery'])assert.equal(loaded[name],product[name]);
+if(recovery){assert.equal(loaded.PlatformFollowerRecovery,product.PlatformFollowerRecovery);assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);
 for(const name of ['metadata','archive','authenticateArchive','fundingLtcRequest','fundingCurrent','recheckFunding','reserveOnce','signedDepositOnce','ltcRequest','previewAction','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery','close'])assert.equal(typeof loaded.PlatformFollowerRecovery.prototype[name],'function');
-assert.equal(typeof loaded.PlatformFollowerRecovery.restore,'function');assert.equal(typeof loaded.PlatformFollowerRecoveryIssued.prototype.create,'function');}
+assert.equal(typeof loaded.PlatformFollowerRecovery.restore,'function');assert.equal(typeof product.PlatformFollowerRecoveryIssued.prototype.create,'function');}
 else{assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);assert.equal(loaded.PlatformFollowerRecovery,undefined);}
 assert.equal(typeof loaded.PlatformOwnedJournal.prototype.prepareFundedLeader,'function');assert.equal(typeof loaded.PlatformHistoricalPrepared.open,'function');assert.equal(typeof loaded.PlatformLeaderSettlement.prototype.previewExactFundingRetry,'function');
 assert(!('BrowserOutbox'in loaded));assert(!('initSync'in loaded));assert.equal(values.size,0);await loaded.initialize();}
