@@ -322,8 +322,11 @@ qualifies source integration, not a packaged wallet or funded mainnet trade.
 actual wallet keystores, protocol owners, native recovery and the WOW spend
 ledger. The maker uses a fixture artifact for synthetic chain evidence; the
 taker uses the separately admitted product artifact. Both share one Core source
-cohort. Only the three declared fixture selectors are enabled, and ordinary
-WOW transaction production remains disabled.
+cohort. The maker uses fresh synthetic enrollment and its dedicated installer;
+the taker uses the declared ledger selectors. A separate, default-closed funding
+qualification binds the disposable maker to the exact loopback origin and
+artifact tuple. Each projection is recorded. Ordinary WOW transaction
+production remains disabled.
 
 The runner checks encrypted recovery-file save and reopen, durable signing and
 submission intent, an ambiguous submission without retry, and cancellation of a
