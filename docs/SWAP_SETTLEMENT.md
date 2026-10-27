@@ -156,11 +156,17 @@ absent ledger permits the existing ordinary-send path while installation remains
 closed. The generic tip sweep rejects the current wallet's spend-key identity,
 including equivalent scalar encodings.
 
-This storage and admission layer exposes no preparation or signing producer.
-Enrolled sends remain unavailable until the fixed wallet signer and protocol
-reservation acknowledgements are integrated. Record validation checks structure
-and binding; it does not establish input ownership or chain inclusion. Synthetic
-storage tests do not qualify browser durability or cross-window exclusion.
+The optional `wallet-wow-spend-preparation` wallet module implements bounded
+transaction preparation, exact signing and authenticated validation. The Core
+ledger commits and reads back preparation and signing phases before exposing
+results. Reopening a Signed row validates its cached transaction instead of
+signing again. The synthetic browser case exercises an actual cold process
+boundary with an isolated wallet and retained ledger.
+
+These checks do not activate ordinary sends or follower funding. Protocol
+reservation acknowledgements, current owned-input evidence, production storage
+qualification and complete recovery remain separate requirements. The synthetic
+case establishes neither mainnet input ownership nor consensus inclusion.
 
 ### Chain-view trust
 
@@ -205,6 +211,26 @@ The first qualification requests a 172,800-second refund delay, encoded by BIP68
 as 173,056 seconds. Eligibility is measured against the current tip's median time
 for inclusion in the following block. Confirmation counts apply to the actual
 included transaction, not the earlier broadcast-eligibility tip.
+
+## Implemented follower preparation
+
+The optional `basicswap-owned-follower` selector retains the original requester
+through proof exchange and committed refund preparation. It authenticates and
+retains MSG4, then processes MSG5 into a durable Started/Signed LTC claim under
+the same encrypted V4 checkpoint and owner. Exact retries reuse the cached claim;
+they do not invoke a second signer or reserve fresh protocol entropy.
+
+Historical MSG4 and MSG5 reads require the original read-only messaging verifier.
+The verifier decrypts each signed frame and compares its complete payload with
+the stored transaction fields. An encrypted checkpoint or a matching frame hash
+alone does not establish that association.
+
+The signed claim remains private because publishing it can release the shared
+WOW spending secret to the leader. The public result contains identifiers and
+digests with `fundingReady:false`. WOW input reservation and funding, confirmation
+tracking, claim release, the remaining recovery paths and application activation
+are not supplied by this preparation path. Synthetic tests do not qualify a
+funded follower trade, restored wallet or packaged release.
 
 ## Public LTC reconciliation fixtures
 

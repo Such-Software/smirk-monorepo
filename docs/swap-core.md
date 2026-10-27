@@ -950,8 +950,11 @@ filesystem or IndexedDB durability. AEAD and fencing do not detect restored olde
 backups; v2 reopen is observation-only. Later encoding allocates bounded buffers;
 the retained workspace bound is not a whole-session allocation or erasure claim.
 
-Reverse follower, both leader paths, signing, transaction authoring, networking,
-application activation and funding remain closed. The proof calculation completes
+This selector alone provides no reverse follower, leader, transaction signing,
+networking or funding path. The separate owned follower preparation and its
+remaining settlement requirements are described in
+[native swap settlement](SWAP_SETTLEMENT.md#implemented-follower-preparation).
+Application activation remains closed. The proof calculation completes
 synchronously inside a polled operation; its result is suppressed on later guard
 failure. Envelope work yields between bounded batches. Platform cancellation and
 background survival still need separate implementation and qualification.
