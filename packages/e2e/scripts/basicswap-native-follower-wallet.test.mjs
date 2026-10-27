@@ -116,3 +116,12 @@ test('actual leader initialization mints fresh branded custody before any backen
  const invoke=new Function('initializeWithArtifactDigest','load','check','memoryChrome','fetch','generateMnemonicPhrase',`let wallet,role,password,epoch,creation,qualificationLife=new AbortController();${js};return initializeRole`)(async()=>events.push('tracked'),async()=>({walletKeystore:{async createWallet(){events.push('ordinary');throw stop},async createSyntheticLeaderQualification(){events.push('fresh-branded');throw stop}},storage:{}}),value=>assert.ok(value),()=>{},async()=>({ok:true,arrayBuffer:async()=>artifact}),()=> 'disposable');
  await assert.rejects(invoke({role:'leader',password:'11'.repeat(32),epoch:1}),error=>error===stop);assert.deepEqual(events,['tracked','fresh-branded']);
 });
+
+
+test('actual maker settlement fixture handles fee-quote and settlement approval in order',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='approved');assert.ok(node);
+ let controls;const capsule=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='leaderCapsule');assert.ok(capsule);const walk=n=>{if(ts.isCallExpression(n)&&n.expression.getText(tree)==='approved'&&n.arguments[0]?.getText(tree).includes('.prepareSettlement(')){assert.ok(ts.isArrayLiteralExpression(n.arguments[1]));controls=n.arguments[1].elements.map(e=>e.text)}ts.forEachChild(n,walk)};walk(capsule);assert.deepEqual(controls,['protocol-stage-confirm','settlement-approve']);
+ const events=[],js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const invoke=new Function('awaitOwnerConsent','button','buttonWaitPassword',js+';return approved;')(async(_work,consent)=>consent(new AbortController().signal),async control=>events.push(control),async()=>events.push('password'));
+ assert.equal(await invoke(Promise.resolve(7),controls),7);assert.deepEqual(events,['protocol-stage-confirm','password','settlement-approve','password']);
+});

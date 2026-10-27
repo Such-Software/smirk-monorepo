@@ -29,8 +29,8 @@ function memoryChrome(){
  Object.assign(globalThis,{chrome:{runtime:{getURL:()=>new URL('/smirk_wasm_bg.wasm',location.href).href},storage:{local,session,onChanged:{addListener:(f:never)=>listeners.add(f),removeListener:(f:never)=>listeners.delete(f)}}}});
 }
 async function button(id:string,signal?:AbortSignal){const end=performance.now()+15000;while(!document.querySelector(`[data-testid="${id}"]`)){signal?.throwIfAborted();check(performance.now()<end,'control_missing');await new Promise(r=>setTimeout(r,5))}signal?.throwIfAborted();document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()}
-async function approved<T>(work:Promise<T>,control='protocol-stage-confirm'):Promise<T>{
- await awaitOwnerConsent(work,async signal=>{await button(control,signal);await buttonWaitPassword(signal)});return work;
+async function approved<T>(work:Promise<T>,control:string|readonly string[]='protocol-stage-confirm'):Promise<T>{
+ await awaitOwnerConsent(work,async signal=>{for(const selected of typeof control==='string'?[control]:control){await button(selected,signal);await buttonWaitPassword(signal)}});return work;
 }
 async function buttonWaitPassword(signal:AbortSignal){const end=performance.now()+15000;while(!document.querySelector('[data-testid="operation-password"]')){signal.throwIfAborted();check(performance.now()<end,'password_control_missing');await new Promise(r=>setTimeout(r,5))}
  const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm',signal)}
@@ -92,7 +92,7 @@ export async function followerBid(ack:number[]){check(!!follower,'follower_state
 export async function leaderAccept(frames:number[][]){check(frames.length===5,'leader_state');await resumeMaker();phase='leader_prepare';maker!.listen();for(const wire of frames)await relayPeer(wire);await waitMaker(()=>maker!.view().bids.length===1&&maker!.view().bids[0]!.state==='complete-unverified');await maker!.stopListening();const bid=maker!.view().bids[0]!.parentId28;maker!.verifyBid(bid);await approved(maker!.prepareLeader(bid),'protocol-leader-confirm');phase='leader_catalog';await approved(maker!.enrollRecoveryCatalog());phase='leader_materialize';await approved(maker!.materializeLeader());await approved(maker!.publish('accept'));return {published:true};}
 export async function followerMsg3(frames:number[][]){check(!!follower&&frames.length===5,'follower_state');phase='follower_msg3';return Array.from((await approved(follower!.prepareRefundOnce(new Uint8Array(frames[0]!),frames.slice(1).map(frame=>new Uint8Array(frame))))).wire)}
 export async function leaderCapsule(msg3:number[],relay:string){check(!!maker&&!settlement&&relay===relayUrl,'leader_state');await resumeMaker();phase='leader_recovery';maker!.listen();await relayPeer(msg3);await waitMaker(()=>maker!.view().recoveryReplies.length===1);await maker!.stopListening();await approved(maker!.prepareRecovery(maker!.view().recoveryReplies[0]!.digest32));phase='leader_store';await approved(maker!.enrollSettlementStore());
- phase='leader_capsule';settlement=await approved(maker!.prepareSettlement('1000000000'),'settlement-approve');check(!!nativeCase,'leader_fixture_evidence');
+ phase='leader_capsule';settlement=await approved(maker!.prepareSettlement('1000000000'),['protocol-stage-confirm','settlement-approve']);check(!!nativeCase,'leader_fixture_evidence');
  const source=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));source.lock=null;source.refund=null;source.claim=null;source.unspent.lock.rows=[];source.unspent.refund.rows=[];source.refund_spend=null;source.swipe=null;await control({ltc:source});
  phase='leader_watch';await approved(settlement.registerWowWatch(),'settlement-approve');return {ready:true};
 }
