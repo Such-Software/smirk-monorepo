@@ -8,6 +8,7 @@ export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-w
 export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
 export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
 export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
+export let PlatformFollowerRecovery: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery | undefined;
 let pending: Promise<void> | undefined;
 const sha = async (value: Uint8Array): Promise<string> => Array.from(new Uint8Array(
   await crypto.subtle.digest('SHA-256', new Uint8Array(value).buffer)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -59,6 +60,7 @@ async function initializeProduct(): Promise<void> {
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
     PlatformLeaderSettlement = product.PlatformLeaderSettlement;
     PlatformOwnedFollower = product.PlatformOwnedFollower;
+    PlatformFollowerRecovery = product.PlatformFollowerRecovery;
   })();
   try { await Promise.race([work, deadline]); } finally {
     retired = true; clearTimeout(timer); abort.abort();

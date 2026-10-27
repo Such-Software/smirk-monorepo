@@ -1,4 +1,4 @@
-//! Original-session recovery bridge. Secret Watch custody reaches only the fixed host import.
+//! Original and fresh recovery custody. Secret transfers use fixed host imports only.
 use super::*;
 use crate::basicswap::protocol_vault_async::{
     follower_recovery as recovery, owned_follower_recovery as economic,
@@ -7,6 +7,8 @@ use crate::basicswap::protocol_vault_async::{
 
 #[wasm_bindgen(raw_module = "@smirk/internal/protocol-bridge-host")]
 extern "C" {
+    #[wasm_bindgen(catch, js_name = claimRestoredFollowerRecovery)]
+    fn claim_restored_recovery(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
     #[wasm_bindgen(catch, js_name = registerFollowerRecoveryWatch)]
     fn register_watch(
         host: &JsValue,
@@ -420,7 +422,7 @@ impl PlatformFollowerRecoveryIssued {
                     store,
                     host,
                     retained_cleanup: RefCell::new(None),
-                    parent,
+                    parent: Some(parent),
                     active: RefCell::new(None),
                     closed: Cell::new(false),
                     entering: Cell::new(false),
@@ -438,7 +440,7 @@ struct RecoveryControl {
     store: BrowserFencedStore,
     host: JsValue,
     retained_cleanup: RefCell<Option<Failure>>,
-    parent: Rc<Control>,
+    parent: Option<Rc<Control>>,
     active: RefCell<Option<Promise>>,
     closed: Cell<bool>,
     entering: Cell<bool>,
@@ -456,6 +458,14 @@ impl Drop for Entry<'_> {
     }
 }
 impl RecoveryControl {
+    fn parent_current(&self) -> std::result::Result<(), JsValue> {
+        if let Some(parent) = &self.parent {
+            available(parent)?;
+        } else {
+            self.store.context().observe().map_err(failure)?;
+        }
+        Ok(())
+    }
     fn enter(&self) -> std::result::Result<Entry<'_>, JsValue> {
         if self.entering.replace(true) {
             return Err(failure(Failure::Busy));
@@ -466,7 +476,7 @@ impl RecoveryControl {
         if self.closed.get() || self.active.borrow().is_some() || self.closing.borrow().is_some() {
             return Err(failure(Failure::Busy));
         }
-        available(&self.parent)?;
+        self.parent_current()?;
         if self.closed.get() || self.active.borrow().is_some() || self.closing.borrow().is_some() {
             return Err(failure(Failure::Revoked));
         }
@@ -494,6 +504,9 @@ impl RecoveryControl {
         Ok(value)
     }
     fn mutate(self: &Rc<Self>, op: Mutation) -> Promise {
+        if self.parent.is_none() {
+            return Promise::reject(&failure(Failure::Reserved));
+        }
         let _entry = match self.enter() {
             Ok(entry) => entry,
             Err(e) => return Promise::reject(&e),
@@ -518,7 +531,7 @@ impl RecoveryControl {
                     }
                     Mutation::Recheck(raw) => owner.recheck_funding(&raw).await?,
                 };
-                c.parent.life.observe().map_err(Failure::Protocol)?;
+                c.parent_current().map_err(|_| Failure::Revoked)?;
                 if c.closed.get() {
                     return Err(Failure::Revoked);
                 }
@@ -615,6 +628,106 @@ pub struct PlatformFollowerRecovery {
 }
 #[wasm_bindgen]
 impl PlatformFollowerRecovery {
+    /// Fresh same-wallet custody restores the three existing stores, never protocol authoring.
+    #[wasm_bindgen(js_name = restore)]
+    pub fn restore(capability: &JsValue) -> Promise {
+        let prepare = (|| {
+            let value = claim_restored_recovery(capability)?;
+            let key = root(field(&value, "root")?)?;
+            exact(
+                &value,
+                &[
+                    "schema",
+                    "root",
+                    "locator",
+                    "outboxHost",
+                    "protocolHost",
+                    "recoveryHost",
+                    "generation",
+                    "deadline",
+                ],
+            )?;
+            if field(&value, "schema")?.as_f64() != Some(1.0) {
+                return Err(failure(Failure::Encoding));
+            }
+            let locator: recovery::RecoveryLocator =
+                bounded_json(&text(&field(&value, "locator")?, 4096)?, 4096)?;
+            let until = integer(field(&value, "deadline")?)?;
+            let generation = integer(field(&value, "generation")?)?;
+            let mut digest = Sha256::new();
+            digest.update(b"Smirk/protocol-vault/async-namespace/v2\0");
+            digest.update(locator.session);
+            let protocol_namespace = Namespace(digest.finalize().into());
+            let outbox = BrowserFencedStore::claim_follower_recovery_predecessor(
+                field(&value, "outboxHost")?,
+                Namespace(locator.scope),
+                &locator,
+                until,
+                generation,
+            )
+            .map_err(|e| failure(Failure::Storage(e)))?;
+            let protocol = BrowserFencedStore::claim_follower_recovery_predecessor(
+                field(&value, "protocolHost")?,
+                protocol_namespace,
+                &locator,
+                until,
+                generation,
+            )
+            .map_err(|e| failure(Failure::Storage(e)))?;
+            let host = field(&value, "recoveryHost")?;
+            let store = BrowserFencedStore::claim_follower_recovery(
+                host.clone(),
+                &locator,
+                until,
+                generation,
+            )
+            .map_err(|e| failure(Failure::Storage(e)))?;
+            let context = RecoveryContext {
+                live: store.context(),
+                wallet: locator.wallet,
+                capsule: locator.capsule,
+                until,
+            };
+            Ok((
+                [outbox, protocol, store.clone()],
+                store,
+                context,
+                key,
+                locator,
+                host,
+            ))
+        })();
+        let (stores, store, context, key, locator, host) = match prepare {
+            Ok(value) => value,
+            Err(error) => return Promise::reject(&error),
+        };
+        future_to_promise(async move {
+            let owner = NativeRecovery::restore(stores, context, key, locator, OsRng)
+                .await
+                .map_err(|e| {
+                    let error = failure(e.primary);
+                    let cleanup: Array = e.cleanup.into_iter().flatten().map(failure).collect();
+                    if cleanup.length() > 0 {
+                        let _ = Reflect::set(&error, &"cleanupCauses".into(), &cleanup);
+                    }
+                    error
+                })?;
+            Ok(Self {
+                control: Rc::new(RecoveryControl {
+                    owner: RefCell::new(Some(owner)),
+                    store,
+                    parent: None,
+                    host,
+                    retained_cleanup: RefCell::new(None),
+                    active: RefCell::new(None),
+                    closed: Cell::new(false),
+                    entering: Cell::new(false),
+                    closing: RefCell::new(None),
+                }),
+            }
+            .into())
+        })
+    }
     pub fn metadata(&self) -> std::result::Result<String, JsValue> {
         self.control.read(NativeRecovery::metadata)
     }
@@ -660,10 +773,16 @@ impl PlatformFollowerRecovery {
     }
     #[wasm_bindgen(js_name = fundingLtcRequest)]
     pub fn funding_ltc_request(&self) -> std::result::Result<String, JsValue> {
+        if self.control.parent.is_none() {
+            return Err(failure(Failure::Reserved));
+        }
         public_json(&self.control.read(NativeRecovery::funding_ltc_request)?)
     }
     #[wasm_bindgen(js_name = fundingCurrent)]
     pub fn funding_current(&self) -> std::result::Result<(), JsValue> {
+        if self.control.parent.is_none() {
+            return Err(failure(Failure::Reserved));
+        }
         self.control.read(NativeRecovery::funding_current)
     }
     #[wasm_bindgen(js_name = recheckFunding)]
@@ -862,7 +981,7 @@ impl RecoveryControl {
         if self.closed.get() || self.closing.borrow().is_some() {
             return Err(failure(Failure::Revoked));
         }
-        available(&self.parent)?;
+        self.parent_current()?;
         let metadata = owner.metadata().map_err(failure)?;
         observe_economic_action(&self.host, grant)?;
         if self.closed.get() || self.closing.borrow().is_some() {

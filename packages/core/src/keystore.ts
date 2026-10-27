@@ -139,6 +139,8 @@ const nativeSettlementBackupCodecs = new WeakMap<NativeSettlementBackupCodec, {
 }>();
 /** Fixed follower archive primitive. It cannot authorize an initial deposit or a recovery effect. */
 export interface NativeFollowerBackupCodec {
+  readonly generation:number;
+  authenticate(bundle:NativeFollowerBackupBundle):void;
   readonly fingerprint: string; readonly signal: AbortSignal;
   assertCurrent(): void;
   seal(bundle: NativeFollowerBackupBundle): Uint8Array;
@@ -1342,7 +1344,8 @@ export class WalletKeystore {
           const result = operation(key); check(); return result;
         } finally { key?.fill(0); app.privateKey.fill(0); }
       };
-      const codec: NativeFollowerBackupCodec = Object.freeze({ fingerprint, signal, assertCurrent: check, close,
+      const codec: NativeFollowerBackupCodec = Object.freeze({ fingerprint, generation, signal, assertCurrent: check, close,
+        authenticate(bundle:NativeFollowerBackupBundle){check();authenticateNativeFollowerBackupBundle(bundle,ledger);check();},
         seal: (input: NativeFollowerBackupBundle) => {
           check();
           const body = encodeNativeFollowerBackupBody(input);

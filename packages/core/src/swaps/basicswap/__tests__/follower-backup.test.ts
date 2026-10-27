@@ -49,6 +49,8 @@ test('actual follower archive codec separates purpose and authenticates the comp
   try {
     const codec = await f.owner.captureNativeFollowerBackupCodec(f.wallet);
     WalletKeystore.assertNativeFollowerBackupCodec(codec, f.wallet);
+    assert.equal(codec.generation,f.owner.captureSessionGeneration());
+    assert.doesNotThrow(()=>codec.authenticate(f.bundle));
     const first = codec.seal(f.bundle), second = codec.seal(f.bundle);
     assert.notDeepEqual(first, second);
     assert.equal(decodeNativeFollowerBackup(first).header.purpose, NATIVE_FOLLOWER_BACKUP_PURPOSE);
@@ -56,6 +58,7 @@ test('actual follower archive codec separates purpose and authenticates the comp
     assert.throws(() => decodeNativeBackup(first), closed);
     assert.throws(() => WalletKeystore.assertNativeFollowerBackupCodec({ ...codec }, f.wallet), closed);
     codec.close(); assert.throws(() => codec.open(first), closed);
+    assert.throws(()=>codec.authenticate(f.bundle),closed);
   } finally { await f.close(); }
 });
 
@@ -72,6 +75,7 @@ test('archive ciphertext corruption, foreign custody and ledger tampering refuse
     assert.throws(() => other.open(archive), closed);
     const changed = structuredClone(f.bundle); (changed.wow.ledger as { ciphertextHex: string }).ciphertextHex = 'ff' + changed.wow.ledger.ciphertextHex.slice(2);
     assert.throws(() => codec.seal(changed), closed);
+    assert.throws(()=>codec.authenticate(changed),closed);
     codec.close(); other.close();
   } finally { await f.close(); await foreign.close(); }
 });

@@ -286,6 +286,11 @@ impl BrowserFencedStore {
         deadline: u64, generation: u64) -> StoreResult<Self> {
         Self::claim_bound(host, Namespace(locator.namespace), locator.session, deadline, Some(generation))
     }
+    #[cfg(all(feature = "browser-owned-follower", feature = "browser-owned-follower-recovery"))]
+    pub(super) fn claim_follower_recovery_predecessor(host: JsValue, namespace: Namespace,
+        locator: &super::follower_recovery::RecoveryLocator, deadline: u64, generation: u64) -> StoreResult<Self> {
+        Self::claim_bound(host, namespace, locator.session, deadline, Some(generation))
+    }
     fn claim_bound(
         host: JsValue,
         namespace: Namespace,
