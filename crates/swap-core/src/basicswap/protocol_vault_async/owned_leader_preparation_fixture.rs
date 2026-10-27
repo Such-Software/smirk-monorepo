@@ -1784,6 +1784,21 @@ mod funded_tests {
         assert_eq!(ring_source["transaction"], first_source["transaction"]);
         assert_eq!(ring_source["transaction_blob"], first_source["transaction_blob"]);
         assert!(ring_source["ring"].as_array().unwrap().iter().any(|row| row["transaction"] == first_source["transaction"]));
+        let mut foreign = monero_wallet::transaction::Transaction::<monero_wallet::transaction::NotPruned>::read(&mut public_transaction.as_slice()).unwrap();
+        if let monero_wallet::transaction::Transaction::V2 { prefix, .. } = &mut foreign {
+            for output in &mut prefix.outputs {
+                output.key = monero_wallet::ed25519::Point::from(curve25519_dalek::constants::ED25519_BASEPOINT_POINT).compress();
+                output.view_tag = None;
+            }
+        }
+        assert!(fresh.capsule.synthetic_public_transaction_evidence(&foreign.serialize(), false).is_err(), "foreign output keys cannot become a deposit source");
+        let mut wrong_amount = monero_wallet::transaction::Transaction::<monero_wallet::transaction::NotPruned>::read(&mut public_transaction.as_slice()).unwrap();
+        if let monero_wallet::transaction::Transaction::V2 { proofs: Some(proofs), .. } = &mut wrong_amount {
+            for encrypted in &mut proofs.base.encrypted_amounts {
+                if let monero_wallet::ringct::EncryptedAmount::Compact { amount } = encrypted { amount[0] ^= 1; }
+            }
+        }
+        assert!(fresh.capsule.synthetic_public_transaction_evidence(&wrong_amount.serialize(), false).is_err(), "changed compact amounts cannot become a deposit source");
         assert!(fresh.capsule.synthetic_public_transaction_evidence(&[], false).is_err());
         assert!(fresh.capsule.synthetic_public_transaction_evidence(&public_transaction[..public_transaction.len()-1], false).is_err());
         fresh.retain_deposit(&first).unwrap();
