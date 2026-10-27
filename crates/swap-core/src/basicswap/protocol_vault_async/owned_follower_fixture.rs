@@ -430,7 +430,7 @@ fn original_follower_chain(_claim_mode:u8, active:bool) {
             assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
             #[cfg(feature="basicswap-owned-follower-recovery")]
-            if (60..=69).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
+            if (60..=70).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
                 recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode);return;}
             if _claim_mode>=40 {ltc_funding_tests::exercise(&setup,&release,_claim_mode);return;}
             let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
