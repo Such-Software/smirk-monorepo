@@ -3,7 +3,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -148,8 +148,8 @@ test('actual maker refusal projection preserves closed source details and never 
 
 test('actual wallet gate observation preserves the receiver, arguments and original refusal',async()=>{
  const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='observeWalletGate');assert.ok(node);
- const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,make=new Function('gate',`let phase,walletFailure;${js};observeWalletGate(gate);return {failure:()=>walletFailure,phase:()=>phase};`);
- const sentinel={},args=[{},{},{}];let calls=0;const gate={async reserveFollower(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel},prepareFollowerAndSignExact(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel}},observed=make(gate);
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,make=new Function('gate','cost',`let phase,walletFailure;${js};observeWalletGate(gate);return {failure:()=>walletFailure,phase:()=>phase};`);
+ const sentinel={},args=[{},{},{}];let calls=0;const gate={async reserveFollower(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel},prepareFollowerAndSignExact(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel}},observed=make(gate,()=>{});
  await assert.rejects(gate.reserveFollower(...args),error=>error===sentinel);assert.equal(observed.failure(),sentinel);assert.equal(observed.phase(),'follower_reserve_refused');
  assert.throws(()=>gate.prepareFollowerAndSignExact(...args),error=>error===sentinel);assert.equal(observed.phase(),'follower_sign_refused');assert.equal(calls,2);
 });
@@ -165,4 +165,10 @@ test('the decoy fixture matches the actual namespaced API oversampling request',
  const {ed25519}=require('@noble/curves/ed25519'),{concatBytes}=require('@noble/hashes/utils'),{keccak_256}=require('@noble/hashes/sha3');let draws=0;
  const create=new Function('ed25519','crypto','concatBytes','keccak_256',ts.transpileModule(node.getText(fixtureTree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return publicOutputFixture;')(ed25519,{getRandomValues(bytes){bytes.fill(++draws+16);return bytes}},concatBytes,keccak_256);
  const G=ed25519.ExtendedPoint.BASE,actual=create(G.multiply(11n).toHex(),G.multiply(7n).toHex());assert.equal(actual.random.amount_outs.length,request.amounts.length);assert.ok(actual.random.amount_outs.every((group,index)=>group.amount===request.amounts[index]&&group.outputs.length===request.count));
+});
+
+
+test('runtime cost observation permits only fixed labels and bounded numeric fields',()=>{
+ const actual=closedCosts({fundingCurrent:{calls:3,totalMs:10,maxMs:5,message:'PRIVATE_CANARY'},PRIVATE_CANARY:{calls:1,totalMs:1,maxMs:1}});assert.deepEqual(actual,{fundingCurrent:{calls:3,totalMs:10,maxMs:5}});
+ let read=false;assert.deepEqual(closedCosts({get metadata(){read=true;throw Error('PRIVATE_CANARY')}}),{});assert.equal(read,false);assert.ok(!JSON.stringify(actual).includes('PRIVATE_CANARY'));
 });
