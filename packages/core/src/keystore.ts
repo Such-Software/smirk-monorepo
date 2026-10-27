@@ -2160,10 +2160,28 @@ export class WalletKeystore {
   }
 }
 
+// The BIP39 predicate is pure for an immutable string. Mutable authority is checked separately.
+const validatedWalletMnemonics = new WeakMap<UnlockedWallet, string>();
+function walletMnemonicValid(wallet: UnlockedWallet): boolean {
+  const mnemonic = wallet.mnemonic;
+  if (typeof mnemonic !== 'string') {
+    validatedWalletMnemonics.delete(wallet);
+    return false;
+  }
+  if (validatedWalletMnemonics.get(wallet) === mnemonic) return true;
+  validatedWalletMnemonics.delete(wallet);
+  if (!isValidMnemonic(mnemonic)) return false;
+  validatedWalletMnemonics.set(wallet, mnemonic);
+  return true;
+}
+
 /** Complete authority for advertised operations, fresh or restored. */
 export function hasCompleteSigningMaterial(wallet: UnlockedWallet): boolean {
-  if (!derivedKeysUsable(wallet.keys)) return false;
-  if (typeof wallet.mnemonic === 'string' && isValidMnemonic(wallet.mnemonic)
+  if (!derivedKeysUsable(wallet.keys)) {
+    validatedWalletMnemonics.delete(wallet);
+    return false;
+  }
+  if (walletMnemonicValid(wallet)
     && wallet.seed instanceof Uint8Array && wallet.seed.length === 64
     && wallet.seed.some((byte) => byte !== 0)) return true;
   return sessionSecretsUsable(wallet.sessionSecrets, wallet.fingerprint);
@@ -2196,6 +2214,7 @@ export function sessionSecretsUsable(raw: unknown, fingerprint: string): raw is 
 
 /** Revoke shared wallet references as well as the keystore's own reference. */
 function clearUnlockedWallet(wallet: UnlockedWallet): void {
+  validatedWalletMnemonics.delete(wallet);
   wallet.seed?.fill(0);
   delete wallet.seed;
   delete wallet.mnemonic;
