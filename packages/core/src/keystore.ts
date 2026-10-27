@@ -1274,7 +1274,7 @@ export class WalletKeystore {
     const fingerprint = wallet.fingerprint, namespace = nativeRecoveryNamespace(fingerprint);
     const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet), originalExpiry = wallet.sessionExpiresAtMs;
     const check = () => {
-      this.assertUnlockedWallet(wallet);
+      try { this.assertUnlockedWallet(wallet); } catch { throw new NativeRecoveryRefusal('wallet_changed'); }
       if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation
         || wallet.fingerprint !== fingerprint || (originalExpiry !== undefined
           && (!Number.isSafeInteger(originalExpiry) || Date.now() >= originalExpiry))) throw new NativeRecoveryRefusal('wallet_changed');

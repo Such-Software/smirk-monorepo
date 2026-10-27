@@ -1,7 +1,7 @@
 /** Genuine disposable WalletKeystore + optional Rust owned journal, no delivery. */
 import {initialize} from '../../wasm/src/index';
 import {authoritativeChromeStorage} from './authoritative-chrome-storage';
-import {generateMnemonicPhrase,api,writeBackendConfig} from '../../core/src/index';
+import {generateMnemonicPhrase,api,writeBackendConfig,WalletLockedError} from '../../core/src/index';
 import {PROTOCOL_DB} from '../../core/src/swaps/basicswap/protocol-indexeddb';
 import {sha256} from '@noble/hashes/sha256';
 import {hkdf} from '@noble/hashes/hkdf';
@@ -808,12 +808,19 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
    await walletKeystore.unlock(password);
    if(!expected.expiredRequired){
     phase='recovery_open_expiry';
-    const original=walletKeystore.getUnlocked();original.sessionExpiresAtMs=Date.now()+2000;
-    const expiring=owner.openHistoricalPrepared(expected.locatorId),observedExpiry=expiring.then(()=>false,()=>true);
+    const original=walletKeystore.getUnlocked(),originalSignal=walletKeystore.captureSessionSignal(original);
+    const expiring=owner.openHistoricalPrepared(expected.locatorId),observedExpiry=expiring.then(()=>false,error=>{
+     if(!(error instanceof owner.ProtocolOwnerRefusal)||error.cause!=='clock')throw error;return true;
+    });
+    void observedExpiry.catch(()=>{});
     await awaitOwnerConsent(expiring,signal=>wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Finite-custody historical prompt unavailable.',signal));
-    delete original.sessionExpiresAtMs;
-    check(await observedExpiry,'Removing the mutable deadline revived an expired observation.');
+    // Expire actual custody after consent exists, independently of full catalog read cost.
+    original.sessionExpiresAtMs=Date.now()-1;
+    let expired=false;try{walletKeystore.getUnlocked();}catch(error){if(!(error instanceof WalletLockedError))throw error;expired=true;}
+    check(expired&&originalSignal.aborted,'Elapsed wallet custody did not revoke its original session.');
+    check(await observedExpiry,'Wallet expiry did not retire idle historical consent.');
     check(!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Original custody expiry left a prompt latched.');
+    await walletKeystore.unlock(password);
    }
    phase='recovery_open_consent';
    const opening=owner.openHistoricalPrepared(expected.locatorId);

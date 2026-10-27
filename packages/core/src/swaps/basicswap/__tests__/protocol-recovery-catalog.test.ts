@@ -154,3 +154,54 @@ test('catalog restore refuses caller labels before any database or enrollment wo
 test('readonly restart labels cannot bypass the NativeRecoveryCatalog actual wallet codec',async()=>{
  const f=await walletFixture(),store=new NativeRecoveryCatalog(f.wallet,f.codec);try{await assert.rejects(store.verifyNativeRestartRows({type:'native-settlement-restart'}));}finally{await store.close();await f.keystore.lock();}
 });
+
+
+test('expiry inside authenticated catalog read retains wallet cause and actual terminal abort', async () => {
+  const f = await walletFixture();
+  const catalog = new NativeRecoveryCatalog(f.wallet, f.codec);
+  const header = { schema: 1 as const, namespace: f.codec.namespace, genesis: '2'.repeat(64), revision: 1 };
+  const anchor = f.codec.seal({ ...header, kind: 'anchor', id: 'anchor', fingerprint: f.wallet.fingerprint });
+  const index = f.codec.seal({ ...header, kind: 'index', id: 'index', entries: [] });
+  const requests: Array<{ result: unknown; onsuccess?: () => void }> = [];
+  let aborts = 0, writes = 0, armed = false, checks = 0, settled = false;
+  const originalAssert = f.keystore.assertUnlockedWallet.bind(f.keystore);
+  f.keystore.assertUnlockedWallet = wallet => {
+    if (armed && ++checks === 2) wallet.sessionExpiresAtMs = Date.now() - 1;
+    originalAssert(wallet);
+  };
+  const request = (result: unknown) => { const value = { result }; requests.push(value); return value; };
+  const tx = { durability: 'strict', error: null, onabort: undefined as (() => void) | undefined,
+    oncomplete: undefined as (() => void) | undefined, onerror: undefined as (() => void) | undefined,
+    abort() { aborts++; },
+    objectStore(name: string) { return { keyPath: null, autoIncrement: false, indexNames: { length: 0 },
+      get(key: unknown[]) { return request(key[1] === 'anchor' ? anchor : index); },
+      openCursor() { return request(null); }, add() { writes++; }, put() { writes++; }, delete() { writes++; } }; },
+  };
+  const restore = install('IDBKeyRange', { bound() { return {}; } });
+  try {
+    // Exercise the real readSnapshot -> snapshot -> authenticated -> codec.open path.
+    const reading = (catalog as unknown as { readSnapshot(db: unknown): Promise<unknown> })
+      .readSnapshot({ transaction() { return tx; } });
+    const observed = reading.then(() => { settled = true; return undefined; }, error => { settled = true; return error; });
+    for (const entry of requests.slice(0, -1)) entry.onsuccess!();
+    armed = true; requests.at(-1)!.onsuccess!();
+    await turn(); assert.ok(aborts > 0); assert.equal(settled, false, 'abort invocation alone is not terminal');
+    tx.onabort!(); const error = await observed;
+    assert.ok(error instanceof NativeRecoveryRefusal);
+    assert.equal(error.cause, 'wallet_changed'); assert.equal(error.outcome, 'ConfirmedNotWritten');
+    assert.equal(error.notWritten, 'TerminalAbort'); assert.equal(writes, 0);
+    assert.equal(f.codec.signal.aborted, true); assert.ok(checks >= 2);
+  } finally { restore(); await catalog.close(); await f.keystore.lock(); }
+});
+
+test('catalog codec retains its captured expiry after the mutable wallet deadline is removed', async () => {
+  const f = await walletFixture(); const realNow = Date.now; const now = realNow();
+  try {
+    f.wallet.sessionExpiresAtMs = now + 2000;
+    const codec = await f.keystore.captureNativeRecoveryCatalogCodec(f.wallet);
+    delete f.wallet.sessionExpiresAtMs;
+    Date.now = () => now + 2001;
+    assert.throws(() => codec.assertCurrent(), error => error instanceof NativeRecoveryRefusal && error.cause === 'wallet_changed');
+    assert.equal(f.keystore.getUnlocked(), f.wallet, 'captured observation expiry does not fabricate a new wallet session');
+  } finally { Date.now = realNow; await f.keystore.lock(); }
+});

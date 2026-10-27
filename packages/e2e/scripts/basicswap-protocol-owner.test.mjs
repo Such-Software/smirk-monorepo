@@ -1193,3 +1193,48 @@ test('actual recovery failure report retains its fixed admitted scenario',async(
   assert.equal(value.scenario,scenario);assert.equal(value.engine,'chromium');assert.equal(value.refusal.cause,'unknown');
  }
 });
+
+
+test('actual idle-consent expiry body waits for consent, revokes custody and freshly unlocks',async()=>{
+ const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);let body;
+ const visit=node=>{if(ts.isBlock(node)&&node.statements.some(statement=>ts.isVariableStatement(statement)
+  &&statement.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='expiring'))
+  &&node.statements.some(statement=>ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='original')))
+  body=ts.transpileModule(node.getText(tree).slice(1,-1),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ const {awaitOwnerConsent}=await promptFixture();
+ const run=new (Object.getPrototypeOf(async function(){}).constructor)('walletKeystore','owner','expected','awaitOwnerConsent','wait','document','check','WalletLockedError','password',`let phase;${body}`);
+ class Locked extends Error{};class Refusal extends Error{constructor(cause){super();this.cause=cause;}}
+ for(const refusal of [null,new Refusal('database')]){
+  const operation=promptDeferred(),controller=new AbortController(),wallet={},events=[];let prompt=false,unlocks=0;
+  const keystore={getUnlocked(){events.push('wallet');if(wallet.sessionExpiresAtMs!==undefined){assert.ok(prompt,'expiry must follow consent');assert.ok(wallet.sessionExpiresAtMs<Date.now());prompt=false;controller.abort();operation.reject(new Refusal('clock'));throw new Locked();}return wallet;},
+   captureSessionSignal(value){assert.equal(value,wallet);return controller.signal;},async unlock(){unlocks++;}};
+  const owner={ProtocolOwnerRefusal:Refusal,openHistoricalPrepared(){events.push('open');assert.equal(wallet.sessionExpiresAtMs,undefined,'full read has no short synthetic expiry');if(refusal)operation.reject(refusal);return operation.promise;}};
+  const executing=run(keystore,owner,{locatorId:'synthetic'},awaitOwnerConsent,async predicate=>{events.push('consent');prompt=true;assert.ok(predicate());},
+   {querySelector(){return prompt?{}:null;}},(value,message)=>assert.ok(value,message),Locked,'synthetic');
+  if(refusal){await assert.rejects(executing,error=>error===refusal);assert.equal(controller.signal.aborted,false);assert.equal(unlocks,0);assert.equal(wallet.sessionExpiresAtMs,undefined);}
+  else{await executing;assert.equal(unlocks,1);assert.equal(controller.signal.aborted,true);assert.ok(events.indexOf('consent')<events.lastIndexOf('wallet'));}
+ }
+});
+
+
+test('actual historical observation retains its captured expiry and joins catalog drain',async()=>{
+ const source=await readFile(new URL('../../extension/src/popup/protocol-owner.tsx',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let body;
+ const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='recoveryObservation')body=node.body.getText(tree).slice(1,-1);ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ const js=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const run=new (Object.getPrototypeOf(async function(){}).constructor)('walletKeystore','api','clock','performance','setTimeout','clearTimeout','fail','captureNativeRecoveryCatalog',js);
+ const session=new AbortController(),wallet={sessionExpiresAtMs:12000},terminal=promptDeferred();let wall=10000,mono=0,timer,delay,cleared=false,closes=0;
+ class Refusal extends Error{constructor(cause){super();this.cause=cause;}}
+ const catalog={close(){closes++;return terminal.promise;}};
+ const observation=await run({getUnlocked:()=>wallet,assertUnlockedWallet:value=>assert.equal(value,wallet),captureSessionSignal:()=>session.signal,captureSessionGeneration:()=>1},
+  {getBackendGeneration:()=>1},()=>wall,{now:()=>mono},(callback,ms)=>{timer=callback;delay=ms;return 1;},()=>{cleared=true;},cause=>{throw new Refusal(cause);},async value=>{assert.equal(value,wallet);return catalog;});
+ assert.equal(delay,2000);assert.equal(observation.signal.aborted,false);observation.check();
+ delete wallet.sessionExpiresAtMs;wall=12001;mono=2001;
+ assert.throws(()=>observation.check(),error=>error instanceof Refusal&&error.cause==='clock');
+ timer();assert.equal(observation.signal.aborted,true);assert.ok(closes>0);assert.equal(session.signal.aborted,false,'observation expiry does not fabricate wallet revocation');
+ let drained=false;observation.close();const drain=observation.catalog.close().then(()=>{drained=true;});
+ await promptTurn();assert.equal(drained,false,'caller must retain actual catalog close until its terminal');
+ terminal.resolve();await drain;assert.equal(drained,true);assert.equal(cleared,true);
+});
