@@ -535,6 +535,9 @@ jobs:
       - name: Native maker installed dependency guards (fundless)
         run: node --test packages/e2e/scripts/basicswap-native-maker-session-dependencies.test.mjs
 
+      - name: Native follower fixture guards (fundless)
+        run: node --test packages/e2e/scripts/basicswap-native-follower-wallet.test.mjs
+
       # Topological order matters: `tsc -p` emits, so each consumer needs its
       # dependencies' dist/ already populated. `make libs` derives the order from
       # scripts/build-workspaces.mjs so the list cannot drift from the code.
@@ -544,7 +547,9 @@ jobs:
           npm run build -w @smirk/extension
 
       - name: Typecheck workspace
-        run: npm run typecheck --workspaces --if-present
+        run: |
+          npm run typecheck --workspaces --if-present
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/native-follower-wallet.ts
 
       # Explicitly the UNIT suites. `--workspaces --if-present` also picks up
       # @smirk/e2e, whose `test` script is `playwright test`: it needs a browser,

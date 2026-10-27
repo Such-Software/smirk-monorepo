@@ -316,6 +316,37 @@ case uses a fresh browser profile and loopback sources. The retained peer produc
 a real cryptographic claim; chain observations remain synthetic. A passing result
 qualifies source integration, not a packaged wallet or funded mainnet trade.
 
+### Native follower funding regression
+
+`basicswap-native-follower-wallet.mjs` uses two isolated Chromium profiles with
+actual wallet keystores, protocol owners, native recovery and the WOW spend
+ledger. The maker uses a fixture artifact for synthetic chain evidence; the
+taker uses the separately admitted product artifact. Both share one Core source
+cohort. Only the three declared fixture selectors are enabled, and ordinary
+WOW transaction production remains disabled.
+
+The runner checks encrypted recovery-file save and reopen, durable signing and
+submission intent, an ambiguous submission without retry, and cancellation of a
+pending Watch request. It requires the exact artifact hashes embedded in the
+runner and a clean source checkout. Linux execution verifies the Chromium
+namespace and seccomp sandboxes. The loopback-only cases use fresh disposable
+wallets; they do not contact a public chain or move funds.
+
+```sh
+node packages/e2e/scripts/basicswap-native-follower-wallet.mjs \
+  --admission /absolute/path/to/admission.json \
+  --admission-sha256 ADMISSION_SHA256 \
+  --fixture-pkg /absolute/path/to/maker-fixture \
+  --wallet-pkg /absolute/path/to/wow-signing-wallet \
+  --out /absolute/path/to/new-results-directory
+```
+
+A relocated admission is a separate descriptor with retained original evidence
+and unchanged artifact hashes. This regression covers follower funding and
+resource cleanup. It does not qualify settlement, cold recovery, a packaged
+wallet or a funded mainnet trade. Required source CI runs its offline guards
+and checks the fixture types; the artifact-bound browser run is separate.
+
 ### Required before native swaps are enabled
 
 The following release scenarios are planned and are not implemented by the
