@@ -103,7 +103,7 @@ test('actual leader fixture does not fund while preparing recovery and requires 
 
 test('fresh funding configuration projection preserves the reader and admits only the fixed public artifact tuple',async()=>{
  const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
- const config={schema:1,purpose:'synthetic-native-follower-funding',origin:'http://127.0.0.1:9000',clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'5a377b1f507e90cd6e7babd167a05c5d7cfa944f585def8aca15319fbca6260c',productWasmDigest32:ARTIFACT_PINS.productWasm,productGlueDigest32:ARTIFACT_PINS.productJavaScript,walletWasmDigest32:ARTIFACT_PINS.walletWasm};
+ const config={schema:1,purpose:'synthetic-native-follower-funding',origin:'http://127.0.0.1:9000',clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'56f713eacfd985189fa2bd769d9e1c91d471234521e670b3a0f000db0728d224',productWasmDigest32:ARTIFACT_PINS.productWasm,productGlueDigest32:ARTIFACT_PINS.productJavaScript,walletWasmDigest32:ARTIFACT_PINS.walletWasm};
  const actual=activateFundingQualificationSource(source,config),{start,end}=actual.provenance;
  const suffix=source.slice(end);assert.equal(actual.source.slice(0,start)+'null'+actual.source.slice(actual.source.length-suffix.length),source);
  assert.throws(()=>activateFundingQualificationSource(actual.source,config));
