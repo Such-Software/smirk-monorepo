@@ -32,8 +32,10 @@ test('compiled core and WASM share actual popup authority while foreign copies a
   await readFile(wasmPath);
   const directory = await mkdtemp(join(tmpdir(), 'smirk-compiled-authority-'));
   try {
+    // This Grin cohort never opens the optional swap product. Its fixed lazy import stays external.
     const foreign = await build({ absWorkingDir: root, stdin: { contents: "export { WalletKeystore, InMemoryStorage, SmirkApi, createChainProviders, BackendRelayChannel } from '@smirk/core'; export { createProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';",
-      resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', metafile: true });
+      resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', metafile: true,
+      external: ['@smirk/internal/protocol-owner-wasm'] });
     const foreignInputs = compiledInputs(foreign.metafile!.inputs, false);
     assert.throws(() => compiledInputs({ ...foreign.metafile!.inputs,
       [resolve(root, 'packages/core/src/api/client.ts')]: {} }, false));
@@ -114,7 +116,8 @@ try {
 } catch { console.log(JSON.stringify({ok:false,phase})); process.exitCode=1; }
 `;
     const bundled = await build({ absWorkingDir: root, stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true,
-      write: false, format: 'esm', platform: 'node', jsx: 'automatic', jsxImportSource: 'preact', metafile: true });
+      write: false, format: 'esm', platform: 'node', jsx: 'automatic', jsxImportSource: 'preact', metafile: true,
+      external: ['@smirk/internal/protocol-owner-wasm'] });
     const mainInputs = compiledInputs(bundled.metafile!.inputs);
     const path = join(directory, 'compiled-authority.mjs');
     await writeFile(path, bundled.outputFiles[0]!.contents);
