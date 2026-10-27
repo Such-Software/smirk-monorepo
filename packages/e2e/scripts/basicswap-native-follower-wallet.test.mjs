@@ -67,3 +67,13 @@ test('actual leader offer targets stock public discovery accepted by the product
  const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',journal,phase;${js};return leaderOffer`)(recipient,async()=>({createTradeOwnedJournal:async()=>journal,owned_messaging_discovery:()=> '02'+'11'.repeat(32)}),async value=>value,(v)=>assert.ok(v),()=>({}));
  assert.deepEqual(await invoke(),[7]);assert.equal(observed,recipient);
 });
+
+
+test('actual product follower creation uses the stage approval control before recovery configuration',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='followerConnect');assert.ok(node);const controls=[];
+ const child={observe:()=>({validUntil:String(Math.floor(Date.now()/1000)+172800)}),configureRecovery:async()=>{},prepareConnectOnce:async()=>({wire:new Uint8Array([9])})};
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
+ const invoke=new Function('load','approved','check',`let role='follower',follower,phase;${js};return followerConnect`)(async()=>({createInitialActiveOwnedFollower:async()=>child}),async (work,control='protocol-stage-confirm')=>{controls.push(control);return work},value=>assert.ok(value));
+ assert.deepEqual(await invoke([7]),[9]);assert.equal(controls[0],'protocol-stage-confirm');
+});
