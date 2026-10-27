@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -124,4 +124,14 @@ test('actual maker settlement fixture handles fee-quote and settlement approval 
  const events=[],js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const invoke=new Function('awaitOwnerConsent','button','buttonWaitPassword',js+';return approved;')(async(_work,consent)=>consent(new AbortController().signal),async control=>events.push(control),async()=>events.push('password'));
  assert.equal(await invoke(Promise.resolve(7),controls),7);assert.deepEqual(events,['protocol-stage-confirm','password','settlement-approve','password']);
+});
+
+
+test('the genuine fresh maker retains the closed installer branch while the follower projects its ordinary installer',async()=>{
+ const path='packages/core/src/payments/utxo-spend-ledger.ts',source=await readFile(new URL('../../../'+path,import.meta.url),'utf8');
+ const maker=projectFixtureRoleSource('leader',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED'),follower=projectFixtureRoleSource('follower',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED');
+ assert.equal(maker.source,source);assert.equal(maker.provenance.projectedSha256,maker.provenance.sourceSha256);assert.equal(maker.provenance.projection,'retained-closed-for-branded-installation');
+ const flag=text=>{const tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let kind;const walk=n=>{if(ts.isVariableDeclaration(n)&&n.name.getText(tree)==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')kind=n.initializer.kind;ts.forEachChild(n,walk)};walk(tree);return kind};
+ assert.equal(flag(maker.source),ts.SyntaxKind.FalseKeyword);assert.equal(flag(follower.source),ts.SyntaxKind.TrueKeyword);
+ assert.throws(()=>projectFixtureRoleSource('caller',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED'));
 });

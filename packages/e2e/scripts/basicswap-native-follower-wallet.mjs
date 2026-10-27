@@ -49,6 +49,12 @@ export function activateFixtureSource(source,path,name){
  assert.equal(projected.slice(0,start)+'false'+projected.slice(start+4),source);if(path.endsWith('wow-spend-ledger.ts')){let ordinary;const scan=n=>{if(ts.isVariableDeclaration(n)&&n.name.getText(tree)==='WOW_ORDINARY_OPERATION_PRODUCER_ENABLED')ordinary=n.initializer;ts.forEachChild(n,scan)};scan(tree);assert.equal(ordinary?.kind,ts.SyntaxKind.FalseKeyword)}
  return {source:projected,provenance:{path,name,start,end,sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true}};
 }
+/** A fresh branded maker uses the closed installer branch to consume its creation reference. */
+export function projectFixtureRoleSource(role,source,path,name){
+ assert.ok(['leader','follower'].includes(role));const inspected=activateFixtureSource(source,path,name);
+ if(role==='leader'&&name==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')return {source,provenance:{...inspected.provenance,projectedSha256:inspected.provenance.sourceSha256,projection:'retained-closed-for-branded-installation'}};
+ return inspected;
+}
 /** Only the fixed fresh-wallet qualification builder may replace this closed source initializer. */
 export function activateFundingQualificationSource(source,configuration){
  assert.deepEqual(Object.keys(configuration).sort(),['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].sort());assert.equal(configuration.schema,1);assert.equal(configuration.purpose,'synthetic-native-follower-funding');assert.match(configuration.clientSourceCommit40,/^[0-9a-f]{40}$/);const origin=new URL(configuration.origin);assert.equal(origin.protocol,'http:');assert.equal(origin.hostname,'127.0.0.1');assert.ok(origin.port);assert.equal(origin.origin,configuration.origin);
@@ -90,7 +96,7 @@ export async function prepare(options){
      const projected=activateFundingQualificationSource(await readFile(args.path,'utf8'),{schema:1,purpose:'synthetic-native-follower-funding',origin:options.qualificationOrigin,clientSourceCommit40:client,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(art.walletWasm)});
      projections.push({role,...projected.provenance});return {contents:projected.source,loader:'ts'};
     });
-    builder.onLoad({filter:/(protocol-owner\.tsx|utxo-spend-ledger\.ts|wow-spend-ledger\.ts)$/},async args=>{const relative=args.path.slice(ROOT.length+1),name=relative.endsWith('protocol-owner.tsx')?'INITIAL_ACTIVE_FOLLOWER_ENABLED':relative.endsWith('utxo-spend-ledger.ts')?'LTC_SPEND_LEDGER_INSTALLATION_ENABLED':'WOW_SPEND_LEDGER_INSTALLATION_ENABLED';const projected=activateFixtureSource(await readFile(args.path,'utf8'),relative,name);projections.push({role,...projected.provenance});return {contents:projected.source,loader:relative.endsWith('tsx')?'tsx':'ts'}});
+    builder.onLoad({filter:/(protocol-owner\.tsx|utxo-spend-ledger\.ts|wow-spend-ledger\.ts)$/},async args=>{const relative=args.path.slice(ROOT.length+1),name=relative.endsWith('protocol-owner.tsx')?'INITIAL_ACTIVE_FOLLOWER_ENABLED':relative.endsWith('utxo-spend-ledger.ts')?'LTC_SPEND_LEDGER_INSTALLATION_ENABLED':'WOW_SPEND_LEDGER_INSTALLATION_ENABLED';const projected=projectFixtureRoleSource(role,await readFile(args.path,'utf8'),relative,name);projections.push({role,...projected.provenance});return {contents:projected.source,loader:relative.endsWith('tsx')?'tsx':'ts'}});
     builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>role==='leader'?{path:'leader-native',namespace:'admitted'}:{path:join(ROOT,'packages/extension/src/popup/native-swap-product-loader.ts')});
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'config',namespace:'admitted'}));
     builder.onResolve({filter:/^qualified-product$/},()=>({path:'product-native',namespace:'admitted'}));
