@@ -55,3 +55,9 @@ test('expired cached frames never reach the relay publisher',async()=>{const f=f
 test('close owns a late signing result and suppresses its exposure',async()=>{const f=fixture();await ready(f);await backup(f);const gate=f.holdDeposit();const preparing=f.coordinator.prepareDeposit();await new Promise<void>(yes=>setImmediate(yes));let ended=false;const close=f.coordinator.close().then(()=>{ended=true;});await new Promise<void>(yes=>setImmediate(yes));assert.equal(ended,false);gate.resolve();await assert.rejects(preparing);await close;assert.equal(f.coordinator.view().signedDeposit,null);assert.equal(f.calls.postDeposit,undefined);});
 test('listener acquisition during wallet revocation is retained and drained',async()=>{const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.listenHook(()=>f.abort.abort());assert.throws(()=>f.coordinator.listen());await f.coordinator.close();assert.ok(f.calls.listenerClose);assert.equal(f.coordinator.view().phase,'closed');});
 test('a reentrant presentation close cannot start the queued native producer',async()=>{const f=fixture();f.coordinator.subscribe(view=>{if(view.busy)void f.coordinator.close();});await assert.rejects(f.coordinator.prepareConnect());await f.coordinator.close();assert.equal(f.calls.connect,undefined);});
+
+test('unreadable file health stays unknown and cannot authorize a deposit',async()=>{
+ const f=fixture();await ready(f);await backup(f);const original=f.owner.recoveryBackupFileView;
+ f.owner.recoveryBackupFileView=()=>{throw Error('File health unavailable');};assert.equal(f.coordinator.view().backupFile.phase,'unknown');
+ assert.throws(()=>f.coordinator.prepareDeposit());assert.equal(f.calls.signDeposit,undefined);f.owner.recoveryBackupFileView=original;await f.coordinator.close();
+});

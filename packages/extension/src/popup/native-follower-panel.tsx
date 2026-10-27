@@ -12,7 +12,7 @@ export interface NativeFollowerPanelProps {
   readonly onSettings:()=>void;readonly onUnlock:()=>void;readonly onPersistent:()=>void;
 }
 const labels:Record<string,string>={selected:'Offer selected','connect-prepared':'Connection prepared','awaiting-ack':'Waiting for the maker',
- 'ack-accepted':'Maker acknowledged','bid-prepared':'Bid prepared','awaiting-accept':'Waiting for the acceptance',
+ 'ack-accepted':'Maker reply accepted','bid-prepared':'Swap request ready','awaiting-accept':'Waiting for the acceptance',
  'msg3-prepared':'Refund path prepared','awaiting-msg4':'Waiting for the funded Litecoin lock','lock-retained':'Litecoin lock verified',
  'recovery-ready':'Recovery checkpoint ready','deposit-signed':'WOW deposit signed','deposit-submitted':'WOW deposit submitted','deposit-unknown':'WOW deposit outcome unknown',
  'deposit-observed':'WOW deposit verified','claim-ready':'Litecoin claim prepared','swipe-ready':'Litecoin recovery prepared',
@@ -55,16 +55,16 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    <h3>{labels[taker.phase]??'Swap progress'}</h3>
    <p>The wallet must remain open to monitor deadlines. Closing this session stops its live monitor; retain the verified recovery file.</p>
    {taker.foregroundSuspended&&<Button testid="native-taker-resume" disabled={busy||closed} onClick={()=>{if(!busy&&!closed)props.onAction('resume');}}>Resume swap</Button>}
-   {phase==='selected'&&action('prepare-connect','Prepare connection')}
-   {phase==='connect-prepared'&&action('publish-connect','Send connection')}
-   {phase==='awaiting-ack'&&<>{action('publish-connect','Resend cached connection')}{taker.acks.map(ack=><div key={ack.digest32}>{action('accept-ack','Verify and accept acknowledgement',true,ack.digest32)}</div>)}</>}
-   {phase==='ack-accepted'&&action('prepare-bid','Prepare bid and proof messages')}
-   {phase==='bid-prepared'&&action('publish-bid','Send bid')}
-   {phase==='awaiting-accept'&&<>{action('publish-bid','Resend cached bid')}{taker.accepts.map(group=><article key={group.parentId28}><p>Acceptance: {group.state}; {group.splitSequences.length}/4 proof parts.</p>
-    {action('verify-accept','Verify complete acceptance',group.state==='complete-unverified',group.parentId28)}
-    {action('prepare-msg3','Prepare refund path',group.state==='verified',group.parentId28)}</article>)}</>}
-   {phase==='msg3-prepared'&&action('publish-msg3','Send refund response')}
-   {phase==='awaiting-msg4'&&<>{action('publish-msg3','Resend cached refund response')}{taker.messages.filter(row=>row.stage==='lock').map(row=><div key={row.digest32}>{action('retain-lock','Verify maker lock and confirmations',true,row.digest32)}</div>)}</>}
+   {phase==='selected'&&action('prepare-connect','Start swap')}
+   {phase==='connect-prepared'&&action('publish-connect','Send swap request')}
+   {phase==='awaiting-ack'&&<>{action('publish-connect','Resend cached connection')}{taker.acks.map(ack=><div key={ack.digest32}>{action('accept-ack','Accept maker reply',true,ack.digest32)}</div>)}</>}
+   {phase==='ack-accepted'&&action('prepare-bid','Review swap terms')}
+   {phase==='bid-prepared'&&action('publish-bid','Send signed offer')}
+   {phase==='awaiting-accept'&&<>{action('publish-bid','Resend cached bid')}{taker.accepts.map(group=><article key={group.parentId28}><p>{group.state==='verified'?'Maker terms verified':group.state==='incomplete'?'Waiting for the complete maker response':group.state==='conflict'?'Conflicting maker responses':'Maker response ready for verification'}.</p><details><summary>Technical details</summary><p>{group.splitSequences.length}/4 proof parts. State: {group.state}.</p></details>
+    {action('verify-accept','Verify maker terms',group.state==='complete-unverified',group.parentId28)}
+    {action('prepare-msg3','Secure refund path',group.state==='verified',group.parentId28)}</article>)}</>}
+   {phase==='msg3-prepared'&&action('publish-msg3','Send refund confirmation')}
+   {phase==='awaiting-msg4'&&<>{action('publish-msg3','Resend cached refund response')}{taker.messages.filter(row=>row.stage==='lock').map(row=><div key={row.digest32}>{action('retain-lock','Verify maker payment',true,row.digest32)}</div>)}</>}
    {mayListen&&<div>{action('listen','Listen for maker, 30 seconds',!taker.listening)}{action('stop-listening','Stop listening',taker.listening)}</div>}
    {phase==='lock-retained'&&action('prepare-recovery','Prepare recovery checkpoint')}
    {phase==='recovery-ready'&&<p>Save, reopen and verify the recovery file before signing the WOW deposit.</p>}
