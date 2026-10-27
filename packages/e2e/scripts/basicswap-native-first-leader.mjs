@@ -540,6 +540,7 @@ async function trustedEconomicAction(state,action,transaction){
 /** Exact original case only. Every effect still requires its native grant and trusted wallet approval. */
 export async function continueFirstNativeLeaderFunded(ref){
  const state=cases.get(ref);need(state&&!state.closed&&!state.failed&&state.saved.recovery&&!state.readyClaimed&&!state.fundedClaimed,'arguments');
+ need(state.saved.policy.backend.dialect==='namespaced','policy-unavailable');
  state.fundedClaimed=true;
  try{
   await continueFirstNativeLeaderReady(ref);need(state.readyCompleted&&!state.closed&&!state.failed&&cases.get(ref)===state,'canceled');
