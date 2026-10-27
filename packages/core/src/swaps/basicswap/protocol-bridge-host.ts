@@ -2343,7 +2343,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
         ||canonicalJson(nativeFollowerRecoveryMetadata(followerJson(native.metadata())))!==canonicalJson(metadata))throw refused();
     }finally{currentArchive.checkpoint.fill(0);}
     retained.recovery={original,host,native,base:metadata,...(metadata.signedDeposit?{signed:metadata.signedDeposit.wireDigest32}:{}),busy:false};
-    economicTerms(original);return Object.freeze({host,metadata,close});
+    economicTerms(original);return Object.freeze({host:hosts[1]!,metadata,close});
   }catch(primary){try{await close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Follower restoration and retirement failed');}throw primary;}
   finally{root.fill(0);restoredFollowerClaims.delete(capability);}
 }

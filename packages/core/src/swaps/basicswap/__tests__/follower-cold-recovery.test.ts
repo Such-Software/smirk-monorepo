@@ -11,7 +11,7 @@ import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success'){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=new Set(['restoreFollowerRecovery','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms']);
+ const names=new Set(['restoreFollowerRecovery','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
  const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='restoredFollowerClaims'));
  const transform:ts.TransformerFactory<ts.SourceFile>=context=>root=>ts.visitNode(root,function visit(node):ts.VisitResult<ts.Node>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(node.arguments.length,1);assert.ok(ts.isStringLiteral(node.arguments[0]!));assert.equal(node.arguments[0]!.text,'@smirk/internal/protocol-owner-wasm');return ts.factory.createCallExpression(ts.factory.createIdentifier('__fixedNativeModule'),undefined,[]);}return ts.visitEachChild(node,visit,context);
@@ -45,13 +45,15 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
- api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery};')(...Object.values(deps));
+ api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction};')(...Object.values(deps));
  return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,counts:()=>({closes,frees,authenticated,opened,called}),archive:new Uint8Array(40),get claim(){return claimed;}};
 }
 test('fresh authenticated restore fences three stores and cannot recreate original funding custody',async()=>{
  const f=await model();const value=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
  assert.equal(f.states.length,3);assert.equal(new Set(f.states.map(v=>bytesToHex(v.namespace))).size,3);
  assert.throws(()=>f.api.actualRecovery(value.host));assert.equal(f.counts().authenticated,1);
+ const recovered=f.api.economicRecoveryForAction(value.host);assert.equal(recovered.host,f.claim.recoveryHost);
+ assert.equal(recovered.native.metadata(),JSON.stringify(value.metadata));
  const close=value.close();assert.equal(value.close(),close);await close;
  assert.equal(f.drained.length,3);assert.equal(f.counts().closes,1);assert.equal(f.counts().frees,1);
  assert.ok(f.transfers.every(v=>v.every(n=>n===0)));
