@@ -58,8 +58,19 @@ export interface WowSpendObservation {
   readonly keyImages: readonly string[];
 }
 export type WowSpendPhase = 'Reserved' | 'PreparingStarted' | 'Prepared' | 'SigningStarted' | 'Signed' | 'ReleasedBeforePreparation';
+/** Authenticated requirement data only, never an initial funding or recovery grant. */
+export interface WowFollowerPurpose {
+  readonly schema: 1; readonly bindingDigest32: string; readonly targetDigest32: string;
+  readonly recoveryPolicyDigest32: string; readonly baseCapsuleDigest32: string; readonly queryDigest32: string;
+}
+export function validateWowFollowerPurpose(value: unknown): WowFollowerPurpose {
+  const v = object(value, ['schema', 'bindingDigest32', 'targetDigest32', 'recoveryPolicyDigest32', 'baseCapsuleDigest32', 'queryDigest32']);
+  if (v.schema !== 1) return wowLedgerFail('follower_purpose');
+  return { schema: 1, bindingDigest32: hash(v.bindingDigest32), targetDigest32: hash(v.targetDigest32),
+    recoveryPolicyDigest32: hash(v.recoveryPolicyDigest32), baseCapsuleDigest32: hash(v.baseCapsuleDigest32), queryDigest32: hash(v.queryDigest32) };
+}
 export interface WowSpendRecord {
-  readonly id32: string; readonly kind: 'OrdinaryWow'; readonly phase: WowSpendPhase;
+  readonly id32: string; readonly kind: 'OrdinaryWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly phase: WowSpendPhase;
   readonly plan: WowSpendPlan; readonly planDigest32: string; readonly authorityHistory: readonly WowRoutingAuthority[];
   readonly preparation: WowSpendPreparation | null; readonly signed: WowSignedIntent | null; readonly observation: WowSpendObservation | null;
 }
@@ -163,8 +174,11 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
   const revision = uint(v.revision, Number.MAX_SAFE_INTEGER, true);
   let privateBytes = 0;
   const operations = array(v.operations, WOW_LEDGER_MAX_OPERATIONS).map(raw => {
-    const row = object(raw, ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation']);
-    if (row.kind !== 'OrdinaryWow' || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'].includes(row.phase))
+    const kind = raw && typeof raw === 'object' ? Object.getOwnPropertyDescriptor(raw, 'kind')?.value : undefined;
+    const fields = ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation'];
+    const row = object(raw, kind === 'FollowerWow' ? [...fields, 'purpose'] : fields);
+    const purpose = kind === 'FollowerWow' ? validateWowFollowerPurpose(row.purpose) : undefined;
+    if (!['OrdinaryWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'].includes(row.phase))
       return wowLedgerFail('operation_scope');
     const plan = validateWowSpendPlan(row.plan), planDigest32 = hash(row.planDigest32);
     if (wowSpendPlanDigest(plan) !== planDigest32) return wowLedgerFail('plan_digest');
@@ -209,7 +223,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
         return wowLedgerFail('observation_binding');
       observation = { kind: o.kind as WowSpendObservation['kind'], transaction32: hash(o.transaction32), sourceAnchor32: hash(o.sourceAnchor32), keyImages };
     }
-    return { id32: hash(row.id32), kind: 'OrdinaryWow' as const, phase: row.phase as WowSpendPhase, plan, planDigest32,
+    return { id32: hash(row.id32), kind: row.kind as WowSpendRecord['kind'], ...(purpose ? { purpose } : {}), phase: row.phase as WowSpendPhase, plan, planDigest32,
       authorityHistory: history, preparation, signed, observation };
   });
   if (new Set(operations.map(row => row.id32)).size !== operations.length) return wowLedgerFail('duplicate_operation');
@@ -290,6 +304,8 @@ export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPha
 
 /** Exact Signed bytes and immutable attempt prefixes survive every later ledger revision. */
 export function assertWowBroadcastTransition(before: WowSpendRecord, after: WowSpendRecord): void {
+  // Every phase preserves purpose. Native recipe context does not itself commit this data.
+  if (before.kind !== after.kind || canonicalJson(before.purpose ?? null) !== canonicalJson(after.purpose ?? null)) return wowLedgerFail('follower_purpose_changed');
   const previous = before.signed, next = after.signed;
   if (!previous) { if (next?.attempts.length) wowLedgerFail('attempt_transition'); return; }
   if (!next || canonicalJson({ ...previous, attempts: [] }) !== canonicalJson({ ...next, attempts: [] })) return wowLedgerFail('signed_transition');

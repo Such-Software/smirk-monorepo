@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
 import { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowLedgerNamespace, wowSpendPlanDigest, wowSpendPreparationDigest,
-  assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
+  type WowFollowerPurpose, assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
   type WowSpendPlan, type WowSpendRecord, type WalletWowLedgerSnapshot } from '../wow-spend-ledger-record';
 const bytes = (value: string) => new TextEncoder().encode(value), h = (value: string) => wowLedgerDigest(bytes(value));
 function fixture() {
@@ -106,4 +106,25 @@ test('broadcast intent belongs to exact cached wire and retained authority; term
   }
   const foreign = { ...intent, signed: { ...intent.signed!, attempts: [{ ...attempt, authority: { ...attempt.authority, session32: h('foreign') } }] } };
   assert.throws(() => validateWowLedgerSnapshot({ ...snapshot, operations: [foreign] }, snapshot.namespace));
+});
+
+
+test('FollowerWow requires immutable purpose through every persisted phase without changing legacy rows', () => {
+  const { snapshot, row } = fixture();
+  const purpose:WowFollowerPurpose={schema:1,bindingDigest32:h('binding'),targetDigest32:h('target'),recoveryPolicyDigest32:h('policy'),baseCapsuleDigest32:h('capsule'),queryDigest32:h('query')};
+  const follower:WowSpendRecord={...row,kind:'FollowerWow',purpose};
+  const read=validateWowLedgerSnapshot({...snapshot,operations:[follower]},snapshot.namespace).operations[0]!;
+  assert.deepEqual(read.purpose,purpose);assert.equal(read.kind,'FollowerWow');
+  assert.equal(Object.hasOwn(validateWowLedgerSnapshot({...snapshot,operations:[row]},snapshot.namespace).operations[0]!,'purpose'),false);
+  for(const changed of [{...follower,purpose:undefined},{...follower,kind:'OrdinaryWow'},{...follower,purpose:{...purpose,schema:2}}, {...row,purpose}])
+    assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[changed]},snapshot.namespace));
+  let touched=false;const hostile={...follower};Object.defineProperty(hostile,'kind',{get(){touched=true;throw new Error('synthetic accessor');}});
+  assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[hostile]},snapshot.namespace));assert.equal(touched,false);
+  for(const phase of ['Reserved','PreparingStarted','Prepared','SigningStarted','Signed','ReleasedBeforePreparation'] as const){
+    const before={...follower,phase};assertWowBroadcastTransition(before,{...before,authorityHistory:[...before.authorityHistory,{...before.authorityHistory[0]!,reservationRevision:2}]});
+    for(const after of [{...before,kind:'OrdinaryWow' as const,purpose:undefined},{...before,purpose:undefined},{...before,purpose:{...purpose,queryDigest32:h('replacement query')}}, {...before,purpose:{...purpose,bindingDigest32:h('replacement binding')}}])
+      assert.throws(()=>assertWowBroadcastTransition(before,after));
+  }
+  const started=transitionWowSpendRecord(follower,'PreparingStarted');assert.deepEqual(started.purpose,purpose);assert.equal(started.kind,'FollowerWow');
+  assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[row,{...row,kind:'FollowerWow',purpose}]},snapshot.namespace));
 });

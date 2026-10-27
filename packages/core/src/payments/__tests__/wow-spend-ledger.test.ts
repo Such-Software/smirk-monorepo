@@ -499,13 +499,14 @@ async function cachedBroadcastModel() {
   const session = { snapshot: state, provider: {}, signal: controller.signal, deadline: Date.now() + 30000, monotonicDeadline: performance.now() + 30000,
     tasks: new Set<Promise<void>>(), current() { if (!current) throw new WowLedgerRefusal('admission_revoked'); },
     authority(revision: number) { return { ...base.authorityHistory[0]!, reservationRevision: revision }; },
-    broadcast: async function(wire: string, options: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number }) {
+    broadcast: async function(wire: string, options: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number; trackTerminal(value: Promise<void>): void }) {
       assert.equal(this, session.provider); assert.equal(wire, row.signed!.wireHex); options.assertCurrent();
       assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 10000); assert.equal(options.maxResponseBytes, 4096);
-      events.push('post'); return { data: { success: true, status: 'OK' } };
+      options.trackTerminal(Promise.resolve()); events.push('post'); return { data: { success: true, status: 'OK' } };
     } };
   const persist = async (_session: unknown, next: WowSpendRecord) => { assertWowBroadcastTransition(row, next); row = next; state.revision++; events.push(next.signed!.attempts.at(-1)!.state); };
   const dependencies = { operationRow: (_session: unknown, value: unknown) => { assert.equal(value, ref); return row; }, validateCachedSigned: () => { events.push('validate'); },
+    ownWowBoundedIo: await c1Private('ownWowBoundedIo', { WowLedgerRefusal }), followerRow: await c1Private('followerRow', {}),
     appendWowBroadcastIntent, settleWowBroadcastIntent, randomId: () => h('fixed attempt'), persistOperationRow: persist,
     fail: (cause: string) => { throw new WowLedgerRefusal(cause); }, signedBroadcastSummary: await c1Private('signedBroadcastSummary', { fail: (cause: string) => { throw new WowLedgerRefusal(cause); } }) };
   return { session, ref, events, dependencies, row: () => row, revoke: () => { current = false; controller.abort(); } };
@@ -520,12 +521,12 @@ test('actual cached broadcast body waits durable intent, submits only exact wire
 });
 test('actual cached broadcast treats noncanonical acknowledgements as unknown and retains intent on post failure', async () => {
   for (const response of [{ data: { success: true, status: 'MAYBE' } }, { data: { success: false, status: 'OK' } }, { error: 'synthetic failure', data: { success: true, status: 'OK' } }, {}]) {
-    const f = await cachedBroadcastModel(); f.session.broadcast = async () => response as never;
+    const f = await cachedBroadcastModel(); f.session.broadcast = async (_wire, options) => { options.trackTerminal(Promise.resolve()); return response as never; };
     const run = await c1Private('broadcastCachedSigned', f.dependencies), out = await run(f.session, f.ref) as { state: string };
     assert.equal(out.state, 'unknown'); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'unknown');
   }
   for (const primary of [undefined, false, new WowLedgerRefusal('synthetic transport')]) {
-    const f = await cachedBroadcastModel(); f.session.broadcast = async () => { throw primary; };
+    const f = await cachedBroadcastModel(); f.session.broadcast = async (_wire, options) => { options.trackTerminal(Promise.resolve()); throw primary; };
     const run = await c1Private('broadcastCachedSigned', f.dependencies); let caught = false;
     try { await run(f.session, f.ref); } catch (error) { caught = true; assert.equal(error, primary); }
     assert.ok(caught); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
@@ -540,7 +541,7 @@ test('actual broadcast retains transport terminal and first primary with indepen
   const pending = (run(f.session, f.ref) as Promise<unknown>).finally(() => { settled = true; });
   await new Promise(yes => setImmediate(yes)); assert.equal(settled, false); assert.equal(f.session.tasks.size, 1);
   terminal.resolve(); await assert.rejects(pending, error => { assert.ok(error instanceof AggregateError); assert.deepEqual(error.errors, [primary, cleanup]); return true; });
-  assert.equal(f.session.tasks.size, 0); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
+  assert.ok(f.session.tasks.size > 0, 'rejected terminal cannot prove clean ownership retirement'); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
 });
 test('revocation before dispatch and post-ack persistence failure never expose durable submitted', async () => {
   const f = await cachedBroadcastModel(), real = f.dependencies.persistOperationRow;
@@ -556,7 +557,7 @@ test('revocation before dispatch and post-ack persistence failure never expose d
 
 test('actual reconcile body converges recovered intent locally and never calls transport', async () => {
   const f = await cachedBroadcastModel(), terminal = new Error('synthetic lost acknowledgement');
-  f.session.broadcast = async () => { throw terminal; };
+  f.session.broadcast = async (_wire, options) => { options.trackTerminal(Promise.resolve()); throw terminal; };
   const send = await c1Private('broadcastCachedSigned', f.dependencies); await assert.rejects(send(f.session, f.ref) as Promise<unknown>, error => error === terminal);
   f.session.broadcast = async () => { throw new Error('reconcile must not send'); };
   const reconcile = await c1Private('reconcileCachedSigned', f.dependencies);
@@ -567,7 +568,7 @@ test('actual queue serializes cached send, close retains it and a failed task ne
   const f = await cachedBroadcastModel(), response = broadcastDeferred(); let closed = false, retired = false;
   const owner = Object.assign(f.session, { busy: false, poisoned: false, admission: { close() { closed = true; return Promise.resolve().then(async () => { await Promise.allSettled([...f.session.tasks]); retired = true; }); } } });
   const queue = await c1Private('queueOperation', { WowLedgerRefusal }), send = await c1Private('broadcastCachedSigned', f.dependencies);
-  f.session.broadcast = async () => { await response.promise; throw false; };
+  f.session.broadcast = async (_wire, options) => { options.trackTerminal(response.promise); await response.promise; throw false; };
   const pending = queue(owner, () => send(owner, f.ref)) as Promise<unknown>; await new Promise(yes => setImmediate(yes));
   await assert.rejects(queue(owner, () => { throw new Error('concurrent call'); }) as Promise<unknown>); assert.equal(retired, false);
   response.resolve(); let caught = false;try { await pending; } catch (error) { caught = true; assert.equal(error, false); }
@@ -575,8 +576,8 @@ test('actual queue serializes cached send, close retains it and a failed task ne
 });
 test('actual provider and submit normalizer use only retained wire and fixed bounded options', async () => {
   const f = await cachedBroadcastModel(), calls: Array<{ endpoint: string; body: unknown }> = [];
-  const client = { getWalletApiStyle: () => 'namespaced', async request(endpoint: string, init: { body: string; boundedRead: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number } }) {
-    const read=init.boundedRead;read.assertCurrent();assert.ok(read.timeoutMs <= 10000);assert.equal(read.maxResponseBytes,4096);calls.push({endpoint,body:JSON.parse(init.body)});return {data:{ok:true}};
+  const client = { getWalletApiStyle: () => 'namespaced', async request(endpoint: string, init: { body: string; boundedRead: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number; trackTerminal(value: Promise<void>): void } }) {
+    const read=init.boundedRead;read.trackTerminal(Promise.resolve());read.assertCurrent();assert.ok(read.timeoutMs <= 10000);assert.equal(read.maxResponseBytes,4096);calls.push({endpoint,body:JSON.parse(init.body)});return {data:{ok:true}};
   } };
   const methods = createWalletLwsMethods(client as never), provider = new SmirkLwsProvider('wow', { submitLwsTx: methods.submitLwsTx } as never);
   f.session.provider = provider;f.session.broadcast = provider.broadcast;
@@ -613,7 +614,7 @@ test('actual intent persistence body holds POST behind both CAS and exact readba
   const persist=await c1Private('persistOperationSnapshot',{validateWowLedgerSnapshot:(value:unknown)=>value,assertWowBroadcastTransition,
     qualificationWallets:new WeakMap(),qualificationBoundary:()=>{},equalEnvelope:(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b),canonicalJson,
     fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
-  const actualPersistRow=await c1Private('persistOperationRow',{persistOperationSnapshot:persist});
+  const actualPersistRow=await c1Private('persistOperationRow',{persistOperationSnapshot:persist,followerRow:await c1Private('followerRow',{})});
   const run=await c1Private('broadcastCachedSigned',{...f.dependencies,operationRow:()=>owner.snapshot.operations[0],persistOperationRow:actualPersistRow});
   const pending=run(owner,f.ref) as Promise<unknown>;await new Promise(yes=>setImmediate(yes));assert.ok(f.events.includes('cas'));assert.ok(!f.events.includes('post'));
   cas.resolve();await new Promise(yes=>setImmediate(yes));assert.ok(f.events.includes('readback'));assert.ok(!f.events.includes('post'));
@@ -623,7 +624,7 @@ test('actual intent persistence body holds POST behind both CAS and exact readba
 
 test('fixed broadcast timeout clamps original lifetime and unqualified flat acknowledgement remains unknown', async () => {
   const f = await cachedBroadcastModel(); f.session.deadline=Date.now()+30000;f.session.monotonicDeadline=performance.now()+250;
-  f.session.broadcast=async (_wire,options)=>{assert.ok(options.timeoutMs>0&&options.timeoutMs<=250);return {data:{success:true,status:'OK'}};};
+  f.session.broadcast=async (_wire,options)=>{options.trackTerminal(Promise.resolve());assert.ok(options.timeoutMs>0&&options.timeoutMs<=250);return {data:{success:true,status:'OK'}};};
   const send=await c1Private('broadcastCachedSigned',f.dependencies);await send(f.session,f.ref);
   const g=await cachedBroadcastModel();g.session.deadline=Date.now()-1;
   const expired=await c1Private('broadcastCachedSigned',g.dependencies);await assert.rejects(expired(g.session,g.ref) as Promise<unknown>);assert.ok(!g.events.includes('post'));
