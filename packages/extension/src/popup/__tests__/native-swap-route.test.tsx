@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
 import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core';
 import { StateProvider } from '@smirk/ui';
 import { NativeSwapRoute, type NativeSwapRouteProps } from '../routes/native-swap';
@@ -13,12 +14,12 @@ function input(el: MiniElement, value: string) {
  const event={type:'input',currentTarget:el,target:el,defaultPrevented:false,preventDefault(){},stopPropagation(){}};
  for(const listener of el.listeners.get('input')??[]) listener.call(el,event);
 }
-const flush = () => new Promise(resolve => setTimeout(resolve, 50));
+const flush = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
 let root: MiniElement, restore: () => void, store: SessionStateStore, router: RouteController;
 const hash = (n: number) => n.toString(16).padStart(64, '0');
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
-const show = (props: NativeSwapRouteProps) => render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element);
+const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
  const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;

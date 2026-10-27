@@ -49,7 +49,14 @@ test('canceled connection never sends and cleanup waits for actual late close',a
   let retired=false;const closing=relay.close().then(()=>{retired=true;});assert.equal((await publishing).outcome,'unknown');await tick();assert.equal(retired,false);Socket.all[0]!.open();assert.equal(Socket.all[0]!.sent.length,0);Socket.all[0]!.finishClose();await closing;assert.equal(retired,true);
 });
 test('physical open after actual signed expiry refuses broadcast',async t=>{
-  fake(t);Socket.automaticOpen=false;const s=scope(),relay=new NativeMakerRelay(s.value,['wss://relay.example']),expiration=Math.floor(Date.now()/1000)+1;const publishing=relay.publish(wire(event(expiration)));await tick();await delay(Math.max(1,expiration*1000-Date.now()+20));Socket.all[0]!.open();assert.equal((await publishing).outcome,'unknown');assert.equal(Socket.all[0]!.sent.length,0);await relay.close();
+  fake(t);let now=Date.now();t.mock.method(Date,'now',()=>now);
+  const {register}=await import('tsx/esm/api'),loader=register({namespace:'native-relay-expiry-clock'});t.after(async()=>{await loader.unregister();});
+  const {NativeMakerRelay:ClockRelay}=await loader.import(new URL('../native-maker-relay.ts',import.meta.url).href,import.meta.url);
+  Socket.automaticOpen=false;const s=scope(),relay=new ClockRelay(s.value,['wss://relay.example']),expiration=Math.floor(now/1000)+1;
+  try{
+    const publishing=relay.publish(wire(event(expiration)));await tick();assert.equal(Socket.all.length,1);
+    now=expiration*1000;Socket.all[0]!.open();assert.equal((await publishing).outcome,'unknown');assert.equal(Socket.all[0]!.sent.length,0);
+  }finally{await relay.close();await Promise.all(s.terminals);}
 });
 test('listener verifies event scope but leaves payload deduplication to native authentication',async t=>{
   fake(t);const s=scope(),relay=new NativeMakerRelay(s.value,['wss://relay.example']),original=event(),received:Uint8Array[]=[];const listener=relay.listen(message=>received.push(message.wire),30,original.pubkey);await tick();const socket=Socket.all[0]!,request=JSON.parse(socket.sent[0]!);assert.equal(request[0],'REQ');assert.deepEqual(request[2].authors,[original.pubkey]);assert(!Object.hasOwn(request[2],'#p'));
