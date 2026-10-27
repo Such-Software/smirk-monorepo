@@ -207,7 +207,8 @@ export function admit(args, env = process.env) {
   return { ...(diagnostic?{diagnostic:true}:{}),...(diagnosticBid?{diagnosticBid:true}:{}),...(diagnosticStorage?{diagnosticStorage:true}:{}),pkg: resolve(args[1]), walletPkg: resolve(args[3]), browsers: ['chromium','firefox'],...(leaderPreparation?{leaderPreparation:true}:{}),...(tradeLifetime?{tradeLifetime:true}:{}),...(continuation?{continuation:true}:{}),...(recovery?{recovery:true}:{}),...(peerReference?{python:resolve(args[6]),reference:resolve(args[8])}:{}),...(messaging?{messaging:true,python:resolve(args[6]),reference:resolve(args[8]),nativeBinary:resolve(args[10])}:{}) };
 }
 const childEngineFlag='--owned-continuation-engine';
-const ordinaryContinuation=options=>options.continuation===true&&!options.recovery&&!options.diagnostic;
+// A real recovery expiry wait consumes only its own engine's supervisor budget.
+const enginePartitionRequired=options=>options.continuation===true&&!options.diagnostic;
 function childSelectionRefusal(cause){
   const error=new Error('Internal continuation engine selection refused: '+cause+'.');
   ownerFailures.set(error,Object.freeze({kind:'owner-child-selection-refused',cause}));throw error;
@@ -216,15 +217,15 @@ function admitOwnerChild(args,env=process.env){
   if(args.includes(childEngineFlag)){
     if(args[0]!==childEngineFlag||args.filter(value=>value===childEngineFlag).length!==1||!['chromium','firefox'].includes(args[1]))return childSelectionRefusal('invalid-selector');
     const options=admit(args.slice(2),env);
-    if(!ordinaryContinuation(options))return childSelectionRefusal('incompatible-mode');
+    if(!enginePartitionRequired(options))return childSelectionRefusal('incompatible-mode');
     return {...options,browsers:[args[1]]};
   }
   const options=admit(args,env);
-  if(ordinaryContinuation(options))return childSelectionRefusal('partition-required');
+  if(enginePartitionRequired(options))return childSelectionRefusal('partition-required');
   return options;
 }
 function ownerChildInvocations(args,options){
-  const engines=ordinaryContinuation(options)?['chromium','firefox']:[null];
+  const engines=enginePartitionRequired(options)?['chromium','firefox']:[null];
   return Object.freeze(engines.map(engine=>Object.freeze({job:Object.freeze({
     id:'native-platform-owned-journal'+(engine?'-'+engine:''),command:process.execPath,
     args:Object.freeze([fileURLToPath(import.meta.url),'--owned-browser-child',...(engine?[childEngineFlag,engine]:[]),...args]),

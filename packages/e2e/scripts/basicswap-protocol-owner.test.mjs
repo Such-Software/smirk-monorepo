@@ -841,12 +841,17 @@ test('throwing observer cannot replace falsy primary or skip joined close and is
 });
 
 const ordinaryArgs=()=>['--pkg','/fixture','--wallet-pkg','/wallet','--leader-continuation','--python','/python','--reference','/reference'];
+const recoveryArgs=()=>['--pkg','/fixture','--wallet-pkg','/wallet','--prepared-recovery'];
 const engineFlag='--owned-continuation-engine';
 test('internal child engine admission is closed before artifacts and public CLI cannot select engines',async()=>{
  const f=await privatePeerSource();try{
   const args=ordinaryArgs();
-  for(const value of [[engineFlag,'other',...args],[engineFlag],[engineFlag,'firefox'],[engineFlag,'firefox',...args,engineFlag,'chromium'],[...args,engineFlag,'firefox'],[engineFlag,'firefox','--pkg','/fixture','--wallet-pkg','/wallet','--prepared-recovery'],[engineFlag,'firefox',...args,'--diagnostic-firefox-complete'],args])assert.throws(()=>f.api.__childOptions(value,{}),safe);
-  for(const value of [[engineFlag,'firefox',...args],[...args,engineFlag,'chromium']])assert.throws(()=>admit(value,{}),safe);
+  for(const value of [[engineFlag,'other',...args],[engineFlag],[engineFlag,'firefox'],[engineFlag,'firefox',...args,engineFlag,'chromium'],[...args,engineFlag,'firefox'],[engineFlag,'firefox',...args,'--diagnostic-firefox-complete'],args])assert.throws(()=>f.api.__childOptions(value,{}),safe);
+  for(const complete of [args,recoveryArgs()]){
+   for(const value of [[engineFlag,'firefox',...complete],[...complete,engineFlag,'chromium']])assert.throws(()=>admit(value,{}),safe);
+   assert.throws(()=>f.api.__childOptions(complete,{}),safe);
+   for(const engine of ['chromium','firefox'])assert.deepEqual(f.api.__childOptions([engineFlag,engine,...complete],{}).browsers,[engine]);
+  }
   for(const engine of ['chromium','firefox']){
    const selected=f.api.__childOptions([engineFlag,engine,...args],{}),plan=ownerExecutionPlan(selected);assert.deepEqual(plan.browsers,[engine]);assert.equal(plan.caseMs,240000);assert.equal(plan.supervisorMs,720000);assert.equal(plan.diagnosticOnly,false);
   }
@@ -854,43 +859,51 @@ test('internal child engine admission is closed before artifacts and public CLI 
   assert.equal(result.status,1);assert.ok(!result.stderr.includes(canary));assert.equal(result.stdout,'');const refusal=JSON.parse(result.stderr.trim());assert.ok(refusal.cause);
  }finally{await f.close();}
 });
-test('engine child matrix is disjoint and covers all canonical scenarios for both original engines',async()=>{
+test('engine child matrix partitions recovery and continuation across both engines without omissions',async()=>{
  const f=await privatePeerSource();try{
-  const args=ordinaryArgs(),options=admit(args,{}),children=f.api.__childInvocations(args,options),observed=new Set(),expected=new Set();
-  const {continuationScenarios}=await import('./basicswap-protocol-owner.mjs');
-  for(const engine of options.browsers)for(const scenario of continuationScenarios)expected.add(engine+':'+scenario);
-  const actualEngines=[];
-  for(const child of children){
-   assert.equal(child.job.command,process.execPath);assert.equal(child.timeoutMs,720000);assert.ok(Object.isFrozen(child.job.args));
-   const selected=f.api.__childOptions(child.job.args.slice(2),{}),plan=ownerExecutionPlan(selected);actualEngines.push(...plan.browsers);
-   for(const engine of plan.browsers)for(const scenario of plan.scenarios){const key=engine+':'+scenario;assert.equal(observed.has(key),false);observed.add(key);}
+  for(const args of [ordinaryArgs(),recoveryArgs()]){
+   const options=admit(args,{}),parentPlan=ownerExecutionPlan(options),children=f.api.__childInvocations(args,options),observed=new Set(),expected=new Set();
+   for(const engine of options.browsers)for(const scenario of parentPlan.scenarios)expected.add(engine+':'+scenario);
+   const actualEngines=[];
+   for(const child of children){
+    assert.equal(child.job.command,process.execPath);assert.equal(child.timeoutMs,parentPlan.supervisorMs);assert.ok(Object.isFrozen(child.job.args));
+    const selected=f.api.__childOptions(child.job.args.slice(2),{}),plan=ownerExecutionPlan(selected),engine=child.job.args[child.job.args.indexOf(engineFlag)+1];
+    assert.ok(options.browsers.includes(engine),'Every child must select exactly one admitted engine');assert.deepEqual(plan.browsers,[engine]);assert.deepEqual(plan.scenarios,parentPlan.scenarios);assert.equal(plan.caseMs,parentPlan.caseMs);
+    actualEngines.push(...plan.browsers);
+    for(const engine of plan.browsers)for(const scenario of plan.scenarios){const key=engine+':'+scenario;assert.equal(observed.has(key),false);observed.add(key);}
+   }
+   assert.deepEqual(actualEngines,['chromium','firefox']);assert.deepEqual(observed,expected);
+   if(options.recovery)for(const scenario of ['recovery-ready','recovery-pending-readback','recovery-ready-readback','recovery-prepared-readback','recovery-before-ready'])for(const engine of options.browsers)assert.ok(observed.has(engine+':'+scenario),'Every required recovery branch runs in each engine');
+   args[1]='/changed';for(const child of children)assert.equal(child.job.args[child.job.args.indexOf('--pkg')+1],'/fixture');
   }
-  assert.deepEqual(actualEngines,['chromium','firefox']);assert.deepEqual(observed,expected);
-  args[1]='/changed';for(const child of children)assert.equal(child.job.args[child.job.args.indexOf('--pkg')+1],'/fixture');
  }finally{await f.close();}
 });
+
 async function actualParentScheduler(api,run){
  const source=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('runner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const declaration=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='runOwnerChildren');assert.ok(declaration);
  return Function('ownerChildInvocations','runCheck','return ('+declaration.getText(tree)+');')(api.__childInvocations,run);
 }
-test('actual parent scheduling waits first child terminal, then runs the second engine without overlap',async()=>{
+test('actual parent scheduling waits first recovery or continuation child terminal before the second engine',async()=>{
  const f=await privatePeerSource();try{
-  const first=promptDeferred(),second=promptDeferred(),calls=[];const run=await actualParentScheduler(f.api,(job,options)=>{calls.push({job,options});return calls.length===1?first.promise:second.promise;});
-  let done=false;const running=run(ordinaryArgs(),admit(ordinaryArgs(),{})).then(()=>{done=true;});await promptTurn();assert.deepEqual(calls.map(x=>x.job.args[x.job.args.indexOf(engineFlag)+1]),['chromium']);assert.equal(done,false);
-  first.resolve();await promptTurn();assert.deepEqual(calls.map(x=>x.job.args[x.job.args.indexOf(engineFlag)+1]),['chromium','firefox']);assert.equal(done,false);assert.ok(calls.every(x=>x.options.timeoutMs===720000));second.resolve();await running;assert.equal(done,true);
- }finally{await f.close();}
-});
-test('actual parent preserves first falsy refusal and never starts the second engine after failure',async()=>{
- const f=await privatePeerSource();try{
-  for(const primary of [undefined,false,0,null,Error(canary)]){
-   const terminal=promptDeferred();let calls=0,caught=false;const run=await actualParentScheduler(f.api,()=>{calls++;return terminal.promise;});
-   const work=run(ordinaryArgs(),admit(ordinaryArgs(),{})).then(()=>{throw Error('unexpected success');},error=>{caught=true;assert.equal(error,primary);});await promptTurn();assert.equal(caught,false);terminal.reject(primary);await work;assert.equal(caught,true);assert.equal(calls,1);
+  for(const args of [ordinaryArgs(),recoveryArgs()]){
+   const first=promptDeferred(),second=promptDeferred(),calls=[],options=admit(args,{});const run=await actualParentScheduler(f.api,(job,options)=>{calls.push({job,options});return calls.length===1?first.promise:second.promise;});
+   let done=false;const running=run(args,options).then(()=>{done=true;});await promptTurn();assert.deepEqual(calls.map(x=>x.job.args[x.job.args.indexOf(engineFlag)+1]),['chromium']);assert.equal(done,false);
+   first.resolve();await promptTurn();assert.deepEqual(calls.map(x=>x.job.args[x.job.args.indexOf(engineFlag)+1]),['chromium','firefox']);assert.equal(done,false);assert.ok(calls.every(x=>x.options.timeoutMs===ownerExecutionPlan(options).supervisorMs));second.resolve();await running;assert.equal(done,true);
   }
  }finally{await f.close();}
 });
-test('fixed diagnostic and recovery scheduling keep their prior single child and execution plans',async()=>{
+test('actual parent preserves first falsy refusal and never starts another recovery or continuation engine',async()=>{
  const f=await privatePeerSource();try{
-  for(const args of [[...ordinaryArgs(),'--diagnostic-firefox-complete'],['--pkg','/fixture','--wallet-pkg','/wallet','--prepared-recovery'],['--pkg','/fixture','--wallet-pkg','/wallet']]){
+  for(const args of [ordinaryArgs(),recoveryArgs()])for(const primary of [undefined,false,0,null,Error(canary)]){
+   const terminal=promptDeferred();let calls=0,caught=false;const run=await actualParentScheduler(f.api,()=>{calls++;return terminal.promise;});
+   const work=run(args,admit(args,{})).then(()=>{throw Error('unexpected success');},error=>{caught=true;assert.equal(error,primary);});await promptTurn();assert.equal(caught,false);terminal.reject(primary);await work;assert.equal(caught,true);assert.equal(calls,1);
+  }
+ }finally{await f.close();}
+});
+
+test('fixed diagnostic and basic owner scheduling keep their prior single child and execution plans',async()=>{
+ const f=await privatePeerSource();try{
+  for(const args of [[...ordinaryArgs(),'--diagnostic-firefox-complete'],['--pkg','/fixture','--wallet-pkg','/wallet']]){
    const options=admit(args,{}),children=f.api.__childInvocations(args,options),expected=ownerExecutionPlan(options);assert.equal(children[0].job.args.includes(engineFlag),false);
    const child=f.api.__childOptions(children[0].job.args.slice(2),{});assert.deepEqual(ownerExecutionPlan(child),expected);assert.equal(children[0].timeoutMs,expected.supervisorMs);
    let calls=0;const run=await actualParentScheduler(f.api,async()=>{calls++;});await run(args,options);assert.equal(calls,1);
@@ -902,8 +915,8 @@ test('actual main selection uses admitted child engine and creates profile/peer 
  const f=await privatePeerSource();try{
   const text=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('runner.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),main=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='main');
   const first=main.body.statements[0].getText(tree);const select=Function('admitOwnerChild','ownerExecutionPlan','return function(args){'+first+';return {options,execution};}')(f.api.__childOptions,ownerExecutionPlan);
-  for(const engine of ['chromium','firefox']){
-   const selected=select([engineFlag,engine,...ordinaryArgs()]);assert.deepEqual(selected.execution.browsers,[engine]);assert.deepEqual(selected.execution.scenarios,(await import('./basicswap-protocol-owner.mjs')).continuationScenarios);
+  for(const args of [ordinaryArgs(),recoveryArgs()])for(const engine of ['chromium','firefox']){
+   const selected=select([engineFlag,engine,...args]);assert.deepEqual(selected.execution.browsers,[engine]);assert.deepEqual(selected.execution.scenarios,ownerExecutionPlan(admit(args,{})).scenarios);
   }
   const loops=[];function visit(n){if(ts.isForOfStatement(n))loops.push(n);ts.forEachChild(n,visit);}visit(main.body);
   const outer=loops.find(n=>ts.isPropertyAccessExpression(n.expression)&&n.expression.name.text==='browsers'),inner=loops.find(n=>ts.isPropertyAccessExpression(n.expression)&&n.expression.name.text==='scenarios');assert.ok(outer&&inner);
