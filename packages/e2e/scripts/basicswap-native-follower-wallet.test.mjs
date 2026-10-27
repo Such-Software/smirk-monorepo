@@ -87,3 +87,14 @@ test('actual wallet initialization establishes module provenance before construc
  const invoke=new Function('initializeWithArtifactDigest','initialize','load','check','memoryChrome','fetch','generateMnemonicPhrase',`let wallet,role,password,epoch;${js};return initializeRole`)(async bytes=>{assert.equal(bytes,artifact);events.push('tracked')},async()=>events.push('legacy'),async()=>({walletKeystore:{async createWallet(){events.push('custody');throw stop}},storage:{}}),value=>assert.ok(value),()=>{},async()=>({ok:true,arrayBuffer:async()=>artifact}),()=> 'disposable');
  await assert.rejects(invoke({role:'follower',password:'11'.repeat(32),epoch:1}),error=>error===stop);assert.deepEqual(events,['tracked','custody']);
 });
+
+
+test('actual leader fixture does not fund while preparing recovery and requires a separately verified saved file',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const capsule=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='leaderCapsule'),fund=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='leaderFund');assert.ok(capsule&&fund);
+ const calls=node=>{const names=[];const walk=n=>{if(ts.isCallExpression(n)&&ts.isPropertyAccessExpression(n.expression))names.push(n.expression.name.text);ts.forEachChild(n,walk)};walk(node);return names};
+ assert.ok(calls(capsule).includes('registerWowWatch'));assert.ok(!calls(capsule).includes('fundLock'));assert.ok(calls(fund).includes('fundLock'));
+ const runner=await readFile(new URL('./basicswap-native-follower-wallet.mjs',import.meta.url),'utf8'),runnerTree=ts.createSourceFile('runner.mjs',runner,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let ordered=[];
+ const walk=n=>{if(ts.isCallExpression(n)&&n.expression.getText(runnerTree)==='perform'&&ts.isStringLiteral(n.arguments[1]))ordered.push(n.arguments[1].text);else if(ts.isCallExpression(n)&&n.expression.getText(runnerTree)==='savedFile')ordered.push('savedFile');ts.forEachChild(n,walk)};walk(runnerTree);
+ const prepared=ordered.indexOf('leaderCapsule'),funded=ordered.indexOf('leaderFund');assert.ok(prepared>=0&&funded>prepared);assert.ok(ordered.slice(prepared+1,funded).includes('savedFile'));
+});

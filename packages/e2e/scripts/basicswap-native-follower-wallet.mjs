@@ -133,7 +133,7 @@ export async function main(args=process.argv.slice(2),env=process.env){
    const l=leader.page,f=follower.page;state.followerPage=f;let result,failed=false,cause;const retire=[];
    try{await perform(l,'initializeRole',{role:'leader',password:leaderPassword,epoch});await perform(f,'initializeRole',{role:'follower',password:followerPassword,epoch});
     const offer=await perform(l,'leaderOffer'),connect=await perform(f,'followerConnect',offer),ack=await perform(l,'leaderAck',connect),bid=await perform(f,'followerBid',ack),accept=await perform(l,'leaderAccept',bid),msg3=await perform(f,'followerMsg3',accept);
-    await perform(l,'leaderCapsule',msg3,relay);assert.equal(state.events.length,1);const msg4=Array.from(Buffer.from(state.events[0],'utf8'));await perform(f,'followerRetain',msg4);
+    await perform(l,'leaderCapsule',msg3,relay);await savedFile(l,directory,'leader-ready.encrypted');await perform(l,'leaderFund');assert.equal(state.events.length,1);const msg4=Array.from(Buffer.from(state.events[0],'utf8'));await perform(f,'followerRetain',msg4);
     if(mode==='follower-watch-cancel'){
      const before=await perform(f,'ledgerEnvelopeFacts');await perform(f,'holdFollowerWatchTerminal');
      const opening=perform(f,'followerRecovery');void opening.catch(()=>{});await perform(f,'watchTerminalEntered');await perform(f,'cancelOwner');
