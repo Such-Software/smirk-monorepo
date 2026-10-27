@@ -12,7 +12,7 @@ import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker} from '../protocol-owner';
+import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -292,7 +292,7 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+120001});assert.throws(()=>materialSession.assertStage('materialize-leader',binding),e=>e.cause==='clock');await closeLocal(materialSession);
  materialSession=await local(Math.floor(Date.now()/1000)+60);assert(materialSession.consumeStage('materialize-leader',binding)<=materialSession.deadline);
  Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+61000});assert.throws(()=>materialSession.requireStage(),e=>e.cause==='clock');await closeLocal(materialSession);
- materialSession=await local();materialSession.consumeStage('materialize-leader',binding);Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()-1});assert.throws(()=>materialSession.requireStage(),e=>e.cause==='clock');await closeLocal(materialSession);
+ const rollbackMono=baseMono()-1;materialSession=await local();materialSession.consumeStage('materialize-leader',binding);Object.defineProperty(performance,'now',{configurable:true,value:()=>rollbackMono});await new Promise(resolve=>setTimeout(resolve,5));assert.throws(()=>materialSession.requireStage(),e=>e.cause==='clock');await closeLocal(materialSession);
  for(const action of ['materialize-leader','prepare-v5','fund-lock']){const value=await owner.fixtureCapture(Math.floor(Date.now()/1000)+600,true);cleanupSession=value;value.beginStage(action,binding);value.consumeStage(action,binding);Object.defineProperty(performance,'now',{configurable:true,value:()=>baseMono()+31000});assert.throws(()=>value.requireStage(),e=>e.cause==='clock');await closeLocal(value);}
  const originalExpiry=wallet.sessionExpiresAtMs;wallet.sessionExpiresAtMs=Date.now()+61000;
  materialSession=await local(Math.floor(wallet.sessionExpiresAtMs/1000));assert(materialSession.consumeStage('materialize-leader',binding)<=Math.floor(wallet.sessionExpiresAtMs/1000));await closeLocal(materialSession);if(originalExpiry===undefined)delete wallet.sessionExpiresAtMs;else wallet.sessionExpiresAtMs=originalExpiry;
@@ -663,4 +663,233 @@ test('actual capture and exposure recheck source and original across held reads 
 test('actual publication failure has no public case and a changed client cannot reach relay transport',async()=>{
  const m=await firstPublicCaseModel();m.failPost(undefined);let caught=false;try{await m.io().publish('offer');}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert.equal(m.publications.has(m.session),false);assert(m.frame.wire.every(v=>v===0));
  const n=await firstPublicCaseModel();n.configuration.clientSourceCommit40='c'.repeat(40);await assert.rejects(n.io().publish('offer'));assert.equal(n.counts().posts,0);assert.equal(n.publications.has(n.session),false);
+});
+
+/** Actual source bodies under synthetic sessions/native dependencies, no browser or original-wallet qualification. */
+async function followerBridgeFixture() {
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower'];
+ const nodes=source.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.includes(n.name?.text??''));for(const name of functions)assert(nodes.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
+ const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createFollower')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;
+ const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
+ const refusal=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeFollowerRefusal');assert(refusal);
+ let causes:ts.VariableDeclaration|undefined;for(const n of source.statements)if(ts.isVariableStatement(n))for(const d of n.declarationList.declarations)if(d.name.getText(source)==='followerNativeCauses')causes=d;assert(causes);
+ const fixture=`const encoder=new TextEncoder(),MAX_U64=(1n<<64n)-1n,FOLLOWER_COMPLETION_SECONDS=11400;const d=t=>encoder.encode(t+'\0');
+const followerOwners=new WeakMap(),followerParents=new WeakMap(),followerStages=new WeakMap(),followerScopes=new WeakMap(),followerFailures=new WeakMap(),issued=new Set();
+const followerActions=new Set(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3','retain-msg4','retain-ltc-evidence']);const ${causes.getText(source)};
+${refusal.getText(source)}
+${nodes.map(n=>n.getText(source).replace(/^export /,'')).join('\n')}
+function handles(current,native,managed){const s=current.session,observe=()=>({prepareConnectBinding32:'66'.repeat(32),materializeBidBinding32:'77'.repeat(32)});
+const ack=value=>followerCandidate(native.inspectAck(value),'ack',s),candidate=parts=>followerCandidate(native.inspectAcceptCandidate(parts[0],parts.slice(1)),'accept',s);
+${run.getText(source)}
+return ${handle.initializer.getText(source)};}
+return {handles,cutoff:initialActiveFollowerCutoff,binding:followerBinding,claim:claimFollowerOwner,claimActive:claimInitialActiveFollowerOwner,
+claimStage:claimFollowerStage,create:createFollower,owner:state=>{const cap={};followerOwners.set(cap,state);return cap;},failure:error=>followerFailures.get(error)};`;
+ const code=ts.transpileModule(fixture,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const hashes=await import('@noble/hashes/sha256'),utils=await import('@noble/hashes/utils'),kdf=await import('@noble/hashes/hkdf');
+ let artifactReads=0;const captures:unknown[]=[],wallet={seed:new Uint8Array(64).fill(7),fingerprint:utils.bytesToHex(hashes.sha256(hashes.sha256(new Uint8Array(64).fill(7))))};
+ const deps={ProtocolOwnerRefusal,NativeSwapForegroundRefusal:class extends Error{},fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);},sha256:hashes.sha256,hkdf:kdf.hkdf,...utils,
+ crypto:{getRandomValues(value:Uint8Array){value.fill(11);return value;}},createProtocolBridgeHost(...args:unknown[]){captures.push(args);return Object.freeze({});},
+ walletKeystore:{getUnlocked:()=>wallet,assertUnlockedWallet(value:unknown){assert.equal(value,wallet);}},clock:()=>900000,artifact:async()=>{artifactReads++;throw Error('Synthetic artifact boundary');},
+ confirmTradeStage:async()=>{},authorizeOperation:async()=>{},foreground:()=>{}};
+ const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${code}`)(deps);
+ return {api,wallet,captures,artifactReads:()=>artifactReads,utils,hashes};
+}
+test('fresh active follower stays source-closed before argument or custody access',async()=>{
+ let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
+ await assert.rejects(createInitialActiveOwnedFollower(poison as never),check('capability'));assert.equal(reads,0);
+ for(const value of [{},{approved:true}])assert.throws(()=>claimInitialActiveFollowerOwner(value),check('capability'));
+ assert.equal(body.childNodes.length,0);
+});
+test('actual active cutoff refuses absent or insufficient original expiry before artifact and prompt',async()=>{
+ const f=await followerBridgeFixture();
+ for(const expiry of [undefined,NaN,Infinity,900000,900000+11400*1000]){
+  Object.assign(f.wallet,{sessionExpiresAtMs:expiry});await assert.rejects(f.api.create(new Uint8Array([1]),undefined,true),check('clock'));
+ }
+ assert.equal(f.artifactReads(),0);assert.equal(body.childNodes.length,0);
+ const original=900000+200000*1000;Object.assign(f.wallet,{sessionExpiresAtMs:original});
+ assert.equal(f.api.cutoff(f.wallet,900000),900+172800);assert.equal((f.wallet as any).sessionExpiresAtMs,original);
+ Object.assign(f.wallet,{sessionExpiresAtMs:900000+12000*1000});assert.equal(f.api.cutoff(f.wallet,900000),12900);
+});
+test('actual active binding fixes source identity before policy hashing and rejects copied construction',async()=>{
+ const f=await followerBridgeFixture(),now=900,backend=new Uint8Array(32).fill(3),session={wallet:f.wallet,deadline:100000,generation:5n,backend,
+  controller:new AbortController(),checkOwner:()=>now,foregroundEpoch:{capture:()=>({assertCurrent(){}})}};
+ const wire=new Uint8Array([1]),offer={digest32:f.utils.bytesToHex(f.hashes.sha256(wire))},terms={...p(),deadline:'100000'};
+ const actual=f.api.binding(session,terms,offer,wire,new Uint8Array(20).fill(4),true);
+ const {createHash}=await import('node:crypto');const hash=(domain:string,...values:Uint8Array[])=>{const h=createHash('sha256').update(domain+'\0');for(const value of values)h.update(value);return new Uint8Array(h.digest());};
+ const n=(value:bigint)=>{const out=new Uint8Array(8);new DataView(out.buffer).setBigUint64(0,value,false);return out;};
+ const bytes=f.utils.hexToBytes,hex=f.utils.bytesToHex,wallet=bytes(actual.descriptor.walletScope32),id=bytes(actual.descriptor.approvalID32),destination=new Uint8Array(20).fill(4);
+ const original=hash('Smirk/native-follower/local-approval/v1',wallet,id,destination,n(100000n),...['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type'].map(k=>n(BigInt((terms as any)[k]))),n(BigInt(terms.message_nets.length)),new TextEncoder().encode(terms.message_nets));
+ const source=hash('Smirk/native-active-follower/source-session/v1',wallet,id,backend,n(5n),n(100000n),bytes(offer.digest32));
+ const policy=hash('Smirk/native-follower/initial-active-policy/v1',original,backend,source,bytes(offer.digest32),n(5n),n(100000n),n(BigInt(terms.fee_from)),n(BigInt(terms.fee_to)));
+ const intent=hash('Smirk/native-follower/initial-active-intent/v1',original,policy),approved=hash('Smirk/native-active-follower/owner-approval/v1',intent,bytes(offer.digest32),n(BigInt(terms.fee_from)),n(BigInt(terms.fee_to)));
+ assert.equal(actual.ownerSession32,hex(source));assert.equal(actual.intent32,hex(intent));assert.equal(actual.descriptor.approvalCommitment32,hex(approved));
+ assert.equal(actual.descriptor.storeNamespace32,hex(hash('Smirk/native-active-follower-outbox-namespace/v1',wallet,id,approved,backend)));assert.equal(actual.descriptor.codec,'owned-request-active-v1');
+ const cap=f.api.owner(actual);assert.throws(()=>f.api.claim({...cap}),check('capability'));assert.throws(()=>f.api.claim(cap),check('capability'));
+ const claimed=f.api.claimActive(cap);assert.equal(JSON.parse(claimed.claim).session32,hex(source));assert(actual.root.every((v:number)=>v===0));claimed.root.fill(0);assert.throws(()=>f.api.claimActive(cap),check('capability'));
+ const g=await followerBridgeFixture(),prototype=g.api.binding({...session,wallet:g.wallet},terms,offer,wire,destination,false),oldApproval=hash('Smirk/native-follower/owner-approval/v1',original,bytes(offer.digest32),n(BigInt(terms.fee_from)),n(BigInt(terms.fee_to)));
+ assert.equal(prototype.descriptor.approvalCommitment32,hex(oldApproval));assert.equal(prototype.descriptor.codec,'owned-request-v1');prototype.root.fill(0);
+});
+
+function followerBridgeModel(f:any,nowValue:number) {
+ let now=nowValue,live=true,stage:any,returned=false,hook:(()=>void)|undefined,closeWork:()=>Promise<void>=async()=>{};
+ const state:any={protocolSession32:'11'.repeat(32),initialActive:true,busy:false,snapshotExposed:false};
+ const scope={assertCurrent(){if(returned&&hook){const work=hook;hook=undefined;work();}if(!live)throw new ProtocolOwnerRefusal('wallet');}};
+ const session:any={deadline:100000,generation:5n,controller:new AbortController(),checkOwner(){if(!live||session.controller.signal.aborted)throw new ProtocolOwnerRefusal('wallet');return now;},
+  foregroundEpoch:{resume(){},capture:()=>scope},drain:async()=>{},beginStage(action:string,binding:string){stage={action,binding,until:now+30,used:false};returned=false;return stage.until;},
+  consumeStage(action:string,binding:string){assert.equal(stage.action,action);assert.equal(stage.binding,binding);assert.equal(stage.used,false);stage.used=true;return stage.until;},
+  assertStage(action:string,binding:string){assert.equal(stage.action,action);assert.equal(stage.binding,binding);assert(stage.used);if(now>=stage.until)throw new ProtocolOwnerRefusal('clock');return session.checkOwner();},finishFollowerStage(action:string,binding:string){return session.assertStage(action,binding);},endStage(){stage=undefined;}};
+ state.session=session;let inspect=0,msg3Writes=0,snapshotWrites=0,closed=0,msg4=false,savedRaw:string|undefined,snapshot:string|undefined;
+ const binding='44'.repeat(32),frame={schema:1,tag:'msg3',wire:Array.from(new TextEncoder().encode(JSON.stringify({id:'22'.repeat(32)}))),id:'33'.repeat(28),eventId:'22'.repeat(32),sent:'900',expires:'100000',validUntil:'100000',fundingReady:false};
+ const receipt={schema:1,kind:'verified-msg4',session32:state.protocolSession32,graph32:'55'.repeat(32),bidId28:'61'.repeat(28),acceptId28:'62'.repeat(28),msg3Id28:'63'.repeat(28),messageId28:'64'.repeat(28),eventId32:'65'.repeat(32),frameDigest32:'66'.repeat(32),receiptDigest32:'67'.repeat(32),validUntil:'100000',fundingReady:false};
+ const native={inspectAcceptCandidate(){inspect++;if(now>=1000)throw new ProtocolOwnerRefusal('clock');return JSON.stringify({schema:1,kind:'accept',digest32:binding,graphDigest32:'55'.repeat(32),validUntil:'1000'});},
+ async prepareRefundOnce(cap:object){f.api.claimStage(cap,'prepare-msg3',binding);if(!msg3Writes)msg3Writes++;returned=true;return JSON.stringify(frame);},
+ async retainLockSpend(cap:object,wire:Uint8Array){f.api.claimStage(cap,'retain-msg4',f.utils.bytesToHex(f.hashes.sha256(wire)));msg4=true;returned=true;return JSON.stringify(receipt);},
+ ltcLockEvidenceRequest(){if(!msg4)throw new ProtocolOwnerRefusal('peer');return JSON.stringify({lock_txid:'71'.repeat(32),lock_script_pubkey:'0020'+'72'.repeat(32),refund_txid:'73'.repeat(32),refund_script_pubkey:'0014'+'74'.repeat(20),claim_txid:'75'.repeat(32)});},
+ async retainLtcLockEvidenceOnce(cap:object,raw:string){f.api.claimStage(cap,'retain-ltc-evidence',f.utils.bytesToHex(f.hashes.sha256(new TextEncoder().encode(raw))));if(!msg4||savedRaw!==undefined&&savedRaw!==raw)throw new ProtocolOwnerRefusal('peer');
+ if(snapshot===undefined){savedRaw=raw;snapshotWrites++;snapshot=JSON.stringify({schema:1,kind:'follower-ltc-lock-snapshot',session32:state.protocolSession32,graph32:receipt.graph32,msg4Receipt32:receipt.receiptDigest32,receiptDigest32:'81'.repeat(32),requestDigest32:'82'.repeat(32),targetDigest32:'83'.repeat(32),wowAddress:'Wo3psjU5eCdJ8QgRfFWTzmJ8QgRfFWTzmJ8QgRfFWTzmJ8QZTJpRac5J8QgRfFWTzmJ8QgRfFWTzmJ8QgRfFWTzm1szXk6ZRW',amountAtoms:'50000000000',feeRateCeiling:'260000000',sourceId32:'84'.repeat(32),tipHeight:'105',tipHash32:'85'.repeat(32),observedAt:String(now),validUntil:'100000',fundingReady:false,requiresFreshEvidence:true});}
+ returned=true;return snapshot;}};
+ const handle=f.api.handles(state,native,{async close(){closed++;live=false;await closeWork();}});
+ return {handle,state,native,parts:[new Uint8Array([1]),[1,2,3,4].map(n=>new Uint8Array([n+1]))] as const,
+ time(value:number){now=value;},hook(work:()=>void){hook=work;},close(work:()=>Promise<void>){closeWork=work;},revoke(){live=false;},
+ counts:()=>({inspect,msg3Writes,snapshotWrites,closed}),session};
+}
+test('actual controller keeps the first MSG3 short cutoff and joins failure cleanup',async()=>{
+ const f=await followerBridgeFixture(),m=followerBridgeModel(f,990);let release!:()=>void,entered!:()=>void;
+ const joined=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+ m.close(async()=>{entered();await gate;throw undefined;});m.hook(()=>m.time(1000));
+ const pending=m.handle.prepareRefundOnce(...m.parts);let settled=false;void pending.finally(()=>{settled=true;}).catch(()=>{});
+ await joined;assert.equal(settled,false);assert.equal(m.state.msg3Exposed,undefined);release();
+ let caught:unknown;try{await pending;}catch(error){caught=error;}assert(caught instanceof ProtocolOwnerRefusal);assert.equal(caught.cause,'clock');
+ const failure=f.api.failure(caught);assert.equal(failure.primary,caught);assert.deepEqual(failure.cleanup,[undefined]);assert.equal(m.counts().closed,1);
+});
+test('actual controller permits only accepted exact historical MSG3 retry',async()=>{
+ const f=await followerBridgeFixture(),m=followerBridgeModel(f,990),first=await m.handle.prepareRefundOnce(...m.parts),before=m.counts();
+ m.time(2000);assert.deepEqual(await m.handle.prepareRefundOnce(...m.parts),first);assert.equal(m.counts().inspect,before.inspect);assert.equal(m.counts().msg3Writes,1);
+ await assert.rejects(m.handle.prepareRefundOnce(new Uint8Array([9]),m.parts[1]),check('peer'));
+});
+test('actual controller blocks reentrant first snapshot and retains the completion margin',async()=>{
+ const f=await followerBridgeFixture(),m=followerBridgeModel(f,88590);await m.handle.retainLockSpend(new Uint8Array([8]));let nested:Promise<unknown>|undefined;
+ m.hook(()=>{const work:Promise<unknown>=m.handle.retainLtcLockEvidenceOnce('{}');nested=work;void work.catch(()=>{});m.time(88600);});
+ await assert.rejects(m.handle.retainLtcLockEvidenceOnce('{}'),check('clock'));assert(nested);await assert.rejects(nested,check('busy'));
+ assert.equal(m.state.snapshotExposed,false);assert.equal(m.counts().snapshotWrites,1);assert.equal(m.counts().closed,1);
+});
+test('actual controller returns fixed historical query/snapshot data and accepted retry',async()=>{
+ const f=await followerBridgeFixture(),m=followerBridgeModel(f,88590);await assert.rejects(m.handle.retainLtcLockEvidenceOnce('{}'));
+ const live=followerBridgeModel(f,88590);await live.handle.retainLockSpend(new Uint8Array([8]));assert.equal(live.handle.ltcLockEvidenceRequest().lock_txid,'71'.repeat(32));
+ const first=await live.handle.retainLtcLockEvidenceOnce('{}');assert.equal(first.fundingReady,false);assert.equal(first.requiresFreshEvidence,true);live.time(88600);
+ assert.deepEqual(await live.handle.retainLtcLockEvidenceOnce('{}'),first);assert.equal(live.counts().snapshotWrites,1);
+ const ordinary=followerBridgeModel(f,900);ordinary.state.initialActive=false;await assert.rejects(ordinary.handle.retainLockSpend(new Uint8Array([1])),check('capability'));assert.throws(()=>ordinary.handle.ltcLockEvidenceRequest(),check('capability'));
+});
+test('actual controller preserves unknown first failure separately from cleanup and revocation',async()=>{
+ const f=await followerBridgeFixture(),m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw false;};m.close(async()=>{throw undefined;});let caught:unknown;
+ try{await m.handle.prepareRefundOnce(...m.parts);}catch(error){caught=error;}const failure=f.api.failure(caught);assert.equal(failure.primary,false);assert.deepEqual(failure.cleanup,[undefined]);
+ for(const signal of [false,true]){const n=followerBridgeModel(f,990);n.hook(()=>{if(signal)n.session.controller.abort();else n.revoke();});await assert.rejects(n.handle.prepareRefundOnce(...n.parts),check('wallet'));assert.equal(n.state.msg3Exposed,undefined);assert.equal(n.counts().closed,1);}
+});
+test('actual Rust facade exposure guard keeps first cutoffs and historical retry distinct',async()=>{
+ const source=await readFile(new URL('../../../../../crates/swap-core/src/basicswap/protocol_vault_async/browser_follower.rs',import.meta.url),'utf8');
+ const start=source.indexOf('#[derive(Clone, Copy)]\nstruct Msg3Exposure'),end=source.indexOf('fn parts_digest',start);assert(start>=0&&end>start);
+ const declaration=source.slice(start,end),evidence=await readFile(new URL('../../../../../crates/swap-core/src/basicswap/protocol_vault_async/ltc_evidence.rs',import.meta.url),'utf8');
+ const constant=evidence.match(/pub\(super\) const COMPLETION_BUDGET_SECONDS: u64 =[^;]+;/);assert(constant);
+ const harness=`use std::cell::{Cell,RefCell};mod basicswap{#[derive(Debug)]pub struct Error(pub &'static str);pub type Result<T>=std::result::Result<T,Error>;}use basicswap::Error;mod ltc_evidence{${constant[0]}}
+${declaration}
+fn main(){
+ let msg3=RefCell::new(None);let snapshot=Cell::new(false);let first=Msg3Exposure{input:[1;32],binding:[2;32],until:1000};
+ assert!(Exposure::Msg3(first).accept(1000,Some(100000),&msg3,&snapshot).is_err());assert!(msg3.borrow().is_none());
+ Exposure::Msg3(first).accept(990,Some(100000),&msg3,&snapshot).unwrap();Exposure::Msg3(first).accept(2000,Some(100000),&msg3,&snapshot).unwrap();assert_eq!(msg3.borrow().unwrap().input,first.input);assert_eq!(msg3.borrow().unwrap().binding,first.binding);
+ assert!(Exposure::Snapshot.accept(88600,Some(100000),&msg3,&snapshot).is_err());assert!(!snapshot.get());assert!(Exposure::Snapshot.accept(u64::MAX,Some(u64::MAX),&msg3,&snapshot).is_err());
+ Exposure::Snapshot.accept(88590,Some(100000),&msg3,&snapshot).unwrap();Exposure::Snapshot.accept(88600,Some(100000),&msg3,&snapshot).unwrap();Exposure::Ordinary.accept(0,None,&msg3,&snapshot).unwrap();}
+`;
+ const directory=await mkdtemp(join(homedir(),'Build','smirk-follower-facade-guard-'));try{const input=join(directory,'guard.rs'),output=join(directory,'guard');await writeFile(input,harness,{mode:0o600});
+ const compiled=spawnSync('rustc',['+1.97.1','--edition=2021',input,'-o',output],{encoding:'utf8',timeout:20000,maxBuffer:16384});assert.equal(compiled.status,0,compiled.stderr);
+ const ran=spawnSync(output,[],{encoding:'utf8',timeout:5000,maxBuffer:4096});assert.equal(ran.status,0,ran.stderr);
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('actual follower projections cannot widen the original parent cutoff',async()=>{
+ const f=await followerBridgeFixture();
+ for(const method of ['retainLockSpend','retainLtcLockEvidenceOnce'] as const){const m=followerBridgeModel(f,88590);
+  if(method==='retainLtcLockEvidenceOnce')await m.handle.retainLockSpend(new Uint8Array([8]));
+  const original=m.native[method].bind(m.native);(m.native as any)[method]=async(...args:any[])=>{const raw=await(original as any)(...args),changed=JSON.parse(raw);changed.validUntil='100001';return JSON.stringify(changed);};
+  if(method==='retainLockSpend')await assert.rejects(m.handle.retainLockSpend(new Uint8Array([8])),check('artifact'));
+  else await assert.rejects(m.handle.retainLtcLockEvidenceOnce('{}'),check('artifact'));
+  assert.equal(m.counts().closed,1);assert.equal(m.state.snapshotExposed,false);
+ }
+});
+
+test('active follower failures retain only fixed source-known native causes',async()=>{
+ const f=await followerBridgeFixture();
+ for(const cause of ['initial active follower identity differs','initial active follower policy differs','initial active follower clock overflow','initial active follower cutoff is not later']){
+  const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause};};
+  await assert.rejects(m.handle.prepareRefundOnce(...m.parts),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal((error as any).nativeCause,cause);return true;});
+ }
+ const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause:'PRIVATE_CANARY'};};await assert.rejects(m.handle.prepareRefundOnce(...m.parts),check('artifact'));
+});
+
+test('actual Rust follower control retires external cancellation without joining itself',async()=>{
+ const source=await readFile(new URL('../../../../../crates/swap-core/src/basicswap/protocol_vault_async/browser_follower.rs',import.meta.url),'utf8');
+ const block=(marker:string)=>{const start=source.indexOf(marker);assert(start>=0);let i=source.indexOf('{',start)+1,depth=1;while(depth){if(source[i]==='{')depth++;if(source[i]==='}')depth--;i++;}return source.slice(start,i);};
+ const start=source.indexOf('#[derive(Clone, Copy)]\nstruct Msg3Exposure'),end=source.indexOf('fn parts_digest',start);assert(start>=0&&end>start);
+ const prefix=String.raw`
+use std::{cell::{Cell,RefCell},rc::Rc,pin::Pin,future::Future,task::{Context,Poll,Wake,Waker}};
+mod basicswap {#[derive(Debug)] pub struct Error(pub &'static str);pub type Result<T>=std::result::Result<T,Error>;}
+use basicswap::Error;mod ltc_evidence {pub const COMPLETION_BUDGET_SECONDS:u64=11400;}
+#[derive(Clone)] struct JsValue;impl JsValue {const UNDEFINED:Self=Self;}
+#[derive(Clone)] struct StoreError;enum Failure {Storage(StoreError),Test}
+type Result<T>=std::result::Result<T,Failure>;
+mod serde_json {pub struct Value;}
+fn refused(_: &str)->JsValue {JsValue}
+fn failure(_:Failure)->JsValue {JsValue}
+fn cutoff(_: &serde_json::Value)->std::result::Result<Option<u64>,JsValue> {Ok(None)}
+fn json(_: &serde_json::Value)->std::result::Result<JsValue,JsValue> {Ok(JsValue)}
+struct PromiseState {result:Option<std::result::Result<JsValue,JsValue>>,task:Option<Pin<Box<dyn Future<Output=std::result::Result<JsValue,JsValue>>>>>}
+#[derive(Clone)]struct Promise(Rc<RefCell<PromiseState>>);
+#[derive(Clone)]struct JsFunction {promise:Promise,reject:bool}
+impl JsFunction {fn call1(&self,_:&JsValue,v:&JsValue)->std::result::Result<JsValue,JsValue> {self.promise.0.borrow_mut().result=Some(if self.reject{Err(v.clone())}else{Ok(v.clone())});Ok(JsValue)}}
+impl Promise {fn reject(value:&JsValue)->Self{Self(Rc::new(RefCell::new(PromiseState{result:Some(Err(value.clone())),task:None})))}fn new(work:&mut impl FnMut(JsFunction,JsFunction))->Self {let p=Self(Rc::new(RefCell::new(PromiseState{result:None,task:None})));work(JsFunction{promise:p.clone(),reject:false},JsFunction{promise:p.clone(),reject:true});p}fn terminal(&self)->bool{self.0.borrow().result.is_some()}}
+thread_local!{static TASKS:RefCell<Vec<Promise>>=const{RefCell::new(Vec::new())};}
+fn future_to_promise(f:impl Future<Output=std::result::Result<JsValue,JsValue>>+'static)->Promise {let p=Promise(Rc::new(RefCell::new(PromiseState{result:None,task:Some(Box::pin(f))})));TASKS.with(|v|v.borrow_mut().push(p.clone()));p}
+struct JsFuture(Promise);impl From<Promise>for JsFuture{fn from(p:Promise)->Self{Self(p)}}
+impl Future for JsFuture {type Output=std::result::Result<JsValue,JsValue>;fn poll(self:Pin<&mut Self>,_:&mut Context<'_>)->Poll<Self::Output>{self.0.0.borrow().result.clone().map_or(Poll::Pending,Poll::Ready)}}
+struct AbortHandle(Rc<Cell<bool>>);struct Registration(Rc<Cell<bool>>);
+impl AbortHandle {fn new_pair()->(Self,Registration){let flag=Rc::new(Cell::new(false));(Self(flag.clone()),Registration(flag))}fn abort(&self){self.0.set(true);}}
+struct Abortable<F>{inner:Pin<Box<F>>,registration:Registration}
+impl<F> Abortable<F>{fn new(inner:F,registration:Registration)->Self{Self{inner:Box::pin(inner),registration}}}
+impl<F:Future>Future for Abortable<F>{type Output=std::result::Result<F::Output,()>;fn poll(self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<Self::Output>{let this=self.get_mut();if this.registration.0.get(){Poll::Ready(Err(()))}else{this.inner.as_mut().poll(cx).map(Ok)}}}
+#[derive(Clone)]struct BrowserFencedStore{allow:Rc<Cell<bool>>,entered:Rc<Cell<bool>>}
+impl BrowserFencedStore{fn failure(&self)->Option<StoreError>{None}async fn close(&self)->std::result::Result<(),StoreError>{self.entered.set(true);std::future::poll_fn(|_|if self.allow.get(){Poll::Ready(Ok(()))}else{Poll::Pending}).await}async fn quiesce_and_release(&self)->std::result::Result<(),StoreError>{Ok(())}}
+struct Stage;struct Lifetime{store:BrowserFencedStore,protocol:RefCell<Option<BrowserFencedStore>>,closed:Cell<bool>,stage:RefCell<Option<Stage>>}
+impl Lifetime {fn revoke(&self){self.closed.set(true);}fn activate(&self,_:&JsValue,_:&str,_:[u8;32])->std::result::Result<(),JsValue>{Ok(())}fn stage_current(&self)->basicswap::Result<u64>{Ok(990)}}
+struct NativeOwner;impl NativeOwner{fn close(&self){}}
+struct Noop;impl Wake for Noop{fn wake(self:std::sync::Arc<Self>){}}
+fn drive(){let jobs=TASKS.with(|v|v.borrow().clone());let wake=Waker::from(std::sync::Arc::new(Noop));let mut cx=Context::from_waker(&wake);for p in jobs{let task=p.0.borrow_mut().task.take();if let Some(mut task)=task{match task.as_mut().poll(&mut cx){Poll::Ready(result)=>p.0.borrow_mut().result=Some(result),Poll::Pending=>p.0.borrow_mut().task=Some(task)}}}}
+`;
+ const suffix=String.raw`pub fn scenario(external:bool)->(bool,bool,bool){TASKS.with(|v|v.borrow_mut().clear());let allow=Rc::new(Cell::new(false));let entered=Rc::new(Cell::new(false));let c=Rc::new(Control{life:Rc::new(Lifetime{store:BrowserFencedStore{allow:allow.clone(),entered:entered.clone()},protocol:RefCell::new(None),closed:Cell::new(false),stage:RefCell::new(None)}),owner:Rc::new(NativeOwner),abort:RefCell::new(None),active:RefCell::new(None),closing:RefCell::new(None),activating:Cell::new(false),msg3_exposed:RefCell::new(None),snapshot_exposed:Cell::new(false)});
+let p=if external{c.run(&JsValue,"retain-ltc-evidence",[1;32],Exposure::Ordinary,std::future::pending::<Result<serde_json::Value>>())}else{c.run(&JsValue,"retain-ltc-evidence",[1;32],Exposure::Ordinary,async{Err(Failure::Test)})};drive();let q=if external{c.close()}else{for _ in 0..4{drive();}c.closing.borrow().clone().unwrap()};for _ in 0..8{drive();}let before=p.terminal();allow.set(true);for _ in 0..8{drive();}(before,p.terminal(),q.terminal())}
+}
+fn main(){let a=subject::scenario(true);let b=subject::scenario(false);println!("{{\"externalOperationTerminalBeforeStore\":{},\"externalOperationTerminalAfterStore\":{},\"externalCloseTerminalAfterStore\":{},\"selfOperationWaitsForStore\":{},\"selfOperationTerminalAfterStore\":{},\"selfCloseTerminalAfterStore\":{}}}",a.0,a.1,a.2,!b.0,b.1,b.2);}
+`;
+ const harness=prefix+'\nmod subject {use super::*;\n'+source.slice(start,end)+'\n'+block('struct Control {')+'\n'+block('impl Control {')+'\n'+suffix;
+ const directory=await mkdtemp(join(homedir(),'Build','smirk-follower-control-retire-'));try{const input=join(directory,'retire.rs'),output=join(directory,'retire');await writeFile(input,harness,{mode:0o600});
+ const compiled=spawnSync('rustc',['+1.97.1','--edition=2021',input,'-o',output],{encoding:'utf8',timeout:20000,maxBuffer:16384});assert.equal(compiled.status,0,compiled.stderr);
+ const ran=spawnSync(output,[],{encoding:'utf8',timeout:5000,maxBuffer:4096});assert.equal(ran.status,0,ran.stderr);const value=JSON.parse(ran.stdout);
+ assert.equal(value.externalOperationTerminalBeforeStore,true);assert.equal(value.externalOperationTerminalAfterStore,true);assert.equal(value.externalCloseTerminalAfterStore,true);
+ assert.equal(value.selfOperationWaitsForStore,true);assert.equal(value.selfOperationTerminalAfterStore,true);assert.equal(value.selfCloseTerminalAfterStore,true);
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+test('actual follower final guard observes clocks after wallet callbacks',async()=>{
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const capture=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='capture');assert(capture);let checkExpression:ts.Expression|undefined,finish:ts.FunctionDeclaration|undefined;
+ const visit=(n:ts.Node)=>{if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='check')checkExpression=n.initializer;if(ts.isFunctionDeclaration(n)&&n.name?.text==='finalFollowerObservation')finish=n;ts.forEachChild(n,visit);};visit(capture);assert(checkExpression);
+ const functions=['checkFollowerStage','followerExpose'].map(name=>{const n=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(n);return n.getText(source);}).join('\n');
+ const code=ts.transpileModule('const check='+checkExpression.getText(source)+';'+(finish?.getText(source)??'')+';'+functions+';return{check,followerExpose,finish:'+(finish?'finalFollowerObservation':'undefined')+'};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ for(const mode of ['msg3','snapshot','wall-rollback','mono-rollback','mono-expiry','owner-expiry']){
+  let wall=mode==='snapshot'?88590000:990000,mono=mode==='mono-rollback'?10:0,calls=0;const target=mode==='snapshot'?88600000:1000000,controller=new AbortController(),signal=new AbortController().signal,wallet={sessionExpiresAtMs:100000000};
+  const deps={clock:()=>wall,performance:{now:()=>mono},last:-1,lastMono:-1,monoUntil:100000000,controller,signal,wallet,walletExpiryMs:100000000,raw:1,scope:{current:()=>true},api:{getWalletApiStyle:()=>1,getBackendGeneration:()=>1},style:1,trade:true,clientGeneration:1,tradeRoute:undefined,until:100000,foregroundEpoch:{assertCurrent(){}},stage:{action:'fixed',binding:'fixed',until:mode==='snapshot'?88620:1020,monoUntil:30000},stageConsumed:true,
+   failed:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);},remember:()=>{},ProtocolOwnerRefusal,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);},uint:(v:string)=>BigInt(v),FOLLOWER_COMPLETION_SECONDS:11400,
+   walletKeystore:{captureSessionSignal:()=>signal,captureSessionGeneration:()=>1,assertUnlockedWallet(){if(++calls===2){if(mode==='wall-rollback')wall-=1000;else if(mode==='mono-rollback')mono=9;else if(mode==='mono-expiry')mono=30000;else if(mode==='owner-expiry')wall=100000000;else wall=target;}}}};
+  const api=new Function(...Object.keys(deps),'const followerActions=new Set([\"fixed\"]);'+code)(...Object.values(deps)),state:any={busy:true,session:{deadline:100000,assertStage:()=>api.check(),checkOwner:()=>api.check(false),finishFollowerStage:api.finish}};
+  const stage={owner:state,claimed:true,action:'fixed',binding:'fixed',deadline:mode==='snapshot'?88620:1020,foreground:{assertCurrent(){}}};state.active=stage;
+  assert.throws(()=>api.followerExpose({validUntil:'100000'},state.session,stage,mode==='msg3'?1000:undefined,mode==='snapshot'),check('clock'));if(!['msg3','snapshot'].includes(mode))assert.equal(controller.signal.aborted,true);
+ }
 });

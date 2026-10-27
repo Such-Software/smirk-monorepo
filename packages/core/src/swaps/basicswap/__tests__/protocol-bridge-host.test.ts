@@ -601,3 +601,14 @@ test('real-case original association requires private initialized parent exact d
  assert.throws(()=>f.api.assertInitialFundingRelease(saved));assert.equal(f.spent,saved);assert.throws(()=>f.api.assertInitialFundingRelease(saved));assert.equal(f.spent,saved);
  assert.throws(()=>f.api.assertInitialFundingRelease({...saved}));f.invalidate();assert.throws(()=>f.api.assertFirstNativeLeaderOriginal(f.host,f.enrollment,f.wallet));
 });
+
+test('active follower child retains the actual long original cutoff, readback and revocation',async()=>{
+ for(const invalid of [false,true])await inert(async()=>{
+  let now=100;const signal=new AbortController(),parent=createProtocolBridgeHost(bytes(31),bytes(32),7n,{signal:signal.signal,validUntil:172900,now:()=>now,assertCurrent(){if(signal.signal.aborted)throw Error('PRIVATE_CANARY');}});claimHost(parent);
+  const grant=await acquireCreate(parent,1n,bytes(31));await compareReplace(parent,2n,bytes(31),grant.fence!,null,new Uint8Array(64).fill(7));await readbackUnderGrant(parent,3n,bytes(31),grant.fence!);
+  if(invalid){assert.throws(()=>createProtocolFollowerSibling(parent,bytes(33),bytes(34),172901n),canary);await quiesceAndRelease(parent,3n);return;}
+  const child=createProtocolFollowerSibling(parent,bytes(33),bytes(34),172900n);claimHost(child);now=4000;
+  assert.equal(liveSnapshot(child).now,4000n);assert.equal(liveSnapshot(child).deadline,172900n);signal.abort();assert.throws(()=>liveSnapshot(child),canary);
+  await quiesceAndRelease(child,0n);await quiesceAndRelease(parent,3n);
+ });
+});

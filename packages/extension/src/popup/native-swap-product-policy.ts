@@ -64,6 +64,8 @@ export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExpo
   'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
   'platformownedfollower_acceptAckOnce','platformownedfollower_materializeBid','platformownedfollower_inspectLeaderMessage',
   'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close',
+  'platformownedfollower_createInitialActive','platformownedfollower_retainLockSpend',
+  'platformownedfollower_ltcLockEvidenceRequest','platformownedfollower_retainLtcLockEvidenceOnce',
 ].map(name=>[name,'function' as const])));
 export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
   if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR)policyRefusal('selector');

@@ -4,6 +4,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
   export class PlatformOwnedFollower {
     constructor(capability:object);
     static inspectOffer(wire:Uint8Array):string;
+    static createInitialActive(capability:object):PlatformOwnedFollower;
     observe():string;
     prepareConnectOnce(capability:object):Promise<string>;
     inspectAck(wire:Uint8Array):string;
@@ -12,6 +13,9 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     inspectLeaderMessage(wire:Uint8Array):string;
     inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]):string;
     prepareRefundOnce(capability:object,accept:Uint8Array,splits:readonly Uint8Array[]):Promise<string>;
+    retainLockSpend(capability:object,wire:Uint8Array):Promise<string>;
+    ltcLockEvidenceRequest():string;
+    retainLtcLockEvidenceOnce(capability:object,raw:string):Promise<string>;
     close():Promise<void>;
     free():void;
   }

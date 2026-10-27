@@ -382,3 +382,12 @@ test('a transitive controller consumer loads the owning optional WASM declaratio
     assert.deepEqual(missing.map(value => value.code), []);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('active follower observation ABI admits no spending or omitted bridge operation',()=>{
+ const base=full(),follower=Object.entries(nativeFollowerExports).map(([name,kind])=>({name,kind}));
+ for(const operation of ['platformownedfollower_createInitialActive','platformownedfollower_retainLockSpend','platformownedfollower_ltcLockEvidenceRequest','platformownedfollower_retainLtcLockEvidenceOnce']){
+  assertNativeProductExports([...base,...follower],FOLLOWER_PRODUCT_SELECTOR);
+  assert.throws(()=>assertNativeProductExports([...base,...follower.filter(entry=>entry.name!==operation)],FOLLOWER_PRODUCT_SELECTOR));
+ }
+ for(const name of ['platformownedfollower_broadcast','platformownedfollower_prepareClaim','platformownedfollower_spend'])assert.throws(()=>assertNativeProductExports([...base,...follower,{name,kind:'function'}],FOLLOWER_PRODUCT_SELECTOR));
+});

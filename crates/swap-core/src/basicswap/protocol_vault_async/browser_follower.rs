@@ -23,6 +23,8 @@ use wasm_bindgen_futures::{future_to_promise, JsFuture};
 extern "C" {
     #[wasm_bindgen(catch,js_name=claimFollowerOwner)]
     fn claim_owner(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch,js_name=claimInitialActiveFollowerOwner)]
+    fn claim_active_owner(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=claimFollowerStage)]
     fn claim_stage(
         capability: &JsValue,
@@ -380,6 +382,34 @@ impl FollowerContext for Lifetime {
 }
 type NativeOwner =
     owned::Owner<FencedOutboxStore<BrowserFencedStore>, BrowserFencedStore, Lifetime, OsRng>;
+#[derive(Clone, Copy)]
+struct Msg3Exposure { input: [u8;32], binding: [u8;32], until: u64 }
+enum Exposure { Ordinary, Msg3(Msg3Exposure), Snapshot }
+impl Exposure {
+    fn accept(&self, now: u64, until: Option<u64>, msg3: &RefCell<Option<Msg3Exposure>>, snapshot: &Cell<bool>) -> crate::basicswap::Result<()> {
+        match self {
+            Self::Msg3(first) if msg3.borrow().is_none() => {
+                if now >= first.until { return Err(Error("follower projection expired")); }
+                msg3.replace(Some(*first));
+            }
+            Self::Snapshot if !snapshot.get() => {
+                let until = until.ok_or(Error("follower projection expired"))?;
+                if now.checked_add(ltc_evidence::COMPLETION_BUDGET_SECONDS)
+                    .ok_or(Error("follower projection expired"))? >= until {
+                    return Err(Error("follower projection expired"));
+                }
+                snapshot.set(true);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+fn parts_digest(frames: &[Vec<u8>]) -> [u8;32] {
+    let mut h = Sha256::new();
+    for bytes in frames { h.update((bytes.len() as u64).to_be_bytes()); h.update(bytes); }
+    h.finalize().into()
+}
 struct Control {
     life: Rc<Lifetime>,
     owner: Rc<NativeOwner>,
@@ -387,6 +417,8 @@ struct Control {
     active: RefCell<Option<Promise>>,
     closing: RefCell<Option<Promise>>,
     activating: Cell<bool>,
+    msg3_exposed: RefCell<Option<Msg3Exposure>>,
+    snapshot_exposed: Cell<bool>,
 }
 impl Control {
     fn stop(&self) {
@@ -408,6 +440,7 @@ impl Control {
         cap: &JsValue,
         action: &str,
         input: [u8; 32],
+        exposure: Exposure,
         work: impl Future<Output = super::Result<serde_json::Value>> + 'static,
     ) -> Promise {
         if self.activating.get()
@@ -442,6 +475,7 @@ impl Control {
                                 if until.is_some_and(|u| now >= u) {
                                     Err(Error("follower projection expired"))
                                 } else {
+                                    exposure.accept(now, until, &c.msg3_exposed, &c.snapshot_exposed)?;
                                     Ok(value)
                                 }
                             })
@@ -455,8 +489,10 @@ impl Control {
             c.abort.borrow_mut().take();
             c.life.stage.borrow_mut().take();
             c.active.borrow_mut().take();
-            if result.is_err() {
-                let _ = c.close();
+            // An external close already owns this operation and waits for its terminal result.
+            let external_close = c.closing.borrow().is_some();
+            if result.is_err() && !external_close {
+                let _ = JsFuture::from(c.close()).await;
             }
             result
         });
@@ -515,20 +551,28 @@ pub struct PlatformOwnedFollower {
 impl PlatformOwnedFollower {
     #[wasm_bindgen(constructor)]
     pub fn new(capability: &JsValue) -> std::result::Result<Self, JsValue> {
-        let input =
-            claim_owner(capability).map_err(|_| refused("follower owner capability refused"))?;
-        let key = root(field(&input, "root")?)?;
-        exact(&input, &["schema", "claim", "host", "root"])?;
-        if field(&input, "schema")?.as_f64() != Some(1.0) {
+        Self::from_claim(&claim_owner(capability).map_err(|_| refused("follower owner capability refused"))?, false)
+    }
+    #[wasm_bindgen(js_name=createInitialActive)]
+    pub fn create_initial_active(capability: &JsValue) -> std::result::Result<Self, JsValue> {
+        Self::from_claim(&claim_active_owner(capability).map_err(|_| refused("follower owner capability refused"))?, true)
+    }
+}
+impl PlatformOwnedFollower {
+    fn from_claim(input: &JsValue, active: bool) -> std::result::Result<Self, JsValue> {
+        let key = root(field(input, "root")?)?;
+        exact(input, &["schema", "claim", "host", "root"])?;
+        if field(input, "schema")?.as_f64() != Some(1.0) {
             return Err(refused("follower owner schema"));
         }
         let binding = Rc::new(
-            RequesterBinding::from_import(ImportedFollowerClaim {
-                text: text(&field(&input, "claim")?, 160 * 1024)?,
-            })
-            .map_err(|e| refused(e.0))?,
+            {
+                let claim = ImportedFollowerClaim { text: text(&field(input, "claim")?, 160 * 1024)? };
+                if active { RequesterBinding::from_initial_active_import(claim) }
+                else { RequesterBinding::from_import(claim) }
+            }.map_err(|e| refused(e.0))?,
         );
-        let host = field(&input, "host")?;
+        let host = field(input, "host")?;
         let store = BrowserFencedStore::claim_follower_outbox(host.clone(), &binding)
             .map_err(|e| failure(Failure::Storage(e)))?;
         let life = Rc::new(Lifetime {
@@ -561,9 +605,14 @@ impl PlatformOwnedFollower {
                 active: RefCell::new(None),
                 closing: RefCell::new(None),
                 activating: Cell::new(false),
+                msg3_exposed: RefCell::new(None),
+                snapshot_exposed: Cell::new(false),
             }),
         })
     }
+}
+#[wasm_bindgen]
+impl PlatformOwnedFollower {
     #[wasm_bindgen(js_name=inspectOffer)]
     pub fn inspect_offer(input: &JsValue) -> std::result::Result<String, JsValue> {
         let bytes = wire(input)?;
@@ -604,7 +653,7 @@ impl PlatformOwnedFollower {
             Err(e) => return Promise::reject(&failure(e)),
         };
         let work = Rc::clone(&c);
-        c.run(capability, "prepare-connect", input, async move {
+        c.run(capability, "prepare-connect", input, Exposure::Ordinary, async move {
             let f = work.owner.prepare_connect().await?;
             work.life.initialized.set(true);
             Ok(frame(&f, "connect"))
@@ -631,7 +680,7 @@ impl PlatformOwnedFollower {
         }
         let digest = hash(&bytes);
         let work = Rc::clone(&c);
-        c.run(capability, "prepare-bid", digest, async move {
+        c.run(capability, "prepare-bid", digest, Exposure::Ordinary, async move {
             let handoff = work.owner.accept_ack(&bytes).await?;
             let binding = &work.life.binding;
             let host = claim_sibling(
@@ -661,7 +710,7 @@ impl PlatformOwnedFollower {
             Err(e) => return Promise::reject(&failure(e)),
         };
         let work = Rc::clone(&c);
-        c.run(capability,"materialize-bid",input,async move{let frames=work.owner.materialize_bid().await?;
+        c.run(capability,"materialize-bid",input,Exposure::Ordinary,async move{let frames=work.owner.materialize_bid().await?;
             Ok(serde_json::json!({"schema":1,"tag":"bid-bundle","frames":frames.into_iter().enumerate().map(|(i,f)|frame(&f,if i==0{"bid"}else{"split"})).collect::<Vec<_>>(),"fundingReady":false}))})
     }
     #[wasm_bindgen(js_name=inspectLeaderMessage)]
@@ -704,20 +753,61 @@ impl PlatformOwnedFollower {
             Err(e) => return Promise::reject(&e),
         };
         let c = Rc::clone(&self.control);
-        let checked = match c.owner.inspect_accept(&frames) {
-            Ok(v) => v,
-            Err(e) => return Promise::reject(&failure(e)),
-        };
-        let Some(input) = checked["digest32"]
-            .as_str()
-            .and_then(|s| super::owner_keys::hex32(s).ok())
-        else {
-            return Promise::reject(&refused("follower candidate digest refused"));
+        let input_digest = parts_digest(&frames);
+        let prior = *c.msg3_exposed.borrow();
+        let exposure = match prior {
+            Some(saved) if saved.input == input_digest => saved,
+            Some(_) => return Promise::reject(&failure(Failure::Identity)),
+            None => {
+                let checked = match c.owner.inspect_accept(&frames) {
+                    Ok(v) => v, Err(e) => return Promise::reject(&failure(e)),
+                };
+                let Some(binding) = checked["digest32"].as_str().and_then(|s| super::owner_keys::hex32(s).ok())
+                    else { return Promise::reject(&failure(Failure::Identity)); };
+                let Some(until) = checked["validUntil"].as_str().and_then(|s| s.parse::<u64>().ok())
+                    else { return Promise::reject(&failure(Failure::Clock)); };
+                Msg3Exposure { input: input_digest, binding, until }
+            }
         };
         let work = Rc::clone(&c);
-        c.run(capability, "prepare-msg3", input, async move {
+        c.run(capability, "prepare-msg3", exposure.binding, Exposure::Msg3(exposure), async move {
             let f = work.owner.prepare_refund(&frames).await?;
             Ok(frame(&f, "msg3"))
+        })
+    }
+    #[wasm_bindgen(js_name=retainLockSpend)]
+    pub fn retain_lock_spend(&self, capability: &JsValue, input: &JsValue) -> Promise {
+        if self.control.life.binding.active_policy_commitment().is_none() {
+            return Promise::reject(&failure(Failure::Reserved));
+        }
+        let bytes = match wire(input) { Ok(v) => v, Err(e) => return Promise::reject(&e) };
+        let c = Rc::clone(&self.control); let work = Rc::clone(&c);
+        c.run(capability, "retain-msg4", hash(&bytes), Exposure::Ordinary, async move {
+            work.owner.retain_lock_spend(&bytes).await
+        })
+    }
+    #[wasm_bindgen(js_name=ltcLockEvidenceRequest)]
+    pub fn ltc_lock_evidence_request(&self) -> std::result::Result<String, JsValue> {
+        let c = &self.control;
+        if c.life.binding.active_policy_commitment().is_none() || c.activating.get()
+            || c.active.borrow().is_some() || c.closing.borrow().is_some() {
+            return Err(failure(Failure::Busy));
+        }
+        project(&c.life, &c.owner.ltc_lock_evidence_request().map_err(failure)?)
+    }
+    #[wasm_bindgen(js_name=retainLtcLockEvidenceOnce)]
+    pub fn retain_ltc_lock_evidence_once(&self, capability: &JsValue, input: &JsValue) -> Promise {
+        if self.control.life.binding.active_policy_commitment().is_none() {
+            return Promise::reject(&failure(Failure::Reserved));
+        }
+        let Ok(maximum) = u32::try_from(follower_funding::MAX_SOURCE_BYTES) else { return Promise::reject(&failure(Failure::Encoding)); };
+        let raw = match text(input, maximum) {
+            Ok(v) if !v.is_empty() && v.len() <= follower_funding::MAX_SOURCE_BYTES => v,
+            _ => return Promise::reject(&failure(Failure::Encoding)),
+        };
+        let c = Rc::clone(&self.control); let work = Rc::clone(&c);
+        c.run(capability, "retain-ltc-evidence", hash(raw.as_bytes()), Exposure::Snapshot, async move {
+            work.owner.retain_ltc_lock_evidence_once(&raw).await
         })
     }
     pub fn close(&self) -> Promise {
