@@ -109,6 +109,7 @@ jobs:
         id: ver
         run: |
           V=$(node -p "require('./packages/extension/manifest.json').version")
+          node scripts/bump-version.mjs "$V" --check
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "building desktop artifacts for v$V"
 
@@ -677,6 +678,7 @@ jobs:
         id: ver
         run: |
           V=$(node -p "require('./packages/extension/manifest.json').version")
+          node scripts/bump-version.mjs "$V" --check
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "building extension artifacts for v$V"
 
