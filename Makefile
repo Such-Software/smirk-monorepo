@@ -65,6 +65,13 @@ WASM_BINDGEN ?= $(shell command -v wasm-bindgen 2>/dev/null || echo $(HOME)/.car
 WASM_CARGO_HOME := $(or $(CARGO_HOME),$(HOME)/.cargo)
 WASM_RUSTUP_HOME := $(or $(RUSTUP_HOME),$(HOME)/.rustup)
 
+# Explicit candidate build input. Ordinary local builds keep WOW signing preparation absent.
+WASM_WOW_SPEND_PREPARATION ?= 0
+ifneq ($(filter $(WASM_WOW_SPEND_PREPARATION),0 1),$(WASM_WOW_SPEND_PREPARATION))
+$(error WASM_WOW_SPEND_PREPARATION must be 0 or 1)
+endif
+WALLET_WASM_FEATURE_FLAGS := $(if $(filter 1,$(WASM_WOW_SPEND_PREPARATION)),--features wallet-wow-spend-preparation,)
+
 wasm:
 	@# Reproducible wasm: --remap-path-prefix normalizes the build directory and the
 	@# cargo home out of the binary. rustc otherwise hashes absolute paths into symbol
@@ -73,7 +80,7 @@ wasm:
 	@# With this, any checkout on the same rustc produces byte-identical output, so
 	@# reviewers can content-match the wasm. Existing $$RUSTFLAGS are preserved.
 	RUSTFLAGS="--remap-path-prefix=$(CURDIR)=/smirk --remap-path-prefix=$(WASM_CARGO_HOME)=/cargo --remap-path-prefix=$(WASM_RUSTUP_HOME)=/rustup $${RUSTFLAGS:-}" \
-	  cargo build -p smirk-wasm --target wasm32-unknown-unknown --release
+	  cargo build -p smirk-wasm $(WALLET_WASM_FEATURE_FLAGS) --target wasm32-unknown-unknown --release
 	$(WASM_BINDGEN) --target no-modules \
 	  --out-dir crates/smirk-wasm/pkg \
 	  target/wasm32-unknown-unknown/release/smirk_wasm.wasm
@@ -90,7 +97,7 @@ wasm:
 # Produces CommonJS-compatible output that Node can load directly.
 # Lives in pkg-node/ alongside pkg/ — both are gitignored.
 wasm-node:
-	cargo build -p smirk-wasm --target wasm32-unknown-unknown --release
+	cargo build -p smirk-wasm $(WALLET_WASM_FEATURE_FLAGS) --target wasm32-unknown-unknown --release
 	$(MAKE) wasm-node-bindings
 
 # Reuse an already-built WASM module for Node qualification without rebuilding it.

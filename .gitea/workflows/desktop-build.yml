@@ -34,8 +34,77 @@ jobs:
           EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
         run: node scripts/release-admission.mjs
 
-  build:
+  # One Linux producer supplies identical public native bytes to every platform.
+  # Existing wallet, funding and UI gates still govern all financial operations.
+  native_product:
     needs: admission
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      manifest_sha256: ${{ steps.bundle.outputs.manifest_sha256 }}
+    env:
+      RUSTUP_HOME: ${{ runner.temp }}/rustup
+      CARGO_HOME: ${{ runner.temp }}/cargo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.admission.outputs.build_commit }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked JavaScript dependencies
+        run: npm ci
+      - name: Install native WASM build tools
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+          '
+      - name: Install isolated rustup
+        run: bash scripts/ci/install-rustup-job-scoped.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build and qualify the fixed recovery product
+        env:
+          CC_wasm32_unknown_unknown: clang
+        run: |
+          set -euo pipefail
+          export AR_wasm32_unknown_unknown="$(command -v llvm-ar)"
+          WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
+          cargo install -f wasm-bindgen-cli --version "$WB_VERSION"
+          cargo fetch --locked
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-release-target"
+          cargo build --locked --release -p swap-core --no-default-features \
+            --features browser-owned-leader-recovery --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir "$RUNNER_TEMP/native-release-prior" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/swap_core.wasm"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile follower-recovery --out "$RUNNER_TEMP/native-release-producer" \
+            --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$CARGO_TARGET_DIR" --prior-product "$RUNNER_TEMP/native-release-prior/swap_core_bg.wasm"
+      - name: Seal the portable native bundle
+        id: bundle
+        env:
+          EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
+        run: |
+          set -euo pipefail
+          read -r NATIVE_ADMISSION_SHA256 < "$RUNNER_TEMP/native-release-producer/admission.sha256"
+          node scripts/native-release-product.mjs pack \
+            --admission "$RUNNER_TEMP/native-release-producer/admission.json" --expect-admission "$NATIVE_ADMISSION_SHA256" \
+            --out "$RUNNER_TEMP/native-release-bundle" --build-commit "$EXPECTED_BUILD_COMMIT"
+      - name: Upload the sealed native bundle
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: smirk-native-product-${{ needs.admission.outputs.build_commit }}
+          path: ${{ runner.temp }}/native-release-bundle/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    needs: [admission, native_product]
     # Isolated toolchain homes, one per job. These runners execute several jobs
     # concurrently as the same user, so a shared ~/.rustup and ~/.cargo means one
     # job's toolchain install rewrites binaries another job is mid-way through
@@ -45,6 +114,7 @@ jobs:
     env:
       RUSTUP_HOME: ${{ runner.temp }}/rustup
       CARGO_HOME: ${{ runner.temp }}/cargo
+      WASM_WOW_SPEND_PREPARATION: '1'
       # Release candidates require the configured affiliate input. Vite embeds
       # it in the client bundle, where it is readable; it is not backend authority.
       # Values stay in build custody and must never enter source or logs. A
@@ -55,7 +125,7 @@ jobs:
       matrix:
         include:
           - runner: macos-latest
-            args: '--target universal-apple-darwin -- --locked'
+            args: '--features native-ready-backup-file --target universal-apple-darwin -- --locked'
             # `target` is only the Tauri bundle OUTPUT dir. `universal-apple-darwin`
             # is NOT a real rustup target (no rust-std for it) — a universal binary
             # is aarch64 + x86_64 lipo'd, so install BOTH real arches instead.
@@ -65,14 +135,14 @@ jobs:
           - runner: ubuntu-latest
             # Explicit --target so the bundle lands in target/<target>/release,
             # matching the macOS path (an empty target builds to target/release).
-            args: '--target x86_64-unknown-linux-gnu -- --locked'
+            args: '--features native-ready-backup-file --target x86_64-unknown-linux-gnu -- --locked'
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             os_label: linux
           - runner: windows
             # Explicit --target so the output lands in target/<triple>/release
             # (matching the staging path); an empty target builds to target/release.
-            args: '--target x86_64-pc-windows-msvc -- --locked'
+            args: '--features native-ready-backup-file --target x86_64-pc-windows-msvc -- --locked'
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
             os_label: windows
@@ -329,6 +399,30 @@ jobs:
       - name: Install workspace deps
         run: npm ci
 
+      - name: Download verified native product bundle
+        uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          name: smirk-native-product-${{ needs.admission.outputs.build_commit }}
+          path: ${{ runner.temp }}/native-release-download
+
+      - name: Admit native product against this checked source
+        id: native_product
+        env:
+          NATIVE_MANIFEST_SHA256: ${{ needs.native_product.outputs.manifest_sha256 }}
+          EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
+        run: |
+          node scripts/native-release-product.mjs consume \
+            --bundle "$RUNNER_TEMP/native-release-download" --expect-manifest "$NATIVE_MANIFEST_SHA256" \
+            --out "$RUNNER_TEMP/native-release-local" --build-commit "$EXPECTED_BUILD_COMMIT"
+
+      - name: Bind the admitted native product to frontend builds
+        env:
+          ADMITTED_NATIVE_PATH: ${{ steps.native_product.outputs.admission }}
+          ADMITTED_NATIVE_SHA256: ${{ steps.native_product.outputs.admission_sha256 }}
+        run: |
+          printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
+          printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
+
       - name: Build TypeScript workspace
         shell: bash
         run: |
@@ -379,7 +473,7 @@ jobs:
           # -w: the tauri script lives in the @smirk/desktop workspace, not the
           # root package. The signed pass goes through tauri-action, which resolves
           # that itself, which is why only this hand-written pass needed telling.
-          npm run tauri -w @smirk/desktop -- build --target ${{ matrix.target }} --no-sign -- --locked
+          npm run tauri -w @smirk/desktop -- build --features native-ready-backup-file --target ${{ matrix.target }} --no-sign -- --locked
           dest="$RUNNER_TEMP/smirk-unsigned-v${{ steps.ver.outputs.version }}"
           rm -rf "$dest"; mkdir -p "$dest"
           base="packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
@@ -585,7 +679,7 @@ jobs:
 
 
   extension:
-    needs: admission
+    needs: [admission, native_product]
     # Isolated toolchain homes, one per job. These runners execute several jobs
     # concurrently as the same user, so a shared ~/.rustup and ~/.cargo means one
     # job's toolchain install rewrites binaries another job is mid-way through
@@ -595,6 +689,7 @@ jobs:
     env:
       RUSTUP_HOME: ${{ runner.temp }}/rustup
       CARGO_HOME: ${{ runner.temp }}/cargo
+      WASM_WOW_SPEND_PREPARATION: '1'
       # Release candidates require the configured affiliate input. Vite embeds
       # it in the client bundle, where it is readable; it is not backend authority.
       # Values stay in build custody and must never enter source or logs. A
@@ -670,6 +765,30 @@ jobs:
 
       - name: Install TS deps
         run: npm ci
+
+      - name: Download verified native product bundle
+        uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
+        with:
+          name: smirk-native-product-${{ needs.admission.outputs.build_commit }}
+          path: ${{ runner.temp }}/native-release-download
+
+      - name: Admit native product against this checked source
+        id: native_product
+        env:
+          NATIVE_MANIFEST_SHA256: ${{ needs.native_product.outputs.manifest_sha256 }}
+          EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
+        run: |
+          node scripts/native-release-product.mjs consume \
+            --bundle "$RUNNER_TEMP/native-release-download" --expect-manifest "$NATIVE_MANIFEST_SHA256" \
+            --out "$RUNNER_TEMP/native-release-local" --build-commit "$EXPECTED_BUILD_COMMIT"
+
+      - name: Bind the admitted native product to frontend builds
+        env:
+          ADMITTED_NATIVE_PATH: ${{ steps.native_product.outputs.admission }}
+          ADMITTED_NATIVE_SHA256: ${{ steps.native_product.outputs.admission_sha256 }}
+        run: |
+          printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
+          printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
 
       # Version comes from the manifest, which is the source of truth. The desktop
       # legs above now resolve it the same way, so every leg of a release names

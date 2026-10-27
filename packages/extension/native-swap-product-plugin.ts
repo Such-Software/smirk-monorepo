@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
@@ -11,17 +11,28 @@ const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-prod
 const CLIENT_SOURCE_DEFINE = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const hex = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
-function need(v: unknown, cause: string): asserts v { if (!v) throw new Error(cause); }
+const admissionCauses=new WeakMap<object,string>();
+export function nativeProductAdmissionRefusalCause(error:unknown):string|undefined{return error&&typeof error==='object'?admissionCauses.get(error):undefined;}
+function need(v: unknown, cause: string): asserts v { if (!v){const error=new Error(cause);admissionCauses.set(error,cause);throw error;} }
 function exact(v: unknown, keys: readonly string[]): asserts v is Record<string, unknown> {
   need(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(key => keys.includes(key))
     && keys.every(key => Object.hasOwn(v, key)), 'Native product admission has an invalid schema.');
 }
+/** Windows reports projected POSIX bits, not ACLs. Public artifact hashes remain mandatory. */
+export function nativeProductPathStatAllowed(info: {isSymbolicLink():boolean;uid:number;mode:number}, platform:NodeJS.Platform, temporaryRoot=false):boolean {
+  if(info.isSymbolicLink())return false;
+  if(platform==='win32')return true;
+  return [0,process.getuid?.()].includes(info.uid)&&(!(info.mode&0o022)||temporaryRoot&&info.uid===0&&Boolean(info.mode&0o1000));
+}
+export function nativeProductCanonicalPath(path:string,platform:NodeJS.Platform):boolean {
+  const paths=platform==='win32'?win32:{isAbsolute,resolve};
+  return !/[\0\r\n]/.test(path)&&paths.isAbsolute(path)&&paths.resolve(path)===path&&(platform!=='win32'||/^[A-Za-z]:[\\/]/.test(path));
+}
 function read(path: string, max: number): Buffer {
-  need(isAbsolute(path) && resolve(path) === path, 'Native product input requires an absolute canonical path.');
+  need(nativeProductCanonicalPath(path,process.platform), 'Native product input requires an absolute canonical path.');
   for (let part = path; ; part = dirname(part)) {
     const info = lstatSync(part);
-    need(!info.isSymbolicLink() && [0, process.getuid?.()].includes(info.uid)
-      && (!(info.mode & 0o022) || ['/private/tmp', '/tmp'].includes(part) && info.uid === 0 && (info.mode & 0o1000)),
+    need(nativeProductPathStatAllowed(info,process.platform,['/private/tmp','/tmp'].includes(part)),
     'Native product input path is unsafe.');
     if (dirname(part) === part) break;
   }

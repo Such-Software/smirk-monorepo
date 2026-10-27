@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import yaml from 'js-yaml';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -27,10 +28,12 @@ test('every workspace in the lockfile exists in the tree', () => {
 });
 
 test('every desktop release build resolves dependencies from the committed lockfile', () => {
-  const workflow = readFileSync(join(root, '.gitea/workflows/desktop-build.yml'), 'utf8');
-  const builds = workflow.split('\n').filter((line) => /args: '--target |tauri -w @smirk\/desktop -- build/.test(line));
-  assert.ok(builds.length >= 4, 'expected the signed matrix builds and the unsigned build');
-  for (const line of builds) assert.match(line, /-- --locked/, `desktop build may rewrite Cargo.lock: ${line.trim()}`);
+  const workflow=yaml.load(readFileSync(join(root,'.gitea/workflows/desktop-build.yml'),'utf8'));
+  const desktop=workflow.jobs.build;
+  for(const target of desktop.strategy.matrix.include)assert.match(target.args,/-- --locked/,`desktop build may rewrite Cargo.lock: ${target.os_label}`);
+  const unsigned=desktop.steps.find(step=>step.name==='Build unsigned Windows artifacts');
+  assert.ok(unsigned);assert.match(unsigned.run,/-- --locked/);
+
 });
 
 test('every platform checks out LF, so builds do not rewrite line endings', () => {
