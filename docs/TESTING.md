@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Status: stable · Updated 2026-10-13 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-27 · Applies to: Smirk client source
 
 Three layers, each catching a different class of bugs. Each layer requires
 the previous one to be green before it's worth running.
@@ -16,7 +16,7 @@ the previous one to be green before it's worth running.
                 Layer 2:  Cross-implementation interop
               ┌────────────────────────────────────────┐
               │  Our WASM ↔ grin-wallet via fixtures   │
-              │  Our WASM ↔ Grin testnet via broadcast │
+              │  Our WASM ↔ Grin reference validation  │
               └────────────────────────────────────────┘
                           ▲
                 Layer 1:  Unit tests + WASM smoke
@@ -172,22 +172,22 @@ We also commit real-world output from `grin-wallet` / Grim:
 - BTC: a real PSBT from Sparrow / Bitcoin Core, verified to round-trip
 - XMR: a real signed tx from monero-wallet-cli, verified to parse
 
-### Grin testnet (planned, not yet built)
+### Grin mainnet qualification
 
-Slate construction is implemented. A future automated testnet lane still needs:
+Funded qualification uses dedicated wallets and an explicit transfer-and-fee
+budget. The fundless browser lanes and independent Grin reference tests run
+first. They do not establish a successful mainnet transfer.
 
-- A long-running Grin testnet node + grin-wallet instance, configured
-  with a known seed
-- A Smirk wallet built from this monorepo, configured with the same
-  seed (for cross-verify) or a separate seed
-- A test runner (probably `tests/grin-testnet/`) that:
-  - Sends Grin testnet from grin-wallet → Smirk, verifies receipt
-  - Sends Grin testnet from Smirk → grin-wallet, verifies broadcast
-    + confirmation
-  - Generates an encrypted slatepack on each side, verifies the other
-    side decrypts
-  - Runs once per release candidate, NOT on every commit (network
-    latency + node sync time make this too slow for CI)
+The release evidence must cover standard sends and invoices in both directions,
+with another Smirk wallet and an independent Grin wallet. Exercise Tor delivery
+and manual encrypted slatepack recovery, including an interrupted delivery,
+restart, exact reply reuse and final chain reconciliation. Record the selected
+backend and artifact for each case. Default and community backends require
+separate results; an absent peer or failed transport is incomplete evidence.
+
+The [Grin E2E procedures](../packages/e2e/README.md#grin-transfers) own the
+implemented fundless lanes and funded prerequisites. Preserve unresolved
+transactions and recovery records after a failed run.
 
 ### Manual fixture cross-check
 
@@ -269,8 +269,8 @@ For each of `BTC | LTC | XMR | WOW | GRIN`:
 - [ ] Sync slatepack send: copy-paste flow with grin-wallet GUI (Grim)
 - [ ] Async (encrypted) slatepack send to a known recipient address
 - [ ] Slatepack address shown in UI matches Grim for the same seed
-- [ ] (When live) Atomic swap with another Smirk wallet on testnet
-- [ ] (When live) Atomic swap with native BTC wallet on testnet
+- [ ] Grin atomic swaps require their own implemented protocol and funded
+      qualification; transfer tests do not qualify a swap pair.
 
 ### dApp connect flow
 
