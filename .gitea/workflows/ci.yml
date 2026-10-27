@@ -374,9 +374,11 @@ jobs:
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_follower_message
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
           cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-owned-follower-fixtures --lib owned_follower
-          cargo +1.97.1 test --offline --locked --release -p swap-core --lib --no-default-features --features basicswap-owned-follower-fixtures,basicswap-funded-leader basicswap::protocol_vault_async::fixture::owned_follower:: -- --test-threads=1
+          cargo +1.97.1 test --offline --locked --release -p swap-core --lib --no-default-features --features basicswap-owned-follower-fixtures,basicswap-funded-leader,basicswap-owned-follower-recovery basicswap::protocol_vault_async::fixture::owned_follower:: -- --test-threads=1
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader,basicswap-owned-follower --lib --no-deps -- -D warnings
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader,basicswap-owned-follower-recovery --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower-recovery --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
           node scripts/basicswap-funded-leader-wasm.mjs --codec-vector
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
