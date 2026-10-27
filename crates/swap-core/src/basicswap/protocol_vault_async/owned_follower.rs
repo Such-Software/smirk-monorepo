@@ -803,3 +803,36 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         Ok(result)
     }
 }
+
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) async fn prepare_claim(self:&Rc<Self>,frame:&[u8])->super::Result<Value>{
+        self.inspect(|state,_|{let Phase::Actor(actor)=state else{return Err(Failure::NotInitialized);};
+            actor.vault.follower_inspection(|engine,now|Ok(((),follower_claim::inspect(engine.v4_mut()?,frame,now)?)))
+        })?;
+        let state=self.take()?;let Phase::Actor(actor)=state else{self.restore(state)?;return Err(Failure::Reserved);};
+        let mut reserved=Reservation{owner:Rc::clone(self),done:false};
+        let PublicResult::FollowerClaimSigned(out)=actor.vault.begin(Request::MaterializeFollowerClaim{frame:frame.to_vec()})?.await? else{return Err(Failure::Identity);};
+        self.restore(Phase::Actor(actor))?;if self.current()?>=out.valid_until{return Err(Failure::Clock);}
+        let result=json!({"schema":1,"kind":"signed-claim","messageId28":hex::encode(out.id),"eventId32":hex::encode(out.event),"receiptDigest32":hex::encode(out.intent),"txid32":hex::encode(out.txid),"signedDigest32":hex::encode(out.signed_digest),"validUntil":out.valid_until.to_string(),"fundingReady":false});
+        if self.current()?>=out.valid_until{return Err(Failure::Clock);}reserved.done=true;Ok(result)
+    }
+}
+
+#[cfg(test)]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) fn test_claim_records(&self,records:&[Vec<u8>],rng:&mut impl CryptoRngCore){
+        let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
+        let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();
+        let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
+        follower_claim::test_records(&v.state,&v.original.admission,&e.protector,v.original.messaging.as_ref(),records,rng);
+    }
+}
+
+#[cfg(test)]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) fn test_frame_substitutions(&self,wrong4:&[u8],wrong5:&[u8],rng:&mut impl CryptoRngCore){
+        let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
+        let mut engine=actor.vault.0.engine.borrow_mut();let e=engine.as_mut().unwrap();let StateEngine::FollowerRefundV4(v)=&mut e.flavor else{panic!("V4")};
+        follower_claim::test_frame_substitutions(&v.state,&v.original.admission,&e.protector,v.original.messaging.as_mut(),wrong4,wrong5,rng);
+    }
+}

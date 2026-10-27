@@ -391,3 +391,8 @@ fn plain_sampling_does_not_hide_late_rng_unwind_after_selection(){
     })));
     assert!(result.is_err());assert_eq!(calls,1024);
 }
+
+#[cfg(feature="basicswap-owned-follower")]
+pub(in crate::basicswap) fn sign_follower_claim(started:&super::follower_claim::StartedClaim)->super::super::Result<Zeroizing<Vec<u8>>>{
+    let(key,message)=started.signing_parts();compute(key,message).map_err(|_|super::super::Error("follower claim signature failed"))
+}

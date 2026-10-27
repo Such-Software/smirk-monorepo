@@ -81,7 +81,7 @@ fn advance<F: Future>(backend: &Rc<RefCell<Backend>>, future: F) -> F::Output {
 }
 fn proposal() -> serde_json::Value {
     json!({"protocol_version":"7","coin_from":"3","coin_to":"9","amount_from":"101000", "amount_to":"50000000000",
-    "min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":"7680","swap_type":"5","message_nets":"nostr",
+    "min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":(if cfg!(feature="basicswap-funded-leader"){"172800"}else{"7680"}),"swap_type":"5","message_nets":"nostr",
     "fee_from":"1000","fee_to":"260000000","deadline":"3600"})
 }
 fn label(value: &str) -> [u8; 32] {
@@ -254,7 +254,8 @@ fn ack(
     (responder, wire, approval, template, context, backend, rng)
 }
 #[test]
-fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertext() {
+fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertext() { original_follower_claim_chain(0); }
+fn original_follower_claim_chain(_claim_mode:u8) {
     let maker = maker();
     let setup = follower(maker.offer.bytes());
     let connect = advance(&setup.outbox, setup.owner.prepare_connect()).unwrap();
@@ -351,6 +352,8 @@ fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertex
         advance(&leader_protocol,leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
         let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};v.state.prepared.as_ref().unwrap().frame.clone()};
         let mut changed_second=None;
+        #[cfg(feature="basicswap-funded-leader")]
+        let mut wrong_msg4=None;
         for variant in 0..4 {
             let candidate={let mut e=leader.0.engine.borrow_mut();let e=e.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut e.flavor else{panic!("V6")};
                 let payload=v.state.prepared.as_ref().unwrap().hostile_peer_fixture(&v.state.binding,variant);
@@ -358,6 +361,8 @@ fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertex
                 let mut ready=false;for _ in 0..245{if draft.advance_work(4096).unwrap()==crate::basicswap::WorkProgress::Ready{ready=true;break;}}assert!(ready);
                 v.original.messaging.finish(payload.session(),draft,payload.sent(),&mut e.rng).unwrap().as_bytes().to_vec()};
             if variant==3{changed_second=Some(candidate);continue;}
+            #[cfg(feature="basicswap-funded-leader")]
+            if variant==0{wrong_msg4=Some(candidate.clone());}
             let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();
             assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&candidate)).is_err(),"authenticated wrong Bid/claim/compact accepted");
             assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
@@ -369,6 +374,29 @@ fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertex
         assert_eq!(first,advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap());assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert!(setup.protocol.borrow().record==record);
         assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&bad)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
         assert!(advance(&setup.protocol,setup.owner.retain_lock_spend(&changed_second.unwrap())).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+        #[cfg(feature="basicswap-funded-leader")]
+        {
+            let mut releases=Vec::new();
+            for variant in [1,2,0,3] {
+                let candidate={let mut borrowed=leader.0.engine.borrow_mut();let engine=borrowed.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut engine.flavor else{panic!("V6")};
+                    let payload=super::owned_leader_preparation::ReleaseFixture::original(&v.state.binding,v.state.prepared.as_ref().unwrap(),variant);
+                    let mut draft=v.original.messaging.prepare_stock_release_fixture(&payload,&mut engine.rng).unwrap();
+                    let mut ready=false;for _ in 0..245{if draft.advance_work(4096).unwrap()==b::WorkProgress::Ready{ready=true;break;}}assert!(ready);
+                    v.original.messaging.finish(payload.session(),draft,payload.sent(),&mut engine.rng).unwrap().as_bytes().to_vec()};releases.push(candidate);
+            }
+            if _claim_mode!=0{claim_lifecycle(&setup,&releases[2],_claim_mode);return;}
+            let before=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let computations=follower_claim::computations();
+            for hostile in &releases[..2]{assert!(advance(&setup.protocol,setup.owner.prepare_claim(hostile)).is_err());assert!(setup.protocol.borrow().record==before);assert_eq!(setup.draws.get(),draws);assert_eq!(follower_claim::computations(),computations);}
+            let writes=setup.protocol.borrow().writes.len();
+            let claim=advance(&setup.protocol,setup.owner.prepare_claim(&releases[2])).unwrap();assert_eq!(claim["fundingReady"],false);assert_eq!(claim["kind"],"signed-claim");
+            assert_eq!(setup.protocol.borrow().writes.len(),writes+2);assert_eq!(follower_claim::computations(),computations+1);
+            let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let writes=setup.protocol.borrow().writes.len();
+            assert_eq!(claim,advance(&setup.protocol,setup.owner.prepare_claim(&releases[2])).unwrap());assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert_eq!(follower_claim::computations(),computations+1);
+            assert!(advance(&setup.protocol,setup.owner.prepare_claim(&releases[3])).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);
+            let records=setup.protocol.borrow().writes.clone();let mut rng=Rng::new(Rc::new(Cell::new(0)));setup.owner.test_claim_records(&records,&mut rng);
+            setup.owner.test_frame_substitutions(&wrong_msg4.unwrap(),&releases[0],&mut rng);
+        }
+
     }
     let metadata = setup.owner.metadata().unwrap();
     assert_eq!(metadata["phase"], "msg3");
@@ -577,3 +605,54 @@ fn owned_follower_discovery_exposes_only_a_live_authenticated_offer_after_serial
         }
     }
 }
+
+#[cfg(feature="basicswap-funded-leader")]
+fn claim_lifecycle(setup:&Setup,frame:&[u8],mode:u8){
+    let baseline=setup.protocol.borrow().writes.len();let computed=follower_claim::computations();
+    let mut operation=Box::pin(setup.owner.prepare_claim(frame));let mut held=0u8;let mut injected=false;let mut completed=None;
+    for _ in 0..8192 {
+        if let Poll::Ready(value)=poll(operation.as_mut()){completed=Some(value);break;}
+        let (writes,job)={let b=setup.protocol.borrow();(b.writes.len()-baseline,b.jobs.iter().find(|j|j.phase!=Phase::Delivered).map(|j|(j.command.kind,j.phase)))};
+        if let Some((kind,phase))=job {
+            if mode==1 && phase==Phase::Applied && (kind==Kind::Commit || kind==Kind::Readback) {
+                let bit=match(kind,writes){(Kind::Commit,1)=>1,(Kind::Readback,1)=>2,(Kind::Commit,2)=>4,(Kind::Readback,2)=>8,_=>0};
+                if bit!=0 && held&bit==0 {held|=bit;assert_eq!(follower_claim::computations(),computed+usize::from(writes==2));
+                    for _ in 0..3{assert!(poll(operation.as_mut()).is_pending());}
+                }
+            }
+            if !injected {
+                let target=match mode{3|6|7|9=>2,_=>1};
+                if matches!(mode,2|3) && kind==Kind::Commit && phase==Phase::Applied && writes==target {
+                    assert_eq!(follower_claim::computations(),computed+usize::from(target==2));
+                    drop(operation);while setup.protocol.borrow_mut().advance(){}
+                    let record=setup.protocol.borrow().record.clone();assert!(setup.owner.metadata().is_err());assert!(advance(&setup.protocol,setup.owner.prepare_claim(frame)).is_err());assert!(setup.protocol.borrow().record==record);return;
+                }
+                if matches!(mode,4|5|6|7|10) && kind==Kind::Commit && phase==Phase::Queued && writes+1==target {
+                    setup.protocol.borrow_mut().fault=match mode{4|6=>Fault::UnknownAfterCommit,5|7=>Fault::TamperReadback,_=>Fault::StaleFence};injected=true;
+                }
+                if matches!(mode,8|9) && kind==Kind::Readback && phase==Phase::Applied && writes==target {
+                    let mut owner=setup.context.owner.get();if mode==8{owner.now=3600;}else{owner.active=false;}setup.context.owner.set(owner);injected=true;
+                }
+            }
+        }
+        setup.protocol.borrow_mut().advance();
+    }
+    let result=completed.expect("bounded claim schedule");drop(operation);
+    if mode==1 {assert!(result.is_ok());assert_eq!(held,15);assert_eq!(follower_claim::computations(),computed+1);return;}
+    assert!(injected);assert!(result.is_err());while setup.protocol.borrow_mut().advance(){}
+    setup.protocol.borrow_mut().fault=Fault::None;
+    let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let computations=follower_claim::computations();
+    assert!(setup.owner.metadata().is_err());assert!(advance(&setup.protocol,setup.owner.prepare_claim(frame)).is_err());assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);assert_eq!(follower_claim::computations(),computations);
+}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn follower_claim_started_signed_cas_and_readback_precede_key_use_and_exposure(){original_follower_claim_chain(1);}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn follower_claim_cancellation_after_each_applied_commit_never_rearms(){for mode in [2,3]{original_follower_claim_chain(mode);}}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn follower_claim_unknown_and_tampered_readback_at_each_transition_never_rearm(){for mode in [4,5,6,7]{original_follower_claim_chain(mode);}}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn follower_claim_expiry_revocation_and_fence_loss_are_terminal(){for mode in [8,9,10]{original_follower_claim_chain(mode);}}

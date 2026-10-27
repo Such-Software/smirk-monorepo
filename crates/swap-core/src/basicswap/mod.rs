@@ -103,7 +103,7 @@ pub use protocol_vault_async::fixture::leader::stock_public as native_leader_sto
 #[cfg(feature = "basicswap-native-refund")]
 mod refund_messages;
 
-#[cfg(feature = "basicswap-funded-leader")]
+#[cfg(any(feature = "basicswap-funded-leader", feature = "basicswap-owned-follower"))]
 mod release_messages;
 
 #[cfg(feature = "basicswap-native-refund-fixtures")]

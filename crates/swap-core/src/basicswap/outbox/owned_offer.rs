@@ -1290,6 +1290,18 @@ mod leader_owner {
             }
             Ok(draft)
         }
+        #[cfg(all(test,feature="basicswap-funded-leader"))]
+        fn prepare_stock_release_fixture(&mut self,payload:&leader_materializer::ReleaseFixture,rng:&mut dyn CryptoRngCore)->Result<MessageDraft>{
+            let now=LeaderProtocolMessaging::guard(self,payload.session())?;
+            if now<payload.sent() || now>=payload.deadline(){return Err(Error("fixed MSG5 fixture time differs"));}
+            let state=self.owner.owner.owned()?;let offer=state.offer.as_ref().ok_or(Error("owned offer missing"))?;let ack=state.ack.as_ref().ok_or(Error("owned ACK missing"))?;
+            let messaging=key(&offer.messaging)?;let route=key(&ack.route)?;
+            let recipient=PublicKey::from_sec1_bytes(&ack.taker).map_err(|_|Error("owned taker key invalid"))?;
+            let context=MessageContext{sender:&messaging,event_signer:&route,recipient:&recipient,address_prefix:MAINNET_MESSAGING_ADDRESS_PREFIX,sent:payload.sent(),ttl_seconds:172_800};
+            let mut draft=crate::basicswap::outbound::encrypt_leader_preparation_fixture(&payload.encode()?,&context,&mut leader_materializer::BorrowedRng(rng))?;
+            draft.valid_until=draft.valid_until.min(payload.deadline()).min(self.deadline);
+            LeaderProtocolMessaging::guard(self,payload.session())?;Ok(draft)
+        }
         // The stock peer fixture retains its existing wire lifetime in either producer profile.
         #[cfg(all(test, feature = "basicswap-native-lock-spend"))]
         fn prepare_stock_lock_spend_fixture(

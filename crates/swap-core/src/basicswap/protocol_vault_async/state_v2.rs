@@ -673,3 +673,12 @@ impl State {
         Ok(bitcoin::consensus::serialize(&tx))
     }
 }
+
+#[cfg(feature="basicswap-owned-follower")]
+impl State {
+    pub(super) fn claim_peer(&self)->Result<[u8;33]>{self.p.as_slice().try_into().map_err(|_|Failure::Identity)}
+    pub(super) fn start_claim(&self,seal:super::follower_claim::StartedSeal)->Result<super::follower_claim::StartedClaim>{
+        if self.stage!=Stage::Committed{return Err(Failure::Reserved);}
+        super::follower_claim::StartedClaim::from_custody(seal,&self.signing,&self.spend,&self.public,&self.p)
+    }
+}

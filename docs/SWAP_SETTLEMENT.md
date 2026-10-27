@@ -1289,6 +1289,41 @@ confirmation depth, WOW funding, settlement, browser custody or recovery after
 whole-profile loss. Existing MSG4 observation and stock public graph-oracle packet
 formats remain unchanged; no browser export or application activation is added.
 
+
+### Closed same-follower MSG5 and LTC claim
+
+The optional ordinary follower continues its original V4 actor only after the
+verified MSG4 receipt. Kind 10 MSG5 is authenticated using the retained messaging
+owner and binds the same sender, route, Bid, graph and claim sighash. Its fixed
+196-byte OTVES signature is verified against the original KAL and KBSF public key
+before the actor is reserved. It is not a raw key-share payload.
+
+An authenticated Started CAS and readback precede the private custody handoff.
+The original KBSF completes the leader signature; the original KAF signs the exact
+claim with the existing deterministic RFC6979 implementation. Signed CAS and full
+readback precede any result. The complete four-element witness is validated against
+the canonical graph and both signatures. Raw signed claim bytes remain encrypted
+and native-private: their publication reveals the follower WOW share to the leader.
+No transaction or component signature getter is added.
+
+The optional version 1 claim is a flat V4 sibling. It retains the sole MSG4 parent
+anchor and admits only its fixed Started and Signed revision offsets. Cold reads
+validate the exact graph, transcript, witness and OTVES extraction relation without
+signing. A cold Started record cannot resume signing; a cold Signed record exposes
+only status, IDs, digests and txid. Exact live cache repeats use no RNG, signing or
+CAS; changed ciphertext and uncertain outcomes cannot rearm. The 2 MiB checkpoint
+limit remains unchanged. Both stored MSG4 and MSG5 require the original read-only
+messaging context to decrypt and compare all authenticated metadata and complete
+fixed payloads. A decoder without that context refuses child receipts. The context
+keeps its original outbox key private and exposes no authoring or key getter.
+Historical cryptographic validation uses the last instant before the retained
+semantic deadline after validating all bounds. That instant is not an observed
+receive time, evidence of current freshness or a new live grant. Live receive and
+owner guards remain unchanged.
+
+This source slice grants no publication, submission, real-wallet funding, chain
+acceptance or browser authority. Existing product and shipping gates remain closed.
+
 ### Closed same-leader recovery construction
 
 The default-off `basicswap-native-leader-recovery` feature consumes the same live

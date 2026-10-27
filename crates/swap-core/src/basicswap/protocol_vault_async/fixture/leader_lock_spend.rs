@@ -555,23 +555,24 @@ mod durable_msg4_tests {
         assert!(first==second);assert_eq!(h.follower.backend.borrow().writes.len(),writes);assert!(h.follower.backend.borrow().record==record);
         let e=h.follower.vault.0.engine.borrow();let e=e.as_ref().unwrap();let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
         assert_eq!(namespace,e.namespace());assert_eq!(fence,e.grant.as_ref().unwrap().fence());assert_eq!(key,v.state.own.public);assert_eq!(msg3,v.state.envelope.as_ref().unwrap().bytes);
-        let observed=run(&h.follower.backend,refund_materializer::observe_retained_lock_spend(&FakeStore(Rc::clone(&h.follower.backend)),&e.protector,&v.original.admission)).unwrap().unwrap();
+        let observed=run(&h.follower.backend,refund_materializer::observe_retained_lock_spend(&FakeStore(Rc::clone(&h.follower.backend)),&e.protector,&v.original.admission,v.original.messaging.as_ref())).unwrap().unwrap();
         assert!(observed==first);assert_eq!(h.follower.backend.borrow().writes.len(),writes);
+        assert!(state_refund_bundle::decode(record.as_deref().unwrap(),&e.protector,&v.original.admission).is_err(),"child receipt requires original messaging verifier");
         // No-field legacy V4 remains readable; child unknown fields and reference mutations fail.
         refund_materializer::test_recomputed_receipt_mutations(&v.state,&v.original.admission);
         let value=serde_json::to_value(&v.state).unwrap();let mut aad=b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v4\0".to_vec();aad.extend_from_slice(&e.session.digest());
         // A child checkpoint cannot itself become a parent, even under the same protector.
         assert!(state_refund_bundle::decode_parent(record.as_deref().unwrap(),&e.protector,&v.original.admission).is_err());
         let mut accepted=Vec::new();
-        for(label,changed)in refund_materializer::test_counterexample_rows(&v.state){let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut Rng::new(Rc::new(Cell::new(0)))).unwrap();if state_refund_bundle::decode(&raw,&e.protector,&v.original.admission).is_ok(){accepted.push(label);}}
+        for(label,changed)in refund_materializer::test_counterexample_rows(&v.state){let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut Rng::new(Rc::new(Cell::new(0)))).unwrap();if state_refund_bundle::decode_with_messages(&raw,&e.protector,&v.original.admission,v.original.messaging.as_ref()).is_ok(){accepted.push(label);}}
         assert!(accepted.is_empty(),"authenticated recomputed receipt counterexamples accepted: {accepted:?}");
         let mut legacy=value.clone();legacy.as_object_mut().unwrap().remove("lock_spend");let mut rng=Rng::new(Rc::new(Cell::new(0)));
-        let raw=checkpoint::encode(&legacy,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode(&raw,&e.protector,&v.original.admission).unwrap().lock_spend.is_none());
+        let raw=checkpoint::encode(&legacy,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode_with_messages(&raw,&e.protector,&v.original.admission,v.original.messaging.as_ref()).unwrap().lock_spend.is_none());
         for field in ["source_v4","session","operation","intent","graph","bid","accept","msg3","msg3_event","id","event","frame","lock","refund_spend","claim","compact"] {
             let mut changed=value.clone();let item=&mut changed["lock_spend"][field][0];*item=(item.as_u64().unwrap()^1).into();
-            let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode(&raw,&e.protector,&v.original.admission).is_err(),"changed receipt field accepted: {field}");
+            let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode_with_messages(&raw,&e.protector,&v.original.admission,v.original.messaging.as_ref()).is_err(),"changed receipt field accepted: {field}");
         }
-        let mut changed=value;changed["lock_spend"]["extra"]=true.into();let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode(&raw,&e.protector,&v.original.admission).is_err());
+        let mut changed=value;changed["lock_spend"]["extra"]=true.into();let raw=checkpoint::encode(&changed,&e.protector,&aad,&mut rng).unwrap();assert!(state_refund_bundle::decode_with_messages(&raw,&e.protector,&v.original.admission,v.original.messaging.as_ref()).is_err());
     }
     #[test]
     fn follower_msg4_commit_and_readback_are_both_before_exposure() {

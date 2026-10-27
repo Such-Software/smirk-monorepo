@@ -88,6 +88,8 @@ pub(in crate::basicswap) trait LeaderProtocolMessaging:
         payload: &super::leader_lock_spend::ReservedLockSpendEnvelope<'_>,
         rng: &mut dyn CryptoRngCore,
     ) -> super::super::Result<MessageDraft>;
+    #[cfg(all(test,feature="basicswap-funded-leader"))]
+    fn prepare_stock_release_fixture(&mut self,payload:&ReleaseFixture,rng:&mut dyn CryptoRngCore)->super::super::Result<MessageDraft>;
     #[cfg(feature = "basicswap-funded-leader")]
     fn prepare_release(
         &mut self,
@@ -465,3 +467,6 @@ pub(super) fn validate_stored(
     }
     Ok(())
 }
+
+#[cfg(all(test,feature="basicswap-funded-leader"))]
+pub(in crate::basicswap) use super::fixture::owned_leader_preparation::ReleaseFixture;

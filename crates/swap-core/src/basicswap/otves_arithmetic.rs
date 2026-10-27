@@ -603,3 +603,20 @@ pub(super) fn complete_funded_fixture_claim(
     let scalar = Zeroizing::new(canonical(&share[..])?);
     decrypt(&ct, &x, &y, &message, &Share(scalar)).map(Zeroizing::new)
 }
+
+/// Only the original custody adapter can mint this acknowledged Started input.
+#[cfg(feature="basicswap-owned-follower")]
+type CompletedFollowerClaim=(Zeroizing<Vec<u8>>,Zeroizing<Vec<u8>>);
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn complete_follower_claim(input:super::protocol_vault_async::follower_claim::StartedClaim)->Result<CompletedFollowerClaim>{
+    let follower=super::protocol_vault_async::plain_refund::sign_follower_claim(&input).map_err(|_|Error("follower claim signature failed"))?;
+    let(share,ct,x,y,message)=input.completion_parts();
+    let scalar=Zeroizing::new(canonical(&share[..])?);
+    let leader=Zeroizing::new(decrypt(&ct,&x,&y,&message,&Share(scalar))?);
+    Ok((leader,follower))
+}
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn verify_follower_claim(input:super::protocol_vault_async::follower_claim::ClaimVerification<'_>)->Result<()>{
+    let(ct,x,y,message,observed)=input.parts();
+    if !extract(ct,x,y,message,observed)?.matches(y){return Err(Error("follower claim extraction differs"));}Ok(())
+}

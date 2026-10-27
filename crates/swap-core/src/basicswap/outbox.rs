@@ -563,6 +563,23 @@ pub(super) struct ProtocolOutbox<S: CheckpointStore> {
 #[cfg(feature = "basicswap-native-follower")]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
 impl<S: CheckpointStore> ProtocolOutbox<S> {
+    #[cfg(feature="basicswap-owned-follower")]
+    fn stored_entry(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<&Entry>{
+        let route=&original.route;let session=&original.session;
+        if self.session!=session.digest() || self.connection!=route.connection || self.outbox.scope!=route.scope
+            || self.remote!=route.remote || self.local_route!=route.local_route
+            || !self.outbox.protocol_pins.contains(&self.connection)
+            || route.local!=session.follower_messaging || route.remote!=session.leader_messaging
+            || route.remote_route!=session.leader_route || route.local_route!=session.follower_route {
+            return Err(Error("stored follower messaging context differs"));
+        }
+        let entry=self.outbox.entry(&self.connection)?;
+        if entry.binding.sender.as_slice()!=route.local || entry.binding.recipient.as_slice()!=route.remote
+            || entry.binding.route_key!=route.local_route || entry.peer_key!=Some(route.remote_route) {
+            return Err(Error("stored follower messaging entry differs"));
+        }
+        Ok(entry)
+    }
     fn guarded_entry(&self, session: [u8; 32], now: u64) -> Result<&Entry> {
         self.outbox.check(now)?;
         if session != self.session
@@ -590,6 +607,23 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Seal
 impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
     for ProtocolOutbox<S>
 {
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_lock_spend(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>>{
+        let entry=self.stored_entry(original)?;let key=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
+        super::envelope::receive_with(bytes,&key,instant,super::lock_spend_messages::LockSpendMessage::decode)
+    }
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_release(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>>{
+        let entry=self.stored_entry(original)?;let key=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
+        super::envelope::receive_with(bytes,&key,instant,super::release_messages::LockReleaseMessage::decode)
+    }
+    #[cfg(feature = "basicswap-owned-follower")]
+    fn receive_release(&mut self,session:[u8;32],bytes:&[u8],now:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>> {
+        let result=(||{let e=self.guarded_entry(session,now)?;
+            let key=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
+            super::envelope::receive_with(bytes,&key,now,super::release_messages::LockReleaseMessage::decode)
+        })();self.guarded_entry(session,now)?;result
+    }
     #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
     fn receive_lock_spend(
         &mut self,

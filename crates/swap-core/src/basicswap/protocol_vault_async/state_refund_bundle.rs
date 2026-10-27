@@ -25,6 +25,9 @@ pub(super) struct State {
     #[cfg(feature = "basicswap-owned-follower")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) lock_spend: Option<refund_materializer::StoredLockSpend>,
+    #[cfg(feature="basicswap-owned-follower")]
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(super) follower_claim: Option<super::follower_claim::StoredClaim>,
 }
 pub(super) struct V4Engine {
     pub(super) original: Box<state_v2::V2Engine>,
@@ -158,6 +161,8 @@ pub(super) fn upgrade(
         envelope: None,
         #[cfg(feature = "basicswap-owned-follower")]
         lock_spend: None,
+        #[cfg(feature="basicswap-owned-follower")]
+        follower_claim: None,
     };
     state.operation = operation(&state);
     state.intent = intent(&state);
@@ -197,13 +202,17 @@ pub(super) fn decode(
     protector: &[u8; 32],
     original: &admission::AdmittedPreBid,
 ) -> Result<State> {
-    decode_inner(raw,protector,original,true)
+    decode_inner(raw,protector,original,true,None)
 }
 #[cfg(feature="basicswap-owned-follower")]
 pub(super) fn decode_parent(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid)->Result<State> {
-    decode_inner(raw,protector,original,false)
+    decode_inner(raw,protector,original,false,None)
 }
-fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,_allow_child:bool)->Result<State> {
+#[cfg(feature="basicswap-owned-follower")]
+pub(super) fn decode_with_messages(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,messages:&dyn materializer::ProtocolMessaging)->Result<State>{
+    decode_inner(raw,protector,original,true,Some(messages))
+}
+fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,_allow_child:bool,_messages:Option<&dyn materializer::ProtocolMessaging>)->Result<State> {
     let s: State = checkpoint::decode(raw, protector, &aad(&original.session))
         .map_err(|_| Failure::Encoding)?;
     state_v2::validate_observed(
@@ -286,7 +295,11 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
         if !_allow_child {return Err(Failure::Identity);}
         receipt.validate(&s, original)?;
         receipt.validate_parent(&s,protector,original)?;
+        receipt.validate_transcript(original,_messages.ok_or(Failure::Identity)?)?;
     }
+    #[cfg(feature="basicswap-owned-follower")]
+    { if !_allow_child && s.follower_claim.is_some(){return Err(Failure::Identity);}
+      if let Some(claim)=&s.follower_claim {claim.validate(&s,original)?;claim.validate_transcript(original,_messages.ok_or(Failure::Identity)?)?;} }
     Ok(s)
 }
 /// Observation decodes v4 in the original v2 namespace. It cannot construct an actor.
@@ -331,11 +344,11 @@ pub(super) fn test_b2_mutations(v: &V4Engine, protector: &[u8; 32], rng: &mut im
 
 #[cfg(feature="basicswap-owned-follower")]
 pub(super) fn same_parent(child:&State,parent:&State)->Result<()> {
-    if parent.lock_spend.is_some() || parent.revision.checked_add(1)!=Some(child.revision) {return Err(Failure::Revision);}
+    if parent.lock_spend.is_some() || parent.follower_claim.is_some() || parent.revision.checked_add(super::follower_claim::revision_offset(child) )!=Some(child.revision) {return Err(Failure::Revision);}
     // Normalize only the permitted one-step revision and child addition; compare every other field.
     let bytes=Zeroizing::new(serde_json::to_vec(child).map_err(|_|Failure::Encoding)?);
     let mut normalized:State=serde_json::from_slice(&bytes).map_err(|_|Failure::Encoding)?;
-    normalized.lock_spend=None;normalized.revision=parent.revision;
+    normalized.lock_spend=None;normalized.follower_claim=None;normalized.revision=parent.revision;
     let current=Zeroizing::new(serde_json::to_vec(&normalized).map_err(|_|Failure::Encoding)?);
     let previous=Zeroizing::new(serde_json::to_vec(parent).map_err(|_|Failure::Encoding)?);
     if current.as_slice()!=previous.as_slice(){return Err(Failure::Identity);}

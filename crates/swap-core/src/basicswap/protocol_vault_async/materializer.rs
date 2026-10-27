@@ -8,6 +8,13 @@ pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
 pub(in crate::basicswap) trait ProtocolMessaging: sealed::Sealed {
+    // Historical authentication only. These fixed decoders cannot mutate an outbox or mint an actor.
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_lock_spend(&self,original:&super::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->WireResult<super::super::envelope::Authenticated<super::super::lock_spend_messages::LockSpendMessage>>;
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_release(&self,original:&super::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->WireResult<super::super::envelope::Authenticated<super::super::release_messages::LockReleaseMessage>>;
+    #[cfg(feature = "basicswap-owned-follower")]
+    fn receive_release(&mut self,session:[u8;32],bytes:&[u8],now:u64)->WireResult<super::super::envelope::Authenticated<super::super::release_messages::LockReleaseMessage>>;
     #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
     fn receive_lock_spend(
         &mut self,
