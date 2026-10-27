@@ -28,7 +28,7 @@ export function normalizedFixtureFailure(error,normalize){
  }catch{return original;}
 }
 export function closedCosts(value){
- const names=new Set(['fundingCurrent','metadata','deriveOutputKeyImage','reserveFollower','prepareFollowerAndSignExact']);try{const result={};for(const [name,descriptor]of Object.entries(Object.getOwnPropertyDescriptors(value))){if(!names.has(name)||!('value'in descriptor))continue;const row=descriptor.value,fields=Object.getOwnPropertyDescriptors(row);if(!['calls','totalMs','maxMs'].every(key=>fields[key]&&'value'in fields[key]&&Number.isSafeInteger(fields[key].value)&&fields[key].value>=0&&fields[key].value<=2000000))continue;result[name]=Object.fromEntries(['calls','totalMs','maxMs'].map(key=>[key,fields[key].value]));}return result;}catch{return {};}
+ const names=new Set(['fundingCurrent','metadata','deriveOutputKeyImage','isTorsionFree','reserveFollower','prepareFollowerAndSignExact']);try{const result={};for(const [name,descriptor]of Object.entries(Object.getOwnPropertyDescriptors(value))){if(!names.has(name)||!('value'in descriptor))continue;const row=descriptor.value,fields=Object.getOwnPropertyDescriptors(row);if(!['calls','totalMs','maxMs'].every(key=>fields[key]&&'value'in fields[key]&&Number.isSafeInteger(fields[key].value)&&fields[key].value>=0&&fields[key].value<=2000000))continue;result[name]=Object.fromEntries(['calls','totalMs','maxMs'].map(key=>[key,fields[key].value]));}return result;}catch{return {};}
 }
 export function closedFailure(value){
  try{const own=(v,key)=>v&&typeof v==='object'?Object.getOwnPropertyDescriptor(v,key)?.value:undefined,phase=own(value,'phase'),failure=own(value,'failure');
