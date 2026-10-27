@@ -7,7 +7,9 @@ use super::super::{
     MessageContext, MessageDraft, OfferPublication, WorkProgress,
 };
 use super::*;
-use k256::{elliptic_curve::sec1::ToSec1Point, schnorr, PublicKey};
+#[cfg(feature = "basicswap-native-leader")]
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::{schnorr, PublicKey};
 use std::{
     pin::Pin,
     task::{Context, Poll},
