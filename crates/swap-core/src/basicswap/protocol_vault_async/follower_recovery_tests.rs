@@ -33,6 +33,39 @@ impl owner::Context for Rc<Lease> {
         })
     }
 }
+struct ControlledRng {
+    inner: Rng,
+    fail: Rc<Cell<bool>>,
+}
+impl RngCore for ControlledRng {
+    fn next_u32(&mut self) -> u32 {
+        self.inner.next_u32()
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.inner.next_u64()
+    }
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        self.inner.fill_bytes(bytes);
+    }
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> core::result::Result<(), RngError> {
+        if self.fail.get() {
+            Err(RngError::from(
+                core::num::NonZeroU32::new(RngError::CUSTOM_START).unwrap(),
+            ))
+        } else {
+            self.inner.try_fill_bytes(bytes)
+        }
+    }
+}
+impl CryptoRng for ControlledRng {}
+#[test]
+fn undurable_reservation_never_acknowledges_same_row_retry() {
+    original_follower_chain(63, true);
+}
+#[test]
+fn undurable_signed_deposit_never_acknowledges_same_row_retry() {
+    original_follower_chain(64, true);
+}
 fn lease(locator: recovery::RecoveryLocator, now: u64) -> Rc<Lease> {
     Rc::new(Lease {
         now: Cell::new(now),
@@ -49,6 +82,17 @@ fn chain(
     tip: u64,
     prior: Option<&Value>,
     refund_unspent: bool,
+) -> Value {
+    chain_times(graph, refund, spend, tip, prior, refund_unspent, None)
+}
+fn chain_times(
+    graph: &follower_funding::FixtureGraph,
+    refund: Option<&[u8]>,
+    spend: Option<&[u8]>,
+    tip: u64,
+    prior: Option<&Value>,
+    refund_unspent: bool,
+    tip_time: Option<u32>,
 ) -> Value {
     use bitcoin::{block, BlockHash, CompactTarget, TxMerkleNode};
     let mut all = Vec::new();
@@ -75,7 +119,9 @@ fn chain(
             version: block::Version::ONE,
             prev_blockhash: prev,
             merkle_root: TxMerkleNode::from_byte_array(root),
-            time: if height < 200 {
+            time: if height > 105 && tip_time.is_some() {
+                tip_time.unwrap()
+            } else if height < 200 {
                 10000 + height as u32 * 150
             } else {
                 200000 + (height as u32 - 199) * 10000
@@ -163,12 +209,16 @@ pub(super) fn exercise(
     let locator = issued.locator().unwrap();
     let backend = Rc::new(RefCell::new(Backend::new()));
     let ctx = lease(locator.clone(), 4000);
+    let fail_entropy = Rc::new(Cell::new(false));
     let mut original = advance(
         &backend,
         issued.create(
             FakeStore(Rc::clone(&backend)),
             Rc::clone(&ctx),
-            Rng::new(Rc::new(Cell::new(0))),
+            ControlledRng {
+                inner: Rng::new(Rc::new(Cell::new(0))),
+                fail: Rc::clone(&fail_entropy),
+            },
         ),
     )
     .unwrap();
@@ -210,6 +260,27 @@ pub(super) fn exercise(
     let proof = advance(&backend, original.recheck_funding(&fresh.to_string())).unwrap();
     assert_eq!(proof["schema"], 1);
     original.funding_current().unwrap();
+    if mode == 63 {
+        let record = backend.borrow().record.clone();
+        let association = durable::Reservation {
+            operation: label("undurable operation"),
+            plan: label("undurable plan"),
+            purpose: label("undurable purpose"),
+        };
+        fail_entropy.set(true);
+        assert_eq!(
+            advance(&backend, original.reserve_once(association.clone())),
+            Err(Failure::Entropy)
+        );
+        fail_entropy.set(false);
+        assert!(
+            advance(&backend, original.reserve_once(association)).is_err(),
+            "undurable reservation retry returned success"
+        );
+        assert!(backend.borrow().record == record);
+        advance(&backend, original.close()).unwrap();
+        return;
+    }
     let wow = original.test_capsule().test_wow_evidence(true);
     let value: Value = serde_json::from_slice(&wow).unwrap();
     let deposit = owner_keys::hex32(value["transaction"].as_str().unwrap()).unwrap();
@@ -222,6 +293,26 @@ pub(super) fn exercise(
         }),
     )
     .unwrap();
+    if mode == 64 {
+        let record = backend.borrow().record.clone();
+        let association = durable::SignedDeposit {
+            transaction: deposit,
+            wire: label("undurable wire"),
+        };
+        fail_entropy.set(true);
+        assert_eq!(
+            advance(&backend, original.signed_deposit_once(association.clone())),
+            Err(Failure::Entropy)
+        );
+        fail_entropy.set(false);
+        assert!(
+            advance(&backend, original.signed_deposit_once(association)).is_err(),
+            "undurable Signed deposit retry returned success"
+        );
+        assert!(backend.borrow().record == record);
+        advance(&backend, original.close()).unwrap();
+        return;
+    }
     advance(
         &backend,
         original.signed_deposit_once(durable::SignedDeposit {
@@ -232,6 +323,16 @@ pub(super) fn exercise(
     .unwrap();
     let archived = original.archive().unwrap();
     assert_eq!(archived.schema, 1);
+    assert_eq!(original.metadata().unwrap(), archived.metadata_json);
+    assert_eq!(
+        original
+            .authenticate_export(&locator, &archived.checkpoint)
+            .unwrap(),
+        archived.metadata_json
+    );
+    let mut corrupted = archived.checkpoint.clone();
+    corrupted[30] ^= 1;
+    assert!(original.authenticate_export(&locator, &corrupted).is_err());
     assert_eq!(
         owner::authenticate_archive(setup.root.clone(), &locator, &archived.checkpoint).unwrap(),
         archived.metadata_json
@@ -253,7 +354,8 @@ pub(super) fn exercise(
         FakeStore(Rc::clone(&setup.protocol)).quiesce_and_release(),
     )
     .unwrap();
-    let mut rng = Rng::new(Rc::new(Cell::new(0)));
+    let mut recovery_draws = Rc::new(Cell::new(0));
+    let mut rng = Rng::new(Rc::clone(&recovery_draws));
     rng.counter = 90000;
     let mut recovery_ctx = lease(locator.clone(), 200000);
     let mut backends = [
@@ -261,12 +363,28 @@ pub(super) fn exercise(
         Rc::clone(&setup.protocol),
         Rc::clone(&backend),
     ];
+    if mode == 66 {
+        let calls = Rc::new(Cell::new(0));
+        let count = Rc::clone(&calls);
+        let clock = Rc::clone(&recovery_ctx);
+        recovery_ctx.hook.replace(Some(Box::new(move || {
+            let n = count.get() + 1;
+            count.set(n);
+            if n == 2 {
+                clock.now.set(200100);
+            }
+            if n == 3 {
+                clock.now.set(200050);
+            }
+            false
+        })));
+    }
     let stores = [
         FakeStore(Rc::clone(&setup.outbox)),
         FakeStore(Rc::clone(&setup.protocol)),
         FakeStore(Rc::clone(&backend)),
     ];
-    let mut recovered = drive_all(
+    let restored = drive_all(
         &backends,
         owner::Owner::restore(
             stores,
@@ -275,10 +393,66 @@ pub(super) fn exercise(
             locator.clone(),
             rng,
         ),
-    )
-    .unwrap();
+    );
+    if mode == 66 {
+        assert!(
+            matches!(
+                restored,
+                Err(owner::RestoreFailure {
+                    primary: Failure::Clock,
+                    ..
+                })
+            ),
+            "intermediate restore clock rollback accepted"
+        );
+        assert!(backends.iter().all(|b| {
+            let b = b.borrow();
+            b.revoked && b.jobs.is_empty() && b.own_fence.is_none()
+        }));
+        return;
+    }
+    let mut recovered = restored.unwrap();
+    // Each final projection callback revokes a different actual held namespace.
+    for index in 0..3 {
+        let calls = Rc::new(Cell::new(0));
+        let count = Rc::clone(&calls);
+        let target = Rc::clone(&backends[index]);
+        recovery_ctx.hook.replace(Some(Box::new(move || {
+            let n = count.get() + 1;
+            count.set(n);
+            if n == 2 {
+                target.borrow_mut().revoked = true;
+            }
+            false
+        })));
+        assert!(
+            recovered.metadata().is_err(),
+            "final callback revoked a namespace but metadata escaped"
+        );
+        drive_all(&backends, recovered.close()).unwrap();
+        backends = backends.each_ref().map(|b| {
+            Rc::new(RefCell::new(
+                b.borrow_mut().restart_after_known_release().unwrap(),
+            ))
+        });
+        recovery_ctx = lease(locator.clone(), 200000);
+        recovery_draws = Rc::new(Cell::new(0));
+        let mut rng = Rng::new(Rc::clone(&recovery_draws));
+        rng.counter = 91000 + index as u64 * 1000;
+        recovered = drive_all(
+            &backends,
+            owner::Owner::restore(
+                backends.each_ref().map(|b| FakeStore(Rc::clone(b))),
+                Rc::clone(&recovery_ctx),
+                setup.root.clone(),
+                locator.clone(),
+                rng,
+            ),
+        )
+        .unwrap();
+    }
     assert!(advance(
-        &backend,
+        &backends[2],
         recovered.reserve_once(durable::Reservation {
             operation: label("new operation"),
             plan: label("new plan"),
@@ -290,6 +464,45 @@ pub(super) fn exercise(
     let mut claim_chain = fresh.clone();
     claim_chain["refund_spend"] = Value::Null;
     claim_chain["swipe"] = Value::Null;
+    {
+        let native = recovered.test_capsule();
+        let prior = ltc_evidence::LtcAnchor {
+            height: 105,
+            hash: bitcoin::BlockHash::from_str(initial["tip"]["hash"].as_str().unwrap())
+                .unwrap()
+                .to_byte_array(),
+            source: hash(b"synthetic-selected-Fulcrum-source"),
+        };
+        let source = native
+            .chain(claim_chain.to_string().as_bytes(), &prior)
+            .unwrap();
+        let lock =
+            ltc_evidence::raw_transaction(source.source.lock.as_ref().unwrap(), 105, true).unwrap();
+        let (_, birth) = ltc_evidence::confirmed(
+            &lock,
+            &ltc_evidence::LtcTip {
+                height: "105".into(),
+                median_time: source.mtp.to_string(),
+            },
+            6,
+        )
+        .unwrap();
+        let cutoff = birth + ltc_evidence::csv_seconds(graph.refund.input[0].sequence).unwrap()
+            - ltc_evidence::RELEASE_MARGIN_SECONDS;
+        for offset in [0, 1] {
+            let raw = chain_times(
+                &graph,
+                None,
+                None,
+                116,
+                Some(&initial),
+                false,
+                Some((cutoff - offset) as u32),
+            );
+            let actual = native.chain(raw.to_string().as_bytes(), &prior).unwrap();
+            assert_eq!(native.verify_lock_branch(&actual).is_ok(), offset == 1);
+        }
+    }
     if mode == 61 {
         let writes = backend.borrow().writes.len();
         let watched = Rc::clone(&backend);
@@ -365,7 +578,8 @@ pub(super) fn exercise(
         backend = Rc::clone(&backends[2]);
         recovery_ctx = lease(locator.clone(), 200000);
         let stores = backends.each_ref().map(|b| FakeStore(Rc::clone(b)));
-        let mut rng = Rng::new(Rc::new(Cell::new(0)));
+        recovery_draws = Rc::new(Cell::new(0));
+        let mut rng = Rng::new(Rc::clone(&recovery_draws));
         rng.counter = 95000 + boundary * 1000;
         recovered = drive_all(
             &backends,
@@ -399,6 +613,35 @@ pub(super) fn exercise(
         follower_claim::recovery_completions().len(),
         computation_count
     );
+    let claim_intent = advance(
+        &backend,
+        recovered.begin_effect(
+            durable::EffectKind::Claim,
+            claim_chain.to_string().as_bytes(),
+            &wow,
+        ),
+    )
+    .unwrap();
+    if mode == 65 {
+        backend.borrow_mut().fault = Fault::UnknownAfterCommit;
+        assert!(advance(
+            &backend,
+            recovered.finish_effect(durable::EffectKind::Claim, durable::Outcome::Unknown)
+        )
+        .is_err());
+        assert!(recovered
+            .take_effect(durable::EffectKind::Claim, claim_intent)
+            .is_err());
+        drive_all(&backends, recovered.close()).unwrap();
+        return;
+    }
+    recovery_ctx.now.set(recovery_ctx.now.get() + 30);
+    assert!(
+        recovered
+            .take_effect(durable::EffectKind::Claim, claim_intent)
+            .is_err(),
+        "stale native claim proof released a wire"
+    );
     let swipe_chain = chain(&graph, Some(refund), None, 240, Some(&initial), true);
     advance(
         &backend,
@@ -406,12 +649,34 @@ pub(super) fn exercise(
     )
     .unwrap();
     let before = backend.borrow().record.clone();
+    let mut swipe_retry = swipe_chain.clone();
+    swipe_retry["prior_anchor"] = anchor(&swipe_chain);
     advance(
         &backend,
-        recovered.prepare_swipe(swipe_chain.to_string().as_bytes(), &wow),
+        recovered.prepare_swipe(swipe_retry.to_string().as_bytes(), &wow),
     )
     .unwrap();
     assert!(backend.borrow().record == before);
+    let swipe_intent = advance(
+        &backend,
+        recovered.begin_effect(
+            durable::EffectKind::Swipe,
+            swipe_retry.to_string().as_bytes(),
+            &wow,
+        ),
+    )
+    .unwrap();
+    advance(
+        &backend,
+        recovered.finish_effect(durable::EffectKind::Swipe, durable::Outcome::Unknown),
+    )
+    .unwrap();
+    assert!(
+        recovered
+            .take_effect(durable::EffectKind::Swipe, swipe_intent)
+            .is_err(),
+        "Unknown outcome retained a dispatch latch"
+    );
     let spend_chain = chain(
         &graph,
         Some(refund),
@@ -428,6 +693,13 @@ pub(super) fn exercise(
         source: hash(b"synthetic-selected-Fulcrum-source"),
     };
     let native = recovered.test_capsule();
+    let mut contradiction = spend_chain.clone();
+    contradiction["claim"] = contradiction["refund"].clone();
+    let actual = native
+        .chain(contradiction.to_string().as_bytes(), &prior)
+        .unwrap();
+    assert!(native.refund_spend(&actual).is_err());
+    assert!(native.swipe_recipe(&actual).is_err());
     for variant in 0..5 {
         let mut tx: Transaction = deserialize(refund_spend).unwrap();
         if variant == 4 {
@@ -461,12 +733,93 @@ pub(super) fn exercise(
             "foreign canonical refund-spend/witness accepted"
         );
     }
+    let saved = backend.borrow().record.clone();
+    let writes = backend.borrow().writes.len();
+    let before = recovery_draws.get();
+    let draws = Rc::clone(&recovery_draws);
+    recovery_ctx
+        .hook
+        .replace(Some(Box::new(move || draws.get() > before)));
+    assert!(advance(
+        &backend,
+        recovered.prepare_sweep(spend_chain.to_string().as_bytes(), &wow)
+    )
+    .is_err());
+    assert!(backend.borrow().record == saved);
+    assert_eq!(backend.borrow().writes.len(), writes);
+    let draw_count = recovery_draws.get();
+    assert!(advance(
+        &backend,
+        recovered.prepare_sweep(spend_chain.to_string().as_bytes(), &wow)
+    )
+    .is_err());
+    assert_eq!(recovery_draws.get(), draw_count);
+    drive_all(&backends, recovered.close()).unwrap();
+    backends = backends.each_ref().map(|b| {
+        Rc::new(RefCell::new(
+            b.borrow_mut().restart_after_known_release().unwrap(),
+        ))
+    });
+    backend = Rc::clone(&backends[2]);
+    recovery_ctx = lease(locator.clone(), 200030);
+    recovery_draws = Rc::new(Cell::new(0));
+    let mut rng = Rng::new(Rc::clone(&recovery_draws));
+    rng.counter = 99000;
+    recovered = drive_all(
+        &backends,
+        owner::Owner::restore(
+            backends.each_ref().map(|b| FakeStore(Rc::clone(b))),
+            Rc::clone(&recovery_ctx),
+            setup.root.clone(),
+            locator.clone(),
+            rng,
+        ),
+    )
+    .unwrap();
+    if mode == 67 {
+        backend.borrow_mut().fault = Fault::UnknownAfterCommit;
+        assert!(advance(
+            &backend,
+            recovered.prepare_sweep(spend_chain.to_string().as_bytes(), &wow)
+        )
+        .is_err());
+        let key = requester_owner_keys::recovery_protector(
+            &setup.root,
+            locator.wallet,
+            locator.scope,
+            locator.session,
+        );
+        let raw = backend.borrow().record.clone().unwrap();
+        let actual = durable::State::decode(&raw, &key, &locator).unwrap();
+        assert!(
+            actual.sweep_started
+                && !actual.sweep_prepared.is_empty()
+                && actual.sweep_signed.is_empty()
+        );
+        let draws = recovery_draws.get();
+        assert!(advance(
+            &backend,
+            recovered.prepare_sweep(spend_chain.to_string().as_bytes(), &wow)
+        )
+        .is_err());
+        assert!(advance(&backend, recovered.sign_sweep()).is_err());
+        assert_eq!(recovery_draws.get(), draws);
+        drive_all(&backends, recovered.close()).unwrap();
+        assert!(backend.borrow_mut().restart_after_known_release().is_err());
+        return;
+    }
     advance(
         &backend,
         recovered.prepare_sweep(spend_chain.to_string().as_bytes(), &wow),
     )
     .unwrap();
-    advance(&backend, recovered.sign_sweep()).unwrap();
+    let result = advance(&backend, recovered.sign_sweep());
+    assert!(
+        result.is_ok(),
+        "sweep signing {:?}; checkpoint serialized bytes {}",
+        result.err(),
+        recovered.test_size()
+    );
     let signed = backend.borrow().record.clone();
     advance(&backend, recovered.sign_sweep()).unwrap();
     assert!(backend.borrow().record == signed);
@@ -476,7 +829,7 @@ pub(super) fn exercise(
         &backend,
         recovered.begin_effect(
             durable::EffectKind::WowSweep,
-            spend_chain.to_string().as_bytes(),
+            renewed.to_string().as_bytes(),
             &wow,
         ),
     )
@@ -518,6 +871,10 @@ pub(super) fn exercise(
     advance(&backend, recovered.close()).unwrap();
 }
 
+fn anchor(source: &Value) -> Value {
+    json!({"height":source["tip"]["height"],"hash":source["tip"]["hash"],"hex":source["tip"]["headers"].as_array().unwrap().last().unwrap()["hex"]})
+}
+
 fn drive_all<F: Future>(backends: &[Rc<RefCell<Backend>>; 3], future: F) -> F::Output {
     let mut future = Box::pin(future);
     for _ in 0..10000 {
@@ -557,7 +914,7 @@ fn archive_mutants(setup: &Setup, locator: &recovery::RecoveryLocator, raw: &[u8
     ] {
         aad.extend(bytes);
     }
-    for variant in 0..10 {
+    for variant in 0..14 {
         let mut value = serde_json::to_value(&original).unwrap();
         match variant {
             0 => {
@@ -582,6 +939,27 @@ fn archive_mutants(setup: &Setup, locator: &recovery::RecoveryLocator, raw: &[u8
             6 => value["capsule"]["v4"] = json!("AAAA"),
             7 => value["capsule"]["messaging"]["checkpoint_raw"] = json!([0, 1, 2]),
             8 => value["reservation"] = Value::Null,
+            10 => value["swipe_signed"] = json!([1, 2, 3]),
+            11 => value["sweep_started"] = json!(true),
+            12 => {
+                let mut address = monero_base58::decode_check(
+                    value["capsule"]["policy"]["wow_destination"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                address[2..34].fill(0);
+                value["capsule"]["policy"]["wow_destination"] =
+                    monero_base58::encode_check(address).into();
+            }
+            13 => {
+                let mut source: Value =
+                    serde_json::from_str(value["capsule"]["fresh_ltc_raw"].as_str().unwrap())
+                        .unwrap();
+                source.as_object_mut().unwrap().remove("refund_spend");
+                source.as_object_mut().unwrap().remove("swipe");
+                value["capsule"]["fresh_ltc_raw"] = source.to_string().into();
+            }
             _ => {
                 value["capsule"]["wallet"][0] =
                     json!(value["capsule"]["wallet"][0].as_u64().unwrap() ^ 1)
@@ -597,4 +975,18 @@ fn archive_mutants(setup: &Setup, locator: &recovery::RecoveryLocator, raw: &[u8
     let mut truncated = raw.to_vec();
     truncated.pop();
     assert!(owner::authenticate_archive(setup.root.clone(), locator, &truncated).is_err());
+}
+
+#[test]
+fn original_recovery_unknown_outcome_clears_latch_even_when_ack_lost() {
+    original_follower_chain(65, true);
+}
+#[test]
+fn original_recovery_stage_rejects_intermediate_clock_rollback() {
+    original_follower_chain(66, true);
+}
+
+#[test]
+fn original_recovery_unknown_prepared_ack_never_regenerates() {
+    original_follower_chain(67, true);
 }

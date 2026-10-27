@@ -1390,3 +1390,7 @@ impl<
         vault
     }
 }
+
+#[cfg(any(feature="basicswap-funded-leader",feature="basicswap-owned-follower-recovery"))]
+#[path="wow_settlement.rs"]
+mod wow_settlement;

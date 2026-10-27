@@ -1,4 +1,5 @@
 //! Fixed recovery custody. Historical messages never authorize initial funding.
+use super::wow_settlement::{self, wow_deposit_evidence};
 use super::*;
 use bitcoin::{
     consensus::{deserialize, serialize},
@@ -6,12 +7,6 @@ use bitcoin::{
     Transaction, Witness,
 };
 use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar as EdScalar};
-#[path = "../wow_deposit_evidence.rs"]
-mod wow_deposit_evidence;
-#[path = "../wow_settlement.rs"]
-mod wow_settlement;
-type SettlementCapsule = RecoveryCapsule;
-type VerifiedClaim = VerifiedRefundSpend;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +87,7 @@ impl RecoveryPolicy {
         let bytes = monero_base58::decode_check(&self.wow_destination).ok_or(Failure::Identity)?;
         if bytes.len() != 66
             || !matches!(bytes[..2], [0xb2, 0x20] | [0xb0, 0x5f])
-            || monero_base58::encode_check(bytes) != self.wow_destination
+            || monero_base58::encode_check(bytes.clone()) != self.wow_destination
             || self.source == [0; 32]
             || self.artifact == [0; 32]
             || self.wallet == [0; 32]
@@ -104,6 +99,8 @@ impl RecoveryPolicy {
         {
             return Err(Failure::Identity);
         }
+        wow_deposit_evidence::point(bytes[2..34].try_into().map_err(|_| Failure::Identity)?)?;
+        wow_deposit_evidence::point(bytes[34..66].try_into().map_err(|_| Failure::Identity)?)?;
         Ok(())
     }
     pub(super) fn preparation(
@@ -157,6 +154,7 @@ impl RecoveryCapsule {
             || watch.start > watch.restore_origin
             || watch.scanned < watch.restore_origin
             || watch.scanned > watch.tip
+            || watch.scanned == 0
             || watch.tip_hash == [0; 32]
         {
             return Err(Failure::Identity);
@@ -295,6 +293,7 @@ impl RecoveryCapsule {
             || self.watch.start > self.watch.restore_origin
             || self.watch.scanned < self.watch.restore_origin
             || self.watch.scanned > self.watch.tip
+            || self.watch.scanned == 0
             || self.watch.tip_hash == [0; 32]
         {
             return Err(Failure::Identity);
@@ -308,12 +307,15 @@ impl RecoveryCapsule {
         self.messaging.restore(a).map_err(Failure::Protocol)
     }
     pub(super) fn deposit(&mut self, raw: &[u8]) -> Result<(Zeroizing<Vec<u8>>, [u8; 32], u64)> {
-        let d = wow_deposit_evidence::admit(self, raw)?;
+        let d = wow_deposit_evidence::admit(&self.settlement_view(), raw)?;
         let anchor = d.anchor();
         let id = d.transaction();
         let index = d.global_index();
         let stored = Zeroizing::new(d.stored_bytes());
-        self.wow_anchor = Some(anchor);
+        self.wow_anchor = Some(WowAnchor {
+            height: anchor.height,
+            hash: anchor.hash,
+        });
         Ok((stored, id, index))
     }
     pub(super) fn prepare_sweep(
@@ -322,8 +324,15 @@ impl RecoveryCapsule {
         raw: &[u8],
         entropy: Zeroizing<[u8; 64]>,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let d = wow_deposit_evidence::admit(self, raw)?;
-        Ok(wow_settlement::prepare(self, proof, &d, raw, entropy)?.encode())
+        let d = wow_deposit_evidence::admit(&self.settlement_view(), raw)?;
+        Ok(wow_settlement::prepare(
+            &self.settlement_view(),
+            &proof.settlement_view(),
+            &d,
+            raw,
+            entropy,
+        )?
+        .encode())
     }
     pub(super) fn sign_sweep(
         &self,
@@ -340,13 +349,23 @@ impl RecoveryCapsule {
         ) {
             return Err(Failure::Readback);
         }
-        let p = wow_settlement::PreparedWowSweep::decode(self, proof, stored, prepared)?;
+        let p = wow_settlement::PreparedWowSweep::decode(
+            &self.settlement_view(),
+            &proof.settlement_view(),
+            stored,
+            prepared,
+        )?;
         let seal = PreparedSweepSeal {
             capsule: self.digest(),
             prep_digest: p.digest(),
             revision,
         };
-        let signed = wow_settlement::sign_exact(self, proof, &seal, p)?;
+        let signed = wow_settlement::sign_exact(
+            &self.settlement_view(),
+            &proof.settlement_view(),
+            &seal.settlement_view(),
+            p,
+        )?;
         Ok((signed.bytes, signed.transaction))
     }
 }
@@ -364,10 +383,10 @@ pub(super) struct RecoveryLocator {
     #[serde(rename = "namespace32", with = "locator_hex32")]
     pub(super) namespace: [u8; 32],
 }
-struct PreparedSweepSeal {
-    capsule: [u8; 32],
-    prep_digest: [u8; 32],
-    revision: u64,
+pub(super) struct PreparedSweepSeal {
+    pub(super) capsule: [u8; 32],
+    pub(super) prep_digest: [u8; 32],
+    pub(super) revision: u64,
 }
 pub(in crate::basicswap) struct RefundSpendExtraction {
     capsule: [u8; 32],
@@ -381,10 +400,10 @@ pub(in crate::basicswap) struct RefundSpendExtraction {
     observed: Zeroizing<Vec<u8>>,
 }
 pub(in crate::basicswap) struct VerifiedRefundSpend {
-    capsule: [u8; 32],
-    claim_txid: [u8; 32],
-    claim_digest: [u8; 32],
-    peer_spend: Zeroizing<[u8; 32]>,
+    pub(super) capsule: [u8; 32],
+    pub(super) claim_txid: [u8; 32],
+    pub(super) claim_digest: [u8; 32],
+    pub(super) peer_spend: Zeroizing<[u8; 32]>,
 }
 type RefundSpendParts<'a> = (&'a [u8], &'a [u8; 33], &'a [u8; 33], &'a [u8; 32], &'a [u8]);
 impl RefundSpendExtraction {
@@ -419,22 +438,6 @@ impl RefundSpendExtraction {
             claim_digest: self.digest,
             peer_spend: scalar,
         })
-    }
-}
-impl From<wow_deposit_evidence::EvidenceError> for Failure {
-    fn from(e: wow_deposit_evidence::EvidenceError) -> Self {
-        use wow_deposit_evidence::EvidenceError as E;
-        Failure::Protocol(super::super::Error(match e {
-            E::Bounds => "follower WOW evidence bounds",
-            E::Malformed => "follower WOW evidence malformed",
-            E::Unsupported => "follower WOW evidence unsupported",
-            E::Binding => "follower WOW evidence binding",
-            E::Ownership => "follower WOW evidence ownership",
-            E::Amount => "follower WOW evidence amount",
-            E::Immature => "follower WOW evidence immature",
-            E::Reorg => "follower WOW evidence reorg",
-            E::Unknown => "follower WOW evidence unknown",
-        }))
     }
 }
 
@@ -538,15 +541,16 @@ impl RecoveryCapsule {
             mtp,
         })
     }
-    pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain) -> Result<()> {
+    pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain) -> Result<u64> {
         let (a, state) = self.open_original()?;
-        let (lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
+        let (lock, _, graph) = follower_claim::canonical_graph(&state, &a)?;
         let raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
         let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, true)?;
         let tx = ltc_evidence::source_transaction(&checked)?;
         source_shape(&chain.source, &tx, raw)?;
         if strip(&tx)? != serialize(lock.transaction())
             || chain.source.refund.is_some()
+            || chain.source.claim.is_some()
             || chain
                 .source
                 .refund_spend
@@ -561,7 +565,7 @@ impl RecoveryCapsule {
         {
             return Err(Failure::Reserved);
         }
-        ltc_evidence::confirmed(
+        let (_, birth) = ltc_evidence::confirmed(
             &checked,
             &ltc_evidence::LtcTip {
                 height: chain.anchor.height.to_string(),
@@ -569,7 +573,12 @@ impl RecoveryCapsule {
             },
             6,
         )?;
-        Ok(())
+        birth
+            .checked_add(ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?)
+            .and_then(|expiry| expiry.checked_sub(chain.mtp))
+            .and_then(|remaining| remaining.checked_sub(ltc_evidence::RELEASE_MARGIN_SECONDS))
+            .filter(|remaining| *remaining > 0)
+            .ok_or(Failure::Clock)
     }
     fn checked_refund(
         &self,
@@ -581,6 +590,9 @@ impl RecoveryCapsule {
         super::super::ltc_graph::Graph,
         ltc_evidence::LtcTransaction,
     )> {
+        if chain.source.claim.is_some() {
+            return Err(Failure::Reserved);
+        }
         let (a, state) = self.open_original()?;
         let (_, terms, graph) = follower_claim::canonical_graph(&state, &a)?;
         let raw = chain.source.refund.as_ref().ok_or(Failure::Reserved)?;
@@ -610,6 +622,7 @@ impl RecoveryCapsule {
         if strip(&lock_tx)? != serialize(expected_lock.transaction()) {
             return Err(Failure::Identity);
         }
+        source_shape(&chain.source, &lock_tx, lock_raw)?;
         let (lock_height, lock_birth) = ltc_evidence::confirmed(&lock_checked, &tip, 6)?;
         if refund_height <= lock_height
             || refund_birth
@@ -911,10 +924,22 @@ impl RecoveryCapsule {
         signed: &[u8],
     ) -> Result<()> {
         if signed.is_empty() {
-            wow_settlement::PreparedWowSweep::decode(self, proof, deposit, prepared)?;
+            wow_settlement::PreparedWowSweep::decode(
+                &self.settlement_view(),
+                &proof.settlement_view(),
+                deposit,
+                prepared,
+            )?;
         } else {
             let tx = wow_deposit_evidence::parse_transaction(signed)?;
-            wow_settlement::validate_cached(self, proof, deposit, prepared, signed, &tx.hash())?;
+            wow_settlement::validate_cached(
+                &self.settlement_view(),
+                &proof.settlement_view(),
+                deposit,
+                prepared,
+                signed,
+                &tx.hash(),
+            )?;
         }
         Ok(())
     }
@@ -996,7 +1021,7 @@ pub(super) async fn capture<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCor
 #[cfg(test)]
 impl RecoveryCapsule {
     pub(super) fn test_wow_evidence(&self, ring: bool) -> Vec<u8> {
-        wow_deposit_evidence::synthetic_capsule_evidence(self, ring)
+        wow_deposit_evidence::synthetic_capsule_evidence(&self.settlement_view(), ring)
     }
 }
 
@@ -1023,7 +1048,7 @@ mod locator_hex32 {
     }
 }
 
-mod sealed_bytes {
+pub(in crate::basicswap) mod sealed_bytes {
     use super::Zeroizing;
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -1031,22 +1056,25 @@ mod sealed_bytes {
         bytes: &Zeroizing<Vec<u8>>,
         s: S,
     ) -> core::result::Result<S::Ok, S::Error> {
-        s.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()))
+        let encoded =
+            Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()));
+        s.serialize_str(&encoded)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> core::result::Result<Zeroizing<Vec<u8>>, D::Error> {
-        let text = String::deserialize(d)?;
+        let text = Zeroizing::new(String::deserialize(d)?);
         if text.len() > super::checkpoint::MAX_CHECKPOINT_BYTES * 2 {
             return Err(serde::de::Error::custom("recovery component bound"));
         }
         let bytes = Zeroizing::new(
             base64::engine::general_purpose::STANDARD
-                .decode(&text)
+                .decode(text.as_bytes())
                 .map_err(|_| serde::de::Error::custom("recovery component encoding"))?,
         );
         if bytes.len() > super::checkpoint::MAX_CHECKPOINT_BYTES
-            || base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()) != text
+            || Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(bytes.as_slice()))
+                != text
         {
             return Err(serde::de::Error::custom("recovery component encoding"));
         }
@@ -1116,14 +1144,14 @@ pub(super) struct RecoveryWatchRequest {
 
 impl RecoveryCapsule {
     pub(super) fn check_deposit(&self, raw: &[u8], transaction: [u8; 32]) -> Result<()> {
-        let d = wow_deposit_evidence::admit(self, raw)?;
+        let d = wow_deposit_evidence::admit(&self.settlement_view(), raw)?;
         if d.transaction() != transaction {
             return Err(Failure::Identity);
         }
         Ok(())
     }
     pub(super) fn stored_deposit_transaction(&self, stored: &[u8]) -> Result<[u8; 32]> {
-        Ok(wow_deposit_evidence::restore_for_sweep(self, stored)?.transaction())
+        Ok(wow_deposit_evidence::restore_for_sweep(&self.settlement_view(), stored)?.transaction())
     }
 }
 
@@ -1172,5 +1200,21 @@ impl RecoveryCapsule {
             return Err(Failure::Identity);
         }
         self.validate()
+    }
+}
+
+impl RecoveryCapsule {
+    fn settlement_view(&self) -> wow_settlement::SettlementCapsule<'_> {
+        wow_settlement::Capsule::FollowerRefundSpend(self).view()
+    }
+}
+impl VerifiedRefundSpend {
+    fn settlement_view(&self) -> wow_settlement::VerifiedClaim<'_> {
+        wow_settlement::Share::FollowerRefundSpend(self).view()
+    }
+}
+impl PreparedSweepSeal {
+    fn settlement_view(&self) -> wow_settlement::PreparedSweepSeal<'_> {
+        wow_settlement::Seal::FollowerRefundSpend(self).view()
     }
 }

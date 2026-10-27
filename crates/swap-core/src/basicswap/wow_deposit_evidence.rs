@@ -27,7 +27,7 @@ const MAX_BLOCK: usize = 1_000_000;
 const DOMAIN: &[u8] = b"Smirk/native-wow-deposit/v1\0";
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum EvidenceError {
+pub(in crate::basicswap::protocol_vault_async) enum EvidenceError {
     Bounds,
     Malformed,
     Unsupported,
@@ -75,13 +75,13 @@ struct SourceBlock {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SourceOutput {
-    pub(super) global_index: u64,
-    pub(super) key: String,
-    pub(super) commitment: String,
-    pub(super) transaction: String,
-    pub(super) height: u64,
-    pub(super) unlocked_report: bool,
+pub(in crate::basicswap::protocol_vault_async) struct SourceOutput {
+    pub(in crate::basicswap::protocol_vault_async) global_index: u64,
+    pub(in crate::basicswap::protocol_vault_async) key: String,
+    pub(in crate::basicswap::protocol_vault_async) commitment: String,
+    pub(in crate::basicswap::protocol_vault_async) transaction: String,
+    pub(in crate::basicswap::protocol_vault_async) height: u64,
+    pub(in crate::basicswap::protocol_vault_async) unlocked_report: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,7 +99,7 @@ struct SourceEvidence {
 }
 
 /// No caller constructor, Serde, Debug or Clone. Fresh admission is not restored from labels.
-pub(super) struct VerifiedWowDeposit {
+pub(in crate::basicswap::protocol_vault_async) struct VerifiedWowDeposit {
     capsule: [u8; 32],
     transaction: [u8; 32],
     raw_transaction: Vec<u8>,
@@ -113,7 +113,7 @@ pub(super) struct VerifiedWowDeposit {
     source_digest: [u8; 32],
 }
 impl VerifiedWowDeposit {
-    pub(super) fn digest(&self) -> [u8; 32] {
+    pub(in crate::basicswap::protocol_vault_async) fn digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(DOMAIN);
         hash.update(self.capsule);
@@ -130,28 +130,31 @@ impl VerifiedWowDeposit {
         hash.update(self.source_digest);
         hash.finalize().into()
     }
-    pub(super) fn anchor(&self) -> WowAnchor {
+    pub(in crate::basicswap::protocol_vault_async) fn anchor(&self) -> WowAnchor {
         WowAnchor {
             hash: self.tip.hash,
             height: self.tip.height,
         }
     }
-    pub(super) fn transaction(&self) -> [u8; 32] {
+    pub(in crate::basicswap::protocol_vault_async) fn transaction(&self) -> [u8; 32] {
         self.transaction
     }
-    pub(super) fn amount(&self) -> u64 {
+    pub(in crate::basicswap::protocol_vault_async) fn amount(&self) -> u64 {
         self.commitment.amount
     }
-    pub(super) fn global_index(&self) -> u64 {
+    pub(in crate::basicswap::protocol_vault_async) fn global_index(&self) -> u64 {
         self.global_index
     }
-    pub(super) fn capsule(&self) -> [u8; 32] {
+    pub(in crate::basicswap::protocol_vault_async) fn capsule(&self) -> [u8; 32] {
         self.capsule
     }
-    pub(super) fn tip_height(&self) -> u64 {
+    pub(in crate::basicswap::protocol_vault_async) fn tip_height(&self) -> u64 {
         self.tip.height
     }
-    pub(super) fn signing_input(&self, decoys: &Decoys) -> Result<OutputWithDecoys> {
+    pub(in crate::basicswap::protocol_vault_async) fn signing_input(
+        &self,
+        decoys: &Decoys,
+    ) -> Result<OutputWithDecoys> {
         let mut bytes = Zeroizing::new(Vec::new());
         bytes.extend_from_slice(&self.key.compress().to_bytes());
         self.key_offset
@@ -172,7 +175,7 @@ impl VerifiedWowDeposit {
     }
     /// Public source bytes and validated associations only, sealed inside the native case.
     /// Decoding this record must not mint a fresh VerifiedWowDeposit.
-    pub(super) fn stored_bytes(&self) -> Vec<u8> {
+    pub(in crate::basicswap::protocol_vault_async) fn stored_bytes(&self) -> Vec<u8> {
         let mut bytes = b"Smirk/stored-wow-deposit/v1\0".to_vec();
         bytes.extend(self.capsule);
         bytes.extend(self.transaction);
@@ -193,19 +196,22 @@ impl VerifiedWowDeposit {
     }
 }
 
-pub(super) fn decode_hex(value: &str, maximum: usize) -> Result<Vec<u8>> {
+pub(in crate::basicswap::protocol_vault_async) fn decode_hex(
+    value: &str,
+    maximum: usize,
+) -> Result<Vec<u8>> {
     if value.is_empty() || value.len() > maximum.saturating_mul(2) || !value.len().is_multiple_of(2)
     {
         return Err(EvidenceError::Bounds);
     }
     hex::decode(value).map_err(|_| EvidenceError::Malformed)
 }
-pub(super) fn hash32(value: &str) -> Result<[u8; 32]> {
+pub(in crate::basicswap::protocol_vault_async) fn hash32(value: &str) -> Result<[u8; 32]> {
     decode_hex(value, 32)?
         .try_into()
         .map_err(|_| EvidenceError::Malformed)
 }
-pub(super) fn point(bytes: [u8; 32]) -> Result<Point> {
+pub(in crate::basicswap::protocol_vault_async) fn point(bytes: [u8; 32]) -> Result<Point> {
     let value = CompressedEdwardsY(bytes)
         .decompress()
         .ok_or(EvidenceError::Malformed)?;
@@ -214,7 +220,9 @@ pub(super) fn point(bytes: [u8; 32]) -> Result<Point> {
     }
     Ok(Point::from(value))
 }
-pub(super) fn parse_transaction(bytes: &[u8]) -> Result<Transaction> {
+pub(in crate::basicswap::protocol_vault_async) fn parse_transaction(
+    bytes: &[u8],
+) -> Result<Transaction> {
     if bytes.is_empty() || bytes.len() > MAX_TX {
         return Err(EvidenceError::Bounds);
     }
@@ -363,7 +371,10 @@ fn owned_output(
     Ok(found)
 }
 
-pub(super) fn admit(capsule: &SettlementCapsule, raw: &[u8]) -> Result<VerifiedWowDeposit> {
+pub(in crate::basicswap::protocol_vault_async) fn admit(
+    capsule: &SettlementCapsule,
+    raw: &[u8],
+) -> Result<VerifiedWowDeposit> {
     capsule.validate().map_err(|_| EvidenceError::Binding)?;
     if raw.is_empty() || raw.len() > MAX_FRAME {
         return Err(EvidenceError::Bounds);
@@ -505,7 +516,10 @@ pub(super) fn admit(capsule: &SettlementCapsule, raw: &[u8]) -> Result<VerifiedW
 }
 
 /// Accept only the exact source frame which minted this native proof.
-pub(super) fn ring_for_sweep(deposit: &VerifiedWowDeposit, raw: &[u8]) -> Result<Decoys> {
+pub(in crate::basicswap::protocol_vault_async) fn ring_for_sweep(
+    deposit: &VerifiedWowDeposit,
+    raw: &[u8],
+) -> Result<Decoys> {
     if raw.len() > MAX_FRAME || <[u8; 32]>::from(Sha256::digest(raw)) != deposit.source_digest {
         return Err(EvidenceError::Binding);
     }
@@ -562,20 +576,28 @@ pub(super) fn ring_for_sweep(deposit: &VerifiedWowDeposit, raw: &[u8]) -> Result
 }
 
 /// Historical input reconstruction is deliberately a different type from a fresh deposit proof.
-pub(super) struct StoredWowInput(VerifiedWowDeposit);
+pub(in crate::basicswap::protocol_vault_async) struct StoredWowInput(VerifiedWowDeposit);
 impl StoredWowInput {
-    pub(super) fn transaction(&self)->[u8;32]{self.0.transaction}
+    pub(in crate::basicswap::protocol_vault_async) fn transaction(&self) -> [u8; 32] {
+        self.0.transaction
+    }
 
-    pub(super) fn digest(&self) -> [u8; 32] {
+    pub(in crate::basicswap::protocol_vault_async) fn digest(&self) -> [u8; 32] {
         self.0.digest()
     }
-    pub(super) fn amount(&self) -> u64 {
+    pub(in crate::basicswap::protocol_vault_async) fn amount(&self) -> u64 {
         self.0.commitment.amount
     }
-    pub(super) fn signing_input(&self, decoys: &Decoys) -> Result<OutputWithDecoys> {
+    pub(in crate::basicswap::protocol_vault_async) fn signing_input(
+        &self,
+        decoys: &Decoys,
+    ) -> Result<OutputWithDecoys> {
         self.0.signing_input(decoys)
     }
-    pub(super) fn validate_decoys(&self, decoys: &Decoys) -> Result<()> {
+    pub(in crate::basicswap::protocol_vault_async) fn validate_decoys(
+        &self,
+        decoys: &Decoys,
+    ) -> Result<()> {
         if decoys.len() != 22
             || decoys
                 .positions()
@@ -593,7 +615,7 @@ impl StoredWowInput {
         }
         Ok(())
     }
-    pub(super) fn key_image(
+    pub(in crate::basicswap::protocol_vault_async) fn key_image(
         &self,
         spend: &Zeroizing<Scalar>,
     ) -> Result<monero_wallet::ed25519::CompressedPoint> {
@@ -609,7 +631,9 @@ impl StoredWowInput {
         )
     }
 }
-pub(super) fn take<const N: usize>(reader: &mut &[u8]) -> Result<[u8; N]> {
+pub(in crate::basicswap::protocol_vault_async) fn take<const N: usize>(
+    reader: &mut &[u8],
+) -> Result<[u8; N]> {
     if reader.len() < N {
         return Err(EvidenceError::Malformed);
     }
@@ -617,7 +641,10 @@ pub(super) fn take<const N: usize>(reader: &mut &[u8]) -> Result<[u8; N]> {
     *reader = rest;
     value.try_into().map_err(|_| EvidenceError::Malformed)
 }
-pub(super) fn take_vec(reader: &mut &[u8], maximum: usize) -> Result<Vec<u8>> {
+pub(in crate::basicswap::protocol_vault_async) fn take_vec(
+    reader: &mut &[u8],
+    maximum: usize,
+) -> Result<Vec<u8>> {
     let len = u32::from_be_bytes(take(reader)?) as usize;
     if len > maximum || reader.len() < len {
         return Err(EvidenceError::Bounds);
@@ -626,7 +653,7 @@ pub(super) fn take_vec(reader: &mut &[u8], maximum: usize) -> Result<Vec<u8>> {
     *reader = rest;
     Ok(value.to_vec())
 }
-pub(super) fn restore_for_sweep(
+pub(in crate::basicswap::protocol_vault_async) fn restore_for_sweep(
     capsule: &SettlementCapsule,
     bytes: &[u8],
 ) -> Result<StoredWowInput> {
@@ -830,11 +857,14 @@ mod tests {
 /// Test-only source producer for the genuine parent capsule fixture. No key
 /// getter or caller-selected signing authority exists in product selectors.
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
-pub(super) fn synthetic_capsule_evidence(capsule: &SettlementCapsule, ring: bool) -> Vec<u8> {
+pub(in crate::basicswap::protocol_vault_async) fn synthetic_capsule_evidence(
+    capsule: &SettlementCapsule,
+    ring: bool,
+) -> Vec<u8> {
     synthetic_capsule_evidence_inner(capsule, ring, false)
 }
 #[cfg(test)]
-pub(super) fn synthetic_capsule_evidence_changed_prior(
+pub(in crate::basicswap::protocol_vault_async) fn synthetic_capsule_evidence_changed_prior(
     capsule: &SettlementCapsule,
     ring: bool,
 ) -> Vec<u8> {

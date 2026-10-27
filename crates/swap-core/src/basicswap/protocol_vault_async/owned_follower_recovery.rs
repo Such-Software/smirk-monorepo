@@ -32,7 +32,8 @@ pub(super) struct Owner<S: AsyncFencedStore, C, R> {
     generation: u64,
     poisoned: bool,
     original: bool,
-    ready_effect: Option<(state::EffectKind, [u8; 32])>,
+    ready_effect: Option<ReadyEffect>,
+    preparation_attempted: bool,
     original_parent: Option<Rc<dyn OriginalParent>>,
     funding: Option<FundingFreshness>,
     predecessors: Option<[(S, LeaseGrant); 2]>,
@@ -104,6 +105,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             poisoned: false,
             original: true,
             ready_effect: None,
+            preparation_attempted: false,
             original_parent: None,
             funding: None,
             predecessors: None,
@@ -169,6 +171,14 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             {
                 return Err(Failure::Revoked);
             }
+            self.store
+                .check_live(&self.grant)
+                .map_err(Failure::Storage)?;
+            if let Some(pred) = &self.predecessors {
+                for (store, grant) in pred {
+                    store.check_live(grant).map_err(Failure::Storage)?;
+                }
+            }
             self.now = o.now;
             Ok(o.now)
         })();
@@ -189,6 +199,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
     }
     async fn persist(&mut self, expected: Option<[u8; 32]>) -> Result<()> {
         self.current()?;
+        self.poisoned = true;
         let raw = self.state.encode(&self.key, &mut self.rng)?;
         let digest = hash(&raw);
         let op = self.next()?;
@@ -347,6 +358,9 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
     }
     pub(super) async fn prepare_sweep(&mut self, ltc: &[u8], wow: &[u8]) -> Result<()> {
         self.current()?;
+        if self.state.sweep_started || self.preparation_attempted {
+            return Err(Failure::Reserved);
+        }
         let id = self
             .state
             .signed_deposit
@@ -355,27 +369,39 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             .transaction;
         let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
         let proof = self.state.capsule.refund_spend(&chain)?;
-        if self.state.sweep_started {
-            return Err(Failure::Reserved);
+        self.state.capsule.check_deposit(wow, id)?;
+        // No signature is computed before the complete preparation is durably read back.
+        self.preparation_attempted = true;
+        let prepared = async {
+            let (deposit, tx, _) = self.state.capsule.deposit(wow)?;
+            if tx != id {
+                return Err(Failure::Identity);
+            }
+            self.current()?;
+            let mut entropy = Zeroizing::new([0; 64]);
+            self.rng
+                .try_fill_bytes(entropy.as_mut())
+                .map_err(|_| Failure::Entropy)?;
+            let preparation = self.state.capsule.prepare_sweep(&proof, wow, entropy)?;
+            self.current()?;
+            self.state.refund_spend = self.state.capsule.refund_spend_body(&chain)?;
+            self.state.deposit = deposit;
+            self.state.sweep_prepared = preparation;
+            self.state.sweep_started = true;
+            self.state.anchor = chain.anchor;
+            self.save().await
         }
-        let (deposit, tx, _) = self.state.capsule.deposit(wow)?;
-        if tx != id {
-            return Err(Failure::Identity);
+        .await;
+        if prepared.is_err() {
+            self.poisoned = true;
+            self.store.revoke();
+            if let Some(pred) = &self.predecessors {
+                for (s, _) in pred {
+                    s.revoke();
+                }
+            }
         }
-        self.state.sweep_started = true;
-        self.save().await?;
-        let mut entropy = Zeroizing::new([0; 64]);
-        self.current()?;
-        self.rng
-            .try_fill_bytes(entropy.as_mut())
-            .map_err(|_| Failure::Entropy)?;
-        let preparation = self.state.capsule.prepare_sweep(&proof, wow, entropy)?;
-        self.current()?;
-        self.state.refund_spend = self.state.capsule.refund_spend_body(&chain)?;
-        self.state.deposit = deposit;
-        self.state.sweep_prepared = preparation;
-        self.state.anchor = chain.anchor;
-        self.save().await
+        prepared
     }
     pub(super) async fn sign_sweep(&mut self) -> Result<()> {
         self.current()?;
@@ -407,11 +433,14 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         ltc: &[u8],
         wow: &[u8],
     ) -> Result<[u8; 32]> {
-        self.current()?;
+        let checked = self.current()?;
         self.check_deposit(wow)?;
         let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
+        let mut remaining = 30;
         match kind {
-            state::EffectKind::Claim => self.state.capsule.verify_lock_branch(&chain)?,
+            state::EffectKind::Claim => {
+                remaining = remaining.min(self.state.capsule.verify_lock_branch(&chain)?);
+            }
             state::EffectKind::Swipe => {
                 let unsigned = self.state.capsule.swipe_recipe(&chain)?;
                 if unsigned != self.state.swipe_prepared {
@@ -429,7 +458,16 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.state.anchor = chain.anchor;
         self.save().await?;
         self.current()?;
-        self.ready_effect = Some((kind, digest));
+        let until = checked.checked_add(remaining).ok_or(Failure::Clock)?;
+        if self.current()? >= until {
+            return Err(Failure::Clock);
+        }
+        self.ready_effect = Some(ReadyEffect {
+            kind,
+            digest,
+            checked,
+            until,
+        });
         Ok(digest)
     }
     /// The fixed native host dispatch consumes this private latch before receiving any bytes.
@@ -438,15 +476,23 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         kind: state::EffectKind,
         digest: [u8; 32],
     ) -> Result<DispatchEnvelope> {
-        self.current()?;
-        if self.ready_effect.take() != Some((kind, digest)) {
+        let ready = self.ready_effect.take().ok_or(Failure::Reserved)?;
+        let now = self.current()?;
+        if ready.kind != kind
+            || ready.digest != digest
+            || now < ready.checked
+            || now >= ready.until
+            || !self.state.dispatch_intent(kind, digest)
+        {
             return Err(Failure::Reserved);
         }
         let bytes = self.state.wire(kind)?.to_vec();
         if hash(&bytes) != digest {
             return Err(Failure::Identity);
         }
-        self.current()?;
+        if self.current()? >= ready.until {
+            return Err(Failure::Clock);
+        }
         Ok(DispatchEnvelope {
             kind,
             digest,
@@ -458,6 +504,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         kind: state::EffectKind,
         outcome: state::Outcome,
     ) -> Result<()> {
+        self.ready_effect = None;
         self.current()?;
         self.state.finish_effect(kind, outcome)?;
         self.save().await
@@ -536,6 +583,9 @@ pub(super) struct Issued {
 
 #[cfg(test)]
 impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    pub(super) fn test_size(&self) -> usize {
+        Zeroizing::new(serde_json::to_vec(&self.state).unwrap()).len()
+    }
     pub(super) fn test_capsule(&self) -> &RecoveryCapsule {
         &self.state.capsule
     }
@@ -724,7 +774,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
         root: &[u8; 32],
         locator: &RecoveryLocator,
     ) -> Result<(state::State, Zeroizing<[u8; 32]>, Observation)> {
-        let o = context.observe()?;
+        let mut o = context.observe()?;
         check(&o, locator, o.now, o.until, o.generation)?;
         // Namespace data is checked again against the authenticated capsule below.
         let mut h = Sha256::new();
@@ -740,7 +790,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
                 .begin_successor(*namespace, OperationId(i as u64 + 1))
                 .await
                 .map_err(Failure::Storage)?;
-            check(&context.observe()?, locator, o.now, o.until, o.generation)?;
+            sample(context, locator, &mut o)?;
             if candidate.namespace() != *namespace
                 || candidate.operation() != OperationId(i as u64 + 1)
             {
@@ -762,7 +812,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
         state
             .capsule
             .authenticate_predecessors(root, &staged.bytes[0], &staged.bytes[1])?;
-        check(&context.observe()?, locator, o.now, o.until, o.generation)?;
+        sample(context, locator, &mut o)?;
         Ok((state, key, o))
     }
     async fn acquire<C: Context, R: CryptoRngCore>(
@@ -771,10 +821,10 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
         rng: R,
     ) -> core::result::Result<Owner<S, C, R>, RestoreFailure> {
         let locator = self.state.capsule.locator();
-        let o = &self.observation;
+        let mut o = self.observation;
         let acquired = async {
             for i in 0..3 {
-                check(&context.observe()?, &locator, o.now, o.until, o.generation)?;
+                sample(&context, &locator, &mut o)?;
                 let candidate = self.staged.candidates[i].take().ok_or(Failure::Identity)?;
                 let namespace = candidate.namespace();
                 let old = candidate.predecessor_fence();
@@ -793,7 +843,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
                             .map_err(Failure::Storage)?;
                     }
                 }
-                check(&context.observe()?, &locator, o.now, o.until, o.generation)?;
+                sample(&context, &locator, &mut o)?;
             }
             for i in 0..3 {
                 let g = self.staged.grants[i].as_ref().ok_or(Failure::Identity)?;
@@ -817,7 +867,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
                         .check_live(g.as_ref().ok_or(Failure::Identity)?)
                         .map_err(Failure::Storage)?;
                 }
-                check(&context.observe()?, &locator, o.now, o.until, o.generation)?;
+                sample(&context, &locator, &mut o)?;
             }
             Ok(())
         }
@@ -848,12 +898,13 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
             digest: hash(&raw),
             raw,
             sequence: 12,
-            now: self.observation.now,
-            until: self.observation.until,
-            generation: self.observation.generation,
+            now: o.now,
+            until: o.until,
+            generation: o.generation,
             poisoned: false,
             original: false,
             ready_effect: None,
+            preparation_attempted: false,
             original_parent: None,
             funding: None,
             predecessors: Some([(requester, g0), (v4, g1)]),
@@ -1056,4 +1107,45 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
 pub(super) struct CreateFailure {
     pub(super) primary: Failure,
     pub(super) cleanup: Option<CleanupFailure>,
+}
+
+struct ReadyEffect {
+    kind: state::EffectKind,
+    digest: [u8; 32],
+    checked: u64,
+    until: u64,
+}
+fn sample(context: &impl Context, locator: &RecoveryLocator, last: &mut Observation) -> Result<()> {
+    let observation = context.observe()?;
+    check(&observation, locator, last.now, last.until, last.generation)?;
+    last.now = observation.now;
+    Ok(())
+}
+impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    pub(super) fn metadata(&mut self) -> Result<String> {
+        self.current()?;
+        let out = self.state.metadata(self.digest)?;
+        self.current()?;
+        Ok(out)
+    }
+    pub(super) fn authenticate_export(
+        &mut self,
+        locator: &RecoveryLocator,
+        checkpoint: &[u8],
+    ) -> Result<String> {
+        self.current()?;
+        if *locator != self.state.capsule.locator()
+            || hash(checkpoint) != self.digest
+            || checkpoint != self.raw
+        {
+            return Err(Failure::Readback);
+        }
+        let saved = state::State::decode(checkpoint, &self.key, locator)?;
+        if saved.revision != self.state.revision {
+            return Err(Failure::Revision);
+        }
+        let out = saved.metadata(hash(checkpoint))?;
+        self.current()?;
+        Ok(out)
+    }
 }

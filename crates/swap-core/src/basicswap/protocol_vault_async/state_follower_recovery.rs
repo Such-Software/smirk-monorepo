@@ -25,7 +25,9 @@ pub(super) struct State {
     pub(super) claim: Option<follower_claim::StoredClaim>,
     pub(super) refund_spend: Vec<u8>,
     pub(super) sweep_started: bool,
+    #[serde(with = "super::follower_recovery::sealed_bytes")]
     pub(super) deposit: Zeroizing<Vec<u8>>,
+    #[serde(with = "super::follower_recovery::sealed_bytes")]
     pub(super) sweep_prepared: Zeroizing<Vec<u8>>,
     pub(super) sweep_signed: Vec<u8>,
     pub(super) swipe_prepared: Vec<u8>,
@@ -86,6 +88,8 @@ impl State {
             || (self.anchor.height == self.capsule.original_anchor.height
                 && self.anchor.hash != self.capsule.original_anchor.hash)
             || self.signed_deposit.is_some() && self.reservation.is_none()
+            || (!self.swipe_signed.is_empty() && self.swipe_prepared.is_empty())
+            || (self.sweep_started && self.sweep_prepared.is_empty())
             || self.effects.len() > 3
         {
             return Err(Failure::Identity);
@@ -198,6 +202,11 @@ impl State {
         });
         Ok(digest)
     }
+    pub(super) fn dispatch_intent(&self, kind: EffectKind, digest: [u8; 32]) -> bool {
+        self.effects.iter().any(|effect| {
+            effect.kind == kind && effect.digest == digest && effect.outcome == Outcome::Intent
+        })
+    }
     pub(super) fn finish_effect(&mut self, kind: EffectKind, outcome: Outcome) -> Result<()> {
         let e = self
             .effects
@@ -217,8 +226,10 @@ impl State {
     ) -> Result<Vec<u8>> {
         self.revision = self.revision.checked_add(1).ok_or(Failure::Revision)?;
         self.validate()?;
-        checkpoint::encode(self, key, &aad(&self.capsule.locator()), rng)
-            .map_err(|_| Failure::Encoding)
+        checkpoint::encode(self, key, &aad(&self.capsule.locator()), rng).map_err(|e| match e {
+            checkpoint::CodecError::Entropy => Failure::Entropy,
+            _ => Failure::Encoding,
+        })
     }
     pub(super) fn decode(raw: &[u8], key: &[u8; 32], locator: &RecoveryLocator) -> Result<Self> {
         let s: Self = checkpoint::decode(raw, key, &aad(locator)).map_err(|_| Failure::Encoding)?;

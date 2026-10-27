@@ -1,6 +1,7 @@
 //! Fixed private WOW sweep. A prepared/native-readback seal is required before the signer.
-use super::wow_deposit_evidence::{self as evidence, EvidenceError, VerifiedWowDeposit};
-use super::{PreparedSweepSeal, SettlementCapsule, VerifiedClaim};
+#[path = "wow_deposit_evidence.rs"]
+pub(in crate::basicswap::protocol_vault_async) mod wow_deposit_evidence;
+use super::Failure;
 use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar as EdScalar};
 use hmac::{Hmac, Mac};
 use monero_wallet::{
@@ -13,6 +14,7 @@ use monero_wallet::{
 };
 use rand_core::SeedableRng;
 use sha2::{Digest, Sha256};
+use wow_deposit_evidence::{self as evidence, EvidenceError, VerifiedWowDeposit};
 use zeroize::Zeroizing;
 
 type Result<T> = core::result::Result<T, EvidenceError>;
@@ -22,7 +24,7 @@ const MAX_BODY: usize = 64 * 1024;
 const MAX_UNSIGNED: usize = 64 * 1024;
 
 /// Internal canonical preparation only. Parent encrypts it before returning any bytes to JS.
-pub(super) struct PreparedWowSweep {
+pub(in crate::basicswap::protocol_vault_async) struct PreparedWowSweep {
     capsule: [u8; 32],
     claim: [u8; 32],
     deposit: [u8; 32],
@@ -36,10 +38,10 @@ pub(super) struct PreparedWowSweep {
     signing: Zeroizing<[u8; 32]>,
 }
 /// Exact signature output, never a key/share pair.
-pub(super) struct SignedWowSweep {
-    pub(super) transaction: [u8; 32],
-    pub(super) bytes: Vec<u8>,
-    pub(super) fee: u64,
+pub(in crate::basicswap::protocol_vault_async) struct SignedWowSweep {
+    pub(in crate::basicswap::protocol_vault_async) transaction: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) bytes: Vec<u8>,
+    pub(in crate::basicswap::protocol_vault_async) fee: u64,
 }
 
 fn derive(master: &[u8; 32], domain: &[u8], context: &[u8; 32]) -> Zeroizing<[u8; 32]> {
@@ -76,7 +78,9 @@ fn parse_destination(value: &str) -> Result<MoneroAddress> {
         )?,
     ))
 }
-pub(super) fn joint_watch_address(capsule: &SettlementCapsule) -> Result<String> {
+pub(in crate::basicswap::protocol_vault_async) fn joint_watch_address(
+    capsule: &SettlementCapsule,
+) -> Result<String> {
     capsule.validate().map_err(|_| EvidenceError::Binding)?;
     let mut bytes = vec![0xb2, 0x20];
     bytes.extend(capsule.wow_joint_spend32);
@@ -92,11 +96,11 @@ fn joint_spend(capsule: &SettlementCapsule, claim: &VerifiedClaim) -> Result<Zer
         return Err(EvidenceError::Binding);
     }
     let own = Zeroizing::new(
-        Option::<EdScalar>::from(EdScalar::from_canonical_bytes(*capsule.wow_spend))
+        Option::<EdScalar>::from(EdScalar::from_canonical_bytes(**capsule.wow_spend))
             .ok_or(EvidenceError::Binding)?,
     );
     let peer = Zeroizing::new(
-        Option::<EdScalar>::from(EdScalar::from_canonical_bytes(*claim.peer_spend))
+        Option::<EdScalar>::from(EdScalar::from_canonical_bytes(**claim.peer_spend))
             .ok_or(EvidenceError::Binding)?,
     );
     if (ED25519_BASEPOINT_POINT * *peer).compress().to_bytes() != capsule.wow_peer_spend32 {
@@ -121,7 +125,7 @@ fn builder(
         return Err(EvidenceError::Malformed);
     }
     deposit.validate_decoys(&ring)?;
-    let destination = parse_destination(&capsule.wow_destination)?;
+    let destination = parse_destination(capsule.wow_destination)?;
     let rate =
         FeeRate::new(capsule.wow_fee_rate, capsule.wow_fee_mask).ok_or(EvidenceError::Bounds)?;
     // Two outputs are required. Both are paid to the one approved destination.
@@ -195,7 +199,7 @@ fn context(
 }
 // Consuming zeroizing entropy prevents accidental reuse after preparation.
 #[allow(clippy::needless_pass_by_value)]
-pub(super) fn prepare(
+pub(in crate::basicswap::protocol_vault_async) fn prepare(
     capsule: &SettlementCapsule,
     claim: &VerifiedClaim,
     deposit: &VerifiedWowDeposit,
@@ -267,10 +271,10 @@ pub(super) fn prepare(
     })
 }
 impl PreparedWowSweep {
-    pub(super) fn digest(&self) -> [u8; 32] {
+    pub(in crate::basicswap::protocol_vault_async) fn digest(&self) -> [u8; 32] {
         Sha256::digest(self.encode().as_slice()).into()
     }
-    pub(super) fn encode(&self) -> Zeroizing<Vec<u8>> {
+    pub(in crate::basicswap::protocol_vault_async) fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut bytes = Zeroizing::new(MAGIC.to_vec());
         for value in [self.capsule, self.claim, self.deposit, self.context] {
             bytes.extend(value);
@@ -288,7 +292,7 @@ impl PreparedWowSweep {
         }
         bytes
     }
-    pub(super) fn decode(
+    pub(in crate::basicswap::protocol_vault_async) fn decode(
         capsule: &SettlementCapsule,
         claim: &VerifiedClaim,
         stored_deposit_bytes: &[u8],
@@ -348,7 +352,7 @@ impl PreparedWowSweep {
 }
 // Consuming the private preparation preserves the one-use signer boundary.
 #[allow(clippy::needless_pass_by_value)]
-pub(super) fn sign_exact(
+pub(in crate::basicswap::protocol_vault_async) fn sign_exact(
     capsule: &SettlementCapsule,
     claim: &VerifiedClaim,
     seal: &PreparedSweepSeal,
@@ -460,7 +464,7 @@ mod tests {
 
 /// Historical cache validation is read-only. It never builds a transaction,
 /// samples entropy, signs, or regenerates the retained Bulletproof.
-pub(super) fn validate_cached(
+pub(in crate::basicswap::protocol_vault_async) fn validate_cached(
     capsule: &SettlementCapsule,
     claim: &VerifiedClaim,
     stored_deposit: &[u8],
@@ -576,5 +580,203 @@ pub(super) fn validate_cached(
             Ok(())
         }
         _ => Err(EvidenceError::Binding),
+    }
+}
+
+impl From<wow_deposit_evidence::EvidenceError> for Failure {
+    fn from(error: wow_deposit_evidence::EvidenceError) -> Self {
+        use wow_deposit_evidence::EvidenceError as E;
+        Self::Protocol(super::super::Error(match error {
+            E::Bounds => "WOW evidence bounds",
+            E::Malformed => "WOW evidence malformed",
+            E::Unsupported => "WOW evidence unsupported",
+            E::Binding => "WOW evidence binding differs",
+            E::Ownership => "WOW output ownership differs",
+            E::Amount => "WOW output amount differs",
+            E::Immature => "WOW output immature",
+            E::Reorg => "WOW source reorg",
+            E::Unknown => "WOW evidence unknown",
+        }))
+    }
+}
+
+// Only the two concrete native custody owners can supply these borrowed views.
+pub(super) enum Capsule<'a> {
+    #[cfg(feature = "basicswap-funded-leader")]
+    LeaderClaim(&'a super::leader_settlement::SettlementCapsule),
+    #[cfg(feature = "basicswap-owned-follower-recovery")]
+    FollowerRefundSpend(&'a super::follower_recovery::RecoveryCapsule),
+}
+pub(super) struct WowAnchor {
+    pub(super) height: u64,
+    pub(super) hash: [u8; 32],
+}
+pub(super) struct SettlementCapsule<'a> {
+    original: Capsule<'a>,
+    session: [u8; 32],
+    graph: [u8; 32],
+    wow_amount: u64,
+    wow_fee_rate: u64,
+    wow_fee_mask: u64,
+    wow_max_fee: u64,
+    wow_min_confirmations: u32,
+    wow_restore_origin: u64,
+    wow_joint_spend32: [u8; 32],
+    wow_joint_view32: [u8; 32],
+    wow_peer_spend32: [u8; 32],
+    wow_view: &'a Zeroizing<[u8; 32]>,
+    wow_spend: &'a Zeroizing<[u8; 32]>,
+    wow_destination: &'a String,
+    wow_anchor: Option<WowAnchor>,
+}
+macro_rules! capsule_field {
+    ($v:expr,$f:ident) => {
+        match &$v {
+            #[cfg(feature = "basicswap-funded-leader")]
+            Capsule::LeaderClaim(c) => c.$f,
+            #[cfg(feature = "basicswap-owned-follower-recovery")]
+            Capsule::FollowerRefundSpend(c) => c.$f,
+        }
+    };
+    ($v:expr,ref $f:ident) => {
+        match &$v {
+            #[cfg(feature = "basicswap-funded-leader")]
+            Capsule::LeaderClaim(c) => &c.$f,
+            #[cfg(feature = "basicswap-owned-follower-recovery")]
+            Capsule::FollowerRefundSpend(c) => &c.$f,
+        }
+    };
+}
+impl<'a> Capsule<'a> {
+    pub(super) fn view(self) -> SettlementCapsule<'a> {
+        let wow_anchor = match &self {
+            #[cfg(feature = "basicswap-funded-leader")]
+            Capsule::LeaderClaim(c) => c.wow_anchor.as_ref().map(|a| WowAnchor {
+                height: a.height,
+                hash: a.hash,
+            }),
+            #[cfg(feature = "basicswap-owned-follower-recovery")]
+            Capsule::FollowerRefundSpend(c) => c.wow_anchor.as_ref().map(|a| WowAnchor {
+                height: a.height,
+                hash: a.hash,
+            }),
+        };
+        SettlementCapsule {
+            session: capsule_field!(self, session),
+            graph: capsule_field!(self, graph),
+            wow_amount: capsule_field!(self, wow_amount),
+            wow_fee_rate: capsule_field!(self, wow_fee_rate),
+            wow_fee_mask: capsule_field!(self, wow_fee_mask),
+            wow_max_fee: capsule_field!(self, wow_max_fee),
+            wow_min_confirmations: capsule_field!(self, wow_min_confirmations),
+            wow_restore_origin: capsule_field!(self, wow_restore_origin),
+            wow_joint_spend32: capsule_field!(self, wow_joint_spend32),
+            wow_joint_view32: capsule_field!(self, wow_joint_view32),
+            wow_peer_spend32: capsule_field!(self, wow_peer_spend32),
+            wow_view: capsule_field!(self, ref wow_view),
+            wow_spend: capsule_field!(self, ref wow_spend),
+            wow_destination: capsule_field!(self, ref wow_destination),
+            wow_anchor,
+            original: self,
+        }
+    }
+}
+impl SettlementCapsule<'_> {
+    fn digest(&self) -> [u8; 32] {
+        match &self.original {
+            #[cfg(feature = "basicswap-funded-leader")]
+            Capsule::LeaderClaim(c) => c.digest(),
+            #[cfg(feature = "basicswap-owned-follower-recovery")]
+            Capsule::FollowerRefundSpend(c) => c.digest(),
+        }
+    }
+    fn validate(&self) -> super::Result<()> {
+        match &self.original {
+            #[cfg(feature = "basicswap-funded-leader")]
+            Capsule::LeaderClaim(c) => c.validate(),
+            #[cfg(feature = "basicswap-owned-follower-recovery")]
+            Capsule::FollowerRefundSpend(c) => c.validate(),
+        }
+    }
+}
+pub(super) enum Share<'a> {
+    #[cfg(feature = "basicswap-funded-leader")]
+    LeaderClaim(&'a super::leader_settlement::VerifiedClaim),
+    #[cfg(feature = "basicswap-owned-follower-recovery")]
+    FollowerRefundSpend(&'a super::follower_recovery::VerifiedRefundSpend),
+}
+pub(super) struct VerifiedClaim<'a> {
+    _original: Share<'a>,
+    capsule: [u8; 32],
+    claim_digest: [u8; 32],
+    claim_txid: [u8; 32],
+    peer_spend: &'a Zeroizing<[u8; 32]>,
+}
+impl<'a> Share<'a> {
+    pub(super) fn view(self) -> VerifiedClaim<'a> {
+        VerifiedClaim {
+            capsule: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Share::LeaderClaim(c) => c.capsule,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Share::FollowerRefundSpend(c) => c.capsule,
+            },
+            claim_digest: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Share::LeaderClaim(c) => c.claim_digest,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Share::FollowerRefundSpend(c) => c.claim_digest,
+            },
+            claim_txid: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Share::LeaderClaim(c) => c.claim_txid,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Share::FollowerRefundSpend(c) => c.claim_txid,
+            },
+            peer_spend: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Share::LeaderClaim(c) => &c.peer_spend,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Share::FollowerRefundSpend(c) => &c.peer_spend,
+            },
+            _original: self,
+        }
+    }
+}
+pub(super) enum Seal<'a> {
+    #[cfg(feature = "basicswap-funded-leader")]
+    LeaderClaim(&'a super::leader_settlement::PreparedSweepSeal),
+    #[cfg(feature = "basicswap-owned-follower-recovery")]
+    FollowerRefundSpend(&'a super::follower_recovery::PreparedSweepSeal),
+}
+pub(super) struct PreparedSweepSeal<'a> {
+    _original: Seal<'a>,
+    capsule: [u8; 32],
+    prep_digest: [u8; 32],
+    revision: u64,
+}
+impl<'a> Seal<'a> {
+    pub(super) fn view(self) -> PreparedSweepSeal<'a> {
+        PreparedSweepSeal {
+            capsule: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Seal::LeaderClaim(c) => c.capsule,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Seal::FollowerRefundSpend(c) => c.capsule,
+            },
+            prep_digest: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Seal::LeaderClaim(c) => c.prep_digest,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Seal::FollowerRefundSpend(c) => c.prep_digest,
+            },
+            revision: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Seal::LeaderClaim(c) => c.revision,
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Seal::FollowerRefundSpend(c) => c.revision,
+            },
+            _original: self,
+        }
     }
 }

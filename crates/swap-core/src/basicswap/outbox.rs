@@ -793,7 +793,11 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct RecoveryMessagingRecord {
-    entry:Zeroizing<Vec<u8>>, checkpoint_raw:Vec<u8>, identity:[u8;32], checkpoint:[u8;32], session:[u8;32], scope:[u8;32], connection:[u8;32],
+    #[serde(with="super::protocol_vault_async::follower_recovery::sealed_bytes")]
+    entry:Zeroizing<Vec<u8>>,
+    #[serde(with="super::protocol_vault_async::follower_recovery::sealed_bytes")]
+    checkpoint_raw:Zeroizing<Vec<u8>>,
+    identity:[u8;32], checkpoint:[u8;32], session:[u8;32], scope:[u8;32], connection:[u8;32],
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl<S:CheckpointStore> ProtocolOutbox<S> {
@@ -803,7 +807,7 @@ impl<S:CheckpointStore> ProtocolOutbox<S> {
         if Some(digest(&raw))!=self.outbox.revision{self.outbox.poisoned=true;return Err(Error("recovery requester readback changed"));}
         let e=self.stored_entry(original)?;
         Ok(RecoveryMessagingRecord{entry:Zeroizing::new(serde_json::to_vec(e).map_err(|_|Error("recovery messaging encoding"))?),
-            checkpoint_raw:raw,identity:self.entry_identity,checkpoint:self.outbox.revision.ok_or(Error("recovery original checkpoint missing"))?,session:self.session,scope:self.outbox.scope,connection:self.connection})
+            checkpoint_raw:Zeroizing::new(raw),identity:self.entry_identity,checkpoint:self.outbox.revision.ok_or(Error("recovery original checkpoint missing"))?,session:self.session,scope:self.outbox.scope,connection:self.connection})
     }
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
@@ -859,7 +863,7 @@ impl super::protocol_vault_async::materializer::ProtocolMessaging for RecoveryMe
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl RecoveryMessagingRecord {
     pub(in crate::basicswap) fn authenticate_current(&self,raw:&[u8],key:&[u8;32],a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<()>{
-        if digest(raw)!=self.checkpoint || raw!=self.checkpoint_raw{return Err(Error("recovery requester checkpoint changed"));}
+        if digest(raw)!=self.checkpoint || raw!=self.checkpoint_raw.as_slice(){return Err(Error("recovery requester checkpoint changed"));}
         let state=decode(raw,key,&self.scope)?;let entry=state.entries.iter().find(|e|e.event_id==self.connection).ok_or(Error("recovery requester entry missing"))?;
         if protocol_entry_identity(entry)?!=self.identity{return Err(Error("recovery requester entry changed"));}self.restore(a)?;Ok(())
     }

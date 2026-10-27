@@ -18,10 +18,7 @@ use k256::{
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-#[path = "../wow_deposit_evidence.rs"]
-mod wow_deposit_evidence;
-#[path = "../wow_settlement.rs"]
-mod wow_settlement;
+use super::wow_settlement::{self, wow_deposit_evidence};
 
 #[cfg(test)]
 pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::COMPLETION_BUDGET_SECONDS;
@@ -177,9 +174,9 @@ impl Association {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WowAnchor {
-    hash: [u8; 32],
-    height: u64,
+pub(in crate::basicswap::protocol_vault_async) struct WowAnchor {
+    pub(in crate::basicswap::protocol_vault_async) hash: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) height: u64,
 }
 
 /// Only descendant WOW modules can read these private zeroizing fields.
@@ -189,8 +186,8 @@ pub(in crate::basicswap) struct SettlementCapsule {
     schema: u8,
     pub(in crate::basicswap::protocol_vault_async) revision: u64,
     pub(in crate::basicswap::protocol_vault_async) association: Association,
-    session: [u8; 32],
-    graph: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) session: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) graph: [u8; 32],
     source_v6: [u8; 32],
     v6_prepared: [u8; 32],
     v6_operation: [u8; 32],
@@ -214,24 +211,24 @@ pub(in crate::basicswap) struct SettlementCapsule {
     msg5_until: u64,
     funding_valid_until: u64,
     policy_json: String,
-    wow_view: Zeroizing<[u8; 32]>,
-    wow_spend: Zeroizing<[u8; 32]>,
+    pub(in crate::basicswap::protocol_vault_async) wow_view: Zeroizing<[u8; 32]>,
+    pub(in crate::basicswap::protocol_vault_async) wow_spend: Zeroizing<[u8; 32]>,
     #[serde(with = "key33")]
     wow_leader_spend33: [u8; 33],
     wow_leader_spend32: [u8; 32],
     #[serde(with = "key33")]
     wow_peer_spend33: [u8; 33],
-    wow_peer_spend32: [u8; 32],
-    wow_joint_spend32: [u8; 32],
-    wow_joint_view32: [u8; 32],
-    wow_amount: u64,
-    wow_destination: String,
-    wow_max_fee: u64,
-    wow_fee_rate: u64,
-    wow_fee_mask: u64,
-    wow_min_confirmations: u32,
-    wow_restore_origin: u64,
-    wow_anchor: Option<WowAnchor>,
+    pub(in crate::basicswap::protocol_vault_async) wow_peer_spend32: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) wow_joint_spend32: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) wow_joint_view32: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) wow_amount: u64,
+    pub(in crate::basicswap::protocol_vault_async) wow_destination: String,
+    pub(in crate::basicswap::protocol_vault_async) wow_max_fee: u64,
+    pub(in crate::basicswap::protocol_vault_async) wow_fee_rate: u64,
+    pub(in crate::basicswap::protocol_vault_async) wow_fee_mask: u64,
+    pub(in crate::basicswap::protocol_vault_async) wow_min_confirmations: u32,
+    pub(in crate::basicswap::protocol_vault_async) wow_restore_origin: u64,
+    pub(in crate::basicswap::protocol_vault_async) wow_anchor: Option<WowAnchor>,
     origin_watch_receipt: Option<[u8; 32]>,
     watch_receipt: Option<Zeroizing<Vec<u8>>>,
 }
@@ -392,7 +389,9 @@ impl SettlementCapsule {
             (&self.msg4, self.binding.sent, self.msg4_until),
             (
                 &self.msg5,
-                self.msg5_until.checked_sub(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)).ok_or(Failure::Clock)?,
+                self.msg5_until
+                    .checked_sub(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS))
+                    .ok_or(Failure::Clock)?,
                 self.msg5_until,
             ),
         ] {
@@ -535,16 +534,16 @@ impl SettlementCapsule {
 
 /// Created only after the exact retained claim body/witness/adaptor checks.
 pub(in crate::basicswap) struct VerifiedClaim {
-    peer_spend: Zeroizing<[u8; 32]>,
-    claim_txid: [u8; 32],
-    claim_digest: [u8; 32],
-    capsule: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) peer_spend: Zeroizing<[u8; 32]>,
+    pub(in crate::basicswap::protocol_vault_async) claim_txid: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) claim_digest: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) capsule: [u8; 32],
 }
 /// Minted only after the complete deterministic preparation is committed/read back.
-struct PreparedSweepSeal {
-    capsule: [u8; 32],
-    prep_digest: [u8; 32],
-    revision: u64,
+pub(in crate::basicswap::protocol_vault_async) struct PreparedSweepSeal {
+    pub(in crate::basicswap::protocol_vault_async) capsule: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) prep_digest: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) revision: u64,
 }
 
 fn number(value: &str) -> Result<u64> {
@@ -719,7 +718,10 @@ impl CachedRelease {
             || self.frame.len() > crate::basicswap::MAX_EVENT_BYTES
             || self.sent < binding.sent
             || self.sent >= binding.deadline
-            || self.sent.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(self.expires)
+            || self
+                .sent
+                .checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS))
+                != Some(self.expires)
         {
             return Err(Failure::Clock);
         }
@@ -800,7 +802,10 @@ impl ReleaseStarted {
             || self.pending == [0; 32]
             || self.sent < state.binding.sent
             || self.sent >= state.binding.deadline
-            || self.sent.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)) != Some(self.expires)
+            || self
+                .sent
+                .checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS))
+                != Some(self.expires)
             || state.stage != state_leader_lock_spend::Stage::Prepared
         {
             return Err(Failure::Identity);
@@ -920,7 +925,9 @@ pub(in crate::basicswap::protocol_vault_async) async fn prepare_messages<
         session,
         pending,
         sent: now,
-        expires: now.checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS)).ok_or(Failure::Clock)?,
+        expires: now
+            .checked_add(u64::from(leader_lock_spend::ACTIVE_MESSAGE_TTL_SECONDS))
+            .ok_or(Failure::Clock)?,
         prepared: None,
     });
     persist(authority, engine).await?;
@@ -1080,7 +1087,7 @@ impl SettlementCapsule {
         &self,
     ) -> Result<(String, Zeroizing<[u8; 32]>, u64)> {
         Ok((
-            wow_settlement::joint_watch_address(self)?,
+            wow_settlement::joint_watch_address(&self.settlement_view())?,
             Zeroizing::new(*self.wow_view),
             self.wow_restore_origin,
         ))
@@ -1209,12 +1216,15 @@ impl SettlementCapsule {
         &mut self,
         raw: &[u8],
     ) -> Result<(Zeroizing<Vec<u8>>, [u8; 32], u64)> {
-        let deposit = wow_deposit_evidence::admit(self, raw)?;
+        let deposit = wow_deposit_evidence::admit(&self.settlement_view(), raw)?;
         let anchor = deposit.anchor();
         let transaction = deposit.transaction();
         let index = deposit.global_index();
         let bytes = deposit.stored_bytes();
-        self.wow_anchor = Some(anchor);
+        self.wow_anchor = Some(WowAnchor {
+            height: anchor.height,
+            hash: anchor.hash,
+        });
         Ok((Zeroizing::new(bytes), transaction, index))
     }
     pub(in crate::basicswap::protocol_vault_async) fn prepare_sweep(
@@ -1223,8 +1233,15 @@ impl SettlementCapsule {
         raw: &[u8],
         entropy: Zeroizing<[u8; 64]>,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let deposit = wow_deposit_evidence::admit(self, raw)?;
-        Ok(wow_settlement::prepare(self, claim, &deposit, raw, entropy)?.encode())
+        let deposit = wow_deposit_evidence::admit(&self.settlement_view(), raw)?;
+        Ok(wow_settlement::prepare(
+            &self.settlement_view(),
+            &claim.settlement_view(),
+            &deposit,
+            raw,
+            entropy,
+        )?
+        .encode())
     }
     pub(in crate::basicswap::protocol_vault_async) fn sign_sweep(
         &self,
@@ -1233,31 +1250,24 @@ impl SettlementCapsule {
         prep: &[u8],
         revision: u64,
     ) -> Result<(Vec<u8>, [u8; 32])> {
-        let prep = wow_settlement::PreparedWowSweep::decode(self, claim, stored, prep)?;
+        let prep = wow_settlement::PreparedWowSweep::decode(
+            &self.settlement_view(),
+            &claim.settlement_view(),
+            stored,
+            prep,
+        )?;
         let seal = PreparedSweepSeal {
             capsule: self.digest(),
             prep_digest: prep.digest(),
             revision,
         };
-        let signed = wow_settlement::sign_exact(self, claim, &seal, prep)?;
+        let signed = wow_settlement::sign_exact(
+            &self.settlement_view(),
+            &claim.settlement_view(),
+            &seal.settlement_view(),
+            prep,
+        )?;
         Ok((signed.bytes, signed.transaction))
-    }
-}
-
-impl From<wow_deposit_evidence::EvidenceError> for Failure {
-    fn from(error: wow_deposit_evidence::EvidenceError) -> Self {
-        use wow_deposit_evidence::EvidenceError as E;
-        Self::Protocol(WireError(match error {
-            E::Bounds => "WOW evidence bounds",
-            E::Malformed => "WOW evidence malformed",
-            E::Unsupported => "WOW evidence unsupported",
-            E::Binding => "WOW evidence binding differs",
-            E::Ownership => "WOW output ownership differs",
-            E::Amount => "WOW output amount differs",
-            E::Immature => "WOW output immature",
-            E::Reorg => "WOW source reorg",
-            E::Unknown => "WOW evidence unknown",
-        }))
     }
 }
 
@@ -1321,7 +1331,9 @@ impl SettlementCapsule {
         &self,
         now: u64,
     ) -> Result<()> {
-        if !self.has_watch() || now >= self.funding_valid_until { return Err(Failure::Clock); }
+        if !self.has_watch() || now >= self.funding_valid_until {
+            return Err(Failure::Clock);
+        }
         let refund: Transaction = deserialize(self.refund(false)).map_err(|_| Failure::Identity)?;
         let sequence = refund.input.first().ok_or(Failure::Identity)?.sequence;
         check_completion_budget(now, self.msg4_until, self.msg5_until, sequence)?;
@@ -1416,7 +1428,7 @@ impl SettlementCapsule {
         &self,
         ring: bool,
     ) -> Vec<u8> {
-        wow_deposit_evidence::synthetic_capsule_evidence(self, ring)
+        wow_deposit_evidence::synthetic_capsule_evidence(&self.settlement_view(), ring)
     }
 }
 
@@ -1429,8 +1441,15 @@ impl SettlementCapsule {
         wire: &[u8],
         local: [u8; 32],
     ) -> Result<()> {
-        wow_settlement::validate_cached(self, claim, stored, preparation, wire, &local)
-            .map_err(Failure::from)
+        wow_settlement::validate_cached(
+            &self.settlement_view(),
+            &claim.settlement_view(),
+            stored,
+            preparation,
+            wire,
+            &local,
+        )
+        .map_err(Failure::from)
     }
 }
 
@@ -1442,7 +1461,10 @@ impl SettlementCapsule {
 #[cfg(test)]
 impl SettlementCapsule {
     pub(in crate::basicswap::protocol_vault_async) fn changed_prior_evidence(&self) -> Vec<u8> {
-        wow_deposit_evidence::synthetic_capsule_evidence_changed_prior(self, false)
+        wow_deposit_evidence::synthetic_capsule_evidence_changed_prior(
+            &self.settlement_view(),
+            false,
+        )
     }
 }
 
@@ -1467,5 +1489,21 @@ impl SettlementCapsule {
             wow_origin: self.wow_restore_origin.to_string(),
             lock_txid: lock.compute_txid().to_string(),
         })
+    }
+}
+
+impl SettlementCapsule {
+    fn settlement_view(&self) -> wow_settlement::SettlementCapsule<'_> {
+        wow_settlement::Capsule::LeaderClaim(self).view()
+    }
+}
+impl VerifiedClaim {
+    fn settlement_view(&self) -> wow_settlement::VerifiedClaim<'_> {
+        wow_settlement::Share::LeaderClaim(self).view()
+    }
+}
+impl PreparedSweepSeal {
+    fn settlement_view(&self) -> wow_settlement::PreparedSweepSeal<'_> {
+        wow_settlement::Seal::LeaderClaim(self).view()
     }
 }
