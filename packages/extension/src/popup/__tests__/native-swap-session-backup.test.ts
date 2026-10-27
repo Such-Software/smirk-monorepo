@@ -31,7 +31,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
  const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[]});const isActionPopup=()=>false;
- class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}
+ class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});
  const loaded=await import('data:text/javascript;base64,'+Buffer.from(output.code).toString('base64')+'#'+identity++);
@@ -85,7 +85,7 @@ test('inert historical, default-closed and wrong-phase requests never invoke a f
 });
 test('inert synchronous falsy file failure remains primary and duplicate dispatch stays busy',async t=>{
  const{m,manager,handle}=await model(t);handle.saveReadyBackupFile=()=>{m.calls.push('save');throw undefined;};
- let caught=false;try{await manager.saveReadyBackupFile();}catch(error){caught=true;assert.equal(error,undefined);}assert(caught);assert.equal(manager.view().busy,false);assert.equal(manager.view().notice,'outcome-unknown');
+ let caught=false;try{await manager.saveReadyBackupFile();}catch(error){caught=true;assert.ok(error===undefined);}assert(caught);assert.equal(manager.view().busy,false);assert.equal(manager.view().notice,'outcome-unknown');
 });
 
 test('inert duplicate file clicks cannot dispatch a second fixed action',async t=>{

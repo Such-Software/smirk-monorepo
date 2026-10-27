@@ -1,6 +1,6 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration } from '@smirk/internal/native-swap-product-config';
-import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './protocol-owner';
+import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';

@@ -1,3 +1,4 @@
+import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
@@ -2295,7 +2296,7 @@ function followerRefusal(error:unknown):ProtocolOwnerRefusal {
 }
 
 // F1 has its own fixed capabilities, no financial or historical authoring methods.
-export const INITIAL_ACTIVE_FOLLOWER_ENABLED = false;
+export { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 const FOLLOWER_COMPLETION_SECONDS = 11400;
 type FollowerAction='prepare-connect'|'prepare-bid'|'materialize-bid'|'prepare-msg3'|'retain-msg4'|'retain-ltc-evidence'|'prepare-recovery';
 type FollowerDescriptor=Omit<JournalDescriptor,'codec'|'role'>&{readonly codec:'owned-request-v1'|'owned-request-active-v1';readonly role:'follower'};
