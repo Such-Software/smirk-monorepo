@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { mkdtemp, writeFile, readFile, rm, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,7 +56,15 @@ test('retirement attempts every independent resource and preserves actual failur
   await assert.rejects(retireReadyBackupResources([() => { attempted.push('relay'); throw error; }, async () => { attempted.push('http'); }]), failure => failure instanceof AggregateError && failure.errors.includes(error));
   assert.deepEqual(attempted, ['relay', 'http']);
 });
-async function fixtureHelper() { const { tsImport } = await import('tsx/esm/api'); return tsImport(new URL('../fixtures/native-ready-backup.ts', import.meta.url).href, import.meta.url); }
+let fixtureModule, fixtureLoader;
+after(async () => { await fixtureLoader?.unregister(); });
+function fixtureHelper() {
+  return fixtureModule ??= (async () => {
+    const { register } = await import('tsx/esm/api');
+    fixtureLoader = register({ namespace: 'ready-backup-unit-fixture' });
+    return fixtureLoader.import(new URL('../fixtures/native-ready-backup.ts', import.meta.url).href, import.meta.url);
+  })();
+}
 test('actual prompt helper observes an already failed operation and never waits for an absent dialog', async () => {
   const { approveReadyBackupOperation } = await fixtureHelper(), original = globalThis.document; let queried = 0; const refusal = new Error('Public inert operation refusal');
   globalThis.document = { querySelector() { queried++; return null; } };
@@ -195,6 +203,7 @@ test('actual fixture guard branding projects only known local failures, never ca
   try { await approveReadyBackupOperation(operation,'',[{control:'protocol-stage-confirm',title:'Fixed',passwordDescription:'Fixed'}]); } catch (error) { failure=error; }
   finally { globalThis.document=original; finish(); }
   const safe=projectReadyBackupRefusal(failure); assert.equal(safe.cause,'fixture-guard:unexpected-confirmation'); assert.equal(safe.causeDigest32,null);
+  const sameFixture=await fixtureHelper();assert.deepEqual(sameFixture.projectReadyBackupRefusal(failure),safe);
   for (const value of [new Error('archive-association'),Object.assign(new Error('Withheld'),{cause:'fixture-guard:archive-association'}),{cause:safe.cause},{...failure}])
     assert.deepEqual(projectReadyBackupRefusal(value),{cause:'unknown-refusal',causeDigest32:null});
   let invoked=false; const accessor={};Object.defineProperty(accessor,'cause',{get(){invoked=true;throw new Error('Withheld');}});
@@ -210,11 +219,8 @@ test('export report accepts only declared guard labels and fixed export subphase
 });
 
 test('exact owning backup refusal class has only finite static cause projection', async () => {
-  const { register } = await import('tsx/esm/api');
-  const loader=register({namespace:'ready-backup-owning-refusal-test'});
-  try {
-  const { projectReadyBackupRefusal } = await loader.import(new URL('../fixtures/native-ready-backup.ts',import.meta.url).href,import.meta.url);
-  const { NativeSettlementBackupRefusal } = await loader.import(new URL('../../core/dist/swaps/basicswap/settlement-backup.js',import.meta.url).href,import.meta.url);
+  const { projectReadyBackupRefusal } = await fixtureHelper();
+  const { NativeSettlementBackupRefusal } = await fixtureLoader.import(new URL('../../core/dist/swaps/basicswap/settlement-backup.js',import.meta.url).href,import.meta.url);
   const actual=new NativeSettlementBackupRefusal('association');
   assert.deepEqual(projectReadyBackupRefusal(actual),{cause:'backup-record:association',causeDigest32:null});
   assert.equal(validateReadyBackupDiagnostic({phase:'archive-open',cause:'backup-record:authentication',causeDigest32:null}).cause,'backup-record:authentication');
@@ -223,7 +229,6 @@ test('exact owning backup refusal class has only finite static cause projection'
   let invoked=false;Object.defineProperty(actual,'cause',{get(){invoked=true;throw new Error('Withheld');}});
   assert.deepEqual(projectReadyBackupRefusal(actual),{cause:'unknown-refusal',causeDigest32:null});assert.equal(invoked,false);
   assert.throws(()=>validateReadyBackupDiagnostic({phase:'archive-open',cause:'backup-record:arbitrary_private_cause',causeDigest32:null}));
-  } finally { await loader.unregister(); }
 });
 
 test('failed attempt scope never independently claims archive authentication', async () => {
@@ -234,8 +239,7 @@ test('failed attempt scope never independently claims archive authentication', a
 
 test('case association uses the wallet store namespace and rejects the native protocol namespace', async () => {
   const { assertReadyBackupCaseIdentity, projectReadyBackupRefusal } = await fixtureHelper();
-  const { tsImport } = await import('tsx/esm/api');
-  const { settlementCaseId, settlementNamespace } = await tsImport(new URL('../../core/dist/swaps/basicswap/settlement-record.js', import.meta.url).href, import.meta.url);
+  const { settlementCaseId, settlementNamespace } = await fixtureLoader.import(new URL('../../core/dist/swaps/basicswap/settlement-record.js', import.meta.url).href, import.meta.url);
   const walletNamespace = settlementNamespace(hash('public synthetic wallet identity'));
   const nativeNamespace = hash('separate public native protocol namespace');
   assert.notEqual(walletNamespace, nativeNamespace);
@@ -425,7 +429,7 @@ async function actualSavedFlowModel(){
   const compiled=ts.transpileModule(selected.map(node=>node.getText(source).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
   const buttons=new Map(),listeners=new Map();const document={body:{append(node){if(node.dataset.testid?.startsWith('ready-backup-file-'))buttons.set(node.dataset.testid,node);}},createElement(){const handlers=new Map();return{dataset:{},addEventListener:(name,fn)=>handlers.set(name,fn),removeEventListener:(name)=>handlers.delete(name),remove(){buttons.delete(this.dataset.testid);},dispatch(value){handlers.get('click')?.({...value,currentTarget:this});}};}};
   const window={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
-  const {tsImport}=await import('tsx/esm/api');const {NativeSettlementBackupRefusal}=await tsImport(new URL('../../core/src/swaps/basicswap/settlement-backup.ts',import.meta.url).href,import.meta.url);
+  await fixtureHelper();const {NativeSettlementBackupRefusal}=await fixtureLoader.import(new URL('../../core/src/swaps/basicswap/settlement-backup.ts',import.meta.url).href,import.meta.url);
   const api=new Function('document','window','approveSavedFileVerification','NativeSettlementBackupRefusal','let phase;'+compiled+';return {flow:readyBackupSavedFileFlow,project:projectReadyBackupRefusal,wrap:savedFileFixtureFailure};')(document,window,work=>work,NativeSettlementBackupRefusal);
   return{...api,buttons,listeners};
 }
