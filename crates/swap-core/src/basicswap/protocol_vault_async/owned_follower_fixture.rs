@@ -36,9 +36,8 @@ struct SyntheticContext {
 impl OwnerContext for SyntheticContext {
     fn observe(&self) -> b::Result<OwnerObservation> {
         self.reads.set(self.reads.get() + 1);
-        if let Some(work) = self.callback.borrow_mut().take() {
-            work();
-        }
+        let callback=self.callback.borrow_mut().take();
+        if let Some(work) = callback { work(); }
         Ok(self.owner.get())
     }
 }
@@ -103,12 +102,14 @@ struct Maker {
     rng: Rng,
     template: LeaderTemplateApproval,
 }
-fn maker() -> Maker {
+fn maker() -> Maker { maker_policy(false) }
+fn maker_policy(active: bool) -> Maker {
     let mut maker_proposal = proposal();
-    maker_proposal["deadline"] = "5000".into();
-    let claim = json!({"mode":"create","walletScope32":hex::encode(label("synthetic maker wallet")),"approvalId32":hex::encode(label("synthetic maker approval")),
+    let cutoff = if active { "172900" } else { "5000" };
+    maker_proposal["deadline"] = cutoff.into();
+    let claim = json!({"mode":if active {"create-trade"} else {"create"},"walletScope32":hex::encode(label("synthetic maker wallet")),"approvalId32":hex::encode(label("synthetic maker approval")),
         "backendIdentity32":hex::encode(label("synthetic selected backend")),"session32":hex::encode(label("synthetic maker session")),
-        "generation":"1","deadline":"5000","proposal":maker_proposal,"descriptor":null});
+        "generation":"1","deadline":cutoff,"proposal":maker_proposal,"descriptor":null});
     let binding = OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap();
     let approval = binding.approval().unwrap().clone();
     let backend = Rc::new(RefCell::new(Backend::new()));
@@ -116,18 +117,14 @@ fn maker() -> Maker {
     let mut rng = Rng::new(Rc::new(Cell::new(0)));
     let key = root(&mut rng);
     let protector = binding.protector(&key);
-    let journal = advance(
-        &backend,
-        Outbox::create_owned(
-            Journal::new(FakeStore(Rc::clone(&backend)), &binding),
-            protector,
-            binding.namespace(),
-            approval.clone(),
-            ctx.as_ref(),
-            &mut rng,
-        ),
-    )
-    .unwrap();
+    let store = Journal::new(FakeStore(Rc::clone(&backend)), &binding);
+    let journal = if active {
+        advance(&backend, Outbox::create_owned_trade(store, protector, binding.namespace(),
+            approval.clone(), ctx.as_ref(), &mut rng, binding.take_initial_trade_policy().unwrap()))
+    } else {
+        advance(&backend, Outbox::create_owned(store, protector, binding.namespace(),
+            approval.clone(), ctx.as_ref(), &mut rng))
+    }.unwrap();
     let mut journal = journal;
     let offer = advance(
         &backend,
@@ -162,7 +159,7 @@ fn maker() -> Maker {
             },
         ],
         500,
-        3600,
+        if active { 172900 } else { 3600 },
     )
     .unwrap();
     ctx.plan.set(PlanObservation {
@@ -188,12 +185,22 @@ struct Setup {
     protocol: Rc<RefCell<Backend>>,
     draws: Rc<Cell<usize>>,
 }
-fn follower(offer: &[u8]) -> Setup {
-    let claim = json!({"schema":1,"mode":"create-request","walletScope32":hex::encode(label("synthetic follower wallet")),
+fn follower(offer: &[u8]) -> Setup { follower_policy(offer, false) }
+fn follower_policy(offer: &[u8], active: bool) -> Setup {
+    let mut selected_proposal=proposal();
+    if active {selected_proposal["deadline"]="172900".into();}
+    let claim = requester_claim(offer,&selected_proposal,if active {"172900"}else{"3600"});
+    let binding = Rc::new(if active { RequesterBinding::from_initial_active_test_claim(&claim.to_string()) }
+        else { RequesterBinding::from_test_claim(&claim.to_string()) }.unwrap());
+    follower_from_binding(binding)
+}
+fn requester_claim(offer:&[u8],selected_proposal:&serde_json::Value,cutoff:&str)->serde_json::Value {
+    json!({"schema":1,"mode":"create-request","walletScope32":hex::encode(label("synthetic follower wallet")),
         "approvalId32":hex::encode(label("synthetic follower approval")),"backendIdentity32":hex::encode(label("synthetic selected backend")),
-        "session32":hex::encode(label("synthetic follower session")),"generation":"1","deadline":"3600","offerDigest32":hex::encode(hash(offer)),
-        "offerWireHex":hex::encode(offer),"destination20":hex::encode(&label("synthetic follower receive")[..20]),"proposal":proposal()});
-    let binding = Rc::new(RequesterBinding::from_test_claim(&claim.to_string()).unwrap());
+        "session32":hex::encode(label("synthetic follower session")),"generation":"1","deadline":cutoff,"offerDigest32":hex::encode(hash(offer)),
+        "offerWireHex":hex::encode(offer),"destination20":hex::encode(&label("synthetic follower receive")[..20]),"proposal":selected_proposal})
+}
+fn follower_from_binding(binding:Rc<RequesterBinding>)->Setup {
     let ctx = context(binding.namespace(), binding.descriptor().approval());
     let outbox = Rc::new(RefCell::new(Backend::new()));
     let protocol = Rc::new(RefCell::new(Backend::new()));
@@ -255,9 +262,15 @@ fn ack(
 }
 #[test]
 fn owned_follower_original_requester_reaches_v4_and_repeats_only_exact_ciphertext() { original_follower_claim_chain(0); }
-fn original_follower_claim_chain(_claim_mode:u8) {
-    let maker = maker();
-    let setup = follower(maker.offer.bytes());
+fn original_follower_claim_chain(_claim_mode:u8) { original_follower_chain(_claim_mode, false); }
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn original_active_follower_retains_genuine_long_frames_after_negotiation_expiry() {
+    original_follower_chain(0, true);
+}
+fn original_follower_chain(_claim_mode:u8, active:bool) {
+    let maker = maker_policy(active);
+    let setup = follower_policy(maker.offer.bytes(), active);
     let connect = advance(&setup.outbox, setup.owner.prepare_connect()).unwrap();
     let connect_record = setup.outbox.borrow().record.clone();
     let draws = setup.draws.get();
@@ -287,6 +300,23 @@ fn original_follower_claim_chain(_claim_mode:u8) {
             .create_v2(handoff, FakeStore(Rc::clone(&setup.protocol))),
     )
     .unwrap();
+    if active && _claim_mode>=30 {
+        let mut current=setup.context.owner.get();current.now=match _claim_mode{30=>connect.valid_until,31=>connect.valid_until-599,_=>99};setup.context.owner.set(current);
+        let before=setup.protocol.borrow().record.clone();let writes=setup.protocol.borrow().writes.len();let draws=setup.draws.get();
+        assert!(advance(&setup.protocol,setup.owner.materialize_bid()).is_err());
+        if _claim_mode==31 {
+            // Reservation is durable before the unchanged proof headroom check.
+            assert_eq!(setup.protocol.borrow().writes.len(),writes+1);
+            assert!(setup.protocol.borrow().record!=before);
+        } else {
+            assert!(setup.protocol.borrow().record==before);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert_eq!(setup.draws.get(),draws);
+        }
+        assert!(setup.owner.metadata().is_err());
+        let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let writes=setup.protocol.borrow().writes.len();
+        assert!(advance(&setup.protocol,setup.owner.materialize_bid()).is_err());
+        assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);
+        return;
+    }
     let bid = advance(&setup.protocol, setup.owner.materialize_bid()).unwrap();
     let record = setup.protocol.borrow().record.clone();
     let draws = setup.draws.get();
@@ -299,9 +329,18 @@ fn original_follower_claim_chain(_claim_mode:u8) {
         responder.accept_follower_split(&part.wire).unwrap();
     }
     let (parent, proof) = responder.verified_follower().unwrap();
-    let admitted =
-        AdmittedLeaderBid::new(responder.route(), approval, template, parent, proof, 100).unwrap();
-    let messaging = responder.bind(&admitted).unwrap();
+    let admitted = if active {
+        #[cfg(feature="basicswap-owned-leader-preparation")]
+        { AdmittedLeaderBid::new_initial_trade(&responder, approval, template, parent, proof, 100).unwrap() }
+        #[cfg(not(feature="basicswap-owned-leader-preparation"))]
+        { panic!("active counterpart requires the existing initial-trade owner") }
+    } else { AdmittedLeaderBid::new(responder.route(), approval, template, parent, proof, 100).unwrap() };
+    let messaging = if active {
+        #[cfg(feature="basicswap-owned-leader-preparation")]
+        { responder.bind_initial_trade(&admitted).unwrap() }
+        #[cfg(not(feature="basicswap-owned-leader-preparation"))]
+        { panic!("active counterpart requires the existing initial-trade owner") }
+    } else { responder.bind(&admitted).unwrap() };
     let leader_protocol = Rc::new(RefCell::new(Backend::new()));
     let protector = root(&mut rng);
     let leader = AsyncVault::new_leader(
@@ -336,7 +375,18 @@ fn original_follower_claim_chain(_claim_mode:u8) {
     assert_eq!(setup.draws.get(), draws);
     assert!(setup.protocol.borrow().record == before);
     setup.owner.inspect_accept(&frames).unwrap();
+    #[cfg(feature="basicswap-funded-leader")]
+    if active && (20..=26).contains(&_claim_mode) {
+        active_first_result_lifecycle(&setup,&frames,_claim_mode,checked["validUntil"].as_str().unwrap().parse().unwrap());
+        return;
+    }
     let msg3 = advance(&setup.protocol, setup.owner.prepare_refund(&frames)).unwrap();
+    assert_eq!(msg3.expires - msg3.sent, if active { 172800 } else { 3600 });
+    if active {
+        assert!(msg3.valid_until > 15400);
+        let mut rng=Rng::new(Rc::new(Cell::new(0)));
+        setup.owner.test_active_cold(&mut rng);
+    }
     let record = setup.protocol.borrow().record.clone();
     let draws = setup.draws.get();
     let same = advance(&setup.protocol, setup.owner.prepare_refund(&frames)).unwrap();
@@ -351,6 +401,36 @@ fn original_follower_claim_chain(_claim_mode:u8) {
         advance(&leader_protocol,leader.begin(Request::AdmitLockSpend).unwrap()).unwrap();
         advance(&leader_protocol,leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
         let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};v.state.prepared.as_ref().unwrap().frame.clone()};
+        #[cfg(feature="basicswap-funded-leader")]
+        if active {
+            let release={let mut borrowed=leader.0.engine.borrow_mut();let engine=borrowed.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut engine.flavor else{panic!("V6")};
+                let payload=super::owned_leader_preparation::ReleaseFixture::original(&v.state.binding,v.state.prepared.as_ref().unwrap(),0);
+                assert!(payload.encode().unwrap().len()<=2048);
+                let mut draft=v.original.messaging.prepare_stock_release_fixture(&payload,&mut engine.rng).unwrap();
+                let mut ready=false;for _ in 0..245{if draft.advance_work(4096).unwrap()==b::WorkProgress::Ready{ready=true;break;}}assert!(ready);
+                v.original.messaging.finish(payload.session(),draft,payload.sent(),&mut engine.rng).unwrap().as_bytes().to_vec()};
+            let mut now=setup.context.owner.get();now.now=4000;setup.context.owner.set(now);
+            assert!(setup.owner.inspect_accept(&frames).is_err(), "expired Accept cannot be readmitted");
+            let cached=advance(&setup.protocol,setup.owner.prepare_refund(&frames)).unwrap();
+            assert_eq!(cached.wire,msg3.wire);
+            assert_eq!(setup.draws.get(),draws);
+            assert!(setup.protocol.borrow().record==record);
+            let mut changed=frames.clone();changed[0][0]^=1;
+            assert!(advance(&setup.protocol,setup.owner.prepare_refund(&changed)).is_err());
+            let observed=advance(&setup.protocol,setup.owner.retain_lock_spend(&frame)).unwrap();
+            let until=observed["validUntil"].as_str().unwrap().parse::<u64>().unwrap();
+            assert!(until>4000u64.checked_add(11400).unwrap());
+            assert_eq!(observed["fundingReady"],false);
+            let sequence=bitcoin::Sequence::from_512_second_intervals((172800u32/512) as u16);
+            assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
+            assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
+            let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
+            assert_eq!(claim["fundingReady"],false);
+            let record=setup.protocol.borrow().record.clone();let writes=setup.protocol.borrow().writes.len();let draws=setup.draws.get();
+            assert_eq!(claim,advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap());
+            assert!(setup.protocol.borrow().record==record);assert_eq!(setup.protocol.borrow().writes.len(),writes);assert_eq!(setup.draws.get(),draws);
+            return;
+        }
         let mut changed_second=None;
         #[cfg(feature="basicswap-funded-leader")]
         let mut wrong_msg4=None;
@@ -656,3 +736,95 @@ fn follower_claim_unknown_and_tampered_readback_at_each_transition_never_rearm()
 #[cfg(feature="basicswap-funded-leader")]
 #[test]
 fn follower_claim_expiry_revocation_and_fence_loss_are_terminal(){for mode in [8,9,10]{original_follower_claim_chain(mode);}}
+
+#[cfg(feature="basicswap-funded-leader")]
+fn arm_first_result(context:Rc<SyntheticContext>,owner:std::rc::Weak<Follower>,frames:Vec<Vec<u8>>,late:bool,until:u64,hit:Rc<Cell<bool>>) {
+    let weak_context=Rc::downgrade(&context);
+    context.callback.replace(Some(Box::new(move||{
+        let context=weak_context.upgrade().unwrap();let original=owner.upgrade().unwrap();
+        if original.test_msg3_awaiting_first_exposure() {
+            hit.set(true);
+            assert!(original.metadata().is_err(),"first result reentry must remain Busy");
+            let mut reentrant=Box::pin(original.prepare_refund(&frames));
+            assert!(matches!(poll(reentrant.as_mut()),Poll::Ready(Err(Failure::Busy))));
+            if late {let mut current=context.owner.get();current.now=until;context.owner.set(current);}
+        } else {arm_first_result(context,owner,frames,late,until,hit);}
+    })));
+}
+#[cfg(feature="basicswap-funded-leader")]
+fn active_first_result_lifecycle(setup:&Setup,frames:&[Vec<u8>],mode:u8,until:u64) {
+    let hit=Rc::new(Cell::new(false));
+    if mode==20 || mode==21 {arm_first_result(Rc::clone(&setup.context),Rc::downgrade(&setup.owner),frames.to_vec(),mode==20,until,Rc::clone(&hit));}
+    let baseline=setup.protocol.borrow().writes.len();
+    let mut work=Box::pin(setup.owner.prepare_refund(frames));let mut injected=false;let mut completed=None;
+    for _ in 0..8192 {
+        if let Poll::Ready(result)=poll(work.as_mut()){completed=Some(result);break;}
+        let (writes,job)={let b=setup.protocol.borrow();(b.writes.len()-baseline,b.jobs.iter().find(|j|j.phase!=Phase::Delivered).map(|j|(j.command.kind,j.phase)))};
+        if !injected {
+            if let Some((kind,phase))=job {
+                if (mode==22 && kind==Kind::Commit || mode==23 && kind==Kind::Readback) && phase==Phase::Applied && writes==3 {
+                    let mut o=setup.context.owner.get();o.now=until;setup.context.owner.set(o);injected=true;
+                }
+                if matches!(mode,24..=26) && kind==Kind::Commit && phase==Phase::Queued && writes==2 {
+                    setup.protocol.borrow_mut().fault=match mode{24=>Fault::UnknownAfterCommit,25=>Fault::TamperReadback,_=>Fault::StaleFence};injected=true;
+                }
+            }
+        }
+        setup.protocol.borrow_mut().advance();
+    }
+    let result=completed.expect("bounded first MSG3 schedule");drop(work);
+    if mode==21 {assert!(hit.get());assert!(result.is_ok());return;}
+    assert!(if mode==20 {hit.get()} else {injected});assert!(result.is_err(),"first-result mode {mode} unexpectedly returned");
+    while setup.protocol.borrow_mut().advance(){}
+    setup.protocol.borrow_mut().fault=Fault::None;
+    let record=setup.protocol.borrow().record.clone();let draws=setup.draws.get();let writes=setup.protocol.borrow().writes.len();
+    assert!(setup.owner.metadata().is_err());
+    assert!(advance(&setup.protocol,setup.owner.prepare_refund(frames)).is_err());
+    assert!(setup.protocol.borrow().record==record);assert_eq!(setup.draws.get(),draws);assert_eq!(setup.protocol.borrow().writes.len(),writes);
+}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn active_follower_first_exposure_reentry_and_late_outer_callback_keep_short_bound(){
+    for mode in [20,21]{original_follower_chain(mode,true);}
+}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn active_follower_late_commit_readback_and_unknown_terminal_never_promote(){
+    for mode in [22,23,24,25,26]{original_follower_chain(mode,true);}
+}
+
+#[test]
+fn original_active_policy_is_private_one_use_and_bound_to_original_inputs() {
+    let maker=maker();let mut p=proposal();p["deadline"]="172900".into();
+    let claim=requester_claim(maker.offer.bytes(),&p,"172900");
+    let active=RequesterBinding::from_initial_active_test_claim(&claim.to_string()).unwrap();
+    let prototype=RequesterBinding::from_test_claim(&claim.to_string()).unwrap();
+    assert!(prototype.active_policy_commitment().is_none());assert!(active.active_policy_commitment().is_some());
+    assert_ne!(active.namespace(),prototype.namespace());
+    let commitment=active.take_intent().unwrap().commitment();assert!(active.take_intent().is_err());
+    for field in ["walletScope32","approvalId32","backendIdentity32","session32","destination20","generation","deadline","offerDigest32","fee_from","fee_to"] {
+        let mut changed=claim.clone();
+        match field {
+            "fee_from"|"fee_to"=>changed["proposal"][field]="2000".into(),
+            "generation"=>changed[field]="2".into(),
+            "deadline"=>{changed[field]="172800".into();changed["proposal"][field]="172800".into();},
+            "destination20"=>changed[field]=hex::encode([8;20]).into(),
+            _=>changed[field]=hex::encode([8;32]).into(),
+        }
+        match RequesterBinding::from_initial_active_test_claim(&changed.to_string()) {
+            Ok(binding)=>{assert_ne!(binding.namespace(),active.namespace());assert_ne!(binding.take_intent().unwrap().commitment(),commitment);},
+            Err(_)=>assert_eq!(field,"offerDigest32"),
+        }
+    }
+    let setup=follower_from_binding(Rc::new(RequesterBinding::from_test_claim(&claim.to_string()).unwrap()));
+    let connect=advance(&setup.outbox,setup.owner.prepare_connect()).unwrap();
+    let (_,ack,_,_,_,_,_)=ack(maker,&connect.wire);
+    let handoff=advance(&setup.outbox,setup.owner.accept_ack(&ack)).unwrap();
+    assert!(handoff.session().deadline<=3700,"long source cutoff alone cannot create an active session");
+    drop(handoff);
+    let mut copied=claim;copied["active"]=true.into();
+    assert!(RequesterBinding::from_test_claim(&copied.to_string()).is_err(),"caller data cannot select active construction");
+}
+#[cfg(feature="basicswap-funded-leader")]
+#[test]
+fn active_follower_bid_still_requires_short_headroom_and_monotonic_original_clock(){for mode in [30,31,32]{original_follower_chain(mode,true);}}

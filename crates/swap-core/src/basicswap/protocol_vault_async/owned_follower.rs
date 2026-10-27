@@ -137,6 +137,7 @@ struct Actor<P: AsyncFencedStore, C: Context, R> {
     original: ReceivedMessage,
     bid: Option<Vec<Frame>>,
     msg3: Option<Frame>,
+    msg3_exposed: bool,
     accept: Option<([u8; 32], [u8; 32], u64)>,
 }
 enum Phase<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
@@ -235,6 +236,7 @@ impl<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> Owner<O, P, C, R> {
         match &*state {
             Phase::Closed => return Err(Failure::Revoked),
             Phase::Busy => return Err(Failure::Busy),
+            Phase::Actor(actor) if actor.msg3.is_some() && !actor.msg3_exposed => return Err(Failure::Busy),
             _ => {}
         }
         Ok(std::mem::replace(&mut *state, Phase::Busy))
@@ -359,7 +361,7 @@ impl<
             .admit(wire, &mut rng)
             .await
             .map_err(Failure::Protocol)?;
-        if self.current()? >= admission.session.deadline {
+        if self.current()? >= admission.negotiation_deadline() {
             return Err(Failure::Clock);
         }
         Ok(ProtocolHandoff {
@@ -406,6 +408,7 @@ impl<
             original: handoff.original,
             bid: None,
             msg3: None,
+            msg3_exposed: false,
             accept: None,
         })))?;
         handoff.reservation.done = true;
@@ -649,8 +652,9 @@ impl<
         self: &Rc<Self>,
         frames: &[Vec<u8>],
     ) -> super::Result<Frame> {
-        // Full peer/proof/graph validation precedes the operation/producer reservation.
-        self.inspect_accept(frames)?;
+        if matches!(&*self.phase.borrow(), Phase::Actor(actor) if actor.msg3.is_none()) {
+            self.inspect_accept(frames)?;
+        }
         let state = self.take()?;
         let Phase::Actor(mut actor) = state else {
             self.restore(state)?;
@@ -658,6 +662,11 @@ impl<
         };
         if let Some(frame) = actor.msg3.as_ref() {
             let checked = actor.vault.follower_inspection(|engine, _| {
+                let StateEngine::FollowerRefundV4(v) = &engine.flavor else { return Err(Failure::Identity); };
+                if !actor.msg3_exposed || !v.authoring_completed || v.state.stage != state_refund_bundle::Stage::Committed
+                    || actor.accept.as_ref().map(|a| a.0) != Some(refund_materializer::candidate_digest(engine.session.digest(), frames)?) {
+                    return Err(Failure::Identity);
+                }
                 let frame = frame.clone();
                 let until = engine
                     .session
@@ -740,6 +749,9 @@ impl<
         if now >= until || now >= frame.valid_until || now >= frame.expires {
             return Err(Failure::Clock);
         }
+        let mut state = self.phase.try_borrow_mut().map_err(|_| Failure::Busy)?;
+        let Phase::Actor(actor) = &mut *state else { return Err(Failure::Revoked); };
+        actor.msg3_exposed = true;
         reserved.done = true;
         Ok(frame)
     }
@@ -820,6 +832,15 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
 
 #[cfg(test)]
 impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    pub(super) fn test_msg3_awaiting_first_exposure(&self)->bool {
+        matches!(&*self.phase.borrow(),Phase::Actor(actor) if actor.msg3.is_some() && !actor.msg3_exposed)
+    }
+    pub(super) fn test_active_cold(&self,rng:&mut impl CryptoRngCore) {
+        let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
+        let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();
+        let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
+        state_refund_bundle::test_active_mutations(v,&e.protector,rng);
+    }
     pub(super) fn test_claim_records(&self,records:&[Vec<u8>],rng:&mut impl CryptoRngCore){
         let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
         let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();

@@ -1289,6 +1289,35 @@ Scalar copies, DRBG state, compiler spills and host-readable WASM memory prevent
 complete-erasure or blanket constant-time claims. Application activation and funds
 remain closed.
 
+### Private original active-follower lifetime
+
+The ordinary import and browser path retain their one-hour prototype policy. A
+separate private fresh constructor binds an original active policy to the same
+wallet, approval, backend, offer, session, generation, destination and fees. It has
+no product callsite, caller selector or authoring reopen. Its fixed active cutoff
+is frozen at pre-BID admission, at most 172800 seconds after that admission and
+never beyond the original owner cutoff.
+
+Negotiation remains short. BID and Split authoring, Accept inspection, the exact
+B2 statement, first MSG3 commit/readback and the outer first-result callback all
+retain the original negotiation deadline. Only the original engine that finishes
+these guards can continue. Serialized Committed data cannot set that private
+state, and reentry cannot expose the first result early. The active policy newly
+authors MSG3 with a 172800-second transport TTL; prototype MSG3 remains unchanged.
+An exact cached result compares the original Accept bytes without admitting an
+expired Accept again.
+
+Later MSG4 and MSG5 retain original messaging custody and their authenticated
+parent, graph, route and frame checks. Historical validation uses the original
+messaging owner at the recorded admission time; it does not grant freshness or
+recreate an actor. Shared outer/header validation binds stored MSG3 to its signed
+header metadata and independent message ID. This public metadata check does not
+claim outgoing payload decryption. The synthetic counterpart preauthors genuine
+long-lived frames while current, then advances only the follower beyond the short
+handshake. It does not establish late leader-host work, LTC chain evidence, WOW
+funding or browser activation. The on-chain CSV and completion margins remain
+separate and unchanged; all financial release gates remain closed.
+
 ### Closed same-follower verified MSG4 receipt
 
 The default-off `basicswap-owned-follower` continuation authenticates MSG4 through

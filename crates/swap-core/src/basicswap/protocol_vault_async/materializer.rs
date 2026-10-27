@@ -8,7 +8,11 @@ pub(in crate::basicswap) mod sealed {
     pub trait Sealed {}
 }
 pub(in crate::basicswap) trait ProtocolMessaging: sealed::Sealed {
+    #[cfg(all(test,feature="basicswap-owned-follower"))]
+    fn test_signed_refund_header(&self,_original:&super::admission::AdmittedPreBid,_bytes:&[u8],_variant:u8)->WireResult<Vec<u8>> { Err(super::super::Error("original fixture messaging unavailable")) }
     // Historical authentication only. These fixed decoders cannot mutate an outbox or mint an actor.
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_refund_parent(&self,original:&super::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->WireResult<super::super::negotiation::AuthenticatedNegotiation>;
     #[cfg(feature="basicswap-owned-follower")]
     fn verify_stored_lock_spend(&self,original:&super::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->WireResult<super::super::envelope::Authenticated<super::super::lock_spend_messages::LockSpendMessage>>;
     #[cfg(feature="basicswap-owned-follower")]
@@ -213,7 +217,7 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
 ) -> Result<PublicResult> {
     load_current(a, e).await?;
     let now = a.guard(e)?;
-    if e.session.deadline.saturating_sub(now) < 600 {
+    if e.v2_mut()?.admission.negotiation_deadline().saturating_sub(now) < 600 {
         return Err(Failure::Clock);
     }
     let v = e.v2_mut()?;
@@ -232,7 +236,7 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
     s.stage = state_v2::Stage::ProofCommitted;
     persist(a, e).await?;
     let now = a.guard(e)?.max(now);
-    if e.session.deadline.saturating_sub(now) < 600 {
+    if e.v2_mut()?.admission.negotiation_deadline().saturating_sub(now) < 600 {
         return Err(Failure::Clock);
     }
     let session = e.session.digest();
@@ -245,7 +249,7 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
         payload: NegotiationPayload::Bid(Bid {
             protocol_version: 7,
             offer_id,
-            time_valid: (v.admission.session.deadline - now).min(3600),
+            time_valid: (v.admission.negotiation_deadline() - now).min(3600),
             amount: v.admission.terms.amount_from,
             amount_to: v.admission.terms.amount_to,
             pkaf: s

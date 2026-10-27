@@ -257,7 +257,7 @@ pub(super) fn encode(
     ))
 }
 pub(super) fn decode(raw: &[u8], protector: &[u8; 32], v: &V2Engine) -> Result<State> {
-    decode_observed(
+    let state = decode_observed(
         raw,
         protector,
         &v.admission.session,
@@ -265,7 +265,9 @@ pub(super) fn decode(raw: &[u8], protector: &[u8; 32], v: &V2Engine) -> Result<S
         v.admission.checked_at,
         v.admission.route.scope,
         v.admission.route.connection,
-    )
+    )?;
+    validate_negotiation(&state, &v.admission)?;
+    Ok(state)
 }
 pub(super) fn decode_observed(
     raw: &[u8],
@@ -382,6 +384,15 @@ pub(super) fn validate_observed(
             return Err(Failure::Identity);
         }
     }
+    Ok(())
+}
+
+/// The private active policy never extends BID authoring or its historical wire bounds.
+pub(super) fn validate_negotiation(state:&State, original:&admission::AdmittedPreBid)->Result<()> {
+    if original.active_policy().is_none() {return Ok(());}
+    let deadline=original.negotiation_deadline();
+    if state.created_at>=deadline || state.envelopes.iter().any(|e|
+        e.sent>=deadline || e.valid_until!=e.expires.min(deadline)) {return Err(Failure::Identity);}
     Ok(())
 }
 

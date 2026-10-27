@@ -120,7 +120,9 @@ pub(in crate::basicswap) struct CommittedFollowerParent {
 }
 impl CommittedFollowerParent {
     pub(super) fn from_v2(v: &state_v2::V2Engine) -> Result<Self> {
-        let s = v.state.as_ref().ok_or(Failure::NotInitialized)?;
+        Self::from_committed(&v.admission, v.state.as_ref().ok_or(Failure::NotInitialized)?)
+    }
+    fn from_committed(original: &admission::AdmittedPreBid, s: &state_v2::State) -> Result<Self> {
         if s.stage != state_v2::Stage::Committed || s.envelopes.len() != 5 {
             return Err(Failure::Reserved);
         }
@@ -134,12 +136,12 @@ impl CommittedFollowerParent {
         projection.update(b"Smirk/native-follower/public-payload/v1\0");
         projection.update([1]);
         projection.update(7u64.to_be_bytes());
-        projection.update(v.admission.session.offer_id);
+        projection.update(original.session.offer_id);
         projection.update((e.valid_until - e.sent).to_be_bytes());
-        projection.update(v.admission.terms.amount_from.to_be_bytes());
-        projection.update(v.admission.terms.amount_to.to_be_bytes());
+        projection.update(original.terms.amount_from.to_be_bytes());
+        projection.update(original.terms.amount_to.to_be_bytes());
         projection.update(&s.public);
-        projection.update(v.admission.destination);
+        projection.update(original.destination);
         projection.update(hash(
             s.proof
                 .get(..super::super::negotiation::PREFIX_BYTES)
@@ -161,8 +163,8 @@ impl CommittedFollowerParent {
                 .as_slice()
                 .try_into()
                 .map_err(|_| Failure::Identity)?,
-            destination: v.admission.destination,
-            amount: v.admission.terms.amount_from,
+            destination: original.destination,
+            amount: original.terms.amount_from,
             proof: hash(&s.proof),
             created_at: s.refund_created_at(),
         })
@@ -192,7 +194,12 @@ pub(super) struct BoundRefund {
     pub(super) checked_at: u64,
     pub(super) deadline: u64,
     pub(super) encrypted_accept: Vec<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active: Option<ActiveRefundContinuation>,
 }
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ActiveRefundContinuation { until: u64, binding: [u8; 32] }
 impl BoundRefund {
     #[allow(clippy::needless_pass_by_value)] // Consume the checked admission bundle once.
     pub(super) fn new(
@@ -203,9 +210,15 @@ impl BoundRefund {
         frames: Vec<Vec<u8>>,
         now: u64,
     ) -> Result<Self> {
-        let own = CommittedFollowerParent::from_v2(v)?;
-        let session = &v.admission.session;
-        let expected = expected(v)?;
+        Self::new_checked(&v.admission, v.state.as_ref().ok_or(Failure::NotInitialized)?, approval, &parent, &proof, frames, now)
+    }
+    fn new_checked(original: &admission::AdmittedPreBid, state: &state_v2::State,
+        approval: &FollowerRefundApproval, parent: &AuthenticatedNegotiation,
+        proof: &VerifiedNegotiatedDleag, frames: Vec<Vec<u8>>, now: u64) -> Result<Self> {
+        if now>=original.negotiation_deadline() {return Err(Failure::Clock);}
+        let own = CommittedFollowerParent::from_committed(original, state)?;
+        let session = &original.session;
+        let expected = expected_parent(original, &own);
         parent
             .check_binding(&expected, now)
             .map_err(Failure::Protocol)?;
@@ -213,9 +226,9 @@ impl BoundRefund {
             return Err(Failure::Identity);
         };
         if approval.session != session.digest()
-            || approval.fees.event != v.admission.offer_event
+            || approval.fees.event != original.offer_event
             || approval.fees.id != session.offer_id
-            || approval.fees.terms != v.admission.terms
+            || approval.fees.terms != original.terms
             || now < approval.fees.checked_at
             || now < proof.checked_at()
             || now < parent.sent()
@@ -231,14 +244,14 @@ impl BoundRefund {
         {
             return Err(Failure::Identity);
         }
-        let (lock, terms, graph, digest) = graph_for_accept(v, &own, a, approval.leader_destination, approval.fees.from)?;
+        let (lock, terms, graph, digest) = graph_for_accept(original, &own, a, approval.leader_destination, approval.fees.from)?;
         if digest != approval.graph
             || serialize(&graph.refund_spend) != a.refund_spend_tx.as_slice()
         {
             return Err(Failure::Identity);
         }
         let bound = super::super::otves_statement::bind_follower_refund_bundle(
-            session, &own, &parent, &proof, &lock, &terms, &graph, now,
+            session, &own, parent, proof, &lock, &terms, &graph, now,
         )
         .map_err(Failure::Protocol)?;
         let deadline = bound.deadline().min(approval.deadline);
@@ -247,7 +260,12 @@ impl BoundRefund {
         if now >= deadline {
             return Err(Failure::Clock);
         }
-        let value = Self {
+        if let Some(policy) = original.active_policy() {
+            if approval.approval != policy.approval() || approval.deadline != policy.source_cutoff() {
+                return Err(Failure::Identity);
+            }
+        }
+        let mut value = Self {
             bid: own.id,
             bid_event: own.event,
             accept: *parent.id(),
@@ -269,10 +287,67 @@ impl BoundRefund {
             checked_at: now,
             deadline,
             encrypted_accept: frames,
+            active: None,
         };
-        value.check_joint(v.state.as_ref().ok_or(Failure::NotInitialized)?)?;
+        value.active = value.expected_active(original)?;
+        value.check_joint(state)?;
         Ok(value)
     }
+    #[cfg(feature="basicswap-owned-follower")]
+    pub(super) fn validate_active_transcript(&self, original: &admission::AdmittedPreBid,
+        state: &state_v2::State, messaging: &dyn materializer::ProtocolMessaging) -> Result<()> {
+        let Some(policy) = original.active_policy() else { return Ok(()); };
+        let parent = messaging.verify_stored_refund_parent(original, &self.encrypted_accept[0], self.checked_at)
+            .map_err(Failure::Protocol)?;
+        let own = CommittedFollowerParent::from_committed(original, state)?;
+        let mut assembly = super::super::negotiation::ProofAssembly::new(expected_parent(original, &own), &parent, self.checked_at)
+            .map_err(Failure::Protocol)?;
+        for frame in &self.encrypted_accept[1..] {
+            let part = messaging.verify_stored_refund_parent(original, frame, self.checked_at).map_err(Failure::Protocol)?;
+            assembly.push(&part, self.checked_at).map_err(Failure::Protocol)?;
+        }
+        let proof = super::super::verification::verify_negotiated_dleag(&mut assembly, &parent, self.checked_at)
+            .map_err(Failure::Protocol)?;
+        let NegotiationPayload::Accept(accept) = parent.payload() else { return Err(Failure::Identity); };
+        let tx: bitcoin::Transaction = bitcoin::consensus::deserialize(&accept.refund_spend_tx).map_err(|_|Failure::Encoding)?;
+        if tx.output.len()!=1 {return Err(Failure::Identity);}
+        let script=tx.output[0].script_pubkey.as_bytes();
+        if script.len()!=22 || script[..2]!=[0,20] {return Err(Failure::Identity);}
+        let destination=script[2..].try_into().map_err(|_|Failure::Identity)?;
+        let (_,_,_,graph)=graph_for_accept(original,&own,accept,destination,policy.fees().0)?;
+        let fees=CheckedOfferFeePolicy {event:original.offer_event,id:original.session.offer_id,
+            terms:original.terms.clone(),from:policy.fees().0,to:policy.fees().1,checked_at:original.checked_at};
+        let approval=FollowerRefundApproval::new(fees,original.session.digest(),policy.approval(),destination,graph,policy.source_cutoff())?;
+        let expected=Self::new_checked(original,state,&approval,&parent,&proof,self.encrypted_accept.clone(),self.checked_at)?;
+        if &expected!=self {return Err(Failure::Identity);}
+        Ok(())
+    }
+    fn expected_active(&self, original: &admission::AdmittedPreBid) -> Result<Option<ActiveRefundContinuation>> {
+        let Some(policy) = original.active_policy() else { return Ok(None); };
+        if self.deadline > original.negotiation_deadline() || self.checked_at >= self.deadline {
+            return Err(Failure::Identity);
+        }
+        let mut h = Sha256::new();
+        h.update(b"Smirk/native-follower/active-refund-continuation/v1\0");
+        for bytes in [policy.binding(), original.session.digest(), self.bid_event,
+            hash(&self.bid), hash(&self.accept), hash(&self.b2), self.graph, self.approval,
+            self.own_proof, self.peer_proof, hash(&self.kal), hash(&self.y)] { h.update(bytes); }
+        for frame in &self.encrypted_accept { h.update(hash(frame)); }
+        for n in [self.checked_at, self.deadline, self.statement_deadline, policy.until()] { h.update(n.to_be_bytes()); }
+        Ok(Some(ActiveRefundContinuation { until: policy.until(), binding: h.finalize().into() }))
+    }
+    #[cfg(test)]
+    pub(super) fn test_rebind_active(&mut self,original:&admission::AdmittedPreBid) { self.active=self.expected_active(original).unwrap(); }
+    pub(super) fn validate_active(&self, original: &admission::AdmittedPreBid) -> Result<()> {
+        if self.active != self.expected_active(original)? { return Err(Failure::Identity); }
+        if let Some(policy)=original.active_policy() {
+            if !self.active.as_ref().is_some_and(|a|policy.matches_refund(a.binding)) {return Err(Failure::Identity);}
+        }
+        Ok(())
+    }
+    pub(super) fn active_binding(&self) -> Option<[u8; 32]> { self.active.as_ref().map(|v| v.binding) }
+    pub(super) fn continuation_until(&self) -> u64 { self.active.as_ref().map_or(self.deadline, |v| v.until) }
+    pub(super) fn message_ttl(&self) -> u32 { if self.active.is_some() { ACTIVE_BID_MESSAGE_TTL_SECONDS } else { 3600 } }
     pub(super) fn check_joint(&self, own: &state_v2::State) -> Result<()> {
         use curve25519_dalek::{edwards::CompressedEdwardsY, scalar::Scalar, traits::IsIdentity};
         let scalar = |b: &[u8]| -> Result<Scalar> {
@@ -308,29 +383,24 @@ impl BoundRefund {
     }
 }
 pub(super) fn expected(v: &state_v2::V2Engine) -> Result<ExpectedContext> {
-    let own = CommittedFollowerParent::from_v2(v)?;
-    let s = &v.admission.session;
-    Ok(ExpectedContext {
-        scope: s.scope,
-        direction: s.direction,
-        offer_id: s.offer_id,
-        bid_id: own.id,
-        expected_sender: s.leader_messaging,
-        expected_recipient: s.follower_messaging,
-        expected_route_signer: s.leader_route,
-        deadline: s.deadline,
-    })
+    Ok(expected_parent(&v.admission, &CommittedFollowerParent::from_v2(v)?))
+}
+fn expected_parent(original: &admission::AdmittedPreBid, own: &CommittedFollowerParent) -> ExpectedContext {
+    let s = &original.session;
+    ExpectedContext { scope:s.scope,direction:s.direction,offer_id:s.offer_id,bid_id:own.id,
+        expected_sender:s.leader_messaging,expected_recipient:s.follower_messaging,
+        expected_route_signer:s.leader_route,deadline:s.deadline }
 }
 
-fn graph_for_accept(v:&state_v2::V2Engine,own:&CommittedFollowerParent,
+fn graph_for_accept(original:&admission::AdmittedPreBid,own:&CommittedFollowerParent,
     a:&super::super::negotiation::Accept,leader_destination:[u8;20],fee_from:u64)
     ->Result<(SuppliedLockTransaction,Terms,Graph,[u8;32])>{
         let lock = SuppliedLockTransaction::decode(&a.lock_tx).map_err(Failure::Protocol)?;
         let delay = CsvDelay::seconds(
-            u32::try_from(v.admission.terms.lock_value).map_err(|_| Failure::Identity)?,
+            u32::try_from(original.terms.lock_value).map_err(|_| Failure::Identity)?,
         )
         .map_err(Failure::Protocol)?;
-        if v.admission.terms.lock_type != 2 {
+        if original.terms.lock_type != 2 {
             return Err(Failure::Identity);
         }
         let terms = Terms::new(
@@ -362,7 +432,7 @@ impl FollowerRefundApproval {
         if script.len()!=22 || script[..2]!=[0,20] {return Err(Failure::Identity);}
         let destination:[u8;20]=script[2..].try_into().map_err(|_|Failure::Identity)?;
         let own=CommittedFollowerParent::from_v2(v)?;
-        let (_,_,_,graph)=graph_for_accept(v,&own,a,destination,fees.from)?;
+        let (_,_,_,graph)=graph_for_accept(&v.admission,&own,a,destination,fees.from)?;
         Self::new(fees,v.admission.session.digest(),approval,destination,graph,deadline)
     }
 }

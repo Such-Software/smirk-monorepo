@@ -2,6 +2,8 @@
 //! No platform adapter, application entrypoint, authoring reopen or funding capability.
 //! Sync-v1, async-v1 and B2 encodings are unchanged.
 use rand_core::CryptoRngCore;
+// Stock active-bid transport lifetime, separate from negotiation and on-chain CSV.
+pub(in crate::basicswap) const ACTIVE_BID_MESSAGE_TTL_SECONDS: u32 = 172_800;
 #[cfg(feature = "basicswap-funded-leader")]
 pub(super) use state_leader::leader_settlement;
 #[cfg(feature = "basicswap-funded-leader")]
@@ -432,7 +434,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
             {
                 return Err(Failure::Identity);
             }
-            if observed.now < v.admission.checked_at {
+            if observed.now < v.admission.checked_at || observed.now >= v.admission.negotiation_deadline() {
                 return Err(Failure::Clock);
             }
         }
@@ -493,7 +495,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         if let StateEngine::FollowerRefundV4(v) = &engine.flavor {
             if engine.session != v.original.admission.session
                 || observed.now < v.state.bound.checked_at
-                || observed.now >= v.state.bound.deadline
+                || observed.now >= v.live_deadline()
             {
                 return Err(Failure::Clock);
             }
@@ -543,7 +545,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
             }
             if snap.now < observed.now
                 || snap.now < engine.last_now
-                || snap.now >= v.state.bound.deadline
+                || snap.now >= v.live_deadline()
             {
                 return Err(Failure::Clock);
             }
@@ -770,6 +772,12 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
                 this.running = None;
                 let result = result.and_then(|value| {
                     this.authority.guard(&mut engine)?;
+                    #[cfg(feature = "basicswap-native-refund")]
+                    if matches!(&value, PublicResult::RefundCommitted(_)) {
+                        let v = engine.v4_mut()?;
+                        if v.state.stage != state_refund_bundle::Stage::Committed { return Err(Failure::Identity); }
+                        v.authoring_completed = true;
+                    }
                     Ok(value)
                 });
                 match result {

@@ -22,6 +22,8 @@ pub(in crate::basicswap) struct ReservedRefundEnvelope {
     session: [u8; 32],
     sent: u64,
     deadline: u64,
+    valid_until: u64,
+    ttl: u32,
     message: super::super::refund_messages::RefundMessage,
 }
 impl ReservedRefundEnvelope {
@@ -34,6 +36,8 @@ impl ReservedRefundEnvelope {
     pub(in crate::basicswap) fn deadline(&self) -> u64 {
         self.deadline
     }
+    pub(in crate::basicswap) fn valid_until(&self) -> u64 { self.valid_until }
+    pub(in crate::basicswap) fn ttl(&self) -> u32 { self.ttl }
     pub(in crate::basicswap) fn encode(&self) -> super::super::Result<Zeroizing<Vec<u8>>> {
         self.message.encode()
     }
@@ -144,6 +148,8 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
         session,
         sent: now,
         deadline: v.state.bound.deadline,
+        valid_until: v.state.bound.continuation_until(),
+        ttl: v.state.bound.message_ttl(),
         message,
     };
     let payload_digest = hash(&payload.encode().map_err(Failure::Protocol)?);
@@ -221,47 +227,20 @@ pub(super) fn validate_stored(
         || e.bytes.len() > super::super::MAX_EVENT_BYTES
         || e.sent < s.bound.checked_at
         || e.sent >= s.bound.deadline
-        || e.valid_until > s.bound.deadline
+        || e.valid_until > s.bound.continuation_until()
         || e.valid_until <= e.sent
-        || e.expires != e.sent.checked_add(3600).ok_or(Failure::Clock)?
+        || e.expires != e.sent.checked_add(u64::from(s.bound.message_ttl())).ok_or(Failure::Clock)?
         || e.id[..8] != e.sent.to_be_bytes()
         || e.id == s.bound.bid
         || e.id == s.bound.accept
     {
         return Err(Failure::Identity);
     }
-    let event: super::super::envelope::Event =
-        serde_json::from_slice(&e.bytes).map_err(|_| Failure::Encoding)?;
-    if super::super::envelope::event_digest(&event).map_err(Failure::Protocol)? != e.event_id
-        || super::super::hex_array::<32>(&event.id).map_err(Failure::Protocol)? != e.event_id
-        || super::super::hex_array::<32>(&event.pubkey).map_err(Failure::Protocol)?
-            != session.follower_route
-        || event.created_at < e.sent
-        || event.created_at >= e.valid_until
-        || event.kind != 4859
-        || !event
-            .tags
-            .iter()
-            .any(|t| t.len() >= 2 && t[0] == "t" && t[1] == "bsx")
-    {
-        return Err(Failure::Identity);
-    }
-    let key = k256::schnorr::VerifyingKey::from_bytes((&session.follower_route).into())
-        .map_err(|_| Failure::Identity)?;
-    let signature = super::super::hex_array::<64>(&event.sig).map_err(Failure::Protocol)?;
-    key.verify_raw(
-        &e.event_id,
-        &k256::schnorr::Signature::try_from(signature.as_slice()).map_err(|_| Failure::Identity)?,
-    )
-    .map_err(|_| Failure::Identity)?;
-    let expirations: Vec<_> = event
-        .tags
-        .iter()
-        .filter(|t| t.first().is_some_and(|v| v == "expiration"))
-        .collect();
-    if expirations.len() != 1
-        || expirations[0].get(1).and_then(|v| v.parse::<u64>().ok()) != Some(e.expires)
-    {
+    let outer = super::super::envelope::checked_outer(&e.bytes, e.valid_until - 1)
+        .map_err(Failure::Protocol)?;
+    if outer.event_id != e.event_id || outer.id != e.id || outer.sent != e.sent
+        || outer.expires != e.expires || outer.route_signer != session.follower_route
+        || outer.created_at < e.sent || outer.created_at >= e.valid_until {
         return Err(Failure::Identity);
     }
     Ok(())
@@ -303,8 +282,8 @@ fn check_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &[u8], now: u6
             || m.sent < v.state.envelope.as_ref().ok_or(Failure::Identity)?.sent
             || m.sent > now
             || now >= m.expires
-            || m.sent >= b.deadline
-            || now >= b.deadline
+            || m.sent >= v.live_deadline()
+            || now >= v.live_deadline()
             || !incoming_lock_spend_lifetime(m.sent, m.expires)
         {
             return Err(Failure::Identity);
@@ -312,7 +291,7 @@ fn check_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &[u8], now: u6
         let accept = v
             .original
             .messaging
-            .receive_refund_parent(session.digest(), &b.encrypted_accept[0], now)
+            .receive_refund_parent(session.digest(), &b.encrypted_accept[0], b.checked_at)
             .map_err(Failure::Protocol)?;
         if *accept.id() != b.accept {
             return Err(Failure::Identity);
@@ -524,7 +503,7 @@ impl StoredLockSpend {
             || self.refund_spend.is_empty() || self.refund_spend.len() > 32768
             || self.claim.is_empty() || self.claim.len() > 32768 || self.compact.len() != 64
             || self.sent < parent.sent || self.sent >= self.valid_until
-            || self.valid_until != self.expires.min(state.bound.deadline).min(parent.valid_until).min(original.session.deadline)
+            || self.valid_until != self.expires.min(state.bound.continuation_until()).min(parent.valid_until).min(original.session.deadline)
             || !incoming_lock_spend_lifetime(self.sent,self.expires)
             || self.binding != self.digest()? {
             return Err(Failure::Identity);
@@ -543,12 +522,12 @@ impl StoredLockSpend {
             || incoming.payload.bid!=self.bid || incoming.payload.claim!=self.claim || incoming.payload.compact!=self.compact {return Err(Failure::Identity);}
         Ok(())
     }
-    pub(super) fn validate_parent(&self,state:&state_refund_bundle::State,protector:&[u8;32],original:&admission::AdmittedPreBid)->Result<()> {
+    pub(super) fn validate_parent(&self,state:&state_refund_bundle::State,protector:&[u8;32],original:&admission::AdmittedPreBid,messaging:&dyn materializer::ProtocolMessaging)->Result<()> {
         use base64::Engine;
         if self.parent_record.is_empty() || self.parent_record.len()>checkpoint::MAX_CHECKPOINT_BYTES {return Err(Failure::Encoding);}
         let bytes=base64::engine::general_purpose::STANDARD.decode(&self.parent_record).map_err(|_|Failure::Encoding)?;
         if hash(&bytes)!=self.source_v4 || base64::engine::general_purpose::STANDARD.encode(&bytes)!=self.parent_record {return Err(Failure::Identity);}
-        let parent=state_refund_bundle::decode_parent(&bounded(bytes)?,protector,original)?;
+        let parent=state_refund_bundle::decode_parent_with_messages(&bounded(bytes)?,protector,original,messaging)?;
         if self.source_revision!=parent.revision {return Err(Failure::Revision);}
         state_refund_bundle::same_parent(state,&parent)
     }
@@ -565,7 +544,7 @@ pub(super) fn inspect_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &
     }
     let checked = check_lock_spend(v,frame,now)?;
     let parent = v.state.envelope.as_ref().ok_or(Failure::Identity)?;
-    let until=checked.metadata.expires.min(v.state.bound.deadline).min(parent.valid_until).min(v.original.admission.session.deadline);
+    let until=checked.metadata.expires.min(v.state.bound.continuation_until()).min(parent.valid_until).min(v.original.admission.session.deadline);
     validate_outer_msg4(frame,StoredEventReference{id:checked.metadata.id,event:checked.metadata.event_id,sent:checked.metadata.sent,expires:checked.metadata.expires,valid_until:until},&v.state,&v.original.admission.session)?;
     Ok(until)
 }
@@ -584,7 +563,7 @@ pub(super) async fn retain_lock_spend<S: AsyncFencedStore,C: LiveContext,R: Cryp
     }
     let checked=check_lock_spend(v,&frame,now)?;
     let parent=v.state.envelope.as_ref().ok_or(Failure::Identity)?;
-    let mut receipt=StoredLockSpend {version:1,source_v4,parent_record:{use base64::Engine; base64::engine::general_purpose::STANDARD.encode(&parent_record)},source_revision:v.state.revision,session:v.original.admission.session.digest(),operation:v.state.operation,intent:v.state.intent,graph:v.state.bound.graph,bid:v.state.bound.bid,accept:v.state.bound.accept,msg3:parent.id,msg3_event:parent.event_id,id:checked.metadata.id,event:checked.metadata.event_id,frame,lock:checked.lock,refund_spend:checked.refund_spend,claim:checked.claim,compact:checked.compact,sent:checked.metadata.sent,expires:checked.metadata.expires,valid_until:checked.metadata.expires.min(v.state.bound.deadline).min(parent.valid_until).min(v.original.admission.session.deadline),binding:[0;32]};
+    let mut receipt=StoredLockSpend {version:1,source_v4,parent_record:{use base64::Engine; base64::engine::general_purpose::STANDARD.encode(&parent_record)},source_revision:v.state.revision,session:v.original.admission.session.digest(),operation:v.state.operation,intent:v.state.intent,graph:v.state.bound.graph,bid:v.state.bound.bid,accept:v.state.bound.accept,msg3:parent.id,msg3_event:parent.event_id,id:checked.metadata.id,event:checked.metadata.event_id,frame,lock:checked.lock,refund_spend:checked.refund_spend,claim:checked.claim,compact:checked.compact,sent:checked.metadata.sent,expires:checked.metadata.expires,valid_until:checked.metadata.expires.min(v.state.bound.continuation_until()).min(parent.valid_until).min(v.original.admission.session.deadline),binding:[0;32]};
     receipt.validate_event(&v.state,&v.original.admission.session)?;
     receipt.binding=receipt.digest()?;
     let expected=receipt.clone();

@@ -88,6 +88,8 @@ impl Descriptor {
         hex32(&self.wallet_scope32).expect("validated follower wallet")
     }
 }
+enum Construction { Prototype, InitialActive }
+
 pub(in crate::basicswap) struct RequesterBinding {
     descriptor: Descriptor,
     session: [u8; 32],
@@ -100,6 +102,7 @@ pub(in crate::basicswap) struct RequesterBinding {
     offer_digest: [u8; 32],
     offer: Vec<u8>,
     intent_commitment: [u8; 32],
+    active_policy: Option<[u8;32]>,
     intent: RefCell<Option<LocalTradeIntent>>,
 }
 impl RequesterBinding {
@@ -113,7 +116,17 @@ impl RequesterBinding {
     pub(super) fn from_test_claim(claim: &str) -> Result<Self> {
         Self::parse(claim)
     }
-    fn parse(json: &str) -> Result<Self> {
+
+    #[cfg(all(target_arch = "wasm32", feature = "browser-owned-follower"))]
+    pub(super) fn from_initial_active_import(claim: super::browser_follower::ImportedFollowerClaim) -> Result<Self> {
+        Self::parse_original(&claim.into_text(), &Construction::InitialActive)
+    }
+    #[cfg(test)]
+    pub(super) fn from_initial_active_test_claim(claim:&str)->Result<Self> {
+        Self::parse_original(claim,&Construction::InitialActive)
+    }
+    fn parse(json: &str) -> Result<Self> {Self::parse_original(json, &Construction::Prototype)}
+    fn parse_original(json: &str, construction:&Construction) -> Result<Self> {
         if json.len() > 160 * 1024 {
             return Err(Error("follower claim bounds refused"));
         }
@@ -177,8 +190,15 @@ impl RequesterBinding {
         if digest(&offer) != offer_digest {
             return Err(Error("follower original offer differs"));
         }
+
+        let intent = match construction {
+            Construction::Prototype => intent,
+            Construction::InitialActive => intent.initial_active(backend, session, generation, offer_digest, (fee_from,fee_to))?,
+        };
+        let active_policy=intent.active_policy_commitment();
         let mut h = Sha256::new();
-        h.update(b"Smirk/native-follower/owner-approval/v1\0");
+        h.update(if active_policy.is_some(){b"Smirk/native-active-follower/owner-approval/v1\0".as_slice()}
+            else{b"Smirk/native-follower/owner-approval/v1\0".as_slice()});
         let intent_commitment = intent.commitment();
         h.update(intent_commitment);
         h.update(offer_digest);
@@ -186,7 +206,8 @@ impl RequesterBinding {
         h.update(fee_to.to_be_bytes());
         let approval: [u8; 32] = h.finalize().into();
         let mut h = Sha256::new();
-        h.update(b"Smirk/native-follower-outbox-namespace/v1\0");
+        h.update(if active_policy.is_some(){b"Smirk/native-active-follower-outbox-namespace/v1\0".as_slice()}
+            else{b"Smirk/native-follower-outbox-namespace/v1\0".as_slice()});
         h.update(wallet);
         h.update(id);
         h.update(approval);
@@ -195,7 +216,7 @@ impl RequesterBinding {
         let descriptor = Descriptor {
             schema: 1,
             kdf_version: 1,
-            codec: "owned-request-v1",
+            codec: if active_policy.is_some(){"owned-request-active-v1"}else{"owned-request-v1"},
             network: "mainnet",
             role: "follower",
             direction: "ltc-for-wow",
@@ -217,6 +238,7 @@ impl RequesterBinding {
             offer_digest,
             offer,
             intent_commitment,
+            active_policy,
             intent: RefCell::new(Some(intent)),
         })
     }
@@ -253,6 +275,7 @@ impl RequesterBinding {
     pub(in crate::basicswap) fn intent_commitment(&self) -> [u8; 32] {
         self.intent_commitment
     }
+    pub(super) fn active_policy_commitment(&self)->Option<[u8;32]> {self.active_policy}
     pub(in crate::basicswap) fn take_intent(&self) -> Result<LocalTradeIntent> {
         self.intent
             .borrow_mut()

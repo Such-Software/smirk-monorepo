@@ -539,6 +539,7 @@ impl<S: CheckpointStore> Outbox<S> {
         {
             return Err(Error("protocol pin transcript differs"));
         }
+        let entry_identity=protocol_entry_identity(e)?;
         self.protocol_pins.push(request.event_id);
         Ok(ProtocolOutbox {
             outbox: self,
@@ -547,6 +548,8 @@ impl<S: CheckpointStore> Outbox<S> {
             remote: r.remote,
             local_route: r.local_route,
             deadline: r.deadline,
+            active_until: admission.active_policy().map(super::protocol_vault_async::admission::ActiveFollowerPolicy::until),
+            entry_identity,
         })
     }
 }
@@ -559,6 +562,13 @@ pub(super) struct ProtocolOutbox<S: CheckpointStore> {
     remote: [u8; 33],
     local_route: [u8; 32],
     deadline: u64,
+    active_until: Option<u64>,
+    entry_identity: [u8;32],
+}
+#[cfg(feature = "basicswap-native-follower")]
+fn protocol_entry_identity(entry:&Entry)->Result<[u8;32]> {
+    let bytes=Zeroizing::new(serde_json::to_vec(entry).map_err(|_|Error("protocol entry encoding differs"))?);
+    Ok(digest(&bytes))
 }
 #[cfg(feature = "basicswap-native-follower")]
 #[allow(dead_code)] // Closed private integration; application callers remain absent.
@@ -567,6 +577,7 @@ impl<S: CheckpointStore> ProtocolOutbox<S> {
     fn stored_entry(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<&Entry>{
         let route=&original.route;let session=&original.session;
         if self.session!=session.digest() || self.connection!=route.connection || self.outbox.scope!=route.scope
+            || self.deadline!=route.deadline || self.active_until!=original.active_policy().map(super::protocol_vault_async::admission::ActiveFollowerPolicy::until)
             || self.remote!=route.remote || self.local_route!=route.local_route
             || !self.outbox.protocol_pins.contains(&self.connection)
             || route.local!=session.follower_messaging || route.remote!=session.leader_messaging
@@ -574,22 +585,28 @@ impl<S: CheckpointStore> ProtocolOutbox<S> {
             return Err(Error("stored follower messaging context differs"));
         }
         let entry=self.outbox.entry(&self.connection)?;
-        if entry.binding.sender.as_slice()!=route.local || entry.binding.recipient.as_slice()!=route.remote
+        if protocol_entry_identity(entry)?!=self.entry_identity || entry.binding.sender.as_slice()!=route.local || entry.binding.recipient.as_slice()!=route.remote
             || entry.binding.route_key!=route.local_route || entry.peer_key!=Some(route.remote_route) {
             return Err(Error("stored follower messaging entry differs"));
         }
         Ok(entry)
     }
     fn guarded_entry(&self, session: [u8; 32], now: u64) -> Result<&Entry> {
+        self.guarded_until(session,now,self.deadline)
+    }
+    fn guarded_continuation_entry(&self,session:[u8;32],now:u64)->Result<&Entry> {
+        self.guarded_until(session,now,self.active_until.unwrap_or(self.deadline))
+    }
+    fn guarded_until(&self,session:[u8;32],now:u64,deadline:u64)->Result<&Entry> {
         self.outbox.check(now)?;
         if session != self.session
-            || now >= self.deadline
+            || now >= deadline
             || !self.outbox.protocol_pins.contains(&self.connection)
         {
             return Err(Error("protocol messaging pin expired or changed"));
         }
         let e = self.outbox.entry(&self.connection)?;
-        if e.binding.route_key != self.local_route || e.binding.recipient.as_slice() != self.remote
+        if protocol_entry_identity(e)? != self.entry_identity || e.binding.route_key != self.local_route || e.binding.recipient.as_slice() != self.remote
         {
             return Err(Error("protocol messaging identity changed"));
         }
@@ -607,6 +624,26 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::sealed::Seal
 impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMessaging
     for ProtocolOutbox<S>
 {
+    #[cfg(all(test,feature="basicswap-owned-follower"))]
+    fn test_signed_refund_header(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid,bytes:&[u8],variant:u8)->Result<Vec<u8>> {
+        use base64::Engine;
+        let entry=self.stored_entry(original)?;
+        let key=SecretKey::from_slice(entry.route.as_ref()).map_err(|_|Error("stored route key invalid"))?;
+        let mut event:super::envelope::Event=serde_json::from_slice(bytes).map_err(|_|Error("fixture event invalid"))?;
+        let mut data=base64::engine::general_purpose::STANDARD.decode(&event.content).map_err(|_|Error("fixture content invalid"))?;
+        match variant {0=>data[11]^=1,1=>data[19]^=1,2=>data[8]^=1,3=>data[104]^=1,4=>data[108]^=1,_=>return Err(Error("fixture header variant invalid"))}
+        event.content=base64::engine::general_purpose::STANDARD.encode(&data);
+        let digest=super::envelope::event_digest(&event)?;
+        let bytes=Zeroizing::new(key.to_bytes());
+        let signer=k256::schnorr::SigningKey::from_bytes(&bytes).map_err(|_|Error("fixture route key invalid"))?;
+        event.id=hex::encode(digest);event.sig=hex::encode(signer.sign_raw(&digest,&[0;32]).map_err(|_|Error("fixture event signing failed"))?.to_bytes());
+        serde_json::to_vec(&event).map_err(|_|Error("fixture event encoding failed"))
+    }
+    #[cfg(feature="basicswap-owned-follower")]
+    fn verify_stored_refund_parent(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->Result<super::negotiation::AuthenticatedNegotiation>{
+        let entry=self.stored_entry(original)?;let key=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
+        super::negotiation::receive_negotiation(bytes,&key,instant)
+    }
     #[cfg(feature="basicswap-owned-follower")]
     fn verify_stored_lock_spend(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid,bytes:&[u8],instant:u64)->Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>>{
         let entry=self.stored_entry(original)?;let key=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
@@ -619,10 +656,10 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
     }
     #[cfg(feature = "basicswap-owned-follower")]
     fn receive_release(&mut self,session:[u8;32],bytes:&[u8],now:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>> {
-        let result=(||{let e=self.guarded_entry(session,now)?;
+        let result=(||{let e=self.guarded_continuation_entry(session,now)?;
             let key=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("stored messaging key invalid"))?;
             super::envelope::receive_with(bytes,&key,now,super::release_messages::LockReleaseMessage::decode)
-        })();self.guarded_entry(session,now)?;result
+        })();self.guarded_continuation_entry(session,now)?;result
     }
     #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
     fn receive_lock_spend(
@@ -632,7 +669,7 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
         now: u64,
     ) -> Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>> {
         let result = (|| {
-            let e = self.guarded_entry(session, now)?;
+            let e = self.guarded_continuation_entry(session, now)?;
             let key = SecretKey::from_slice(e.messaging.as_ref())
                 .map_err(|_| Error("stored messaging key invalid"))?;
             super::envelope::receive_with(
@@ -642,12 +679,12 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
                 super::lock_spend_messages::LockSpendMessage::decode,
             )
         })();
-        self.guarded_entry(session, now)?;
+        self.guarded_continuation_entry(session, now)?;
         result
     }
     #[cfg(feature = "basicswap-native-refund")]
     fn guard_refund(&self, session: [u8; 32], now: u64) -> Result<()> {
-        self.guarded_entry(session, now).map(|_| ())
+        self.guarded_continuation_entry(session, now).map(|_| ())
     }
     #[cfg(feature = "basicswap-native-refund")]
     fn receive_refund_parent(
@@ -677,6 +714,8 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
         if request.sent() > now
             || request.sent() >= request.deadline()
             || request.deadline() > self.deadline
+            || request.valid_until() != self.active_until.unwrap_or(request.deadline())
+            || request.ttl() != if self.active_until.is_some() { super::protocol_vault_async::ACTIVE_BID_MESSAGE_TTL_SECONDS } else { 3600 }
         {
             return Err(Error("refund envelope time differs"));
         }
@@ -692,14 +731,14 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
             recipient: &recipient,
             address_prefix: 118,
             sent: request.sent(),
-            ttl_seconds: 3600,
+            ttl_seconds: request.ttl(),
         };
         let mut draft = super::outbound::encrypt_refund(
             request,
             &context,
             &mut super::protocol_vault_async::materializer::BorrowedRng(rng),
         )?;
-        draft.valid_until = draft.valid_until.min(request.deadline());
+        draft.valid_until = draft.valid_until.min(request.valid_until());
         Ok(draft)
     }
     fn prepare(

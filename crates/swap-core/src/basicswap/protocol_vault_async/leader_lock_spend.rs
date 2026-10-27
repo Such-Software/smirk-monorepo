@@ -8,7 +8,7 @@ use super::*;
 use bitcoin::consensus::serialize;
 // Funded settlement follows stock's active-bid lifetime. Authoring deadlines stay separate.
 pub(in crate::basicswap) const ACTIVE_MESSAGE_TTL_SECONDS: u32 =
-    if cfg!(feature = "basicswap-funded-leader") { 172_800 } else { 3600 };
+    if cfg!(feature = "basicswap-funded-leader") { super::ACTIVE_BID_MESSAGE_TTL_SECONDS } else { 3600 };
 pub(super) const COMPACT_PROFILE: &[u8] = b"StockKalOwnershipCompactV1\0";
 pub(super) const COMPACT_MESSAGE: &[u8] = plain_refund::COMPACT_MESSAGE;
 #[derive(Serialize, Deserialize, PartialEq, Eq)]

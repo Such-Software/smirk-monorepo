@@ -33,6 +33,12 @@ pub(super) struct V4Engine {
     pub(super) original: Box<state_v2::V2Engine>,
     pub(super) host: Rc<dyn RefundHostContext>,
     pub(super) state: State,
+    pub(super) authoring_completed: bool,
+}
+impl V4Engine {
+    pub(super) fn live_deadline(&self) -> u64 {
+        if self.authoring_completed { self.state.bound.continuation_until() } else { self.state.bound.deadline }
+    }
 }
 /// An unforgeable continuation token minted only after BundleStarted readback.
 pub(in crate::basicswap) struct StartedRefundBundle {
@@ -103,6 +109,9 @@ fn operation(s: &State) -> [u8; 32] {
     ] {
         h.update(b);
     }
+    if let Some(binding) = s.bound.active_binding() {
+        h.update(b"Smirk/native-follower/active-refund/v1\0"); h.update(binding);
+    }
     h.finalize().into()
 }
 fn intent(s: &State) -> [u8; 32] {
@@ -131,6 +140,9 @@ fn intent(s: &State) -> [u8; 32] {
         h.update(b);
     }
     h.update(s.bound.deadline.to_be_bytes());
+    if let Some(binding) = s.bound.active_binding() {
+        h.update(b"Smirk/native-follower/active-refund/v1\0"); h.update(binding);
+    }
     h.finalize().into()
 }
 pub(super) fn upgrade(
@@ -141,6 +153,9 @@ pub(super) fn upgrade(
 ) -> Result<V4Engine> {
     if source_v2 == [0; 32] || original.workspace.is_some() {
         return Err(Failure::Identity);
+    }
+    if let Some(policy)=original.admission.active_policy() {
+        policy.bind_first_refund(bound.active_binding().ok_or(Failure::Identity)?).map_err(Failure::Protocol)?;
     }
     let own = original.state.take().ok_or(Failure::NotInitialized)?;
     if own.stage != state_v2::Stage::Committed {
@@ -173,6 +188,7 @@ pub(super) fn upgrade(
         original,
         host,
         state,
+        authoring_completed: false,
     })
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
@@ -209,6 +225,10 @@ pub(super) fn decode_parent(raw:&[u8],protector:&[u8;32],original:&admission::Ad
     decode_inner(raw,protector,original,false,None)
 }
 #[cfg(feature="basicswap-owned-follower")]
+pub(super) fn decode_parent_with_messages(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,messages:&dyn materializer::ProtocolMessaging)->Result<State> {
+    decode_inner(raw,protector,original,false,Some(messages))
+}
+#[cfg(feature="basicswap-owned-follower")]
 pub(super) fn decode_with_messages(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid,messages:&dyn materializer::ProtocolMessaging)->Result<State>{
     decode_inner(raw,protector,original,true,Some(messages))
 }
@@ -223,6 +243,8 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
         original.route.scope,
         original.route.connection,
     )?;
+    state_v2::validate_negotiation(&s.own, original)?;
+    s.bound.validate_active(original)?;
     if s.version != 4
         || s.session != original.session.digest()
         || s.source_v2 == [0; 32]
@@ -242,6 +264,12 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
         || s.bound.b2[416..448] != s.bound.graph
         || s.bound.encrypted_accept.len() != 5
     {
+        return Err(Failure::Identity);
+    }
+    if original.active_policy().is_some() {
+        #[cfg(feature="basicswap-owned-follower")]
+        s.bound.validate_active_transcript(original,&s.own,_messages.ok_or(Failure::Identity)?)?;
+        #[cfg(not(feature="basicswap-owned-follower"))]
         return Err(Failure::Identity);
     }
     if s.bound.deadline > s.bound.statement_deadline
@@ -294,7 +322,7 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
     if let Some(receipt) = &s.lock_spend {
         if !_allow_child {return Err(Failure::Identity);}
         receipt.validate(&s, original)?;
-        receipt.validate_parent(&s,protector,original)?;
+        receipt.validate_parent(&s,protector,original,_messages.ok_or(Failure::Identity)?)?;
         receipt.validate_transcript(original,_messages.ok_or(Failure::Identity)?)?;
     }
     #[cfg(feature="basicswap-owned-follower")]
@@ -353,4 +381,41 @@ pub(super) fn same_parent(child:&State,parent:&State)->Result<()> {
     let previous=Zeroizing::new(serde_json::to_vec(parent).map_err(|_|Failure::Encoding)?);
     if current.as_slice()!=previous.as_slice(){return Err(Failure::Identity);}
     Ok(())
+}
+
+#[cfg(all(test,feature="basicswap-owned-follower"))]
+pub(super) fn test_active_mutations(v:&V4Engine,protector:&[u8;32],rng:&mut impl CryptoRngCore) {
+    let original=&v.original.admission;let messaging=v.original.messaging.as_ref();
+    let saved=Zeroizing::new(serde_json::to_vec(&v.state).unwrap());
+    let raw=checkpoint::encode(&v.state,protector,&aad(&original.session),rng).unwrap();
+    assert!(decode_with_messages(&raw,protector,original,messaging).is_ok());
+    assert!(decode(&raw,protector,original).is_err(),"verifier-less observation cannot adopt active provenance");
+    assert!(v.authoring_completed);
+    assert!(raw.len()<checkpoint::MAX_CHECKPOINT_BYTES);
+    for variant in 0..8 {
+        let mut changed:State=serde_json::from_slice(&saved).unwrap();
+        match variant {
+            0=>changed.bound.approval[0]^=1,
+            1=>changed.bound.graph[0]^=1,
+            2=>changed.bound.accept[0]^=1,
+            3=>changed.bound.peer_proof[0]^=1,
+            4=>changed.bound.encrypted_accept.swap(1,2),
+            5=>changed.bound.fee_from+=1,
+            6=>changed.session[0]^=1,
+            _=>changed.bound.statement_deadline-=1,
+        }
+        changed.bound.test_rebind_active(original);
+        changed.operation=operation(&changed);changed.intent=intent(&changed);
+        let raw=checkpoint::encode(&changed,protector,&aad(&original.session),rng).unwrap();
+        assert!(decode_with_messages(&raw,protector,original,messaging).is_err(),"resealed active transcript mutation accepted: {variant}");
+    }
+    for variant in 0..5 {
+        let mut changed:State=serde_json::from_slice(&saved).unwrap();
+        let e=changed.envelope.as_mut().unwrap();
+        e.bytes=messaging.test_signed_refund_header(original,&e.bytes,variant).unwrap();
+        let event:super::super::envelope::Event=serde_json::from_slice(&e.bytes).unwrap();
+        e.event_id=super::super::envelope::event_digest(&event).unwrap();
+        let raw=checkpoint::encode(&changed,protector,&aad(&original.session),rng).unwrap();
+        assert!(decode_with_messages(&raw,protector,original,messaging).is_err(),"signed header metadata substitution accepted: {variant}");
+    }
 }
