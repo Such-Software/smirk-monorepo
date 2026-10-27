@@ -2567,7 +2567,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     if(initialActive&&(s.walletExpiryMs!==capturedExpiry||s.deadline-s.checkOwner()<=FOLLOWER_COMPLETION_SECONDS))return fail('clock');
     const details='Receive '+amount(p.amount_from,8)+' LTC and give '+amount(p.amount_to,11)+' WOW. LTC fee '+p.fee_from+
       ' sat/kvB; WOW fee '+p.fee_to+' atoms/kvB. Return address '+target.address+(initialActive?'. This approval ends ':'. Initial authoring ends ')+new Date(cutoff*1000).toISOString()+
-      (initialActive?'. Only local preparation and historical verification are enabled.':'. Only local CONNECT, BID and MSG3 preparation is enabled.');
+      (initialActive?'. Recovery preparation and deposit approval are separate steps.':'. Only local CONNECT, BID and MSG3 preparation is enabled.');
     await confirmTradeStage('Approve taking this LTC offer',s,details);
     await authorizeOperation('send',s.wallet,'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
     foreground();s.checkOwner();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
@@ -2595,12 +2595,12 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       }
       finally{delete current.active;s.endStage();current.busy=false;}
     }
-    async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>):Promise<T>{
+    async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string):Promise<T>{
       if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted)return fail('capability');
       current.busy=true;let capability:object|undefined,staged=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
-        await confirmTradeStage(label,s,undefined,scope);scope.assertCurrent();
+        await confirmTradeStage(label,s,description,scope);scope.assertCurrent();
         await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();s.checkOwner();
         const wall=clock(),mono=performance.now();
         if(!Number.isSafeInteger(wall)||!Number.isFinite(mono)||mono<0)return fail('clock');
@@ -2701,7 +2701,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
         const source:NativeFollowerBackupSource=Object.freeze({...artifact.value,algorithmId:NATIVE_FOLLOWER_BACKUP_ALGORITHM});
         const facts=nativeFollowerBackupSourceFacts(source);
         const policyJson='{"source":'+JSON.stringify([...h32(facts.source32)])+',"artifact":'+JSON.stringify([...h32(facts.artifact32)])+
-          ',"wallet":'+JSON.stringify([...h32(current.descriptor.walletScope32)])+',"wow_destination":'+JSON.stringify(s.wallet.addresses.wow)+
+          ',"wallet":'+JSON.stringify([...h32(current.descriptor.walletScope32)])+',"wow_destination":'+JSON.stringify(wowDestination)+
           ',"per_weight":'+quote.feePerWeight+',"mask":'+quote.feeMask+',"max_fee":'+maximum+',"restore_origin":'+String(origin)+'}';
         const terms:CreatedFollowerTerms=Object.freeze({wallet:s.wallet,walletScope32:current.descriptor.walletScope32,gate:WalletKeystore.wowSpendGateFor(s.wallet),source,native,
           transport:Object.freeze({client:api,signal:s.controller.signal,assertCurrent(){s.checkOwner();artifact.assertCurrent();},trackTerminal:(terminal:Promise<void>)=>s.trackTerminal(terminal)}),
@@ -2752,7 +2752,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       prepareRecovery(){return recoveryAction('prepare-recovery','Prepare the swap recovery checkpoint',async()=>{
         if(!current.sibling||current.recoveryHost)return fail('capability');
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
-      });},
+      },"Your selected backend will receive this swap's joint view key to scan its deposit. Spending keys stay on this device. Funding requires separate approval.");},
       prepareRecoveryBackupFile(){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
         if(!current.sibling||!current.recoveryHost)return fail('capability');
         if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
