@@ -632,3 +632,54 @@ test('fixed broadcast timeout clamps original lifetime and unqualified flat ackn
   flat.session.authority=(revision:number)=>({...authority(revision),dialect:'flat' as never});
   const unqualified=await c1Private('broadcastCachedSigned',flat.dependencies);const result=await unqualified(flat.session,flat.ref) as {state:string};assert.equal(result.state,'unknown');
 });
+
+
+test('follower backup snapshot authenticates the enrolled ciphertext, draws no authority ID and joins owner locks', async () => {
+  const env = syntheticAbsence(), { owner, wallet, storage } = await fixture(persistentFixtureStorage());
+  const random = crypto.getRandomValues;
+  try {
+    await writeBackendConfig(storage, { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() });
+    const codec = await owner.captureWowLedgerCodec(wallet), state = { ...snapshot([record()]), namespace: codec.namespace }, sealed = codec.seal(state);
+    env.existing(sealed);
+    await storage.set(wowLedgerLatchKey(wallet.fingerprint), { schema: 1, fingerprint: wallet.fingerprint, namespace: codec.namespace, genesis: state.genesis, state: 'Enrolled' });
+    crypto.getRandomValues = (() => { throw new Error('unexpected snapshot RNG'); }) as typeof random;
+    const saved = await WalletKeystore.wowSpendGateFor(wallet).captureFollowerBackupSnapshot(wallet);
+    assert.equal(env.held(), 0, 'snapshot is exposed only after admission retirement');
+    assert.equal(saved.ledger.ciphertextHex, Buffer.from(sealed.ciphertext).toString('hex'));
+    assert.equal(saved.ledger.revision, state.revision); assert.equal(saved.ledger.fence, state.fence);
+    assert.equal(saved.latch.state, 'Enrolled');
+    assert.equal(env.created(), 0);
+    assert.throws(() => Object.assign(saved.ledger, { revision: 99 }));
+    await assert.rejects(WalletKeystore.wowSpendGateFor(wallet).captureFollowerBackupSnapshot({ ...wallet }));
+    assert.equal(env.held(), 0);
+  } finally { crypto.getRandomValues = random; await owner.lock(); env.restore(); }
+});
+test('follower backup snapshot refuses missing enrollment and tampered ciphertext without retaining locks', async () => {
+  const env = syntheticAbsence(), { owner, wallet, storage } = await fixture(persistentFixtureStorage());
+  try {
+    await writeBackendConfig(storage, { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() });
+    const gate = WalletKeystore.wowSpendGateFor(wallet);
+    await assert.rejects(gate.captureFollowerBackupSnapshot(wallet)); assert.equal(env.held(), 0);
+    const codec = await owner.captureWowLedgerCodec(wallet), state = { ...snapshot(), namespace: codec.namespace }, sealed = codec.seal(state);
+    env.existing({ ...sealed, ciphertext: new Uint8Array(sealed.ciphertext).fill(0) });
+    await storage.set(wowLedgerLatchKey(wallet.fingerprint), { schema: 1, fingerprint: wallet.fingerprint, namespace: codec.namespace, genesis: state.genesis, state: 'Enrolled' });
+    await assert.rejects(gate.captureFollowerBackupSnapshot(wallet)); assert.equal(env.held(), 0);
+  } finally { await owner.lock(); env.restore(); }
+});
+
+
+test('actual read-only snapshot body joins failed retirement and retains a falsy primary separately',async()=>{
+  const ts=await import('typescript');
+  const text=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8'),ast=ts.createSourceFile('ledger.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='WalletWowSpendGate');assert.ok(cls&&ts.isClassDeclaration(cls));
+  const method=cls.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(ast)==='captureFollowerBackupSnapshot');assert.ok(method);
+  const js=ts.transpileModule('class Probe {'+method.getText(ast)+'}; return Probe',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  let release!:()=>void;const hold=new Promise<void>(yes=>{release=yes});let retired=false;
+  const admission={mode:'ledger',async close(){await hold;retired=true;throw new Error('retirement')}};
+  const Probe=new Function('sessions',js)({get(){throw undefined}});
+  const probe=new Probe();probe.enter=async()=>admission;
+  let settled=false;const pending=probe.captureFollowerBackupSnapshot({});void pending.then(()=>settled=true,()=>settled=true);
+  await Promise.resolve();await Promise.resolve();assert.equal(settled,false);release();
+  await assert.rejects(pending,(error:unknown)=>{assert.ok(error instanceof AggregateError);assert.equal(error.errors[0],undefined);assert.equal(error.errors[1].message,'retirement');return true});
+  assert.equal(retired,true);
+});

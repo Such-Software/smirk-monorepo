@@ -612,3 +612,100 @@ test('active follower child retains the actual long original cutoff, readback an
   await quiesceAndRelease(child,0n);await quiesceAndRelease(parent,3n);
  });
 });
+
+
+test('follower funding public-shaped bindings and ordinary hosts cannot enter recovery or funding', async () => {
+  const host = await import('../protocol-bridge-host');
+  const shaped = Object.freeze({ type: 'native-follower-wow-funding' as const });
+  const wallet = {} as never, admission = {} as never, reference = { type: 'wow-spend-operation', operation32: '01'.repeat(32) } as never;
+  for (const phase of ['query','reserve','prepare','sign','broadcast','reconcile'] as const)
+    assert.throws(() => host.assertNativeFollowerWowFundingBinding(shaped,wallet,admission,reference,phase),canary);
+  assert.throws(() => host.associateNativeFollowerWowFundingOperation(shaped,wallet,admission,reference,'02'.repeat(32)),canary);
+  const f=make();claimHost(f.host);
+  assert.throws(()=>host.createNativeFollowerWowFundingBinding(f.host,admission),canary);
+  await assert.rejects(host.prepareFollowerRecovery(f.host),canary);
+  await assert.rejects(host.completeFollowerC1Reservation(f.host,admission,reference),canary);
+  await assert.rejects(host.completeFollowerSignedDeposit(f.host,admission,reference),canary);
+  const observed=await host.beginSuccessor(f.host,1n,bytes());assert.equal(observed.tag,'error');
+  await quiesceAndRelease(f.host,1n);
+});
+
+/** Actual fixed consumer bodies in an isolated model; no native owner or financial grant is minted. */
+async function followerFundingConsumerModel() {
+  const text=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+  const ast=ts.createSourceFile('host.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const names=new Set(['assertNativeFollowerWowFundingBinding','associateNativeFollowerWowFundingOperation','completeFollowerC1ReservationWork','completeFollowerSignedDepositWork','followerAction','followerInputDigest']);
+  const bodies=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name&&names.has(node.name.text)).map(node=>node.getText(ast).replace(/^export /,''));
+  const compiled=await transform(bodies.join('\n')+'\nreturn {assertNativeFollowerWowFundingBinding,associateNativeFollowerWowFundingOperation,completeFollowerC1ReservationWork,completeFollowerSignedDepositWork,followerAction,followerInputDigest}',{loader:'ts',target:'es2022'});
+  let clock=Date.now(),mono=performance.now(), nativeCalls=0, associated=false;
+  const action={kind:'fund-wow',signal:new AbortController().signal,deadline:clock+30000,monotonicDeadline:mono+30000,assertCurrent(){}};
+  const original={}, wallet={},admission={assertCurrent(){}},reference={};
+  const purpose={schema:1,bindingDigest32:'11'.repeat(32),targetDigest32:'22'.repeat(32),recoveryPolicyDigest32:'33'.repeat(32),baseCapsuleDigest32:'44'.repeat(32)};
+  let row:any={operation32:'55'.repeat(32),kind:'FollowerWow',phase:'Reserved',purpose:{...purpose,queryDigest32:'66'.repeat(32)},planDigest32:'77'.repeat(32),attempts:[]};
+  const recovery:any={original,purpose,preparation:{address:'synthetic',amount:'10'},base:{baseCapsuleDigest32:'44'.repeat(32)},busy:false,
+    native:{fundingCurrent(){nativeCalls++},async reserveOnce(){associated=true},async signedDepositOnce(){associated=true}}};
+  const state:any={recovery,wallet,admission,action,purpose,reference,query:'66'.repeat(32)};
+  const terms={action:()=>action,negotiatedFeeRateCeiling:'1000',maxFee:'100',assertOwner(){}};
+  const valid=()=>state;
+  const meta=()=>({c1:associated?{operation32:row.operation32,planDigest32:row.planDigest32,purposeDigest32:'88'.repeat(32)}:null,
+    signedDeposit:associated?{transaction32:row.txid32,wireDigest32:row.wireDigest32}:null});
+  const factory=new Function('followerActionPins','actualFollowerBinding','followerTerms','assertOwnedOperation','validateFollowerRow','recoveryMetadata','actualRecovery','nativeFollowerPurposeDigest','canonicalJson','refused','stop','Date','performance','bytesToHex','sha256','concatBytes',compiled.code);
+  const api=factory(new WeakMap(),valid,()=>terms,()=>row,()=>{},meta,()=>recovery,()=> '88'.repeat(32),JSON.stringify,()=>new Error('refused'),()=>{}, {now:()=>clock},{now:()=>mono},bytesToHex,sha256,concatBytes);
+  return {api,state,recovery,row:()=>row,replace:(next:any)=>{row=next},action,reference,wallet,admission,nativeCalls:()=>nativeCalls,
+    advance(){clock+=30001;mono+=30001},terms};
+}
+test('follower consumer retains captured action identity and final clocks after source callbacks',async()=>{
+  const f=await followerFundingConsumerModel();
+  assert.doesNotThrow(()=>f.api.followerAction({},f.action));
+  f.terms.action=()=>({...f.action});assert.throws(()=>f.api.followerAction({},f.action));
+  const g=await followerFundingConsumerModel();g.action.assertCurrent=()=>g.advance();assert.throws(()=>g.api.followerAction({},g.action));
+});
+test('follower initial association only accepts Reserved and later immutable row checks run before native funding',async()=>{
+  const f=await followerFundingConsumerModel();f.replace({...f.row(),phase:'Signed'});
+  assert.throws(()=>f.api.associateNativeFollowerWowFundingOperation({},f.wallet,f.admission,f.reference,'66'.repeat(32)));
+  assert.equal(f.nativeCalls(),0);
+});
+test('follower prepare/sign refuse missing native reservation and broadcast refuses missing Signed archive',async()=>{
+  const f=await followerFundingConsumerModel();
+  assert.throws(()=>f.api.assertNativeFollowerWowFundingBinding({},f.wallet,f.admission,f.reference,'prepare'));
+  assert.equal(f.nativeCalls(),0);
+  f.recovery.reserved=f.row().operation32;f.replace({...f.row(),phase:'Prepared'});
+  assert.doesNotThrow(()=>f.api.assertNativeFollowerWowFundingBinding({},f.wallet,f.admission,f.reference,'sign'));
+  f.action.kind='broadcast-wow';f.replace({...f.row(),phase:'Signed',txid32:'99'.repeat(32),wireDigest32:'aa'.repeat(32)});
+  f.recovery.signed='aa'.repeat(32);assert.throws(()=>f.api.assertNativeFollowerWowFundingBinding({},f.wallet,f.admission,f.reference,'broadcast'));
+});
+
+
+test('actual follower job owner is registered before acquisition and remains retained until the held operation terminates',async()=>{
+  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),ast=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const node=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ownedFollowerJob');assert.ok(node);
+  const js=ts.transpileModule(node.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const own=new Function('refused',js+';return ownedFollowerJob')(()=>new Error('refused'));
+  const state:any={stopped:false},hold=terminalGate();let invoked=false;
+  const pending=own(state,()=>{invoked=true;assert.equal(state.followerJobs.size,1);return hold.promise});
+  assert.equal(invoked,true);state.stopped=true;assert.throws(()=>own(state,()=>Promise.resolve()));
+  assert.equal(state.followerJobs.size,1);let terminal=false;void pending.then(()=>terminal=true);
+  await Promise.resolve();assert.equal(terminal,false);hold.resolve();await pending;assert.equal(state.followerJobs.size,0);
+});
+
+
+test('actual reservation ACK body exposes no association before native terminal and rejects late admission revocation',async()=>{
+  const f=await followerFundingConsumerModel(),hold=terminalGate();f.recovery.row=f.row();
+  const native=f.recovery.native.reserveOnce;let entered=false;
+  f.recovery.native.reserveOnce=async(json:string)=>{entered=true;assert.deepEqual(JSON.parse(json),{operation32:f.row().operation32,planDigest32:f.row().planDigest32,purposeDigest32:'88'.repeat(32)});await hold.promise;return native()};
+  let done=false;const pending=f.api.completeFollowerC1ReservationWork({},f.admission,f.reference);void pending.then(()=>done=true,()=>done=true);
+  assert.equal(entered,true);assert.equal(f.recovery.reserved,undefined);assert.equal(done,false);
+  f.admission.assertCurrent=()=>{throw new Error('revoked')};hold.resolve();await assert.rejects(pending);
+  assert.equal(f.recovery.reserved,undefined);assert.equal(f.recovery.busy,false);
+});
+test('actual reservation ACK body records only the same readback row after native acknowledgement',async()=>{
+  const f=await followerFundingConsumerModel();f.recovery.row=f.row();
+  await f.api.completeFollowerC1ReservationWork({},f.admission,f.reference);
+  assert.equal(f.recovery.reserved,f.row().operation32);
+  await assert.rejects(f.api.completeFollowerC1ReservationWork({},f.admission,f.reference));
+});
+test('action clock and deadline mutation remains refused even after the mutable value is restored',async()=>{
+  const f=await followerFundingConsumerModel();f.api.followerAction({},f.action);
+  const deadline=f.action.deadline;f.action.deadline++;assert.throws(()=>f.api.followerAction({},f.action));
+  f.action.deadline=deadline;assert.throws(()=>f.api.followerAction({},f.action));
+});

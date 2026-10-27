@@ -1,6 +1,7 @@
 /** Wallet-wide WOW admission and encrypted state. Fixed operation producers remain source-closed. */
 import { assertNativeFollowerWowFundingBinding, associateNativeFollowerWowFundingOperation, type NativeFollowerWowFundingBinding, type NativeFollowerWowFundingPhase } from '../swaps/basicswap/protocol-bridge-host';
 import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan } from './wow-follower-plan';
+import type { NativeFollowerBackupBundle } from '../swaps/basicswap/follower-backup';
 import type { LwsUnspent, LwsRandomOuts } from '../chain/types';
 import { WalletKeystore, type UnlockedWallet, type WalletWowLedgerCodec } from '../keystore';
 import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type StoragePresence } from '../state/platform';
@@ -687,7 +688,8 @@ export class WalletWowSpendGate {
       } else if (WOW_SPEND_LEDGER_INSTALLATION_ENABLED) return fail('ledger_enrollment_required');
       const tasks = new Set<Promise<unknown>>();
       const capturedModule = walletWasmArtifactDigest(), moduleMethods = [walletWowSpend.prepare, walletWowSpend.validatePreparation, walletWowSpend.signExact, walletWowSpend.validateSigned, monero.deriveOutputKeyImage];
-      const began = Date.now(), beganMono = performance.now(), session32 = randomId(), generation = this.owner.captureSessionGeneration();
+      const began = Date.now(), beganMono = performance.now(), generation = this.owner.captureSessionGeneration();
+      let session32: string | undefined;
       let last = began, lastMono = beganMono;
       const validUntil = Math.min(began + 30000, wallet.sessionExpiresAtMs ?? Infinity);
       const operationCurrent = () => {
@@ -716,7 +718,7 @@ export class WalletWowSpendGate {
       if (authenticated && saved && database) sessions.set(admission, {
         provider, broadcast, listOutputs: list, getRandomOutputs: random, followerBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
         gate: this, wallet, codec, database, snapshot: authenticated, envelope: saved, admission, current: operationCurrent,
-        authority: revision => { operationCurrent(); return { session32, walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
+        authority: revision => { operationCurrent(); return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
           backendIdentity32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(selected))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
           reservationRevision: revision, validUntil: String(Math.floor(validUntil / 1000)) }; },
         excluded, tasks, busy: false, poisoned: false, rotated: false,
@@ -727,6 +729,34 @@ export class WalletWowSpendGate {
       await retireAdmission(unsubscribe, database, walletLock, profile);
       throw error;
     }
+  }
+  /** Fixed read-only archive source. Returns only authenticated ciphertext after releasing both locks. */
+  async captureFollowerBackupSnapshot(wallet: UnlockedWallet): Promise<NativeFollowerBackupBundle['wow']> {
+    let admission: WowSpendAdmission | undefined;
+    let result: NativeFollowerBackupBundle['wow'] | undefined;
+    let failed = false, primary: unknown;
+    const cleanup: unknown[] = [];
+    try {
+      admission = await this.enter(wallet);
+      const session = sessions.get(admission);
+      if (admission.mode !== 'ledger' || !session || session.gate !== this || session.wallet !== wallet) return fail('ledger_enrollment_required');
+      admission.assertCurrent();
+      const latch = await presence(this.storage, wowLedgerLatchKey(wallet.fingerprint)); admission.assertCurrent();
+      if (!latch.present) return fail('enrollment_missing');
+      const enrolled = marker(latch.value, session.codec);
+      if (enrolled.state !== 'Enrolled' || enrolled.genesis !== session.snapshot.genesis) return fail('enrollment_schema');
+      const envelope = await session.database.read(session.codec.namespace); admission.assertCurrent();
+      if (!envelope || !equalEnvelope(envelope, session.envelope)) return fail('ledger_snapshot_changed');
+      session.codec.open(envelope); admission.assertCurrent();
+      result = Object.freeze({ ledger: Object.freeze({ schema: 1 as const, namespace: envelope.namespace, genesis: envelope.genesis,
+        revision: envelope.revision, fence: envelope.fence, ciphertextHex: bytesToHex(envelope.ciphertext) }),
+        latch: Object.freeze({ ...enrolled, state: 'Enrolled' as const }) });
+    } catch (error) { failed = true; primary = error; }
+    finally { try { await admission?.close(); } catch (error) { cleanup.push(error); } }
+    if (failed) { if (cleanup.length) throw new AggregateError([primary, ...cleanup], 'WOW snapshot and retirement failed'); throw primary; }
+    if (cleanup.length) throw new AggregateError(cleanup, 'WOW snapshot retirement failed');
+    if (!result) return fail('ledger_snapshot_missing');
+    return result;
   }
   private operationSession(admission: WowSpendAdmission, binding?: NativeFollowerWowFundingBinding, reference: WowSpendOperationRef | null = null, phase: NativeFollowerWowFundingPhase = 'query'): OperationSession {
     // Source-owned closure only. No caller option, JSON or configured module enables it.

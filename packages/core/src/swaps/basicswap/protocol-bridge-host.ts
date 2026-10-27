@@ -1,3 +1,7 @@
+import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
+import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
+import type { WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
+import type { ProtocolSuccessorCandidate } from './protocol-storage-supervisor';
 import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, assertFirstNativeLeaderPlan, type FirstNativeLeaderAdmission } from '../../internal/native-first-leader-admission';
 import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
@@ -12,7 +16,7 @@ import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
 import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
-import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
+import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type NativeFollowerBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
@@ -56,7 +60,10 @@ interface State {
   readonly admission: ProtocolAdmission;
   stopped: boolean;
   leader?: { parent: State; approval: Uint8Array; plan: Uint8Array; trade?: CreatedLeaderTerms };
-  follower?: { parent: State; intent: Uint8Array; sourceReadback: Uint8Array };
+  follower?: { parent: State; intent: Uint8Array; sourceReadback: Uint8Array; terms?: CreatedFollowerTerms };
+  followerRecovery?: FollowerRecoveryState;
+  recoveryGroup?: { original: State; handedOff?: boolean };
+  successor?: { candidate: ProtocolSuccessorCandidate; operation: bigint };
   followerChild?: State;
   committedDigest?: Uint8Array;
   readbackDigest?: Uint8Array;
@@ -82,6 +89,8 @@ interface State {
   grant?: ProtocolGrant;
   fence: Uint8Array | null;
   retirement?: Promise<void>;
+  followerCleanup?: Promise<void>;
+  followerJobs?: Set<Promise<unknown>>;
 }
 /** Only the fixed original controller supplies these immutable selection facts. */
 export interface CreatedLeaderTerms {
@@ -160,17 +169,34 @@ function errorReceipt(state: State, operation: bigint, error: unknown, invoked: 
 }
 function observeRetirement(state: State): void {
   if (state.retirement) return;
-  state.retirement = state.supervisor.observeTerminalCleanup();
+  state.retirement = Promise.all([state.supervisor.observeTerminalCleanup(), state.followerCleanup]).then(() => {});
   void state.retirement.then(() => retained.delete(state), () => {
     // A failed terminal release remains unknown and retained, never inferred successful.
   });
 }
 async function drain(state: State): Promise<void> {
   stop(state);
-  await state.supervisor.quiesceAndRelease();
+  const results = await Promise.allSettled([state.supervisor.quiesceAndRelease(), state.followerCleanup]);
+  if (results.some(result => result.status === 'rejected')) throw refused();
 }
 function stop(state: State): void {
+  if (state.stopped) return;
   state.stopped = true;
+  if (state.followerChild) stop(state.followerChild);
+  const recovery = state.followerRecovery;
+  if (recovery) stop(owner(recovery.host, false));
+  if (recovery || state.followerJobs?.size) {
+    const resources = recovery ? [...recovery.resources].map(file => closeFollowerFileState(file)) : [];
+    if (recovery) resources.push(Promise.resolve().then(() => recovery.native.close()).then(() => {}));
+    state.followerCleanup = (async () => {
+      const results = await Promise.allSettled(resources);
+      await Promise.allSettled([...(state.followerJobs ?? [])]);
+      let freeFailed = false;
+      if (recovery) try { recovery.native.free(); } catch { freeFailed = true; }
+      if (freeFailed || results.some(result => result.status === 'rejected')) throw refused();
+    })();
+    void state.followerCleanup.catch(() => {});
+  }
   state.supervisor.revoke();
   observeRetirement(state);
 }
@@ -332,7 +358,7 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
 }
 /** Fixed original requester continuation. Admission comes only from its actual parent. */
 export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, session: Uint8Array,
-  intentCommitment: Uint8Array, deadline: bigint): ProtocolBridgeHost {
+  intentCommitment: Uint8Array, deadline: bigint, terms?: CreatedFollowerTerms): ProtocolBridgeHost {
   const parent = owner(parentHost);
   let childState: State | undefined;
   const current = () => {
@@ -355,7 +381,8 @@ export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, se
       assertCurrent: current,
     });
     childState = owner(child, false);
-    childState.follower = { parent, intent, sourceReadback: new Uint8Array(parent.readbackDigest) };
+    childState.follower = { parent, intent, sourceReadback: new Uint8Array(parent.readbackDigest), ...(terms ? { terms: retainFollowerTerms(terms) } : {}) };
+    if (terms) { terms.assertOwner(); if (WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused(); }
     current();
     parent.followerChild = childState;
     return child;
@@ -1608,4 +1635,513 @@ export function bindLeaderFundingLease(reference:LeaderFundingContinuity,lease:L
 export function abandonLeaderFundingContinuity(reference:LeaderFundingContinuity):void {
   const saved=reference&&typeof reference==='object'?fundingContinuities.get(reference):undefined;if(!saved)return;
   saved.failed=true;saved.phase='abandoned';if(saved.state.fundingContinuity===saved)delete saved.state.fundingContinuity;
+}
+
+
+/** Fixed lexical original-controller port, never public options or restored funding authority. */
+export interface FollowerFundingActionScope {
+  readonly signal: AbortSignal; readonly deadline: number; readonly monotonicDeadline: number;
+  readonly kind: 'prepare-recovery' | 'fund-wow' | 'broadcast-wow' | 'export-recovery-backup' | 'verify-recovery-backup';
+  assertCurrent(): void;
+}
+export interface FollowerRecoveryNative {
+  close(): Promise<unknown>;
+  free(): void;
+  metadata(): string;
+  authenticateArchive(locatorJson: string, checkpoint: Uint8Array): Promise<string>;
+  archive(): Readonly<{ schema: 1; locatorJson: string; checkpoint: Uint8Array; metadataJson: string }> | Promise<Readonly<{ schema: 1; locatorJson: string; checkpoint: Uint8Array; metadataJson: string }>>;
+  fundingLtcRequest(): string;
+  recheckFunding(rawLtc: string): Promise<unknown>;
+  fundingCurrent(): unknown;
+  reserveOnce(reservationJson: string): Promise<unknown>;
+  signedDepositOnce(depositJson: string): Promise<unknown>;
+}
+export interface FollowerRecoveryIssuedNative {
+  locator(): string;
+  create(host: ProtocolBridgeHost): Promise<FollowerRecoveryNative>;
+}
+export interface FollowerOriginalNative {
+  recoveryPreparation(policyJson: string): string;
+  recoveryLtcRequest(): string;
+  recoveryWatchRequest(policyJson: string): Promise<string>;
+  issueRecovery(capability: unknown, policyJson: string, ackJson: string, rawLtc: string): Promise<FollowerRecoveryIssuedNative>;
+}
+export interface CreatedFollowerTerms {
+  readonly wallet: UnlockedWallet;
+  readonly walletScope32: string;
+  readonly gate: import('../../payments/wow-spend-ledger').WalletWowSpendGate;
+  readonly source: NativeFollowerBackupSource;
+  readonly native: FollowerOriginalNative;
+  readonly transport: SettlementTransportScope;
+  readonly policyJson: string;
+  readonly negotiatedFeeRateCeiling: string; readonly maxFee: string; readonly feeMask: string;
+  assertOwner(): void;
+  action(): FollowerFundingActionScope;
+  claimRecoveryAction(inputDigest32: string): unknown;
+  captureBackupCodec(): Promise<NativeFollowerBackupCodec>;
+}
+interface FollowerRecoveryState {
+  readonly original: State; readonly host: ProtocolBridgeHost; readonly native: FollowerRecoveryNative;
+  readonly preparation: Readonly<{ digest: string; address: string; amount: string; origin: number }>;
+  readonly base: NativeFollowerRecoveryMetadata;
+  readonly resources: Set<FollowerBackupFileState>;
+  readonly purpose: Omit<WowFollowerPurpose, 'queryDigest32'>;
+  row?: Readonly<WowOwnedOperationView>;
+  reserved?: string; signed?: string; archive?: string; attempt?: string; busy: boolean;
+}
+interface FollowerPreparation {
+  readonly action: FollowerFundingActionScope;
+  readonly policy: string;
+  readonly request: Readonly<{ digest: string; address: string; amount: string; origin: number }>;
+  acknowledged?: string;
+}
+const followerPreparations = new WeakMap<State, FollowerPreparation>();
+const followerTermPins = new WeakMap<CreatedFollowerTerms, () => void>();
+const followerActionPins = new WeakMap<FollowerFundingActionScope, { readonly scope: Readonly<FollowerFundingActionScope>; failed: boolean; wall: number; mono: number }>();
+function retainFollowerTerms(input: CreatedFollowerTerms): CreatedFollowerTerms {
+  for (const rate of [input.negotiatedFeeRateCeiling,input.maxFee,input.feeMask])
+    if (!/^[1-9][0-9]{0,19}$/.test(rate) || BigInt(rate) > MAX_U64) throw refused();
+  if (input.transport.client !== api || input.transport.signal.aborted || input.policyJson.length > 16384) throw refused();
+  nativeFollowerBackupSourceFacts(input.source);
+  if (input.walletScope32 !== bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(input.wallet.fingerprint), new Uint8Array([1]))))) throw refused();
+  const value = Object.freeze({ ...input, source: Object.freeze({ ...input.source }) });
+  const nativeMethods = [value.native.recoveryPreparation,value.native.recoveryLtcRequest,value.native.recoveryWatchRequest,value.native.issueRecovery];
+  const client = value.transport.client, generation = client.getBackendGeneration(), url = client.getBaseUrl(), dialect = client.getWalletApiStyle();
+  const request = client.request;
+  followerTermPins.set(value, () => {
+    if (client !== api || client.getBackendGeneration() !== generation || client.getBaseUrl() !== url || client.getWalletApiStyle() !== dialect
+      || client.request !== request || nativeMethods.some((fn,index) => fn !== [value.native.recoveryPreparation,value.native.recoveryLtcRequest,value.native.recoveryWatchRequest,value.native.issueRecovery][index])) throw refused();
+    value.transport.assertCurrent();
+  }); return value;
+}
+
+export interface NativeFollowerWowFundingBinding { readonly type: 'native-follower-wow-funding' }
+export type NativeFollowerWowFundingPhase = 'query' | 'reserve' | 'prepare' | 'sign' | 'broadcast' | 'reconcile';
+interface FollowerFundingBindingState {
+  readonly recovery: FollowerRecoveryState; readonly wallet: UnlockedWallet; readonly admission: WowSpendAdmission;
+  readonly action: FollowerFundingActionScope; readonly purpose: Omit<WowFollowerPurpose, 'queryDigest32'>;
+  reference?: WowSpendOperationRef; query?: string;
+}
+const followerFundingBindings = new WeakMap<NativeFollowerWowFundingBinding, FollowerFundingBindingState>();
+function followerHash(value: unknown): string {
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value) || !/[1-9a-f]/.test(value)) throw refused(); return value;
+}
+function followerJson(value: string): Record<string, unknown> {
+  if (typeof value !== 'string' || value.length > 16384) throw refused();
+  const parsed: unknown = JSON.parse(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw refused(); return parsed as Record<string, unknown>;
+}
+function followerTerms(state: State): CreatedFollowerTerms {
+  const linked = state.follower, terms = linked?.terms;
+  if (!linked || !terms || !state.claimed || !state.grant || !linked.parent.grant || state.stopped || linked.parent.stopped) throw refused();
+  linked.parent.supervisor.checkLive(linked.parent.grant); state.supervisor.checkLive(state.grant);
+  if (!linked.parent.committedDigest || !linked.parent.readbackDigest || !sameBytes(linked.sourceReadback, linked.parent.readbackDigest)
+    || !sameBytes(linked.parent.committedDigest, linked.parent.readbackDigest) || !state.committedDigest || !state.readbackDigest
+    || !sameBytes(state.committedDigest, state.readbackDigest)) throw refused();
+  const pin = followerTermPins.get(terms); if (!pin) throw refused(); pin(); terms.assertOwner(); state.admission.assertCurrent();
+  pin();
+  if (state.admission.signal.aborted || linked.parent.admission.signal.aborted || WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused();
+  return terms;
+}
+function followerAction(state: State, action: FollowerFundingActionScope): CreatedFollowerTerms {
+  let pin = followerActionPins.get(action);
+  if (!pin) { pin = { scope: Object.freeze({ ...action }), failed: false, wall: Date.now(), mono: performance.now() }; followerActionPins.set(action,pin); }
+  const saved = pin;
+  try {
+    const terms = followerTerms(state), scope = saved.scope;
+    const same = () => { if (saved.failed || action.signal !== scope.signal || action.deadline !== scope.deadline || action.monotonicDeadline !== scope.monotonicDeadline
+      || action.kind !== scope.kind || action.assertCurrent !== scope.assertCurrent || terms.action() !== action) throw refused(); };
+    same();
+    if (!(scope.signal instanceof AbortSignal) || scope.signal.aborted || !Number.isSafeInteger(scope.deadline) || !Number.isFinite(scope.monotonicDeadline)) throw refused();
+    scope.assertCurrent(); same(); followerTerms(state); same();
+    const wall = Date.now(), mono = performance.now();
+    if (!Number.isSafeInteger(wall) || wall < saved.wall || !Number.isFinite(mono) || mono < saved.mono
+      || wall >= scope.deadline || mono >= scope.monotonicDeadline || scope.signal.aborted) throw refused();
+    saved.wall = wall; saved.mono = mono; return terms;
+  } catch (error) { saved.failed = true; throw error; }
+}
+
+function recoveryMetadata(state: FollowerRecoveryState): NativeFollowerRecoveryMetadata {
+  const terms = followerTerms(state.original), meta = nativeFollowerRecoveryMetadata(followerJson(state.native.metadata()));
+  const child = owner(state.host), facts = nativeFollowerBackupSourceFacts(terms.source), base = state.base;
+  if (!child.grant || child.recoveryGroup?.original !== state.original || !child.committedDigest || !child.readbackDigest
+    || !sameBytes(child.committedDigest,child.readbackDigest) || meta.checkpointDigest32 !== bytesToHex(child.readbackDigest)) throw refused();
+  child.supervisor.checkLive(child.grant); child.admission.assertCurrent();
+  if (meta.wallet32 !== terms.walletScope32 || meta.session32 !== bytesToHex(state.original.session)
+    || meta.source32 !== facts.source32 || meta.artifact32 !== facts.artifact32
+    || ['graph32', 'v4Digest32', 'v4Revision', 'msg4Receipt32', 'baseCapsuleDigest32', 'policyDigest32', 'watchReceiptDigest32', 'targetDigest32'].some(key => meta[key as keyof NativeFollowerRecoveryMetadata] !== base[key as keyof NativeFollowerRecoveryMetadata])) throw refused();
+  return meta;
+}
+function actualRecovery(host: ProtocolBridgeHost): FollowerRecoveryState {
+  const original = owner(host), recovery = original.followerRecovery;
+  if (!recovery || recovery.original !== original) throw refused(); followerTerms(original); return recovery;
+}
+function followerInputDigest(parts: readonly string[]): string {
+  const fields = parts.map(part => { const bytes = new TextEncoder().encode(part), prefix = new Uint8Array(8); new DataView(prefix.buffer).setBigUint64(0, BigInt(bytes.length), false); return concatBytes(prefix, bytes); });
+  return bytesToHex(sha256(concatBytes(...fields)));
+}
+/** The preparation is retained before native entry, so native callbacks never reenter the actor. */
+async function prepareFollowerRecoveryWork(host: ProtocolBridgeHost): Promise<Readonly<{ host: ProtocolBridgeHost; metadata: NativeFollowerRecoveryMetadata }>> {
+  const state = owner(host), terms = followerTerms(state), action = terms.action(); followerAction(state, action);
+  if (action.kind !== 'prepare-recovery' || state.followerRecovery || followerPreparations.has(state)) throw refused();
+  const raw = followerJson(terms.native.recoveryPreparation(terms.policyJson));
+  const request = Object.freeze({ digest: followerHash(raw.preparationDigest32), address: String(raw.address), amount: String(raw.amountAtoms), origin: typeof raw.restoreOrigin === 'string' && /^(0|[1-9][0-9]*)$/.test(raw.restoreOrigin) && BigInt(raw.restoreOrigin) <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(raw.restoreOrigin) : NaN });
+  if (!request.address || !/^[1-9][0-9]*$/.test(request.amount) || !Number.isSafeInteger(request.origin) || request.origin < 0) throw refused();
+  const prepared: FollowerPreparation = { action, policy: terms.policyJson, request }; followerPreparations.set(state, prepared);
+  let recoveryHost: ProtocolBridgeHost | undefined, acquiredNative: FollowerRecoveryNative | undefined;
+  try {
+    const ack = await terms.native.recoveryWatchRequest(prepared.policy); followerAction(state, action);
+    if (!prepared.acknowledged || canonicalJson(followerJson(ack)) !== prepared.acknowledged) throw refused();
+    const rawLtc = await observeFollowerRecoveryLtc(host, terms.native.recoveryLtcRequest()); followerAction(state, action);
+    const capability = terms.claimRecoveryAction(followerInputDigest([prepared.policy, ack, rawLtc])); followerAction(state, action);
+    const issued = await terms.native.issueRecovery(capability, prepared.policy, ack, rawLtc); followerAction(state, action);
+    recoveryHost = createOriginalFollowerRecoveryHost(host, issued.locator());
+    const native = await issued.create(recoveryHost); acquiredNative = native; followerAction(state, action);
+    const meta = nativeFollowerRecoveryMetadata(followerJson(native.metadata())), facts = nativeFollowerBackupSourceFacts(terms.source);
+    if (meta.wallet32 !== terms.walletScope32 || meta.session32 !== bytesToHex(state.session)
+      || meta.source32 !== facts.source32 || meta.artifact32 !== facts.artifact32 || meta.c1 || meta.signedDeposit) throw refused();
+    const child = owner(recoveryHost);
+    if (!child.grant || !child.committedDigest || !child.readbackDigest || !sameBytes(child.committedDigest, child.readbackDigest)
+      || meta.checkpointDigest32 !== bytesToHex(child.readbackDigest)) throw refused();
+    const purpose = Object.freeze({ schema: 1 as const, bindingDigest32: followerInputDigest([bytesToHex(state.epoch), meta.baseCapsuleDigest32, meta.policyDigest32]),
+      targetDigest32: meta.targetDigest32, recoveryPolicyDigest32: meta.policyDigest32, baseCapsuleDigest32: meta.baseCapsuleDigest32 });
+    state.followerRecovery = { original: state, host: recoveryHost, native, preparation: request, base: meta, resources: new Set(), purpose, busy: false };
+    followerAction(state, action); return Object.freeze({ host: recoveryHost, metadata: meta });
+  } catch (error) {
+    if (recoveryHost) stop(owner(recoveryHost, false)); stop(state);
+    const cleanup: unknown[] = [];
+    if (acquiredNative && !state.followerRecovery) {
+      try { await acquiredNative.close(); } catch (failure) { cleanup.push(failure); }
+      try { acquiredNative.free(); } catch (failure) { cleanup.push(failure); }
+    }
+    if (cleanup.length) throw new AggregateError([error,...cleanup], 'Follower recovery creation and retirement failed');
+    throw error;
+  }
+  finally { followerPreparations.delete(state); }
+}
+export function createOriginalFollowerRecoveryHost(host: ProtocolBridgeHost, locatorJson: string): ProtocolBridgeHost {
+  const original = owner(host), terms = followerTerms(original), prepared = followerPreparations.get(original);
+  if (!prepared || original.recoveryGroup) throw refused(); followerAction(original, prepared.action);
+  const locator = followerJson(locatorJson), namespace = hexToBytes(followerHash(locator.namespace32));
+  if (locator.wallet32 !== terms.walletScope32 || locator.session32 !== bytesToHex(original.session)
+    || locator.scope32 !== bytesToHex(original.follower!.parent.namespace)) throw refused();
+  followerHash(locator.capsule32);
+  const now = original.admission.now(); followerAction(original, prepared.action);
+  const finalNow = original.admission.now();
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(finalNow) || finalNow < now) throw refused();
+  const deadline = Math.min(Number(original.deadline), finalNow + 3600);
+  if (!Number.isSafeInteger(deadline) || deadline <= finalNow) throw refused();
+  const child = createProtocolBridgeHost(namespace, original.session, original.generation, {
+    signal: original.admission.signal, validUntil: deadline,
+    now: () => original.admission.now(), assertCurrent: () => { followerTerms(original); },
+  }), state = owner(child, false);
+  state.recoveryGroup = { original }; original.recoveryGroup = { original }; original.follower!.parent.recoveryGroup = { original };
+  return child;
+}
+/** One actual original-issued native create may claim this fixed linked store deadline. */
+export function claimOriginalFollowerRecoveryHost(sibling: ProtocolBridgeHost, recoveryHost: ProtocolBridgeHost): bigint {
+  const original = owner(sibling), child = owner(recoveryHost, false), group = child.recoveryGroup;
+  followerTerms(original);
+  if (!group || group.original !== original || group.handedOff || child.claimed || child.stopped
+    || !sameBytes(child.session, original.session) || child.generation !== original.generation
+    || child.deadline > original.deadline || child.deadline <= BigInt(original.admission.now())) throw refused();
+  group.handedOff = true; return child.deadline;
+}
+export async function registerFollowerRecoveryWatch(host: ProtocolBridgeHost, requestJson: string, suppliedView: Uint8Array): Promise<string> {
+  let ownedView: Uint8Array | undefined;
+  try {
+    ownedView = copyBytes(suppliedView, 32); const state = owner(host), prepared = followerPreparations.get(state);
+    if (!prepared) throw refused(); const terms = followerAction(state, prepared.action), request = followerJson(requestJson);
+    if (request.schema !== 1 || request.preparationDigest32 !== prepared.request.digest || request.address !== prepared.request.address || request.restoreOrigin !== String(prepared.request.origin)) throw refused();
+    const response = await transportWatch({ ...terms.transport, assertCurrent() { followerAction(state, prepared.action); terms.transport.assertCurrent(); } }, {
+      preparation_digest: prepared.request.digest, address: prepared.request.address, restore_origin: prepared.request.origin, joint_view_key: ownedView });
+    followerAction(state, prepared.action);
+    if (response.error || !response.data) throw refused();
+    prepared.acknowledged = canonicalJson(response.data); return JSON.stringify(response.data);
+  } finally { ownedView?.fill(0); if (suppliedView instanceof Uint8Array) suppliedView.fill(0); }
+}
+export async function observeFollowerRecoveryLtc(host: ProtocolBridgeHost, requestJson: string): Promise<string> {
+  const state = owner(host), terms = followerTerms(state), action = terms.action(); followerAction(state, action);
+  const result = await transportLtc({ ...terms.transport, assertCurrent() { followerAction(state, action); terms.transport.assertCurrent(); } }, followerJson(requestJson) as unknown as LtcEvidenceRequest);
+  followerAction(state, action); if (result.error || !result.data) throw refused(); return JSON.stringify(result.data);
+}
+/** Recovery candidates are original-group objects, not caller-selected database names. */
+export function beginSuccessor(host: ProtocolBridgeHost, operation: bigint, namespace: Uint8Array) {
+  return invoke(host, operation, namespace, state => {
+    if (!state.recoveryGroup || state.grant || state.successor) throw refused(operation);
+    return async () => {
+      const candidate = await state.supervisor.beginSuccessor(operation), snapshot = state.supervisor.successorSnapshot(candidate);
+      state.successor = { candidate, operation };
+      return Object.freeze({ ...common(state, operation, 'successor-observed'), fence: null, predecessorFence: copyBytes(snapshot.predecessorFence, 32), predecessorReleased: snapshot.predecessorReleased, ciphertext: copyBytes(snapshot.ciphertext, 40, MAX_PROTOCOL_BYTES) });
+    };
+  });
+}
+export function acquireSuccessor(host: ProtocolBridgeHost, operation: bigint, namespace: Uint8Array, candidateOperation: bigint,
+  predecessorFence: Uint8Array, predecessorReleased: boolean, ciphertextDigest32: Uint8Array) {
+  return invoke(host, operation, namespace, state => {
+    const saved = state.successor;
+    if (!state.recoveryGroup || !saved || saved.operation !== candidateOperation) throw refused(operation);
+    const snapshot = state.supervisor.successorSnapshot(saved.candidate);
+    if (!sameBytes(snapshot.predecessorFence, copyBytes(predecessorFence, 32)) || snapshot.predecessorReleased !== predecessorReleased
+      || !sameBytes(sha256(snapshot.ciphertext), copyBytes(ciphertextDigest32, 32))) throw refused(operation);
+    return async () => {
+      const grant = await state.supervisor.acquireSuccessor(saved.candidate, operation), binding = state.supervisor.grantBinding(grant);
+      state.grant = grant; state.fence = copyBytes(binding.fence, 32); delete state.successor;
+      state.supervisor.checkLive(grant);
+      const ciphertext = copyBytes(snapshot.ciphertext, 40, MAX_PROTOCOL_BYTES);
+      state.committedDigest = sha256(ciphertext); state.readbackDigest = new Uint8Array(state.committedDigest);
+      return Object.freeze({ ...common(state, operation, 'successor-acquired'), ciphertext });
+    };
+  });
+}
+export function createNativeFollowerWowFundingBinding(host: ProtocolBridgeHost, admission: WowSpendAdmission): NativeFollowerWowFundingBinding {
+  const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
+  if (!recovery.archive || !['fund-wow', 'broadcast-wow'].includes(action.kind)) throw refused();
+  assertWowSpendAdmission(admission, terms.wallet); if (admission.mode !== 'ledger') throw refused();
+  recovery.native.fundingCurrent(); followerAction(recovery.original, action); recoveryMetadata(recovery);
+  const binding = Object.freeze({ type: 'native-follower-wow-funding' as const });
+  followerFundingBindings.set(binding, { recovery, wallet: terms.wallet, admission, action, purpose: recovery.purpose }); return binding;
+}
+function actualFollowerBinding(binding: NativeFollowerWowFundingBinding, wallet: UnlockedWallet, admission: WowSpendAdmission): FollowerFundingBindingState {
+  const state = followerFundingBindings.get(binding);
+  if (!state || state.wallet !== wallet || state.admission !== admission) throw refused();
+  assertWowSpendAdmission(admission, wallet); followerAction(state.recovery.original, state.action); return state;
+}
+function validateFollowerRow(state: FollowerFundingBindingState, row: Readonly<WowOwnedOperationView>, query: string): void {
+  const terms = followerTerms(state.recovery.original);
+  if (row.kind !== 'FollowerWow' || row.walletFingerprint !== state.wallet.fingerprint || !row.purpose
+    || canonicalJson(row.purpose) !== canonicalJson({ ...state.purpose, queryDigest32: followerHash(query) })
+    || row.recipient.address !== state.recovery.preparation.address || row.recipient.amount !== state.recovery.preparation.amount
+    || row.maxFee !== terms.maxFee || row.feeMask !== terms.feeMask || BigInt(row.feeRate) * 1000n > BigInt(terms.negotiatedFeeRateCeiling)) throw refused();
+  const old = state.recovery.row;
+  if (old && (old.operation32 !== row.operation32 || old.planDigest32 !== row.planDigest32 || canonicalJson(old.purpose) !== canonicalJson(row.purpose)
+    || old.namespace32 !== row.namespace32 || old.genesis32 !== row.genesis32 || canonicalJson(old.recipient) !== canonicalJson(row.recipient)
+    || old.feeRate !== row.feeRate || old.feeMask !== row.feeMask || old.maxFee !== row.maxFee)) throw refused();
+}
+export function associateNativeFollowerWowFundingOperation(binding: NativeFollowerWowFundingBinding, wallet: UnlockedWallet, admission: WowSpendAdmission,
+  reference: WowSpendOperationRef, queryDigest32: string): void {
+  const state = actualFollowerBinding(binding, wallet, admission), row = assertOwnedOperation(wallet, admission, reference);
+  validateFollowerRow(state, row, queryDigest32);
+  if (!state.recovery.row && row.phase !== 'Reserved') throw refused();
+  if (state.reference && state.reference !== reference) throw refused();
+  state.reference = reference; state.query = queryDigest32; state.recovery.row = row;
+  followerAction(state.recovery.original, state.action);
+}
+export function assertNativeFollowerWowFundingBinding(binding: NativeFollowerWowFundingBinding, wallet: UnlockedWallet, admission: WowSpendAdmission,
+  reference: WowSpendOperationRef | null, phase: NativeFollowerWowFundingPhase) {
+  const state = actualFollowerBinding(binding, wallet, admission), recovery = state.recovery;
+  if (!['query','reserve','prepare','sign','broadcast','reconcile'].includes(phase)) throw refused();
+  if (phase === 'broadcast' ? state.action.kind !== 'broadcast-wow' : ['query','reserve','prepare','sign'].includes(phase) && state.action.kind !== 'fund-wow') throw refused();
+  let row: Readonly<WowOwnedOperationView> | undefined;
+  if (reference) {
+    if (state.reference !== reference || !state.query) throw refused();
+    row = assertOwnedOperation(wallet, admission, reference); validateFollowerRow(state, row, state.query);
+    if (row.phase === 'ReleasedBeforePreparation' || (phase === 'reserve' && row.phase !== 'Reserved')) throw refused();
+    if (row.attempts.length > 1 || row.attempts.some(attempt => attempt.wireDigest32 !== row!.wireDigest32)) throw refused();
+    if (row.attempts[0]) { if (recovery.attempt && recovery.attempt !== row.attempts[0].id32) throw refused(); recovery.attempt = row.attempts[0].id32; }
+    if (['prepare','sign'].includes(phase) && recovery.reserved !== row.operation32) throw refused();
+    if (phase === 'sign' && !['Prepared','SigningStarted','Signed'].includes(row.phase)) throw refused();
+    if (phase === 'broadcast' && (!row.txid32 || !row.wireDigest32 || row.phase !== 'Signed' || recovery.signed !== row.wireDigest32 || recovery.archive !== row.wireDigest32)) throw refused();
+  } else if (!['query','reserve','reconcile'].includes(phase) || (phase === 'reconcile' ? !recovery.row : !!recovery.row)) throw refused();
+  recovery.native.fundingCurrent(); recoveryMetadata(recovery); followerAction(recovery.original, state.action);
+  const terms = followerTerms(recovery.original);
+  return Object.freeze({ signal: state.action.signal, deadline: state.action.deadline, monotonicDeadline: state.action.monotonicDeadline,
+    target: Object.freeze({ address: recovery.preparation.address, amount: recovery.preparation.amount, feeRateCeiling: terms.negotiatedFeeRateCeiling, maxFee: terms.maxFee }), purpose: state.purpose });
+}
+async function completeFollowerC1ReservationWork(host: ProtocolBridgeHost, admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
+  const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(), row = assertOwnedOperation(terms.wallet, admission, reference);
+  followerAction(recovery.original, action);
+  if (recovery.busy || recovery.reserved || row.phase !== 'Reserved' || !recovery.row || canonicalJson(row.purpose) !== canonicalJson(recovery.row.purpose) || row.operation32 !== recovery.row.operation32) throw refused();
+  recovery.busy = true;
+  try {
+    await recovery.native.reserveOnce(JSON.stringify({ operation32: row.operation32, planDigest32: row.planDigest32, purposeDigest32: nativeFollowerPurposeDigest(row.purpose) }));
+    admission.assertCurrent(); followerAction(recovery.original, action);
+    const meta = recoveryMetadata(recovery);
+    if (!meta.c1 || meta.c1.operation32 !== row.operation32 || meta.c1.planDigest32 !== row.planDigest32 || meta.c1.purposeDigest32 !== nativeFollowerPurposeDigest(row.purpose)) throw refused();
+    const current = assertOwnedOperation(terms.wallet, admission, reference);
+    if (current.operation32 !== row.operation32 || current.planDigest32 !== row.planDigest32 || canonicalJson(current.purpose) !== canonicalJson(row.purpose) || current.phase !== 'Reserved') throw refused();
+    recovery.reserved = row.operation32;
+  } catch (error) { stop(recovery.original); throw error; } finally { recovery.busy = false; }
+}
+async function completeFollowerSignedDepositWork(host: ProtocolBridgeHost, admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
+  const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(), row = assertOwnedOperation(terms.wallet, admission, reference);
+  followerAction(recovery.original, action);
+  if (recovery.busy || recovery.signed || row.phase !== 'Signed' || !row.txid32 || !row.wireDigest32 || recovery.reserved !== row.operation32) throw refused();
+  recovery.busy = true;
+  try {
+    await recovery.native.signedDepositOnce(JSON.stringify({ transaction32: row.txid32, wireDigest32: row.wireDigest32 }));
+    admission.assertCurrent(); followerAction(recovery.original, action);
+    const meta = recoveryMetadata(recovery);
+    if (!meta.signedDeposit || meta.signedDeposit.transaction32 !== row.txid32 || meta.signedDeposit.wireDigest32 !== row.wireDigest32) throw refused();
+    const current = assertOwnedOperation(terms.wallet, admission, reference);
+    if (current.operation32 !== row.operation32 || current.planDigest32 !== row.planDigest32 || canonicalJson(current.purpose) !== canonicalJson(row.purpose)
+      || current.phase !== 'Signed' || current.txid32 !== row.txid32 || current.wireDigest32 !== row.wireDigest32) throw refused();
+    recovery.signed = row.wireDigest32;
+  } catch (error) { stop(recovery.original); throw error; } finally { recovery.busy = false; }
+}
+
+
+async function refreshFollowerFundingWork(host: ProtocolBridgeHost): Promise<void> {
+  const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
+  if (recovery.busy || !['fund-wow','broadcast-wow'].includes(action.kind)) throw refused();
+  recovery.busy = true;
+  try {
+    const request = recovery.native.fundingLtcRequest(); followerAction(recovery.original, action);
+    const raw = await observeFollowerRecoveryLtc(host, request); followerAction(recovery.original, action);
+    await recovery.native.recheckFunding(raw); followerAction(recovery.original, action);
+    recovery.native.fundingCurrent(); recoveryMetadata(recovery); followerAction(recovery.original, action);
+  } catch (error) { stop(recovery.original); throw error; } finally { recovery.busy = false; }
+}
+export interface FollowerRecoveryBackupFile { readonly type: 'follower-recovery-backup-file' }
+interface FollowerBackupFileState {
+  readonly recovery: FollowerRecoveryState; readonly bundle: NativeFollowerBackupBundle; readonly controller: AbortController;
+  readonly signal: AbortSignal; readonly abort: () => void;
+  setup?: Promise<void>;
+  flow?: ReadyBackupFileFlow; proof?: ReadyBackupFileProof; phase: 'preparing' | 'save' | 'reopen' | 'verify' | 'verified' | 'closed';
+  pending?: Promise<unknown>; closing?: Promise<void>;
+}
+const followerBackupFiles = new WeakMap<FollowerRecoveryBackupFile, FollowerBackupFileState>();
+function followerFile(reference: FollowerRecoveryBackupFile): FollowerBackupFileState {
+  const file = followerBackupFiles.get(reference);
+  if (!file || file.phase === 'closed' || file.signal.aborted || file.controller.signal.aborted) throw refused();
+  followerTerms(file.recovery.original); return file;
+}
+async function collectFollowerBackup(recovery: FollowerRecoveryState): Promise<NativeFollowerBackupBundle> {
+  const terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
+  const before = recoveryMetadata(recovery), archive = await recovery.native.archive();
+  try {
+    followerAction(recovery.original, action);
+    if (archive.schema !== 1 || !(archive.checkpoint instanceof Uint8Array) || archive.checkpoint.length > MAX_PROTOCOL_BYTES
+      || archive.checkpoint.length < 40 || canonicalJson(nativeFollowerRecoveryMetadata(followerJson(archive.metadataJson))) !== canonicalJson(before)) throw refused();
+    const authenticated = await recovery.native.authenticateArchive(archive.locatorJson, archive.checkpoint); followerAction(recovery.original, action);
+    if (canonicalJson(nativeFollowerRecoveryMetadata(followerJson(authenticated))) !== canonicalJson(before)) throw refused();
+    const wow = await terms.gate.captureFollowerBackupSnapshot(terms.wallet); followerAction(recovery.original, action);
+    if (canonicalJson(recoveryMetadata(recovery)) !== canonicalJson(before)) throw refused();
+    return validateNativeFollowerBackupBundle({ schema: 1, kind: 'native-follower-backup', fingerprint: terms.wallet.fingerprint, source: terms.source,
+      native: { schema: 1, locatorJson: archive.locatorJson, checkpointHex: bytesToHex(archive.checkpoint), metadataJson: archive.metadataJson }, wow });
+  } finally { if (archive.checkpoint instanceof Uint8Array) archive.checkpoint.fill(0); }
+}
+function followerFileJob<T>(file: FollowerBackupFileState, work: () => Promise<T>): Promise<T> {
+  if (file.pending || file.phase === 'closed') throw refused();
+  const job = Promise.resolve().then(work); file.pending = job;
+  void job.then(() => { if (file.pending === job) delete file.pending; }, () => { if (file.pending === job) delete file.pending; void closeFollowerFileState(file).catch(() => {}); });
+  return job;
+}
+function closeFollowerFileState(file: FollowerBackupFileState): Promise<void> {
+  if (file.closing) return file.closing;
+  let yes!: () => void, no!: (error: unknown) => void;
+  file.closing = new Promise<void>((resolve,reject) => { yes = resolve; no = reject; });
+  file.phase = 'closed'; const failures: unknown[] = [];
+  try { file.signal.removeEventListener('abort', file.abort); } catch (error) { failures.push(error); }
+  try { file.controller.abort(); } catch (error) { failures.push(error); }
+  void (async () => {
+    await file.setup;
+    await file.pending?.catch(() => {});
+    if (file.flow) try { await closeReadyBackupFileFlow(file.flow); } catch (error) { failures.push(error); }
+    delete file.proof;
+    if (failures.length) throw new AggregateError(failures, 'Follower file retirement failed');
+    file.recovery.resources.delete(file);
+  })().then(yes,no); return file.closing;
+}
+async function prepareFollowerRecoveryBackupFileWork(host: ProtocolBridgeHost): Promise<FollowerRecoveryBackupFile> {
+  const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
+  if (action.kind !== 'export-recovery-backup' || recovery.busy || recovery.resources.size) throw refused();
+  recovery.busy = true;
+  let codec: NativeFollowerBackupCodec | undefined, bytes: Uint8Array | undefined, file: FollowerBackupFileState | undefined;
+  let failed = false, primary: unknown; const cleanup: unknown[] = [];
+  let reference: FollowerRecoveryBackupFile | undefined, setupDone: (() => void) | undefined;
+  try {
+    const bundle = await collectFollowerBackup(recovery); followerAction(recovery.original, action);
+    codec = await terms.captureBackupCodec(); followerAction(recovery.original, action);
+    WalletKeystore.assertNativeFollowerBackupCodec(codec, terms.wallet); bytes = codec.seal(bundle); followerAction(recovery.original, action);
+    const controller = new AbortController(); reference = Object.freeze({ type: 'follower-recovery-backup-file' as const });
+    const signal = recovery.original.admission.signal;
+    file = { recovery, bundle, controller, signal, setup: new Promise<void>(resolve => { setupDone = resolve; }), phase: 'preparing', abort: () => { if (file) void closeFollowerFileState(file).catch(() => {}); } };
+    recovery.resources.add(file); followerBackupFiles.set(reference, file); signal.addEventListener('abort', file.abort, { once: true });
+    file.flow = await createReadyBackupFileFlow(bytes, AbortSignal.any([signal,controller.signal]));
+    followerAction(recovery.original, action); followerFile(reference); file.phase = 'save';
+  } catch (error) { failed = true; primary = error; }
+  finally {
+    setupDone?.(); bytes?.fill(0); try { codec?.close(); } catch (error) { cleanup.push(error); }
+    recovery.busy = false;
+  }
+  if (failed || cleanup.length) {
+    if (file) try { await closeFollowerFileState(file); } catch (error) { cleanup.push(error); }
+    if (failed) { if (cleanup.length) throw new AggregateError([primary,...cleanup], 'Follower archive and retirement failed'); throw primary; }
+    throw new AggregateError(cleanup, 'Follower archive retirement failed');
+  }
+  if (!reference) throw refused(); followerAction(recovery.original, action); return reference;
+}
+export function saveFollowerRecoveryBackupFile(reference: FollowerRecoveryBackupFile): Promise<'needs-reopen' | 'pending-verification'> {
+  const file = followerFile(reference); if (file.phase !== 'save' || !file.flow || file.pending) throw refused();
+  // Invoke the platform operation before yielding so the actual gesture is preserved.
+  const work = saveReadyBackupFile(file.flow);
+  return followerFileJob(file, async () => { const proof = await work; followerFile(reference);
+    if (proof) { file.proof = proof; file.phase = 'verify'; } else file.phase = 'reopen';
+    return proof ? 'pending-verification' : 'needs-reopen'; });
+}
+export function reopenFollowerRecoveryBackupFile(reference: FollowerRecoveryBackupFile): Promise<void> {
+  const file = followerFile(reference); if (file.phase !== 'reopen' || !file.flow || file.pending) throw refused();
+  const work = reopenReadyBackupFile(file.flow);
+  return followerFileJob(file, async () => { const proof = await work; followerFile(reference); file.proof = proof; file.phase = 'verify'; });
+}
+export function verifyFollowerRecoveryBackupFile(host: ProtocolBridgeHost, reference: FollowerRecoveryBackupFile): Promise<void> {
+  const file = followerFile(reference), recovery = actualRecovery(host);
+  if (file.recovery !== recovery || file.phase !== 'verify' || !file.proof || !file.flow) throw refused();
+  const terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
+  if (action.kind !== 'verify-recovery-backup') throw refused();
+  return followerFileJob(file, async () => {
+    let bytes: Uint8Array | undefined, codec: NativeFollowerBackupCodec | undefined, failed = false, primary: unknown;
+    const cleanup: unknown[] = [];
+    try {
+      const proof = file.proof!; delete file.proof;
+      bytes = consumeReadyBackupFileReadback(file.flow!, proof);
+      codec = await terms.captureBackupCodec(); followerAction(recovery.original, action);
+      WalletKeystore.assertNativeFollowerBackupCodec(codec, terms.wallet);
+      const opened = codec.open(bytes); followerAction(recovery.original, action);
+      if (canonicalJson(opened) !== canonicalJson(file.bundle)) throw refused();
+      const current = await collectFollowerBackup(recovery); followerAction(recovery.original, action); followerFile(reference);
+      if (canonicalJson(current) !== canonicalJson(opened)) throw refused();
+    } catch (error) { failed = true; primary = error; }
+    finally { bytes?.fill(0); try { codec?.close(); } catch (error) { cleanup.push(error); } }
+    if (failed) { if (cleanup.length) throw new AggregateError([primary,...cleanup], 'Follower verification and retirement failed'); throw primary; }
+    if (cleanup.length) throw new AggregateError(cleanup, 'Follower verification retirement failed');
+    followerAction(recovery.original, action); followerFile(reference);
+    recovery.archive = recovery.signed ?? recovery.base.baseCapsuleDigest32; file.phase = 'verified';
+  });
+}
+export function closeFollowerRecoveryBackupFile(reference: FollowerRecoveryBackupFile): Promise<void> {
+  const file = followerBackupFiles.get(reference); if (!file) return Promise.reject(refused()); return closeFollowerFileState(file);
+}
+export function followerRecoveryBackupFileView(reference: FollowerRecoveryBackupFile): Readonly<{ phase: FollowerBackupFileState['phase']; platform: 'browser' | 'desktop' | null }> {
+  const file = followerBackupFiles.get(reference); if (!file) throw refused();
+  return Object.freeze({ phase: file.phase, platform: file.flow ? readyBackupFilePlatform(file.flow) : null });
+}
+
+
+/** Register the concrete operation before acquisition; source close joins its actual terminal promise. */
+function ownedFollowerJob<T>(state: State, work: () => Promise<T>): Promise<T> {
+  if (state.stopped) throw refused();
+  state.followerJobs ??= new Set();
+  let yes!: (value: T) => void, no!: (error: unknown) => void;
+  const job = new Promise<T>((resolve,reject) => { yes=resolve; no=reject; }); state.followerJobs.add(job);
+  void job.then(() => state.followerJobs!.delete(job), () => state.followerJobs!.delete(job));
+  try { void work().then(yes,no); } catch (error) { no(error); }
+  return job;
+}
+
+export function prepareFollowerRecovery(host: ProtocolBridgeHost): ReturnType<typeof prepareFollowerRecoveryWork> {
+  return ownedFollowerJob(owner(host), () => prepareFollowerRecoveryWork(host));
+}
+export function completeFollowerC1Reservation(host: ProtocolBridgeHost, admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
+  return ownedFollowerJob(owner(host), () => completeFollowerC1ReservationWork(host,admission,reference));
+}
+export function completeFollowerSignedDeposit(host: ProtocolBridgeHost, admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
+  return ownedFollowerJob(owner(host), () => completeFollowerSignedDepositWork(host,admission,reference));
+}
+export function refreshFollowerFunding(host: ProtocolBridgeHost): Promise<void> {
+  return ownedFollowerJob(owner(host), () => refreshFollowerFundingWork(host));
+}
+export function prepareFollowerRecoveryBackupFile(host: ProtocolBridgeHost): Promise<FollowerRecoveryBackupFile> {
+  return ownedFollowerJob(owner(host), () => prepareFollowerRecoveryBackupFileWork(host));
 }
