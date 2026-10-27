@@ -51,8 +51,8 @@ function publicOutputFixture(publicSpend:string,publicView:string){
  const r=random(),R=G.multiply(r),shared=hs(concatBytes(P.fromHex(publicView).multiply(8n*r%L).toRawBytes(),new Uint8Array([0])));
  const key=P.fromHex(publicSpend).add(G.multiply(shared)),mask=hs(concatBytes(new TextEncoder().encode('commitment_mask'),bytes(shared))),amount=1000000000000n;
  const real={amount:String(amount),public_key:key.toHex(),tx_pub_key:R.toHex(),index:0,global_index:7,height:1,rct:G.multiply(mask).add(H.multiply(amount)).toHex(),spend_key_images:[],subaddr_index:{major:0,minor:0}};
- const decoys=Array.from({length:21},(_,i)=>({global_index:i<7?i:i+1,public_key:G.multiply(random()).toHex(),rct:G.multiply(random()).add(H.multiply(3000000n)).toHex()}));
- return {unspent:{outputs:[real],per_byte_fee:1,fee_mask:1},random:{amount_outs:[{amount:'0',outputs:decoys}]}};
+ const decoys=Array.from({length:42},(_,i)=>({global_index:i<7?i:i+1,public_key:G.multiply(random()).toHex(),rct:G.multiply(random()).add(H.multiply(3000000n)).toHex()}));
+ return {unspent:{outputs:[real],per_byte_fee:1,fee_mask:1},random:{amount_outs:[{amount:'0',outputs:decoys.slice(0,21)},{amount:'0',outputs:decoys.slice(21)}]}};
 }
 export async function initializeRole(input:{role:'leader'|'follower';password:string;epoch:number}){
  check(!wallet&&['leader','follower'].includes(input.role)&&/^[0-9a-f]{64}$/.test(input.password)&&Number.isSafeInteger(input.epoch),'initialize_arguments');

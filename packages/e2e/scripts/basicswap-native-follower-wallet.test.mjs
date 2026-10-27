@@ -34,7 +34,7 @@ test('closed diagnostics preserve known source kinds but never read canary gette
  let read=false;const hostile={get failure(){read=true;throw Error('PRIVATE_CANARY')}};assert.doesNotThrow(()=>closedFailure(hostile));assert.equal(read,false);
  assert.equal(closedFailure({phase:'PRIVATE_CANARY',failure:{kind:'PRIVATE_CANARY',cause:'PRIVATE_CANARY'}}).phase,'unknown');
 });
-test('public sender fixture builds valid owned output and disjoint22-member ring without receiver secret inputs',async()=>{
+test('public sender fixture builds valid owned output and disjoint decoy capacity without receiver secret inputs',async()=>{
  const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='publicOutputFixture');assert.ok(node);
  assert.equal(node.parameters.length,2);const references=[];const visit=n=>{if(ts.isPropertyAccessExpression(n))references.push(n.name.text);ts.forEachChild(n,visit)};visit(node);
@@ -47,8 +47,8 @@ test('public sender fixture builds valid owned output and disjoint22-member ring
  const actual=build(G.multiply(11n).toHex(),G.multiply(7n).toHex()),real=actual.unspent.outputs[0],r=le(new Uint8Array(64).fill(17))%L;
  assert.equal(real.tx_pub_key,G.multiply(r).toHex());const shared=hs(concatBytes(ed25519.ExtendedPoint.fromHex(real.tx_pub_key).multiply(56n).toRawBytes(),new Uint8Array([0])));
  assert.equal(real.public_key,G.multiply(11n).add(G.multiply(shared)).toHex());
- assert.equal(new Set([...actual.random.amount_outs[0].outputs.map(row=>row.global_index),real.global_index]).size,22);
- for(const row of actual.random.amount_outs[0].outputs){assert.ok(ed25519.ExtendedPoint.fromHex(row.public_key).isTorsionFree());assert.notEqual(row.global_index,real.global_index)}
+ const pool=actual.random.amount_outs.flatMap(group=>group.outputs);assert.ok(pool.length>=21);assert.equal(new Set(pool.map(row=>row.global_index)).size,pool.length);assert.ok(pool.every(row=>row.global_index!==real.global_index));
+ for(const row of pool){assert.ok(ed25519.ExtendedPoint.fromHex(row.public_key).isTorsionFree());assert.notEqual(row.global_index,real.global_index)}
  assert.equal(actual.unspent.per_byte_fee,1);assert.equal(actual.unspent.fee_mask,1);assert.ok(BigInt(real.amount)>50000000000n+1000000000n);
 });
 
@@ -152,4 +152,17 @@ test('actual wallet gate observation preserves the receiver, arguments and origi
  const sentinel={},args=[{},{},{}];let calls=0;const gate={async reserveFollower(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel},prepareFollowerAndSignExact(...actual){assert.equal(this,gate);assert.deepEqual(actual,args);calls++;throw sentinel}},observed=make(gate);
  await assert.rejects(gate.reserveFollower(...args),error=>error===sentinel);assert.equal(observed.failure(),sentinel);assert.equal(observed.phase(),'follower_reserve_refused');
  assert.throws(()=>gate.prepareFollowerAndSignExact(...args),error=>error===sentinel);assert.equal(observed.phase(),'follower_sign_refused');assert.equal(calls,2);
+});
+
+
+test('the decoy fixture matches the actual namespaced API oversampling request',async()=>{
+ const apiSource=await readFile(new URL('../../core/src/api/wallet-lws.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('wallet-lws.ts',apiSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let method;
+ const find=node=>{if(ts.isMethodDeclaration(node)&&node.name?.getText(tree)==='getRandomOuts')method=node;ts.forEachChild(node,find)};find(tree);assert.ok(method);
+ let request;const client={getWalletApiStyle:()=> 'namespaced',async request(_path,options){request=JSON.parse(options.body);return {data:{amount_outs:[]},status:200}}};
+ const js=ts.transpileModule('const owner={'+method.getText(tree)+'};',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,invoke=new Function('client','lwsPath','boundedTransport',js+';return owner.getRandomOuts;')(client,()=>'/fixture',()=>({}));
+ await invoke('wow',42,{});assert.equal(request.count,21);assert.deepEqual(request.amounts,['0','0']);
+ const fixture=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),fixtureTree=ts.createSourceFile('fixture.ts',fixture,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=fixtureTree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='publicOutputFixture');
+ const {ed25519}=require('@noble/curves/ed25519'),{concatBytes}=require('@noble/hashes/utils'),{keccak_256}=require('@noble/hashes/sha3');let draws=0;
+ const create=new Function('ed25519','crypto','concatBytes','keccak_256',ts.transpileModule(node.getText(fixtureTree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return publicOutputFixture;')(ed25519,{getRandomValues(bytes){bytes.fill(++draws+16);return bytes}},concatBytes,keccak_256);
+ const G=ed25519.ExtendedPoint.BASE,actual=create(G.multiply(11n).toHex(),G.multiply(7n).toHex());assert.equal(actual.random.amount_outs.length,request.amounts.length);assert.ok(actual.random.amount_outs.every((group,index)=>group.amount===request.amounts[index]&&group.outputs.length===request.count));
 });
