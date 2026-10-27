@@ -461,9 +461,18 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  assert.throws(()=>owner.fixtureAssertFunding({...current.session},capsule));
  owner.fixtureFundingActions.set(current.session,{...fundBinding,assertCurrent(){owner.fixtureFundingActions.delete(current.session);}});assert.throws(()=>owner.fixtureAssertFunding(current.session,capsule));
  current.session.endStage();current.session.dispose();await current.session.drain();
- phase='original-expiry';wallet.sessionExpiresAtMs=Date.now()+2000;const original=wallet.sessionExpiresAtMs;
- current=await create(Math.floor(Date.now()/1000)+1);owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));assert.equal(current.session.walletExpiryMs,original);wallet.sessionExpiresAtMs=Date.now()+60000;
- began=new Promise(resolve=>{entered=resolve;});pending=owner.fixtureTip(current.session,current.grant);const expired=assert.rejects(pending);await began;await new Promise(resolve=>setTimeout(resolve,1200));await expired;release();finishFetch=undefined;current.session.dispose();await current.session.drain();
+ phase='original-expiry';wallet.sessionExpiresAtMs=Date.now()+4000;const original=wallet.sessionExpiresAtMs,capturedCap=Math.floor(original/1000);
+ // Derive the owner cap from the captured wallet expiry.
+ current=await create(capturedCap);owner.fixtureConfigure(current.session,Object.freeze(['wss://relay.example.invalid/']));assert.equal(current.session.walletExpiryMs,original);wallet.sessionExpiresAtMs=Date.now()+60000;
+ const expirySignal=current.session.controller.signal;let expiryTimer,onExpiry;
+ const aborted=new Promise(resolve=>{onExpiry=resolve;if(expirySignal.aborted)resolve();else expirySignal.addEventListener('abort',onExpiry,{once:true});});
+ const expiryBound=new Promise((_,reject)=>{expiryTimer=setTimeout(()=>reject(Error('Captured wallet cap did not abort the read')),Math.max(0,original-Date.now())+1000);});void expiryBound.catch(()=>{});
+ began=new Promise(resolve=>{entered=resolve;});pending=owner.fixtureTip(current.session,current.grant);const expired=assert.rejects(pending);void expired.catch(()=>{});
+ try{
+  await Promise.race([began,expiryBound]);await Promise.race([Promise.all([expired,aborted]),expiryBound]);
+  assert.equal(current.session.walletExpiryMs,original);assert.equal(current.session.deadline,capturedCap);assert.equal(expirySignal.aborted,true);
+  assert.ok(capturedCap*1000<=original);assert.ok(['owner-timer-fired','owner-wall-expired','owner-monotonic-expired'].includes(current.session.firstFailure()));
+ }finally{clearTimeout(expiryTimer);expirySignal.removeEventListener('abort',onExpiry);release?.();finishFetch=undefined;current.session.dispose();await current.session.drain();}
  await walletKeystore.lock();console.log(JSON.stringify({ok:true,scope:'actual private read/Session functions, synthetic wallet and inert HTTP; no native protocol authority'}));
 }catch{console.log(JSON.stringify({ok:false,phase}));process.exitCode=1;}
 finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drain();await cleanupWallet?.lock();}catch{process.exitCode=3;}}
