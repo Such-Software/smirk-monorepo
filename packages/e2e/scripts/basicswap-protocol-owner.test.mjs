@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { CONTINUATION_BID_DIAGNOSTIC, continuationJobMs } from './basicswap-continuation-peer-worker.mjs';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
 import ts from 'typescript';
-import { boundedContinuationDiagnostic, continuationScenarios, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import { boundedContinuationDiagnostic, recoveryFailureProjection, continuationScenarios, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -1186,10 +1186,10 @@ test('actual recovery failure report retains its fixed admitted scenario',async(
    }
   }ts.forEachChild(node,visit);
  };visit(tree);assert.ok(expression,'actual recovery catch report is exercised');
- const emit=new Function('name','scenario','checkpoint','phase','failure',`return ${expression};`);
+ const emit=new Function('name','scenario','checkpoint','phase','failure','recoveryStage','nodeFailure',`return ${expression};`);
  const options=admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--prepared-recovery'],{});
  for(const scenario of ownerExecutionPlan(options).scenarios){
-  const value=emit('chromium',scenario,{phase:'recovery_open'},'recovery_open_password',{kind:'Unknown',cause:'unknown'});
+  const value=emit('chromium',scenario,{phase:'recovery_open'},'recovery_open_password',{kind:'Unknown',cause:'unknown'},'reopen',{kind:'unknown-owner-failure'});
   assert.equal(value.scenario,scenario);assert.equal(value.engine,'chromium');assert.equal(value.refusal.cause,'unknown');
  }
 });
@@ -1224,12 +1224,12 @@ test('actual historical observation retains its captured expiry and joins catalo
  const tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let body;
  const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='recoveryObservation')body=node.body.getText(tree).slice(1,-1);ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
  const js=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const run=new (Object.getPrototypeOf(async function(){}).constructor)('walletKeystore','api','clock','performance','setTimeout','clearTimeout','fail','captureNativeRecoveryCatalog',js);
+ const run=new (Object.getPrototypeOf(async function(){}).constructor)('walletKeystore','api','clock','performance','setTimeout','clearTimeout','fail','captureNativeRecoveryCatalog','ensureSessionSecrets',js);
  const session=new AbortController(),wallet={sessionExpiresAtMs:12000},terminal=promptDeferred();let wall=10000,mono=0,timer,delay,cleared=false,closes=0;
  class Refusal extends Error{constructor(cause){super();this.cause=cause;}}
  const catalog={close(){closes++;return terminal.promise;}};
  const observation=await run({getUnlocked:()=>wallet,assertUnlockedWallet:value=>assert.equal(value,wallet),captureSessionSignal:()=>session.signal,captureSessionGeneration:()=>1},
-  {getBackendGeneration:()=>1},()=>wall,{now:()=>mono},(callback,ms)=>{timer=callback;delay=ms;return 1;},()=>{cleared=true;},cause=>{throw new Refusal(cause);},async value=>{assert.equal(value,wallet);return catalog;});
+  {getBackendGeneration:()=>1},()=>wall,{now:()=>mono},(callback,ms)=>{timer=callback;delay=ms;return 1;},()=>{cleared=true;},cause=>{throw new Refusal(cause);},async value=>{assert.equal(value,wallet);return catalog;},async value=>{assert.equal(value,wallet);});
  assert.equal(delay,2000);assert.equal(observation.signal.aborted,false);observation.check();
  delete wallet.sessionExpiresAtMs;wall=12001;mono=2001;
  assert.throws(()=>observation.check(),error=>error instanceof Refusal&&error.cause==='clock');
@@ -1257,7 +1257,7 @@ test('actual recovery runner separates catalog cost from the unchanged historica
   const reason=Object.freeze({cause:'catalog-genuine-refusal'}),expected={expiredRequired:false,properties:['original']};
   const fixture={run:async()=>expected,catalog:async()=>{events.push('catalog-start');await sleep(40000);events.push('catalog-terminal');if(fault==='catalog-refusal')throw reason;return ['catalog-property'];},reopen:async()=>{events.push('historical-start');if(fault==='historical-held')return new Promise(()=>{});await sleep(8000);events.push('historical-terminal');return ['historical-property'];}};
   const page={evaluate:(fn,input)=>fn(input)},loaded={page,phaseTracker:{},blocked:()=>0};
-  const run=new AsyncFunction('page','name','scenario','admitRecoveryPublic','bounded','restart','pageAt','origin','protocolOwnerFixture','assert',`let password='synthetic',activePage,activeTracker,properties;${body}\nreturn properties;`);
+  const run=new AsyncFunction('page','name','scenario','admitRecoveryPublic','bounded','restart','pageAt','origin','protocolOwnerFixture','assert',`let password='synthetic',activePage,activeTracker,properties,recoveryStage;${body}\nreturn properties;`);
   let settled=false,caught,value;const running=run(page,'firefox','recovery-ready',v=>v,checkedBounded,async()=>({}),async()=>loaded,'http://127.0.0.1',fixture,assert).then(v=>{value=v;settled=true;},e=>{caught=e;settled=true;});
   await flush();await advance(45000);
   assert.ok(events.includes('catalog-terminal'),'full independent catalog work completes first');
@@ -1288,8 +1288,8 @@ test('actual catalog integrity body retains named capacity, complete pages and o
   const indexedDB={open(){const request={result:database};queueMicrotask(()=>request.onsuccess());return request;}};
   class Catalog{async read(value){assert.equal(value,id);if(!authority.has(key('anchor')))throw new Error('missing authority');namedCapacity ||= rows.size>1;return rows.get(key(id));}async enroll(){throw new Error('not empty');}async list(cursor){const all=authority.get(key('index')).entries,start=cursor??0,page=all.slice(start,start+32);for(const row of page)visited.add(row.id);return {entries:fault==='page-omission'?page.slice(1):page,next:start+32<all.length?start+32:null};}async registerPending(){overflow=true;if(fault==='overflow-accepted')return;throw {cause:'capacity',outcome:'ConfirmedNotWritten'};}async close(){closed=true;}}
   const owner={async listNativeRecoveryLocators(){for(const k of rows.keys()){const v=JSON.parse(k);if(v.length!==2||typeof v[1]!=='string')throw new Error('orphan');}return {};}};
-  const run=new AsyncFunction('wallet','id','owner','capacity','singletons','catalogModule','recoveryModule','indexedDB','check','sha256','bytesToHex',`let phase;${body}`);
-  const executing=run({},id,owner,true,{walletKeystore:{captureNativeRecoveryCatalogCodec:async()=>codec}},{NativeRecoveryCatalog:Catalog},{NATIVE_RECOVERY_DB:'synthetic',nativeRecoveryLocatorId:text=>hash(text),nativeRecoveryEnvelopeDigest:value=>hash(JSON.stringify(value)),recoveryDigest:value=>hash(value)},indexedDB,(v,m)=>assert.ok(v,m),value=>createHash('sha256').update(value).digest(),value=>Buffer.from(value).toString('hex'));
+  const run=new AsyncFunction('wallet','id','owner','capacity','singletons','catalogModule','recoveryModule','indexedDB','check','sha256','bytesToHex','checkpoint',`let phase;${body}`);
+  const executing=run({},id,owner,true,{walletKeystore:{captureNativeRecoveryCatalogCodec:async()=>codec}},{NativeRecoveryCatalog:Catalog},{NATIVE_RECOVERY_DB:'synthetic',nativeRecoveryLocatorId:text=>hash(text),nativeRecoveryEnvelopeDigest:value=>hash(JSON.stringify(value)),recoveryDigest:value=>hash(value)},indexedDB,(v,m)=>assert.ok(v,m),value=>createHash('sha256').update(value).digest(),value=>Buffer.from(value).toString('hex'),async()=>{});
   if(fault==='none'){
    await executing;assert.ok(namedCapacity);assert.ok(overflow);assert.deepEqual(visited,new Set([...rows.values()].map(row=>row.id)));assert.ok(rows.size>32,'capacity fixture spans multiple pages');
   }else await assert.rejects(executing,fault==='page-omission'?/enumeration omitted/:/overflow did not refuse/);
@@ -1305,9 +1305,49 @@ test('actual separate catalog phase preserves selected checks and joins fresh-cu
  for(const expected of [{expectedReady:true,expiredRequired:false},{expectedReady:true,expiredRequired:true},{expectedReady:false,expiredRequired:false}]){
   const terminal=promptDeferred(),wallet={},events=[],fetcher=()=>{};let done=false;
   const globals={fetch:fetcher},singletons={walletKeystore:{async unlock(){events.push('unlock');},getUnlocked:()=>wallet,async lock(){events.push('lock');await terminal.promise;events.push('retired');}}};
-  const run=new AsyncFunction('password','expected','initializeRecoveryFixture','singletons','ownerModule','records','recoveryLedgerDigest','recoveryCatalogIntegrity','globalThis','location','check',`let phase;${body}`);
-  const executing=run('synthetic',{...expected,locatorId:'original'},async()=>events.push('init'),singletons,{listNativeRecoveryLocators:async()=>({entries:[{id:'original'}]})},async()=>new Map([['original','unchanged']]),async()=> 'unchanged',async(value,id,owner,capacity)=>{assert.equal(value,wallet);assert.equal(id,'original');assert.equal(capacity,expected.expectedReady&&!expected.expiredRequired);events.push('integrity');},globals,{origin:'http://127.0.0.1'},(v,m)=>assert.ok(v,m)).then(v=>{done=true;return v;});
+  const run=new AsyncFunction('password','expected','initializeRecoveryFixture','singletons','ownerModule','records','recoveryLedgerDigest','recoveryCatalogIntegrity','globalThis','location','check','checkpoint',`let phase;${body}`);
+  const executing=run('synthetic',{...expected,locatorId:'original'},async()=>events.push('init'),singletons,{listNativeRecoveryLocators:async()=>({entries:[{id:'original'}]})},async()=>new Map([['original','unchanged']]),async()=> 'unchanged',async(value,id,owner,capacity)=>{assert.equal(value,wallet);assert.equal(id,'original');assert.equal(capacity,expected.expectedReady&&!expected.expiredRequired);events.push('integrity');},globals,{origin:'http://127.0.0.1'},(v,m)=>assert.ok(v,m),async()=>{}).then(v=>{done=true;return v;});
   for(let i=0;i<30;i++)await Promise.resolve();assert.ok(events.includes('integrity'));assert.ok(events.includes('lock'));assert.equal(done,false);assert.equal(globals.fetch,fetcher);
   terminal.resolve();assert.ok((await executing).length);assert.ok(events.includes('retired'));assert.equal(done,true);
+ }
+});
+
+test('actual catalog entry acknowledges its phase before held initialization and retirement',async()=>{
+ const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);let body;
+ const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='runRecoveryCatalogChecks')body=ts.transpileModule(node.body.getText(tree).slice(1,-1),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ body=body.replace("await import('../../extension/src/popup/singletons')",'singletons').replace("await import('../../extension/src/popup/protocol-owner')",'ownerModule');
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor,gate=promptDeferred(),retirement=promptDeferred(),reporter=promptDeferred(),events=[],wallet={};let initialized=false,done=false,lockEntered=false,lockTerminal=false;
+ const tracker=createOwnerPhaseTracker(()=>100),checkpoint=async next=>{events.push(next);tracker.record(next);if(next==='recovery_catalog_retire')await reporter.promise;};
+ const run=new AsyncFunction('password','expected','initializeRecoveryFixture','singletons','ownerModule','records','recoveryLedgerDigest','recoveryCatalogIntegrity','globalThis','location','check','checkpoint',`let phase;${body}`);
+ const running=run('synthetic',{locatorId:'fixed',expectedReady:true,expiredRequired:false},async()=>{initialized=true;await gate.promise;},{walletKeystore:{unlock:async()=>{},getUnlocked:()=>wallet,async lock(){lockEntered=true;await retirement.promise;lockTerminal=true;}}},{listNativeRecoveryLocators:async()=>({entries:[{id:'fixed'}]})},async()=>new Map(),async()=> 'unchanged',async()=>{}, {fetch:()=>{}},{origin:'http://127.0.0.1'},(v,m)=>assert.ok(v,m),checkpoint).then(()=>{done=true;});
+ try{
+  await promptTurn();assert.equal(initialized,true);assert.notEqual(tracker.snapshot().phase,'not_started','a held initial await must retain the real acknowledged checkpoint');
+  gate.resolve();for(let i=0;i<40;i++)await Promise.resolve();assert.equal(done,false);assert.equal(events.at(-1),'recovery_catalog_retire','the held custody retirement must be observable separately');assert.equal(lockEntered,true,'a held phase observer cannot delay actual custody retirement');retirement.resolve();await promptTurn();assert.equal(lockTerminal,true);assert.equal(done,false,'observer completion is still joined');
+ }finally{gate.resolve();retirement.resolve();reporter.resolve();await running;}
+ assert.equal(events.at(-1),'recovery_catalog_retired');assert.equal(done,true);
+});
+
+test('recovery deadline projection recognizes only exact source phase bounds',()=>{
+ for(const engine of ['chromium','firefox'])for(const [stage,label,limit] of [['registration','recovery registration',150000],['catalog','recovery catalog integrity',45000],['reopen','historical recovery',45000]]){
+  const error=new Error(`${engine} ${label}: deadline exceeded`),value=recoveryFailureProjection(error,engine,stage);
+  assert.equal(value.kind,'recovery-phase-deadline');assert.equal(value.stage,stage);assert.equal(value.limitMs,limit);assert.equal(value.workRetired,false);
+  for(const wrong of [new Error(`${error.message} ${canary}`),new Error(canary),{message:error.message},Object.defineProperty(new Error(),'message',{get(){throw new Error(canary);}})]){
+   const closed=recoveryFailureProjection(wrong,engine,stage);assert.equal(closed.kind,'unknown-owner-failure');assert.ok(!JSON.stringify(closed).includes(canary));
+  }
+  assert.equal(recoveryFailureProjection(error,engine,'page-load').kind,'unknown-owner-failure');
+  assert.equal(recoveryFailureProjection(error,'unknown',stage).kind,'unknown-owner-failure');
+ }
+});
+
+test('actual recovery catch retains original phase deadline when metadata evaluation fails',async()=>{
+ const source=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let body;
+ const visit=node=>{if(ts.isCatchClause(node)&&node.block.getText(tree).includes('activeTracker.snapshot()'))body=node.block.getText(tree).slice(1,-1);ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ for(const [stage,label] of [['catalog','recovery catalog integrity'],['reopen','historical recovery']]){
+  const error=new Error(`firefox ${label}: deadline exceeded`),events=[],logged=[],tracker=createOwnerPhaseTracker(()=>45001);tracker.record('recovery_catalog_pages');
+  const failure=Object.assign(new Error(canary),{code:'PRIVATE_NATIVE_CANARY'});
+  const run=new AsyncFunction('error','activeTracker','activePage','bounded','phases','boundedOwnerRefusal','recoveryFailureProjection','console','name','scenario','recoveryStage',body);
+  await assert.rejects(run(error,tracker,{evaluate(){events.push('metadata');return Promise.reject(failure);}},async(value,_label,ms)=>{assert.equal(ms,2000);return value;},new Set(['recovery_catalog_pages']),boundedOwnerRefusal,(caught,...args)=>{events.push('project');assert.equal(caught,error);return recoveryFailureProjection(caught,...args);},{error(value){logged.push(JSON.parse(value));}},'firefox','recovery-ready',stage));
+  assert.ok(events.indexOf('project')<events.indexOf('metadata'));assert.equal(logged.length,1);assert.equal(logged[0].recoveryStage,stage);assert.equal(logged[0].phase,'recovery_catalog_pages');assert.equal(logged[0].nodeFailure.kind,'recovery-phase-deadline');assert.equal(logged[0].nodeFailure.workRetired,false);assert.ok(!JSON.stringify(logged).includes(canary));
  }
 });

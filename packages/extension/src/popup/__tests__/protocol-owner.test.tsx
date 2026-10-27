@@ -893,3 +893,65 @@ test('actual follower final guard observes clocks after wallet callbacks',async(
   assert.throws(()=>api.followerExpose({validUntil:'100000'},state.session,stage,mode==='msg3'?1000:undefined,mode==='snapshot'),check('clock'));if(!['msg3','snapshot'].includes(mode))assert.equal(controller.signal.aborted,true);
  }
 });
+
+
+// Recovery startup uses the actual production body with controlled custody and clocks.
+async function recoveryStartupFixture() {
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const node=tree.statements.find(value=>ts.isFunctionDeclaration(value)&&value.name?.text==='recoveryObservation');
+ assert.ok(node&&ts.isFunctionDeclaration(node));
+ const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const session=new AbortController(),wallet:{sessionExpiresAtMs?:number;scoped?:boolean}={sessionExpiresAtMs:12000};
+ let wall=10000,mono=100,generation=1,backend=1,currentWallet=wallet,timer:(()=>void)|undefined,delay=0,cleared=false,captures=0,initializations=0;
+ let finish!:()=>void,reject!:(error:unknown)=>void;const held=new Promise<void>((yes,no)=>{finish=yes;reject=no;});void held.catch(()=>{});
+ const catalog={closed:0,async close(){this.closed++;}};
+ const fail=(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);};
+ const dependencies={walletKeystore:{getUnlocked:()=>currentWallet,assertUnlockedWallet(value:unknown){if(value!==currentWallet)fail('wallet');},captureSessionSignal:()=>session.signal,captureSessionGeneration:()=>generation},
+  api:{getBackendGeneration:()=>backend},clock:()=>wall,performance:{now:()=>mono},setTimeout(callback:()=>void,ms:number){timer=callback;delay=ms;return 1;},clearTimeout(){cleared=true;},fail,
+  async ensureSessionSecrets(value:unknown){assert.equal(value,wallet);initializations++;await held;wallet.scoped=true;},
+  async captureNativeRecoveryCatalog(value:unknown){assert.equal(value,wallet);assert.equal(wallet.scoped,true,'scoped initialization must finish before catalog custody capture');captures++;return catalog;}};
+ const run=new Function(...Object.keys(dependencies),code+';return recoveryObservation;')(...Object.values(dependencies));
+ return{run,wallet,session,catalog,finish,reject,advance(w:number,m:number){wall=w;mono=m;},replace(){currentWallet={};},generation(){generation++;},backend(){backend++;},fire(){timer?.();},view:()=>({delay,cleared,captures,initializations})};
+}
+test('recovery initializes scoped custody before catalog capture under the original clock',async()=>{
+ const f=await recoveryStartupFixture();const pending=f.run();void pending.catch(()=>{});await Promise.resolve();
+ assert.equal(f.view().initializations,1);assert.equal(f.view().captures,0);assert.equal(f.view().delay,2000);
+ f.advance(11000,1100);f.finish();const observation=await pending;
+ assert.equal(observation.wallet,f.wallet);assert.equal(observation.deadline,12);assert.equal(f.view().captures,1);
+ observation.close();await observation.catalog.close();assert.equal(f.view().cleared,true);assert.equal(f.catalog.closed>0,true);
+});
+test('recovery initialization failure retains the first reason and never opens the catalog',async()=>{
+ for(const primary of [undefined,false,new Error('synthetic initializer refusal')]){
+  const f=await recoveryStartupFixture();const pending=f.run();void pending.catch(()=>{});await Promise.resolve();
+  f.reject(primary);let rejected=false;try{await pending;}catch(error){rejected=true;assert.equal(error,primary);}
+  assert.equal(rejected,true);assert.equal(f.view().captures,0);assert.equal(f.view().cleared,true);
+ }
+});
+test('recovery initialization cannot revive changed custody or a captured expiry',async()=>{
+ for(const mutation of ['signal','generation','wallet','backend','expiry-removed','wall-budget','mono-budget'] as const){
+  const f=await recoveryStartupFixture();if(mutation.endsWith('budget'))delete f.wallet.sessionExpiresAtMs;
+  const pending=f.run();void pending.catch(()=>{});await Promise.resolve();
+  if(mutation==='signal')f.session.abort();else if(mutation==='generation')f.generation();else if(mutation==='wallet')f.replace();else if(mutation==='backend')f.backend();
+  else if(mutation==='expiry-removed'){delete f.wallet.sessionExpiresAtMs;f.advance(12000,2100);}
+  else if(mutation==='wall-budget')f.advance(40000,100);else f.advance(10000,30100);
+  f.finish();await assert.rejects(pending,error=>error instanceof ProtocolOwnerRefusal);
+  assert.equal(f.view().captures,0);assert.equal(f.view().cleared,true);
+ }
+});
+test('recovery startup timer abort stays owned while initialization is held',async()=>{
+ const f=await recoveryStartupFixture();const pending=f.run();void pending.catch(()=>{});await Promise.resolve();f.fire();
+ let terminal=false;void pending.finally(()=>{terminal=true;}).catch(()=>{});await Promise.resolve();assert.equal(terminal,false);assert.equal(f.view().captures,0);
+ f.finish();await assert.rejects(pending,error=>error instanceof ProtocolOwnerRefusal&&error.cause==='clock');assert.equal(f.view().captures,0);assert.equal(f.view().cleared,true);
+});
+
+test('existing scoped initializer fast path does not touch full-root or WASM inputs',async()=>{
+ const text=await readFile(new URL('../session-signing.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('session-signing.ts',text,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(value=>ts.isFunctionDeclaration(value)&&value.name?.text==='ensureSessionSecrets');assert.ok(node);
+ const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const secrets=Object.freeze({syntheticScopedIdentity:true});let checked=0,privateReads=0;
+ const run=new Function('sessionSecretsUsable','ensureWasmInit',code+';return ensureSessionSecrets;')((value:unknown,fingerprint:unknown)=>{checked++;assert.equal(value,secrets);assert.equal(fingerprint,'fixed-synthetic');return true;},()=>{throw new Error('WASM must not initialize on a usable scoped session');});
+ const wallet={sessionSecrets:secrets,fingerprint:'fixed-synthetic',get mnemonic(){privateReads++;throw new Error('unexpected full-root read');},get seed(){privateReads++;throw new Error('unexpected full-root read');}};
+ assert.equal(await run(wallet),secrets);assert.equal(checked,1);assert.equal(privateReads,0);
+});

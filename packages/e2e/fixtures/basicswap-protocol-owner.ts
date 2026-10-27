@@ -781,10 +781,10 @@ function initializeRecoveryFixture():Promise<void>{
 }
 /** Catalog integrity is an independent fixture phase, outside historical observation clocks. */
 export async function runRecoveryCatalogChecks(password:string,expected:RecoveryPublic):Promise<string[]>{
- phase='recovery_unlock';await initializeRecoveryFixture();
+ await checkpoint('recovery_catalog_initialize');await initializeRecoveryFixture();await checkpoint('recovery_catalog_initialized');
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
  const owner=await import('../../extension/src/popup/protocol-owner');
- await walletKeystore.unlock(password);const custody=walletKeystore.getUnlocked();
+ await checkpoint('recovery_unlock');await walletKeystore.unlock(password);const custody=walletKeystore.getUnlocked();
  let posts=0;const fetcher=globalThis.fetch;globalThis.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
   const address=typeof input==='string'?input:input instanceof URL?input.href:input.url;
   if(address.startsWith('http')&&!address.startsWith(location.origin)){posts++;throw new Error('Historical fixture refuses network.');}
@@ -792,16 +792,20 @@ export async function runRecoveryCatalogChecks(password:string,expected:Recovery
  }) as typeof fetch;
  let primary:{error:unknown}|undefined;
  try{
+  await checkpoint('recovery_catalog_unlocked');
   const before=await records(),ledgerBefore=await recoveryLedgerDigest(custody);
-  phase='recovery_discovery';const page=await owner.listNativeRecoveryLocators();check(page.entries.length===1&&page.entries[0]!.id===expected.locatorId,'Fresh wallet discovery differs.');
+  await checkpoint('recovery_discovery');const page=await owner.listNativeRecoveryLocators();check(page.entries.length===1&&page.entries[0]!.id===expected.locatorId,'Fresh wallet discovery differs.');
   await recoveryCatalogIntegrity(custody,expected.locatorId,owner,expected.expectedReady&&!expected.expiredRequired);
   check(posts===0&&JSON.stringify(Array.from(before))===JSON.stringify(Array.from(await records())),'Catalog integrity dispatched or changed protocol state.');
   check(await recoveryLedgerDigest(custody)===ledgerBefore,'Catalog integrity changed the exact unsigned reservation.');
   return ['full catalog integrity and selected capacity checks completed before historical observation'];
  }catch(error){primary={error};throw error;}finally{
-  const cleanup:unknown[]=[];
+  const cleanup:unknown[]=[];let retired=false;
+  const retirementCheckpoint=checkpoint('recovery_catalog_retire').catch(error=>{cleanup.push(error);});
   try{globalThis.fetch=fetcher;}catch(error){cleanup.push(error);}
-  try{await walletKeystore.lock();}catch(error){cleanup.push(error);}
+  try{await walletKeystore.lock();retired=true;}catch(error){cleanup.push(error);}
+  await retirementCheckpoint;
+  if(retired)try{await checkpoint('recovery_catalog_retired');}catch(error){cleanup.push(error);}
   if(cleanup.length)throw new AggregateError(primary?[primary.error,...cleanup]:cleanup,'Recovery catalog fixture retirement failed.');
  }
 }
@@ -894,7 +898,7 @@ async function recoveryCatalogIntegrity(wallet:import('../../core/src/keystore')
  const write=(work:(tx:IDBTransaction)=>void)=>new Promise<void>((yes,no)=>{const tx=database.transaction(['authority','locators'],'readwrite',{durability:'strict'});tx.oncomplete=()=>yes();tx.onabort=()=>no(new Error('Catalog fixture write aborted.'));work(tx);});
  const key=(value:string)=>[codec.namespace,value];
  try{
-  phase='recovery_catalog_orphan';
+  await checkpoint('recovery_catalog_orphan');
   for(const malformed of [[codec.namespace],[codec.namespace,1],[codec.namespace,[]],[codec.namespace,'index','extra']]){
    await write(tx=>{tx.objectStore('locators').add(null,malformed);});
    let refused=false;try{await owner.listNativeRecoveryLocators();}catch{refused=true;}check(refused,'Malformed same-namespace orphan was omitted.');
@@ -904,13 +908,13 @@ async function recoveryCatalogIntegrity(wallet:import('../../core/src/keystore')
    const tx=database.transaction(['authority','locators']);const anchor=tx.objectStore('authority').get(key('anchor')),index=tx.objectStore('authority').get(key('index')),locator=tx.objectStore('locators').get(key(id));
    tx.oncomplete=()=>yes({anchor:anchor.result,index:index.result,locator:locator.result});tx.onabort=()=>no(new Error('Catalog fixture read aborted.'));
   });
-  phase='recovery_catalog_missing';
+  await checkpoint('recovery_catalog_missing');
   await write(tx=>{tx.objectStore('authority').delete(key('anchor'));});
   let unavailable=false,recreated=false;try{await store.read(id);}catch{unavailable=true;}try{await store.enroll();}catch{recreated=true;}
   check(unavailable&&recreated,'Missing authority was treated as empty or recreated.');
   await write(tx=>{tx.objectStore('authority').put(originals.anchor,key('anchor'));});
   if(capacity){
-   phase='recovery_catalog_capacity';
+   await checkpoint('recovery_catalog_capacity');
    const original=codec.open(originals.locator as Parameters<typeof codec.open>[0]),index=codec.open(originals.index as Parameters<typeof codec.open>[0]);
    check(original.kind==='locator'&&index.kind==='index','Catalog fixture original schema differs.');
    if(original.kind!=='locator'||index.kind!=='index')throw new Error('Catalog fixture original absent.');
@@ -924,19 +928,21 @@ async function recoveryCatalogIntegrity(wallet:import('../../core/src/keystore')
    }
    entries.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
    const next=codec.seal({...index,revision:index.revision+1,entries});
+   await checkpoint('recovery_catalog_capacity_write');
    await write(tx=>{for(const row of rows)tx.objectStore('locators').put(row.envelope,key(row.id));tx.objectStore('authority').put(next,key('index'));});
-   phase='recovery_catalog_named';
+   await checkpoint('recovery_catalog_capacity_written');
+   await checkpoint('recovery_catalog_named');
    check((await store.read(id)).phase==='Ready','Capacity blocked the genuine named Ready read.');
-   phase='recovery_catalog_pages';
+   await checkpoint('recovery_catalog_pages');
    let count=0,cursor=null as import('../../core/src/swaps/basicswap/protocol-recovery-catalog').NativeRecoveryPageCursor|null;
-   do{const page=await store.list(cursor,32);check(page.entries.length<=32,'Discovery page exceeded its bound.');count+=page.entries.length;cursor=page.next;}while(cursor);
+   do{const page=await store.list(cursor,32);check(page.entries.length<=32,'Discovery page exceeded its bound.');count+=page.entries.length;cursor=page.next;await checkpoint('recovery_catalog_pages');}while(cursor);
    check(count===256,'Bounded history enumeration omitted a locator.');
    const descriptor=JSON.parse(original.descriptor) as {reservation:{operationId:string}};descriptor.reservation.operationId=bytesToHex(sha256(new TextEncoder().encode('synthetic capacity overflow')));
-   phase='recovery_catalog_overflow';
+   await checkpoint('recovery_catalog_overflow');
    let beforeWrite=false;try{await store.registerPending(JSON.stringify(descriptor));}catch(error){beforeWrite=!!error&&typeof error==='object'&&'cause' in error&&error.cause==='capacity'&&'outcome' in error&&error.outcome==='ConfirmedNotWritten';}
    check(beforeWrite,'History overflow did not refuse before committing a replacement.');
   }
-  phase='recovery_unlock';
+  await checkpoint('recovery_unlock');
  }finally{await store.close();database.close();}
 }
 

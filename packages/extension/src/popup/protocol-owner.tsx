@@ -18,6 +18,7 @@ import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { api, chainProviders, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
+import { ensureSessionSecrets } from './session-signing';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
@@ -1474,7 +1475,8 @@ async function recoveryObservation() {
     return Math.floor(now/1000);
   };
   const close=()=>{closed=true;clearTimeout(timer);signal.removeEventListener('abort',abort);controller.abort();};
-  try{check();catalog=await captureNativeRecoveryCatalog(wallet);check();
+  try{check();await ensureSessionSecrets(wallet);check();
+    catalog=await captureNativeRecoveryCatalog(wallet);check();
     return {wallet,signal:controller.signal,generation,deadline:Math.floor(until/1000),check,close,catalog};
   }catch(error){close();await catalog?.close();throw error;}
 }
