@@ -1238,3 +1238,76 @@ test('actual historical observation retains its captured expiry and joins catalo
  await promptTurn();assert.equal(drained,false,'caller must retain actual catalog close until its terminal');
  terminal.resolve();await drain;assert.equal(drained,true);assert.equal(cleared,true);
 });
+
+test('actual recovery runner separates catalog cost from the unchanged historical bound',async()=>{
+ const source=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('owner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let body;
+ const visit=node=>{if(ts.isTryStatement(node)&&node.tryBlock.statements.some(statement=>ts.isVariableStatement(statement)&&statement.declarationList.declarations.some(d=>d.name.getText(tree)==='expected'&&d.initializer?.getText(tree).startsWith('admitRecoveryPublic('))))body=node.tryBlock.getText(tree).slice(1,-1);ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ const storage=await readFile(new URL('./basicswap-protocol-storage.mjs',import.meta.url),'utf8'),storageTree=ts.createSourceFile('storage.mjs',storage,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const boundedSource=storageTree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='bounded').getText(storageTree).replace(/^export /,'');
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ for(const fault of ['none','catalog-refusal','historical-held']){
+  let now=0,next=1;const timers=new Map(),events=[],bounds=[];
+  const schedule=(fn,ms)=>{const id=next++;timers.set(id,{at:now+ms,fn});return id;},clear=id=>timers.delete(id);
+  const flush=async()=>{for(let i=0;i<40;i++)await Promise.resolve();};
+  const advance=async end=>{for(;;){const row=[...timers].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!row)break;now=row[1].at;timers.delete(row[0]);row[1].fn();await flush();}now=end;await flush();};
+  const sleep=ms=>new Promise(resolve=>schedule(resolve,ms));
+  const actualBounded=new Function('setTimeout','clearTimeout',boundedSource+';return bounded;')(schedule,clear);
+  const checkedBounded=(work,label,ms)=>{bounds.push({label,ms,at:now});return actualBounded(work,label,ms);};
+  const reason=Object.freeze({cause:'catalog-genuine-refusal'}),expected={expiredRequired:false,properties:['original']};
+  const fixture={run:async()=>expected,catalog:async()=>{events.push('catalog-start');await sleep(40000);events.push('catalog-terminal');if(fault==='catalog-refusal')throw reason;return ['catalog-property'];},reopen:async()=>{events.push('historical-start');if(fault==='historical-held')return new Promise(()=>{});await sleep(8000);events.push('historical-terminal');return ['historical-property'];}};
+  const page={evaluate:(fn,input)=>fn(input)},loaded={page,phaseTracker:{},blocked:()=>0};
+  const run=new AsyncFunction('page','name','scenario','admitRecoveryPublic','bounded','restart','pageAt','origin','protocolOwnerFixture','assert',`let password='synthetic',activePage,activeTracker,properties;${body}\nreturn properties;`);
+  let settled=false,caught,value;const running=run(page,'firefox','recovery-ready',v=>v,checkedBounded,async()=>({}),async()=>loaded,'http://127.0.0.1',fixture,assert).then(v=>{value=v;settled=true;},e=>{caught=e;settled=true;});
+  await flush();await advance(45000);
+  assert.ok(events.includes('catalog-terminal'),'full independent catalog work completes first');
+  if(fault==='catalog-refusal'){assert.equal(caught,reason);assert.ok(!events.includes('historical-start'));}
+  else{
+   assert.equal(settled,false,'catalog cost cannot spend the historical operation budget');
+   assert.ok(events.indexOf('catalog-terminal')<events.indexOf('historical-start'));
+   if(fault==='none'){await advance(48000);assert.ok(value.includes('catalog-property'));assert.ok(events.includes('historical-terminal'));}
+   else{await advance(85000);assert.match(caught.message,/historical recovery: deadline exceeded/);}
+  }
+  await running;assert.equal(timers.size,0);
+  assert.equal(bounds.find(v=>v.label.endsWith('recovery catalog integrity')).ms,45000);
+  if(fault!=='catalog-refusal')assert.equal(bounds.find(v=>v.label.endsWith('historical recovery')).ms,45000);
+ }
+});
+
+test('actual catalog integrity body retains named capacity, complete pages and overflow refusal',async()=>{
+ const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);let body;
+ const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='recoveryCatalogIntegrity')body=ts.transpileModule(node.body.getText(tree).slice(1,-1),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ body=body.replace("await import('../../extension/src/popup/singletons')",'singletons').replace("await import('../../core/src/swaps/basicswap/protocol-recovery-catalog')",'catalogModule').replace("await import('../../core/src/swaps/basicswap/protocol-recovery')",'recoveryModule');
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ for(const fault of ['none','page-omission','overflow-accepted']){
+  const hash=value=>createHash('sha256').update(value).digest('hex'),namespace='synthetic-namespace',id=hash('original');
+  const original={kind:'locator',id,descriptor:JSON.stringify({reservation:{operationId:'original'}}),phase:'Ready',revision:1,prepared:{}},index={kind:'index',revision:1,entries:[{id}]};
+  const rows=new Map(),authority=new Map();const key=value=>JSON.stringify([namespace,value]);rows.set(key(id),original);authority.set(key('anchor'),{});authority.set(key('index'),index);
+  const codec={namespace,open:structuredClone,seal:structuredClone};let closed=false,dbClosed=false,namedCapacity=false,overflow=false;const visited=new Set();
+  const database={close(){dbClosed=true;},transaction(){const tx={objectStore(name){const map=name==='authority'?authority:rows;return {get(k){return {result:map.get(JSON.stringify(k))};},put(v,k){map.set(JSON.stringify(k),v);},add(v,k){map.set(JSON.stringify(k),v);},delete(k){map.delete(JSON.stringify(k));}};}};queueMicrotask(()=>tx.oncomplete?.());return tx;}};
+  const indexedDB={open(){const request={result:database};queueMicrotask(()=>request.onsuccess());return request;}};
+  class Catalog{async read(value){assert.equal(value,id);if(!authority.has(key('anchor')))throw new Error('missing authority');namedCapacity ||= rows.size>1;return rows.get(key(id));}async enroll(){throw new Error('not empty');}async list(cursor){const all=authority.get(key('index')).entries,start=cursor??0,page=all.slice(start,start+32);for(const row of page)visited.add(row.id);return {entries:fault==='page-omission'?page.slice(1):page,next:start+32<all.length?start+32:null};}async registerPending(){overflow=true;if(fault==='overflow-accepted')return;throw {cause:'capacity',outcome:'ConfirmedNotWritten'};}async close(){closed=true;}}
+  const owner={async listNativeRecoveryLocators(){for(const k of rows.keys()){const v=JSON.parse(k);if(v.length!==2||typeof v[1]!=='string')throw new Error('orphan');}return {};}};
+  const run=new AsyncFunction('wallet','id','owner','capacity','singletons','catalogModule','recoveryModule','indexedDB','check','sha256','bytesToHex',`let phase;${body}`);
+  const executing=run({},id,owner,true,{walletKeystore:{captureNativeRecoveryCatalogCodec:async()=>codec}},{NativeRecoveryCatalog:Catalog},{NATIVE_RECOVERY_DB:'synthetic',nativeRecoveryLocatorId:text=>hash(text),nativeRecoveryEnvelopeDigest:value=>hash(JSON.stringify(value)),recoveryDigest:value=>hash(value)},indexedDB,(v,m)=>assert.ok(v,m),value=>createHash('sha256').update(value).digest(),value=>Buffer.from(value).toString('hex'));
+  if(fault==='none'){
+   await executing;assert.ok(namedCapacity);assert.ok(overflow);assert.deepEqual(visited,new Set([...rows.values()].map(row=>row.id)));assert.ok(rows.size>32,'capacity fixture spans multiple pages');
+  }else await assert.rejects(executing,fault==='page-omission'?/enumeration omitted/:/overflow did not refuse/);
+  assert.ok(closed&&dbClosed,'all source fixture resources retire on success and failure');
+ }
+});
+
+test('actual separate catalog phase preserves selected checks and joins fresh-custody retirement',async()=>{
+ const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);let body;
+ const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='runRecoveryCatalogChecks')body=ts.transpileModule(node.body.getText(tree).slice(1,-1),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;ts.forEachChild(node,visit);};visit(tree);assert.ok(body);
+ body=body.replace("await import('../../extension/src/popup/singletons')",'singletons').replace("await import('../../extension/src/popup/protocol-owner')",'ownerModule');
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ for(const expected of [{expectedReady:true,expiredRequired:false},{expectedReady:true,expiredRequired:true},{expectedReady:false,expiredRequired:false}]){
+  const terminal=promptDeferred(),wallet={},events=[],fetcher=()=>{};let done=false;
+  const globals={fetch:fetcher},singletons={walletKeystore:{async unlock(){events.push('unlock');},getUnlocked:()=>wallet,async lock(){events.push('lock');await terminal.promise;events.push('retired');}}};
+  const run=new AsyncFunction('password','expected','initializeRecoveryFixture','singletons','ownerModule','records','recoveryLedgerDigest','recoveryCatalogIntegrity','globalThis','location','check',`let phase;${body}`);
+  const executing=run('synthetic',{...expected,locatorId:'original'},async()=>events.push('init'),singletons,{listNativeRecoveryLocators:async()=>({entries:[{id:'original'}]})},async()=>new Map([['original','unchanged']]),async()=> 'unchanged',async(value,id,owner,capacity)=>{assert.equal(value,wallet);assert.equal(id,'original');assert.equal(capacity,expected.expectedReady&&!expected.expiredRequired);events.push('integrity');},globals,{origin:'http://127.0.0.1'},(v,m)=>assert.ok(v,m)).then(v=>{done=true;return v;});
+  for(let i=0;i<30;i++)await Promise.resolve();assert.ok(events.includes('integrity'));assert.ok(events.includes('lock'));assert.equal(done,false);assert.equal(globals.fetch,fetcher);
+  terminal.resolve();assert.ok((await executing).length);assert.ok(events.includes('retired'));assert.equal(done,true);
+ }
+});

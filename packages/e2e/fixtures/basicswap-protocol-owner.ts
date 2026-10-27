@@ -772,9 +772,41 @@ export async function runRecoveryCreate(password:string,mode:ContinuationCase):P
  recoveryPublic=undefined;await runLeaderPreparation(true,true,mode,password);
  if(!recoveryPublic)throw new Error('Recovery fixture metadata missing.');return recoveryPublic;
 }
+let recoveryFixtureInitialization:Promise<void>|undefined;
+function initializeRecoveryFixture():Promise<void>{
+ return recoveryFixtureInitialization??=(async()=>{
+  memoryChrome();
+  const bytes=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(bytes.ok,'Wallet WASM unavailable.');await initialize(await bytes.arrayBuffer());
+ })();
+}
+/** Catalog integrity is an independent fixture phase, outside historical observation clocks. */
+export async function runRecoveryCatalogChecks(password:string,expected:RecoveryPublic):Promise<string[]>{
+ phase='recovery_unlock';await initializeRecoveryFixture();
+ const {walletKeystore}=await import('../../extension/src/popup/singletons');
+ const owner=await import('../../extension/src/popup/protocol-owner');
+ await walletKeystore.unlock(password);const custody=walletKeystore.getUnlocked();
+ let posts=0;const fetcher=globalThis.fetch;globalThis.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
+  const address=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+  if(address.startsWith('http')&&!address.startsWith(location.origin)){posts++;throw new Error('Historical fixture refuses network.');}
+  return fetcher(input,init);
+ }) as typeof fetch;
+ let primary:{error:unknown}|undefined;
+ try{
+  const before=await records(),ledgerBefore=await recoveryLedgerDigest(custody);
+  phase='recovery_discovery';const page=await owner.listNativeRecoveryLocators();check(page.entries.length===1&&page.entries[0]!.id===expected.locatorId,'Fresh wallet discovery differs.');
+  await recoveryCatalogIntegrity(custody,expected.locatorId,owner,expected.expectedReady&&!expected.expiredRequired);
+  check(posts===0&&JSON.stringify(Array.from(before))===JSON.stringify(Array.from(await records())),'Catalog integrity dispatched or changed protocol state.');
+  check(await recoveryLedgerDigest(custody)===ledgerBefore,'Catalog integrity changed the exact unsigned reservation.');
+  return ['full catalog integrity and selected capacity checks completed before historical observation'];
+ }catch(error){primary={error};throw error;}finally{
+  const cleanup:unknown[]=[];
+  try{globalThis.fetch=fetcher;}catch(error){cleanup.push(error);}
+  try{await walletKeystore.lock();}catch(error){cleanup.push(error);}
+  if(cleanup.length)throw new AggregateError(primary?[primary.error,...cleanup]:cleanup,'Recovery catalog fixture retirement failed.');
+ }
+}
 export async function runRecoveryReopen(password:string,expected:RecoveryPublic):Promise<string[]>{
- memoryChrome();phase='recovery_unlock';
- const bytes=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(bytes.ok,'Wallet WASM unavailable.');await initialize(await bytes.arrayBuffer());
+ phase='recovery_unlock';await initializeRecoveryFixture();
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
  const owner=await import('../../extension/src/popup/protocol-owner');
  await walletKeystore.unlock(password);
@@ -791,9 +823,6 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
  phase='recovery_ledger_restart';check(ledgerBefore===expected.ledgerDigest,'Restart changed the exact unsigned reservation.');
  const begin=walletKeystore.beginLtcSpend;let ledgerAcquisitions=0;walletKeystore.beginLtcSpend=function(...args){ledgerAcquisitions++;return begin.apply(this,args);};
  try{
-  phase='recovery_discovery';const page=await owner.listNativeRecoveryLocators();check(page.entries.length===1&&page.entries[0]!.id===expected.locatorId,'Fresh wallet discovery differs.');
-  await recoveryCatalogIntegrity(custody,expected.locatorId,owner,expected.expectedReady&&!expected.expiredRequired);
-
   if(!expected.expectedReady){
    let refused=false;try{await owner.openHistoricalPrepared(expected.locatorId);}catch(error){refused=error instanceof Error;}
    check(refused&&!document.querySelector('[data-testid="protocol-owner-confirm"]'),'Cold Pending exposed a usable handle or consent.');
