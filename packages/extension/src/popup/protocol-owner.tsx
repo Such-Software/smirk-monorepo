@@ -1,5 +1,11 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
+import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
+  prepareFollowerRecovery as prepareFixedFollowerRecovery, prepareFollowerRecoveryBackupFile, saveFollowerRecoveryBackupFile,
+  reopenFollowerRecoveryBackupFile, verifyFollowerRecoveryBackupFile, closeFollowerRecoveryBackupFile, followerRecoveryBackupFileView,
+  type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { nativeFollowerBackupSourceFacts, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
@@ -144,7 +150,7 @@ interface Session {
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
-  beginMaterialization(binding:string):number; beginStage(action:string, binding:string):number; assertStage(action:string,binding:string):number; finishFollowerStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
+  beginMaterialization(binding:string):number; beginStage(action:string, binding:string, maximumDeadline?:number):number; assertStage(action:string,binding:string):number; finishFollowerStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
 interface BackupActionBinding {
   readonly host: NativeSettlementHost;
@@ -281,9 +287,11 @@ async function capture(deadline: number | undefined, trade=false): Promise<Sessi
     };
     return {wallet,signal,controller,generation,trade,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       firstFailure:()=>firstFailure,
-      beginStage(action,binding){
+      beginStage(action,binding,maximumDeadline){
         if(!trade||stage)return fail('capability');const now=check(false);
-        stage=Object.freeze({action,binding,until:Math.min(until,now+30),monoUntil:lastMono+Math.min(30000,until*1000-last)});
+        if(maximumDeadline!==undefined&&(!Number.isSafeInteger(maximumDeadline)||maximumDeadline<=now))return fail('clock');
+        const stageUntil=Math.min(until,now+30,maximumDeadline??Number.MAX_SAFE_INTEGER);
+        stage=Object.freeze({action,binding,until:stageUntil,monoUntil:lastMono+Math.min(30000,stageUntil*1000-last)});
         stageConsumed=false;stageTimer=setTimeout(()=>{remember('stage-timer-fired');controller.abort();},Math.max(0,Math.min(30000,stage.until*1000-last)));
         return stage.until;
       },
@@ -2274,7 +2282,7 @@ function followerRefusal(error:unknown):ProtocolOwnerRefusal {
 // F1 has its own fixed capabilities, no financial or historical authoring methods.
 const INITIAL_ACTIVE_FOLLOWER_ENABLED = false;
 const FOLLOWER_COMPLETION_SECONDS = 11400;
-type FollowerAction='prepare-connect'|'prepare-bid'|'materialize-bid'|'prepare-msg3'|'retain-msg4'|'retain-ltc-evidence';
+type FollowerAction='prepare-connect'|'prepare-bid'|'materialize-bid'|'prepare-msg3'|'retain-msg4'|'retain-ltc-evidence'|'prepare-recovery';
 type FollowerDescriptor=Omit<JournalDescriptor,'codec'|'role'>&{readonly codec:'owned-request-v1'|'owned-request-active-v1';readonly role:'follower'};
 type FollowerActor=InstanceType<typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower>;
 export interface NativeFollowerOffer {
@@ -2322,6 +2330,16 @@ export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   retainLockSpend(wire:Uint8Array):Promise<NativeFollowerLockSpendReceipt>;
   ltcLockEvidenceRequest():NativeFollowerLtcRequest;
   retainLtcLockEvidenceOnce(raw:string):Promise<NativeFollowerLtcSnapshot>;
+  configureRecovery(maxFeeAtoms:string):Promise<void>;
+  prepareRecovery():Promise<void>;
+  prepareWowDeposit():Promise<WowSpendOperationSummary>;
+  broadcastWowDeposit():Promise<WowSignedBroadcastSummary>;
+  reconcileWowDeposit():Promise<WowSignedBroadcastSummary>;
+  prepareRecoveryBackupFile():Promise<void>;
+  saveRecoveryBackupFile():Promise<void>;
+  reopenRecoveryBackupFile():Promise<void>;
+  verifyRecoveryBackupFile():Promise<void>;
+  recoveryBackupFileView():Readonly<{phase:string;platform:'browser'|'desktop'|null}>;
 }
 interface FollowerMsg3Exposure {readonly input32:string;readonly binding32:string;readonly until:number}
 interface FollowerStage {
@@ -2334,10 +2352,14 @@ interface FollowerOwner {
   readonly factoryForeground:NativeSwapForegroundScope;readonly initialActive:boolean;claimed:boolean;busy:boolean;active?:FollowerStage;
   msg3Exposed?:FollowerMsg3Exposure;snapshotExposed:boolean;
   sibling?:ProtocolBridgeHost;protocolSession32?:string;
+  recoveryTerms?:CreatedFollowerTerms;recoveryAction?:FollowerFundingActionScope;recoveryFile?:FollowerRecoveryBackupFile;
+  recoveryHost?:ProtocolBridgeHost;
+  wowDepositOperation32?:string;wowDepositBroadcastStarted?:boolean;
 }
 const followerOwners=new WeakMap<object,FollowerOwner>(),followerParents=new WeakMap<ProtocolBridgeHost,FollowerOwner>();
 const followerStages=new WeakMap<object,FollowerStage>(),followerScopes=new WeakMap<object,FollowerStage>();
-const followerActions=new Set<string>(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3','retain-msg4','retain-ltc-evidence']);
+const recoveryClaims=new WeakMap<FollowerOwner,(digest:string)=>object>();
+const followerActions=new Set<string>(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3','retain-msg4','retain-ltc-evidence','prepare-recovery']);
 function followerHex(value:unknown,bytes:number):string {
   if(typeof value!=='string'||value.length!==bytes*2||!/^[0-9a-f]+$/.test(value))return fail('arguments');return value;
 }
@@ -2415,7 +2437,7 @@ export function claimFollowerSibling(parent:ProtocolBridgeHost,session32:string,
   checkFollowerStage(state.active);
   const identity=h32(session32),expected=sha256(concatBytes(d('Smirk/protocol-vault/async-namespace/v2'),identity)),until=uint(deadline);
   if(bytesToHex(expected)!==namespace32||until>BigInt(state.session.deadline)||until<=BigInt(state.session.checkOwner()))return fail('capability');
-  const sibling=createProtocolFollowerSibling(parent,identity,h32(intent32),until);
+  const sibling=createProtocolFollowerSibling(parent,identity,h32(intent32),until,state.initialActive?state.recoveryTerms:undefined);
   state.sibling=sibling;state.protocolSession32=session32;checkFollowerStage(state.active);return sibling;
 }
 function parseFollowerOffer(value:unknown,wire:Uint8Array):NativeFollowerOffer {
@@ -2573,6 +2595,125 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       }
       finally{delete current.active;s.endStage();current.busy=false;}
     }
+    async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>):Promise<T>{
+      if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted)return fail('capability');
+      current.busy=true;let capability:object|undefined,staged=false;
+      try{
+        await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
+        await confirmTradeStage(label,s,undefined,scope);scope.assertCurrent();
+        await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();s.checkOwner();
+        const wall=clock(),mono=performance.now();
+        if(!Number.isSafeInteger(wall)||!Number.isFinite(mono)||mono<0)return fail('clock');
+        const deadline=Math.min(wall+30000,s.deadline*1000),monotonicDeadline=mono+Math.max(0,deadline-wall);
+        let lastWall=wall,lastMono=mono;
+        const action: FollowerFundingActionScope=Object.freeze({kind,signal:scope.signal,deadline,monotonicDeadline,assertCurrent(){
+          if(current.recoveryAction!==action||!current.busy)return fail('capability');scope.assertCurrent();s.checkOwner();
+          const nextWall=clock(),nextMono=performance.now();
+          if(!Number.isSafeInteger(nextWall)||nextWall<lastWall||nextWall>=deadline||!Number.isFinite(nextMono)||nextMono<lastMono||nextMono>=monotonicDeadline)return fail('clock');
+          lastWall=nextWall;lastMono=nextMono;scope.assertCurrent();
+          if(current.recoveryAction!==action||!current.busy||s.controller.signal.aborted)return fail('capability');
+        }});
+        current.recoveryAction=action;
+        const claim=(digest:string):object=>{
+          action.assertCurrent();if(kind!=='prepare-recovery'||capability||current.active)return fail('capability');h32(digest);
+          const deadline=s.beginStage('prepare-recovery',digest,Math.floor(action.deadline/1000));staged=true;
+          const stage:FollowerStage={owner:current,action:'prepare-recovery',binding:digest,deadline,foreground:scope,claimed:false};
+          current.active=stage;capability=Object.freeze({type:'foreground-follower-stage-capability'});followerStages.set(capability,stage);return capability;
+        };
+        recoveryClaims.set(current,claim);action.assertCurrent();const result=await work();action.assertCurrent();return result;
+      }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
+      finally{if(capability)followerStages.delete(capability);recoveryClaims.delete(current);delete current.active;delete current.recoveryAction;if(staged)s.endStage();current.busy=false;}
+    }
+    function withFollowerWowAdmission<T>(work:(admission:WowSpendAdmission)=>Promise<T>):Promise<T>{
+      const action=current.recoveryAction;if(!action)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+      const task=Promise.resolve().then(async()=>{
+        let admission:WowSpendAdmission|undefined,result:T|undefined,failed=false,primary:unknown;
+        const cleanup:unknown[]=[];
+        try{
+          action.assertCurrent();if(current.recoveryAction!==action)return fail('capability');
+          admission=await walletKeystore.beginWowSpend(s.wallet);
+          action.assertCurrent();if(current.recoveryAction!==action)return fail('capability');
+          result=await work(admission);action.assertCurrent();
+        }catch(error){failed=true;primary=error;}
+        finally{if(admission)try{await admission.close();}catch(error){cleanup.push(error);}}
+        if(failed){if(cleanup.length)return throwFollowerFailure(primary,cleanup);throw primary;}
+        if(cleanup.length)return throwFollowerFailure(new ProtocolOwnerRefusal('retirement'),cleanup);
+        return result as T;
+      });
+      // Original controller close owns a late acquisition and its complete retirement.
+      s.trackTerminal(task);return task;
+    }
+    function prepareWowDeposit():Promise<WowSpendOperationSummary>{
+      if(!current.initialActive||!current.sibling||!current.recoveryHost||current.wowDepositOperation32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+      return recoveryAction('fund-wow','Prepare the exact WOW swap deposit',async()=>{
+        const sibling=current.sibling!;await refreshFollowerFunding(sibling);
+        return withFollowerWowAdmission(async admission=>{
+          const gate=WalletKeystore.wowSpendGateFor(s.wallet),binding=createNativeFollowerWowFundingBinding(sibling,admission);
+          const reserved=await gate.reserveFollower(admission,binding);
+          current.wowDepositOperation32=reserved.summary.operation32;
+          await completeFollowerC1Reservation(sibling,admission,reserved.reference);
+          const signed=await gate.prepareFollowerAndSignExact(admission,reserved.reference,binding);
+          await completeFollowerSignedDeposit(sibling,admission,reserved.reference);
+          return signed;
+        });
+      });
+    }
+    function broadcastWowDeposit():Promise<WowSignedBroadcastSummary>{
+      if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32||current.wowDepositBroadcastStarted)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+      return recoveryAction('broadcast-wow','Broadcast the retained WOW swap deposit',async()=>{
+        const sibling=current.sibling!;await refreshFollowerFunding(sibling);
+        return withFollowerWowAdmission(async admission=>{
+          const gate=WalletKeystore.wowSpendGateFor(s.wallet),binding=createNativeFollowerWowFundingBinding(sibling,admission);
+          const reference=await gate.resumeFollower(admission,binding,current.wowDepositOperation32!);
+          current.wowDepositBroadcastStarted=true;
+          return gate.broadcastFollowerSignedOnce(admission,reference,binding);
+        });
+      });
+    }
+    function reconcileWowDeposit():Promise<WowSignedBroadcastSummary>{
+      if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+      return recoveryAction('broadcast-wow','Check the retained WOW deposit outcome without resubmitting',async()=>{
+        const sibling=current.sibling!;await refreshFollowerFunding(sibling);
+        return withFollowerWowAdmission(async admission=>{
+          const gate=WalletKeystore.wowSpendGateFor(s.wallet),binding=createNativeFollowerWowFundingBinding(sibling,admission);
+          const reference=await gate.resumeFollower(admission,binding,current.wowDepositOperation32!);
+          return gate.reconcileFollowerSignedAttempt(admission,reference,binding);
+        });
+      });
+    }
+    async function configureRecovery(maxFeeAtoms:string):Promise<void>{
+      if(!current.initialActive||current.busy||current.sibling||current.recoveryTerms)return fail('capability');
+      const maximum=makerSweepFeeCap(maxFeeAtoms,p.amount_to),wowDestination=s.wallet.addresses.wow;current.busy=true;let staged=false;
+      try{
+        foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
+        await confirmTradeStage('Prepare swap recovery',s,'Maximum WOW fee '+amount(maximum,11)+' WOW. Refunds return to '+wowDestination+'.',scope);
+        await authorizeOperation('send',s.wallet,'Prepare the recovery policy for this exact swap.',scope.signal);scope.assertCurrent();s.checkOwner();
+        s.beginStage('configure-recovery',current.offerDigest32);staged=true;s.consumeStage('configure-recovery',current.offerDigest32);
+        const grant=s.captureMakerRead('configure-recovery',current.offerDigest32),check=()=>{grant.assertCurrent();scope.assertCurrent();s.checkOwner();if(s.wallet.addresses.wow!==wowDestination)return fail('wallet');};
+        const options={signal:grant.signal,timeoutMs:10000,maxResponseBytes:256*1024,assertCurrent:check,trackTerminal:(terminal:Promise<void>)=>s.trackTerminal(terminal)};
+        check();const height=await api.getBlockchainHeights({...options,maxResponseBytes:4096});check();
+        if(height.error||!height.data)return fail('backend');const origin=makerWowTip(height.data.wow);
+        const view=s.wallet.keys.wow.privateViewKey;if(!(view instanceof Uint8Array)||view.length!==32||!view.some(Boolean))return fail('wallet');
+        const response=await api.getUnspentOuts('wow',wowDestination,bytesToHex(view),options);check();
+        if(response.error||!response.data)return fail('backend');const quote=makerWowFeeQuote(response.data);
+        if(BigInt(quote.feePerWeight)*1000n>uint(p.fee_to))return fail('arguments');
+        const artifact=await settlementBackupArtifact();check();artifact.assertCurrent();
+        const source:NativeFollowerBackupSource=Object.freeze({...artifact.value,algorithmId:NATIVE_FOLLOWER_BACKUP_ALGORITHM});
+        const facts=nativeFollowerBackupSourceFacts(source);
+        const policyJson='{"source":'+JSON.stringify([...h32(facts.source32)])+',"artifact":'+JSON.stringify([...h32(facts.artifact32)])+
+          ',"wallet":'+JSON.stringify([...h32(current.descriptor.walletScope32)])+',"wow_destination":'+JSON.stringify(s.wallet.addresses.wow)+
+          ',"per_weight":'+quote.feePerWeight+',"mask":'+quote.feeMask+',"max_fee":'+maximum+',"restore_origin":'+String(origin)+'}';
+        const terms:CreatedFollowerTerms=Object.freeze({wallet:s.wallet,walletScope32:current.descriptor.walletScope32,gate:WalletKeystore.wowSpendGateFor(s.wallet),source,native,
+          transport:Object.freeze({client:api,signal:s.controller.signal,assertCurrent(){s.checkOwner();artifact.assertCurrent();},trackTerminal:(terminal:Promise<void>)=>s.trackTerminal(terminal)}),
+          policyJson,negotiatedFeeRateCeiling:p.fee_to,maxFee:maximum,feeMask:quote.feeMask,
+          assertOwner(){s.checkOwner();artifact.assertCurrent();if(current.recoveryTerms!==terms||s.wallet!==wallet||!current.initialActive)return fail('capability');},
+          action(){const action=current.recoveryAction;if(!action)return fail('capability');action.assertCurrent();return action;},
+          claimRecoveryAction(digest:string){const claim=recoveryClaims.get(current);if(!claim)return fail('capability');return claim(digest);},
+          captureBackupCodec(){return walletKeystore.captureNativeFollowerBackupCodec(s.wallet);}});
+        check();current.recoveryTerms=terms;
+      }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
+      finally{if(staged)s.endStage();current.busy=false;}
+    }
     const ack=(value:Uint8Array)=>followerRead(()=>followerCandidate(native.inspectAck(value),'ack',s) as NativeFollowerAck);
     const candidate=(parts:readonly Uint8Array[])=>followerRead(()=>followerCandidate(native.inspectAcceptCandidate(parts[0]!,parts.slice(1)),'accept',s) as NativeFollowerCandidate);
     const handle=Object.freeze({
@@ -2607,7 +2748,23 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       retainLtcLockEvidenceOnce(raw:string){if(!current.initialActive)return Promise.reject(new ProtocolOwnerRefusal('capability'));
         if(typeof raw!=='string'||raw.length===0||raw.length>256*1024||encoder.encode(raw).length>256*1024)return Promise.reject(new ProtocolOwnerRefusal('arguments'));
         return run('retain-ltc-evidence',bytesToHex(sha256(encoder.encode(raw))),'Verify the historical Litecoin observation',cap=>native.retainLtcLockEvidenceOnce(cap,raw),text=>followerLtcSnapshot(text,current));},
-      close:managed.close,
+      configureRecovery,prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,
+      prepareRecovery(){return recoveryAction('prepare-recovery','Prepare the swap recovery checkpoint',async()=>{
+        if(!current.sibling||current.recoveryHost)return fail('capability');
+        const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
+      });},
+      prepareRecoveryBackupFile(){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
+        if(!current.sibling||!current.recoveryHost)return fail('capability');
+        if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
+        current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling);
+      });},
+      async saveRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await saveFollowerRecoveryBackupFile(current.recoveryFile);},
+      async reopenRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await reopenFollowerRecoveryBackupFile(current.recoveryFile);},
+      verifyRecoveryBackupFile(){return recoveryAction('verify-recovery-backup','Verify encrypted swap recovery',async()=>{
+        if(!current.sibling||!current.recoveryFile)return fail('capability');await verifyFollowerRecoveryBackupFile(current.sibling,current.recoveryFile);
+      });},
+      recoveryBackupFileView(){return current.recoveryFile?followerRecoveryBackupFileView(current.recoveryFile):Object.freeze({phase:'not-prepared',platform:null});},
+      close:async()=>{const results=await Promise.allSettled([current.recoveryFile?closeFollowerRecoveryBackupFile(current.recoveryFile):Promise.resolve(),managed.close()]);if(results.some(result=>result.status==='rejected'))return fail('retirement');},
     });
     current.factoryForeground.assertCurrent();s.checkOwner();return handle;
   }catch(error){

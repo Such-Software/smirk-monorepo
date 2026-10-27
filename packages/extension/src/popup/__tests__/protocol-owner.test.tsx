@@ -670,18 +670,19 @@ async function followerBridgeFixture() {
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower'];
  const nodes=source.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.includes(n.name?.text??''));for(const name of functions)assert(nodes.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
- const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createFollower')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;
- const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
+ const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createFollower')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;const recoveryFunctions:ts.FunctionDeclaration[]=[];
+ const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isFunctionDeclaration(n)&&['configureRecovery','recoveryAction','withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit'].includes(n.name?.text??''))recoveryFunctions.push(n);if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
  const refusal=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeFollowerRefusal');assert(refusal);
  let causes:ts.VariableDeclaration|undefined;for(const n of source.statements)if(ts.isVariableStatement(n))for(const d of n.declarationList.declarations)if(d.name.getText(source)==='followerNativeCauses')causes=d;assert(causes);
  const fixture=`const encoder=new TextEncoder(),MAX_U64=(1n<<64n)-1n,FOLLOWER_COMPLETION_SECONDS=11400;const d=t=>encoder.encode(t+'\0');
-const followerOwners=new WeakMap(),followerParents=new WeakMap(),followerStages=new WeakMap(),followerScopes=new WeakMap(),followerFailures=new WeakMap(),issued=new Set();
+const followerOwners=new WeakMap(),followerParents=new WeakMap(),followerStages=new WeakMap(),followerScopes=new WeakMap(),followerFailures=new WeakMap(),recoveryClaims=new WeakMap(),issued=new Set();
 const followerActions=new Set(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3','retain-msg4','retain-ltc-evidence']);const ${causes.getText(source)};
 ${refusal.getText(source)}
 ${nodes.map(n=>n.getText(source).replace(/^export /,'')).join('\n')}
 function handles(current,native,managed){const s=current.session,observe=()=>({prepareConnectBinding32:'66'.repeat(32),materializeBidBinding32:'77'.repeat(32)});
 const ack=value=>followerCandidate(native.inspectAck(value),'ack',s),candidate=parts=>followerCandidate(native.inspectAcceptCandidate(parts[0],parts.slice(1)),'accept',s);
 ${run.getText(source)}
+${recoveryFunctions.map(n=>n.getText(source)).join('\n')}
 return ${handle.initializer.getText(source)};}
 return {handles,cutoff:initialActiveFollowerCutoff,binding:followerBinding,claim:claimFollowerOwner,claimActive:claimInitialActiveFollowerOwner,
 claimStage:claimFollowerStage,create:createFollower,owner:state=>{const cap={};followerOwners.set(cap,state);return cap;},failure:error=>followerFailures.get(error)};`;
@@ -954,4 +955,69 @@ test('existing scoped initializer fast path does not touch full-root or WASM inp
  const run=new Function('sessionSecretsUsable','ensureWasmInit',code+';return ensureSessionSecrets;')((value:unknown,fingerprint:unknown)=>{checked++;assert.equal(value,secrets);assert.equal(fingerprint,'fixed-synthetic');return true;},()=>{throw new Error('WASM must not initialize on a usable scoped session');});
  const wallet={sessionSecrets:secrets,fingerprint:'fixed-synthetic',get mnemonic(){privateReads++;throw new Error('unexpected full-root read');},get seed(){privateReads++;throw new Error('unexpected full-root read');}};
  assert.equal(await run(wallet),secrets);assert.equal(checked,1);assert.equal(privateReads,0);
+});
+
+
+/** Actual fixed controller orchestration with typed-port models, no native or funding grant. */
+async function followerWowControllerModel(){
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),selected:ts.FunctionDeclaration[]=[];
+ const names=['withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit','recoveryAction'];
+ const visit=(node:ts.Node)=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text??''))selected.push(node);ts.forEachChild(node,visit)};visit(source);
+ for(const name of names)assert(selected.some(node=>node.name?.text===name));
+ const text=selected.map(node=>node.getText(source)).join('\n'),js=ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const events:string[]=[],failures:Array<{primary:unknown;cleanup:readonly unknown[]}>=[],abort=new AbortController(),tracked=new Set<Promise<unknown>>();let wall=900000;
+ const scope={signal:abort.signal,assertCurrent(){if(abort.signal.aborted)throw new ProtocolOwnerRefusal('canceled')}};
+ const current:any={initialActive:true,sibling:{},recoveryHost:{},recoveryTerms:{},busy:false},s:any={wallet:{},deadline:100000,controller:abort,foregroundEpoch:{resume(){},capture:()=>scope},drain:async()=>{},trackTerminal(task:Promise<unknown>){tracked.add(task);void task.finally(()=>tracked.delete(task)).catch(()=>{})},checkOwner(){scope.assertCurrent()},endStage(){}};
+ const admission:any={async close(){events.push('close')}},reference={},summary={operation32:'11'.repeat(32),planDigest32:'22'.repeat(32),phase:'Signed'};
+ const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
+ const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
+ const deps={current,s,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginWowSpend(){events.push('enter');return admission}},WalletKeystore:{wowSpendGateFor:()=>gate},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async()=>{},authorizeOperation:async()=>{},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal('artifact')}};
+ const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit}`)(deps);
+ return {api,current,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
+}
+test('fixed follower controller prepares Signed only after native reservation and Signed ACK, then closes admission',async()=>{
+ const f=await followerWowControllerModel();const signed=await f.api.prepareWowDeposit();assert.equal(signed.phase,'Signed');
+ assert.deepEqual(f.events,['refresh','enter','binding','reserve','native-reserved','sign','native-signed','close']);
+ assert.equal(f.current.wowDepositOperation32,signed.operation32);assert.equal(f.current.busy,false);
+ await assert.rejects(f.api.prepareWowDeposit());assert.equal(f.events.filter(x=>x==='reserve').length,1);
+});
+test('fixed follower controller awaits native reservation before signing and preserves first failure through failed admission close',async()=>{
+ const f=await followerWowControllerModel();let release!:()=>void;const held=new Promise<void>(yes=>release=yes);
+ f.ports.completeFollowerC1Reservation=async()=>{f.events.push('native-held');await held;throw undefined};f.admission.close=async()=>{f.events.push('close');throw false};
+ const pending=f.api.prepareWowDeposit();void pending.catch(()=>{});await new Promise<void>(yes=>setImmediate(yes));
+ assert.ok(!f.events.includes('sign'));assert.ok(!f.events.includes('close'));release();await assert.rejects(pending);
+ assert.equal(f.failures[0]?.primary,undefined);assert.deepEqual(f.failures[0]?.cleanup,[false]);assert.ok(f.events.includes('close'));
+});
+test('fixed follower broadcast resumes only its retained operation once and later reconciliation never calls broadcast',async()=>{
+ const f=await followerWowControllerModel();f.current.wowDepositOperation32='11'.repeat(32);
+ const first=await f.api.broadcastWowDeposit();assert.equal(first.state,'unknown');await assert.rejects(f.api.broadcastWowDeposit());
+ await f.api.reconcileWowDeposit();assert.deepEqual(f.events,['refresh','enter','binding','resume','broadcast','close','refresh','enter','binding','resume','reconcile','close']);
+ assert.ok(!f.events.includes('reserve'));assert.ok(!f.events.includes('sign'));
+});
+test('follower admission close finishes before successful controller exposure',async()=>{
+ const f=await followerWowControllerModel();let release!:()=>void;const hold=new Promise<void>(yes=>release=yes);let returned=false;
+ f.admission.close=async()=>{f.events.push('held-close');await hold};const pending=f.api.prepareWowDeposit();void pending.then(()=>returned=true);
+ await new Promise<void>(yes=>setImmediate(yes));assert.equal(returned,false);assert.ok(f.events.includes('native-signed'));release();await pending;assert.equal(returned,true);
+});
+
+
+test('actual follower file replacement joins the old verified file before creating the Signed archive',async()=>{
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let method:ts.MethodDeclaration|undefined;
+ const visit=(node:ts.Node)=>{if(ts.isMethodDeclaration(node)&&node.name.getText(source)==='prepareRecoveryBackupFile')method=node;ts.forEachChild(node,visit)};visit(source);assert(method);
+ const js=ts.transpileModule('const handle={'+method.getText(source)+'};return handle',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const old={},fresh={},current:any={sibling:{},recoveryHost:{},recoveryFile:old},events:string[]=[];let release!:()=>void;
+ const held=new Promise<void>(yes=>release=yes);
+ const factory=new Function('current','recoveryAction','followerRecoveryBackupFileView','closeFollowerRecoveryBackupFile','prepareFollowerRecoveryBackupFile','fail',js);
+ const handle=factory(current,(_kind:string,_label:string,work:()=>Promise<void>)=>work(),()=>({phase:'verified'}),async(ref:object)=>{assert.equal(ref,old);events.push('close');await held},async()=>{events.push('create');return fresh},()=>{throw new Error('refused')});
+ const pending=handle.prepareRecoveryBackupFile();await Promise.resolve();assert.deepEqual(events,['close']);assert.equal(current.recoveryFile,old);
+ release();await pending;assert.deepEqual(events,['close','create']);assert.equal(current.recoveryFile,fresh);
+});
+
+
+test('late follower WOW admission is owned before acquisition and expired original action closes it before any reservation',async()=>{
+ const f=await followerWowControllerModel();let release!:()=>void;const held=new Promise<void>(yes=>release=yes);
+ f.keystore.beginWowSpend=async()=>{f.events.push('held-enter');assert.equal(f.tracked.size,1);await held;return f.admission};
+ const pending=f.api.prepareWowDeposit();void pending.catch(()=>{});await new Promise<void>(yes=>setImmediate(yes));
+ assert.equal(f.tracked.size,1);f.advance();release();await assert.rejects(pending);
+ assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('binding'));assert.ok(!f.events.includes('reserve'));assert.equal(f.tracked.size,0);
 });
