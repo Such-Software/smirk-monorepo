@@ -767,7 +767,7 @@ export async function main(args=process.argv.slice(2)) {
           }catch{
             const checkpoint=activeTracker.snapshot();let phase=checkpoint.phase,failure;
             try{const value=await bounded(activePage.evaluate(()=>({phase:protocolOwnerFixture.phase(),failure:protocolOwnerFixture.failure()})),'recovery refusal metadata',2000);if(phases.has(value.phase))phase=value.phase;failure=boundedOwnerRefusal(value.failure,value.failure?.elapsedMs);}catch{}
-            console.error(JSON.stringify({engine:name,...checkpoint,phase,result:'failed',...(failure?{refusal:failure}:{})}));
+            console.error(JSON.stringify({engine:name,scenario,...checkpoint,phase,result:'failed',...(failure?{refusal:failure}:{})}));
             throw new Error('Historical recovery browser property failed; bounded phase retained.');
           }finally{password='';}
         }else try {properties=await ownerCaseDeadline(page.evaluate(packet=>protocolOwnerFixture.run(packet),options.continuation?scenario:oracle),options);

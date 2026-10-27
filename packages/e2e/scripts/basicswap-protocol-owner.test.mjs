@@ -1174,3 +1174,22 @@ test('actual historical consent bodies retain early owner refusal before missing
   }
  }
 });
+
+
+test('actual recovery failure report retains its fixed admitted scenario',async()=>{
+ const source=await readFile(new URL('./basicswap-protocol-owner.mjs',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('owner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let expression;
+ const visit=node=>{
+  if(ts.isCallExpression(node)&&node.expression.getText(tree)==='console.error'&&node.arguments.length===1){
+   const json=node.arguments[0];if(ts.isCallExpression(json)&&json.expression.getText(tree)==='JSON.stringify'){
+    const object=json.arguments[0];if(ts.isObjectLiteralExpression(object)&&object.properties.some(property=>{if(!ts.isSpreadAssignment(property))return false;let value=property.expression;while(ts.isParenthesizedExpression(value))value=value.expression;return ts.isConditionalExpression(value)&&ts.isIdentifier(value.condition)&&value.condition.text==='failure';}))expression=object.getText(tree);
+   }
+  }ts.forEachChild(node,visit);
+ };visit(tree);assert.ok(expression,'actual recovery catch report is exercised');
+ const emit=new Function('name','scenario','checkpoint','phase','failure',`return ${expression};`);
+ const options=admit(['--pkg','/public/fixture','--wallet-pkg','/public/wallet','--prepared-recovery'],{});
+ for(const scenario of ownerExecutionPlan(options).scenarios){
+  const value=emit('chromium',scenario,{phase:'recovery_open'},'recovery_open_password',{kind:'Unknown',cause:'unknown'});
+  assert.equal(value.scenario,scenario);assert.equal(value.engine,'chromium');assert.equal(value.refusal.cause,'unknown');
+ }
+});
