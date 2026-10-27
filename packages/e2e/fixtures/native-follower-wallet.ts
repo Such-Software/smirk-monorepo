@@ -14,7 +14,9 @@ let phase='initialize',password='',role:'leader'|'follower',epoch=0,wallet:Unloc
 let journal:Awaited<ReturnType<typeof import('../../extension/src/popup/protocol-owner').createTradeOwnedJournal>>|undefined,settlement:OwnedSettlementHandle|undefined,follower:OwnedInitialActiveFollowerHandle|undefined;
 let maker:import('../../extension/src/popup/native-maker-coordinator').NativeMakerCoordinator|undefined,creation:import('../../core/src/keystore').SyntheticLeaderCreation|undefined;
 const qualificationLife=new AbortController();let relayUrl='';
-let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array}|undefined;
+let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array;fixtureWowTransactionEvidence(transaction:Uint8Array,ring:boolean):Uint8Array}|undefined;
+let coldManager:import('../../extension/src/popup/native-swap-session').NativeSwapSession|undefined;
+let coldOpening:Promise<void>|undefined;
 let sourceOutput:ReturnType<typeof publicOutputFixture>|undefined;
 let walletFailure:unknown;
 export const walletFailureCause=()=>{try{return walletFailure&&typeof walletFailure==='object'?Object.getOwnPropertyDescriptor(walletFailure,'cause')?.value:undefined}catch{return undefined}};
@@ -124,12 +126,12 @@ export async function ledgerFacts(){const {walletKeystore}=await import('../../e
  const state=codec.open(envelope);check(!ledgerObserverFailed,'ledger_observer');return {revision:state.revision,signingStartedWrites,rows:state.operations.map(row=>({operation32:row.id32,kind:row.kind,phase:row.phase,planDigest32:row.planDigest32,purpose:row.purpose??null,recipient:row.plan.recipient,feeRate:row.plan.feeRate,maxFee:row.plan.maxFee,transaction32:row.signed?.txid??null,wireDigest32:row.signed?.wireDigest32??null,attempts:row.signed?.attempts.map(a=>({id32:a.id32,state:a.state,wireDigest32:a.wireDigest32}))??[]}))}}
 export async function cancelOwner(){phase='follower_cancel';const {walletKeystore}=await import('../../extension/src/popup/singletons');await walletKeystore.lock();return {canceled:true}}
 export async function closeRole(){
- phase='closing';const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close(),maker?.close()]);let failed=false,primary:unknown;
+ phase='closing';const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close(),maker?.close(),coldManager?.close()]);let failed=false,primary:unknown;
  for(const result of pending)if(result.status==='rejected'&&!failed){failed=true;primary=result.reason}
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
  try{await walletKeystore.lock()}catch(error){if(!failed){failed=true;primary=error}}
  password='';try{restoreLedgerObserver?.()}catch(error){if(!failed){failed=true;primary=error}}
- if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker),nativeCloses,nativeFrees};
+ if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker||coldManager),nativeCloses,nativeFrees};
 }
 
 
@@ -153,3 +155,63 @@ export async function ledgerEnvelopeFacts(){check(!!wowNamespace,'ledger_namespa
 }
 
 export async function retireRole(){heldWatch?.restore();return closeRole()}
+
+
+/** Exact public C1 bytes, never a separately generated deposit. */
+export async function leaderExactWowSource(transaction:number[],ring=false){
+ check(role==='leader'&&!!nativeCase&&transaction.length>0&&transaction.length<=1000000,'exact_wow_source');
+ const raw=new Uint8Array(transaction);const evidence=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureWowTransactionEvidence(raw,ring)));
+ check(evidence.transaction_blob===bytesToHex(raw),'exact_wow_source_wire');await control({wow:evidence});return {transaction32:evidence.transaction};
+}
+export async function leaderObserveDeposit(transaction:string){phase='leader_observe_wow';await resumeMaker();await approved(settlement!.observeWowDeposit(transaction),'settlement-approve');return {observed:true};}
+export async function leaderRelease(){phase='leader_release_msg5';await resumeMaker();const raw=await approved(settlement!.releaseMsg5(),'settlement-approve');const metadata=JSON.parse(raw);check(metadata.effects?.some((effect:{kind:string;state:string})=>effect.kind==='msg5'&&effect.state==='submitted'),'msg5_not_submitted');return {released:true};}
+export async function followerObserveDeposit(){phase='follower_observe_wow';const result=await follower!.observeDeposit();return {metadata:result.metadata};}
+export async function followerRejectBadRelease(valid:number[]){
+ phase='follower_bad_release';const event=JSON.parse(new TextDecoder().decode(new Uint8Array(valid)));check(typeof event.sig==='string'&&/^[0-9a-f]{128}$/.test(event.sig),'bad_release_source');
+ event.sig=(event.sig[0]==='0'?'1':'0')+event.sig.slice(1);const bad=new TextEncoder().encode(JSON.stringify(event));
+ let refused=false;try{await approved(follower!.prepareClaim(bad));}catch{refused=true;}finally{bad.fill(0);}
+ check(refused,'bad_release_accepted');await follower!.close();return {refused:true};
+}
+export async function followerClaim(valid:number[]){phase='follower_claim_prepare';const prepared=await approved(follower!.prepareClaim(new Uint8Array(valid)));phase='follower_claim_dispatch';const dispatched=await approved(follower!.dispatchClaim());check(dispatched.effect?.kind==='claim','claim_effect_missing');return {prepared:prepared.metadata,dispatched};}
+export async function leaderClaimSource(claim:number[],transaction:number[]){
+ phase='leader_claim_source';check(!!nativeCase&&claim.length>0&&claim.length<=100000,'claim_source');
+ const ltc=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(155n,new Uint8Array(),new Uint8Array(claim))));await control({ltc});
+ await leaderExactWowSource(transaction,true);return {installed:true};
+}
+export async function leaderRedeem(){phase='leader_wow_redeem';await resumeMaker();await approved(settlement!.prepareWowSweep(),'settlement-approve');
+ const raw=await approved(settlement!.publishRecovery('wow-sweep'),'settlement-approve'),metadata=JSON.parse(raw);
+ const effect=metadata.effects?.find((row:{kind:string})=>row.kind==='wow-sweep');check(effect&&effect.state==='submitted','wow_redemption_missing');return {effect};
+}
+/** Ciphertext-only observation excludes fence retirement, plaintext and private keys. */
+export async function protocolCiphertextFacts(){
+ const {PROTOCOL_DB}=await import('../../core/src/swaps/basicswap/protocol-indexeddb');
+ return new Promise<{rows:string[]}>((yes,no)=>{const request=indexedDB.open(PROTOCOL_DB,1);request.onerror=()=>no(new Error('protocol_observation_open'));request.onupgradeneeded=()=>request.transaction?.abort();
+ request.onsuccess=()=>{const db=request.result,tx=db.transaction('records'),get=tx.objectStore('records').getAll();tx.oncomplete=()=>{try{check(get.result.every((value:unknown)=>value instanceof Uint8Array),'protocol_observation_rows');yes({rows:get.result.map((value:Uint8Array)=>bytesToHex(sha256(value))).sort()});}catch(error){no(error)}finally{db.close()}};tx.onabort=()=>{db.close();no(new Error('protocol_observation_read'))};};});
+}
+export async function initializeColdFollower(input:{password:string;epoch:number}){
+ check(!wallet&&/^[0-9a-f]{64}$/.test(input.password)&&Number.isSafeInteger(input.epoch),'cold_initialize_arguments');role='follower';password=input.password;epoch=input.epoch;memoryChrome();
+ const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());
+ const {walletKeystore,storage}=await import('../../extension/src/popup/singletons');wallet=await walletKeystore.unlock(password);wallet.sessionExpiresAtMs=(epoch+3600)*1000;
+ const {readBackendConfig,applyBackendConfig}=await import('../../core/src/api/backend-config');const saved=await readBackendConfig(storage);check(!!saved,'cold_backend_missing');applyBackendConfig(saved!);
+ const {chainProviders}=await import('../../core/src/chain/registry'),{SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));
+ const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');await ensureSessionSecrets(wallet);
+ const {loadProduct}=await import('@smirk/internal/native-swap-product-config');const native=await loadProduct();observeCleanup([native.PlatformFollowerRecovery]);
+ const {NativeSwapSession}=await import('../../extension/src/popup/native-swap-session');coldManager=new NativeSwapSession(wallet);
+ const file=document.createElement('input');file.type='file';file.id='qualification-cold-file';file.addEventListener('change',()=>{const selected=file.files?.[0];check(!!selected&&!coldOpening,'cold_file_selection');phase='cold_file_open';coldOpening=coldManager!.openFollowerRecoveryFile(selected!,qualificationLife.signal);void coldOpening.catch(()=>{});});document.body.append(file);
+ phase='cold_initialized';return {initialized:true};
+}
+export async function coldOpenComplete(){check(!!coldOpening,'cold_file_missing');await coldOpening;const view=coldManager!.view();check(!!view.followerRecovery&&!view.taker&&!view.maker,'cold_recovery_owner');phase='cold_file_opened';return {metadata:view.followerRecovery!.metadata};}
+export async function coldPrepareClaim(valid:number[]){
+ phase='cold_claim_prepare';const text=new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(valid));let view=coldManager!.view();coldManager!.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision});view=coldManager!.view();
+ const digest32=bytesToHex(sha256(new TextEncoder().encode(text)));check(view.followerRecovery?.messages.some(row=>row.digest32===digest32),'cold_release_staging');
+ await approved(coldManager!.requestFollowerRecovery('prepare-claim',{scopeKey:view.scopeKey,revision:view.revision},digest32),'native-recovery-confirm');return {metadata:coldManager!.view().followerRecovery!.metadata};
+}
+export async function coldDispatchClaim(){phase='cold_claim_dispatch';const view=coldManager!.view();await approved(coldManager!.requestFollowerRecovery('dispatch-claim',{scopeKey:view.scopeKey,revision:view.revision}),'native-recovery-confirm');const result=coldManager!.view().followerRecovery!;check(result.effect?.kind==='claim','cold_claim_effect');return {metadata:result.metadata,effect:result.effect};}
+export async function coldRejectFunding(){check(!!coldManager,'cold_owner_missing');let refused=false;const view=coldManager!.view();try{await coldManager!.takeOffer('0'.repeat(64),'1',{scopeKey:view.scopeKey,revision:view.revision});}catch{refused=true;}check(refused,'cold_funding_reopened');return {refused:true};}
+export async function rejectRepeatClaim(cold:boolean){
+ phase='follower_repeat_claim';let refused=false;
+ try{if(cold){const view=coldManager!.view();await approved(coldManager!.requestFollowerRecovery('dispatch-claim',{scopeKey:view.scopeKey,revision:view.revision}),'native-recovery-confirm');}else await approved(follower!.dispatchClaim());}catch{refused=true;}
+ check(refused,'claim_dispatch_repeated');return {refused:true};
+}
+
+export async function leaderRepeatSweep(){phase='leader_repeat_sweep';await resumeMaker();let refused=false;try{await approved(settlement!.publishRecovery('wow-sweep'),'settlement-approve');}catch{refused=true;}return {refused};}

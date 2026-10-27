@@ -178,3 +178,31 @@ test('runtime popup modules load after the fixture platform has been installed',
  const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  for(const statement of tree.statements)if(ts.isImportDeclaration(statement)&&!statement.importClause?.isTypeOnly){const path=statement.moduleSpecifier.text;assert.ok(!path.includes('/extension/src/popup/'),'A runtime popup import constructs platform custody before initialization.');}
 });
+
+test('the fixed economic workload admits actual recovery and exact public-deposit fixture exports',async()=>{
+ const {admitEconomicExports,ECONOMIC_CASES}=await import('./basicswap-native-follower-wallet.mjs');
+ assert.ok(ECONOMIC_CASES.includes('follower-economic-live'));assert.ok(ECONOMIC_CASES.includes('follower-economic-cold'));assert.ok(Object.isFrozen(ECONOMIC_CASES));
+ const product=['platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim','platformfollowerrecovery_dispatchPreparedRecovery'];
+ const fixture=['platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_releaseCachedMsg5','platformleadersettlement_observeClaimAndPrepareWowSweep','platformleadersettlement_dispatchPreparedRecovery'];
+ assert.doesNotThrow(()=>admitEconomicExports(product,fixture));for(const name of product)assert.throws(()=>admitEconomicExports(product.filter(value=>value!==name),fixture));for(const name of fixture)assert.throws(()=>admitEconomicExports(product,fixture.filter(value=>value!==name)));
+});
+test('the actual exact-deposit installer preserves public wire bytes and refuses a substituted source before control',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='leaderExactWowSource');assert.ok(node);
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function');const {bytesToHex}=require('@noble/hashes/utils');
+ const wire=new Uint8Array([8,6,7,5,3,0,9]),events=[];let substitute=false;
+ // Inject the closed public model without installing a product selector.
+ const actual=new Function('check','bytesToHex','control','events','substitute',`let role='leader',nativeCase={fixtureWowTransactionEvidence(raw,ring){events.push({raw:[...raw],ring});return new TextEncoder().encode(JSON.stringify({transaction:'1'.repeat(64),transaction_blob:substitute()?'00':bytesToHex(raw)}));}};${js};return leaderExactWowSource;`)((value)=>assert.ok(value),bytesToHex,async value=>events.push({control:value}),events,()=>substitute);
+ assert.equal((await actual([...wire],true)).transaction32,'1'.repeat(64));assert.deepEqual(events[0],{raw:[...wire],ring:true});assert.equal(events[1].control.wow.transaction_blob,bytesToHex(wire));substitute=true;await assert.rejects(actual([...wire]));assert.equal(events.filter(row=>row.control).length,1);
+});
+test('the bad-release owner exercises actual native preparation, requires rejection and closes the old owner',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='followerRejectBadRelease');assert.ok(node);
+ const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function');let supplied,closed=0;
+ const valid={id:'2'.repeat(64),sig:'3'.repeat(128)},follower={async prepareClaim(raw){supplied=JSON.parse(new TextDecoder().decode(raw));throw Error('Native authentication refused');},async close(){closed++;}};
+ const invoke=new Function('follower','approved','check',`let phase;${js};return followerRejectBadRelease;`)(follower,async value=>value,value=>assert.ok(value));
+ assert.deepEqual(await invoke([...new TextEncoder().encode(JSON.stringify(valid))]),{refused:true});assert.equal(supplied.id,valid.id);assert.notEqual(supplied.sig,valid.sig);assert.equal(closed,1);
+ follower.prepareClaim=async()=>{};await assert.rejects(invoke([...new TextEncoder().encode(JSON.stringify(valid))]));
+});
+test('economic evidence admits only the selected same-origin WOW route and rejects foreign sources',()=>{
+ const origin='http://127.0.0.1:9000';assert.equal(allowedRequest(origin+'/api/v1/wallet/lws/wow_evidence',origin),true);
+ assert.equal(allowedRequest('https://outside.invalid/api/v1/wallet/lws/wow_evidence',origin),false);
+});
