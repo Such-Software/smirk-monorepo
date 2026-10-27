@@ -206,3 +206,9 @@ test('economic evidence admits only the selected same-origin WOW route and rejec
  const origin='http://127.0.0.1:9000';assert.equal(allowedRequest(origin+'/api/v1/wallet/lws/wow_evidence',origin),true);
  assert.equal(allowedRequest('https://outside.invalid/api/v1/wallet/lws/wow_evidence',origin),false);
 });
+
+test('refused duplicate economic POSTs remain counted in the actual arrival owner',async()=>{
+ const {recordEconomicArrival}=await import('./basicswap-native-follower-wallet.mjs');
+ for(const [kind,key]of [['claim','claimPosts'],['wow-sweep','wowSweepPosts']]){const state={claimPosts:0,wowSweepPosts:0};recordEconomicArrival(state,kind);assert.equal(state[key],1);assert.throws(()=>recordEconomicArrival(state,kind));assert.equal(state[key],2);}
+ const state={claimPosts:0,wowSweepPosts:0};assert.throws(()=>recordEconomicArrival(state,'fund-wow'));assert.equal(state.claimPosts,0);assert.equal(state.wowSweepPosts,0);
+});
