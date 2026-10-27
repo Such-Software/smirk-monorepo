@@ -10,9 +10,13 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage } from '../..
 import { api } from '../../api';
 import { writeBackendConfig } from '../../api/backend-config';
 import { chainProviders } from '../../chain/registry';
+import { createWalletLwsMethods } from '../../api/wallet-lws';
+import { canonicalJson } from '../../state/session-state';
+import { hexToBytes } from '@noble/hashes/utils';
 import { SmirkLwsProvider } from '../../chain/smirk-backend';
 import { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, WalletWowSpendGate, assertDistinctWowSweepSource, assertWowSpendAdmission, wowLedgerLatchKey } from '../wow-spend-ledger';
 import { validateWowSpendPlan, wowSpendPlanDigest, WOW_SPEND_ALGORITHM32, wowSpendPreparationDigest, validateWowLedgerSnapshot, wowLedgerDigest, wowLedgerNamespace, WowLedgerRefusal,
+  appendWowBroadcastIntent, settleWowBroadcastIntent, assertWowBroadcastTransition, validateWowNativeSummary, wowWalletPublicIdentity,
   type WalletWowLedgerSnapshot, type WowSpendPlan, type WowSpendRecord } from '../wow-spend-ledger-record';
 
 const h = (label: string): string => wowLedgerDigest(new TextEncoder().encode(label));
@@ -307,6 +311,7 @@ test('new ordinary producers stay closed before plan getters, custody extraction
     try {
       for (const action of [() => gate.reserveOrdinary(admission, inaccessiblePlan), () => gate.resumeOrdinary(admission, h('operation')),
         () => gate.prepareAndSignExact(admission, ref), () => gate.releaseBeforePreparation(admission, ref),
+        () => gate.broadcastSignedOnce(admission, ref), () => gate.reconcileSignedAttempt(admission, ref),
         () => gate.reserveOrdinary({ ...admission }, inaccessiblePlan)])
         assert.throws(action, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_source_closed');
       assert.equal(observed, false); assert.equal(env.held(), 2);
@@ -483,4 +488,146 @@ test('C1 own compiled canonical guard projection is finite and does not inspect 
     new Canonical('PRIVATE_CANARY'),new Canonical('database_read:PRIVATE_CANARY'),new Proxy({}, {getPrototypeOf(){throw new Error('PRIVATE_CANARY');}}),undefined,false,null];
   for(const error of unknown)assert.deepEqual(compiled.wowOrdinaryLedgerQualificationFailure(error),{cause:'qualification_failed'});
   assert.equal(invoked,false);
+});
+
+
+const broadcastDeferred = () => { let resolve!: (value?: never) => void; const promise = new Promise<void>(yes => { resolve = yes; }); return { promise, resolve }; };
+async function cachedBroadcastModel() {
+  const base = record(), digest = h('signed public wire');
+  let row = { ...base, phase: 'Signed', signed: { wireHex: 'abcd', txid: h('local txid'), wireDigest32: digest, preparationDigest32: h('recipe'), attempts: [] }, observation: null } as unknown as WowSpendRecord;
+  const ref = {}, state = { revision: 1 }, controller = new AbortController(), events: string[] = []; let current = true;
+  const session = { snapshot: state, provider: {}, signal: controller.signal, deadline: Date.now() + 30000, monotonicDeadline: performance.now() + 30000,
+    tasks: new Set<Promise<void>>(), current() { if (!current) throw new WowLedgerRefusal('admission_revoked'); },
+    authority(revision: number) { return { ...base.authorityHistory[0]!, reservationRevision: revision }; },
+    broadcast: async function(wire: string, options: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number }) {
+      assert.equal(this, session.provider); assert.equal(wire, row.signed!.wireHex); options.assertCurrent();
+      assert.ok(options.timeoutMs > 0 && options.timeoutMs <= 10000); assert.equal(options.maxResponseBytes, 4096);
+      events.push('post'); return { data: { success: true, status: 'OK' } };
+    } };
+  const persist = async (_session: unknown, next: WowSpendRecord) => { assertWowBroadcastTransition(row, next); row = next; state.revision++; events.push(next.signed!.attempts.at(-1)!.state); };
+  const dependencies = { operationRow: (_session: unknown, value: unknown) => { assert.equal(value, ref); return row; }, validateCachedSigned: () => { events.push('validate'); },
+    appendWowBroadcastIntent, settleWowBroadcastIntent, randomId: () => h('fixed attempt'), persistOperationRow: persist,
+    fail: (cause: string) => { throw new WowLedgerRefusal(cause); }, signedBroadcastSummary: await c1Private('signedBroadcastSummary', { fail: (cause: string) => { throw new WowLedgerRefusal(cause); } }) };
+  return { session, ref, events, dependencies, row: () => row, revoke: () => { current = false; controller.abort(); } };
+}
+test('actual cached broadcast body waits durable intent, submits only exact wire once and cannot retry', async () => {
+  const f = await cachedBroadcastModel(), barrier = broadcastDeferred(), real = f.dependencies.persistOperationRow;
+  const run = await c1Private('broadcastCachedSigned', { ...f.dependencies, persistOperationRow: async (...args: Parameters<typeof real>) => { await barrier.promise; return real(...args); } });
+  const pending = run(f.session, f.ref) as Promise<{ state: string }>; await new Promise(yes => setImmediate(yes));
+  assert.deepEqual(f.events, ['validate']); barrier.resolve(); const result = await pending;
+  assert.equal(result.state, 'submitted'); assert.deepEqual(f.events, ['validate', 'intent', 'post', 'submitted']);
+  await assert.rejects(run(f.session, f.ref) as Promise<unknown>); assert.equal(f.events.filter(e => e === 'post').length, 1);
+});
+test('actual cached broadcast treats noncanonical acknowledgements as unknown and retains intent on post failure', async () => {
+  for (const response of [{ data: { success: true, status: 'MAYBE' } }, { data: { success: false, status: 'OK' } }, { error: 'synthetic failure', data: { success: true, status: 'OK' } }, {}]) {
+    const f = await cachedBroadcastModel(); f.session.broadcast = async () => response as never;
+    const run = await c1Private('broadcastCachedSigned', f.dependencies), out = await run(f.session, f.ref) as { state: string };
+    assert.equal(out.state, 'unknown'); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'unknown');
+  }
+  for (const primary of [undefined, false, new WowLedgerRefusal('synthetic transport')]) {
+    const f = await cachedBroadcastModel(); f.session.broadcast = async () => { throw primary; };
+    const run = await c1Private('broadcastCachedSigned', f.dependencies); let caught = false;
+    try { await run(f.session, f.ref); } catch (error) { caught = true; assert.equal(error, primary); }
+    assert.ok(caught); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
+  }
+});
+test('actual broadcast retains transport terminal and first primary with independent cleanup failure', async () => {
+  const f = await cachedBroadcastModel(), terminal = broadcastDeferred(), primary = Object.freeze({ source: 'synthetic' }), cleanup = false;
+  f.session.broadcast = async (_wire, options) => { (options as unknown as { trackTerminal(value: Promise<void>): void }).trackTerminal(terminal.promise); throw primary; };
+  const rejected = terminal.promise.then(() => { throw cleanup; });
+  f.session.broadcast = async (_wire, options) => { (options as unknown as { trackTerminal(value: Promise<void>): void }).trackTerminal(rejected); throw primary; };
+  const run = await c1Private('broadcastCachedSigned', f.dependencies); let settled = false;
+  const pending = (run(f.session, f.ref) as Promise<unknown>).finally(() => { settled = true; });
+  await new Promise(yes => setImmediate(yes)); assert.equal(settled, false); assert.equal(f.session.tasks.size, 1);
+  terminal.resolve(); await assert.rejects(pending, error => { assert.ok(error instanceof AggregateError); assert.deepEqual(error.errors, [primary, cleanup]); return true; });
+  assert.equal(f.session.tasks.size, 0); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
+});
+test('revocation before dispatch and post-ack persistence failure never expose durable submitted', async () => {
+  const f = await cachedBroadcastModel(), real = f.dependencies.persistOperationRow;
+  const run = await c1Private('broadcastCachedSigned', { ...f.dependencies, persistOperationRow: async (...args: Parameters<typeof real>) => { await real(...args); f.revoke(); } });
+  await assert.rejects(run(f.session, f.ref) as Promise<unknown>); assert.ok(!f.events.includes('post')); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'intent');
+  const g = await cachedBroadcastModel(), persist = g.dependencies.persistOperationRow;
+  const run2 = await c1Private('broadcastCachedSigned', { ...g.dependencies, persistOperationRow: async (_session: unknown, next: WowSpendRecord) => {
+    if (next.signed!.attempts.at(-1)!.state === 'submitted') throw new WowLedgerRefusal('database_write_unknown'); return persist(_session, next);
+  } });
+  await assert.rejects(run2(g.session, g.ref) as Promise<unknown>); assert.equal(g.events.filter(e => e === 'post').length, 1); assert.equal(g.row().signed!.attempts.at(-1)!.state, 'intent');
+});
+
+
+test('actual reconcile body converges recovered intent locally and never calls transport', async () => {
+  const f = await cachedBroadcastModel(), terminal = new Error('synthetic lost acknowledgement');
+  f.session.broadcast = async () => { throw terminal; };
+  const send = await c1Private('broadcastCachedSigned', f.dependencies); await assert.rejects(send(f.session, f.ref) as Promise<unknown>, error => error === terminal);
+  f.session.broadcast = async () => { throw new Error('reconcile must not send'); };
+  const reconcile = await c1Private('reconcileCachedSigned', f.dependencies);
+  const first = await reconcile(f.session, f.ref), events = [...f.events], second = await reconcile(f.session, f.ref);
+  assert.deepEqual(first, second); assert.deepEqual(f.events, [...events, 'validate']); assert.equal(f.row().signed!.attempts.at(-1)!.state, 'unknown');
+});
+test('actual queue serializes cached send, close retains it and a failed task never joins its own close', async () => {
+  const f = await cachedBroadcastModel(), response = broadcastDeferred(); let closed = false, retired = false;
+  const owner = Object.assign(f.session, { busy: false, poisoned: false, admission: { close() { closed = true; return Promise.resolve().then(async () => { await Promise.allSettled([...f.session.tasks]); retired = true; }); } } });
+  const queue = await c1Private('queueOperation', { WowLedgerRefusal }), send = await c1Private('broadcastCachedSigned', f.dependencies);
+  f.session.broadcast = async () => { await response.promise; throw false; };
+  const pending = queue(owner, () => send(owner, f.ref)) as Promise<unknown>; await new Promise(yes => setImmediate(yes));
+  await assert.rejects(queue(owner, () => { throw new Error('concurrent call'); }) as Promise<unknown>); assert.equal(retired, false);
+  response.resolve(); let caught = false;try { await pending; } catch (error) { caught = true; assert.equal(error, false); }
+  assert.ok(caught); await new Promise(yes => setImmediate(yes)); assert.equal(closed, true); assert.equal(retired, true); assert.equal(owner.tasks.size, 0);
+});
+test('actual provider and submit normalizer use only retained wire and fixed bounded options', async () => {
+  const f = await cachedBroadcastModel(), calls: Array<{ endpoint: string; body: unknown }> = [];
+  const client = { getWalletApiStyle: () => 'namespaced', async request(endpoint: string, init: { body: string; boundedRead: { assertCurrent(): void; timeoutMs: number; maxResponseBytes: number } }) {
+    const read=init.boundedRead;read.assertCurrent();assert.ok(read.timeoutMs <= 10000);assert.equal(read.maxResponseBytes,4096);calls.push({endpoint,body:JSON.parse(init.body)});return {data:{ok:true}};
+  } };
+  const methods = createWalletLwsMethods(client as never), provider = new SmirkLwsProvider('wow', { submitLwsTx: methods.submitLwsTx } as never);
+  f.session.provider = provider;f.session.broadcast = provider.broadcast;
+  const run = await c1Private('broadcastCachedSigned', f.dependencies), result = await run(f.session,f.ref) as {state:string};
+  assert.equal(result.state,'submitted');assert.equal(calls.length,1);assert.deepEqual(calls[0]!.body,{asset:'wow',tx_hex:'abcd'});
+  assert.ok(!JSON.stringify(result).includes('abcd'));assert.equal(f.row().signed!.attempts.length,1);
+});
+test('cached native validation uses fixed complete summaries without prepare or signing and wipes temporary buffers', async () => {
+  const base = record(), recipe = new TextEncoder().encode('public dummy recipe'), wire = new TextEncoder().encode('public dummy wire');
+  const state = snapshot([base]), summary = { schema:1, algorithm32:base.plan.algorithm32, namespace32:state.namespace,genesis32:state.genesis,operation32:base.id32,
+    planDigest32:base.planDigest32,walletPublicIdentity32:wowWalletPublicIdentity(base.plan),completeContext32:h('context'),preparationDigest32:wowSpendPreparationDigest(recipe),unsignedDigest32:h('unsigned'),fee:'500',keyImages32:[base.plan.inputs[0]!.keyImage32] };
+  const preparation = {algorithm32:summary.algorithm32,completeContext32:summary.completeContext32,digest32:summary.preparationDigest32,recipeHex:Buffer.from(recipe).toString('hex'),feeAtoms:summary.fee,keyImages:summary.keyImages32,unsignedDigest32:summary.unsignedDigest32};
+  const row:WowSpendRecord = {...base,phase:'Signed',preparation,signed:{wireHex:Buffer.from(wire).toString('hex'),txid:h('txid'),wireDigest32:wowLedgerDigest(wire),preparationDigest32:preparation.digest32,attempts:[]}};
+  for(const changed of [null,'txid32','wireDigest32','fee','completeContext32']){
+    const calls:string[]=[],buffers:Uint8Array[]=[];
+    const validate=await c1Private('validateCachedSigned',{hexToBytes,validateWowNativeSummary,
+      fail:(cause:string)=>{throw new WowLedgerRefusal(cause);},nativeOperation:(_session:unknown,kind:string,_row:unknown,raw:Uint8Array,signed?:Uint8Array)=>{
+        calls.push(kind);buffers.push(raw);if(signed)buffers.push(signed);const data=kind==='validate-signed'?{...summary,txid32:row.signed!.txid,wireDigest32:row.signed!.wireDigest32}:{...summary};
+        if(changed&&kind==='validate-signed')Reflect.set(data,changed,changed==='fee'?'501':h('changed'));return JSON.stringify(data);
+      }});
+    const invoke=()=>validate({snapshot:{...state,operations:[row]},current(){}},row);
+    if(changed)assert.throws(invoke);else invoke();
+    assert.deepEqual(calls,['validate-preparation','validate-signed']);assert.ok(buffers.every(value=>value.every(byte=>byte===0)));
+  }
+});
+
+
+test('actual intent persistence body holds POST behind both CAS and exact readback', async () => {
+  const f = await cachedBroadcastModel(), cas = broadcastDeferred(), readback = broadcastDeferred();let candidate: unknown;
+  const owner = Object.assign(f.session, { wallet: {}, codec: { namespace:h('namespace'), seal:(value:unknown)=>structuredClone(value),open:(value:unknown)=>structuredClone(value) },
+    envelope: {original:true},excluded:new Set<string>(),database:{async compareReplace(_namespace:unknown,_old:unknown,next:unknown){f.events.push('cas');await cas.promise;candidate=next;},async read(){f.events.push('readback');await readback.promise;return candidate;}} });
+  // Storage-event model only: real persistence control flow, synthetic codec and database.
+  owner.snapshot=Object.assign(owner.snapshot,{operations:[f.row()]});
+  const persist=await c1Private('persistOperationSnapshot',{validateWowLedgerSnapshot:(value:unknown)=>value,assertWowBroadcastTransition,
+    qualificationWallets:new WeakMap(),qualificationBoundary:()=>{},equalEnvelope:(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b),canonicalJson,
+    fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
+  const actualPersistRow=await c1Private('persistOperationRow',{persistOperationSnapshot:persist});
+  const run=await c1Private('broadcastCachedSigned',{...f.dependencies,operationRow:()=>owner.snapshot.operations[0],persistOperationRow:actualPersistRow});
+  const pending=run(owner,f.ref) as Promise<unknown>;await new Promise(yes=>setImmediate(yes));assert.ok(f.events.includes('cas'));assert.ok(!f.events.includes('post'));
+  cas.resolve();await new Promise(yes=>setImmediate(yes));assert.ok(f.events.includes('readback'));assert.ok(!f.events.includes('post'));
+  readback.resolve();await pending;assert.equal(f.events.filter(e=>e==='post').length,1);
+});
+
+
+test('fixed broadcast timeout clamps original lifetime and unqualified flat acknowledgement remains unknown', async () => {
+  const f = await cachedBroadcastModel(); f.session.deadline=Date.now()+30000;f.session.monotonicDeadline=performance.now()+250;
+  f.session.broadcast=async (_wire,options)=>{assert.ok(options.timeoutMs>0&&options.timeoutMs<=250);return {data:{success:true,status:'OK'}};};
+  const send=await c1Private('broadcastCachedSigned',f.dependencies);await send(f.session,f.ref);
+  const g=await cachedBroadcastModel();g.session.deadline=Date.now()-1;
+  const expired=await c1Private('broadcastCachedSigned',g.dependencies);await assert.rejects(expired(g.session,g.ref) as Promise<unknown>);assert.ok(!g.events.includes('post'));
+  const flat=await cachedBroadcastModel(),authority=flat.session.authority;
+  flat.session.authority=(revision:number)=>({...authority(revision),dialect:'flat' as never});
+  const unqualified=await c1Private('broadcastCachedSigned',flat.dependencies);const result=await unqualified(flat.session,flat.ref) as {state:string};assert.equal(result.state,'unknown');
 });

@@ -195,6 +195,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
         return { id32: hash(a.id32), wireDigest32: hash(a.wireDigest32), authority: authority(a.authority, revision), state: a.state as WowBroadcastAttempt['state'] };
       });
       if (new Set(attempts.map(attempt => attempt.id32)).size !== attempts.length) return wowLedgerFail('duplicate_attempt');
+      if (attempts.some(attempt => !history.some(item => canonicalJson(item) === canonicalJson(attempt.authority)))) return wowLedgerFail('attempt_authority');
       signed = { wireHex, txid: hash(s.txid), wireDigest32: hash(s.wireDigest32), preparationDigest32: preparation.digest32, attempts };
     }
     const prepared = ['Prepared', 'SigningStarted', 'Signed'].includes(row.phase);
@@ -284,4 +285,36 @@ export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPha
   if (phase === 'Prepared' ? !preparation || row.preparation !== null : preparation !== row.preparation) return wowLedgerFail('preparation_transition');
   if (phase === 'Signed' ? !signed || row.signed !== null : signed !== row.signed) return wowLedgerFail('signed_transition');
   return { ...row, phase, preparation, signed };
+}
+
+
+/** Exact Signed bytes and immutable attempt prefixes survive every later ledger revision. */
+export function assertWowBroadcastTransition(before: WowSpendRecord, after: WowSpendRecord): void {
+  const previous = before.signed, next = after.signed;
+  if (!previous) { if (next?.attempts.length) wowLedgerFail('attempt_transition'); return; }
+  if (!next || canonicalJson({ ...previous, attempts: [] }) !== canonicalJson({ ...next, attempts: [] })) return wowLedgerFail('signed_transition');
+  if (canonicalJson(after.authorityHistory.slice(0, before.authorityHistory.length)) !== canonicalJson(before.authorityHistory)) return wowLedgerFail('attempt_authority');
+  const old = previous.attempts, rows = next.attempts;
+  if (rows.length < old.length || rows.length > old.length + 1 || rows.length > old.length && old.length !== 0) return wowLedgerFail('attempt_transition');
+  for (let index = 0; index < old.length; index++) {
+    const a = old[index]!, b = rows[index]!;
+    if (canonicalJson({ ...a, state: 'intent' }) !== canonicalJson({ ...b, state: 'intent' })
+      || a.state !== b.state && (a.state !== 'intent' || !['submitted', 'unknown'].includes(b.state))) return wowLedgerFail('attempt_transition');
+  }
+  if (rows.length > old.length && rows.at(-1)!.state !== 'intent') return wowLedgerFail('attempt_transition');
+}
+export function appendWowBroadcastIntent(row: WowSpendRecord, attempt: WowBroadcastAttempt): WowSpendRecord {
+  if (row.phase !== 'Signed' || !row.signed || row.signed.attempts.length || attempt.state !== 'intent'
+    || attempt.wireDigest32 !== row.signed.wireDigest32
+    || canonicalJson(row.authorityHistory.at(-1)) !== canonicalJson(attempt.authority)) return wowLedgerFail('attempt_binding');
+  hash(attempt.id32);
+  const next = { ...row, signed: { ...row.signed, attempts: [attempt] } };
+  assertWowBroadcastTransition(row, next); return next;
+}
+export function settleWowBroadcastIntent(row: WowSpendRecord, id32: string, state: 'submitted' | 'unknown'): WowSpendRecord {
+  if (row.phase !== 'Signed' || !row.signed || !['submitted', 'unknown'].includes(state)) return wowLedgerFail('attempt_binding');
+  const attempt = row.signed.attempts.at(-1);
+  if (!attempt || attempt.id32 !== id32) return wowLedgerFail('attempt_binding');
+  const next = { ...row, signed: { ...row.signed, attempts: [...row.signed.attempts.slice(0, -1), { ...attempt, state }] } };
+  assertWowBroadcastTransition(row, next); return next;
 }

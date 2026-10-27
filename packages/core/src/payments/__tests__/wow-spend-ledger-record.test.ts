@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
 import { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowLedgerNamespace, wowSpendPlanDigest, wowSpendPreparationDigest,
-  wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
+  assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
   type WowSpendPlan, type WowSpendRecord, type WalletWowLedgerSnapshot } from '../wow-spend-ledger-record';
 const bytes = (value: string) => new TextEncoder().encode(value), h = (value: string) => wowLedgerDigest(bytes(value));
 function fixture() {
@@ -75,4 +75,35 @@ test('full preparation survives SigningStarted and Signed; terminal states canno
   assert.throws(() => transitionWowSpendRecord(signing, 'Signed', { ...prep, completeContext32: h('changed context') }, signed.signed));
   const saved = { ...snapshot, operations: [prepared] };
   assert.throws(() => validateWowNativeSummary(JSON.stringify({ ...summary, completeContext32: h('changed') }), saved, prepared, recipe));
+});
+
+
+function broadcastRecord() {
+  const f = fixture(), prep = { algorithm32: f.summary.algorithm32, completeContext32: f.summary.completeContext32,
+    digest32: f.summary.preparationDigest32, recipeHex: Buffer.from(f.recipe).toString('hex'), feeAtoms: f.summary.fee,
+    keyImages: f.summary.keyImages32, unsignedDigest32: f.summary.unsignedDigest32 };
+  const row: WowSpendRecord = { ...f.row, phase: 'Signed', preparation: prep,
+    signed: { wireHex: Buffer.from(f.wire).toString('hex'), txid: h('public txid'), wireDigest32: wowLedgerDigest(f.wire), preparationDigest32: prep.digest32, attempts: [] } };
+  const attempt = { id32: h('attempt'), wireDigest32: row.signed!.wireDigest32, authority: row.authorityHistory[0]!, state: 'intent' as const };
+  return { ...f, row, attempt };
+}
+test('broadcast intent belongs to exact cached wire and retained authority; terminal attempts cannot rearm', () => {
+  const { row, attempt, snapshot } = broadcastRecord(), intent = appendWowBroadcastIntent(row, attempt);
+  assertWowBroadcastTransition(row, intent);
+  assert.equal(validateWowLedgerSnapshot({ ...snapshot, operations: [intent] }, snapshot.namespace).operations[0]!.signed!.attempts[0]!.state, 'intent');
+  for (const changed of [{ ...attempt, wireDigest32: h('other wire') }, { ...attempt, authority: { ...attempt.authority, fence: h('other fence') } }, { ...attempt, state: 'submitted' as const }])
+    assert.throws(() => appendWowBroadcastIntent(row, changed));
+  for (const state of ['submitted', 'unknown'] as const) {
+    const terminal = settleWowBroadcastIntent(intent, attempt.id32, state); assertWowBroadcastTransition(intent, terminal);
+    assert.deepEqual(settleWowBroadcastIntent(terminal, attempt.id32, state), terminal);
+    assert.throws(() => settleWowBroadcastIntent(terminal, attempt.id32, state === 'submitted' ? 'unknown' : 'submitted'));
+    assert.throws(() => appendWowBroadcastIntent(terminal, { ...attempt, id32: h('retry') }));
+    for (const changed of [{ ...terminal, signed: { ...terminal.signed!, attempts: [] } },
+      { ...terminal, signed: { ...terminal.signed!, attempts: [{ ...attempt, state: 'intent' as const }] } },
+      { ...terminal, signed: { ...terminal.signed!, wireHex: '00' } },
+      { ...terminal, signed: { ...terminal.signed!, attempts: [{ ...terminal.signed!.attempts[0]!, id32: h('replacement') }] } }])
+      assert.throws(() => assertWowBroadcastTransition(terminal, changed));
+  }
+  const foreign = { ...intent, signed: { ...intent.signed!, attempts: [{ ...attempt, authority: { ...attempt.authority, session32: h('foreign') } }] } };
+  assert.throws(() => validateWowLedgerSnapshot({ ...snapshot, operations: [foreign] }, snapshot.namespace));
 });
