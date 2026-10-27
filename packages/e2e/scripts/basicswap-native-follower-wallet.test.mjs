@@ -65,7 +65,7 @@ test('actual leader offer targets stock public discovery accepted by the product
  const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(Buffer.from(recipient,'hex')).digest('hex'),'69ee2a567fe7a218171d54b1d90046b9dea0796adfefc172351584eabee1a6bc');
  let observed;const child={async prepareOffer(){},async publish(stage){assert.equal(stage,'offer')}};
  const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function').replaceAll('import(', 'load(');
- const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',maker,phase,relayUrl,creation={},qualificationLife=new AbortController();${js};return leaderOffer`)(recipient,async()=>({createSyntheticFollowerFundingQualificationMaker:async(_creation,_proposal,_relays,value)=>{observed=value;return child}}),async value=>value,(v)=>assert.ok(v),()=>({}));
+ const invoke=new Function('NATIVE_SWAP_DISCOVERY_RECIPIENT','load','approved','check','proposal',`let role='leader',maker,phase,relayUrl,creation={},qualificationLife=new AbortController();${js};return leaderOffer`)(recipient,async path=>path.endsWith('/native-swap-policy')?{NATIVE_SWAP_DISCOVERY_RECIPIENT:recipient}:{createSyntheticFollowerFundingQualificationMaker:async(_creation,_proposal,_relays,value)=>{observed=value;return child}},async value=>value,(v)=>assert.ok(v),()=>({}));
  assert.deepEqual(await invoke('ws://127.0.0.1:9000/relay'),{published:true});assert.equal(observed,recipient);
 });
 
@@ -171,4 +171,10 @@ test('the decoy fixture matches the actual namespaced API oversampling request',
 test('runtime cost observation permits only fixed labels and bounded numeric fields',()=>{
  const actual=closedCosts({fundingCurrent:{calls:3,totalMs:10,maxMs:5,message:'PRIVATE_CANARY'},PRIVATE_CANARY:{calls:1,totalMs:1,maxMs:1}});assert.deepEqual(actual,{fundingCurrent:{calls:3,totalMs:10,maxMs:5}});
  let read=false;assert.deepEqual(closedCosts({get metadata(){read=true;throw Error('PRIVATE_CANARY')}}),{});assert.equal(read,false);assert.ok(!JSON.stringify(actual).includes('PRIVATE_CANARY'));
+});
+
+
+test('runtime popup modules load after the fixture platform has been installed',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ for(const statement of tree.statements)if(ts.isImportDeclaration(statement)&&!statement.importClause?.isTypeOnly){const path=statement.moduleSpecifier.text;assert.ok(!path.includes('/extension/src/popup/'),'A runtime popup import constructs platform custody before initialization.');}
 });

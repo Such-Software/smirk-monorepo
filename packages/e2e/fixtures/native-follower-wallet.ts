@@ -2,7 +2,6 @@
 import { initializeWithArtifactDigest } from '../../wasm/src/index';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { awaitOwnerConsent } from './basicswap-protocol-owner';
-import { NATIVE_SWAP_DISCOVERY_RECIPIENT } from '../../extension/src/popup/native-swap-policy';
 import { generateMnemonicPhrase, api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
@@ -95,7 +94,7 @@ async function relayPeer(wire:readonly number[]){
   socket.addEventListener('error',()=>socket.close());socket.addEventListener('close',()=>{clearTimeout(timer);if(acknowledged)yes();else no(new Error('peer_relay_refused'));},{once:true});
  });
 }
-export async function leaderOffer(relay:string){check(role==='leader'&&!maker&&!!creation,'leader_state');relayUrl=relay;phase='leader_create';const owner=await import('../../extension/src/popup/protocol-owner');
+export async function leaderOffer(relay:string){check(role==='leader'&&!maker&&!!creation,'leader_state');relayUrl=relay;phase='leader_create';const owner=await import('../../extension/src/popup/protocol-owner'),{NATIVE_SWAP_DISCOVERY_RECIPIENT}=await import('../../extension/src/popup/native-swap-policy');
  maker=await approved(owner.createSyntheticFollowerFundingQualificationMaker(creation!,proposal(),[relayUrl],NATIVE_SWAP_DISCOVERY_RECIPIENT,qualificationLife.signal),'protocol-owner-confirm');
  phase='leader_offer';await approved(maker.prepareOffer(),'protocol-messaging-confirm');await approved(maker.publish('offer'),'protocol-stage-confirm');return {published:true};}
 export async function followerConnect(offer:number[]){check(role==='follower'&&!follower,'follower_state');phase='follower_create';const owner=await import('../../extension/src/popup/protocol-owner');follower=await approved(owner.createInitialActiveOwnedFollower(new Uint8Array(offer)));const observed=follower.observe();check(BigInt(observed.validUntil)-BigInt(Math.floor(Date.now()/1000))>11400n,'follower_headroom');phase='follower_configure';await approved(follower.configureRecovery('1000000000'));phase='follower_connect';return Array.from((await approved(follower.prepareConnectOnce())).wire)}
