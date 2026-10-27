@@ -224,3 +224,18 @@ test('the native submit fixture uses the acknowledgement accepted by the actual 
  client.request=async()=>({data:{success:true,status:'OK'},status:200});
  const legacy=await createWalletLwsMethods(client).submitLwsTx('wow','deadbeef');assert.ok(legacy.error);assert.equal(legacy.data,undefined);
 });
+
+
+test('actual saved-file flow joins the reopen terminal before verification despite an already pending view',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const names=new Set(['startFileInteraction','finishFileInteraction']),body=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.has(n.name?.text)).map(n=>n.getText(tree).replace(/^export /,'')).join('\n');
+ const fixture=new Function('check',ts.transpileModule('let fileInteraction,phase;'+body+';return {startFileInteraction,finishFileInteraction}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)((v)=>assert.ok(v));
+ const runner=await readFile(new URL('./basicswap-native-follower-wallet.mjs',import.meta.url),'utf8'),ast=ts.createSourceFile('runner.mjs',runner,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let saved;
+ const visit=n=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='savedFile')saved=n;ts.forEachChild(n,visit)};visit(ast);assert.ok(saved);
+ let release;const held=new Promise(yes=>release=yes);let reopen=false,verified=false,viewPending=false,reads=0;
+ const page={waitForEvent:async name=>name==='download'?{saveAs:async()=>{}}:{setFiles:async()=>{viewPending=true}},locator:id=>({click:async()=>{if(id==='#qualification-file-save')fixture.startFileInteraction(async()=>{});else{reopen=true;fixture.startFileInteraction(()=>held)}}}),waitForFunction:async()=>assert.equal(viewPending,true)};
+ const perform=async(_page,name)=>{if(name==='finishFileInteraction')return fixture.finishFileInteraction();if(name==='verifyFile')verified=true};
+ const run=new Function('perform','join','lstat','chmod','readFile','hash','assert',saved.getText(ast)+';return savedFile')(perform,(_a,b)=>'/synthetic/'+b,async()=>{if(reads++===0)throw Object.assign(new Error('absent'),{code:'ENOENT'});return {isFile:()=>true,isSymbolicLink:()=>false,size:40}},async()=>{},async()=>new Uint8Array(40),()=> 'digest',assert);
+ const pending=run(page,'/synthetic','encrypted');while(!reopen)await new Promise(yes=>setImmediate(yes));await new Promise(yes=>setImmediate(yes));assert.equal(viewPending,true);assert.equal(verified,false);
+ release();await pending;assert.equal(verified,true);
+});

@@ -14,6 +14,7 @@ let phase='initialize',password='',role:'leader'|'follower',epoch=0,wallet:Unloc
 let journal:Awaited<ReturnType<typeof import('../../extension/src/popup/protocol-owner').createTradeOwnedJournal>>|undefined,settlement:OwnedSettlementHandle|undefined,follower:OwnedInitialActiveFollowerHandle|undefined;
 let maker:import('../../extension/src/popup/native-maker-coordinator').NativeMakerCoordinator|undefined,creation:import('../../core/src/keystore').SyntheticLeaderCreation|undefined;
 const qualificationLife=new AbortController();let relayUrl='';
+let fileInteraction:Promise<void>|undefined;
 let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array;fixtureWowTransactionEvidence(transaction:Uint8Array,ring:boolean):Uint8Array}|undefined;
 let coldManager:import('../../extension/src/popup/native-swap-session').NativeSwapSession|undefined;
 let coldOpening:Promise<void>|undefined;
@@ -44,6 +45,16 @@ async function approved<T>(work:Promise<T>,control:string|readonly string[]='pro
 }
 async function buttonWaitPassword(signal:AbortSignal){const end=performance.now()+15000;while(!document.querySelector('[data-testid="operation-password"]')){signal.throwIfAborted();check(performance.now()<end,'password_control_missing');await new Promise(r=>setTimeout(r,5))}
  const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm',signal)}
+function startFileInteraction(work:()=>Promise<void>){
+ check(!fileInteraction,'file_interaction_busy');const pending=work();fileInteraction=pending;
+ void pending.catch(()=>{phase='file_failed'});
+}
+export async function finishFileInteraction(){
+ const pending=fileInteraction;check(!!pending,'file_interaction_missing');
+ try{await pending;check(fileInteraction===pending,'file_interaction_changed')}
+ finally{if(fileInteraction===pending)fileInteraction=undefined}
+ return {finished:true};
+}
 async function control(body:unknown){const r=await fetch('/fixture/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});check(r.ok,'fixture_control')}
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(epoch+172800)});
 /** Public sender construction only. Receiver secrets are never needed or copied here. */
@@ -81,8 +92,8 @@ export async function initializeRole(input:{role:'leader'|'follower';password:st
  const {WalletKeystore}=await import('../../core/src/keystore'),gate=WalletKeystore.wowSpendGateFor(wallet);
  observeWalletGate(gate);
 const ledgerCodec=await walletKeystore.captureWowLedgerCodec(wallet);wowNamespace=ledgerCodec.namespace;const originalPut=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(value,...args:Parameters<typeof originalPut> extends [unknown,...infer R]?R:never){if(this.transaction.db.name==='smirk-wallet-wow-spend-ledger-v1'&&this.name==='wallets'){try{const row=ledgerCodec.open(value);if(row.operations.some(operation=>operation.phase==='SigningStarted'))signingStartedWrites++}catch{ledgerObserverFailed=true}}return Reflect.apply(originalPut,this,[value,...args])};restoreLedgerObserver=()=>{IDBObjectStore.prototype.put=originalPut};sourceOutput=publicOutputFixture(bytesToHex(wallet.keys.wow.publicSpendKey),bytesToHex(wallet.keys.wow.publicViewKey));await control({wowUnspent:sourceOutput.unspent,wowRandom:sourceOutput.random})}
- const save=document.createElement('button');save.id='qualification-file-save';save.textContent='Save encrypted recovery';save.addEventListener('click',()=>{check(role==='leader'?!!settlement:!!follower,'file_owner_missing');void (role==='leader'?settlement!.saveReadyBackupFile():follower!.saveRecoveryBackupFile()).catch(()=>{phase='file_failed'})});document.body.append(save);
- const reopen=document.createElement('button');reopen.id='qualification-file-reopen';reopen.textContent='Reopen encrypted recovery';reopen.addEventListener('click',()=>{check(role==='leader'?!!settlement:!!follower,'file_owner_missing');void (role==='leader'?settlement!.reopenReadyBackupFile():follower!.reopenRecoveryBackupFile()).catch(()=>{phase='file_failed'})});document.body.append(reopen);
+ const save=document.createElement('button');save.id='qualification-file-save';save.textContent='Save encrypted recovery';save.addEventListener('click',()=>{check(role==='leader'?!!settlement:!!follower,'file_owner_missing');startFileInteraction(()=>role==='leader'?settlement!.saveReadyBackupFile():follower!.saveRecoveryBackupFile())});document.body.append(save);
+ const reopen=document.createElement('button');reopen.id='qualification-file-reopen';reopen.textContent='Reopen encrypted recovery';reopen.addEventListener('click',()=>{check(role==='leader'?!!settlement:!!follower,'file_owner_missing');startFileInteraction(()=>role==='leader'?settlement!.reopenReadyBackupFile():follower!.reopenRecoveryBackupFile())});document.body.append(reopen);
  phase='initialized';return {role,finiteCustody:true};
 }
 async function resumeMaker(){check(!!maker,'leader_state');if(maker!.view().foregroundSuspended){await maker!.suspendForeground();maker!.resumeForeground();}}
