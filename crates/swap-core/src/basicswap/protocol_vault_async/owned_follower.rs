@@ -138,6 +138,7 @@ struct Actor<P: AsyncFencedStore, C: Context, R> {
     bid: Option<Vec<Frame>>,
     msg3: Option<Frame>,
     msg3_exposed: bool,
+    ltc_snapshot_pending: bool,
     accept: Option<([u8; 32], [u8; 32], u64)>,
 }
 enum Phase<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
@@ -236,6 +237,7 @@ impl<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> Owner<O, P, C, R> {
         match &*state {
             Phase::Closed => return Err(Failure::Revoked),
             Phase::Busy => return Err(Failure::Busy),
+            Phase::Actor(actor) if actor.ltc_snapshot_pending => return Err(Failure::Busy),
             Phase::Actor(actor) if actor.msg3.is_some() && !actor.msg3_exposed => return Err(Failure::Busy),
             _ => {}
         }
@@ -409,6 +411,7 @@ impl<
             bid: None,
             msg3: None,
             msg3_exposed: false,
+            ltc_snapshot_pending: false,
             accept: None,
         })))?;
         handoff.reservation.done = true;
@@ -841,6 +844,14 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
         state_refund_bundle::test_active_mutations(v,&e.protector,rng);
     }
+    pub(super) fn test_ltc_snapshot_returning(&self) -> bool {
+        let phase = self.phase.borrow();
+        let Phase::Actor(actor) = &*phase else {
+            return false;
+        };
+        let engine = actor.vault.0.engine.borrow();
+        matches!(engine.as_ref().map(|e|&e.flavor),Some(StateEngine::FollowerRefundV4(v)) if v.state.ltc_lock_evidence.is_some())
+    }
     pub(super) fn test_ltc_graph(&self)->follower_funding::FixtureGraph {
         let phase=self.phase.borrow();let Phase::Actor(actor)=&*phase else{panic!("original actor")};
         let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().unwrap();let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
@@ -884,8 +895,13 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let state=self.take()?;let Phase::Actor(actor)=state else{self.restore(state)?;return Err(Failure::Reserved);};
         let mut reserved=Reservation{owner:Rc::clone(self),done:false};
         let PublicResult::FollowerLtcLockEvidenceRetained(out)=actor.vault.begin(Request::RetainFollowerLtcLockEvidence{raw:raw.to_owned()})?.await? else{return Err(Failure::Identity);};
+        let mut actor = actor;
+        actor.ltc_snapshot_pending = out.first_exposure;
         self.restore(Phase::Actor(actor))?;
-        if self.current()?>=out.valid_until {return Err(Failure::Clock);}
+        out.check_return(self.current()?)?;
+        let mut state = self.phase.try_borrow_mut().map_err(|_| Failure::Busy)?;
+        let Phase::Actor(actor) = &mut *state else { return Err(Failure::Revoked); };
+        actor.ltc_snapshot_pending = false;
         reserved.done=true;Ok(out.data)
     }
 }

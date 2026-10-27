@@ -779,7 +779,13 @@ impl<S: AsyncFencedStore + 'static, C: LiveContext + 'static, R: CryptoRngCore +
                 this.finished = true;
                 this.running = None;
                 let result = result.and_then(|value| {
-                    this.authority.guard(&mut engine)?;
+                    let now = this.authority.guard(&mut engine)?;
+                    #[cfg(feature = "basicswap-owned-follower")]
+                    if let PublicResult::FollowerLtcLockEvidenceRetained(out) = &value {
+                        out.check_return(now)?;
+                    }
+                    #[cfg(not(feature = "basicswap-owned-follower"))]
+                    let _ = now;
                     #[cfg(feature = "basicswap-native-refund")]
                     if matches!(&value, PublicResult::RefundCommitted(_)) {
                         let v = engine.v4_mut()?;

@@ -95,6 +95,7 @@ pub(super) fn exercise(setup: &Setup, release: &[u8], mode: u8) {
         unchanged_refusal(setup, &raw);
         return;
     }
+    if (52..=55).contains(&mode) {terminal_counterexample(setup,&raw,mode);return;}
     if mode != 40 {
         lifecycle(setup, &raw, mode);
         return;
@@ -353,4 +354,141 @@ fn snapshot_completion_window_keeps_equality_overflow_and_csv_boundaries() {
         bitcoin::Sequence::from_consensus(1 << 31)
     )
     .is_err());
+}
+
+thread_local! {static FINAL_NATIVE_OBSERVATION:Cell<usize>=const{Cell::new(0)};}
+fn arm_terminal_observation(
+    context: Rc<SyntheticContext>,
+    owner: std::rc::Weak<Follower>,
+    backend: Rc<RefCell<Backend>>,
+    raw: String,
+    mode: u8,
+    baseline: usize,
+    trace: Rc<RefCell<Vec<bool>>>,
+    nested: Rc<Cell<bool>>,
+) {
+    let weak = Rc::downgrade(&context);
+    context.callback.replace(Some(Box::new(move || {
+        let context = weak.upgrade().unwrap();
+        let original = owner.upgrade().unwrap();
+        let after_readback = {
+            let b = backend.borrow();
+            b.writes.len() == baseline + 1
+                && b.trace.last() == Some(&(Kind::Readback, Phase::Delivered))
+        };
+        let returning = original.test_ltc_snapshot_returning();
+        let index = if after_readback {
+            trace.borrow_mut().push(returning);
+            trace.borrow().len()
+        } else {
+            0
+        };
+        let native_target = FINAL_NATIVE_OBSERVATION.with(Cell::get);
+        let trigger = match mode {
+            52 | 53 => returning,
+            55 => index != 0 && index == native_target,
+            _ => false,
+        };
+        if trigger {
+            if mode == 53 {
+                nested.set(advance(&backend, original.retain_ltc_lock_evidence_once(&raw)).is_ok());
+            }
+            let mut current = context.owner.get();
+            current.now = 172900 - ltc_evidence::COMPLETION_BUDGET_SECONDS;
+            context.owner.set(current);
+        } else {
+            arm_terminal_observation(context, owner, backend, raw, mode, baseline, trace, nested);
+        }
+    })));
+}
+fn terminal_counterexample(setup: &Setup, raw: &str, mode: u8) {
+    let trace = Rc::new(RefCell::new(Vec::new()));
+    let nested = Rc::new(Cell::new(false));
+    arm_terminal_observation(
+        Rc::clone(&setup.context),
+        Rc::downgrade(&setup.owner),
+        Rc::clone(&setup.protocol),
+        raw.to_owned(),
+        mode,
+        setup.protocol.borrow().writes.len(),
+        Rc::clone(&trace),
+        Rc::clone(&nested),
+    );
+    let result = advance(
+        &setup.protocol,
+        setup.owner.retain_ltc_lock_evidence_once(raw),
+    );
+    setup.context.callback.borrow_mut().take();
+    if mode == 54 {
+        assert!(result.is_ok());
+        let observed = trace.borrow();
+        let outer = observed
+            .iter()
+            .position(|v| *v)
+            .expect("actual restored Actor callback");
+        let native = observed[..outer]
+            .iter()
+            .rposition(|v| !*v)
+            .expect("actual preceding native callback");
+        FINAL_NATIVE_OBSERVATION.with(|v| v.set(native + 1));
+        let receipt = result.unwrap();
+        let record = setup.protocol.borrow().record.clone();
+        let writes = setup.protocol.borrow().writes.len();
+        let draws = setup.draws.get();
+        let mut current = setup.context.owner.get();
+        current.now = 172900 - ltc_evidence::COMPLETION_BUDGET_SECONDS;
+        setup.context.owner.set(current);
+        assert_eq!(
+            receipt,
+            advance(
+                &setup.protocol,
+                setup.owner.retain_ltc_lock_evidence_once(raw)
+            )
+            .unwrap()
+        );
+        assert!(setup.protocol.borrow().record == record);
+        assert_eq!(setup.protocol.borrow().writes.len(), writes);
+        assert_eq!(setup.draws.get(), draws);
+        assert!(setup.owner.metadata().is_ok());
+        return;
+    }
+    assert!(
+        trace.borrow().iter().any(|v| *v) || mode == 55,
+        "actual final callback must be reached"
+    );
+    if mode == 53 {
+        assert!(
+            !nested.get(),
+            "reentrant callback exposed the first snapshot as historical cache"
+        );
+    }
+    assert!(
+        result.is_err(),
+        "first snapshot exposed after its completion margin expired at terminal callback"
+    );
+    let record = setup.protocol.borrow().record.clone();
+    let writes = setup.protocol.borrow().writes.len();
+    let draws = setup.draws.get();
+    assert!(setup.owner.metadata().is_err());
+    assert!(advance(
+        &setup.protocol,
+        setup.owner.retain_ltc_lock_evidence_once(raw)
+    )
+    .is_err());
+    assert!(setup.protocol.borrow().record == record);
+    assert_eq!(setup.protocol.borrow().writes.len(), writes);
+    assert_eq!(setup.draws.get(), draws);
+}
+#[test]
+fn first_snapshot_outer_terminal_callback_must_preserve_completion_margin() {
+    original_follower_chain(52, true);
+}
+#[test]
+fn first_snapshot_reentrant_outer_callback_cannot_use_unexposed_cache() {
+    original_follower_chain(53, true);
+}
+#[test]
+fn first_snapshot_final_native_callback_must_preserve_completion_margin() {
+    original_follower_chain(54, true);
+    original_follower_chain(55, true);
 }

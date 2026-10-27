@@ -151,6 +151,19 @@ pub(super) struct StoredLtcLockEvidence {
 pub(super) struct Projection {
     pub(super) data: Value,
     pub(super) valid_until: u64,
+    pub(super) first_exposure: bool,
+}
+impl Projection {
+    pub(super) fn check_return(&self, now: u64) -> Result<()> {
+        if now >= self.valid_until
+            || self.first_exposure
+                && now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?
+                    >= self.valid_until
+        {
+            return Err(Failure::Clock);
+        }
+        Ok(())
+    }
 }
 fn window(now: u64, until: u64, sequence: u32) -> Result<()> {
     check_completion_budget(
@@ -291,6 +304,7 @@ impl StoredLtcLockEvidence {
     fn projection(&self) -> Result<Projection> {
         Ok(Projection {
             valid_until: self.valid_until,
+            first_exposure: false,
             data: json!({"schema":1,"kind":"follower-ltc-lock-snapshot",
             "session32":hex::encode(self.session),"graph32":hex::encode(self.graph),"msg4Receipt32":hex::encode(self.msg4),
             "receiptDigest32":hex::encode(self.binding),"requestDigest32":hex::encode(self.request_digest),
@@ -350,9 +364,9 @@ pub(super) async fn retain<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore
     }
     saved.validate(&v.state, &v.original.admission)?;
     window(after, saved.valid_until, saved.target.sequence)?;
-    Ok(PublicResult::FollowerLtcLockEvidenceRetained(
-        saved.projection()?,
-    ))
+    let mut out = saved.projection()?;
+    out.first_exposure = true;
+    Ok(PublicResult::FollowerLtcLockEvidenceRetained(out))
 }
 
 /// Authenticated historical data only; no original engine or authoring token is constructed.
