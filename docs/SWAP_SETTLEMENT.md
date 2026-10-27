@@ -1422,7 +1422,9 @@ Recovery reconstructs the original admission and read-only requester messaging;
 it verifies the full Accept, MSG3 and MSG4 history and canonical graph. It cannot
 create CONNECT, BID, MSG3 or a new deposit. Original message deadlines authenticate
 history only. A separate current same-wallet recovery lease and fresh selected-source
-branch evidence authorize the exact economic action after protocol expiry.
+branch evidence authorize the exact economic action after protocol expiry. Native
+dispatch expires after 30 seconds; LTC claim release also preserves the original
+lock CSV window and release margin.
 
 A confirmed canonical refund-spend witness completes the original KAF adaptor
 signature. Native extraction checks both its secp256k1 point and the leader's
@@ -1445,8 +1447,9 @@ fees, destinations, frames or graph refuse. Transport intent precedes submission
 and submitted or unknown attempts do not rearm.
 
 The recovery archive contains canonical locator and metadata JSON plus bounded
-ciphertext. Actual requester, V4 and recovery-state successor fences must be
-acquired, authenticated and read back through the platform adapter before restore.
+ciphertext. Native authenticates all three current requester, V4 and recovery-state
+ciphertexts before acquiring successor fences, then requires unchanged load/readback
+under every actual platform grant.
 Observation alone cannot promote a record. An older archive cannot replace a
 current record or prove that no later effect occurred. Platform takeover, the
 original Core/C1 association, archive restore and fixed dispatch integration remain

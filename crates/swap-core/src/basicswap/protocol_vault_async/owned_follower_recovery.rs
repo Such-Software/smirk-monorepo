@@ -47,7 +47,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         rng: R,
     ) -> core::result::Result<Self, CreateFailure> {
         let checked = async {
-            let observation = context.observe()?;
+            let mut observation = context.observe()?;
             let locator = capsule.locator();
             check(
                 &observation,
@@ -58,13 +58,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             )?;
             let state = state::State::new(capsule)?;
             state.capsule.check_initial_exposure(observation.now)?;
-            check(
-                &context.observe()?,
-                &locator,
-                observation.now,
-                observation.until,
-                observation.generation,
-            )?;
+            sample(&context, &locator, &mut observation)?;
             let grant = store
                 .acquire_create(state.capsule.namespace(), OperationId(1))
                 .await
@@ -221,13 +215,15 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.store
             .check_live(&self.grant)
             .map_err(Failure::Storage)?;
+        let observed = self.context.observe()?;
         check(
-            &self.context.observe()?,
+            &observed,
             &self.state.capsule.locator(),
             self.now,
             self.until,
             self.generation,
         )?;
+        self.now = observed.now;
         let op = self.next()?;
         let read = self
             .store
@@ -1089,13 +1085,15 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             .open_observation(self.state.capsule.namespace(), id)
             .await
             .map_err(Failure::Storage)?;
+        let observed = self.context.observe()?;
         check(
-            &self.context.observe()?,
+            &observed,
             &self.state.capsule.locator(),
             o.now,
             self.until,
             self.generation,
         )?;
+        self.now = observed.now;
         let state = state::State::decode(&raw, &self.key, &self.state.capsule.locator())?;
         Ok(
             serde_json::json!({"schema":1,"kind":"follower-recovery-observation","metadataJson":state.metadata(hash(&raw))?,"claimStage":state.claim.as_ref().map(|c|if follower_claim::recovery_signed(c){"signed"}else{"started"}),"financialAuthority":false}),

@@ -145,7 +145,7 @@ fn chain_times(
         "lock":tx(&graph.lock,100,true),"refund":refund_tx.as_ref().map(|t|tx(t,210,true)),"claim":null,
         "unspent":{"lock":{"script_pubkey":hex::encode(graph.lock.output[outpoint.vout as usize].script_pubkey.as_bytes()),"rows":if refund.is_none(){vec![row(&graph.lock,outpoint.vout,100)]}else{vec![]}},
         "refund":{"script_pubkey":hex::encode(graph.refund.output[0].script_pubkey.as_bytes()),"rows":if refund_unspent{vec![row(&graph.refund,0,210)]}else{vec![]}}}});
-    if refund.is_some() {
+    if refund.is_some() || tip_time.is_some() {
         result["refund_spend"] = spend_tx
             .as_ref()
             .map(|t| tx(t, 245, false))
@@ -260,6 +260,41 @@ pub(super) fn exercise(
     let proof = advance(&backend, original.recheck_funding(&fresh.to_string())).unwrap();
     assert_eq!(proof["schema"], 1);
     original.funding_current().unwrap();
+    if mode == 68 {
+        let writes = backend.borrow().writes.len();
+        let watched = Rc::clone(&backend);
+        let clock = Rc::clone(&ctx);
+        let seen = Rc::new(Cell::new(false));
+        let committed = Rc::clone(&seen);
+        ctx.hook.replace(Some(Box::new(move || {
+            let b = watched.borrow();
+            if b.writes.len() > writes {
+                if b.trace.last() == Some(&(Kind::Commit, Phase::Delivered)) {
+                    committed.set(true);
+                    clock.now.set(4010);
+                } else if committed.get()
+                    && b.trace.last() == Some(&(Kind::Readback, Phase::Delivered))
+                {
+                    clock.now.set(4005);
+                }
+            }
+            false
+        })));
+        let association = durable::Reservation {
+            operation: label("rollback op"),
+            plan: label("rollback plan"),
+            purpose: label("rollback purpose"),
+        };
+        assert_eq!(
+            advance(&backend, original.reserve_once(association.clone())),
+            Err(Failure::Clock),
+            "post-CAS observation floor was forgotten"
+        );
+        assert!(seen.get());
+        assert!(advance(&backend, original.reserve_once(association)).is_err());
+        advance(&backend, original.close()).unwrap();
+        return;
+    }
     if mode == 63 {
         let record = backend.borrow().record.clone();
         let association = durable::Reservation {
@@ -989,4 +1024,9 @@ fn original_recovery_stage_rejects_intermediate_clock_rollback() {
 #[test]
 fn original_recovery_unknown_prepared_ack_never_regenerates() {
     original_follower_chain(67, true);
+}
+
+#[test]
+fn original_recovery_post_cas_clock_floor_survives_readback() {
+    original_follower_chain(68, true);
 }

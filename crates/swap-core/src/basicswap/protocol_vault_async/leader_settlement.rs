@@ -179,7 +179,7 @@ pub(in crate::basicswap::protocol_vault_async) struct WowAnchor {
     pub(in crate::basicswap::protocol_vault_async) height: u64,
 }
 
-/// Only descendant WOW modules can read these private zeroizing fields.
+/// Custody stays inside the native protocol owner and its fixed borrowed WOW view.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct SettlementCapsule {
