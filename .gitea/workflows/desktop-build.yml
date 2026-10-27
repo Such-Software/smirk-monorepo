@@ -66,6 +66,7 @@ jobs:
         run: bash scripts/ci/install-rustup-job-scoped.sh
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: '1.97.1'
           targets: wasm32-unknown-unknown
       - name: Build and qualify the fixed recovery product
         env:
