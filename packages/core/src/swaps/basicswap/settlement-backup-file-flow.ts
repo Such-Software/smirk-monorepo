@@ -1,3 +1,4 @@
+/// <reference path="./ready-backup-file-platform.d.ts" />
 /** Ciphertext file work only. Original host authentication and readiness belong to its later Core consumer. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
