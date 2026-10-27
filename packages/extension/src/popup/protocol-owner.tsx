@@ -2,10 +2,11 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
+  captureFollowerRecoveryAction, executeFollowerRecoveryAction,
   prepareFollowerRecovery as prepareFixedFollowerRecovery, prepareFollowerRecoveryBackupFile, saveFollowerRecoveryBackupFile,
   reopenFollowerRecoveryBackupFile, verifyFollowerRecoveryBackupFile, closeFollowerRecoveryBackupFile, followerRecoveryBackupFileView,
-  type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
-import { nativeFollowerBackupSourceFacts, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
+  type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { nativeFollowerBackupSourceFacts, nativeFollowerRecoveryMetadata, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
@@ -2326,6 +2327,10 @@ export interface NativeFollowerLtcSnapshot {
   readonly amountAtoms:string;readonly feeRateCeiling:string;readonly sourceId32:string;readonly tipHeight:string;readonly tipHash32:string;
   readonly observedAt:string;readonly validUntil:string;readonly fundingReady:false;readonly requiresFreshEvidence:true;
 }
+export interface NativeFollowerEconomicResult {
+  readonly metadata:NativeFollowerRecoveryMetadata;
+  readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+}
 export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   retainLockSpend(wire:Uint8Array):Promise<NativeFollowerLockSpendReceipt>;
   ltcLockEvidenceRequest():NativeFollowerLtcRequest;
@@ -2335,6 +2340,14 @@ export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   prepareWowDeposit():Promise<WowSpendOperationSummary>;
   broadcastWowDeposit():Promise<WowSignedBroadcastSummary>;
   reconcileWowDeposit():Promise<WowSignedBroadcastSummary>;
+  observeDeposit():Promise<NativeFollowerEconomicResult>;
+  prepareClaim(msg5:Uint8Array):Promise<NativeFollowerEconomicResult>;
+  prepareSwipe():Promise<NativeFollowerEconomicResult>;
+  prepareSweep():Promise<NativeFollowerEconomicResult>;
+  signSweep():Promise<NativeFollowerEconomicResult>;
+  dispatchClaim():Promise<NativeFollowerEconomicResult>;
+  dispatchSwipe():Promise<NativeFollowerEconomicResult>;
+  dispatchWowSweep():Promise<NativeFollowerEconomicResult>;
   prepareRecoveryBackupFile():Promise<void>;
   saveRecoveryBackupFile():Promise<void>;
   reopenRecoveryBackupFile():Promise<void>;
@@ -2595,13 +2608,17 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       }
       finally{delete current.active;s.endStage();current.busy=false;}
     }
-    async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string):Promise<T>{
-      if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted)return fail('capability');
+    async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string,authorization:'spend'|'observe'='spend'):Promise<T>{
+      if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted
+        ||authorization==='observe'&&kind!=='observe-deposit')return fail('capability');
       current.busy=true;let capability:object|undefined,staged=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
-        await confirmTradeStage(label,s,description,scope);scope.assertCurrent();
-        await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();s.checkOwner();
+        if(authorization==='spend'){
+          await confirmTradeStage(label,s,description,scope);scope.assertCurrent();
+          await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();
+        }
+        s.checkOwner();
         const wall=clock(),mono=performance.now();
         if(!Number.isSafeInteger(wall)||!Number.isFinite(mono)||mono<0)return fail('clock');
         const deadline=Math.min(wall+30000,s.deadline*1000),monotonicDeadline=mono+Math.max(0,deadline-wall);
@@ -2623,6 +2640,26 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
         recoveryClaims.set(current,claim);action.assertCurrent();const result=await work();action.assertCurrent();return result;
       }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
       finally{if(capability)followerStages.delete(capability);recoveryClaims.delete(current);delete current.active;delete current.recoveryAction;if(staged)s.endStage();current.busy=false;}
+    }
+    async function economicAction(action:FollowerEconomicAction,label:string,frame?:Uint8Array):Promise<NativeFollowerEconomicResult>{
+      if(!current.initialActive||!current.sibling||!current.recoveryHost||current.busy||s.controller.signal.aborted)return fail('capability');
+      // Capture native facts before consent, while the original native owner is available.
+      const sibling=current.sibling,owned=frame===undefined?undefined:followerWire(frame);
+      let prepared:ReturnType<typeof captureFollowerRecoveryAction>;
+      try{prepared=captureFollowerRecoveryAction(sibling,action,owned);}finally{owned?.fill(0);}
+      return recoveryAction(action,label,async()=>{
+        const raw=await executeFollowerRecoveryAction(sibling,prepared.reference);
+        let metadata:NativeFollowerRecoveryMetadata,effect:NativeFollowerEconomicResult['effect']=null;
+        if(action.startsWith('dispatch-')){
+          const value=plain(followerJson(raw,64*1024),['schema','kind','wireDigest32','localId','outcome','metadataJson']);
+          if(value.schema!==1||value.kind!==action.slice('dispatch-'.length)||!['submitted','unknown'].includes(String(value.outcome))
+            ||value.wireDigest32!==prepared.preview.wireDigest32||value.localId!==prepared.preview.localId)return fail('artifact');
+          metadata=nativeFollowerRecoveryMetadata(followerJson(value.metadataJson,16*1024));
+          effect=Object.freeze({kind:value.kind as 'claim'|'swipe'|'wow-sweep',wireDigest32:followerHex(value.wireDigest32,32),localId:followerHex(value.localId,32),outcome:value.outcome as 'submitted'|'unknown'});
+        }else metadata=nativeFollowerRecoveryMetadata(followerJson(raw,16*1024));
+        if(metadata.wallet32!==current.descriptor.walletScope32||metadata.session32!==current.protocolSession32)return fail('artifact');
+        return Object.freeze({metadata,effect});
+      },undefined,action==='observe-deposit'?'observe':'spend');
     }
     function withFollowerWowAdmission<T>(work:(admission:WowSpendAdmission)=>Promise<T>):Promise<T>{
       const action=current.recoveryAction;if(!action)return Promise.reject(new ProtocolOwnerRefusal('capability'));
@@ -2749,6 +2786,14 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
         if(typeof raw!=='string'||raw.length===0||raw.length>256*1024||encoder.encode(raw).length>256*1024)return Promise.reject(new ProtocolOwnerRefusal('arguments'));
         return run('retain-ltc-evidence',bytesToHex(sha256(encoder.encode(raw))),'Verify the historical Litecoin observation',cap=>native.retainLtcLockEvidenceOnce(cap,raw),text=>followerLtcSnapshot(text,current));},
       configureRecovery,prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,
+      observeDeposit(){return economicAction('observe-deposit','Check the WOW swap deposit');},
+      prepareClaim(msg5:Uint8Array){return economicAction('prepare-claim','Prepare the Litecoin swap claim',msg5);},
+      prepareSwipe(){return economicAction('prepare-swipe','Prepare the Litecoin recovery transaction');},
+      prepareSweep(){return economicAction('prepare-sweep','Prepare the WOW recovery transaction');},
+      signSweep(){return economicAction('sign-sweep','Sign the exact WOW recovery transaction');},
+      dispatchClaim(){return economicAction('dispatch-claim','Broadcast the retained Litecoin swap claim');},
+      dispatchSwipe(){return economicAction('dispatch-swipe','Broadcast the retained Litecoin recovery transaction');},
+      dispatchWowSweep(){return economicAction('dispatch-wow-sweep','Broadcast the retained WOW recovery transaction');},
       prepareRecovery(){return recoveryAction('prepare-recovery','Prepare the swap recovery checkpoint',async()=>{
         if(!current.sibling||current.recoveryHost)return fail('capability');
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;

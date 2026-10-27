@@ -671,7 +671,7 @@ async function followerBridgeFixture() {
  const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower'];
  const nodes=source.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.includes(n.name?.text??''));for(const name of functions)assert(nodes.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
  const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createFollower')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;const recoveryFunctions:ts.FunctionDeclaration[]=[];
- const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isFunctionDeclaration(n)&&['configureRecovery','recoveryAction','withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit'].includes(n.name?.text??''))recoveryFunctions.push(n);if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
+ const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isFunctionDeclaration(n)&&['configureRecovery','recoveryAction','economicAction','withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit'].includes(n.name?.text??''))recoveryFunctions.push(n);if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
  const refusal=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeFollowerRefusal');assert(refusal);
  let causes:ts.VariableDeclaration|undefined;for(const n of source.statements)if(ts.isVariableStatement(n))for(const d of n.declarationList.declarations)if(d.name.getText(source)==='followerNativeCauses')causes=d;assert(causes);
  const fixture=`const encoder=new TextEncoder(),MAX_U64=(1n<<64n)-1n,FOLLOWER_COMPLETION_SECONDS=11400;const d=t=>encoder.encode(t+'\0');
@@ -1020,4 +1020,70 @@ test('late follower WOW admission is owned before acquisition and expired origin
  const pending=f.api.prepareWowDeposit();void pending.catch(()=>{});await new Promise<void>(yes=>setImmediate(yes));
  assert.equal(f.tracked.size,1);f.advance();release();await assert.rejects(pending);
  assert.ok(f.events.includes('close'));assert.ok(!f.events.includes('binding'));assert.ok(!f.events.includes('reserve'));assert.equal(f.tracked.size,0);
+});
+
+
+/** Actual controller action bodies and methods with modeled private Core ports. */
+async function followerEconomicControllerModel(){
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['recoveryAction','economicAction','plain','followerJson','followerWire','followerHex'],selected:ts.FunctionDeclaration[]=[],methods:ts.MethodDeclaration[]=[];
+ const actions=new Map([['observeDeposit','observe-deposit'],['prepareClaim','prepare-claim'],['prepareSwipe','prepare-swipe'],['prepareSweep','prepare-sweep'],['signSweep','sign-sweep'],['dispatchClaim','dispatch-claim'],['dispatchSwipe','dispatch-swipe'],['dispatchWowSweep','dispatch-wow-sweep']]);
+ const visit=(node:ts.Node)=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text??''))selected.push(node);if(ts.isMethodDeclaration(node)&&actions.has(node.name.getText(source)))methods.push(node);ts.forEachChild(node,visit)};visit(source);
+ for(const name of names)assert(selected.some(node=>node.name?.text===name));for(const name of actions.keys())assert(methods.some(node=>node.name.getText(source)===name));
+ const js=ts.transpileModule(selected.map(node=>node.getText(source)).join('\n')+';const handle={'+methods.map(node=>node.getText(source)).join(',')+'};return handle;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const {nativeFollowerRecoveryMetadata}=await import('../../../../core/src/swaps/basicswap/follower-backup');
+ const events:string[]=[],abort=new AbortController(),scope={signal:abort.signal,assertCurrent(){if(abort.signal.aborted)throw new ProtocolOwnerRefusal('canceled')}};let wall=900000,mono=100,live=true;
+ const current:any={initialActive:true,sibling:{},recoveryHost:{},recoveryTerms:{},descriptor:{walletScope32:'11'.repeat(32)},protocolSession32:'22'.repeat(32),busy:false};
+ const s:any={wallet:{},deadline:100000,controller:abort,foregroundEpoch:{resume(){},capture:()=>scope},async drain(){events.push('drain')},checkOwner(){scope.assertCurrent();if(!live)throw new ProtocolOwnerRefusal('wallet')},endStage(){}};
+ const metadata:any={schema:1,kind:'follower-recovery',wallet32:current.descriptor.walletScope32,session32:current.protocolSession32,v4Revision:'1',revision:'2',c1:{operation32:'33'.repeat(32),planDigest32:'44'.repeat(32),purposeDigest32:'55'.repeat(32)},signedDeposit:{transaction32:'66'.repeat(32),wireDigest32:'77'.repeat(32)}};
+ for(const field of ['graph32','source32','artifact32','v4Digest32','msg4Receipt32','baseCapsuleDigest32','checkpointDigest32','policyDigest32','watchReceiptDigest32','targetDigest32','originalLtcProof32'])metadata[field]='88'.repeat(32);
+ const captures:Array<{action:string;frame:Uint8Array|undefined;retained:Uint8Array|undefined;reference:object;preview:any}>=[],executions:object[]=[];
+ const ports={async confirm(){events.push('confirm')},async authorize(){events.push('authorize')},capture(host:object,action:string,frame?:Uint8Array){assert.equal(host,current.sibling);assert.equal(current.busy,false);events.push('capture:'+action);const row={action,frame,retained:frame?new Uint8Array(frame):undefined,reference:{},preview:{wireDigest32:'99'.repeat(32),localId:'aa'.repeat(32)}};captures.push(row);return row},async execute(host:object,ref:object){assert.equal(host,current.sibling);const row=captures.find(row=>row.reference===ref);assert(row);assert.equal(current.recoveryAction.kind,row.action);current.recoveryAction.assertCurrent();events.push('execute:'+row.action);executions.push(ref);return row.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:row.action.slice('dispatch-'.length),wireDigest32:row.preview.wireDigest32,localId:row.preview.localId,outcome:'unknown',metadataJson:JSON.stringify(metadata)}):JSON.stringify(metadata)}};
+ const deps={current,s,managed:{async close(){events.push('close')}},foreground(){},confirmTradeStage:(..._args:unknown[])=>ports.confirm(),authorizeOperation:(..._args:unknown[])=>ports.authorize(),clock:()=>wall,performance:{now:()=>mono},recoveryClaims:new WeakMap(),followerStages:new WeakMap(),encoder:new TextEncoder(),nativeFollowerRecoveryMetadata,captureFollowerRecoveryAction:(host:object,action:string,frame?:Uint8Array)=>ports.capture(host,action,frame),executeFollowerRecoveryAction:(host:object,ref:object)=>ports.execute(host,ref),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:unknown[]){if(cleanup.length)throw new AggregateError([primary,...cleanup]);throw primary}};
+ const handle=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js}`)(deps);
+ return {handle,actions,current,events,ports,metadata,captures,executions,abort,revoke(){live=false},advance(){wall+=30001;mono+=30001}};
+}
+test('follower economic methods capture native facts before consent and use the exact private action reference',async()=>{
+ const f=await followerEconomicControllerModel();
+ for(const [method,action]of f.actions){
+  const result=await f.handle[method](...(method==='prepareClaim'?[new Uint8Array([1,2,3])]:[]));
+  const captured=f.captures.at(-1)!;assert.equal(captured.action,action);assert.equal(f.executions.at(-1),captured.reference);
+  assert.equal(result.metadata.wallet32,f.current.descriptor.walletScope32);assert(Object.isFrozen(result)&&Object.isFrozen(result.metadata));
+  if(action.startsWith('dispatch-')){assert.equal(result.effect.kind,action.slice('dispatch-'.length));assert.equal(result.effect.outcome,'unknown');assert(Object.isFrozen(result.effect))}else assert.equal(result.effect,null);
+  if(captured.frame){assert(captured.frame.every(value=>value===0));assert.deepEqual([...captured.retained!],[1,2,3])}
+  assert.equal(f.current.busy,false);assert.equal(f.current.recoveryAction,undefined);
+ }
+ assert.equal(f.events.filter(event=>event==='authorize').length,[...f.actions.values()].filter(action=>action!=='observe-deposit').length);
+ assert.equal(f.events.filter(event=>event==='confirm').length,[...f.actions.values()].filter(action=>action!=='observe-deposit').length);
+});
+test('deposit monitoring keeps foreground and original action checks without prompting for a send',async()=>{
+ const f=await followerEconomicControllerModel();await f.handle.observeDeposit();assert.deepEqual(f.events,['capture:observe-deposit','drain','execute:observe-deposit']);
+ const g=await followerEconomicControllerModel();g.revoke();await assert.rejects(g.handle.observeDeposit(),check('wallet'));assert.equal(g.executions.length,0);assert(!g.events.includes('authorize'));
+});
+test('economic consent cannot revive an expired original owner or allocate another private action',async()=>{
+ for(const mode of ['revoked','cancelled']){
+  const f=await followerEconomicControllerModel();let release!:()=>void;const held=new Promise<void>(yes=>release=yes);f.ports.confirm=async()=>{f.events.push('confirm-held');await held};
+  const pending=f.handle.prepareClaim(new Uint8Array([4,5]));void pending.catch(()=>{});await new Promise<void>(yes=>setImmediate(yes));
+  await assert.rejects(f.handle.prepareSwipe());assert.equal(f.captures.length,1);
+  if(mode==='revoked')f.revoke();else f.abort.abort();release();await assert.rejects(pending);
+  assert.equal(f.executions.length,0);assert.equal(f.current.recoveryAction,undefined);assert.equal(f.current.busy,false);assert(f.events.includes('close'));
+ }
+});
+test('late native economic completion is rejected at the original30-second boundary',async()=>{
+ const f=await followerEconomicControllerModel(),execute=f.ports.execute;let release!:()=>void;const held=new Promise<void>(yes=>release=yes);
+ f.ports.execute=async(host,ref)=>{const result=await execute(host,ref);await held;return result};
+ const pending=f.handle.signSweep();void pending.catch(()=>{});await new Promise<void>(yes=>setImmediate(yes));f.advance();release();await assert.rejects(pending,check('clock'));
+ assert.equal(f.executions.length,1);assert.equal(f.current.recoveryAction,undefined);assert(f.events.includes('close'));
+});
+test('economic result projection refuses mismatched wallet, session and dispatch identity or outcome',async()=>{
+ for(const mode of ['wallet','session','wire','local','kind','outcome']){
+  const f=await followerEconomicControllerModel(),execute=f.ports.execute;
+  f.ports.execute=async(host,ref)=>{const raw=await execute(host,ref),row=JSON.parse(raw);if(mode==='wallet'||mode==='session'){const metadata=JSON.parse(row.metadataJson);metadata[mode+'32']='bb'.repeat(32);row.metadataJson=JSON.stringify(metadata)}else row[mode==='wire'?'wireDigest32':mode==='local'?'localId':mode]=mode==='kind'?'other':mode==='outcome'?'success':'bb'.repeat(32);return JSON.stringify(row)};
+  await assert.rejects(f.handle.dispatchClaim(),check('artifact'));assert(f.events.includes('close'));assert.equal(f.current.busy,false);
+ }
+});
+test('claim capture rejects shared memory and owns its copied frame before an asynchronous consent',async()=>{
+ const f=await followerEconomicControllerModel();await assert.rejects(f.handle.prepareClaim(new Uint8Array(new SharedArrayBuffer(2))),check('arguments'));assert.equal(f.captures.length,0);
+ let release!:()=>void;const held=new Promise<void>(yes=>release=yes);f.ports.confirm=async()=>{await held};const input=new Uint8Array([5,6]);const task=f.handle.prepareClaim(input);input.fill(9);await new Promise<void>(yes=>setImmediate(yes));
+ assert.deepEqual([...f.captures[0]!.retained!],[5,6]);assert(f.captures[0]!.frame!.every(value=>value===0));release();await task;
 });
