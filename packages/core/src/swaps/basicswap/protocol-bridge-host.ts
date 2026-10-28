@@ -93,6 +93,7 @@ interface State {
   fence: Uint8Array | null;
   retirement?: Promise<void>;
   followerCleanup?: Promise<void>;
+  restoredFollowerCleanup?: () => Promise<void>;
   followerJobs?: Set<Promise<unknown>>;
 }
 /** Only the fixed original controller supplies these immutable selection facts. */
@@ -172,7 +173,12 @@ function errorReceipt(state: State, operation: bigint, error: unknown, invoked: 
 }
 function observeRetirement(state: State): void {
   if (state.retirement) return;
-  state.retirement = Promise.all([state.supervisor.observeTerminalCleanup(), state.followerCleanup]).then(() => {});
+  state.retirement = state.supervisor.observeTerminalCleanup().then(async () => {
+    // A terminal store can be released by an admission callback. Seal the host's
+    // complete cleanup before deciding that its retained ownership can end.
+    stop(state);
+    await state.followerCleanup;
+  });
   void state.retirement.then(() => retained.delete(state), () => {
     // A failed terminal release remains unknown and retained, never inferred successful.
   });
@@ -185,21 +191,23 @@ async function drain(state: State): Promise<void> {
 function stop(state: State): void {
   if (state.stopped) return;
   state.stopped = true;
+  // Publish the once-only obligation before child and supervisor callbacks can
+  // reenter this host. Its native and SDK work runs after synchronous revocation.
+  state.followerCleanup = Promise.resolve().then(async () => {
+    const recovery = state.followerRecovery;
+    const resources = recovery ? [...recovery.resources].map(file => closeFollowerFileState(file)) : [];
+    if (recovery) resources.push(Promise.resolve().then(() => recovery.native.close()).then(() => {}));
+    if (state.restoredFollowerCleanup) resources.push(state.restoredFollowerCleanup());
+    const results = await Promise.allSettled(resources);
+    await Promise.allSettled([...(state.followerJobs ?? [])]);
+    let freeFailed = false;
+    if (recovery) try { recovery.native.free(); } catch { freeFailed = true; }
+    if (freeFailed || results.some(result => result.status === 'rejected')) throw refused();
+  });
+  void state.followerCleanup.catch(() => {});
   if (state.followerChild) stop(state.followerChild);
   const recovery = state.followerRecovery;
   if (recovery) stop(owner(recovery.host, false));
-  if (recovery || state.followerJobs?.size) {
-    const resources = recovery ? [...recovery.resources].map(file => closeFollowerFileState(file)) : [];
-    if (recovery) resources.push(Promise.resolve().then(() => recovery.native.close()).then(() => {}));
-    state.followerCleanup = (async () => {
-      const results = await Promise.allSettled(resources);
-      await Promise.allSettled([...(state.followerJobs ?? [])]);
-      let freeFailed = false;
-      if (recovery) try { recovery.native.free(); } catch { freeFailed = true; }
-      if (freeFailed || results.some(result => result.status === 'rejected')) throw refused();
-    })();
-    void state.followerCleanup.catch(() => {});
-  }
   state.supervisor.revoke();
   observeRetirement(state);
 }
@@ -330,7 +338,10 @@ export async function quiesceAndRelease(host: ProtocolBridgeHost, operation: big
   if (!u64(operation, true) || operation !== state.lastOperation) {
     stop(state); return errorReceipt(state, u64(operation, true) ? operation : 0n, undefined, true);
   }
-  try { await drain(state); return Object.freeze(common(state, operation, 'released')); }
+  // This callback is awaited by the active native operation. Joining its own
+  // outer follower job here would make native error retirement cyclic.
+  stop(state);
+  try { await state.supervisor.quiesceAndRelease(); return Object.freeze(common(state, operation, 'released')); }
   catch (error) { return errorReceipt(state, operation, error, true); }
 }
 
@@ -2283,6 +2294,26 @@ export function claimRestoredFollowerRecovery(capability:unknown):Readonly<Recor
     return Object.freeze({schema:1,root,locator:saved.locator,outboxHost:saved.hosts[0],protocolHost:saved.hosts[1],recoveryHost:saved.hosts[2],generation:saved.generation,deadline:saved.deadline});
   }catch(error){root?.fill(0);throw error;}finally{saved.root.fill(0);}
 }
+function restoredFollowerNativeRetirement(states:readonly State[],original:State,ready:Promise<void>,readNative:()=>FollowerRecoveryNative|undefined):()=>Promise<void> {
+  let retirement:Promise<void>|undefined;
+  return ()=>retirement??=(async()=>{
+    await ready;
+    const native=readNative();
+    if(!native)return;
+    const cleanup:unknown[]=[];
+    for(const state of states)stop(state);
+    try{await native.close();}catch(error){cleanup.push(error);}
+    // Native close may reject before its outer Core job or an SDK terminal ends.
+    // Keep the wrapper allocated until all owned work and stores have settled.
+    const terminals=await Promise.allSettled([
+      ...states.map(state=>state.supervisor.observeTerminalCleanup()),
+      ...(original.followerJobs??[]),
+    ]);
+    cleanup.push(...terminals.flatMap(result=>result.status==='rejected'?[result.reason]:[]));
+    try{native.free();}catch(error){cleanup.push(error);}
+    if(cleanup.length)throw new AggregateError(cleanup,'Follower native retirement failed');
+  })();
+}
 /** Only the fixed admitted product loader supplies restored native custody. */
 export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:NativeFollowerBackupCodec,archive:Uint8Array,
   scope:RestoredFollowerScope):Promise<Readonly<{host:ProtocolBridgeHost;metadata:NativeFollowerRecoveryMetadata;close():Promise<void>}>> {
@@ -2327,14 +2358,18 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const root=hkdf(sha256,seed,wallet32,concatBytes(new TextEncoder().encode('Smirk/native-wallet-root/v1\0'),wallet32),32);
   const capability=Object.freeze({type:'restored-follower-custody'}),claim:RestoredFollowerClaim={states,hosts,locator:bundle.native.locatorJson,root,check,deadline:BigInt(deadline),generation,claimed:false};
   restoredFollowerClaims.set(capability,claim);let native:FollowerRecoveryNative|undefined;
+  let nativeReady!:()=>void;
+  const ready=new Promise<void>(resolve=>{nativeReady=resolve;});
   let retirement:Promise<void>|undefined;
+  const retireNative=restoredFollowerNativeRetirement(states,original,ready,()=>native);
+  original.restoredFollowerCleanup=retireNative;
   const close=():Promise<void>=>retirement??=(async()=>{closed=true;root.fill(0);restoredFollowerClaims.delete(capability);
-    const results=await Promise.allSettled([Promise.resolve().then(()=>native?.close()),...states.map(state=>Promise.resolve().then(()=>drain(state)))]);
+    const results=await Promise.allSettled([retireNative(),...states.map(state=>Promise.resolve().then(()=>drain(state)))]);
     const cleanup=results.flatMap(value=>value.status==='rejected'?[value.reason]:[]);
-    try{native?.free();}catch(error){cleanup.push(error);}
     if(cleanup.length)throw new AggregateError(cleanup,'Follower restore retirement failed');})();
   try{
-    native=await factory.call(nativeFactory,capability);check();if(!claim.claimed)throw refused();
+    try{native=await factory.call(nativeFactory,capability);}finally{nativeReady();}
+    check();if(!claim.claimed)throw refused();
     for(const state of states){if(!state.claimed||!state.grant||!state.readbackDigest||!state.committedDigest||!sameBytes(state.readbackDigest,state.committedDigest))throw refused();state.supervisor.checkLive(state.grant);}
     const metadata=nativeFollowerRecoveryMetadata(followerJson(native.metadata()));check();
     for(const key of ['wallet32','session32','graph32','source32','artifact32','v4Digest32','v4Revision','msg4Receipt32','baseCapsuleDigest32','policyDigest32','watchReceiptDigest32','targetDigest32'] as const)if(metadata[key]!==base[key])throw refused();
