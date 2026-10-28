@@ -1,6 +1,6 @@
 /**
- * Buy premium from the wallet: choose a plan, choose how to pay, pay at the
- * processor's checkout, then redeem.
+ * Buy premium from the wallet: choose a plan, choose how to pay, pay from
+ * this wallet's Send (or at the processor's checkout), then redeem.
  *
  * Until this existed the feed quoted prices and offered no way to pay them.
  *
@@ -11,6 +11,11 @@
  * minted; "Check now" does the same on demand. Redeeming asks the backend,
  * which asks the processor that minted the invoice; an unsettled invoice is
  * simply not yet redeemable and stays so, so retrying is always safe.
+ *
+ * When the invoice lists an on-chain destination in a coin this wallet sends,
+ * the wallet pays it from Send, filled in (premium-handoff.ts), and the
+ * checkout tab is not opened: the checkout's own "pay in wallet" opens a
+ * `bitcoin:` link that nothing hands to Smirk. The checkout stays available.
  */
 
 import { openExternal } from '../open-external';
@@ -21,6 +26,7 @@ import {
   offeredRails,
   isPendingRedeemable,
   isCheckoutUrl,
+  walletPayOptions,
   nextPremiumPollDelayMs,
   premiumActivationOutcome,
   type PremiumCapability,
@@ -33,6 +39,8 @@ import {
   savePendingPremium,
   clearPendingPremium,
 } from '../premium-pending';
+import { openPremiumPaymentInSend } from '../premium-handoff';
+import { store } from '../singletons';
 
 const muted = { fontSize: 12, opacity: 0.65, lineHeight: 1.5 } as const;
 
@@ -116,13 +124,16 @@ export function PremiumPurchase({
         planId,
         rail: rail.id,
         payTo: r.data.pay_to,
+        payOptions: walletPayOptions(r.data.pay_options),
         apiBase,
         createdAt: Date.now(),
       };
       // Remember it BEFORE opening the checkout: opening a tab closes this popup.
       await savePendingPremium(fingerprint, p);
       setPending(p);
-      if (isCheckoutUrl(p.payTo)) void openExternal(p.payTo);
+      // Payable from this wallet: offer Send rather than leaving for a page
+      // whose wallet button cannot reach Smirk.
+      if (!p.payOptions?.length && isCheckoutUrl(p.payTo)) void openExternal(p.payTo);
     } catch {
       setMessage({ tone: 'error', text: 'Could not reach the server. Try again.' });
     } finally {
@@ -176,6 +187,20 @@ export function PremiumPurchase({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending?.invoiceId, pollTick, auto === 'final']);
 
+  /** Open Send on one of the invoice's destinations. The invoice stays
+   *  remembered, so coming back here still checks for and redeems it. */
+  const payFromWallet = async (index: number) => {
+    const option = pending?.payOptions?.[index];
+    if (!option) return;
+    setMessage(null);
+    try {
+      const handoff = await openPremiumPaymentInSend(store, option, (q) => window.confirm(q));
+      if (handoff.refusal) setMessage({ tone: 'error', text: handoff.refusal });
+    } catch {
+      setMessage({ tone: 'error', text: 'Could not open Send. Pay at the checkout instead.' });
+    }
+  };
+
   const abandon = async () => {
     await clearPendingPremium(fingerprint);
     setPending(null);
@@ -198,9 +223,25 @@ export function PremiumPurchase({
       {pending ? (
         <>
           <p style={{ ...muted, margin: 0 }}>
-            Finish paying at the checkout. Confirmation can take a few minutes for on-chain
-            payments; keep this screen open and premium turns on by itself.
+            {pending.payOptions?.length ? 'Pay from this wallet, or at the checkout.' : 'Finish paying at the checkout.'}{' '}
+            Confirmation can take a few minutes for on-chain payments; keep this screen open and
+            premium turns on by itself.
           </p>
+          {pending.payOptions?.length ? (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {pending.payOptions.map((o, i) => (
+                <button
+                  key={o.assetId}
+                  type="button"
+                  data-testid={`premium-pay-wallet-${o.assetId}`}
+                  onClick={() => void payFromWallet(i)}
+                  style={button(true)}
+                >
+                  Pay {o.amount} {o.assetId.toUpperCase()} from this wallet
+                </button>
+              ))}
+            </div>
+          ) : null}
           {autoStatus ? (
             <p style={{ ...muted, margin: 0 }} data-testid="premium-auto-status" aria-live="polite">
               {autoStatus}
@@ -214,7 +255,7 @@ export function PremiumPurchase({
               style={{ ...muted, opacity: 1, color: 'var(--smirk-accent)' }}
               data-testid="premium-checkout-link"
             >
-              Open the checkout again
+              {pending.payOptions?.length ? 'Pay at the checkout instead' : 'Open the checkout again'}
             </a>
           ) : (
             <span style={muted}>
