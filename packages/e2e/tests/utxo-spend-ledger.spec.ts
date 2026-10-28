@@ -1,10 +1,12 @@
 /** Fundless source fixture. Installation is transformed only in this isolated bundle. */
 import { test } from '../fixtures/private-test';
 import { noteStep } from '../fixtures/failure-context';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import { expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import ts from 'typescript';
 import { createHash, randomBytes } from 'node:crypto';
+import { getEventListeners, type EventEmitter } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -230,7 +232,7 @@ test.beforeAll(async () => {
       '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
       ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
         .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
-    }, plugins: [{ name: 'fixed-installation-fixture', setup(builder) { builder.onLoad({ filter: /utxo-spend-ledger\.ts$/ }, async (args) => { if (resolve(args.path) !== ledgerPath)
+    }, plugins: [closedPrivateNativeModule(root), { name: 'fixed-installation-fixture', setup(builder) { builder.onLoad({ filter: /utxo-spend-ledger\.ts$/ }, async (args) => { if (resolve(args.path) !== ledgerPath)
             throw new Error('Unexpected ledger input'); return { contents: input, loader: 'ts' }; }); } }] });
     const code = result.outputFiles[0]!.text;
     bundles.set(`/${name}.js`, code);
@@ -263,13 +265,56 @@ async function call<T = unknown>(page: Page, method: string, ...args: unknown[])
     ledgerFixture: Record<string, (...args: unknown[]) => unknown>;
   }).ledgerFixture; return await fixture[method]!(...args); }, { method, args }) as Promise<T>;
 }
+/** Only module initialization runs here; wallet boot follows successful readiness. */
+async function loadModule(page: Page, url: string) {
+  noteStep('ledger module startup');
+  let rejectFailure!: (error: Error) => void;
+  const failed = new Promise<never>((_, reject) => { rejectFailure = reject; });
+  const onError = (error: Error) => rejectFailure(error);
+  page.on('pageerror', onError);
+  try {
+    await Promise.race([failed, (async () => {
+      await page.addScriptTag({ type: 'module', url });
+      await page.waitForFunction(() => Object.hasOwn(window, 'ledgerFixture'));
+    })()]);
+  } catch (error) {
+    // Static labels keep the actual pre-boot class visible in the private report.
+    const kind = error instanceof Error ? error.name : '';
+    noteStep(kind === 'ReferenceError' ? 'ledger module reference error'
+      : kind === 'TypeError' ? 'ledger module type error'
+      : kind === 'SyntaxError' ? 'ledger module syntax error' : 'ledger module startup refusal');
+    throw error;
+  } finally {
+    page.off('pageerror', onError);
+  }
+}
 async function load(page: Page, password: string, create: boolean, closed = false) {
   await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : route.abort());
   await page.goto(base);
-  await page.addScriptTag({ type: 'module', url: `${base}/${closed ? 'closed' : 'synthetic-activated'}.js` });
-  await page.waitForFunction(() => Object.hasOwn(window, 'ledgerFixture'));
+  await loadModule(page, `${base}/${closed ? 'closed' : 'synthetic-activated'}.js`);
   expect(await call(page, 'boot', password, create)).toBe(true);
 }
+test('module initialization preserves the underlying failure before boot and removes its listener', async ({ page }) => {
+  const message = 'Public synthetic module initialization refusal';
+  await page.route(`${base}/startup-refusal.js`, route => route.fulfill({ contentType: 'text/javascript',
+    body: `throw new ReferenceError(${JSON.stringify(message)});` }));
+  await page.goto(base);
+  const listeners = getEventListeners(page as unknown as EventEmitter, 'pageerror');
+  let caught: Error | undefined;
+  try { await loadModule(page, `${base}/startup-refusal.js`); }
+  catch (error) { caught = error as Error; }
+  expect(caught?.name).toBe('ReferenceError');
+  expect(caught?.message).toBe(message);
+  expect(getEventListeners(page as unknown as EventEmitter, 'pageerror')).toEqual(listeners);
+  expect(await page.evaluate(() => Object.hasOwn(window, 'ledgerFixture'))).toBe(false);
+});
+test('successful module readiness removes its pre-boot failure listener', async ({ page }) => {
+  await page.goto(base);
+  const listeners = getEventListeners(page as unknown as EventEmitter, 'pageerror');
+  await loadModule(page, `${base}/closed.js`);
+  expect(getEventListeners(page as unknown as EventEmitter, 'pageerror')).toEqual(listeners);
+  expect(await page.evaluate(() => Object.hasOwn(window, 'ledgerFixture'))).toBe(true);
+});
 test('the shared storage host commits atomically and unsupported custodians cannot enroll', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true);
   expect(await call(page, 'storageBoundary')).toMatchObject({ nullPresent: true, undefinedPresent: true, defaultsPreserved: true, allOwnKeys: true, committedBeforeResolve: true, aborted: true, atomicAbort: true });
@@ -301,8 +346,7 @@ test('two windows share held inputs, disjoint spends proceed and reload never re
   expect(disjoint.ok, disjoint.refusal).toBe(true);
   expect(disjoint.observedIntent).toBe(true);
   await page.reload();
-  await page.addScriptTag({ type: 'module', url: `${base}/synthetic-activated.js` });
-  await page.waitForFunction(() => Object.hasOwn(window, 'ledgerFixture'));
+  await loadModule(page, `${base}/synthetic-activated.js`);
   await call(page, 'boot', password, false);
   expect(await call(page, 'counts')).toMatchObject({ posts: 0 });
   expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
