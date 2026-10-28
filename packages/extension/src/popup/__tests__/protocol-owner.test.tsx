@@ -221,16 +221,20 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
   const backupArtifactMetadata={"schema":1,"selector":"browser-funded-leader,browser-owned-follower","bindingsVersion":"0.2.121","buildSourceCommit":"51b989ed105a310e1d5269440f38fd6f0ff05a65","admissionSha256":"ba5c648770e58a00564a49ed0b79ad11d6433f27c1ebfd02d3b7eb3ae0afeb03","sourceManifestSha256":"ed198d6a4da113d0a78c83a2fae1bb8d0c22e4ee652d52aab4c8047003d75262","qualificationSha256":"3e883b860fb86737ce3234e76400382cd6d4af8218bfede79c454a20b98d1005","moduleSha256":"e0dad51405535c884894508ab5f5f683ae25a1eb87f66bbc8c932050610809e1","wasmSha256":"d27f4f835847de473d8e9d3e102e0e5956ff746bb1bbcf2964b42f7cad49ad60","wasmBytes":5548337};
   const entry=`
 import assert from 'node:assert/strict';import{readFile}from'node:fs/promises';import{randomBytes}from'node:crypto';
+import{createFixtureWebLocks}from ${JSON.stringify(resolve(root,'packages/extension/src/popup/__tests__/web-locks.ts'))};
 const area=()=>{const values=new Map();return{async get(keys){return Object.fromEntries((keys===null?[...values.keys()]:typeof keys==='string'?[keys]:keys??[]).filter(k=>values.has(k)).map(k=>[k,values.get(k)]));},async set(items){for(const[k,v]of Object.entries(items))values.set(k,v);},async remove(keys){for(const k of typeof keys==='string'?[keys]:keys)values.delete(k);}};};
 globalThis.chrome={storage:{local:area(),session:area(),onChanged:{addListener(){},removeListener(){}}}};
+const locks=createFixtureWebLocks();Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks}});
 globalThis.document={currentScript:null,visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}};globalThis.window=new EventTarget();
 let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  const core=await import('@smirk/core'),wasm=await import('@smirk/wasm');
  const {walletKeystore,storage}=await import(${JSON.stringify(resolve(root,'packages/extension/src/popup/singletons.ts'))});
  cleanupWallet=walletKeystore;
  const owner=await import(${JSON.stringify(source)});
+ phase='wasm';
  await wasm.initializeWithArtifactDigest(await readFile(process.argv[2]));
  assert.equal(wasm.walletWasmArtifactDigest().state,'ready');
+ phase='wallet';
  const password=randomBytes(32).toString('hex');
  const wallet=await walletKeystore.createWallet({mnemonic:core.generateMnemonicPhrase(),password,iterations:1000});
  const url='https://maker-source.example.invalid/api/v1';core.api.setBaseUrl(url);core.api.setWalletApiStyle('namespaced');await core.writeBackendConfig(storage,{url,apiStyle:'namespaced',chosenAt:Date.now()});
@@ -473,7 +477,7 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   assert.equal(current.session.walletExpiryMs,original);assert.equal(current.session.deadline,capturedCap);assert.equal(expirySignal.aborted,true);
   assert.ok(capturedCap*1000<=original);assert.ok(['owner-timer-fired','owner-wall-expired','owner-monotonic-expired'].includes(current.session.firstFailure()));
  }finally{clearTimeout(expiryTimer);expirySignal.removeEventListener('abort',onExpiry);release?.();finishFetch=undefined;current.session.dispose();await current.session.drain();}
- await walletKeystore.lock();console.log(JSON.stringify({ok:true,scope:'actual private read/Session functions, synthetic wallet and inert HTTP; no native protocol authority'}));
+ await walletKeystore.lock();await locks.assertDrained();console.log(JSON.stringify({ok:true,scope:'actual private read/Session functions, synthetic wallet and inert HTTP; no native protocol authority'}));
 }catch{console.log(JSON.stringify({ok:false,phase}));process.exitCode=1;}
 finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drain();await cleanupWallet?.lock();}catch{process.exitCode=3;}}
 `;
@@ -489,7 +493,9 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
   const path=join(directory,'read.mjs');await writeFile(path,bundle.outputFiles[0]!.contents);
-  const result=spawnSync(process.execPath,[path,resolve(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')],{encoding:'utf8',timeout:20000,maxBuffer:65536});
+  // Child processes do not inherit the parent's --import shims. Start without host Web Locks.
+  const withoutHostLocks='data:text/javascript,'+encodeURIComponent("Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});");
+  const result=spawnSync(process.execPath,['--import',withoutHostLocks,path,resolve(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')],{encoding:'utf8',timeout:20000,maxBuffer:65536});
   let status:{ok?:boolean;phase?:string}={};try{status=JSON.parse(result.stdout);}catch{/* Metadata only. */}
   assert(result.status===0&&status.ok,'Actual private maker reads refused at '+(status.phase??'startup'));
   assert.deepEqual(await readFile(source),before);
