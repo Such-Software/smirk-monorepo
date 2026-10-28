@@ -27,9 +27,20 @@ function syntheticCase() {
 }
 function check(value) { return verifyStockBudgetBinding(value.review, value.publicCase, value.allocation, value.checkpoint, value.snapshot, value.owner.snapshot()); }
 
-test('default-null entry refuses before arguments, files or child activity', async () => {
+test('null admission refuses before arguments, files or child activity', async () => {
+  const denied = new Error('Closed case admission');
+  const { SourceTextModule, createContext } = await import('node:vm');
+  const module = new SourceTextModule(`const ADMISSION = null; export ${main.toString()}`, {
+    context: createContext({ need(ok, cause) {
+      assert.equal(cause, 'case-admission-unavailable');
+      if (!ok) throw denied;
+    } }),
+  });
+  await module.link(() => { throw Error('Closed admission imported a dependency'); });
+  await module.evaluate();
+  const closedMain = module.namespace.main;
   for (const args of [[], ['--review','/missing/public.json','--expect-review','c'.repeat(64)], ['--budget', 'forged']])
-    await assert.rejects(main(args), error => stockOperatorCause(error) === 'case-admission-unavailable');
+    await assert.rejects(closedMain(args), error => error === denied);
 });
 test('real existing budget retains its exclusive owner without reserving again', () => {
   const value = syntheticCase();
