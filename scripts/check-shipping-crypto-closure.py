@@ -110,7 +110,7 @@ def desktop_targets(raw: str) -> tuple[str, ...]:
             if not rows or not match or match[1] in rows[-1]:
                 raise Refusal("desktop build selector is missing or duplicated")
             if match[1] == "args":
-                argument = re.fullmatch(r"'--target ([a-z0-9_-]+) -- --locked'", match[2])
+                argument = re.fullmatch(r"'--features native-ready-backup-file --target ([a-z0-9_-]+) -- --locked'", match[2])
                 if not argument:
                     raise Refusal("desktop build uses an unadmitted feature or argument selector")
                 rows[-1]["args"] = argument[1]
@@ -171,8 +171,10 @@ def selections(root: Path) -> tuple[Selection, ...]:
         read_file(root / "Cargo.lock")
         result.append(Selection(name, path, package, value["package"]["version"], target, features, required))
     member("wallet-wasm", "smirk-wasm", "crates/smirk-wasm/Cargo.toml", WASM, required=CURVES | {"grin-ext", "wownero-ed25519"})
+    member("wallet-wasm-wow", "smirk-wasm", "crates/smirk-wasm/Cargo.toml", WASM, ("wallet-wow-spend-preparation",), CURVES | {"grin-ext", "wownero-ed25519"})
     for target in targets:
         for mode, features, required in (("default", (), frozenset({"tauri"})),
+                                         ("backup-file", ("native-ready-backup-file",), frozenset({"tauri"})),
                                          ("operator", ("local-swap-operator",), CURVES | {"tauri", "basicswap-desktop-engine", "swap-core"})):
             add("desktop-" + target + "-" + mode, "packages/desktop/src-tauri/Cargo.toml", "smirk-desktop", target, features, required)
     native_targets = tuple(target for target in targets if target.startswith("aarch64-") or target.endswith("-linux-gnu")) + (WASM,)
@@ -187,6 +189,9 @@ def selections(root: Path) -> tuple[Selection, ...]:
         follower = "browser-owned-follower" if target == WASM else "basicswap-owned-follower"
         member("swap-" + target + "-follower-product", "swap-core", "crates/swap-core/Cargo.toml", target,
                (funded, follower), CURVES | {"wownero-wallet"})
+        follower_recovery = "browser-owned-follower-recovery" if target == WASM else "basicswap-owned-follower-recovery"
+        member("swap-" + target + "-follower-recovery-product", "swap-core", "crates/swap-core/Cargo.toml", target,
+               (funded, follower_recovery), CURVES | {"wownero-wallet"})
     actual = {path.parent.name for path in (root / "crates/swap-core/tests").glob("wasm-*/Cargo.toml")}
     if actual != set(FIXTURES):
         raise Refusal("standalone WASM fixture inventory is missing or unadmitted")

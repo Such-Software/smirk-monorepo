@@ -1,6 +1,6 @@
-import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
   captureFollowerRecoveryAction, executeFollowerRecoveryAction,

@@ -24,9 +24,9 @@ def synthetic_root(root):
     write(root / "Cargo.toml", '[workspace]\nmembers=[]\n')
     write(root / "Cargo.lock", 'version=4\n[[package]]\nname="crypto-bigint"\nversion="0.5.5"\n[[package]]\nname="modular-frost"\nversion="0.11.1"\n')
     for path, name, features in (
-        ("crates/smirk-wasm", "smirk-wasm", []),
-        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader", "basicswap-owned-follower", "browser-owned-follower"]),
-        ("packages/desktop/src-tauri", "smirk-desktop", ["local-swap-operator"]),
+        ("crates/smirk-wasm", "smirk-wasm", ["wallet-wow-spend-preparation"]),
+        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader", "basicswap-owned-follower", "browser-owned-follower", "basicswap-owned-follower-recovery", "browser-owned-follower-recovery"]),
+        ("packages/desktop/src-tauri", "smirk-desktop", ["local-swap-operator", "native-ready-backup-file"]),
     ):
         write(root / path / "Cargo.toml", '[package]\nname="' + name + '"\nversion="0.1.0"\n[features]\n' + ''.join('"' + value + '"=[]\n' for value in features))
     lock = 'version=4\n[[package]]\nname="crypto-bigint"\nversion="0.7.7"\n'
@@ -60,6 +60,13 @@ class ShippingClosureTests(unittest.TestCase):
         for target in targets:
             self.assertTrue(any(case.target == target and case.name.endswith("-operator") for case in self.cases))
             self.assertTrue(any(case.target == target and case.name.endswith("-default") for case in self.cases))
+            backup = next(case for case in self.cases if case.target == target and case.name.endswith("-backup-file"))
+            self.assertIn("native-ready-backup-file", backup.features)
+        wallet = next(case for case in self.cases if case.name == "wallet-wasm-wow")
+        self.assertIn("wallet-wow-spend-preparation", wallet.features)
+        for case in (case for case in self.cases if case.name.endswith("-follower-recovery-product")):
+            self.assertIn("browser-owned-follower-recovery" if case.target == guard.WASM else "basicswap-owned-follower-recovery", case.features)
+            self.assertIn("wownero-wallet", case.required)
         for case in self.cases:
             argv = case.argv()
             self.assertIn("--locked", argv)
