@@ -13,7 +13,7 @@ import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success',rawGeneration?:number){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=new Set(['restoreFollowerRecovery','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
+ const names=new Set(['restoreFollowerRecovery','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
  const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='restoredFollowerClaims'));
  const transform:ts.TransformerFactory<ts.SourceFile>=context=>root=>ts.visitNode(root,function visit(node):ts.VisitResult<ts.Node>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(node.arguments.length,1);assert.ok(ts.isStringLiteral(node.arguments[0]!));assert.equal(node.arguments[0]!.text,'@smirk/internal/protocol-owner-wasm');return ts.factory.createCallExpression(ts.factory.createIdentifier('__fixedNativeModule'),undefined,[]);}return ts.visitEachChild(node,visit,context);
@@ -43,9 +43,9 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
  const deps={__fixedNativeModule:async()=>({default:async()=>{},PlatformFollowerRecovery:factory}),sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
   WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},wowSpendGateFor(w:unknown){assert.equal(w,wallet);return {captureFollowerBackupSnapshot:async()=>({})};}},
   nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,canonicalJson:JSON.stringify,
-  createProtocolBridgeHost(namespace:Uint8Array,session:Uint8Array,generation:bigint,admission:any){const host={},state={namespace,session,generation,admission,stopped:false,claimed:false,supervisor:{checkLive(grant:unknown){assert.ok(grant);if(abort.signal.aborted)throw Error('revoked');}}};states.push(state);hostStates.set(host,state);return host;},
+  createProtocolBridgeHost(namespace:Uint8Array,session:Uint8Array,generation:bigint,admission:any){const host={},state={namespace,session,generation,admission,stopped:false,claimed:false,supervisor:{observeTerminalCleanup:()=>Promise.resolve(),checkLive(grant:unknown){assert.ok(grant);if(abort.signal.aborted)throw Error('revoked');}}};states.push(state);hostStates.set(host,state);return host;},
   owner(host:object){const value=hostStates.get(host);if(!value)throw Error('foreign host');return value;},
-  async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
+  stop(state:any){state.stopped=true;},async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
  api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction};')(...Object.values(deps));
