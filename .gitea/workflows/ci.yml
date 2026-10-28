@@ -570,7 +570,7 @@ jobs:
             echo "── $pkg ──"
             npm test -w "$pkg"
           done
-          node --test --test-timeout=120000 scripts/__tests__/*.test.mjs
+          node --import tsx --test --test-timeout=120000 scripts/__tests__/*.test.mjs
 
       - name: Native recovery backup unit tests
         timeout-minutes: 5

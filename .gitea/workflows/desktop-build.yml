@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r NATIVE_ADMISSION_SHA256 < "$RUNNER_TEMP/native-release-producer/admission.sha256"
-          node scripts/native-release-product.mjs pack \
+          node --import tsx scripts/native-release-product.mjs pack \
             --admission "$RUNNER_TEMP/native-release-producer/admission.json" --expect-admission "$NATIVE_ADMISSION_SHA256" \
             --out "$RUNNER_TEMP/native-release-bundle" --build-commit "$EXPECTED_BUILD_COMMIT"
       - name: Upload the sealed native bundle
@@ -412,7 +412,7 @@ jobs:
           NATIVE_MANIFEST_SHA256: ${{ needs.native_product.outputs.manifest_sha256 }}
           EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
         run: |
-          node scripts/native-release-product.mjs consume \
+          node --import tsx scripts/native-release-product.mjs consume \
             --bundle "$RUNNER_TEMP/native-release-download" --expect-manifest "$NATIVE_MANIFEST_SHA256" \
             --out "$RUNNER_TEMP/native-release-local" --build-commit "$EXPECTED_BUILD_COMMIT"
 
@@ -786,7 +786,7 @@ jobs:
           NATIVE_MANIFEST_SHA256: ${{ needs.native_product.outputs.manifest_sha256 }}
           EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
         run: |
-          node scripts/native-release-product.mjs consume \
+          node --import tsx scripts/native-release-product.mjs consume \
             --bundle "$RUNNER_TEMP/native-release-download" --expect-manifest "$NATIVE_MANIFEST_SHA256" \
             --out "$RUNNER_TEMP/native-release-local" --build-commit "$EXPECTED_BUILD_COMMIT"
 

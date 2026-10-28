@@ -3,7 +3,6 @@ import {createHash} from 'node:crypto';
 import {lstat,realpath,readdir,open,mkdir} from 'node:fs/promises';
 import {dirname,resolve,join,isAbsolute,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {tsImport} from 'tsx/esm/api';
 import {inspectBuildIdentity} from './release-admission.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
@@ -15,7 +14,7 @@ class NativeReleaseRefusal extends Error{constructor(cause){super('Native releas
 const need=(value,cause)=>{if(!value)throw new NativeReleaseRefusal(cause);};
 export function nativeReleaseRefusalCause(error){try{const own=error&&typeof error==='object'?refusals.get(error):undefined;if(own)return own;const native=nativeAdmissionCause?.(error);if(native)return native;const code=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'code'):undefined;return code&&'value'in code&&['ENOENT','EEXIST','EACCES','EPERM','ELOOP','ENOTDIR','ENOSPC'].includes(code.value)?code.value:'unrecognized validation failure';}catch{return 'unrecognized validation failure';}}
 function closed(value,fields){need(value&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype,'invalid metadata');const own=Object.getOwnPropertyDescriptors(value);need(Reflect.ownKeys(own).length===fields.length&&fields.every(name=>own[name]&&'value'in own[name]),'invalid metadata fields');return Object.fromEntries(fields.map(name=>[name,own[name].value]));}
-async function nativePolicy(){const module=await tsImport(new URL('../packages/extension/native-swap-product-plugin.ts',import.meta.url).href,import.meta.url);nativeAdmissionCause=module.nativeProductAdmissionRefusalCause;return module;}
+async function nativePolicy(){const module=await import(new URL('../packages/extension/native-swap-product-plugin.ts',import.meta.url).href);nativeAdmissionCause=module.nativeProductAdmissionRefusalCause;return module;}
 async function safePath(path){
  const policy=await nativePolicy();need(policy.nativeProductCanonicalPath(path,process.platform),'noncanonical path');
  for(let at=path;;at=dirname(at)){const info=await lstat(at);need(policy.nativeProductPathStatAllowed(info,process.platform,['/private/tmp','/tmp'].includes(at)),'unsafe artifact path');if(dirname(at)===at)break;}

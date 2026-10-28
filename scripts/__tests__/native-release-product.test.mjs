@@ -1,4 +1,4 @@
-import test,{before} from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdtemp,realpath,lstat,mkdir,writeFile,readFile,rm,symlink,link,chmod} from 'node:fs/promises';
@@ -7,13 +7,10 @@ import {join,resolve,dirname} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {tsImport} from 'tsx/esm/api';
 import yaml from 'js-yaml';
 import {nativeBundleInventory,validatePortableNativeBundle,localNativeProductEnvelope,parseNativeReleaseArguments,canonicalNativeReleasePath,nativeReleaseRefusalCause} from '../native-release-product.mjs';
 const root=resolve(fileURLToPath(new URL('../../',import.meta.url))),hash=bytes=>createHash('sha256').update(bytes).digest('hex'),commit='a'.repeat(40);
-let policy;
-// Node22 must finish the test module before tsx registers its asynchronous loader.
-before(async()=>{policy=await tsImport(new URL('../../packages/extension/native-swap-product-plugin.ts',import.meta.url).href,import.meta.url);});
+const policy=await import(new URL('../../packages/extension/native-swap-product-plugin.ts',import.meta.url).href);
 async function fixture(){
  const directory=await realpath(await mkdtemp(join(tmpdir(),'native-release-public-')));await chmod(directory,0o700);for(const name of ['original','product'])await mkdir(join(directory,name),{mode:0o700});
  const source=Buffer.from('[]\n'),names=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
