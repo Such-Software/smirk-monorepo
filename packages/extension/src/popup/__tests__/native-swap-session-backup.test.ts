@@ -30,6 +30,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
+ const readFirstNativeLeaderTerms=()=>null;
  const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[]});const isActionPopup=()=>false;
  class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
  `;
@@ -50,9 +51,10 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  return{m,manager,handle,window};
 }
 test('inert file manager invokes the fixed save synchronously and owns blur without metadata or handle closure',async t=>{
- const{m,manager,window}=await model(t);const pending=manager.saveReadyBackupFile();assert.deepEqual(m.calls,['save']);assert.equal(manager.view().busy,true);await assert.rejects(manager.requestSettlement({},{}),{cause:'busy'});
+ const{m,manager,window}=await model(t);assert.equal(manager.view().firstMaker,null);await assert.rejects(manager.initializeFirstMaker(),{cause:'unavailable'});assert.deepEqual(m.calls,[]);const pending=manager.saveReadyBackupFile();assert.deepEqual(m.calls,['save']);assert.equal(manager.view().busy,true);await assert.rejects(manager.requestSettlement({},{}),{cause:'busy'});
  window.dispatchEvent(new Event('blur'));await turn();assert(m.suspended);assert(!m.calls.includes('handle-close'));assert.equal(m.metadataReads,0);
- m.save.resolve();await pending;assert.equal(manager.view().busy,false);assert.equal(manager.view().backupFile.phase,'needs-reopen');assert(manager.view().maker.foregroundSuspended);
+ m.save.resolve();await pending;assert.equal(manager.view().busy,true);assert.equal(manager.view().backupFile.phase,'needs-reopen');assert(manager.view().maker.foregroundSuspended);
+ m.pause.resolve();await turn();assert.equal(manager.view().busy,false);
 });
 test('inert file manager reopens synchronously while paused and explicit Resume joins physical pause before verify',async t=>{
  const{m,manager}=await model(t,'needs-reopen');m.suspended=true;
