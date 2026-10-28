@@ -334,7 +334,9 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   assert.ok(method);
   const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let queries = 0, reservations = 0;
-  const Probe = new Function('queryOrdinaryPlan', 'fail', code)(async () => { queries++; return plan(); }, (cause: string) => { throw new WowLedgerRefusal(cause); });
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
+  const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', code)(async () => { queries++; return plan(); }, fail, unresolved);
   const probe = new Probe();
   const session = { busy: false, snapshot: { operations: [{ kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
   probe.operationSession = () => session;
@@ -348,6 +350,122 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   assert.equal(reserved.amountAtomic, plan().recipient.amount);
   await probe.reserveOrdinaryWalletSend({}, { ...request, amountAtomic: '0', sweep: true });
   assert.equal(queries, 2);
+});
+
+test('held ordinary queries cannot reserve after another send becomes Reserved or SignedUnknown', async () => {
+  const ts = await import('typescript'), source = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ledger.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WalletWowSpendGate');
+  assert.ok(cls && ts.isClassDeclaration(cls));
+  const method = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'reserveOrdinaryWalletSend');
+  assert.ok(method);
+  const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
+  for (const phase of ['Reserved', 'SignedUnknown', 'same-turn'] as const) {
+    const held: Array<() => void> = [], session = { busy: false, snapshot: { operations: [] as Array<{kind:string;phase:string;signed?:{attempts:Array<{state:string}>}}> }, current() {} };
+    let finishCommit!: () => void, reservations = 0;
+    const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', code)(
+      () => new Promise<WowSpendPlan>(resolve => { held.push(() => resolve(plan())); }), fail, unresolved);
+    const probe = new Probe(); probe.operationSession = () => session;
+    probe.reserveOrdinary = () => {
+      reservations++; session.busy = true;
+      const committed = new Promise(resolve => { finishCommit = () => {
+        session.snapshot.operations.push(phase === 'SignedUnknown'
+          ? { kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }
+          : { kind: 'OrdinaryWow', phase: 'Reserved' });
+        session.busy = false; resolve({ phase: 'Reserved' });
+      }; });
+      return { reference: {}, committed };
+    };
+    const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>() };
+    const first = probe.reserveOrdinaryWalletSend({}, request), second = probe.reserveOrdinaryWalletSend({}, request);
+    assert.equal(held.length, 2);
+    held[0]!();
+    if (phase === 'same-turn') held[1]!();
+    await Promise.resolve();
+    assert.equal(reservations, 1);
+    if (phase !== 'same-turn') { finishCommit(); await first; held[1]!(); }
+    await assert.rejects(second, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
+    if (phase === 'same-turn') { finishCommit(); await first; }
+    assert.equal(reservations, 1);
+  }
+});
+
+test('ordinary reservation checks latest durable state after its awaited fence', async () => {
+  const ts = await import('typescript'), source = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ledger.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WalletWowSpendGate');
+  assert.ok(cls && ts.isClassDeclaration(cls));
+  const method = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'reserveOrdinary');
+  assert.ok(method);
+  const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
+  const queue = await c1Private('queueOperation', { WowLedgerRefusal });
+  let release!: () => void, writes = 0;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const Probe = new Function('validateWowSpendPlan', 'assertLocalOrdinaryOwnership', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
+    'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest', 'persistOperationSnapshot', 'operationSummary', 'operationRow', 'WOW_LEDGER_MAX_OPERATIONS', 'fail', code)(
+      (value:unknown) => value, () => {}, () => false, unresolved, () => h('new-operation'), () => ({}), queue,
+      () => held, () => h('plan-digest'), async () => { writes++; }, () => ({}), () => ({}), 256, fail);
+  const session = { busy: false, poisoned: false, current() {}, tasks: new Set<Promise<unknown>>(), admission: { async close() {} },
+    snapshot: { operations: [] as Array<{kind:string;phase:string}>, revision: 1 }, authority() { return {}; } };
+  const probe = new Probe(); probe.operationSession = () => session;
+  const reserved = probe.reserveOrdinary({}, plan());
+  await Promise.resolve();
+  session.snapshot.operations.push({ kind: 'OrdinaryWow', phase: 'Reserved' });
+  release();
+  await assert.rejects(reserved.committed, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
+  assert.equal(writes, 0);
+});
+
+test('replacing the fee estimator during an output read refuses before ordinary reservation', async () => {
+  const ts = await import('typescript'), source = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ledger.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WalletWowSpendGate');
+  assert.ok(cls && ts.isClassDeclaration(cls));
+  const enter = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'enter');
+  const send = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'reserveOrdinaryWalletSend');
+  assert.ok(enter && send);
+  const declaration = (name: string) => {
+    let found: import('typescript').VariableDeclaration | undefined;
+    const visit = (node: import('typescript').Node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name) found = node;
+      ts.forEachChild(node, visit);
+    };
+    visit(enter); assert.ok(found?.initializer); return found.initializer.getText(ast);
+  };
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const methods = { prepare() {}, validatePreparation() {}, signExact() {}, validateSigned() {} };
+  const monero = { deriveOutputKeyImage() {}, estimateFee() {} };
+  const wallet = { addresses: { wow: 'WW' } };
+  const began = Date.now(), beganMono = performance.now(), owner = { captureSessionGeneration: () => 1 };
+  const currentCode = ts.transpileModule(`const capturedModule=walletWasmArtifactDigest(),moduleMethods=${declaration('moduleMethods')};let revoked=false;const operationCurrent=${declaration('operationCurrent')};return operationCurrent`,
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const current = new Function('walletWowSpend', 'monero', 'walletWasmArtifactDigest', 'current', 'qualificationWallets', 'qualificationCurrent',
+    'canonicalJson', 'wallet', 'fail', 'began', 'beganMono', 'generation', 'last', 'lastMono', 'validUntil', currentCode)
+    .call({ owner }, methods, monero, () => ({ state: 'ready' }), () => {}, new WeakMap(), () => {}, canonicalJson,
+      wallet, fail, began, beganMono, 1, began, beganMono, began + 30000);
+  const own = await c1Private('ownWowBoundedIo', { WowLedgerRefusal });
+  const query = await c1Private('ordinaryQuery', { ownWowBoundedIo: own, fail });
+  let release!: () => void, reservations = 0;
+  const held = new Promise(resolve => { release = () => resolve({ data: { outputs: [], per_byte_fee: 1, fee_mask: 1 } }); });
+  const provider = {};
+  const session = { current, busy: false, snapshot: { operations: [] }, tasks: new Set<Promise<unknown>>(), signal: new AbortController().signal,
+    deadline: began + 30000, monotonicDeadline: beganMono + 30000, provider, wallet,
+    listOutputs: (_address:string,_view:string,options:{trackTerminal:(promise:Promise<unknown>)=>void}) => { options.trackTerminal(held.then(() => {})); return held; },
+    getRandomOutputs: async () => { throw Error('unexpected decoy read'); } };
+  const sendCode = ts.transpileModule(`class Probe {${send.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
+  const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', sendCode)(
+    async () => { await query(session, 'outputs', 'view', 0); return plan(); }, fail, unresolved);
+  const probe = new Probe(); probe.operationSession = () => session;
+  probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
+  const pending = probe.reserveOrdinaryWalletSend({}, { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set() });
+  monero.estimateFee = () => 'replaced'; release();
+  await assert.rejects(pending, error => error instanceof WowLedgerRefusal && error.cause === 'operation_lifetime_or_module_changed');
+  assert.equal(reservations, 0);
 });
 
 

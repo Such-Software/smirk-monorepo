@@ -268,6 +268,11 @@ function operationRow(session: OperationSession, ref: WowSpendOperationRef): Wow
 function ordinaryOperationRow(session: OperationSession, reference: WowSpendOperationRef): WowSpendRecord {
   const row = operationRow(session, reference); if (row.kind !== 'OrdinaryWow') return fail('follower_binding_required'); return row;
 }
+function assertNoUnresolvedOrdinary(session: OperationSession): void {
+  session.current();
+  if (session.snapshot.operations.some(row => row.kind === 'OrdinaryWow' && row.phase !== 'ReleasedBeforePreparation'
+    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted')))) return fail('ordinary_operation_unresolved');
+}
 export interface WowOwnedOperationView extends WowSpendOperationSummary {
   readonly kind: WowSpendRecord['kind']; readonly purpose: WowFollowerPurpose | null;
   readonly walletFingerprint: string; readonly namespace32: string; readonly genesis32: string; readonly ledgerRevision: number;
@@ -770,7 +775,7 @@ export class WalletWowSpendGate {
         requiredProfiles.add(key); return fail('orphan_ledger');
       } else if (WOW_SPEND_LEDGER_INSTALLATION_ENABLED) return fail('ledger_enrollment_required');
       const tasks = new Set<Promise<unknown>>();
-      const capturedModule = walletWasmArtifactDigest(), moduleMethods = [walletWowSpend.prepare, walletWowSpend.validatePreparation, walletWowSpend.signExact, walletWowSpend.validateSigned, monero.deriveOutputKeyImage];
+      const capturedModule = walletWasmArtifactDigest(), moduleMethods = [walletWowSpend.prepare, walletWowSpend.validatePreparation, walletWowSpend.signExact, walletWowSpend.validateSigned, monero.deriveOutputKeyImage, monero.estimateFee];
       const began = Date.now(), beganMono = performance.now(), generation = this.owner.captureSessionGeneration();
       let session32: string | undefined;
       let last = began, lastMono = beganMono;
@@ -781,7 +786,7 @@ export class WalletWowSpendGate {
         if (!Number.isSafeInteger(began) || began < 0 || !Number.isFinite(beganMono) || beganMono < 0 || !Number.isSafeInteger(now) || now < last || !Number.isFinite(mono) || mono < lastMono || now >= validUntil
           || mono - beganMono >= validUntil - began || this.owner.captureSessionGeneration() !== generation
           || canonicalJson(walletWasmArtifactDigest()) !== canonicalJson(capturedModule)
-          || moduleMethods.some((fn, index) => fn !== [walletWowSpend.prepare, walletWowSpend.validatePreparation, walletWowSpend.signExact, walletWowSpend.validateSigned, monero.deriveOutputKeyImage][index])) {
+          || moduleMethods.some((fn, index) => fn !== [walletWowSpend.prepare, walletWowSpend.validatePreparation, walletWowSpend.signExact, walletWowSpend.validateSigned, monero.deriveOutputKeyImage, monero.estimateFee][index])) {
           revoked = true; return fail('operation_lifetime_or_module_changed');
         }
         last = now; lastMono = mono;
@@ -854,10 +859,13 @@ export class WalletWowSpendGate {
   reserveOrdinary(admission: WowSpendAdmission, input: WowSpendPlan): { readonly reference: WowSpendOperationRef; readonly committed: Promise<WowSpendOperationSummary> } {
     const session = this.operationSession(admission), plan = validateWowSpendPlan(input);
     if (session.busy || session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) return fail('operation_capacity');
+    const qualification = qualifiedAdmission(this, admission);
+    if (!qualification) assertNoUnresolvedOrdinary(session);
     assertLocalOrdinaryOwnership(session, plan);
     const id = randomId(), reference = operationRef(session, id);
     const committed = queueOperation(session, async () => {
       await rotateOperationFence(session); session.current();
+      if (!qualification) assertNoUnresolvedOrdinary(session);
       const row: WowSpendRecord = { id32: id, kind: 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
         authorityHistory: [session.authority(session.snapshot.revision + 1)], preparation: null, signed: null, observation: null };
       await persistOperationSnapshot(session, { ...session.snapshot, revision: session.snapshot.revision + 1, operations: [...session.snapshot.operations, row] });
@@ -872,11 +880,12 @@ export class WalletWowSpendGate {
       || typeof request.amountAtomic !== 'string' || !(request.sweep ? /^(0|[1-9][0-9]{0,19})$/ : /^[1-9][0-9]{0,19}$/).test(request.amountAtomic)
       || BigInt(request.amountAtomic) > 0xffff_ffff_ffff_ffffn || typeof request.sweep !== 'boolean'
       || !(request.excludedKeyImages instanceof Set) || [...request.excludedKeyImages].some(value => !/^[0-9a-f]{64}$/.test(value))) return fail('ordinary_request_scope');
-    if (session.busy || session.snapshot.operations.some(row => row.kind === 'OrdinaryWow'
-      && row.phase !== 'ReleasedBeforePreparation' && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted'))))
-      return fail('ordinary_operation_unresolved');
+    if (session.busy) return fail('ordinary_operation_unresolved');
+    assertNoUnresolvedOrdinary(session);
     const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
     session.current();
+    if (session.busy) return fail('ordinary_operation_unresolved');
+    assertNoUnresolvedOrdinary(session);
     const reserved = this.reserveOrdinary(admission, plan);
     return Object.freeze({ reference: reserved.reference, summary: await reserved.committed, amountAtomic: plan.recipient.amount });
   }
