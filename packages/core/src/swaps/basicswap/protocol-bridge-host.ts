@@ -2288,6 +2288,10 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   scope:RestoredFollowerScope):Promise<Readonly<{host:ProtocolBridgeHost;metadata:NativeFollowerRecoveryMetadata;close():Promise<void>}>> {
   if(arguments.length!==4)throw refused();
   WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();
+  const rawGeneration=codec.generation;
+  if(!Number.isSafeInteger(rawGeneration)||rawGeneration<0)throw refused();
+  // Wallet sessions start at zero; native recovery epochs are positive and remain session-bound.
+  const generation=BigInt(rawGeneration)+1n;if(generation>MAX_U64)throw refused();
   const product=await import('@smirk/internal/protocol-owner-wasm');
   await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();
   const nativeFactory=product.PlatformFollowerRecovery;if(!nativeFactory||typeof nativeFactory.restore!=='function')throw refused();
@@ -2295,7 +2299,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)throw refused();
   const wallet32=sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),new Uint8Array([1])));
   if(base.wallet32!==bytesToHex(wallet32)||bundle.fingerprint!==wallet.fingerprint||scope.transport.client!==api||scope.signal.aborted||scope.transport.signal.aborted)throw refused();
-  const epoch=Date.now(),mono=performance.now(),generation=BigInt(codec.generation);
+  const epoch=Date.now(),mono=performance.now();
   const deadline=Math.min(scope.validUntil,Math.floor(epoch/1000)+3600,wallet.sessionExpiresAtMs===undefined?Number.MAX_SAFE_INTEGER:Math.floor(wallet.sessionExpiresAtMs/1000));
   if(!Number.isSafeInteger(epoch)||!Number.isFinite(mono)||!Number.isSafeInteger(deadline)||deadline<=Math.floor(epoch/1000))throw refused();
   const backend={generation:api.getBackendGeneration(),url:api.getBaseUrl(),style:api.getWalletApiStyle(),request:api.request},factory=nativeFactory.restore;

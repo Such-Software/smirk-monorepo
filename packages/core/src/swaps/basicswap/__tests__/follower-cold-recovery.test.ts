@@ -4,11 +4,13 @@ import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {sha256} from '@noble/hashes/sha256';
 import {hkdf} from '@noble/hashes/hkdf';
+import {WalletKeystore} from '../../../keystore';
+import {InMemoryStorage} from '../../../state/platform';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 
 // Actual Core factory and claim bodies. Native, codec and storage dependencies are modeled.
 // This checks authority ordering and cleanup, not ciphertext or browser qualification.
-async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success'){
+async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success',rawGeneration?:number){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const names=new Set(['restoreFollowerRecovery','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
@@ -27,12 +29,13 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
  let closes=0,frees=0,authenticated=0,opened=0,called=0;
  let releaseNative!:()=>void,releaseClose!:()=>void,enteredNative!:()=>void;
  const nativeGate=new Promise<void>(yes=>releaseNative=yes),closeGate=new Promise<void>(yes=>releaseClose=yes),entered=new Promise<void>(yes=>enteredNative=yes);const drained:any[]=[],transfers:Uint8Array[]=[];let claimed:any;
- const codec={generation:2,signal:abort.signal,assertCurrent(){if(abort.signal.aborted)throw Error('closed');},open(){opened++;return bundle;},authenticate(){authenticated++;if(mode==='ledger-mismatch')throw Error('actual ledger differs');}};
+ const ownerKeystore=new WalletKeystore(new InMemoryStorage()),ownerGeneration=ownerKeystore.captureSessionGeneration();
+ const codec={generation:rawGeneration??ownerGeneration,signal:abort.signal,assertCurrent(){if(abort.signal.aborted||ownerKeystore.captureSessionGeneration()!==ownerGeneration)throw Error('closed');},open(){opened++;return bundle;},authenticate(){authenticated++;if(mode==='ledger-mismatch')throw Error('actual ledger differs');}};
  const native={metadata:()=>JSON.stringify(meta),async archive(){return {locatorJson:JSON.stringify(locator),metadataJson:JSON.stringify(meta),checkpoint:new Uint8Array(checkpoint)};},async close(){closes++;if(mode==='held-native')await closeGate;},free(){frees++;}};
  const client={getBackendGeneration:()=>1,getBaseUrl:()=>'/fixed',getWalletApiStyle:()=> 'namespaced',request(){}};
  const scope={signal:abort.signal,validUntil:Math.floor(Date.now()/1000)+3600,transport:{client,signal:abort.signal,trackTerminal(){},assertCurrent(){if(abort.signal.aborted)throw Error('wallet closed');}},assertCurrent(){if(abort.signal.aborted)throw Error('scope closed');},action(){throw Error('not an action');}};
  let api:any;
- const factory={async restore(cap:unknown){called++;claimed=api.claimRestoredFollowerRecovery(cap);transfers.push(claimed.root);const root=new Uint8Array(claimed.root);claimed.root.fill(0);assert.ok(root.some(Boolean));root.fill(0);
+ const factory={async restore(cap:unknown){called++;claimed=api.claimRestoredFollowerRecovery(cap);assert.ok(claimed.generation>0n&&claimed.generation<=(1n<<64n)-1n,'native recovery requires a nonzero u64 epoch');for(const state of states)assert.equal(state.generation,claimed.generation);transfers.push(claimed.root);const root=new Uint8Array(claimed.root);claimed.root.fill(0);assert.ok(root.some(Boolean));root.fill(0);
   assert.throws(()=>api.claimRestoredFollowerRecovery(cap));
   if(mode==='missing-store')throw Error('one ciphertext missing');
   for(const state of states){state.claimed=true;state.grant={};state.readbackDigest=checkpoint;state.committedDigest=checkpoint;}
@@ -46,7 +49,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
  api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction};')(...Object.values(deps));
- return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,counts:()=>({closes,frees,authenticated,opened,called}),archive:new Uint8Array(40),get claim(){return claimed;}};
+ return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,ownerKeystore,counts:()=>({closes,frees,authenticated,opened,called}),archive:new Uint8Array(40),get claim(){return claimed;}};
 }
 test('fresh authenticated restore fences three stores and cannot recreate original funding custody',async()=>{
  const f=await model();const value=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
@@ -81,4 +84,22 @@ test('wallet cancellation joins a late actual factory result and its native reti
  await f.entered;f.abort.abort();await new Promise<void>(yes=>setImmediate(yes));assert.equal(ended,false);
  f.releaseNative();await new Promise<void>(yes=>setImmediate(yes));assert.equal(ended,false);assert.equal(f.counts().closes,1);
  f.releaseClose();await assert.rejects(pending);assert.equal(f.counts().frees,1);assert.equal(f.drained.length,3);
+});
+
+
+test('a fresh keystore zero generation maps to one nonzero native epoch without altering raw custody',async()=>{
+ const f=await model();assert.equal(f.ownerKeystore.captureSessionGeneration(),0);assert.equal(f.codec.generation,0);
+ const value=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+ assert.equal(f.claim.generation,1n);for(const state of f.states)assert.equal(state.generation,f.claim.generation);
+ assert.equal(f.codec.generation,0);await f.ownerKeystore.lock();assert.throws(()=>f.api.economicRecoveryForAction(value.host));await value.close();
+});
+test('the maximum safe raw generation maps through BigInt without number rounding',async()=>{
+ const f=await model('success',Number.MAX_SAFE_INTEGER);const value=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+ assert.equal(f.claim.generation,BigInt(Number.MAX_SAFE_INTEGER)+1n);await value.close();
+});
+test('invalid raw generations refuse before host creation, native custody transfer or factory entry',async()=>{
+ for(const generation of [-1,0.5,Number.MAX_SAFE_INTEGER+1,NaN,Infinity]){
+  const f=await model('success',generation);await assert.rejects(f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope));
+  assert.equal(f.states.length,0);assert.equal(f.counts().opened,0);assert.equal(f.counts().called,0);assert.equal(f.transfers.length,0);
+ }
 });
