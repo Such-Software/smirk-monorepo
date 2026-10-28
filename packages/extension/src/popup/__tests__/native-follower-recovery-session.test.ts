@@ -1,3 +1,4 @@
+import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 /** Actual manager body with modeled custody ports, without Vite or native cryptographic claims. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ async function fixture(){
  const backend={url:'https://selected.invalid',current:()=>generation===1};
  const recovery={view:()=>({closed:false,busy:false,foregroundSuspended:false,phase:'restored',metadata:{},effect:null,messages:[],listening:false}),subscribe(){calls.push('subscribe');return()=>{calls.push('unsubscribe');};},
   async close(){calls.push('recovery-close');await retirement?.promise;},async suspendForeground(){calls.push('suspend');},resumeForeground(){calls.push('resume');},async request(){calls.push('request');},addMessage(){calls.push('message');},scanMessages(){calls.push('scan');}};
- const context={document:{visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}},window:{addEventListener(){},removeEventListener(){}},
+ const context={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,document:{visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}},window:{addEventListener(){},removeEventListener(){}},
   crypto,performance,api,chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>1,smirkBackendBinding:()=>binding,backendScope:()=>backend,BACKEND_CONFIG_KEY:'backend',
   storage:{subscribe:()=>()=>{}},walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(controller.signal.aborted)throw Error('Locked');},captureSessionSignal:()=>controller.signal,captureSessionGeneration:()=>1},
   isActionPopup:()=>false,readNativeSwapSourcePolicy:()=>({makerAuthoring:'unavailable',takerAuthoring:'unavailable',followerRecovery:allowed?'available':'unavailable',settlementPreparation:'unavailable',settlementActions:[]}),
@@ -35,3 +36,12 @@ test('cancellation during native restore retires the late acquired owner before 
 test('captured wallet lock joins a late native restore and suppresses the public owner',async()=>{const f=await fixture(),gate=f.holdOpen(),pending=f.open(),rejected=assert.rejects(pending);await flush();f.lock();let closed=false;const closing=f.manager.close().then(()=>{closed=true;});await flush();assert.equal(closed,false);gate.resolve();await rejected;await closing;assert(f.calls.includes('recovery-close'));assert.equal(f.manager.view().followerRecovery,null);});
 test('backend replacement before file admission cannot grant recovery authority',async()=>{const f=await fixture(),gate=f.holdOpen(),pending=f.open(),rejected=assert.rejects(pending);await flush();f.backendChange();gate.resolve();await rejected;await f.manager.close();assert.equal(f.manager.view().followerRecovery,null);assert(f.calls.includes('recovery-close'));});
 test('route cancellation after successful handoff does not retire the wallet-owned recovery actor',async()=>{const f=await fixture();await f.open();f.signal.abort();assert.doesNotThrow(()=>f.getScope().assertCurrent());assert(!f.calls.includes('recovery-close'));await f.manager.suspendForeground();assert(f.calls.includes('suspend'));const view=f.manager.view();await f.manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision});assert.equal(f.manager.view().followerRecovery,null);await f.manager.close();});
+
+test('recovery admission uses the Core file capacity before reading an oversized selection',async()=>{
+ const f=await fixture(),large=new File([new Uint8Array(8*1024*1024+1)],'recovery.bin');
+ await f.open(large);assert(f.calls.includes('open'));await f.manager.close();
+ const g=await fixture(),tooLarge=new File([new Uint8Array(40)],'oversized.bin');let reads=0;
+ Object.defineProperty(tooLarge,'size',{value:MAX_NATIVE_SETTLEMENT_BACKUP_BYTES+1});
+ Object.defineProperty(tooLarge,'arrayBuffer',{value:async()=>{reads++;throw Error('Unexpected file read');}});
+ await assert.rejects(g.open(tooLarge));assert.equal(reads,0);assert(!g.calls.includes('open'));await g.manager.close();
+});

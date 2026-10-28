@@ -1,4 +1,5 @@
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
+import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
@@ -448,7 +449,7 @@ export class NativeSwapSession {
   openFollowerRecoveryFile(file:File,cancelSignal:AbortSignal):Promise<void>{
     this.#check();cancelSignal.throwIfAborted();
     if(readNativeSwapSourcePolicy().followerRecovery!=='available'||isActionPopup()||this.#maker||this.#taker||this.#settlement||this.#followerRecovery
-      ||!(this.#wallet.seed instanceof Uint8Array)||this.#wallet.seed.length!==64||!(file instanceof File)||file.size<40||file.size>8*1024*1024)
+      ||!(this.#wallet.seed instanceof Uint8Array)||this.#wallet.seed.length!==64||!(file instanceof File)||file.size<40||file.size>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)
       return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     return this.#run(async()=>{let bytes:Uint8Array|undefined,controller:NativeFollowerRecoveryController|undefined,admitted=false;
       try{cancelSignal.throwIfAborted();this.#takerForeground();await this.#stopDiscovery();

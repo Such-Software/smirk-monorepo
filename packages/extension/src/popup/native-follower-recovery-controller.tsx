@@ -1,4 +1,5 @@
 /** Fresh same-wallet recovery. This controller cannot create an offer or fund a deposit. */
+import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
 import {restoreFollowerRecovery,captureFollowerRecoveryAction,executeFollowerRecoveryAction,
@@ -52,7 +53,7 @@ export class NativeFollowerRecoveryController {
  }
  static async open(wallet:UnlockedWallet,archive:Uint8Array,scope:NativeFollowerRecoveryScope):Promise<NativeFollowerRecoveryController>{
   if(readNativeSwapSourcePolicy().followerRecovery!=='available')return fail('unavailable');
-  if(!(archive instanceof Uint8Array)||archive.length<40||archive.length>8*1024*1024)return fail('file bounds');
+  if(!(archive instanceof Uint8Array)||archive.length<40||archive.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return fail('file bounds');
   const controller=new NativeFollowerRecoveryController(wallet,scope);
   const opening=Promise.resolve().then(async()=>{
    controller.#check();controller.#foreground.assertCurrent();
