@@ -6,7 +6,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -144,6 +144,14 @@ fn source_contract_digest() -> String {
         (
             "keystore.ts",
             include_bytes!("../../../core/src/keystore.ts"),
+        ),
+        (
+            "wow-ledger.ts",
+            include_bytes!("../../../core/src/payments/wow-spend-ledger.ts"),
+        ),
+        (
+            "ltc-ledger.ts",
+            include_bytes!("../../../core/src/payments/utxo-spend-ledger.ts"),
         ),
         (
             "session-state.ts",
@@ -296,6 +304,42 @@ fn header_matches(header: &serde_json::Value, binding: &Binding) -> ResultIpc<()
 
 fn invalidate_epoch(epoch: &AtomicU64) {
     epoch.fetch_add(1, Ordering::SeqCst);
+}
+
+fn store_event_invalidates(payload: &str, expected_path: &Path, fingerprint: &str) -> bool {
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return true;
+    };
+    let (Some(path), Some(key)) = (
+        event.get("path").and_then(serde_json::Value::as_str),
+        event.get("key").and_then(serde_json::Value::as_str),
+    ) else {
+        return true;
+    };
+    if Path::new(path) != expected_path {
+        return true;
+    }
+    if key == HEADER_KEY {
+        return true;
+    }
+    if key == "smirk:popup-state" {
+        return false;
+    }
+    for prefix in [
+        "smirk_wow_spend_required_v1:",
+        "smirk_ltc_spend_required_v1:",
+    ] {
+        if key.strip_prefix(prefix) == Some(fingerprint) {
+            return false;
+        }
+    }
+    true
+}
+
+fn record_store_event(epoch: &AtomicU64, payload: &str, expected_path: &Path, fingerprint: &str) {
+    if store_event_invalidates(payload, expected_path, fingerprint) {
+        invalidate_epoch(epoch);
+    }
 }
 
 fn epoch_current(epoch: &AtomicU64, expected: u64) -> bool {
@@ -482,13 +526,15 @@ pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let active = Arc::new(Mutex::new(None));
     let invalidation = Arc::new(AtomicU64::new(0));
     let on_store_change = invalidation.clone();
+    let store_path = prepared.path.join(profile::STORE_NAME);
+    let fingerprint = prepared.admission.wallet_fingerprint;
     let on_navigation = active.clone();
     let on_load = active.clone();
     let on_event = active.clone();
     tauri::plugin::Builder::new("native-first-leader")
         .setup(move |app, _| {
-            app.listen_any("store://change", move |_| {
-                invalidate_epoch(&on_store_change)
+            app.listen_any("store://change", move |event| {
+                record_store_event(&on_store_change, event.payload(), &store_path, fingerprint)
             });
             app.manage(Owner {
                 prepared,
@@ -584,8 +630,10 @@ mod tests {
         let held = active.lock().unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let callback_epoch = epoch.clone();
+        let path = PathBuf::from("/synthetic/profile/smirk-storage.json");
+        let payload = serde_json::json!({"path": path, "key": HEADER_KEY}).to_string();
         let callback = std::thread::spawn(move || {
-            invalidate_epoch(&callback_epoch);
+            record_store_event(&callback_epoch, &payload, &path, "b");
             sender.send(()).unwrap();
         });
         receiver
@@ -594,6 +642,32 @@ mod tests {
         assert!(!epoch_current(&epoch, observed));
         drop(held);
         callback.join().unwrap();
+    }
+
+    #[test]
+    fn ordinary_state_and_spend_latches_preserve_the_lease_epoch() {
+        let path = Path::new("/synthetic/profile/smirk-storage.json");
+        let fingerprint = "b".repeat(64);
+        let epoch = AtomicU64::new(0);
+        for key in [
+            "smirk:popup-state".to_owned(),
+            format!("smirk_wow_spend_required_v1:{fingerprint}"),
+            format!("smirk_ltc_spend_required_v1:{fingerprint}"),
+        ] {
+            let payload = serde_json::json!({"path": path, "key": key}).to_string();
+            record_store_event(&epoch, &payload, path, &fingerprint);
+        }
+        assert!(epoch_current(&epoch, 0));
+        for payload in [
+            serde_json::json!({"path": path, "key": HEADER_KEY}).to_string(),
+            serde_json::json!({"path": "/other/profile/smirk-storage.json", "key": "smirk:popup-state"}).to_string(),
+            serde_json::json!({"path": path, "key": "unrecognized"}).to_string(),
+            "malformed".to_owned(),
+        ] {
+            let before = epoch.load(Ordering::SeqCst);
+            record_store_event(&epoch, &payload, path, &fingerprint);
+            assert!(!epoch_current(&epoch, before));
+        }
     }
 
     #[test]

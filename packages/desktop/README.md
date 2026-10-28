@@ -64,7 +64,9 @@ The private `@smirk/internal/native-first-leader-platform` adapter exposes only
 begin, check, and close references. Native IPC checks the bundled main caller,
 the compiled public binding, the held profile lock, and the actual already
 loaded `smirk-storage.json` header. The opaque lease stays inside the adapter;
-navigation, window destruction, any store write, or an unknown lease revokes it.
+navigation, window destruction, a header write, an unknown store event, or an
+unknown lease revokes it. Recognized popup state and wallet spend latch writes
+preserve the lease.
 No command accepts a path, key, password, or encrypted header. The exact native
 binary digest belongs to later external release evidence.
 
