@@ -2,23 +2,12 @@
 import type { TestContext } from 'node:test';
 import { api, chainProviders, SmirkLwsProvider, writeBackendConfig } from '@smirk/core';
 import { storage } from '../singletons';
+import { installFixtureWebLocks } from './web-locks';
 
 export async function prepareSyntheticWowSpendFixture(t: TestContext): Promise<void> {
   const originalProvider = chainProviders.lws('wow');
-  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const webLocks = installFixtureWebLocks();
   const originalIndexedDb = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
-  let held = 0;
-
-  const locks = {
-    request: async (_name: string, _options: { mode: 'shared' | 'exclusive'; signal: AbortSignal }, callback: (lock: object) => Promise<void>) => {
-      held++;
-      try {
-        await callback({});
-      } finally {
-        held--;
-      }
-    },
-  };
   const database = {
     version: 1,
     objectStoreNames: { length: 1, contains: (name: string) => name === 'wallets' },
@@ -51,7 +40,6 @@ export async function prepareSyntheticWowSpendFixture(t: TestContext): Promise<v
     },
   };
 
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: indexedDB });
   const selected = { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() };
   await writeBackendConfig(storage, selected);
@@ -59,10 +47,10 @@ export async function prepareSyntheticWowSpendFixture(t: TestContext): Promise<v
 
   t.after(async () => {
     chainProviders.setLws('wow', originalProvider);
-    for (const [name, descriptor] of [['navigator', originalNavigator], ['indexedDB', originalIndexedDb]] as const) {
+    for (const [name, descriptor] of [['indexedDB', originalIndexedDb]] as const) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else Reflect.deleteProperty(globalThis, name);
     }
-    if (held !== 0) throw new Error('Synthetic Web Lock lease remained held after the fixture');
+    await webLocks.restore();
   });
 }

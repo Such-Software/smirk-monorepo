@@ -48,6 +48,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { createFixtureWebLocks } from ${JSON.stringify(resolve(root, 'packages/extension/src/popup/__tests__/web-locks.ts'))};
 let phase = 'package';
 try {
  const area = () => { const values = new Map(); return {
@@ -58,6 +59,8 @@ try {
  }; };
  globalThis.chrome = { storage: { local: area(), session: area(), onChanged: { addListener() {}, removeListener() {} } },
   runtime: { getURL() { return 'https://public-fixture.invalid/wasm'; } } };
+ const locks = createFixtureWebLocks();
+ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
  globalThis.fetch = async () => { throw new Error('Compiled authority fixture forbids network'); };
  const core = await import('@smirk/core');
  const authority = await import('@smirk/core/internal/wallet-authority');
@@ -112,6 +115,7 @@ try {
   await singletons.walletKeystore.lock();
   assert.throws(() => controller.assertCurrent());
  } finally { await controller.close(); await singletons.walletKeystore.lock(); }
+ await locks.assertDrained();
  console.log(JSON.stringify({ok:true}));
 } catch { console.log(JSON.stringify({ok:false,phase})); process.exitCode=1; }
 `;
