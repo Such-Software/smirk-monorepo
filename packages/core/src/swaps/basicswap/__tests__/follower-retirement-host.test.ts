@@ -101,6 +101,22 @@ test('reentrant revoke and release start cleanup once', async () => {
   assert.equal(closes, 1); assert.equal(frees, 1); assert.equal(f.retained.has(f.state), false);
 });
 
+test('a rejected economic job remains owned but does not turn successful cleanup into failure', async () => {
+  const f = await lifecycle(), outer = gate(), sdk = gate();
+  const primary = new Error('synthetic economic operation failure');
+  let closes = 0, frees = 0;
+  const native = { async close() { closes++; }, free() { frees++; } };
+  f.state.restoredFollowerCleanup = f.api.restoredFollowerNativeRetirement([f.state], f.state, Promise.resolve(), () => native);
+  const job = f.api.ownedFollowerJob(f.state, () => outer.promise);
+  f.state.followerJobs.add(sdk.promise);
+  f.api.revoke(f.host); f.lease.resolve(); await turn();
+  assert.equal(f.retained.has(f.state), true); assert.equal(frees, 0);
+  outer.reject(primary); await assert.rejects(job, error => error === primary);
+  await turn(); assert.equal(f.retained.has(f.state), true); assert.equal(frees, 0);
+  sdk.resolve(); await f.state.retirement;
+  assert.equal(f.retained.has(f.state), false); assert.equal(closes, 1); assert.equal(frees, 1);
+});
+
 test('restored wrapper remains owned through late factory return, close rejection, and outer terminal', async () => {
   const f = await lifecycle(), ready = gate(), outer = gate(), sdk = gate();
   let native: any, closes = 0, frees = 0;

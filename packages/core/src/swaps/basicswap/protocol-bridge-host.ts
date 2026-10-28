@@ -2305,9 +2305,9 @@ function restoredFollowerNativeRetirement(states:readonly State[],original:State
     try{await native.close();}catch(error){cleanup.push(error);}
     // Native close may reject before its outer Core job or an SDK terminal ends.
     // Keep the wrapper allocated until all owned work and stores have settled.
-    const terminals=await Promise.allSettled([
-      ...states.map(state=>state.supervisor.observeTerminalCleanup()),
-      ...(original.followerJobs??[]),
+    const [terminals]=await Promise.all([
+      Promise.allSettled(states.map(state=>state.supervisor.observeTerminalCleanup())),
+      Promise.allSettled([...(original.followerJobs??[])]),
     ]);
     cleanup.push(...terminals.flatMap(result=>result.status==='rejected'?[result.reason]:[]));
     try{native.free();}catch(error){cleanup.push(error);}
