@@ -1,9 +1,10 @@
 import test from 'node:test';
+import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../core/src/swaps/basicswap/settlement-backup-format.ts';
 import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES,admitEncryptedBackupSize} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -235,9 +236,10 @@ test('actual saved-file flow joins the reopen terminal before verification despi
  let release;const held=new Promise(yes=>release=yes);let reopen=false,verified=false,viewPending=false,reads=0;
  const page={waitForEvent:async name=>name==='download'?{saveAs:async()=>{}}:{setFiles:async()=>{viewPending=true}},locator:id=>({click:async()=>{if(id==='#qualification-file-save')fixture.startFileInteraction(async()=>{});else{reopen=true;fixture.startFileInteraction(()=>held)}}}),waitForFunction:async()=>assert.equal(viewPending,true)};
  const perform=async(_page,name)=>{if(name==='finishFileInteraction')return fixture.finishFileInteraction();if(name==='verifyFile')verified=true};
- const run=new Function('perform','join','lstat','chmod','readFile','hash','assert',saved.getText(ast)+';return savedFile')(perform,(_a,b)=>'/synthetic/'+b,async()=>{if(reads++===0)throw Object.assign(new Error('absent'),{code:'ENOENT'});return {isFile:()=>true,isSymbolicLink:()=>false,size:40}},async()=>{},async()=>new Uint8Array(40),()=> 'digest',assert);
- const pending=run(page,'/synthetic','encrypted');while(!reopen)await new Promise(yes=>setImmediate(yes));await new Promise(yes=>setImmediate(yes));assert.equal(viewPending,true);assert.equal(verified,false);
- release();await pending;assert.equal(verified,true);
+ const run=new Function('perform','join','lstat','chmod','readFile','hash','assert','admitEncryptedBackupSize','MAX_NATIVE_SETTLEMENT_BACKUP_BYTES',saved.getText(ast)+';return savedFile')(perform,(_a,b)=>'/synthetic/'+b,async()=>{if(reads++===0)throw Object.assign(new Error('absent'),{code:'ENOENT'});return {isFile:()=>true,isSymbolicLink:()=>false,size:40}},async()=>{},async()=>new Uint8Array(40),()=> 'digest',assert,admitEncryptedBackupSize,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES);
+ const pending=run(page,'/synthetic','encrypted');let rejected=false,primary;void pending.catch(error=>{rejected=true;primary=error});
+ try{const end=performance.now()+1000;while(!reopen){if(rejected)throw primary;assert.ok(performance.now()<end,'Reopen was never reached');await new Promise(yes=>setImmediate(yes))}await new Promise(yes=>setImmediate(yes));assert.equal(viewPending,true);assert.equal(verified,false);}
+ finally{release();await pending;}assert.equal(verified,true);
 });
 
 
@@ -293,4 +295,11 @@ test('capture diagnostics preserve original expressions, receivers and every sur
  // Reparse the projection and recover each comma-expression's exact original right side.
  const tree=ts.createSourceFile('observed.ts',actual.source,ts.ScriptTarget.Latest,true),edits=[];const visit=node=>{if(ts.isParenthesizedExpression(node)&&ts.isBinaryExpression(node.expression)&&node.expression.operatorToken.kind===ts.SyntaxKind.CommaToken&&ts.isCallExpression(node.expression.left)&&node.expression.left.expression.getText(tree)==='globalThis.followerFixture.observeCapturePhase')edits.push({start:node.getStart(tree),end:node.end,text:node.expression.right.getText(tree)});ts.forEachChild(node,visit)};visit(tree);
  let original=actual.source;for(const edit of edits.sort((a,b)=>b.start-a.start))original=original.slice(0,edit.start)+edit.text+original.slice(edit.end);assert.equal(original,source);assert.ok(CAPTURE_PHASES.includes('portable_capture_outbox'));
+});
+
+
+test('saved v2 archives use the source-owned product capacity instead of the old fixture cap',async()=>{
+ const {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:limit}=await import('../../core/src/swaps/basicswap/settlement-backup-format.ts');
+ assert.doesNotThrow(()=>admitEncryptedBackupSize(8*1024*1024+1));assert.equal(admitEncryptedBackupSize(limit),limit);
+ for(const value of [limit+1,39,NaN,Infinity,1.5,-1])assert.throws(()=>admitEncryptedBackupSize(value));
 });
