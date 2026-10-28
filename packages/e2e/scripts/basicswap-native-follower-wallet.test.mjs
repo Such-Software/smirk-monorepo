@@ -3,7 +3,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -253,4 +253,35 @@ test('cold native construction is observed only after the actual restore returns
  const make=new Function('let phase,coldNativeConstructed=false;'+code+';return {observeColdRestore,constructed:()=>coldNativeConstructed,phase:()=>phase}');
  const f=make(),sentinel={},capability={},Recovery={restore:async function(value){assert.equal(this,Recovery);assert.equal(value,capability);return sentinel}};f.observeColdRestore(Recovery);assert.equal(f.constructed(),false);assert.equal(await Recovery.restore(capability),sentinel);assert.equal(f.constructed(),true);
  const g=make(),error={},rejected={restore:async()=>{throw error}};g.observeColdRestore(rejected);await assert.rejects(rejected.restore(),x=>x===error);assert.equal(g.constructed(),false);assert.equal(g.phase(),'cold_native_restore_refused');
+});
+
+
+test('portable workload projects only the exact admitted follower tuple and leaves shipping closed',async()=>{
+ const path='packages/core/src/internal/portable-follower-import-source.ts',source=await readFile(new URL('../../../'+path,import.meta.url),'utf8');
+ const facts={sourceCommit40:'5e430b552f2e0199803ef516a1668b040f05d976',nativeInputsDigest32:'ac9a89e436bafc74a48779378990fd2596b0eb1ff28393f26dfc36e89d32bb52',productWasmDigest32:ARTIFACT_PINS.productWasm,productGlueDigest32:ARTIFACT_PINS.productJavaScript,walletWasmDigest32:ARTIFACT_PINS.walletWasm,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'};
+ const actual=activatePortableFixtureSource(source,facts);assert.equal(actual.provenance.syntheticOnly,true);assert.equal(actual.provenance.path,path);
+ assert.equal(actual.source.slice(0,actual.provenance.start)+'null'+actual.source.slice(actual.provenance.start+('Object.freeze('+JSON.stringify(facts)+')').length),source);
+ for(const key of Object.keys(facts))assert.throws(()=>activatePortableFixtureSource(source,{...facts,[key]:'0'.repeat(64)}));
+ assert.throws(()=>activatePortableFixtureSource(actual.source,facts));assert.ok(PORTABLE_CASES.includes('follower-economic-portable'));
+});
+
+test('portable fixture storage reads an empty host without creating state and survives new adapters',async()=>{
+ const path=new URL('../fixtures/portable-chrome-storage.ts',import.meta.url),source=await readFile(path,'utf8');
+ const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const exports={};new Function('exports',js)(exports);const make=exports.portableChromeStorage;
+ const rows=new Map(),host={getItem:key=>rows.get(key)??null,setItem:(key,value)=>rows.set(key,value)},changes=[];
+ const first=make(host,keys=>changes.push(keys));assert.deepEqual(await first.area.get(null),{});assert.equal(rows.size,0);
+ await first.area.set({ciphertext:'PUBLIC_ENCRYPTED_FIXTURE',missing:undefined,empty:null,__proto__:null});
+ const second=make(host);const values=await second.area.get(null);assert.equal(values.ciphertext,'PUBLIC_ENCRYPTED_FIXTURE');assert.ok(Object.hasOwn(values,'missing'));assert.equal(values.missing,undefined);assert.equal(values.empty,null);
+ assert.deepEqual(await second.area.get({absent:9}),{absent:9});await second.area.remove(['ciphertext','missing']);assert.deepEqual(await first.area.get(null),{empty:null});assert.ok(changes.some(keys=>keys.includes('ciphertext')));
+ const broken=make({getItem:()=>null,setItem(){}});await assert.rejects(broken.area.set({value:1}));
+});
+
+test('portable target initializer mounts the actual reviewed UI and cannot bootstrap an ordinary wallet',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const init=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='initializePortableFollower');assert.ok(init);
+ const calls=[],imports=[];const visit=node=>{if(ts.isCallExpression(node)){calls.push(node.expression.getText(tree));if(node.expression.kind===ts.SyntaxKind.ImportKeyword&&ts.isStringLiteral(node.arguments[0]))imports.push(node.arguments[0].text);}ts.forEachChild(node,visit)};visit(init);
+ assert.ok(imports.includes('../../extension/src/popup/portable-follower-recovery-entry'));assert.ok(calls.includes('render'));
+ for(const forbidden of ['createWallet','unlock','installLtcSpendLedger','installWowSpendLedger','restoreFollowerRecovery','restorePortableFollowerRecovery','reopenPortableFollowerRecovery'])assert.ok(!calls.some(name=>name.endsWith('.'+forbidden)));
+ const runner=await readFile(new URL('./basicswap-native-follower-wallet.mjs',import.meta.url),'utf8');assert.ok(!runner.includes('navigator.indexedDB='));
 });

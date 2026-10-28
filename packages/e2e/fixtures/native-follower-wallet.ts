@@ -1,6 +1,7 @@
 /** Two genuine disposable controller owners. No real chain or caller custody. */
 import { initializeWithArtifactDigest } from '../../wasm/src/index';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
+import { portableChromeStorage } from './portable-chrome-storage';
 import { awaitOwnerConsent } from './basicswap-protocol-owner';
 import { generateMnemonicPhrase, api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, concatBytes } from '@noble/hashes/utils';
@@ -18,6 +19,10 @@ let fileInteraction:Promise<void>|undefined;
 let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array;fixtureWowTransactionEvidence(transaction:Uint8Array,ring:boolean):Uint8Array}|undefined;
 let coldManager:import('../../extension/src/popup/native-swap-session').NativeSwapSession|undefined;
 let coldOpening:Promise<void>|undefined;
+let portableController:import('../../extension/src/popup/native-follower-recovery-controller').NativeFollowerRecoveryController|undefined;
+let portableOpening:Promise<unknown>|undefined,portableRoot:HTMLDivElement|undefined;
+let portableUnmount:(()=>void)|undefined;
+let portableLocalArea:ReturnType<typeof portableChromeStorage>['area']|undefined;
 let coldNativeConstructed=false;
 let sourceOutput:ReturnType<typeof publicOutputFixture>|undefined;
 let walletFailure:unknown;
@@ -39,11 +44,12 @@ function observeColdRestore(Recovery:{restore:(...args:any[])=>Promise<unknown>}
 }
 function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
 export const currentPhase=()=>phase;
-function memoryChrome(){
+function memoryChrome(portable=false){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
  const emit=(keys:string[],area:string)=>{const changes=Object.fromEntries(keys.map(key=>[key,{}]));for(const listener of listeners)listener(changes,area)};
- const local=authoritativeChromeStorage('smirk-follower-qualification-storage-v1',keys=>emit(keys,'local')).area;
+ const local=portable?portableChromeStorage(localStorage,keys=>emit(keys,'local')).area:authoritativeChromeStorage('smirk-follower-qualification-storage-v1',keys=>emit(keys,'local')).area;
  const data=new Map<string,unknown>(),session={async get(key:string){return data.has(key)?{[key]:structuredClone(data.get(key))}:{}},async set(values:Record<string,unknown>){for(const[k,v]of Object.entries(values))data.set(k,structuredClone(v));emit(Object.keys(values),'session')},async remove(key:string){data.delete(key);emit([key],'session')}};
+ if(portable)portableLocalArea=local;
  Object.assign(globalThis,{chrome:{runtime:{getURL:()=>new URL('/smirk_wasm_bg.wasm',location.href).href},storage:{local,session,onChanged:{addListener:(f:never)=>listeners.add(f),removeListener:(f:never)=>listeners.delete(f)}}}});
 }
 async function button(id:string,signal?:AbortSignal){const end=performance.now()+15000;while(!document.querySelector(`[data-testid="${id}"]`)){signal?.throwIfAborted();check(performance.now()<end,'control_missing');await new Promise(r=>setTimeout(r,5))}signal?.throwIfAborted();document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()}
@@ -144,9 +150,10 @@ export async function ledgerFacts(){const {walletKeystore}=await import('../../e
  const state=codec.open(envelope);check(!ledgerObserverFailed,'ledger_observer');return {revision:state.revision,signingStartedWrites,rows:state.operations.map(row=>({operation32:row.id32,kind:row.kind,phase:row.phase,planDigest32:row.planDigest32,purpose:row.purpose??null,recipient:row.plan.recipient,feeRate:row.plan.feeRate,maxFee:row.plan.maxFee,transaction32:row.signed?.txid??null,wireDigest32:row.signed?.wireDigest32??null,attempts:row.signed?.attempts.map(a=>({id32:a.id32,state:a.state,wireDigest32:a.wireDigest32}))??[]}))}}
 export async function cancelOwner(){phase='follower_cancel';const {walletKeystore}=await import('../../extension/src/popup/singletons');await walletKeystore.lock();return {canceled:true}}
 export async function closeRole(){
- phase='closing';const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close(),maker?.close(),coldManager?.close()]);let failed=false,primary:unknown;
+ phase='closing';if(portableRoot)document.querySelector<HTMLButtonElement>('[data-testid="native-saved-close"],[data-testid="native-saved-cancel-opening"]')?.click();const pending=await Promise.allSettled([follower?.close(),settlement?.close(),journal?.close(),maker?.close(),coldManager?.close(),portableController?.close(),portableOpening]);let failed=false,primary:unknown;
  for(const result of pending)if(result.status==='rejected'&&!failed){failed=true;primary=result.reason}
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
+ try{await portableController?.close();portableUnmount?.()}catch(error){if(!failed){failed=true;primary=error}}
  try{await walletKeystore.lock()}catch(error){if(!failed){failed=true;primary=error}}
  password='';try{restoreLedgerObserver?.()}catch(error){if(!failed){failed=true;primary=error}}
  if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker)||coldNativeConstructed,nativeCloses,nativeFrees};
@@ -233,3 +240,48 @@ export async function rejectRepeatClaim(cold:boolean){
 }
 
 export async function leaderRepeatSweep(){phase='leader_repeat_sweep';await resumeMaker();let refused=false;try{await approved(settlement!.publishRecovery('wow-sweep'),'settlement-approve');}catch{refused=true;}return {refused};}
+
+/** Fresh target uses no wallet creation, unlock, ledger install or inventory filtering. */
+export async function initializePortableFollower(input:{password:string;epoch:number}){
+ check(!wallet&&!portableRoot&&/^[0-9a-f]{64}$/.test(input.password)&&Number.isSafeInteger(input.epoch),'portable_initialize_arguments');
+ role='follower';password=input.password;epoch=input.epoch;memoryChrome(true);
+ const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());
+ api.setBaseUrl(location.origin+'/api/v1');api.setWalletApiStyle('namespaced');
+ const {chainProviders}=await import('../../core/src/chain/registry'),{SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');
+ chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));
+ const {loadProduct}=await import('@smirk/internal/native-swap-product-config');const native=await loadProduct();observeCleanup([native.PlatformFollowerRecovery]);observeColdRestore(native.PlatformFollowerRecovery!);
+ const {NativeFollowerRecoveryController}=await import('../../extension/src/popup/native-follower-recovery-controller');
+ const open=NativeFollowerRecoveryController.openPortable;
+ NativeFollowerRecoveryController.openPortable=function(...args:Parameters<typeof open>){
+  phase='portable_open';const pending=Reflect.apply(open,this,args);portableOpening=pending;
+  return pending.then(value=>{portableController=value;portableOpening=undefined;phase='portable_opened';return value;},error=>{walletFailure=error;portableOpening=undefined;phase='portable_open_refused';throw error;});
+ };
+ const {h,render}=await import('preact'),{PortableFollowerRecoveryEntry}=await import('../../extension/src/popup/portable-follower-recovery-entry');
+ portableRoot=document.createElement('div');document.body.append(portableRoot);render(h(PortableFollowerRecoveryEntry,{backendReady:Promise.resolve()}),portableRoot);portableUnmount=()=>render(null,portableRoot!);
+ return {initialized:true,privilegedChromeStorage:false};
+}
+export async function portableOpenComplete(){
+ const end=performance.now()+60000;while(!portableController){if(walletFailure)throw walletFailure;check(performance.now()<end,'portable_open_deadline');await new Promise(yes=>setTimeout(yes,10));}
+ const view=portableController.view();check(!view.closed&&!view.busy,'portable_open_state');return {metadata:view.metadata};
+}
+export async function portableProfileFacts(){
+ check(!!portableLocalArea,'portable_storage_missing');const values=await portableLocalArea!.get(null);
+ return {chromeKeys:Object.keys(values).length,databases:(await indexedDB.databases()).length,localKeys:localStorage.length,sessionKeys:sessionStorage.length};
+}
+export async function portableRejectFunding(){
+ const {walletKeystore}=await import('../../extension/src/popup/singletons');let refused=0;
+ for(const work of [()=>walletKeystore.beginLtcSpend(undefined as never),()=>walletKeystore.beginWowSpend(undefined as never),()=>walletKeystore.installLtcSpendLedger(undefined as never),()=>walletKeystore.installWowSpendLedger(undefined as never)]){
+  try{await work();}catch(error){check(!!error&&typeof error==='object'&&Object.getOwnPropertyDescriptor(error,'cause')?.value==='follower_recovery_only','portable_funding_wrong_cause');refused++;}
+ }
+ let ordinaryUnlock=false;try{walletKeystore.getUnlocked();}catch{ordinaryUnlock=true;}
+ check(refused===4&&ordinaryUnlock,'portable_funding_opened');return {ordinaryFundingRefused:true,ordinaryWalletUnavailable:true};
+}
+export async function portableApproveAction(){
+ check(!!portableController,'portable_owner_missing');await button('native-recovery-confirm',qualificationLife.signal);await buttonWaitPassword(qualificationLife.signal);
+ const end=performance.now()+60000;while(portableController!.view().busy){check(performance.now()<end,'portable_action_deadline');await new Promise(yes=>setTimeout(yes,10));}
+ const view=portableController!.view();check(!view.closed,'portable_action_closed');return {metadata:view.metadata,effect:view.effect,phase:view.phase};
+}
+export async function portableCloseComplete(){check(!!portableController,'portable_owner_missing');await portableController!.close();check(portableController!.view().closed,'portable_close_unknown');return {closed:true,nativeCloses,nativeFrees};}
+export async function portableRejectRepeatClaim(){
+ check(!!portableController,'portable_owner_missing');let refused=false;try{await approved(portableController!.request('dispatch-claim'),'native-recovery-confirm');}catch{refused=true;}check(refused,'portable_claim_repeated');return {refused:true};
+}
