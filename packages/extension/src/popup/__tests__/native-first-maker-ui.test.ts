@@ -37,6 +37,7 @@ async function sessionModel(){
   const values={api,chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>generation,smirkBackendBinding:()=>binding,
     backendScope:()=>backend,storage:{subscribe:()=>()=>{}},walletKeystore:{assertUnlockedWallet(value:unknown){if(value!==wallet||signal.signal.aborted)fail('wallet');},captureSessionSignal:()=>signal.signal,captureSessionGeneration:()=>0},
     isActionPopup:()=>false,readNativeSwapSourcePolicy:()=>({productAvailable:true,makerAuthoring:'unavailable',settlementPreparation:'unavailable',settlementActions:[],takerAuthoring:'unavailable'}),
+    FIRST_ORIGINAL_LEADER_SURFACE:'browser',readFirstDesktopLeaderTerms:()=>null,createFirstDesktopLeaderMaker:()=>fail('surface'),
     readFirstNativeLeaderTerms:()=>policy,firstNativeLeaderMakerPresentation:projection,async createFirstNativeLeaderMaker(){creates++;if(held)await held.promise;owners.set(owner,{});return owner;},
     settlementBackendIdentity:()=>selected.backendIdentity32,NativeSwapSessionRefusal:Refusal,ProtocolOwnerRefusal:Refusal,NativeFollowerCoordinatorRefusal:Refusal,NativeMakerSettlementPolicyRefusal,
     makerSettlementRequest,makerSettlementViewContext,makerSettlementContext,assertMakerSettlementContext,nativeSwapSettlementView,refuse:fail};
@@ -52,6 +53,7 @@ test('first entry is distinct from ordinary availability and refuses absent or m
     await assert.rejects(f.manager.initializeFirstMaker());assert.equal(f.creates,0);await f.manager.close();
   }
   const f=await sessionModel();assert.equal(f.manager.view().availability.state,'unavailable');assert.equal(f.manager.view().firstMaker.availability.state,'ready');
+  await assert.rejects(f.manager.initializeFirstDesktopMaker(),{cause:'unavailable'});assert.equal(f.creates,0);
   await assert.rejects(f.manager.initializeFirstMaker({proposal:'forged'}));assert.equal(f.creates,0);
   await f.manager.initializeFirstMaker();assert.deepEqual(f.manager.view().proposal,terms().proposal);assert.deepEqual(f.manager.view().relays,terms().relays);await f.manager.close();
 });
@@ -99,8 +101,8 @@ test('actual App first-case callback never selects draft terms and rechecks acqu
   const code=compile('const invoke='+body.getText(tree)+';');
   for(const fault of ['none','wallet','backend','popup']){
     const first={seed:new Uint8Array(64)},owner={},selected={current:()=>true},held=gate();let wallet=first,epoch=0,acquired=0,initialized=0;
-    const values={nativeCurrentWallet:()=>wallet,nativeOwnerNow:()=>owner,backendScope:()=>selected,api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},ACTION_POPUP:fault==='popup',
-      async ensureNativeManager(){acquired++;await held.promise;return{async initializeFirstMaker(){assert.equal(arguments.length,0);initialized++;}};},sameNativeContextOwner:(a:object,b:object)=>a===b};
+    const values={FIRST_ORIGINAL_LEADER_SURFACE:'browser',nativeCurrentWallet:()=>wallet,nativeOwnerNow:()=>owner,backendScope:()=>selected,api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},ACTION_POPUP:fault==='popup',
+      async ensureNativeManager(){acquired++;await held.promise;return{async initializeFirstMaker(){assert.equal(arguments.length,0);initialized++;},async initializeFirstDesktopMaker(){assert.fail('Browser callback selected the desktop entry');}};},sameNativeContextOwner:(a:object,b:object)=>a===b};
     const invoke=new Function(...Object.keys(values),code+';return invoke;')(...Object.values(values));
     const work=invoke();if(fault==='wallet')wallet={seed:new Uint8Array(64)};if(fault==='backend')epoch++;held.release();
     if(fault==='none')await work;else await assert.rejects(work);
@@ -110,28 +112,37 @@ test('actual App first-case callback never selects draft terms and rechecks acqu
 
 test('actual projection recognizes private original associations and never promotes copied or historical handles',async()=>{
   const tree=await source('protocol-owner.tsx');
-  const names=['firstMakerTerms','firstMakerBrowserSurface','readFirstNativeLeaderTerms','firstNativeLeaderMakerPresentation','ownedSettlement'];
+  const names=['assertFirstMakerCase','firstMakerPublicOriginal','firstMakerTerms','firstMakerBrowserSurface','readFirstNativeLeaderTerms','firstNativeLeaderMakerPresentation','ownedSettlement'];
   const code=compile(names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');}).join('\n'));
   const selected=terms(),policy={case32:selected.case32,extensionId:'a'.repeat(32),proposal:selected.proposal,relayUrls:selected.relays,fees:{wowSweepAtoms:selected.wowSweepFeeAtoms},walletFingerprint:selected.walletFingerprint,
     backend:{url:selected.backendUrl,dialect:selected.backendDialect,identity32:selected.backendIdentity32}};
   const cases=new WeakMap(),makers=new WeakMap(),settlements=new WeakMap(),signal=new AbortController();let live=true,closed=false,readError:unknown;
-  const session={wallet:{},settlementHost:{},checkOwner(){if(!live)fail('wallet');},dispose(){},async releaseLedger(){},async drain(){}};
-  const maker={},saved={policy};makers.set(maker,session);cases.set(session,saved);
+  const session={wallet:{},controller:signal,settlementHost:{},checkOwner(){if(!live)fail('wallet');},dispose(){},async releaseLedger(){},async drain(){}};
+  const maker={},enrollment={},parent={},saved={policy,enrollment,parent,descriptor:{},source:{assertCurrent(){if(!live)fail('artifact');}}};makers.set(maker,session);cases.set(session,saved);
+  let enrollmentClosed=false,enrollmentCloses=0,enrollmentPolicy:object=policy;
+  const WalletKeystore={assertFirstNativeLeaderEnrollment(reference:object,wallet:object,actualSignal:AbortSignal){assert.equal(reference,enrollment);assert.equal(wallet,session.wallet);assert.equal(actualSignal,signal.signal);if(enrollmentClosed)fail('capability');return enrollmentPolicy;},
+    async closeFirstNativeLeaderEnrollment(reference:object){assert.equal(reference,enrollment);enrollmentClosed=true;enrollmentCloses++;}};
   class Area{}
   const values={ChromeLocalStorage:Area,storage:new Area(),location:{protocol:'chrome-extension:',hostname:policy.extensionId},chrome:{runtime:{id:policy.extensionId,getManifest:()=>({manifest_version:3})}},
     currentFirstNativeLeaderAdmission:()=>{if(readError)throw readError;return policy;},FirstNativeLeaderRefusal:Refusal,firstMakerCases:cases,firstMakerSessions:makers,firstMakerSettlements:settlements,
-    firstMakerPublicOriginal(s:unknown){if(!live||s!==session)fail('capability');return saved;},fail,settlementMetadata:()=>metadata(),
+    WalletKeystore,api:{getBaseUrl:()=>policy.backend.url,getWalletApiStyle:()=>policy.backend.dialect},assertFirstMakerConstraints(actual:object){assert.equal(actual,policy);},
+    assertFirstNativeLeaderOriginal(actualParent:object,reference:object,wallet:object){assert.equal(actualParent,parent);assert.equal(reference,enrollment);assert.equal(wallet,session.wallet);},fail,settlementMetadata:()=>metadata(),
     walletKeystore:{captureSessionSignal:()=>signal.signal,assertUnlockedWallet(){if(!live)fail('wallet');}},fundingQualificationOwners:new WeakMap(),fundingActions:new WeakMap(),backupActions:new WeakMap(),closeLeaderSettlement:async()=>{}};
   const actual=new Function(...Object.keys(values),code+';return {readFirstNativeLeaderTerms,firstNativeLeaderMakerPresentation,ownedSettlement};')(...Object.values(values));
   readError=new Refusal('closed');assert.equal(actual.readFirstNativeLeaderTerms(),null);readError=new Refusal('schema');assert.throws(()=>actual.readFirstNativeLeaderTerms(),error=>error===readError);readError=undefined;
   assert.deepEqual(actual.readFirstNativeLeaderTerms(),selected);
+  enrollmentPolicy={...policy};assert.throws(()=>actual.firstNativeLeaderMakerPresentation(maker),error=>error instanceof Refusal&&error.cause==='capability');enrollmentPolicy=policy;
   let touched=false;const forged=new Proxy({},{get(){touched=true;throw Error('No counterfeit property should be read');}});
   assert.throws(()=>actual.firstNativeLeaderMakerPresentation(forged));assert.equal(touched,false);
-  const native={metadata:()=>JSON.stringify(metadata()),async close(){closed=true;},free(){}};
+  const terminal=gate();let nativeCloses=0;
+  const native={metadata:()=>JSON.stringify(metadata()),async close(){nativeCloses++;await terminal.promise;closed=true;},free(){}};
   const original=actual.ownedSettlement(native,session.settlementHost,session,true),historical=actual.ownedSettlement(native,{},session,false);
   assert(actual.firstNativeLeaderMakerPresentation(maker,original).settlementActions.includes('fund-lock'));
   for(const handle of [forged,{...original},historical])assert.throws(()=>actual.firstNativeLeaderMakerPresentation(maker,handle));
-  assert.equal(touched,false);await assert.rejects(historical.fundLock());await original.close();assert(closed);assert.throws(()=>actual.firstNativeLeaderMakerPresentation(maker,original));
+  assert.equal(touched,false);await assert.rejects(historical.fundLock());assert.equal(enrollmentCloses,0);
+  const closing=original.close();let retired=false;void closing.then(()=>{retired=true;});await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(retired,false);assert.equal(closed,false);assert(enrollmentClosed);assert.throws(()=>actual.firstNativeLeaderMakerPresentation(maker,original));
+  terminal.release();await closing;await original.close();assert(closed);assert.equal(enrollmentCloses,1);assert.equal(nativeCloses,1);
 });
 test('browser preview requires the genuine MV3 facts and never presents a desktop shim as admitted',async()=>{
  const tree=await source('protocol-owner.tsx'),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='firstMakerBrowserSurface');assert(node);
