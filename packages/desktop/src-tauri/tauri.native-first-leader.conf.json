@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "cash.smirk.wallet.native-first-leader",
+  "productName": "Smirk Native First Leader",
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Smirk Native First Leader",
+      "width": 1024,
+      "height": 720,
+      "minWidth": 380,
+      "minHeight": 600,
+      "resizable": true,
+      "center": true,
+      "acceptFirstMouse": true
+    }]
+  },
+  "bundle": { "createUpdaterArtifacts": false },
+  "plugins": {
+    "smirkNativeFirstLeader": {
+      "dataStoreIdentifier": [121, 41, 165, 4, 47, 102, 78, 140, 184, 31, 7, 188, 22, 86, 103, 183]
+    },
+    "updater": { "active": false, "endpoints": [] }
+  }
+}

@@ -20,6 +20,15 @@ use smirk_desktop::local_swap;
 // `smirk:menu:<action>` to the webview.
 fn main() {
     let context = smirk_desktop::application::context();
+    #[cfg(feature = "native-first-leader")]
+    let native_first_leader = match smirk_desktop::native_first_leader::prepare(&context) {
+        Ok(prepared) => prepared,
+        Err(cause) => {
+            eprintln!("Desktop startup refused: {cause}");
+            std::process::exit(1);
+        }
+    };
+    #[cfg(not(feature = "native-first-leader"))]
     let qualification = match smirk_desktop::application::before_gui(context.config()) {
         Ok(qualification) => qualification,
         Err(cause) => {
@@ -52,8 +61,13 @@ fn main() {
         // holds <all_urls> host permissions and bypasses CORS entirely. Requests
         // routed through this plugin leave the webview and are not subject to it.
         .plugin(tauri_plugin_http::init());
+    #[cfg(not(feature = "native-first-leader"))]
     if !qualification {
         builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
+    }
+    #[cfg(feature = "native-first-leader")]
+    {
+        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(native_first_leader));
     }
     #[cfg(feature = "native-ready-backup-file")]
     {

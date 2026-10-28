@@ -58,6 +58,8 @@ fn contract_store(contract: &Config) -> Result<[u8; 16]> {
 }
 
 fn configure_windows(config: &mut Config) {
+    #[cfg(feature = "native-first-leader")]
+    crate::native_first_leader::configure_windows(config);
     let Ok(contract) = qualification_contract(config) else {
         return;
     };
@@ -139,7 +141,7 @@ fn macos_version_supported(version: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn require_macos_store() -> std::result::Result<(), String> {
+pub(crate) fn require_macos_store() -> std::result::Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let mut bytes = [0u8; 32];
@@ -193,6 +195,11 @@ fn launch_policy(
 /// Must run before Builder, plugins or windows. The return value also controls
 /// whether the release updater plugin is installed. There is no home override.
 pub fn before_gui(config: &Config) -> std::result::Result<bool, String> {
+    if config.identifier == "cash.smirk.wallet.native-first-leader"
+        || config.plugins.0.contains_key("smirkNativeFirstLeader")
+    {
+        return Err("native first leader requires its separately admitted startup".into());
+    }
     launch_policy(
         config,
         cfg!(any(

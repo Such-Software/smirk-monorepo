@@ -308,6 +308,7 @@ export default defineConfig({
     alias: [
       { find: '@smirk/extension/popup', replacement: resolve(__dirname, '../extension/src/popup/index.tsx') },
       { find: /^@smirk\/internal\/ready-backup-file-platform$/, replacement: resolve(__dirname, 'src/native-ready-backup-file-platform.ts') },
+      { find: /^@smirk\/internal\/native-first-leader-platform$/, replacement: resolve(__dirname, 'src/native-first-leader-platform.ts') },
     ],
   },
 });

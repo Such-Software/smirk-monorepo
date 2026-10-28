@@ -3886,6 +3886,7 @@ dependencies = [
  "basicswap-desktop-engine",
  "cc",
  "core-foundation 0.10.1",
+ "dirs",
  "futures",
  "hex",
  "libc",

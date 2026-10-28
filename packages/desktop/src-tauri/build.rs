@@ -10,10 +10,21 @@ fn main() {
     #[cfg(feature = "native-ready-backup-file")]
     backup_format();
     // This namespace does not change the application's existing command ACL.
-    tauri_build::try_build(tauri_build::Attributes::new().plugin(
-        "native-ready-backup",
-        tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),
-    ))
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .plugin(
+                "native-ready-backup",
+                tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),
+            )
+            .plugin(
+                "native-first-leader",
+                tauri_build::InlinedPlugin::new().commands(&[
+                    "begin_enrollment",
+                    "check_enrollment",
+                    "close_enrollment",
+                ]),
+            ),
+    )
     .expect("desktop command permission generation failed");
 }
 
