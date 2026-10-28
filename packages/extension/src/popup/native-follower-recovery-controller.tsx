@@ -3,9 +3,9 @@ import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basic
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
 import {restoreFollowerRecovery,captureFollowerRecoveryAction,executeFollowerRecoveryAction,
- type FollowerEconomicAction,type FollowerFundingActionScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+ type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
-import type {NativeFollowerBackupCodec} from '../../../core/dist/keystore.js';
+import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
 import {walletKeystore} from './singletons';
 import {authorizeOperation} from './operation-auth';
 import {NativeSwapForeground,type NativeSwapForegroundScope} from './native-swap-foreground';
@@ -13,9 +13,11 @@ import {NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
 import {readNativeSwapSourcePolicy} from './native-swap-policy';
 import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
+import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
+import {promptOperationPassword} from './operation-password-dialog';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
- readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;
+ readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
  readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'closed';
  readonly metadata:NativeFollowerRecoveryMetadata;
  readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
@@ -33,7 +35,7 @@ const fail=(cause:string):never=>{throw new Error(`Native swap recovery refused:
 function json(raw:string,maximum:number):Record<string,unknown>{if(typeof raw!=='string'||new TextEncoder().encode(raw).length>maximum)return fail('encoding');const value:unknown=JSON.parse(raw);if(!value||typeof value!=='object'||Array.isArray(value))return fail('schema');return value as Record<string,unknown>;}
 
 export class NativeFollowerRecoveryController {
- readonly #wallet:UnlockedWallet;readonly #scope:NativeFollowerRecoveryScope;readonly #foreground:NativeSwapForeground;
+ readonly #wallet:UnlockedWallet|undefined;#historical:PortableFollowerHistoricalHandle|undefined;readonly #scope:NativeFollowerRecoveryScope;readonly #foreground:NativeSwapForeground;
  readonly #until:number;readonly #monoUntil:number;readonly #timer:ReturnType<typeof setTimeout>;
  readonly #listeners=new Set<(view:NativeFollowerRecoveryView)=>void>();readonly #jobs=new Set<Promise<void>>();readonly #terminals=new Set<Promise<void>>();
  readonly #messages=new Map<string,Uint8Array>();readonly #relays=new Set<NativeMakerRelay>();
@@ -42,11 +44,12 @@ export class NativeFollowerRecoveryController {
  #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
  #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
+ #checkingHistorical=false;
  #lastWall:number;#lastMono:number;#actionTimer:ReturnType<typeof setTimeout>|undefined;readonly #abort=()=>{void this.close().catch(()=>{});};
- private constructor(wallet:UnlockedWallet,scope:NativeFollowerRecoveryScope){
-  walletKeystore.assertUnlockedWallet(wallet);this.#wallet=wallet;this.#scope=scope;
+ private constructor(wallet:UnlockedWallet|undefined,historical:PortableFollowerHistoricalHandle|undefined,scope:NativeFollowerRecoveryScope){
+  if(wallet)walletKeystore.assertUnlockedWallet(wallet);else historical?.assertCurrent();this.#wallet=wallet;this.#historical=historical;this.#scope=scope;
   this.#lastWall=Date.now();this.#lastMono=performance.now();
-  this.#until=Math.min(Math.floor(this.#lastWall/1000)+3600,wallet.sessionExpiresAtMs===undefined?Number.MAX_SAFE_INTEGER:Math.floor(wallet.sessionExpiresAtMs/1000));
+  this.#until=Math.min(Math.floor(this.#lastWall/1000)+3600,wallet?.sessionExpiresAtMs===undefined?Number.MAX_SAFE_INTEGER:Math.floor(wallet.sessionExpiresAtMs/1000),historical?.validUntil??Number.MAX_SAFE_INTEGER);
   this.#monoUntil=this.#lastMono+Math.max(0,this.#until*1000-this.#lastWall);
   this.#foreground=new NativeSwapForeground(()=>this.#check(),()=>{if(typeof document==='undefined'||document.visibilityState!=='visible'||!document.hasFocus())return fail('foreground');});
   this.#timer=setTimeout(this.#abort,Math.max(0,this.#until*1000-this.#lastWall));scope.signal.addEventListener('abort',this.#abort,{once:true});if(scope.signal.aborted)this.#abort();
@@ -54,7 +57,7 @@ export class NativeFollowerRecoveryController {
  static async open(wallet:UnlockedWallet,archive:Uint8Array,scope:NativeFollowerRecoveryScope):Promise<NativeFollowerRecoveryController>{
   if(readNativeSwapSourcePolicy().followerRecovery!=='available')return fail('unavailable');
   if(!(archive instanceof Uint8Array)||archive.length<40||archive.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return fail('file bounds');
-  const controller=new NativeFollowerRecoveryController(wallet,scope);
+  const controller=new NativeFollowerRecoveryController(wallet,undefined,scope);
   const opening=Promise.resolve().then(async()=>{
    controller.#check();controller.#foreground.assertCurrent();
    controller.#codec=await walletKeystore.captureNativeFollowerBackupCodec(wallet);controller.#check();
@@ -69,15 +72,40 @@ export class NativeFollowerRecoveryController {
   try{await opening;controller.#check();return controller;}
   catch(primary){try{await controller.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery opening and retirement failed');}throw primary;}
  }
+ static async openPortable(password:string,archive:Uint8Array,mode:'fresh-import'|'historical-reopen',scope:NativeFollowerRecoveryScope):Promise<NativeFollowerRecoveryController>{
+  if(readNativeSwapSourcePolicy().followerRecovery!=='available')return fail('unavailable');
+  currentPortableFollowerImportSource();
+  if(!['fresh-import','historical-reopen'].includes(mode)||typeof password!=='string'||!password||password.length>1024
+   ||!(archive instanceof Uint8Array)||archive.length<52||archive.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return fail('file or password bounds');
+  const controller=new NativeFollowerRecoveryController(undefined,undefined,scope);
+  const bridgeScope:RestoredFollowerScope=Object.freeze({signal:scope.signal,validUntil:controller.#until,
+   assertCurrent:()=>controller.#check(),action:()=>{controller.#check();if(!controller.#active)return fail('no active recovery action');controller.#active.assertCurrent();return controller.#active;},
+   transport:Object.freeze({client:api,signal:scope.signal,assertCurrent:()=>controller.#check(),trackTerminal:(terminal:Promise<void>)=>controller.#trackTerminal(terminal)}),
+  });
+  const opening=Promise.resolve().then(async()=>{
+   controller.#check();controller.#foreground.assertCurrent();
+   if(mode==='fresh-import'){
+    const imported=await walletKeystore.restorePortableFollowerRecovery(password,archive,bridgeScope);
+    await imported.close();controller.#check();
+   }
+   const historical=await walletKeystore.reopenPortableFollowerRecovery(password,archive,bridgeScope);
+   controller.#historical=historical;controller.#metadata=historical.metadata;controller.#check();
+  });
+  controller.#opening=opening;controller.#track(opening);
+  try{await opening;return controller;}
+  catch(primary){try{await controller.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Portable follower opening and retirement failed');}throw primary;}
+ }
  #check():void {
-  if(this.#closing||this.#scope.signal.aborted)return fail('closed');walletKeystore.assertUnlockedWallet(this.#wallet);this.#scope.assertCurrent();
+  if(this.#closing||this.#scope.signal.aborted)return fail('closed');if(this.#wallet)walletKeystore.assertUnlockedWallet(this.#wallet);
+  else if(this.#historical&&!this.#checkingHistorical){this.#checkingHistorical=true;try{this.#historical.assertCurrent();}finally{this.#checkingHistorical=false;}}
+  this.#scope.assertCurrent();
   const wall=Date.now(),mono=performance.now();if(!Number.isSafeInteger(wall)||wall<this.#lastWall||!Number.isFinite(mono)||mono<this.#lastMono||wall>=this.#until*1000||mono>=this.#monoUntil)return fail('deadline');
   this.#lastWall=wall;this.#lastMono=mono;
  }
  #track<T>(work:Promise<T>):Promise<T>{const done=work.then(()=>{},()=>{});this.#jobs.add(done);void done.then(()=>this.#jobs.delete(done));return work;}
  #trackTerminal(terminal:Promise<void>):void{this.#terminals.add(terminal);this.#scope.trackTerminal(terminal);void terminal.then(()=>this.#terminals.delete(terminal),()=>{void this.close().catch(()=>{});});}
  #emit():void{if(this.#emitting||!this.#metadata)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation cannot authorize recovery. */}}finally{this.#emitting=false;}}
- view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,
+ view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,mode:this.#historical?'historical-only':'same-profile',
   phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,listening:this.#listening,messageScan:this.#messageScan,messages:Object.freeze([...this.#messages.keys()].map(digest32=>Object.freeze({digest32})))});}
  subscribe(listener:(view:NativeFollowerRecoveryView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
@@ -87,7 +115,7 @@ export class NativeFollowerRecoveryController {
    const cancel=()=>finish(false);epoch.signal.addEventListener('abort',cancel,{once:true});if(epoch.signal.aborted){cancel();return;}
    render(<section role="dialog" aria-modal="true" aria-label="Approve swap recovery" style={{position:'fixed',inset:16,zIndex:100001,background:'var(--smirk-bg)',color:'var(--smirk-fg)',padding:20,overflow:'auto'}}>
     <h2>{labels[action]}</h2><p>Recovery uses this swap's recorded destinations and fee limits.</p>
-    <p>Wallet LTC address: {this.#wallet.addresses.ltc}</p><p>Wallet WOW address: {this.#wallet.addresses.wow}</p>
+    <p>Wallet LTC address: {(this.#historical?.addresses??this.#wallet?.addresses)?.ltc}</p><p>Wallet WOW address: {(this.#historical?.addresses??this.#wallet?.addresses)?.wow}</p>
     <details><summary>Swap details</summary><p>WOW deposit: {this.#metadata?.signedDeposit?.transaction32??'not signed'}</p></details>
     <button data-testid="native-recovery-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="native-recovery-confirm" onClick={()=>finish(true)}>Approve recovery action</button>
    </section>,host);
@@ -112,14 +140,15 @@ export class NativeFollowerRecoveryController {
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));
   if(!Object.hasOwn(labels,action)||(action==='prepare-claim'?typeof digest32!=='string'||!this.#messages.has(digest32):digest32!==undefined))return Promise.reject(new Error('Native recovery action is unavailable.'));
   if(action.startsWith('dispatch-')&&this.#dispatchAttempts.has(action))return Promise.reject(new Error('This recovery transaction already has a dispatch attempt.'));
-  if(!this.#handle)return fail('not opened');const host=this.#handle.host;
+  if(!this.#handle&&!this.#historical)return fail('not opened');const host=this.#handle?.host;
   const frame=action==='prepare-claim'?new Uint8Array(this.#messages.get(digest32!)!):undefined;
-  let prepared:ReturnType<typeof captureFollowerRecoveryAction>;try{prepared=captureFollowerRecoveryAction(host,action,frame);}finally{frame?.fill(0);}
+  let prepared:ReturnType<typeof captureFollowerRecoveryAction>|undefined;
+  if(host){try{prepared=captureFollowerRecoveryAction(host,action,frame);}finally{frame?.fill(0);}}
   if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);
   this.#busy=true;
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture();
-   if(action!=='observe-deposit'){await this.#confirm(action,epoch);epoch.assertCurrent();await authorizeOperation('send',this.#wallet,labels[action],epoch.signal);epoch.assertCurrent();}
+   if(action!=='observe-deposit'){await this.#confirm(action,epoch);epoch.assertCurrent();if(this.#wallet)await authorizeOperation('send',this.#wallet,labels[action],epoch.signal);epoch.assertCurrent();}
    this.#check();const wall=Date.now(),mono=performance.now(),deadline=Math.min(wall+30000,this.#until*1000),monotonicDeadline=mono+deadline-wall;
    let lastWall=wall,lastMono=mono;
    const current:FollowerFundingActionScope=Object.freeze({kind:action,signal:epoch.signal,deadline,monotonicDeadline,assertCurrent:()=>{
@@ -127,11 +156,20 @@ export class NativeFollowerRecoveryController {
     if(this.#active!==current||!this.#busy||!Number.isSafeInteger(now)||now<lastWall||now>=deadline||!Number.isFinite(nowMono)||nowMono<lastMono||nowMono>=monotonicDeadline)return fail('recovery action expired');
     lastWall=now;lastMono=nowMono;epoch.assertCurrent();
    }});
-   this.#active=current;this.#actionTimer=setTimeout(()=>{this.#suspended=true;this.#foreground.suspend();this.#emit();},Math.max(0,deadline-Date.now()));current.assertCurrent();const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();
+   this.#active=current;this.#actionTimer=setTimeout(()=>{this.#suspended=true;this.#foreground.suspend();this.#emit();},Math.max(0,deadline-Date.now()));current.assertCurrent();
+   if(this.#historical){
+    await promptOperationPassword(labels[action],async password=>{
+     current.assertCurrent();const held=frame?new Uint8Array(frame):undefined;
+     let historicalPrepared:ReturnType<PortableFollowerHistoricalHandle['prepare']>;
+     try{historicalPrepared=this.#historical!.prepare(action,held);}finally{held?.fill(0);}
+     const raw=await this.#historical!.execute(historicalPrepared.reference,password);current.assertCurrent();
+     this.#decode(action,raw,historicalPrepared.preview as unknown as ReturnType<typeof captureFollowerRecoveryAction>['preview']);current.assertCurrent();
+    },epoch.signal,false);
+   }else if(host&&prepared){const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();}
   });
   this.#track(work);
   const result=work.catch(async primary=>{try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery action and retirement failed');}throw primary;})
-   .finally(()=>{clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();}).then(()=>{this.#check();});
+   .finally(()=>{frame?.fill(0);clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();}).then(()=>{this.#check();});
   this.#emit();return result;
  }
  addMessage(text:string):void{this.#check();this.#foreground.assertCurrent();if(this.#busy||typeof text!=='string')return fail('message unavailable');
@@ -160,7 +198,7 @@ export class NativeFollowerRecoveryController {
   clearTimeout(this.#timer);clearTimeout(this.#actionTimer);this.#foreground.close();this.#scope.signal.removeEventListener('abort',this.#abort);
   for(const wire of this.#messages.values())wire.fill(0);this.#messages.clear();this.#emit();
   void(async()=>{await this.#opening?.catch(()=>{});await Promise.all([...this.#jobs]);
-   const results=await Promise.allSettled([this.#handle?this.#handle.close():Promise.resolve(),...[...this.#relays].map(relay=>relay.close()),...this.#terminals]);
+   const results=await Promise.allSettled([this.#handle?this.#handle.close():this.#historical?this.#historical.close():Promise.resolve(),...[...this.#relays].map(relay=>relay.close()),...this.#terminals]);
    const failures=results.flatMap(row=>row.status==='rejected'?[row.reason]:[]);try{this.#codec?.close();}catch(error){failures.push(error);}
    this.#listeners.clear();if(failures.length)throw new AggregateError(failures,'Native recovery retirement failed');
   })().then(resolve,reject);return this.#closing;

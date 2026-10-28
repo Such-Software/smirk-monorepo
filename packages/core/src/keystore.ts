@@ -168,6 +168,7 @@ export interface PortableFollowerHistoricalHandle {
   readonly addresses: Readonly<WalletAddresses>;
   readonly metadata: NativeFollowerRecoveryMetadata;
   readonly validUntil: number;
+  assertCurrent(): void;
   prepare(action: FollowerEconomicAction, frame?: Uint8Array): Readonly<{ reference: object; preview: Readonly<Record<string, unknown>> }>;
   execute(reference: object, password: string): Promise<string>;
   close(): Promise<void>;
@@ -950,6 +951,7 @@ export class WalletKeystore {
           const actions = new WeakMap<object, { reference: FollowerRecoveryPreparedAction; used: boolean }>();
           const result: PortableFollowerHistoricalHandle = Object.freeze({
             addresses: Object.freeze({ ...wallet.addresses }), metadata: restored.metadata, validUntil: deadline,
+            assertCurrent: checked,
             prepare: (action: FollowerEconomicAction, frame?: Uint8Array) => {
               checked(); const prepared = bridge.captureFollowerRecoveryAction(restored!.host, action, frame); checked();
               const reference = Object.freeze({ type: 'historical-follower-action' });

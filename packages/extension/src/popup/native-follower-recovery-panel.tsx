@@ -4,21 +4,25 @@ import {Button} from '@smirk/ui';
 import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 export interface NativeFollowerRecoveryPanelProps {
+ readonly entryMode?:'same-profile'|'portable';
+ readonly ready?:boolean;
  readonly available:boolean;readonly busy:boolean;readonly activeSession:boolean;readonly view:NativeFollowerRecoveryView|null;
  readonly relays:readonly string[];readonly onOpen:(file:File)=>void;readonly onAction:(action:FollowerEconomicAction,digest32?:string)=>void;
  readonly onMessage:(text:string)=>void;readonly onScan:()=>void;readonly onResume:()=>void;readonly onClose:()=>void;
 }
 export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
  const [text,setText]=useState('');const view=props.view;
- const live=props.available&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
+ const live=props.available&&props.ready!==false&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
  const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
   onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
   <h2>Restore a WOW for LTC swap</h2>
-  <p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. The file alone cannot recover a lost profile.</p>
+  {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
+   :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
   {!props.available&&<p role="status">Follower recovery is unavailable in this build.</p>}
-  {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.busy||props.activeSession}
-   onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
+  {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.ready===false||props.busy||props.activeSession}
+   onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&props.ready!==false&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
+  {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
   {view&&<>
    <p role="status">Recovery: {view.phase}. {view.busy?'Action pending.':''}</p>
@@ -42,7 +46,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
     {action('dispatch-wow-sweep','Review and broadcast retained WOW recovery')}
    </details>
    {view.effect&&<p role="status">{view.effect.kind}: {view.effect.outcome}. Transaction {view.effect.localId}. Submission is not confirmation. An unknown response does not authorize a replacement transaction.</p>}
-   <Button testid="native-saved-close" variant="secondary" disabled={props.busy||view.busy} onClick={()=>{if(!props.busy&&!view.busy)props.onClose();}}>Close recovery session</Button>
+   <Button testid="native-saved-close" variant="secondary" disabled={props.entryMode!=='portable'&&(props.busy||view.busy)} onClick={()=>{if(props.entryMode==='portable'||!props.busy&&!view.busy)props.onClose();}}>{props.entryMode==='portable'?'Cancel and close recovery':'Close recovery session'}</Button>
   </>}
  </section>;
 }

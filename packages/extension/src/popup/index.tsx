@@ -1,4 +1,5 @@
 import { GrinSessionController } from './grin-session-controller';
+import {PortableFollowerRecoveryEntry} from './portable-follower-recovery-entry';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -2180,6 +2181,8 @@ function App() {
 
   if (walletState.kind === 'empty') {
     return (
+      <>
+      <p style={{padding:'0 12px'}}><a href="popup.html#follower-recovery">Open a saved WOW for LTC recovery file</a></p>
       <OnboardingWizard
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
@@ -2440,11 +2443,14 @@ function App() {
         {...(existingIdentity ? { existingIdentity } : {})}
         onFullyDone={refresh}
       />
+      </>
     );
   }
 
   if (walletState.kind === 'locked') {
     return (
+      <>
+      <p style={{padding:'0 12px'}}><a href="popup.html#follower-recovery">Open a saved WOW for LTC recovery file</a></p>
       <LockScreen
         iconUrl={chrome.runtime.getURL('icons/icon-128.png')}
         onUnlock={async (password) => {
@@ -2456,6 +2462,7 @@ function App() {
           await refresh();
         }}
       />
+      </>
     );
   }
 
@@ -4459,6 +4466,8 @@ if (root) {
   const approvalId = parseApprovalId();
   if (approvalId) {
     render(<ApprovalApp approvalId={approvalId} />, root);
+  } else if (window.location.hash === '#follower-recovery') {
+    render(<PortableFollowerRecoveryEntry backendReady={backendSelectionApplied} />, root);
   } else {
     render(<BackendScopedApp />, root);
   }

@@ -8,6 +8,7 @@ export function promptOperationPassword(
   description: string,
   verify: (password: string) => Promise<void>,
   signal?: AbortSignal,
+  retryOnFailure = true,
 ): Promise<void> {
   if (promptOpen) return Promise.reject(new Error('Another password confirmation is open. Finish it first.'));
   promptOpen = true;
@@ -49,6 +50,7 @@ export function promptOperationPassword(
         } catch (failure) {
           if (!closed) {
             setPassword('');
+            if (!retryOnFailure) { finish(false); return; }
             setError(failure instanceof Error ? failure.message : 'Password confirmation failed.');
             setBusy(false);
             input.current?.focus();
