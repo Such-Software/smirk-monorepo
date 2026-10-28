@@ -146,14 +146,6 @@ fn source_contract_digest() -> String {
             include_bytes!("../../../core/src/keystore.ts"),
         ),
         (
-            "wow-ledger.ts",
-            include_bytes!("../../../core/src/payments/wow-spend-ledger.ts"),
-        ),
-        (
-            "ltc-ledger.ts",
-            include_bytes!("../../../core/src/payments/utxo-spend-ledger.ts"),
-        ),
-        (
             "session-state.ts",
             include_bytes!("../../../core/src/state/session-state.ts"),
         ),
@@ -306,38 +298,32 @@ fn invalidate_epoch(epoch: &AtomicU64) {
     epoch.fetch_add(1, Ordering::SeqCst);
 }
 
-fn store_event_invalidates(payload: &str, expected_path: &Path, fingerprint: &str) -> bool {
-    let Ok(event) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return true;
-    };
-    let (Some(path), Some(key)) = (
-        event.get("path").and_then(serde_json::Value::as_str),
-        event.get("key").and_then(serde_json::Value::as_str),
-    ) else {
-        return true;
-    };
-    if Path::new(path) != expected_path {
-        return true;
-    }
-    if key == HEADER_KEY {
-        return true;
-    }
-    if key == "smirk:popup-state" {
-        return false;
-    }
-    for prefix in [
-        "smirk_wow_spend_required_v1:",
-        "smirk_ltc_spend_required_v1:",
-    ] {
-        if key.strip_prefix(prefix) == Some(fingerprint) {
-            return false;
-        }
-    }
-    true
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoreChangeDto {
+    path: String,
+    #[serde(rename = "resourceId")]
+    _resource_id: u32,
+    key: String,
+    value: serde_json::Value,
+    exists: bool,
 }
 
-fn record_store_event(epoch: &AtomicU64, payload: &str, expected_path: &Path, fingerprint: &str) {
-    if store_event_invalidates(payload, expected_path, fingerprint) {
+fn store_event_invalidates(payload: &str, expected_path: &Path) -> bool {
+    let Ok(event) = serde_json::from_str::<StoreChangeDto>(payload) else {
+        return true;
+    };
+    if Path::new(&event.path) != expected_path
+        || event.key.is_empty()
+        || (!event.exists && !event.value.is_null())
+    {
+        return true;
+    }
+    event.key == HEADER_KEY
+}
+
+fn record_store_event(epoch: &AtomicU64, payload: &str, expected_path: &Path) {
+    if store_event_invalidates(payload, expected_path) {
         invalidate_epoch(epoch);
     }
 }
@@ -527,14 +513,13 @@ pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let invalidation = Arc::new(AtomicU64::new(0));
     let on_store_change = invalidation.clone();
     let store_path = prepared.path.join(profile::STORE_NAME);
-    let fingerprint = prepared.admission.wallet_fingerprint;
     let on_navigation = active.clone();
     let on_load = active.clone();
     let on_event = active.clone();
     tauri::plugin::Builder::new("native-first-leader")
         .setup(move |app, _| {
             app.listen_any("store://change", move |event| {
-                record_store_event(&on_store_change, event.payload(), &store_path, fingerprint)
+                record_store_event(&on_store_change, event.payload(), &store_path)
             });
             app.manage(Owner {
                 prepared,
@@ -584,6 +569,10 @@ pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn store_event(path: &Path, key: &str) -> String {
+        serde_json::json!({"path": path, "resourceId": 7, "key": key, "value": {"synthetic": true}, "exists": true}).to_string()
+    }
     #[test]
     fn source_has_no_desktop_admission() {
         assert!(ADMISSION.is_none());
@@ -631,9 +620,9 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let callback_epoch = epoch.clone();
         let path = PathBuf::from("/synthetic/profile/smirk-storage.json");
-        let payload = serde_json::json!({"path": path, "key": HEADER_KEY}).to_string();
+        let payload = store_event(&path, HEADER_KEY);
         let callback = std::thread::spawn(move || {
-            record_store_event(&callback_epoch, &payload, &path, "b");
+            record_store_event(&callback_epoch, &payload, &path);
             sender.send(()).unwrap();
         });
         receiver
@@ -645,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_state_and_spend_latches_preserve_the_lease_epoch() {
+    fn owning_store_nonheader_writes_preserve_the_lease_epoch() {
         let path = Path::new("/synthetic/profile/smirk-storage.json");
         let fingerprint = "b".repeat(64);
         let epoch = AtomicU64::new(0);
@@ -653,19 +642,26 @@ mod tests {
             "smirk:popup-state".to_owned(),
             format!("smirk_wow_spend_required_v1:{fingerprint}"),
             format!("smirk_ltc_spend_required_v1:{fingerprint}"),
+            format!("smirk:utxo-addressbook:v1:{fingerprint}:ltc"),
+            "other-ordinary-key".to_owned(),
         ] {
-            let payload = serde_json::json!({"path": path, "key": key}).to_string();
-            record_store_event(&epoch, &payload, path, &fingerprint);
+            record_store_event(&epoch, &store_event(path, &key), path);
         }
         assert!(epoch_current(&epoch, 0));
         for payload in [
-            serde_json::json!({"path": path, "key": HEADER_KEY}).to_string(),
-            serde_json::json!({"path": "/other/profile/smirk-storage.json", "key": "smirk:popup-state"}).to_string(),
-            serde_json::json!({"path": path, "key": "unrecognized"}).to_string(),
+            store_event(path, HEADER_KEY),
+            store_event(Path::new("/other/profile/smirk-storage.json"), "smirk:popup-state"),
+            serde_json::json!({"path": path, "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
+            serde_json::json!({"path": path, "resourceId": "invalid", "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
+            serde_json::json!({"path": path, "resourceId": null, "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
+            serde_json::json!({"path": path, "resourceId": 7, "key": "", "value": 1, "exists": true}).to_string(),
+            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "exists": true}).to_string(),
+            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "value": 1, "exists": "unknown"}).to_string(),
+            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "value": 1, "exists": false}).to_string(),
             "malformed".to_owned(),
         ] {
             let before = epoch.load(Ordering::SeqCst);
-            record_store_event(&epoch, &payload, path, &fingerprint);
+            record_store_event(&epoch, &payload, path);
             assert!(!epoch_current(&epoch, before));
         }
     }
