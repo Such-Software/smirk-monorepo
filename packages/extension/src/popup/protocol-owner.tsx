@@ -1,6 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
+import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
   captureFollowerRecoveryAction, executeFollowerRecoveryAction,
@@ -40,6 +41,7 @@ import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
 import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling, ltcLedgerNamespace, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
 
 import { consumeNativeSettlementRestartProbe, trackNativeSettlementRestartProbe, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, lwsProviderGeneration, type NativeSettlementRestartRef, type NativeSettlementRestartProjection } from '@smirk/core/internal/wallet-authority';
 
@@ -416,7 +418,7 @@ function terms(p:OwnedJournalProposal):[string,string][] {
     ['Relative lock duration',`${p.lock_value} seconds`],['LTC fee rate',`${amount(p.fee_from,8)} LTC per 1,000 virtual bytes`],
     ['WOW fee rate',`${amount(p.fee_to,11)} WOW per 1,000 bytes`],['Approval deadline',`${new Date(Number(p.deadline)*1000).toISOString()} (UTC)`]];
 }
-function confirmTerms(p: OwnedJournalProposal,s: Session): Promise<void> {
+function confirmTerms(p: OwnedJournalProposal,s: Session,ordinaryEnrollment=false): Promise<void> {
   const promptScope=s.foregroundEpoch.capture();
   promptScope.assertCurrent();foreground();s.check();if(promptOpen)return Promise.reject(new ProtocolOwnerRefusal('foreground'));
   promptOpen=true; const host=document.createElement('div');document.body.appendChild(host);
@@ -429,6 +431,7 @@ function confirmTerms(p: OwnedJournalProposal,s: Session): Promise<void> {
     const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
     render(<section role="dialog" aria-modal="true" aria-label="Approve offer terms" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
       <h2>Approve offer terms</h2><p>Initialize a local journal for these terms. No offer will be sent.</p>
+      {ordinaryEnrollment&&<p>This also sets up protected Litecoin and WOW spending records for this wallet. Future WOW payments will use the protected record.</p>}
       <dl>{terms(p).map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       <details><summary>Technical details</summary><dl>{['protocol_version','coin_from','coin_to','lock_type','swap_type','message_nets'].map(key=><div key={key}><dt>{key}</dt><dd>{p[key as keyof OwnedJournalProposal]}</dd></div>)}</dl></details>
       <button type="button" data-testid="protocol-owner-cancel" onClick={()=>finish(false)}>Cancel</button>
@@ -811,7 +814,8 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
   cancelSignal?.addEventListener('abort',cancel,{once:true});
   try {
     if(cancelSignal?.aborted){s.dispose();return fail('canceled');}
-    await confirmTerms(p,s);s.check();
+    const ordinaryEnrollment=trade&&!firstCase&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
+    await confirmTerms(p,s,ordinaryEnrollment);s.check();
     if(firstCase){
       assertFirstMakerConstraints(firstCase,p,api.getBaseUrl(),api.getWalletApiStyle(),firstCase.relayUrls,s.wallet.fingerprint,s.deadline);
       const source=await settlementBackupArtifact();s.check();source.assertCurrent();
@@ -820,7 +824,12 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       firstMakerCases.set(s,{enrollment,policy:firstCase,source});
       try{await walletKeystore.installLtcSpendLedger(s.wallet);s.check();assertFirstMakerCase(s);}
       catch(error){WalletKeystore.revokeFirstNativeLeaderEnrollment(enrollment);throw error;}
-    }else{try{await authorizeOperation('send',s.wallet,'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}}
+    }else{
+      try{await authorizeOperation('send',s.wallet,ordinaryEnrollment?'Set up protected Litecoin and WOW spending records and initialize this offer.':'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
+      if(ordinaryEnrollment){
+        await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();});
+      }
+    }
     if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
     foreground();s.check();const wasm=await artifact();foreground();s.check();
     const capability=mint(s,p,undefined);let actor:Actor;
@@ -2595,9 +2604,14 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     if(initialActive&&(s.walletExpiryMs!==capturedExpiry||s.deadline-s.checkOwner()<=FOLLOWER_COMPLETION_SECONDS))return fail('clock');
     const details='Receive '+amount(p.amount_from,8)+' LTC and give '+amount(p.amount_to,11)+' WOW. LTC fee '+p.fee_from+
       ' sat/kvB; WOW fee '+p.fee_to+' atoms/kvB. Return address '+target.address+(initialActive?'. This approval ends ':'. Initial authoring ends ')+new Date(cutoff*1000).toISOString()+
-      (initialActive?'. Recovery preparation and deposit approval are separate steps.':'. Only local CONNECT, BID and MSG3 preparation is enabled.');
+      (initialActive?'. Recovery preparation and deposit approval are separate steps.':'. Only local CONNECT, BID and MSG3 preparation is enabled.')+
+      (initialActive&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED?' This also sets up protected Litecoin and WOW spending records for this wallet. Future WOW payments will use the protected record.':'');
     await confirmTradeStage('Approve taking this LTC offer',s,details);
-    await authorizeOperation('send',s.wallet,'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
+    await authorizeOperation('send',s.wallet,initialActive&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED?
+      'Set up protected Litecoin and WOW spending records and prepare this swap.':'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
+    if(initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED){
+      await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();});
+    }
     foreground();s.checkOwner();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
     state=followerBinding(s,p,offer,wire,new Uint8Array(target.script.slice(2)),initialActive);
     const capability=Object.freeze({type:'foreground-follower-owner-capability'});followerOwners.set(capability,state);

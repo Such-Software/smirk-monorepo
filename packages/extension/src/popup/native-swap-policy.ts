@@ -19,7 +19,7 @@ export interface NativeSwapSourcePolicy {
 /** Presentation only. Native owners, installers and fixed effects enforce their own admission. */
 export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const productAvailable = configuration.enabled;
-  const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+  const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
   const taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED&&INITIAL_ACTIVE_FOLLOWER_ENABLED;
   return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
@@ -27,7 +27,7 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
     settlementActions:Object.freeze([]),
     followerRecovery:productAvailable&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?'available':'unavailable',
     historicalRecovery: productAvailable ? 'available' : 'unavailable',
-    makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
+    makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED || !WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
 }
 
 /** Public stock mainnet discovery recipient, pinned to BasicSwap 277b46b0. */

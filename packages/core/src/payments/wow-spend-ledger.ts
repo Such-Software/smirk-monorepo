@@ -23,7 +23,7 @@ import { applyBackendConfig, writeBackendConfig } from '../api/backend-config';
 import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification';
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
-  WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
+  WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_INPUTS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
   assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent,
   validateWowFollowerPurpose, type WowFollowerPurpose,
   type WowSpendPlan, type WowSpendRecord, type WowRoutingAuthority, type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './wow-spend-ledger-record';
@@ -347,6 +347,89 @@ async function followerQuery(session: OperationSession, binding: NativeFollowerW
   followerFacts(session, binding, null, 'query');
   if (!result || result.error || !result.data) return fail('follower_query_unavailable');
   return result.data;
+}
+async function ordinaryQuery(session: OperationSession, kind: 'outputs' | 'decoys', viewKeyHex: string, count: number): Promise<LwsUnspent | LwsRandomOuts> {
+  session.current();
+  const timeoutMs = Math.min(10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now());
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fail('operation_lifetime_or_module_changed');
+  const io = ownWowBoundedIo(session); let invoked = false;
+  const options: BoundedReadOptions = { signal: session.signal, timeoutMs, maxResponseBytes: 1024 * 1024,
+    assertCurrent: session.current, trackTerminal: io.trackTerminal };
+  let result: Awaited<ReturnType<LwsChainProvider['listOutputs']>> | Awaited<ReturnType<LwsChainProvider['getRandomOutputs']>> | undefined;
+  let caught = false, primary: unknown;
+  try {
+    session.current(); invoked = true;
+    result = kind === 'outputs'
+      ? await session.listOutputs.call(session.provider, session.wallet.addresses.wow, viewKeyHex, options)
+      : await session.getRandomOutputs.call(session.provider, count, options);
+    session.current();
+  } catch (error) { caught = true; primary = error; }
+  const cleanup = await io.finish(invoked);
+  if (caught) { if (cleanup.length) throw new AggregateError([primary, ...cleanup], 'WOW ordinary query failed with cleanup refusal.'); throw primary; }
+  if (cleanup.length) throw new AggregateError(cleanup, 'WOW ordinary query cleanup refused.');
+  session.current();
+  if (!result || result.error || !result.data) return fail('ordinary_query_unavailable');
+  return result.data;
+}
+function ordinaryFee(inputCount: number, source: LwsUnspent): bigint {
+  if (!Number.isSafeInteger(inputCount) || inputCount < 1 || inputCount > WOW_LEDGER_MAX_INPUTS) return fail('operation_capacity');
+  let value: unknown;
+  try { value = JSON.parse(monero.estimateFee(inputCount, 2, BigInt(source.per_byte_fee), BigInt(source.fee_mask))); }
+  catch { return fail('ordinary_fee_unavailable'); }
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 || (value as { success?: unknown }).success !== true
+    || !Number.isSafeInteger((value as { data?: unknown }).data) || (value as { data: number }).data <= 0) return fail('ordinary_fee_unavailable');
+  return BigInt((value as { data: number }).data);
+}
+async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>): Promise<WowSpendPlan> {
+  let viewKeyHex = ''; const view = new Uint8Array(session.wallet.keys.wow.privateViewKey);
+  try { if (view.length !== 32) return fail('wallet_identity'); viewKeyHex = bytesToHex(view); } finally { view.fill(0); }
+  try {
+    const source = await ordinaryQuery(session, 'outputs', viewKeyHex, 0) as LwsUnspent;
+    const outputs = followerWowSourceOutputs(source), images = new Map<string, string>();
+    const spend = new Uint8Array(session.wallet.keys.wow.privateSpendKey);
+    try {
+      if (spend.length !== 32) return fail('wallet_identity');
+      for (const output of outputs) {
+        session.current();
+        const raw = monero.deriveOutputKeyImage(viewKeyHex, bytesToHex(spend), output.tx_pub_key, output.index, output.public_key, output.subaddr_index!.major, output.subaddr_index!.minor);
+        session.current();
+        if (typeof raw !== 'string' || raw.length > 1024) return fail('input_ownership_or_conflict');
+        let value: unknown; try { value = JSON.parse(raw); } catch { return fail('input_ownership_or_conflict'); }
+        if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 || (value as { success?: unknown }).success !== true
+          || typeof (value as { data?: unknown }).data !== 'string') return fail('input_ownership_or_conflict');
+        images.set(output.public_key, (value as { data: string }).data);
+      }
+    } finally { spend.fill(0); }
+    const unavailable = new Set([...excluded, ...session.excluded]);
+    const eligible = outputs.filter(output => {
+      const image = images.get(output.public_key);
+      return image && !unavailable.has(image) && !output.spend_key_images.includes(image);
+    });
+    if (!eligible.length || sweep && eligible.length > WOW_LEDGER_MAX_INPUTS) return fail('ordinary_inputs_unavailable');
+    const rate = BigInt(source.per_byte_fee) * 1000n;
+    if (rate <= 0n || rate > 0xffff_ffff_ffff_ffffn) return fail('ordinary_fee_unavailable');
+    let amount = requested, fee = ordinaryFee(sweep ? eligible.length : 1, source);
+    if (sweep) {
+      const total = eligible.reduce((sum, output) => sum + BigInt(output.amount), 0n);
+      if (total > 0xffff_ffff_ffff_ffffn || total <= fee) return fail('ordinary_inputs_unavailable');
+      amount = total - fee;
+    }
+    let selection: ReturnType<typeof selectFollowerWowInputs> | undefined, stable = false;
+    for (let attempt = 0; attempt < WOW_LEDGER_MAX_INPUTS; attempt++) {
+      selection = selectFollowerWowInputs({ ...source, outputs: [...outputs] }, images, unavailable,
+        { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() });
+      const next = ordinaryFee(selection.inputs.length, source);
+      if (sweep || next === fee) { stable = true; break; }
+      fee = next;
+    }
+    if (!selection || !stable) return fail('ordinary_fee_unavailable');
+    session.current();
+    const random = await ordinaryQuery(session, 'decoys', '', 21 * (selection.inputs.length + 1)) as LwsRandomOuts;
+    const payment = { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() };
+    const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys.wow.publicSpendKey),
+      walletPublicView32: bytesToHex(session.wallet.keys.wow.publicViewKey), changeAddress: session.wallet.addresses.wow }, payment);
+    session.current(); return built.plan;
+  } finally { viewKeyHex = ''; }
 }
 async function queryFollowerPlan(session: OperationSession, binding: NativeFollowerWowFundingBinding) {
   const facts = followerFacts(session, binding, null, 'query');
@@ -781,6 +864,21 @@ export class WalletWowSpendGate {
       return operationSummary(operationRow(session, reference));
     });
     return Object.freeze({ reference, committed });
+  }
+  /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
+  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string> }>): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
+    const session = this.operationSession(admission);
+    if (typeof request?.recipient !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,256}$/.test(request.recipient)
+      || typeof request.amountAtomic !== 'string' || !(request.sweep ? /^(0|[1-9][0-9]{0,19})$/ : /^[1-9][0-9]{0,19}$/).test(request.amountAtomic)
+      || BigInt(request.amountAtomic) > 0xffff_ffff_ffff_ffffn || typeof request.sweep !== 'boolean'
+      || !(request.excludedKeyImages instanceof Set) || [...request.excludedKeyImages].some(value => !/^[0-9a-f]{64}$/.test(value))) return fail('ordinary_request_scope');
+    if (session.busy || session.snapshot.operations.some(row => row.kind === 'OrdinaryWow'
+      && row.phase !== 'ReleasedBeforePreparation' && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted'))))
+      return fail('ordinary_operation_unresolved');
+    const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
+    session.current();
+    const reserved = this.reserveOrdinary(admission, plan);
+    return Object.freeze({ reference: reserved.reference, summary: await reserved.committed, amountAtomic: plan.recipient.amount });
   }
   resumeOrdinary(admission: WowSpendAdmission, operationId32: string): Promise<WowSpendOperationRef> {
     const session = this.operationSession(admission);

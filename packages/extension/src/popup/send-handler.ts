@@ -635,6 +635,22 @@ async function sendXmrWow(
   if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled);
   const admission = await WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
   try {
+    if (admission.mode === 'ledger') {
+      if (memo !== undefined || controlled) return { ok: false, error: 'This WOW payment requires a separate review before it can use the enrolled wallet.' };
+      const gate = WalletKeystore.wowSpendGateFor(wallet);
+      const reserved = await gate.reserveOrdinaryWalletSend(admission, { recipient: toAddress, amountAtomic: amountAtomic.toString(), sweep,
+        excludedKeyImages: new Set(excludeInputs) });
+      const signed = await gate.prepareAndSignExact(admission, reserved.reference);
+      if (signed.phase !== 'Signed' || !signed.feeAtoms || !signed.txid32) throw new WowLedgerRefusal('signed_missing');
+      const broadcast = await gate.broadcastSignedOnce(admission, reserved.reference);
+      if (broadcast.state !== 'submitted') {
+        await gate.reconcileSignedAttempt(admission, reserved.reference);
+        return { ok: false, error: 'WOW submission is uncertain. The signed payment remains saved; check its status before sending again.' };
+      }
+      recordSendFor(wallet, { txid: broadcast.txid32, asset: 'wow', destination: toAddress,
+        amountAtomic: reserved.amountAtomic, feeAtomic: signed.feeAtoms, createdAt: Date.now() });
+      return { ok: true, txid: broadcast.txid32, amountAtomic: BigInt(reserved.amountAtomic), feeAtomic: BigInt(signed.feeAtoms) };
+    }
     admission.assertLegacySpend();
     const excluded = new Set([...excludeInputs, ...admission.excludedKeyImages()]);
     return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission);

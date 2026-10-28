@@ -10,6 +10,8 @@ test('taker presentation requires the exact recovery product and every actual so
  const selector='browser-funded-leader,browser-owned-follower-recovery';
  const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector);
  assert.equal(read({enabled:true,metadata:{selector}},true,true,true)().takerAuthoring,'available');
+ assert.equal(read({enabled:true,metadata:{selector}},true,true,false)().makerAuthoring,'available');
+ assert.equal(read({enabled:true,metadata:{selector}},true,false,false)().makerAuthoring,'unavailable');
  for(const [config,ltc,wow,follower]of [[{enabled:false},true,true,true],[{enabled:true,metadata:{selector:'browser-funded-leader'}},true,true,true],[{enabled:true,metadata:{selector}},false,true,true],[{enabled:true,metadata:{selector}},true,false,true],[{enabled:true,metadata:{selector}},true,true,false]] as const){const actual=read(config,ltc,wow,follower);assert.equal(actual().takerAuthoring,'unavailable');assert.equal(actual({enabled:true,approved:true}).takerAuthoring,'unavailable');}
 });
 

@@ -314,12 +314,40 @@ test('new ordinary producers stay closed before plan getters, custody extraction
         () => gate.broadcastSignedOnce(admission, ref), () => gate.reconcileSignedAttempt(admission, ref),
         () => gate.reserveOrdinary({ ...admission }, inaccessiblePlan)])
         assert.throws(action, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_source_closed');
+      await assert.rejects(gate.reserveOrdinaryWalletSend(admission, new Proxy({} as never, { get() { observed = true; throw Error('request getter'); } })),
+        error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_source_closed');
       assert.equal(observed, false); assert.equal(env.held(), 2);
       assert.ok(admission.excludedKeyImages().has(state.operations[0]!.plan.inputs[0]!.keyImage32));
       assert.equal(codec.open(codec.seal(state)).operations[0]!.phase, 'Reserved');
     } finally { await admission.close(); }
     assert.equal(env.held(), 0);
   } finally { await owner.lock(); env.restore(); }
+});
+
+test('fixed ordinary producer refuses unresolved intent before a fresh source query', async () => {
+  const ts = await import('typescript');
+  const text = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ledger.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WalletWowSpendGate');
+  assert.ok(cls && ts.isClassDeclaration(cls));
+  const method = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'reserveOrdinaryWalletSend');
+  assert.ok(method);
+  const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let queries = 0, reservations = 0;
+  const Probe = new Function('queryOrdinaryPlan', 'fail', code)(async () => { queries++; return plan(); }, (cause: string) => { throw new WowLedgerRefusal(cause); });
+  const probe = new Probe();
+  const session = { busy: false, snapshot: { operations: [{ kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
+  probe.operationSession = () => session;
+  probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
+  const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>() };
+  await assert.rejects(probe.reserveOrdinaryWalletSend({}, request), error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
+  assert.equal(queries, 0); assert.equal(reservations, 0);
+  session.snapshot.operations = [];
+  const reserved = await probe.reserveOrdinaryWalletSend({}, request);
+  assert.equal(queries, 1); assert.equal(reservations, 1);
+  assert.equal(reserved.amountAtomic, plan().recipient.amount);
+  await probe.reserveOrdinaryWalletSend({}, { ...request, amountAtomic: '0', sweep: true });
+  assert.equal(queries, 2);
 });
 
 

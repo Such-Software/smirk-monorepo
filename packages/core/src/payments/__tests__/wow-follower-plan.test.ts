@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import * as ts from 'typescript';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { LwsUnspent, LwsRandomOuts } from '../../chain/types';
 import { selectFollowerWowInputs, buildFollowerWowPlan } from '../wow-follower-plan';
 import { WowLedgerRefusal, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
@@ -54,6 +54,28 @@ test('decoy collisions never introduce other real inputs, short or conflicting r
  const changed=buildFollowerWowPlan(selection,{outputs:[...f.random.outputs].reverse()},f.identity,f.payment);assert.notEqual(result.queryDigest32,changed.queryDigest32);
 });
 
+test('fixed ordinary wallet planner holds follower inputs and builds exact ordinary and sweep plans', async () => {
+ const f=fixture(),events:string[]=[];
+ const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(80)),publicViewKey:hexToBytes(point(81))}},addresses:{wow:'WW'}};
+ const session={wallet,excluded:new Set<string>(),current(){events.push('current');}};
+ const query=await actualLedgerFunction('queryOrdinaryPlan',{
+  ordinaryQuery:async (_session:unknown,kind:string)=>{events.push(kind);return kind==='outputs'?f.source:f.random;},
+  followerWowSourceOutputs: (await import('../wow-follower-plan')).followerWowSourceOutputs,
+  monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+30)})},
+  selectFollowerWowInputs,buildFollowerWowPlan,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+  ordinaryFee:(count:number)=>BigInt(count*1000),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
+ });
+ const normal=await query(session,'XX',15000n,false,new Set<string>());
+ assert.equal(normal.recipient.amount,'15000');assert.equal(normal.inputs.length,2);
+ assert.ok(events.includes('decoys'));
+ events.length=0;session.excluded.add(point(30));
+ await assert.rejects(query(session,'XX',15000n,false,new Set<string>()),WowLedgerRefusal);
+ assert.equal(events.includes('decoys'),false,'held follower input refuses before requesting decoys');
+ session.excluded.clear();
+ const sweep=await query(session,'XX',0n,true,new Set<string>());
+ assert.equal(sweep.inputs.length,2);assert.equal(sweep.recipient.amount,'18000');
+});
+
 
 async function actualLedgerFunction(name:string,dependencies:Record<string,unknown>={}){
  const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8');
@@ -81,6 +103,23 @@ test('actual WOW I/O owner waits held terminal before admission retirement can b
  const close=Promise.allSettled([...session.tasks]).then(()=>{closed=true;});
  await terminalTurn();assert.equal(finished,false);assert.equal(closed,false);
  held.resolve();await finish;await close;assert.equal(closed,true);assert.equal(session.tasks.size,0);
+});
+test('ordinary WOW query refuses a changed wallet or backend before using returned outputs',async()=>{
+ const own=await actualLedgerFunction('ownWowBoundedIo',{WowLedgerRefusal});
+ const query=await actualLedgerFunction('ordinaryQuery',{ownWowBoundedIo:own,fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
+ for(const cause of ['wallet_changed','routing_changed']){
+  let finish!:()=>void,changed=false,returned=false;
+  const response=new Promise<{data:LwsUnspent}>(yes=>{finish=()=>yes({data:fixture().source});});
+  const provider={};
+  const session={tasks:new Set<Promise<void>>(),deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,signal:new AbortController().signal,
+   wallet:{addresses:{wow:'WW'}},provider,current(){if(changed)throw new WowLedgerRefusal(cause);},
+   listOutputs:async (_address:string,_view:string,options:{trackTerminal:(p:Promise<void>)=>void})=>{options.trackTerminal(response.then(()=>{returned=true;}));return response;},
+   getRandomOutputs:async()=>{throw Error('unexpected decoy read');}};
+  const pending=query(session,'outputs','view',0);
+  await terminalTurn();changed=true;finish();
+  await assert.rejects(pending,(error:unknown)=>error instanceof WowLedgerRefusal&&error.cause===cause);
+  assert.equal(returned,true);assert.equal(session.tasks.size,0);
+ }
 });
 test('actual follower-query finalizer keeps falsy primary distinct from missing terminal cleanup',async()=>{
  const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
