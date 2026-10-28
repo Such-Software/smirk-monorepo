@@ -285,3 +285,10 @@ export async function portableCloseComplete(){check(!!portableController,'portab
 export async function portableRejectRepeatClaim(){
  check(!!portableController,'portable_owner_missing');let refused=false;try{await approved(portableController!.request('dispatch-claim'),'native-recovery-confirm');}catch{refused=true;}check(refused,'portable_claim_repeated');return {refused:true};
 }
+
+/** Closed diagnostic labels only. This callback grants no storage or native authority. */
+export function observeCapturePhase(label:string){
+ check(['portable_capture_metadata','portable_capture_archive','portable_capture_authenticate','portable_capture_outbox','portable_capture_original','portable_capture_recovery','portable_capture_wow','portable_capture_validate'].includes(label),'capture_observation_label');phase=label;
+ const record=(globalThis as unknown as {_recordFollowerCaptureStage?:(label:string)=>Promise<void>})._recordFollowerCaptureStage;
+ if(record)void record(label).catch(()=>{});
+}

@@ -3,7 +3,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -284,4 +284,13 @@ test('portable target initializer mounts the actual reviewed UI and cannot boots
  assert.ok(imports.includes('../../extension/src/popup/portable-follower-recovery-entry'));assert.ok(calls.includes('render'));
  for(const forbidden of ['createWallet','unlock','installLtcSpendLedger','installWowSpendLedger','restoreFollowerRecovery','restorePortableFollowerRecovery','reopenPortableFollowerRecovery'])assert.ok(!calls.some(name=>name.endsWith('.'+forbidden)));
  const runner=await readFile(new URL('./basicswap-native-follower-wallet.mjs',import.meta.url),'utf8');assert.ok(!runner.includes('navigator.indexedDB='));
+});
+
+
+test('capture diagnostics preserve original expressions, receivers and every surrounding source byte',async()=>{
+ const path='packages/core/src/swaps/basicswap/protocol-bridge-host.ts',source=await readFile(new URL('../../../'+path,import.meta.url),'utf8');const actual=observePortableCaptureSource(source);
+ assert.equal(actual.provenance.authorityChange,false);assert.equal(actual.provenance.syntheticOnly,true);
+ // Reparse the projection and recover each comma-expression's exact original right side.
+ const tree=ts.createSourceFile('observed.ts',actual.source,ts.ScriptTarget.Latest,true),edits=[];const visit=node=>{if(ts.isParenthesizedExpression(node)&&ts.isBinaryExpression(node.expression)&&node.expression.operatorToken.kind===ts.SyntaxKind.CommaToken&&ts.isCallExpression(node.expression.left)&&node.expression.left.expression.getText(tree)==='globalThis.followerFixture.observeCapturePhase')edits.push({start:node.getStart(tree),end:node.end,text:node.expression.right.getText(tree)});ts.forEachChild(node,visit)};visit(tree);
+ let original=actual.source;for(const edit of edits.sort((a,b)=>b.start-a.start))original=original.slice(0,edit.start)+edit.text+original.slice(edit.end);assert.equal(original,source);assert.ok(CAPTURE_PHASES.includes('portable_capture_outbox'));
 });
