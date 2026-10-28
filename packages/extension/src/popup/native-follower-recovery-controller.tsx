@@ -149,23 +149,26 @@ export class NativeFollowerRecoveryController {
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture();
    if(action!=='observe-deposit'){await this.#confirm(action,epoch);epoch.assertCurrent();if(this.#wallet)await authorizeOperation('send',this.#wallet,labels[action],epoch.signal);epoch.assertCurrent();}
-   this.#check();const wall=Date.now(),mono=performance.now(),deadline=Math.min(wall+30000,this.#until*1000),monotonicDeadline=mono+deadline-wall;
-   let lastWall=wall,lastMono=mono;
-   const current:FollowerFundingActionScope=Object.freeze({kind:action,signal:epoch.signal,deadline,monotonicDeadline,assertCurrent:()=>{
-    epoch.assertCurrent();this.#check();const now=Date.now(),nowMono=performance.now();
-    if(this.#active!==current||!this.#busy||!Number.isSafeInteger(now)||now<lastWall||now>=deadline||!Number.isFinite(nowMono)||nowMono<lastMono||nowMono>=monotonicDeadline)return fail('recovery action expired');
-    lastWall=now;lastMono=nowMono;epoch.assertCurrent();
-   }});
-   this.#active=current;this.#actionTimer=setTimeout(()=>{this.#suspended=true;this.#foreground.suspend();this.#emit();},Math.max(0,deadline-Date.now()));current.assertCurrent();
+   this.#check();
+   const startAction=():FollowerFundingActionScope=>{
+    this.#check();epoch.assertCurrent();const wall=Date.now(),mono=performance.now(),deadline=Math.min(wall+30000,this.#until*1000),monotonicDeadline=mono+deadline-wall;
+    let lastWall=wall,lastMono=mono;
+    const current:FollowerFundingActionScope=Object.freeze({kind:action,signal:epoch.signal,deadline,monotonicDeadline,assertCurrent:()=>{
+     epoch.assertCurrent();this.#check();const now=Date.now(),nowMono=performance.now();
+     if(this.#active!==current||!this.#busy||!Number.isSafeInteger(now)||now<lastWall||now>=deadline||!Number.isFinite(nowMono)||nowMono<lastMono||nowMono>=monotonicDeadline)return fail('recovery action expired');
+     lastWall=now;lastMono=nowMono;epoch.assertCurrent();
+    }});
+    this.#active=current;this.#actionTimer=setTimeout(()=>{this.#suspended=true;this.#foreground.suspend();this.#emit();},Math.max(0,deadline-Date.now()));current.assertCurrent();return current;
+   };
    if(this.#historical){
     await promptOperationPassword(labels[action],async password=>{
-     current.assertCurrent();const held=frame?new Uint8Array(frame):undefined;
+     const current=startAction(),held=frame?new Uint8Array(frame):undefined;
      let historicalPrepared:ReturnType<PortableFollowerHistoricalHandle['prepare']>;
      try{historicalPrepared=this.#historical!.prepare(action,held);}finally{held?.fill(0);}
      const raw=await this.#historical!.execute(historicalPrepared.reference,password);current.assertCurrent();
      this.#decode(action,raw,historicalPrepared.preview as unknown as ReturnType<typeof captureFollowerRecoveryAction>['preview']);current.assertCurrent();
     },epoch.signal,false);
-   }else if(host&&prepared){const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();}
+   }else if(host&&prepared){const current=startAction();const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();}
   });
   this.#track(work);
   const result=work.catch(async primary=>{try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery action and retirement failed');}throw primary;})

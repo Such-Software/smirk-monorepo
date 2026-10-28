@@ -10,6 +10,10 @@ import {onBackendMovedElsewhere} from './backend-generation';
 import {nativeMakerRelaySelection} from './native-maker-relay';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 
+/** A query change forces a document load, so the ordinary App owner retires. */
+export function PortableFollowerRecoveryLink(){return <a data-testid="portable-recovery-enter" href="popup.html?followerRecovery=1">Open a saved WOW for LTC recovery file</a>;}
+export function isPortableFollowerRecoveryRoute(href:string):boolean{return new URL(href).searchParams.get('followerRecovery')==='1';}
+
 export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promise<void>}){
  const [ready,setReady]=useState(false),[selected,setSelected]=useState(false),[busy,setBusy]=useState(false);
  const [error,setError]=useState(''),[view,setView]=useState<NativeFollowerRecoveryView|null>(null);
@@ -34,7 +38,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
   const done=Promise.allSettled([retirement.current,opening.current??Promise.resolve(),active?.close()??Promise.resolve()]).then(results=>{
    if(results.some(result=>result.status==='rejected'))throw Error('Recovery retirement is unknown.');
   });retirement.current=done;
-  try{await done;if(mounted.current){setView(null);setError('');}}catch(failure){if(mounted.current)setError(String(failure));}
+  try{await done;if(mounted.current){setView(null);setError('');}}catch(failure){if(mounted.current)setError(String(failure));throw failure;}
   finally{if(mounted.current)setBusy(false);}
  };
  const current=(token:number,signal:AbortSignal,route:{url:string;style:WalletApiStyle;generation:number})=>{
@@ -67,7 +71,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
   <h1>Saved swap recovery</h1>
   <p>This entry opens historical recovery without signing in or creating a wallet. Use the original encrypted file and wallet password. New funding stays unavailable.</p>
   {!available&&<p role="status">Portable follower recovery is unavailable in this build.</p>}
-  <p><a href="popup.html">Return to wallet</a></p>
+  <p><a data-testid="portable-recovery-return" href="popup.html" onClick={event=>{event.preventDefault();void close().then(()=>window.location.assign('popup.html')).catch(()=>{});}}>Return to wallet</a></p>
   <fieldset disabled={!available||!ready||busy||Boolean(view)}>
    <legend>Selected backend</legend>
    <label>Backend URL <input data-testid="portable-recovery-backend" type="url" value={url} onInput={event=>{setSelected(false);setUrl(event.currentTarget.value);}}/></label>
@@ -91,6 +95,6 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
   }}/></label>}
   <NativeFollowerRecoveryPanel available={available} ready={ready&&selected} busy={busy} activeSession={false} entryMode="portable" view={view} relays={relays}
    onOpen={file=>{const pending=open(file),terminal=pending.then(()=>{},()=>{});opening.current=terminal;void terminal.then(()=>{if(opening.current===terminal)opening.current=null;});}} onAction={act} onMessage={text=>{try{owner.current?.addMessage(text);}catch(failure){setError(String(failure));}}}
-   onScan={()=>{try{owner.current?.scanMessages(relays);}catch(failure){setError(String(failure));}}} onResume={()=>{try{owner.current?.resumeForeground();}catch(failure){setError(String(failure));}}} onClose={()=>{void close();}}/>
+   onScan={()=>{try{owner.current?.scanMessages(relays);}catch(failure){setError(String(failure));}}} onResume={()=>{try{owner.current?.resumeForeground();}catch(failure){setError(String(failure));}}} onClose={()=>{void close().catch(()=>{});}}/>
  </main>;
 }
