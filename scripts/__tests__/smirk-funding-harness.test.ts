@@ -12,6 +12,7 @@ import { BASE, publicFailure } from '../observe-demo-balances';
 import { ExistingAccountRefusal, existingWalletSession } from '../lib/existing-wallet-auth';
 import { BACKEND_SOURCE, createInputAssessmentGuard, checkInputAssessment, assertCoreDumpDisabled, assertNoShadowModules, sourceTreeHash, dependencyTreeHash, runtimeLinkAllowed, canonical, sourceHashes, run, parseArgs, fundingTransport, loadMemoryProducer, memoryChrome, validateManifest, checkBackendReceipt, preflightStorage, hash, type FundingManifest } from '../fund-basicswap-from-smirk';
 import type { DurableSendSink, PreparedSend } from '../../packages/extension/src/popup/send-broadcast-checkpoint';
+import { installFixtureWebLocks } from '../../packages/extension/src/popup/__tests__/web-locks';
 const assessmentDirectory = mkdtempSync(join(realpathSync(tmpdir()), 'smirk-input-assessments-'));
 let assessmentSequence = 0;
 after(() => rmSync(assessmentDirectory, { recursive: true, force: true }));
@@ -301,9 +302,11 @@ async function refusedRealListing(runtime: any, wallet: any, p: FundingOutboxPol
         assert.equal(result.ok, false); assert.equal(prepared, 0); assert.deepEqual(requests, [route]);
     } finally { transport.close(); globalThis.fetch = priorFetch; }
 }
-test('real memory-backed WalletKeystore, production WASM, actual send producer and encrypted sink integrate on a public inert LTC fixture', async () => {
+test('real memory-backed WalletKeystore, production WASM, actual send producer and encrypted sink integrate on a public inert LTC fixture', async (t) => {
     // Published BIP39 zero-entropy vector only. Its fictional outpoint does not
     // exist, and every HTTP request is intercepted by this local fake fetch.
+    const webLocks = installFixtureWebLocks();
+    t.after(() => webLocks.restore());
     const runtime = await loadMemoryProducer();
     const wallet = await runtime.walletKeystore.createWallet({ mnemonic: 'abandon '.repeat(11) + 'about', password: 'public-test-only', iterations: 1000 });
     runtime.walletKeystore.assertUnlockedWallet(wallet);
@@ -370,6 +373,12 @@ test('real WOW producer signs a self-consistent fictional owned output, parser a
     const { keccak_256 } = await import('@noble/hashes/sha3');
     const { monero } = await import('@smirk/wasm');
     const runtime = await loadMemoryProducer();
+    const { api } = await import('@smirk/core');
+    api.setBaseUrl(BASE);
+    api.setWalletApiStyle('namespaced');
+    // Establish the synthetic profile lock host before wallet creation as well as send admission.
+    const { prepareSyntheticWowSpendFixture } = await import('../../packages/extension/src/popup/__tests__/_wow-spend-fixture');
+    await prepareSyntheticWowSpendFixture(t);
     const wallet = await runtime.walletKeystore.createWallet({ mnemonic: 'abandon '.repeat(11) + 'about', password: 'public-test-only', iterations: 1000 });
     // Known public BIP39 vector; no owner account. Primary output construction
     // follows signing.rs on_chain_output/output.rs shared-secret tests. H is
@@ -446,16 +455,9 @@ test('real WOW producer signs a self-consistent fictional owned output, parser a
         return reply(path, { ok: true });
     }) as typeof fetch, p.operations, performance.now() + 30000, controller.signal, testGuard(p, publicLtcRows, [output]));
     const outbox = FundingOutbox.create({ directory: join(directory, 'outbox'), policy: p, expectedPolicySha256: fundingPolicySha256(p), budget, borrowKey: (use) => use(wallet.keys.btc.privateKey), assertCurrent: () => runtime.walletKeystore.assertUnlockedWallet(wallet) });
-    const { api } = await import('@smirk/core');
     const priorFetch = globalThis.fetch;
     globalThis.fetch = transport.fetch;
-    api.setBaseUrl(BASE);
-    api.setWalletApiStyle('namespaced');
     api.setAccessToken('PUBLIC-FAKE-SESSION');
-    // Node supplies no browser durability. This test explicitly models terminal
-    // ledger absence and Web Locks; production admission still runs unchanged.
-    const { prepareSyntheticWowSpendFixture } = await import('../../packages/extension/src/popup/__tests__/_wow-spend-fixture');
-    await prepareSyntheticWowSpendFixture(t);
     try {
         await refusedRealListing(runtime, wallet, p, { asset: 'wow', outputs: [{ ...output, height: 2 }], per_byte_fee: 1, fee_mask: 1, fork_version: 16 }, testGuard(p, publicLtcRows, [output]));
         const result = await runtime.send(wallet, { fromAssetId: 'wow', amountAtomic: 100000000000n, toAddress: wallet.addresses.wow, feeRateSatPerVb: 1.1, sweep: false }, new Set(), { mode: 'durable-required', review: p.operations[0]!.review, sink: transport.wrapSink(outbox) });
