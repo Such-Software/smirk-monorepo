@@ -26,11 +26,11 @@ let proxyRequests=0,blockedRequests=0,context,browserPid,identity,sandbox,primar
 const proxy=createServer((_req,res)=>{proxyRequests++;res.writeHead(502);res.end();});proxy.on('connect',(_req,socket)=>{proxyRequests++;socket.destroy();});
 await new Promise((yes,no)=>{proxy.once('error',no);proxy.listen(0,'127.0.0.1',yes);});await mkdir(profile,{mode:0o700});
 try{
- context=await bounded(chromium.launchPersistentContext(profile,{headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--disable-extensions'],args:[
+ context=await chromium.launchPersistentContext(profile,{timeout:15000,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--disable-extensions'],args:[
   '--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check',
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--proxy-server=http://127.0.0.1:'+proxy.address().port,'--proxy-bypass-list=<-loopback>',
   '--disable-extensions-except='+extension,'--load-extension='+extension
- ]}),'Identity browser launch did not finish');
+ ]});
  await context.route('**/*',route=>{const protocol=new URL(route.request().url()).protocol;if(['chrome-extension:','chrome:','about:','data:'].includes(protocol))return route.continue();blockedRequests++;return route.abort();});
  await context.routeWebSocket('**/*',route=>{blockedRequests++;route.close();});
  const session=await context.browser().newBrowserCDPSession();try{const processes=await session.send('SystemInfo.getProcessInfo'),rows=processes.processInfo.filter(row=>row.type==='browser');assert.equal(rows.length,1);browserPid=rows[0].id;assert(Number.isSafeInteger(browserPid)&&browserPid>0);}finally{await session.detach();}
