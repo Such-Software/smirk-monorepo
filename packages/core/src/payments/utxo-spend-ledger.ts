@@ -1325,6 +1325,7 @@ export class WalletLtcSpendGate {
     if (failure) throw failure;
   }
   async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+    if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const firstCaseRequired=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
     const authority = storageAuthority(this.storage);
     const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet), fingerprint = codec.fingerprint;
@@ -1469,6 +1470,7 @@ export class WalletLtcSpendGate {
     }
   }
   async install(wallet: UnlockedWallet): Promise<void> {
+    if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const firstCase=WalletKeystore.firstNativeLeaderRequiresLedger(wallet),synthetic=!firstCase&&!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
     if(firstCase)WalletKeystore.consumeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
     else if(synthetic){try{WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}catch{return fail('installation_closed');}}

@@ -10,6 +10,7 @@ import type { WalletWowLedgerCodec } from '../../keystore';
 const encoder = new TextEncoder();
 const MAGIC = new Uint8Array([83, 77, 75, 70, 66, 75, 80, 1]);
 export const NATIVE_FOLLOWER_BACKUP_PURPOSE = 'native-follower-recovery-backup-v1';
+export const PORTABLE_FOLLOWER_BACKUP_PURPOSE = 'native-follower-recovery-backup-v2';
 export const NATIVE_FOLLOWER_BACKUP_ALGORITHM = 'BasicSwap/LTC-WOW/follower-recovery/v1';
 export class NativeFollowerBackupRefusal extends Error {
   constructor(readonly cause: string) { super(`Native follower backup refused: ${cause}.`); }
@@ -50,7 +51,18 @@ function prewalk(input: unknown): void {
     else if (typeof value === 'number') { integer(value); units += 24; }
     else if (value === null || typeof value === 'boolean') units += 5;
     else if (value && typeof value === 'object') {
-      if (seen.has(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return followerBackupFail('schema');
+      if (seen.has(value)) return followerBackupFail('schema');
+      if (Array.isArray(value)) {
+        if (value.length > 2048 || Reflect.ownKeys(value).length !== value.length + 1) return followerBackupFail('schema');
+        seen.add(value);
+        for (let index = 0; index < value.length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+          if (!descriptor || !('value' in descriptor)) return followerBackupFail('schema');
+          visit(descriptor.value, depth + 1);
+        }
+        seen.delete(value); return;
+      }
+      if (![Object.prototype, null].includes(Object.getPrototypeOf(value))) return followerBackupFail('schema');
       seen.add(value); const props = Object.getOwnPropertyDescriptors(value);
       for (const key of Reflect.ownKeys(props)) {
         if (typeof key !== 'string' || !('value' in props[key]!)) return followerBackupFail('schema');
@@ -104,14 +116,24 @@ export function nativeFollowerBackupSourceFacts(input: unknown): Readonly<{ sour
     artifact32: domainHash('Smirk/native-follower/backup-artifacts/v1', concatBytes(...[v.nativeInputsDigest32, v.productWasmDigest32, v.productGlueDigest32, v.walletWasmDigest32].map(hexToBytes))) });
 }
 export interface NativeFollowerBackupBundle {
-  readonly schema: 1; readonly kind: 'native-follower-backup'; readonly fingerprint: string; readonly source: NativeFollowerBackupSource;
+  readonly schema: 1 | 2; readonly kind: 'native-follower-backup'; readonly fingerprint: string; readonly source: NativeFollowerBackupSource;
   readonly native: Readonly<{ schema: 1; locatorJson: string; checkpointHex: string; metadataJson: string }>;
   readonly wow: Readonly<{ ledger: Readonly<{ schema: 1; namespace: string; genesis: string; revision: number; fence: string; ciphertextHex: string }>;
     latch: Readonly<{ schema: 1; fingerprint: string; namespace: string; genesis: string; state: 'Enrolled' }> }>;
+  readonly protocol?: readonly NativeFollowerBackupProtocolEntry[];
+  readonly backend?: Readonly<{ url: string; apiStyle: 'flat' | 'namespaced' }>;
+}
+export interface NativeFollowerBackupProtocolEntry {
+  readonly role: 'outbox' | 'original' | 'recovery'; readonly namespace32: string;
+  readonly fence: Readonly<{ version: 1; token32: string; state: 'held' }>;
+  readonly ciphertextHex: string;
 }
 export function validateNativeFollowerBackupBundle(input: unknown): NativeFollowerBackupBundle {
-  prewalk(input); const v = object(input, ['schema', 'kind', 'fingerprint', 'source', 'native', 'wow']);
-  if (v.schema !== 1 || v.kind !== 'native-follower-backup') return followerBackupFail('schema');
+  prewalk(input);
+  const variant = input as Partial<NativeFollowerBackupBundle>;
+  if (variant.schema !== 1 && variant.schema !== 2) return followerBackupFail('schema');
+  const v = object(input, ['schema', 'kind', 'fingerprint', 'source', 'native', 'wow', ...(variant.schema === 2 ? ['protocol', 'backend'] : [])]);
+  if (v.kind !== 'native-follower-backup') return followerBackupFail('schema');
   const fingerprint = digest(v.fingerprint), facts = source(v.source), identity = nativeFollowerBackupSourceFacts(facts);
   const n = object(v.native, ['schema', 'locatorJson', 'checkpointHex', 'metadataJson']);
   if (n.schema !== 1) return followerBackupFail('schema');
@@ -128,10 +150,38 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   const latch = object(wow.latch, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
   if (l.schema !== 1 || l.namespace !== namespace || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== namespace
     || latch.genesis !== genesis || latch.state !== 'Enrolled') return followerBackupFail('wallet_identity');
-  return Object.freeze({ schema: 1, kind: 'native-follower-backup', fingerprint, source: facts,
+  let protocol: readonly NativeFollowerBackupProtocolEntry[] | undefined;
+  let backend: NativeFollowerBackupBundle['backend'];
+  if (v.schema === 2) {
+    const selected = object(v.backend, ['url', 'apiStyle']);
+    if (typeof selected.url !== 'string' || !selected.url || selected.url.length > 2048
+      || !['flat', 'namespaced'].includes(selected.apiStyle as string)) return followerBackupFail('backend');
+    let url: URL;
+    try { url = new URL(selected.url); } catch { return followerBackupFail('backend'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash)
+      return followerBackupFail('backend');
+    backend = Object.freeze({ url: selected.url, apiStyle: selected.apiStyle as 'flat' | 'namespaced' });
+    if (!Array.isArray(v.protocol) || v.protocol.length !== 3) return followerBackupFail('protocol_inventory');
+    const session = hexToBytes(locator.session32 as string);
+    const expected = [locator.scope32,
+      domainHash('Smirk/protocol-vault/async-namespace/v2', session), locator.namespace32];
+    if (new Set(expected).size !== 3) return followerBackupFail('protocol_inventory');
+    const roles = ['outbox', 'original', 'recovery'] as const;
+    protocol = Object.freeze(v.protocol.map((entry, index) => {
+      const row = object(entry, ['role', 'namespace32', 'fence', 'ciphertextHex']);
+      const observed = object(row.fence, ['version', 'token32', 'state']);
+      if (row.role !== roles[index] || digest(row.namespace32) !== expected[index]
+        || observed.version !== 1 || observed.state !== 'held') return followerBackupFail('protocol_inventory');
+      const token32 = digest(observed.token32), wire = ciphertext(row.ciphertextHex, 2 * 1024 * 1024);
+      if (index === 2 && wire !== checkpointHex) return followerBackupFail('checkpoint_inventory');
+      return Object.freeze({ role: roles[index]!, namespace32: expected[index] as string,
+        fence: Object.freeze({ version: 1 as const, token32, state: 'held' as const }), ciphertextHex: wire });
+    }));
+  }
+  return Object.freeze({ schema: variant.schema, kind: 'native-follower-backup', fingerprint, source: facts,
     native: Object.freeze({ schema: 1, locatorJson: n.locatorJson as string, checkpointHex, metadataJson: n.metadataJson as string }),
     wow: Object.freeze({ ledger: Object.freeze({ schema: 1, namespace, genesis, revision: integer(l.revision, 1), fence: digest(l.fence), ciphertextHex: ciphertext(l.ciphertextHex, MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, 29) }),
-      latch: Object.freeze({ schema: 1, fingerprint, namespace, genesis, state: 'Enrolled' }) }) });
+      latch: Object.freeze({ schema: 1, fingerprint, namespace, genesis, state: 'Enrolled' }) }), ...(protocol && backend ? { protocol, backend } : {}) });
 }
 /** Authenticate the complete wallet ledger; native opening separately checks inner custody. */
 export function authenticateNativeFollowerBackupBundle(input: unknown, codec: WalletWowLedgerCodec): NativeFollowerBackupBundle {
@@ -153,33 +203,38 @@ export function authenticateNativeFollowerBackupBundle(input: unknown, codec: Wa
   return bundle;
 }
 export interface NativeFollowerBackupHeader {
-  readonly schema: 1; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_FOLLOWER_BACKUP_PURPOSE; readonly network: 'mainnet';
+  readonly schema: 1 | 2; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_FOLLOWER_BACKUP_PURPOSE | typeof PORTABLE_FOLLOWER_BACKUP_PURPOSE; readonly network: 'mainnet';
   readonly role: 'follower'; readonly fingerprint: string; readonly encryptedKeystoreJson: string; readonly encryptedKeystoreDigest32: string; readonly ciphertextBytes: number;
 }
-export function nativeFollowerBackupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number): NativeFollowerBackupHeader {
+export function nativeFollowerBackupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number, schema: 1 | 2 = 1): NativeFollowerBackupHeader {
   const parsed = json(encryptedKeystoreJson, 8192);
   if (backupEncryptedKeystore(parsed) !== encryptedKeystoreJson || parsed.fingerprint !== fingerprint) return followerBackupFail('encrypted_keystore');
   const size = integer(ciphertextBytes, 40); if (size > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
-  return Object.freeze({ schema: 1, kdfVersion: 1, purpose: NATIVE_FOLLOWER_BACKUP_PURPOSE, network: 'mainnet', role: 'follower', fingerprint: digest(fingerprint),
+  return Object.freeze({ schema, kdfVersion: 1, purpose: schema === 2 ? PORTABLE_FOLLOWER_BACKUP_PURPOSE : NATIVE_FOLLOWER_BACKUP_PURPOSE, network: 'mainnet', role: 'follower', fingerprint: digest(fingerprint),
     encryptedKeystoreJson, encryptedKeystoreDigest32: hash(encoder.encode(encryptedKeystoreJson)), ciphertextBytes: size });
 }
 export const nativeFollowerBackupAad = (header: NativeFollowerBackupHeader): Uint8Array => encoder.encode(canonicalJson(header));
 export function encodeNativeFollowerBackup(header: NativeFollowerBackupHeader, ciphertext: Uint8Array): Uint8Array {
   const aad = nativeFollowerBackupAad(header), size = MAGIC.length + 4 + aad.length + ciphertext.length;
   if (ciphertext.length !== header.ciphertextBytes || size > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
-  const length = new Uint8Array(4); new DataView(length.buffer).setUint32(0, aad.length, false); return concatBytes(MAGIC, length, aad, ciphertext);
+  const length = new Uint8Array(4); new DataView(length.buffer).setUint32(0, aad.length, false);
+  const magic = new Uint8Array(MAGIC); magic[magic.length - 1] = header.schema;
+  return concatBytes(magic, length, aad, ciphertext);
 }
 export function decodeNativeFollowerBackup(input: unknown): Readonly<{ header: NativeFollowerBackupHeader; ciphertext: Uint8Array }> {
   if (!(input instanceof Uint8Array) || input.length < 52 || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
   if (typeof SharedArrayBuffer !== 'undefined' && input.buffer instanceof SharedArrayBuffer) return followerBackupFail('encoding');
   const bytes = new Uint8Array(input);
-  if (!MAGIC.every((value, i) => bytes[i] === value)) return followerBackupFail('purpose');
+  if (!MAGIC.subarray(0, MAGIC.length - 1).every((value, i) => bytes[i] === value)
+    || (bytes[MAGIC.length - 1] !== 1 && bytes[MAGIC.length - 1] !== 2)) return followerBackupFail('purpose');
   const length = new DataView(bytes.buffer, bytes.byteOffset + MAGIC.length, 4).getUint32(0, false), start = MAGIC.length + 4;
   if (!length || length > 12288 || start + length + 40 > bytes.length) return followerBackupFail('encoding');
   let text: string; try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, start + length)); } catch { return followerBackupFail('encoding'); }
   const raw = object(json(text, 12288), ['schema', 'kdfVersion', 'purpose', 'network', 'role', 'fingerprint', 'encryptedKeystoreJson', 'encryptedKeystoreDigest32', 'ciphertextBytes']);
-  const header = nativeFollowerBackupHeader(digest(raw.fingerprint), raw.encryptedKeystoreJson as string, integer(raw.ciphertextBytes, 40));
-  if (canonicalJson(header) !== text || header.ciphertextBytes !== bytes.length - start - length) return followerBackupFail('header');
+  if (raw.schema !== 1 && raw.schema !== 2) return followerBackupFail('header');
+  const header = nativeFollowerBackupHeader(digest(raw.fingerprint), raw.encryptedKeystoreJson as string, integer(raw.ciphertextBytes, 40), raw.schema);
+  if (canonicalJson(header) !== text || header.schema !== bytes[MAGIC.length - 1]
+    || header.ciphertextBytes !== bytes.length - start - length) return followerBackupFail('header');
   return Object.freeze({ header, ciphertext: bytes.slice(start + length) });
 }
 export function encodeNativeFollowerBackupBody(input: unknown): Uint8Array {

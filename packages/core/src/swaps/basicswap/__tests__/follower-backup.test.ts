@@ -10,7 +10,8 @@ import { canonicalJson } from '../../../state/session-state';
 import { decodeNativeBackup } from '../settlement-backup';
 import { authenticateNativeFollowerBackupBundle, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody,
   nativeFollowerBackupSourceFacts, nativeFollowerPurposeDigest, NativeFollowerBackupRefusal,
-  NATIVE_FOLLOWER_BACKUP_ALGORITHM, NATIVE_FOLLOWER_BACKUP_PURPOSE, validateNativeFollowerBackupBundle } from '../follower-backup';
+  NATIVE_FOLLOWER_BACKUP_ALGORITHM, NATIVE_FOLLOWER_BACKUP_PURPOSE, PORTABLE_FOLLOWER_BACKUP_PURPOSE,
+  validateNativeFollowerBackupBundle } from '../follower-backup';
 
 const h = (n: number) => n.toString(16).padStart(64, '0');
 const encoder = new TextEncoder();
@@ -59,6 +60,36 @@ test('actual follower archive codec separates purpose and authenticates the comp
     assert.throws(() => WalletKeystore.assertNativeFollowerBackupCodec({ ...codec }, f.wallet), closed);
     codec.close(); assert.throws(() => codec.open(first), closed);
     assert.throws(()=>codec.authenticate(f.bundle),closed);
+  } finally { await f.close(); }
+});
+
+test('portable archive keeps all three predecessor records and binds its version', async () => {
+  const f = await fixture();
+  try {
+    const locator = JSON.parse(f.bundle.native.locatorJson);
+    const original = digest(concatBytes(encoder.encode('Smirk/protocol-vault/async-namespace/v2\0'), hexToBytes(locator.session32)));
+    const protocol = [
+      { role: 'outbox', namespace32: locator.scope32, fence: { version: 1, token32: h(51), state: 'held' }, ciphertextHex: 'ab'.repeat(48) },
+      { role: 'original', namespace32: original, fence: { version: 1, token32: h(52), state: 'held' }, ciphertextHex: 'cd'.repeat(48) },
+      { role: 'recovery', namespace32: locator.namespace32, fence: { version: 1, token32: h(53), state: 'held' }, ciphertextHex: f.bundle.native.checkpointHex },
+    ];
+    const backend = { url: 'http://127.0.0.1:12345', apiStyle: 'namespaced' };
+    const bundle = validateNativeFollowerBackupBundle({ ...f.bundle, schema: 2, protocol, backend });
+    const codec = await f.owner.captureNativeFollowerBackupCodec(f.wallet);
+    try {
+      const archive = codec.seal(bundle);
+      assert.equal(decodeNativeFollowerBackup(archive).header.purpose, PORTABLE_FOLLOWER_BACKUP_PURPOSE);
+      assert.deepEqual(codec.open(archive), bundle);
+      for (const change of [
+        (copy: typeof protocol) => { copy[2]!.ciphertextHex = 'aa'.repeat(48); },
+        (copy: typeof protocol) => { copy[1]!.namespace32 = h(80); },
+        (copy: typeof protocol) => { copy[0]!.fence.state = 'released'; },
+        (copy: typeof protocol) => { copy.pop(); },
+      ]) {
+        const copy = structuredClone(protocol); change(copy);
+        assert.throws(() => validateNativeFollowerBackupBundle({ ...f.bundle, schema: 2, protocol: copy, backend }), closed);
+      }
+    } finally { codec.close(); }
   } finally { await f.close(); }
 });
 

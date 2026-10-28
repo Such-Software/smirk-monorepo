@@ -2,6 +2,7 @@ import { readNativeRestartChild, assertNativeRestartCurrent, nativeRestartSignal
 import { claimNativeRestoreChild, readNativeRestoreChild, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { WalletKeystore, type PortableFollowerRestoreRef } from '../../keystore';
 
 // This database is deliberately separate from the connection outbox.
 export const PROTOCOL_DB = 'smirk-protocol-ciphertext-v1';
@@ -43,6 +44,12 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 export interface ProtocolSuccessorSnapshot {
   readonly predecessorFence: Uint8Array;
   readonly predecessorReleased: boolean;
+  readonly ciphertext: Uint8Array;
+}
+/** Exact live owner observation. The held fence is coordination, not source closure. */
+export interface ProtocolOwnedBackupSnapshot {
+  readonly namespace32: string;
+  readonly fence: Readonly<{ version: 1; token32: string; state: 'held' }>;
   readonly ciphertext: Uint8Array;
 }
 export function copySuccessorSnapshot(value: ProtocolSuccessorSnapshot): ProtocolSuccessorSnapshot {
@@ -244,6 +251,121 @@ export class ProtocolDatabase {
       a.onsuccess = ready;
       b.onsuccess = ready;
     }, cleanup);
+  }
+
+  /** Read under the supervisor's existing grant and lock, without an operation ID. */
+  snapshotOwnedForBackup(token: Uint8Array): Promise<ProtocolOwnedBackupSnapshot> {
+    const op = { id: 0n, submitted: false };
+    const expected = copyBytes(token, 32);
+    return this.transact(op, 'readonly', (tx, done, fail) => {
+      const a = tx.objectStore(FENCES).get(this.key), ak = tx.objectStore(FENCES).getKey(this.key);
+      const b = tx.objectStore(RECORDS).get(this.key), bk = tx.objectStore(RECORDS).getKey(this.key);
+      let left = 4;
+      const ready = () => {
+        if (--left) return;
+        try {
+          this.current();
+          if (ak.result === undefined || bk.result === undefined || a.result === undefined || b.result === undefined)
+            throw new ProtocolStoreError('Conflict', op.id, 'backup_missing');
+          const saved = fence(a.result, op), wire = record(b.result, op);
+          if (!saved || !wire || saved.state !== 'held' || !sameBytes(saved.token, expected))
+            throw new ProtocolStoreError('Conflict', op.id, 'fence');
+          done(Object.freeze({ namespace32: this.key,
+            fence: Object.freeze({ version: 1 as const, token32: bytesToHex(saved.token), state: 'held' as const }),
+            ciphertext: new Uint8Array(wire) }));
+        } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('Conflict', op.id, 'schema')); }
+      };
+      a.onsuccess = ready; ak.onsuccess = ready; b.onsuccess = ready; bk.onsuccess = ready;
+    });
+  }
+
+  /** One create-only transaction for the fixed follower predecessor set. */
+  static async importPortableFollower(ref: PortableFollowerRestoreRef, signal: AbortSignal): Promise<void> {
+    const custody = WalletKeystore.claimPortableFollowerRestore(ref, 'protocol');
+    const rows = custody.bundle.protocol;
+    const op = { id: 0n, submitted: false };
+    const current = () => {
+      custody.current();
+      if (!(signal instanceof AbortSignal) || signal.aborted) throw new ProtocolStoreError('LeaseLost', op.id, 'revoked');
+    };
+    current();
+    if (!globalThis.navigator?.locks || rows.length !== 3 || new Set(rows.map(row => row.namespace32)).size !== 3)
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    const targetTokens = rows.map(row => {
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const token = crypto.getRandomValues(new Uint8Array(32));
+        if (token.some(Boolean) && bytesToHex(token) !== row.fence.token32) return token;
+      }
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'fence', 'NotSubmitted');
+    });
+    if (new Set(targetTokens.map(bytesToHex)).size !== targetTokens.length)
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'fence', 'NotSubmitted');
+    const hold = async (index: number, work: () => Promise<void>): Promise<void> => {
+      current();
+      if (index === rows.length) { await work(); return; }
+      await navigator.locks.request(`${PROTOCOL_DB}:${rows[index]!.namespace32}`, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock) throw new ProtocolStoreError('Conflict', op.id, 'busy');
+        current(); await hold(index + 1, work); current();
+      });
+    };
+    try {
+      await hold(0, async () => {
+        const db = new ProtocolDatabase(hexToBytes(rows[0]!.namespace32), current, () => {});
+        try {
+          await db.open(true, op); current();
+          await db.transact<void>(op, 'readwrite', (tx, done, fail) => {
+            for (const name of [FENCES, RECORDS]) {
+              const store = tx.objectStore(name);
+              if (store.keyPath !== null || store.autoIncrement || store.indexNames.length)
+                throw new ProtocolStoreError('Conflict', op.id, 'schema');
+            }
+            const counts = [tx.objectStore(FENCES).count(), tx.objectStore(RECORDS).count()];
+            let left = counts.length;
+            const ready = () => {
+              if (--left) return;
+              try {
+                current();
+                if (counts.some(request => request.result !== 0)) throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+                rows.forEach((row, index) => {
+                  tx.objectStore(FENCES).add({ version: 1, token: targetTokens[index]!, state: 'released' } satisfies Fence, row.namespace32);
+                  tx.objectStore(RECORDS).add(hexToBytes(row.ciphertextHex), row.namespace32);
+                });
+                done(undefined);
+              } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('OutcomeUnknown', op.id, 'database')); }
+            };
+            counts.forEach(request => { request.onsuccess = ready; });
+          });
+          current();
+          await db.transact<void>(op, 'readonly', (tx, done, fail) => {
+            const fk = tx.objectStore(FENCES).getAllKeys(), fv = tx.objectStore(FENCES).getAll();
+            const rk = tx.objectStore(RECORDS).getAllKeys(), rv = tx.objectStore(RECORDS).getAll();
+            let left = 4;
+            const ready = () => {
+              if (--left) return;
+              try {
+                current();
+                const names = rows.map(row => row.namespace32).sort();
+                if (!Array.isArray(fk.result) || !Array.isArray(rk.result) || !Array.isArray(fv.result) || !Array.isArray(rv.result)
+                  || fk.result.length !== rows.length || rk.result.length !== rows.length
+                  || fv.result.length !== rows.length || rv.result.length !== rows.length
+                  || names.some((name, index) => fk.result[index] !== name || rk.result[index] !== name))
+                  throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+                names.forEach((name, index) => {
+                  const rowIndex = rows.findIndex(row => row.namespace32 === name);
+                  const saved = fence(fv.result[index], op), wire = record(rv.result[index], op);
+                  if (!saved || !wire || saved.state !== 'released' || !sameBytes(saved.token, targetTokens[rowIndex]!)
+                    || !sameBytes(wire, hexToBytes(rows[rowIndex]!.ciphertextHex)))
+                    throw new ProtocolStoreError('Conflict', op.id, 'schema');
+                });
+                done(undefined);
+              } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('Conflict', op.id, 'schema')); }
+            };
+            for (const request of [fk, fv, rk, rv]) request.onsuccess = ready;
+          });
+          current();
+        } finally { db.revoke(); await db.drain(); db.close(); }
+      });
+    } finally { targetTokens.forEach(token => token.fill(0)); }
   }
 
   /** Read a released child under its own lock, without claiming or rotating any fence. */

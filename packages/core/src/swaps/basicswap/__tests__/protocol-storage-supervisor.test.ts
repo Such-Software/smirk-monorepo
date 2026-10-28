@@ -251,6 +251,31 @@ function recoveryLocks(){
 }
 function gate(){let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return {promise,resolve};}
 
+test('held owner backup observation leaves its grant, fence and operation sequence unchanged', async t => {
+ const lock=recoveryLocks(),f=fixture(),waiting=gate();let entered=false,reads=0,writes=0;
+ t.mock.method(ProtocolDatabase.prototype,'open',async()=>{});
+ t.mock.method(ProtocolDatabase.prototype,'create',async()=>{});
+ t.mock.method(ProtocolDatabase.prototype,'snapshotOwnedForBackup',async function(token:Uint8Array){
+  entered=true;await waiting.promise;reads++;
+  return {namespace32:Buffer.from(bytes()).toString('hex'),fence:{version:1 as const,token32:Buffer.from(token).toString('hex'),state:'held' as const},ciphertext:new Uint8Array(64).fill(7)};
+ });
+ t.mock.method(ProtocolDatabase.prototype,'load',async()=>new Uint8Array(64).fill(7));
+ t.mock.method(ProtocolDatabase.prototype,'replace',async()=>{writes++;return bytes(4);});
+ t.mock.method(ProtocolDatabase.prototype,'release',async()=>{});
+ const store=new ProtocolStorageSupervisor(bytes(),f.admission);
+ try {
+  const grant=await store.acquireCreate(1n),before=store.grantBinding(grant);
+  const pending=store.snapshotOwnedForBackup(grant);
+  while(!entered)await Promise.resolve();
+  assert.equal(lock.held.size,1);assert.equal(writes,0);
+  waiting.resolve();const snapshot=await pending;
+  assert.equal(snapshot.fence.token32,Buffer.from(before.fence).toString('hex'));
+  assert.equal(reads,1);assert.deepEqual(store.grantBinding(grant),before);
+  assert.equal((await store.loadUnderGrant(grant,2n))?.[0],7);
+  await store.quiesceAndRelease();assert.equal(lock.held.size,0);
+ } finally {waiting.resolve();await store.quiesceAndRelease();lock.restore();}
+});
+
 test('successor candidate is non-authoring and exact original identity survives copied data mutation',async t=>{
  const lock=recoveryLocks(),f=fixture(),snap=recoverySnapshot();let rotations=0,readbacks=0,draws=0;const getRandom=crypto.getRandomValues.bind(crypto);
  t.mock.method(crypto,'getRandomValues',(array:Uint8Array)=>{draws++;return getRandom(array);});

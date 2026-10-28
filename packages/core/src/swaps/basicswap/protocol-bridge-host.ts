@@ -2092,18 +2092,37 @@ function followerFile(reference: FollowerRecoveryBackupFile): FollowerBackupFile
 }
 async function collectFollowerBackup(recovery: FollowerRecoveryState): Promise<NativeFollowerBackupBundle> {
   const terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
-  const before = recoveryMetadata(recovery), archive = await recovery.native.archive();
-  try {
-    followerAction(recovery.original, action);
-    if (archive.schema !== 1 || !(archive.checkpoint instanceof Uint8Array) || archive.checkpoint.length > MAX_PROTOCOL_BYTES
-      || archive.checkpoint.length < 40 || canonicalJson(nativeFollowerRecoveryMetadata(followerJson(archive.metadataJson))) !== canonicalJson(before)) throw refused();
-    const authenticated = await recovery.native.authenticateArchive(archive.locatorJson, archive.checkpoint); followerAction(recovery.original, action);
-    if (canonicalJson(nativeFollowerRecoveryMetadata(followerJson(authenticated))) !== canonicalJson(before)) throw refused();
-    const wow = await terms.gate.captureFollowerBackupSnapshot(terms.wallet); followerAction(recovery.original, action);
-    if (canonicalJson(recoveryMetadata(recovery)) !== canonicalJson(before)) throw refused();
-    return validateNativeFollowerBackupBundle({ schema: 1, kind: 'native-follower-backup', fingerprint: terms.wallet.fingerprint, source: terms.source,
-      native: { schema: 1, locatorJson: archive.locatorJson, checkpointHex: bytesToHex(archive.checkpoint), metadataJson: archive.metadataJson }, wow });
-  } finally { if (archive.checkpoint instanceof Uint8Array) archive.checkpoint.fill(0); }
+  const states = [recovery.original.follower!.parent, recovery.original, owner(recovery.host)];
+  const roles = ['outbox', 'original', 'recovery'] as const;
+  const capture = async (): Promise<NativeFollowerBackupBundle> => {
+    const before = recoveryMetadata(recovery), archive = await recovery.native.archive();
+    try {
+      followerAction(recovery.original, action);
+      if (archive.schema !== 1 || !(archive.checkpoint instanceof Uint8Array) || archive.checkpoint.length > MAX_PROTOCOL_BYTES
+        || archive.checkpoint.length < 40 || canonicalJson(nativeFollowerRecoveryMetadata(followerJson(archive.metadataJson))) !== canonicalJson(before)) throw refused();
+      const authenticated = await recovery.native.authenticateArchive(archive.locatorJson, archive.checkpoint); followerAction(recovery.original, action);
+      if (canonicalJson(nativeFollowerRecoveryMetadata(followerJson(authenticated))) !== canonicalJson(before)) throw refused();
+      const protocol = [];
+      for (let index = 0; index < states.length; index++) {
+        const state = states[index]!;
+        if (!state.grant || !state.committedDigest || !state.readbackDigest || !sameBytes(state.committedDigest, state.readbackDigest)) throw refused();
+        const row = await state.supervisor.snapshotOwnedForBackup(state.grant); followerAction(recovery.original, action);
+        try {
+          if (row.namespace32 !== bytesToHex(state.namespace) || bytesToHex(sha256(row.ciphertext)) !== bytesToHex(state.readbackDigest)) throw refused();
+          protocol.push({ role: roles[index], namespace32: row.namespace32, fence: row.fence, ciphertextHex: bytesToHex(row.ciphertext) });
+        } finally { row.ciphertext.fill(0); }
+      }
+      const wow = await terms.gate.captureFollowerBackupSnapshot(terms.wallet); followerAction(recovery.original, action);
+      if (canonicalJson(recoveryMetadata(recovery)) !== canonicalJson(before)) throw refused();
+      return validateNativeFollowerBackupBundle({ schema: 2, kind: 'native-follower-backup', fingerprint: terms.wallet.fingerprint, source: terms.source,
+        native: { schema: 1, locatorJson: archive.locatorJson, checkpointHex: bytesToHex(archive.checkpoint), metadataJson: archive.metadataJson }, wow, protocol,
+        backend: { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle() } });
+    } finally { if (archive.checkpoint instanceof Uint8Array) archive.checkpoint.fill(0); }
+  };
+  const first = await capture();
+  const second = await capture();
+  if (canonicalJson(first) !== canonicalJson(second)) throw refused();
+  return second;
 }
 function followerFileJob<T>(file: FollowerBackupFileState, work: () => Promise<T>): Promise<T> {
   if (file.pending || file.phase === 'closed') throw refused();

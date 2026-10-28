@@ -112,6 +112,10 @@ export interface WalletLtcLedgerCodec {
   open(value:WalletLtcLedgerEnvelope):WalletLtcLedgerSnapshot;
 }
 import { WalletWowSpendGate, type WowSpendAdmission } from './payments/wow-spend-ledger';
+import { restorePortableFollowerWow } from './payments/wow-spend-ledger';
+import { ProtocolDatabase } from './swaps/basicswap/protocol-indexeddb';
+import type { RestoredFollowerScope, ProtocolBridgeHost } from './swaps/basicswap/protocol-bridge-host';
+import type { NativeFollowerRecoveryMetadata } from './swaps/basicswap/follower-backup';
 import { WowLedgerRefusal, wowLedgerNamespace, wowLedgerAad, validateWowLedgerEnvelope, validateWowLedgerSnapshot,
   type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './payments/wow-spend-ledger-record';
 export interface WalletWowLedgerCodec {
@@ -149,6 +153,67 @@ export interface NativeFollowerBackupCodec {
 }
 const nativeFollowerBackupCodecs = new WeakMap<NativeFollowerBackupCodec, { wallet: UnlockedWallet; assertCurrent(): void }>();
 export interface NativeSettlementRestoreTarget { readonly type: 'native-settlement-restore-target' }
+/** Issued only after password, archive, ledger, and pristine-profile checks. */
+export interface PortableFollowerRestoreRef { readonly type: 'portable-follower-restore' }
+type PortableFollowerRestoreState = {
+  owner: WalletKeystore; storage: PlatformStorage; wallet: UnlockedWallet;
+  bundle: NativeFollowerBackupBundle & { protocol: NonNullable<NativeFollowerBackupBundle['protocol']>; backend: NonNullable<NativeFollowerBackupBundle['backend']> };
+  current(): void; claimed: Set<'protocol' | 'wow'>;
+};
+const portableFollowerRestoreRefs = new WeakMap<PortableFollowerRestoreRef, PortableFollowerRestoreState>();
+const FOLLOWER_ONLY_MARKER = 'smirk_follower_recovery_only_v1';
+async function authenticatePortableFollowerArchive(password: string, archive: Uint8Array): Promise<Readonly<{
+  wallet: UnlockedWallet; bundle: PortableFollowerRestoreState['bundle']; headerJson: string; archiveDigest32: string;
+}>> {
+  const decoded = decodeNativeFollowerBackup(archive), header = decoded.header;
+  if (header.schema !== 2 || typeof password !== 'string') return followerBackupFail('portable_archive_required');
+  const wallet = await unlockKeystore(JSON.parse(header.encryptedKeystoreJson) as EncryptedKeystore, password);
+  let accepted = false;
+  try {
+    if (!(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64
+      || bytesToHex(sha256(sha256(wallet.seed))) !== header.fingerprint || wallet.fingerprint !== header.fingerprint)
+      return followerBackupFail('wallet_identity');
+    const use = <T>(context: string, network: string, salt: Uint8Array, info: string, operation: (key: Uint8Array) => T): T => {
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), context, network);
+      let key: Uint8Array | undefined;
+      try {
+        key = hkdf(sha256, app.privateKey, salt, new TextEncoder().encode(info), 32);
+        return operation(key);
+      } finally { key?.fill(0); app.privateKey.fill(0); }
+    };
+    const plain = use('\0Smirk/internal/native-follower-backup/v1', 'BasicSwap/LTC-WOW/mainnet/follower', hexToBytes(wallet.fingerprint),
+      'Smirk/wallet/BasicSwap/LTC-WOW/mainnet/follower-backup-key/v1\0', key => {
+        try { return decryptWithAad(decoded.ciphertext, key, nativeFollowerBackupAad(header)); }
+        catch { return followerBackupFail('authentication'); }
+      });
+    let bundle: NativeFollowerBackupBundle;
+    try { bundle = decodeNativeFollowerBackupBody(plain); }
+    finally { plain.fill(0); }
+    if (bundle.schema !== 2 || !bundle.protocol || !bundle.backend || bundle.fingerprint !== wallet.fingerprint)
+      return followerBackupFail('portable_archive_required');
+    const namespace = wowLedgerNamespace(wallet.fingerprint);
+    authenticateNativeFollowerBackupBundle(bundle, {
+      fingerprint: wallet.fingerprint, namespace, assertCurrent() {},
+      seal() { return followerBackupFail('restore_read_only'); },
+      open: input => use('\0Smirk/internal/wallet-ledger/v1', 'WOW/mainnet', hexToBytes(namespace),
+        'Smirk/wallet/WOW/mainnet/spend-ledger-key/v1\0', key => {
+          const envelope = validateWowLedgerEnvelope(input, namespace);
+          let bytes: Uint8Array;
+          try { bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope)); }
+          catch { return followerBackupFail('ledger_authentication'); }
+          try {
+            const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
+            if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+              return followerBackupFail('ledger_header');
+            return state;
+          } finally { bytes.fill(0); }
+        }),
+    });
+    accepted = true;
+    return Object.freeze({ wallet, bundle: bundle as PortableFollowerRestoreState['bundle'],
+      headerJson: header.encryptedKeystoreJson, archiveDigest32: bytesToHex(sha256(archive)) });
+  } finally { if (!accepted) clearUnlockedWallet(wallet); }
+}
 const RESTORE_MARKER = 'smirk_native_settlement_quarantine_v1';
 const RESTORE_LIFETIME_MS = 300000;
 interface RestoreTargetState {
@@ -665,8 +730,116 @@ export class WalletKeystore {
   private wowLedger: WalletWowSpendGate | undefined;
   private nativeRestoreTarget: NativeSettlementRestoreTarget | undefined;
   private nativeRestartActive = false;
+  private followerOnly = false;
+  private followerWallet: UnlockedWallet | null = null;
+  private sessionAdmissionReady = false;
+  private sessionAdmissionFingerprint: string | null = null;
 
   constructor(private storage: PlatformStorage) {}
+
+  /** Fresh profile, authenticated v2 archive, then fixed historical native recovery. */
+  async restorePortableFollowerRecovery(password: string, input: Uint8Array, scope: RestoredFollowerScope): Promise<Readonly<{
+    host: ProtocolBridgeHost; metadata: NativeFollowerRecoveryMetadata; close(): Promise<void>;
+  }>> {
+    if (this.cached !== null || this.nativeRestoreTarget || this.nativeRestartActive || this.followerOnly
+      || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
+      || !(input instanceof Uint8Array) || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES
+      || !(scope?.signal instanceof AbortSignal) || scope.signal.aborted
+      || !Number.isSafeInteger(scope.validUntil) || scope.validUntil <= Math.floor(Date.now() / 1000)
+      || scope.transport?.client !== api || scope.transport.signal !== scope.signal
+      || typeof scope.assertCurrent !== 'function' || typeof scope.action !== 'function'
+      || typeof scope.transport.assertCurrent !== 'function' || typeof scope.transport.trackTerminal !== 'function')
+      return followerBackupFail('restore_admission');
+    const archive = new Uint8Array(input);
+    let opened: Awaited<ReturnType<typeof authenticatePortableFollowerArchive>> | undefined;
+    let codec: NativeFollowerBackupCodec | undefined;
+    let restored: { host: ProtocolBridgeHost; metadata: NativeFollowerRecoveryMetadata; close(): Promise<void> } | undefined;
+    let installed = false;
+    const generation = this.lockGeneration, resources = this.sessionResources.signal;
+    try {
+      opened = await authenticatePortableFollowerArchive(password, archive);
+      const { wallet, bundle, headerJson, archiveDigest32 } = opened;
+      if (bundle.backend.url !== api.getBaseUrl() || bundle.backend.apiStyle !== api.getWalletApiStyle())
+        return followerBackupFail('backend_source');
+      const backendEpoch = api.getBackendGeneration(), backendUrl = api.getBaseUrl(),
+        backendStyle = api.getWalletApiStyle(), backendRequest = api.request;
+      const current = () => {
+        scope.assertCurrent(); scope.transport.assertCurrent();
+        if (scope.signal.aborted || this.lockGeneration !== generation || this.sessionResources.signal !== resources || resources.aborted
+          || api.getBackendGeneration() !== backendEpoch || api.getBaseUrl() !== backendUrl
+          || api.getWalletApiStyle() !== backendStyle || api.request !== backendRequest
+          || (installed ? this.cached !== wallet || !this.followerOnly : this.cached !== null)) return followerBackupFail('restore_revoked');
+      };
+      current();
+      if (!globalThis.navigator?.locks || typeof globalThis.indexedDB?.databases !== 'function')
+        return followerBackupFail('restore_inventory_unsupported');
+      await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock) return followerBackupFail('restore_profile_busy');
+        current(); await (this.storage as ChromeLocalStorage).assertEmpty(); current();
+        const databases = await indexedDB.databases(); current();
+        if (!Array.isArray(databases) || databases.length !== 0) return followerBackupFail('restore_database_unknown_or_occupied');
+        for (const storage of [globalThis.localStorage, globalThis.sessionStorage])
+          if (!storage || !Number.isSafeInteger(storage.length) || storage.length !== 0)
+            return followerBackupFail('restore_origin_storage_unknown_or_occupied');
+        const marker = { schema: 1, state: 'quarantined', archiveDigest32,
+          encryptedKeystoreDigest32: bytesToHex(sha256(new TextEncoder().encode(headerJson))) };
+        await this.storage.set(FOLLOWER_ONLY_MARKER, marker); current();
+        const staged = await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER); current();
+        if (!staged?.present || !sameNativeBackupStorageRecord(staged.value, marker)) return followerBackupFail('restore_marker_readback');
+        await this.storage.set(KEYSTORE_KEY, JSON.parse(headerJson)); current();
+        const headerBack = await this.storage.readPresence?.(KEYSTORE_KEY); current();
+        if (!headerBack?.present || backupEncryptedKeystore(headerBack.value) !== headerJson) return followerBackupFail('restore_header_readback');
+        const backend = { url: bundle.backend.url, apiStyle: bundle.backend.apiStyle, chosenAt: Date.now() };
+        await this.storage.set(BACKEND_CONFIG_KEY, backend); current();
+        const backendBack = await this.storage.readPresence?.(BACKEND_CONFIG_KEY); current();
+        if (!backendBack?.present || !sameNativeBackupStorageRecord(backendBack.value, backend)) return followerBackupFail('restore_backend_readback');
+        this.followerOnly = true; this.followerWallet = wallet; this.sessionAdmissionReady = false; this.sessionAdmissionFingerprint = null;
+        this.cached = wallet; ltcWalletOwners.set(wallet, this); installed = true; current();
+        const ref: PortableFollowerRestoreRef = Object.freeze({ type: 'portable-follower-restore' });
+        portableFollowerRestoreRefs.set(ref, { owner: this, storage: this.storage, wallet, bundle, current,
+          claimed: new Set() });
+        try {
+          await ProtocolDatabase.importPortableFollower(ref, scope.signal); current();
+          await restorePortableFollowerWow(ref, scope.signal); current();
+        } finally { portableFollowerRestoreRefs.delete(ref); }
+      });
+      current();
+      codec = await this.captureNativeFollowerBackupCodec(wallet); current();
+      const bridge = await import('./swaps/basicswap/protocol-bridge-host');
+      restored = await bridge.restoreFollowerRecovery(wallet, codec, archive, scope); current();
+      const finalMarker = { schema: 1, state: 'historical-only', archiveDigest32 };
+      await this.storage.set(FOLLOWER_ONLY_MARKER, finalMarker); current();
+      const finalBack = await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER); current();
+      if (!finalBack?.present || !sameNativeBackupStorageRecord(finalBack.value, finalMarker)) return followerBackupFail('restore_marker_readback');
+      const retained = restored;
+      return Object.freeze({ host: retained.host, metadata: retained.metadata,
+        close: async () => { try { await retained.close(); }
+          finally { try { codec?.close(); } finally { await this.lock(); } } } });
+    } catch (error) {
+      const cleanup: unknown[] = [];
+      try { await restored?.close(); } catch (failure) { cleanup.push(failure); }
+      try { codec?.close(); } catch (failure) { cleanup.push(failure); }
+      try { if (installed) await this.lock(); else if (opened) clearUnlockedWallet(opened.wallet); }
+      catch (failure) { cleanup.push(failure); }
+      if (cleanup.length) throw new AggregateError([error, ...cleanup], 'Portable follower restore and retirement failed.');
+      throw error;
+    } finally { archive.fill(0); }
+  }
+
+  static isPortableFollowerOnly(wallet: UnlockedWallet): boolean {
+    const owner = ltcWalletOwners.get(wallet);
+    return !!owner?.followerOnly && owner.cached === wallet;
+  }
+
+  /** Internal import custody: caller objects and copied labels never authorize writes. */
+  static claimPortableFollowerRestore(ref: PortableFollowerRestoreRef, component: 'protocol' | 'wow'): Readonly<{
+    storage: PlatformStorage; bundle: PortableFollowerRestoreState['bundle']; current(): void;
+  }> {
+    const state = ref && typeof ref === 'object' ? portableFollowerRestoreRefs.get(ref) : undefined;
+    if (!state || state.claimed.has(component)) return followerBackupFail('restore_reference');
+    state.current(); state.claimed.add(component);
+    return Object.freeze({ storage: state.storage, bundle: state.bundle, current: state.current });
+  }
 
   static wowSpendGateFor(wallet: UnlockedWallet): WalletWowSpendGate {
     const owner = ltcWalletOwners.get(wallet);
@@ -684,12 +857,14 @@ export class WalletKeystore {
   }
 
   beginWowSpend(wallet: UnlockedWallet): Promise<WowSpendAdmission> {
+    if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this) throw new WowLedgerRefusal('custodian_admission_required');
     return WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
   }
 
   installWowSpendLedger(wallet: UnlockedWallet): Promise<void> {
+    if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     return WalletKeystore.wowSpendGateFor(wallet).install(wallet);
   }
@@ -764,6 +939,7 @@ export class WalletKeystore {
   }
 
   beginLtcSpend(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+    if (this.followerOnly) return Promise.reject(new LtcLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this)
       throw new LtcLedgerRefusal('custodian_admission_required');
@@ -771,6 +947,7 @@ export class WalletKeystore {
   }
 
   installLtcSpendLedger(wallet: UnlockedWallet): Promise<void> {
+    if (this.followerOnly) return Promise.reject(new LtcLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     return WalletKeystore.ltcSpendGateFor(wallet).install(wallet);
   }
@@ -1354,7 +1531,7 @@ export class WalletKeystore {
             if (bundle.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
             authenticateNativeFollowerBackupBundle(bundle, ledger); check();
             // Header always comes from the actual captured encrypted wallet record, never caller data.
-            const header = nativeFollowerBackupHeader(fingerprint, encryptedKeystoreJson, body.length + 40), aad = nativeFollowerBackupAad(header);
+            const header = nativeFollowerBackupHeader(fingerprint, encryptedKeystoreJson, body.length + 40, bundle.schema), aad = nativeFollowerBackupAad(header);
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
             return use(key => encodeNativeFollowerBackup(header, encryptWithAad(body, key, aad)));
           } finally { body.fill(0); }
@@ -1369,7 +1546,7 @@ export class WalletKeystore {
             catch { return followerBackupFail('authentication'); }
             try {
               const bundle = decodeNativeFollowerBackupBody(bytes);
-              if (bundle.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
+              if (bundle.fingerprint !== fingerprint || bundle.schema !== header.schema) return followerBackupFail('wallet_identity');
               authenticateNativeFollowerBackupBundle(bundle, ledger); check(); return bundle;
             } finally { bytes.fill(0); }
           });
@@ -1640,7 +1817,8 @@ export class WalletKeystore {
 
   /** Admit detached scoped material without any await between validation and use. */
   admitRestoredSession(wallet: UnlockedWallet, generation: number, fingerprint: string, epochCurrent: boolean): UnlockedWallet | null {
-    if (!epochCurrent || this.cached || generation !== this.lockGeneration || wallet.fingerprint !== fingerprint
+    if (!this.sessionAdmissionReady || this.sessionAdmissionFingerprint !== fingerprint || this.followerOnly || !epochCurrent || this.cached
+      || generation !== this.lockGeneration || wallet.fingerprint !== fingerprint
       || wallet.mnemonic !== undefined || wallet.seed !== undefined
       || !hasCompleteSigningMaterial(wallet)
       || (wallet.sessionExpiresAtMs !== undefined
@@ -1660,11 +1838,23 @@ export class WalletKeystore {
 
   /** Read the keystore from storage and combine with in-memory state. */
   async getState(): Promise<WalletState> {
+    if ((await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present) {
+      this.followerOnly = true; this.sessionAdmissionReady = false; this.sessionAdmissionFingerprint = null;
+      const staged = await this.loadKeystore();
+      return staged ? { kind: 'locked', keystore: staged } : { kind: 'empty' };
+    }
     const keystore = await this.loadKeystore();
     if (!keystore) {
+      this.sessionAdmissionReady = false; this.sessionAdmissionFingerprint = null;
       await this.lock();
       return { kind: 'empty' };
     }
+    if ((await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present) {
+      this.followerOnly = true; this.sessionAdmissionReady = false; this.sessionAdmissionFingerprint = null;
+      return { kind: 'locked', keystore };
+    }
+    if (this.followerOnly) return { kind: 'locked', keystore };
+    if (!this.followerOnly) { this.sessionAdmissionReady = true; this.sessionAdmissionFingerprint = keystore.fingerprint; }
     if (this.cached && (
       !hasCompleteSigningMaterial(this.cached) || this.cached.fingerprint !== keystore.fingerprint
       || (this.cached.sessionExpiresAtMs !== undefined && Date.now() >= this.cached.sessionExpiresAtMs)
@@ -1688,6 +1878,8 @@ export class WalletKeystore {
     return this.createWalletMaterial(args);
   }
   private async createWalletMaterial(args: {mnemonic:string;password:string;iterations?:number}, synthetic?:SyntheticLeaderCreationState):Promise<UnlockedWallet> {
+    if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+      return followerBackupFail('follower_recovery_only');
     const expectedWallet=this.cached,expectedResources=this.sessionResources.signal;
     const checkSynthetic=(resources=expectedResources)=>{
       if(synthetic&&(!syntheticLeaderAttempts.has(synthetic)||synthetic.owner!==this||synthetic.storage!==this.storage
@@ -1724,6 +1916,8 @@ export class WalletKeystore {
       throw new WalletLockedError();
     }
     this.cached = wallet;
+    this.sessionAdmissionReady = true;
+    this.sessionAdmissionFingerprint = wallet.fingerprint;
     ltcWalletOwners.set(wallet, this);
     if(synthetic){synthetic.wallet=wallet;synthetic.resources=resources;syntheticLeaderWallets.set(wallet,synthetic);syntheticLeaderCurrent(synthetic);}
     return wallet;
@@ -1954,6 +2148,8 @@ export class WalletKeystore {
       restore?.current();
       state.assertBeforeInstall();
       const stored = await this.loadKeystore(); state.assertBeforeInstall();
+      if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+        return followerBackupFail('follower_recovery_only');
       if (!stored || state.wallet && stored.fingerprint !== state.wallet.fingerprint) throw new NativeUnlockRefusal('session');
       wallet = await unlockKeystore(stored, password); state.assertBeforeInstall();
       // Observer retirement must succeed before changing the live wallet.
@@ -1965,6 +2161,8 @@ export class WalletKeystore {
       if (this.cached !== null || this.sessionResources.signal !== nextResources || nextResources.aborted
         || this.lockGeneration !== state.generation) throw new NativeUnlockRefusal('session');
       this.cached = wallet; ltcWalletOwners.set(wallet, this); installed = true;
+      this.sessionAdmissionReady = true;
+      this.sessionAdmissionFingerprint = wallet.fingerprint;
       if (restore) {
         if (restore.phase !== 'installing' || restore.admission !== admission || restore.input.aborted || this.lockGeneration !== restore.generation || this.cached !== wallet || this.sessionResources.signal !== nextResources || nextResources.aborted) return backupFail('restore_unlock_transition');
         restore.wallet = wallet; restore.resources = nextResources; restore.phase = 'bound'; restore.current();
@@ -1982,12 +2180,17 @@ export class WalletKeystore {
 
   /** Decrypt the on-disk keystore and cache the result in memory. */
   async unlock(password: string): Promise<UnlockedWallet> {
+    if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+      return followerBackupFail('follower_recovery_only');
     const generation = this.lockGeneration;
     const keystore = await this.loadKeystore();
     if (!keystore) {
       throw new Error('No wallet to unlock — create one first.');
     }
     const wallet = await unlockKeystore(keystore, password);
+    if ((await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present) {
+      clearUnlockedWallet(wallet); return followerBackupFail('follower_recovery_only');
+    }
     if (generation !== this.lockGeneration) {
       clearUnlockedWallet(wallet);
       throw new WalletLockedError();
@@ -1998,12 +2201,15 @@ export class WalletKeystore {
       throw new WalletLockedError();
     }
     this.cached = wallet;
+    this.sessionAdmissionReady = true;
+    this.sessionAdmissionFingerprint = wallet.fingerprint;
     ltcWalletOwners.set(wallet, this);
     return wallet;
   }
 
   /** Verify an operation password without changing the live wallet or deadline. */
   async verifyPassword(password: string, expectedWallet: UnlockedWallet = this.getUnlocked()): Promise<void> {
+    if (this.followerOnly) return followerBackupFail('follower_recovery_only');
     this.assertUnlockedWallet(expectedWallet);
     const generation = this.lockGeneration;
     const keystore = await this.loadKeystore();
@@ -2019,6 +2225,7 @@ export class WalletKeystore {
 
   /** Reveal only to the current session, without replacing it or renewing its expiry. */
   async readRecoveryPhrase(password: string, expectedWallet: UnlockedWallet = this.getUnlocked()): Promise<string> {
+    if (this.followerOnly) return followerBackupFail('follower_recovery_only');
     this.assertUnlockedWallet(expectedWallet);
     const generation = this.lockGeneration;
     const keystore = await this.loadKeystore();
@@ -2036,6 +2243,11 @@ export class WalletKeystore {
 
   /** An approval belongs to this exact live session, never a later unlock. */
   assertUnlockedWallet(expectedWallet: UnlockedWallet): void {
+    if (this.followerOnly) {
+      if (this.cached !== expectedWallet || this.followerWallet !== expectedWallet || !hasCompleteSigningMaterial(expectedWallet)
+        || (expectedWallet.sessionExpiresAtMs !== undefined && Date.now() >= expectedWallet.sessionExpiresAtMs)) throw new WalletLockedError();
+      return;
+    }
     if (this.getUnlocked() !== expectedWallet) throw new WalletLockedError();
   }
 
@@ -2047,11 +2259,14 @@ export class WalletKeystore {
     this.lockGeneration += 1;
     if (this.cached) clearUnlockedWallet(this.cached);
     this.cached = null;
+    this.followerWallet = null;
     this.revokeSessionResources();
   }
 
   /** Wipe the keystore entirely. Use for "forget wallet" / re-import. */
   async destroy(): Promise<void> {
+    if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+      return followerBackupFail('follower_recovery_only');
     await this.lock();
     await this.storage.remove(KEYSTORE_KEY);
   }
@@ -2136,6 +2351,7 @@ export class WalletKeystore {
 
   /** Get the cached unlocked wallet, or throw `WalletLockedError`. */
   getUnlocked(): UnlockedWallet {
+    if (this.followerOnly) throw new WalletLockedError();
     if (!this.cached || !hasCompleteSigningMaterial(this.cached)
       || (this.cached.sessionExpiresAtMs !== undefined && Date.now() >= this.cached.sessionExpiresAtMs)) {
       if (this.cached) clearUnlockedWallet(this.cached);

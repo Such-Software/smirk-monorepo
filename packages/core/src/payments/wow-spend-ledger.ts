@@ -3,7 +3,7 @@ import { assertNativeFollowerWowFundingBinding, associateNativeFollowerWowFundin
 import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan } from './wow-follower-plan';
 import type { NativeFollowerBackupBundle } from '../swaps/basicswap/follower-backup';
 import type { LwsUnspent, LwsRandomOuts } from '../chain/types';
-import { WalletKeystore, type UnlockedWallet, type WalletWowLedgerCodec } from '../keystore';
+import { WalletKeystore, type UnlockedWallet, type WalletWowLedgerCodec, type PortableFollowerRestoreRef } from '../keystore';
 import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type StoragePresence } from '../state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './utxo-spend-ledger';
 import type { LwsChainProvider } from '../chain/provider';
@@ -193,6 +193,36 @@ class Database {
       } catch (error) { cause = databaseCause('database_write_unknown', error); tx.abort(); }
     }));
   }
+  /** Pristine target only. The inventory and insertion share one strict transaction. */
+  createPortableFollower(envelope: WalletWowLedgerEnvelope, current: () => void): Promise<void> {
+    if (this.closing) return Promise.reject(new WowLedgerRefusal('database_closed'));
+    return this.track(new Promise((resolve, reject) => {
+      let tx: IDBTransaction;
+      try { current(); tx = this.db.transaction(STORE, 'readwrite', { durability: 'strict' }); }
+      catch (error) { reject(new WowLedgerRefusal(databaseCause('database_write_unknown', error))); return; }
+      let failure: unknown;
+      const abort = (error: unknown) => { failure ??= error; try { tx.abort(); } catch { /* Terminal event owns the result. */ } };
+      tx.onerror = event => { failure ??= new WowLedgerRefusal(databaseCause('database_write_unknown', (event.target as IDBRequest | null)?.error ?? tx.error)); };
+      tx.onabort = () => reject(failure ?? new WowLedgerRefusal(databaseCause('database_write_unknown', tx.error)));
+      tx.oncomplete = () => {
+        try { if (failure) throw failure; current(); resolve(); }
+        catch (error) { reject(error); }
+      };
+      try {
+        if (tx.durability !== 'strict') return abort(new WowLedgerRefusal('strict_durability_required'));
+        const store = tx.objectStore(STORE);
+        if (store.keyPath !== null || store.autoIncrement || store.indexNames.length) return abort(new WowLedgerRefusal('database_schema'));
+        const count = store.count();
+        count.onsuccess = () => {
+          try {
+            current();
+            if (count.result !== 0) return abort(new WowLedgerRefusal('ledger_occupied'));
+            store.add(envelope, envelope.namespace);
+          } catch (error) { abort(error); }
+        };
+      } catch (error) { abort(error); }
+    }));
+  }
   onlyNamespace(namespace: string): Promise<void> {
     if (this.closing) return Promise.reject(new WowLedgerRefusal('database_closed'));
     return this.track(new Promise((resolve, reject) => {
@@ -211,6 +241,36 @@ class Database {
   close(): Promise<void> {
     return this.closing ??= (async () => { await Promise.allSettled([...this.pending]); this.db.close(); })();
   }
+}
+
+/** Internal follower import. It preserves every authenticated reservation and attempt. */
+export async function restorePortableFollowerWow(ref: PortableFollowerRestoreRef, signal: AbortSignal): Promise<void> {
+  const custody = WalletKeystore.claimPortableFollowerRestore(ref, 'wow');
+  const current = () => {
+    custody.current();
+    if (!(signal instanceof AbortSignal) || signal.aborted) return fail('wallet_changed');
+  };
+  current();
+  const row = custody.bundle.wow.ledger, latch = custody.bundle.wow.latch;
+  const envelope = validateWowLedgerEnvelope({ schema: 1, namespace: row.namespace, genesis: row.genesis,
+    revision: row.revision, fence: row.fence, ciphertext: hexToBytes(row.ciphertextHex) }, row.namespace);
+  if (storageAuthority(custody.storage) !== 'persistent') return fail('persistent_storage_required');
+  const key = wowLedgerLatchKey(custody.bundle.fingerprint), before = await presence(custody.storage, key);
+  current(); if (before.present) return fail('ledger_occupied');
+  const database = await Database.open(signal, true);
+  if (!database) return fail('database_open');
+  try {
+    await database.createPortableFollower(envelope, current); current();
+    await database.onlyNamespace(row.namespace); current();
+    const back = await database.read(row.namespace); current();
+    if (!back || !equalEnvelope(back, envelope)) return fail('ledger_readback');
+    const again = await presence(custody.storage, key); current();
+    if (again.present) return fail('ledger_occupied');
+    await custody.storage.set(key, latch); current();
+    const confirmed = await presence(custody.storage, key); current();
+    if (!confirmed.present || canonicalJson(confirmed.value) !== canonicalJson(latch)) return fail('latch_readback');
+    requiredProfiles.add(key);
+  } finally { await database.close(); }
 }
 
 async function retireAdmission(unsubscribe: () => void, database: Database | null, wallet: LockLease | undefined, profile: LockLease): Promise<void> {
@@ -792,7 +852,8 @@ export class WalletWowSpendGate {
         last = now; lastMono = mono;
       };
       const admission: WowSpendAdmission = Object.freeze({ mode, walletFingerprint: codec.fingerprint, assertCurrent: current,
-        assertLegacySpend: () => { current(); if (mode !== 'legacy') return fail('fixed_wallet_producer_unavailable'); },
+        assertLegacySpend: () => { current(); if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
+          if (mode !== 'legacy') return fail('fixed_wallet_producer_unavailable'); },
         excludedKeyImages: () => { current(); return new Set(excluded); },
         close: () => {
           if (closing) return closing;
@@ -847,6 +908,8 @@ export class WalletWowSpendGate {
     return result;
   }
   private operationSession(admission: WowSpendAdmission, binding?: NativeFollowerWowFundingBinding, reference: WowSpendOperationRef | null = null, phase: NativeFollowerWowFundingPhase = 'query'): OperationSession {
+    const owned = sessions.get(admission);
+    if (owned && WalletKeystore.isPortableFollowerOnly(owned.wallet)) return fail('follower_recovery_only');
     // Source-owned closure only. No caller option, JSON or configured module enables it.
     if (!WOW_ORDINARY_OPERATION_PRODUCER_ENABLED && !qualifiedAdmission(this, admission) && !binding) return fail('ordinary_operation_source_closed');
     const session = sessions.get(admission);
@@ -972,6 +1035,7 @@ export class WalletWowSpendGate {
     });
   }
   async install(wallet: UnlockedWallet): Promise<void> {
+    if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED && !qualifiedWallet(this, wallet)) return fail('installation_closed');
     if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');

@@ -1450,6 +1450,19 @@ The recovery archive contains canonical locator and metadata JSON plus bounded
 ciphertext. Native authenticates all three current requester, V4 and recovery-state
 ciphertexts before acquiring successor fences, then requires unchanged load/readback
 under every actual platform grant.
+The portable follower file uses a separate version 2 header and includes the encrypted
+wallet header, complete authenticated WOW spend ledger and enrollment latch, and exact
+held-fence observations for the outbox, original protocol and recovery records. Export
+reads each live grant without advancing its native operation sequence and compares two
+complete snapshots before sealing and again after file readback. Version 1 remains a
+same-profile restart format. A fresh profile import authenticates the outer file and
+full WOW ledger before writing a durable follower-only marker, then inserts all three
+protocol ciphertexts with new local released fences and imports the full WOW ledger
+without merging or filtering operations. Existing native R6 authenticates all three
+records before acquiring successors. A failed or unknown import retains quarantine;
+ordinary unlock, ledger installation and new funding stay closed after import. The
+captured source fence is an observation, not proof that another device stopped, and
+an old file cannot prove global freshness or exclusive ownership across devices.
 Observation alone cannot promote a record. An older archive cannot replace a
 current record or prove that no later effect occurred. Platform takeover, the
 original Core/C1 association, archive restore and fixed dispatch integration remain

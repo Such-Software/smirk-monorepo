@@ -1,6 +1,6 @@
 import { bytesToHex } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, PROTOCOL_DB, ProtocolDatabase, ProtocolStoreError, copyBytes, sameBytes, copySuccessorSnapshot,
-  type StorageOperation, type StoreCause, type ProtocolSuccessorSnapshot } from './protocol-indexeddb';
+  type StorageOperation, type StoreCause, type ProtocolSuccessorSnapshot, type ProtocolOwnedBackupSnapshot } from './protocol-indexeddb';
 
 const DEADLINE_MS = 10_000;
 const MAX_OPERATION = (1n << 64n) - 1n;
@@ -74,6 +74,7 @@ export class ProtocolStorageSupervisor {
   private lastClock: number;
   private revoked = false;
   private active: Call | undefined;
+  private backupActive = false;
   private readonly jobs = new Set<Promise<unknown>>();
   private lockReady: Promise<void> | undefined;
   private lockFinished: Promise<void> | undefined;
@@ -149,7 +150,7 @@ export class ProtocolStorageSupervisor {
     try {
       this.current();
       if (!validOperation(id) || id <= this.lastOperation) throw this.refuse('operation', validOperation(id) ? id : 0n);
-      if (this.active) throw this.refuse('busy', id);
+      if (this.active || this.backupActive) throw this.refuse('busy', id);
       this.lastOperation = id;
       work = prepare(); // Owned inputs are copied before returning the Promise.
     } catch (error) {
@@ -308,6 +309,27 @@ export class ProtocolStorageSupervisor {
   checkLive(grant: ProtocolGrant): void {
     try { this.owned(grant); }
     catch (error) { this.revoke(); throw error; }
+  }
+
+  /** Internal read under an existing author grant. No native operation counter is consumed. */
+  snapshotOwnedForBackup(grant: ProtocolGrant): Promise<ProtocolOwnedBackupSnapshot> {
+    let token: Uint8Array;
+    try {
+      token = new Uint8Array(this.owned(grant));
+      if (this.active || this.backupActive) throw this.refuse('busy', this.lastOperation);
+      this.backupActive = true;
+    } catch (error) { this.revoke(); return Promise.reject(error); }
+    const timer = setTimeout(() => this.revoke('deadline'), DEADLINE_MS);
+    const job = Promise.resolve().then(async () => {
+      this.owned(grant);
+      const value = await this.database.snapshotOwnedForBackup(token);
+      this.owned(grant);
+      return value;
+    }).catch(error => { this.revoke(); throw error; }).finally(() => {
+      clearTimeout(timer); token.fill(0); this.backupActive = false; this.jobs.delete(job);
+    });
+    this.jobs.add(job);
+    return job;
   }
 
   loadUnderGrant(grant: ProtocolGrant, id: bigint): Promise<Uint8Array | null> {
