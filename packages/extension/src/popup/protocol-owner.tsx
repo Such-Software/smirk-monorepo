@@ -9,7 +9,7 @@ import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, complete
   reopenFollowerRecoveryBackupFile, verifyFollowerRecoveryBackupFile, closeFollowerRecoveryBackupFile, followerRecoveryBackupFileView,
   type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { nativeFollowerBackupSourceFacts, nativeFollowerRecoveryMetadata, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
-import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
+import { currentFirstNativeLeaderAdmission, FirstNativeLeaderRefusal, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
 import { assertFirstNativeLeaderOriginal, bindFirstNativeLeaderOriginal, claimFirstNativeLeaderHost, claimSyntheticLeaderQualificationHost } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -24,7 +24,7 @@ import { assertFirstMakerConstraints, assertFirstMakerFundingCaps, makerWowTip, 
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { api, chainProviders, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { api, chainProviders, ChromeLocalStorage, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
@@ -650,6 +650,45 @@ interface FirstMakerCase {
 }
 const firstMakerCases=new WeakMap<Session,FirstMakerCase>();
 const firstMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
+export interface FirstNativeLeaderMakerTerms {
+  readonly case32:string;
+  readonly proposal:OwnedJournalProposal;readonly relays:readonly string[];readonly wowSweepFeeAtoms:string;
+  readonly walletFingerprint:string;readonly backendUrl:string;readonly backendDialect:'flat'|'namespaced';readonly backendIdentity32:string;
+}
+function firstMakerTerms(policy:Readonly<FirstNativeLeaderAdmission>):FirstNativeLeaderMakerTerms {
+  return Object.freeze({case32:policy.case32,proposal:Object.freeze({...policy.proposal}),relays:Object.freeze([...policy.relayUrls]),wowSweepFeeAtoms:policy.fees.wowSweepAtoms,
+    walletFingerprint:policy.walletFingerprint,backendUrl:policy.backend.url,backendDialect:policy.backend.dialect,backendIdentity32:policy.backend.identity32});
+}
+/** Browser-only preview. Enrollment independently proves the same surface. */
+function firstMakerBrowserSurface(policy:Readonly<FirstNativeLeaderAdmission>):boolean {
+  try{
+    const host=typeof chrome==='undefined'?undefined:chrome.runtime;
+    return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&typeof location!=='undefined'
+      &&location.protocol==='chrome-extension:'&&location.hostname===policy.extensionId&&host?.id===policy.extensionId
+      &&typeof host.getManifest==='function'&&host.getManifest().manifest_version===3;
+  }catch{throw new FirstNativeLeaderRefusal('surface');}
+}
+/** Source-selected public terms only. Unknown or malformed admission remains a refusal. */
+export function readFirstNativeLeaderTerms():FirstNativeLeaderMakerTerms|null {
+  try{const policy=currentFirstNativeLeaderAdmission();return firstMakerBrowserSurface(policy)?firstMakerTerms(policy):null;}
+  catch(error){if(error instanceof FirstNativeLeaderRefusal&&error.cause==='closed')return null;throw error;}
+}
+const firstMakerSettlements=new WeakMap<OwnedSettlementHandle,{session:Session;check:()=>void}>();
+/** Presentation only. Neither copied terms nor action names grant native authority. */
+export function firstNativeLeaderMakerPresentation(maker:NativeMakerCoordinator,settlement?:OwnedSettlementHandle):Readonly<{
+  terms:FirstNativeLeaderMakerTerms;settlementActions:readonly import('@smirk/ui').NativeSwapSettlementActionName[];
+}> {
+  const s=maker&&typeof maker==='object'?firstMakerSessions.get(maker):undefined;if(!s)return fail('capability');
+  const saved=firstMakerPublicOriginal(s);
+  if(settlement!==undefined){
+    const owned=firstMakerSettlements.get(settlement);if(!owned||owned.session!==s)return fail('capability');
+    owned.check();if(firstMakerPublicOriginal(s)!==saved)return fail('capability');
+  }
+  return Object.freeze({terms:firstMakerTerms(saved.policy),settlementActions:Object.freeze(settlement===undefined?[]:[
+    'register-wow-watch','fund-lock','retry-funding-intent','observe-wow','publish-msg4','release-msg5','prepare-wow-sweep',
+    'publish-recovery:refund','publish-recovery:refund-spend','publish-recovery:wow-sweep',
+  ] as const)});
+}
 /** Fixed source-selected entry. No caller case, wallet, source or host is accepted. */
 export async function createFirstNativeLeaderMaker(cancelSignal:AbortSignal):Promise<NativeMakerCoordinator> {
   const policy=currentFirstNativeLeaderAdmission();
@@ -2014,6 +2053,10 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return withInitialFunding(true,()=>fail('capability'),projection=>projection);
     },true),close:closeOwned,
   });
+  if(canFund&&firstMakerCases.has(original))firstMakerSettlements.set(handle,{session:original,check:()=>{
+    if(qualificationSpent||original.settlementHost!==host)return fail('capability');
+    firstMakerPublicOriginal(original);current();firstMakerPublicOriginal(original);
+  }});
   return handle;
 }
 function signSettlementFundingPlan(wallet:UnlockedWallet,plan:LtcSpendPlan):string {

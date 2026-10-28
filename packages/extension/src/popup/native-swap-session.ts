@@ -14,7 +14,7 @@ import { nativeFollowerTransport } from './native-follower-transport';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
-import { exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
+import { createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
   inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -31,6 +31,7 @@ export interface NativeSwapSessionView {
   readonly availability: NativeSwapAvailability;
   readonly settlementPreparation:'available'|'unavailable';
   readonly settlementActions:readonly NativeSwapSettlementActionName[];
+  readonly firstMaker?:Readonly<{terms:FirstNativeLeaderMakerTerms;availability:NativeSwapAvailability;active:boolean}>|null;
   readonly maker: NativeMakerView | null;
   readonly taker:NativeFollowerView|null;
   readonly followerRecovery:NativeFollowerRecoveryView|null;
@@ -80,6 +81,7 @@ export class NativeSwapSession {
   readonly #removeBackendListener: () => void;
   #removeMakerListener: (() => void) | undefined;
   #maker: NativeMakerCoordinator | undefined;
+  #firstCaseOwner: NativeMakerCoordinator | undefined;
   #taker:NativeFollowerCoordinator|undefined;
   #followerRecovery:NativeFollowerRecoveryController|undefined;
   #removeFollowerRecoveryListener:(()=>void)|undefined;
@@ -91,6 +93,7 @@ export class NativeSwapSession {
   #settlement: OwnedSettlementHandle | undefined;
   #revision = 0;
   #busy = false;
+  #foregroundJobs = 0;
   #recoveries: Recovery = Object.freeze({ state: 'not-loaded' });
   #settlementView: NativeSwapSettlementResult = Object.freeze({ state: 'unavailable', reason: 'not-prepared' });
   #backupFile: NativeSwapBackupFileView = Object.freeze({ phase: 'unavailable', platform: null });
@@ -138,21 +141,48 @@ export class NativeSwapSession {
     if (!(this.#wallet.seed instanceof Uint8Array) || this.#wallet.seed.length !== 64) return Object.freeze({ state: 'needs-full-unlock' });
     return Object.freeze({ state: 'ready' });
   }
+  #firstTerms():FirstNativeLeaderMakerTerms|null {
+    const terms=readFirstNativeLeaderTerms();
+    if(!terms||terms.walletFingerprint!==this.#wallet.fingerprint||terms.backendUrl!==this.#backend.url||terms.backendDialect!==this.#style
+      ||terms.backendIdentity32!==settlementBackendIdentity(this.#backend.url,this.#style))return null;
+    return terms;
+  }
+  #firstAvailability(terms:FirstNativeLeaderMakerTerms|null):NativeSwapAvailability {
+    if(this.#closing||!terms||!readNativeSwapSourcePolicy().productAvailable)return Object.freeze({state:'unavailable'});
+    const until=Number(terms.proposal.deadline)*1000;
+    if(!Number.isSafeInteger(until)||until<=Date.now()||this.#walletExpiry!==undefined&&until>this.#walletExpiry)return Object.freeze({state:'unavailable'});
+    if(isActionPopup())return Object.freeze({state:'needs-persistent-window'});
+    if(!(this.#wallet.seed instanceof Uint8Array)||this.#wallet.seed.length!==64)return Object.freeze({state:'needs-full-unlock'});
+    return Object.freeze({state:'ready'});
+  }
+  #firstPresentation(handle?:OwnedSettlementHandle) {
+    const maker=this.#firstCaseOwner;if(!maker||this.#maker!==maker)return refuse('changed');
+    const value=firstNativeLeaderMakerPresentation(maker,handle);this.#check();
+    if(this.#maker!==maker||this.#firstCaseOwner!==maker)return refuse('changed');return value;
+  }
+  #settlementPolicy(handle?:OwnedSettlementHandle) {
+    if(!this.#firstCaseOwner)return readNativeSwapSourcePolicy();
+    const value=this.#firstPresentation(handle);
+    return {settlementPreparation:'available' as const,settlementActions:value.settlementActions};
+  }
   view(): NativeSwapSessionView {
     if (!this.#closing) { try { this.#check(); } catch { /* Closed public state remains inspectable. */ } }
     return this.#snapshot();
   }
   #snapshot(): NativeSwapSessionView {
     const maker = this.#maker?.view() ?? null;
+    const firstTerms=this.#closing||maker?.phase==='closed'?null:this.#firstCaseOwner?this.#firstPresentation().terms:this.#firstTerms();
+    const settlementPolicy=this.#closing||maker?.phase==='closed'?{settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])}:this.#settlementPolicy(this.#settlement);
     if (!this.#closing && this.#settlement) {
       try { this.#readBackupFile(this.#settlement); }
       catch { this.#backupFile = Object.freeze({phase: 'failed', platform: this.#backupFile.platform}); }
     }
     if (maker?.phase === 'closed' && this.#backupFile.phase !== 'unavailable')
       this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
-    return Object.freeze({ scopeKey: this.#scopeKey, revision: this.#revision, closed: Boolean(this.#closing), busy: this.#busy,
+    return Object.freeze({ scopeKey: this.#scopeKey, revision: this.#revision, closed: Boolean(this.#closing), busy: this.#busy||this.#foregroundJobs>0,
       backendLabel: this.#backend.url, backendIdentity32: settlementBackendIdentity(this.#backend.url, this.#style), availability: this.#availability(),
-      settlementPreparation:readNativeSwapSourcePolicy().settlementPreparation,settlementActions:readNativeSwapSourcePolicy().settlementActions,
+      settlementPreparation:settlementPolicy.settlementPreparation,settlementActions:settlementPolicy.settlementActions,
+      firstMaker:firstTerms?Object.freeze({terms:firstTerms,availability:this.#firstAvailability(firstTerms),active:Boolean(this.#firstCaseOwner)}):null,
       maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, backupFile: this.#backupFile, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
   }
@@ -200,7 +230,7 @@ export class NativeSwapSession {
   }
   #backupHandle(): OwnedSettlementHandle {
     this.#check();
-    if (readNativeSwapSourcePolicy().settlementPreparation !== 'available') return refuse('unavailable');
+    if (this.#settlementPolicy(this.#settlement).settlementPreparation !== 'available') return refuse('unavailable');
     if (this.#maker?.view().phase === 'closed') return refuse('closed');
     const handle = this.#settlement; if (!handle) return refuse('record'); this.#readBackupFile(handle); return handle;
   }
@@ -242,6 +272,26 @@ export class NativeSwapSession {
     return terminal;
   }
   #owner(): NativeMakerCoordinator { this.#check(); return this.#maker ?? refuse('phase'); }
+  /** Fixed reviewed entry. Route state cannot select terms, custody, source or admission. */
+  initializeFirstMaker():Promise<void> {
+    this.#check();if(arguments.length!==0)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    const terms=this.#firstTerms();if(this.#firstAvailability(terms).state!=='ready'||!terms)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('phase'));
+    const check=(revision:number)=>{
+      this.#check();if(this.#revision!==revision||this.#maker||this.#taker||this.#followerRecovery||this.#settlement
+        ||this.#firstAvailability(this.#firstTerms()).state!=='ready'||JSON.stringify(this.#firstTerms())!==JSON.stringify(terms))return refuse('changed');
+    };
+    return this.#run(async revision=>{
+      await this.#stopDiscovery();check(revision);
+      const maker=await createFirstNativeLeaderMaker(this.#controller.signal);
+      try{
+        check(revision);const value=firstNativeLeaderMakerPresentation(maker);check(revision);
+        if(JSON.stringify(value.terms)!==JSON.stringify(terms))return refuse('changed');
+        this.#maker=maker;this.#firstCaseOwner=maker;this.#proposal=value.terms.proposal;this.#relays=value.terms.relays;
+        this.#removeMakerListener=maker.subscribe(()=>{this.#emit();});this.#check();
+      }catch(error){await this.#retire(maker);throw error;}
+    });
+  }
   initializeMaker(input: OwnedJournalProposal, relayUrls: readonly string[]): Promise<void> {
     this.#check(); if (this.#availability().state !== 'ready') return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     if (this.#maker||this.#taker||this.#followerRecovery) return Promise.reject(new NativeSwapSessionRefusal('phase'));
@@ -285,10 +335,15 @@ export class NativeSwapSession {
   createStore(): Promise<void> { return this.#run(async () => { await this.#owner().enrollSettlementStore(); }); }
   prepareSettlement(maxWowSweepFeeAtoms: string): Promise<void> {
     this.#check();
-    if(readNativeSwapSourcePolicy().settlementPreparation!=='available')return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
-    return this.#run(async () => {
-      const handle = await this.#owner().prepareSettlement(maxWowSweepFeeAtoms); this.#settlement = handle;
-      try { this.#check(); this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); this.#readBackupFile(handle); }
+    if(this.#settlementPolicy().settlementPreparation!=='available')return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    const maker=this.#owner();
+    if(this.#firstCaseOwner&&this.#firstPresentation().terms.wowSweepFeeAtoms!==maxWowSweepFeeAtoms)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    return this.#run(async revision => {
+      if(this.#maker!==maker||this.#revision!==revision)return refuse('changed');
+      if(this.#firstCaseOwner&&this.#firstPresentation().terms.wowSweepFeeAtoms!==maxWowSweepFeeAtoms)return refuse('changed');
+      const handle = await maker.prepareSettlement(maxWowSweepFeeAtoms); this.#settlement = handle;
+      try { this.#check();if(this.#maker!==maker)return refuse('changed');if(this.#firstCaseOwner)this.#firstPresentation(handle);
+        this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); this.#readBackupFile(handle); }
       catch (error) { await this.#retire(handle); throw error; }
     });
   }
@@ -328,14 +383,17 @@ export class NativeSwapSession {
     const matches=(expectedContext:MakerSettlementViewContext)=>{
       this.#check();if(this.#settlement!==handle)return refuse('changed');
       const metadata=nativeSwapSettlementView(handle.metadata());
+      this.#check();if(this.#settlement!==handle)return refuse('changed');
       assertMakerSettlementContext(expectedContext,makerSettlementContext(this.#scopeKey,this.#revision,metadata));return metadata;
     };
     matches(context);
     const action=request.action==='publish-recovery'?`publish-recovery:${request.kind}` as const:request.action;
-    if(!readNativeSwapSourcePolicy().settlementActions.includes(action))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    const firstOwner=this.#firstCaseOwner;
+    const actions=()=>{if(this.#firstCaseOwner!==firstOwner)return refuse('changed');return this.#settlementPolicy(handle).settlementActions;};
+    if(!actions().includes(action))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     return this.#run(async queuedRevision=>{
       matches(Object.freeze({...context,revision:queuedRevision}));
-      if(!readNativeSwapSourcePolicy().settlementActions.includes(action))return refuse('unavailable');
+      if(!actions().includes(action))return refuse('unavailable');
       let ok=true;
       switch(request.action){
         case 'register-wow-watch':await handle.registerWowWatch();break;
@@ -348,6 +406,7 @@ export class NativeSwapSession {
         case 'publish-recovery':await handle.publishRecovery(request.kind,request.retry);break;
       }
       this.#check();if(this.#settlement!==handle)return refuse('changed');
+      if(this.#firstCaseOwner!==firstOwner)return refuse('changed');if(firstOwner)this.#firstPresentation(handle);
       this.#settlementView=Object.freeze({state:'ready',value:nativeSwapSettlementView(handle.metadata())});
       if(!ok)return refuse('outcome-unknown');
     });
@@ -489,10 +548,13 @@ export class NativeSwapSession {
   }
   async suspendForeground(): Promise<void> {
     if (this.#closing) return this.#closing;
-    await this.#stopDiscovery();
-    if (this.#maker) await this.#maker.suspendForeground();
-    if (this.#taker) await this.#taker.suspendForeground();
-    if(this.#followerRecovery)await this.#followerRecovery.suspendForeground();
+    this.#foregroundJobs++;
+    try{
+      this.#emit();await this.#stopDiscovery();
+      if (this.#maker) await this.#maker.suspendForeground();
+      if (this.#taker) await this.#taker.suspendForeground();
+      if(this.#followerRecovery)await this.#followerRecovery.suspendForeground();
+    }finally{this.#foregroundJobs--;this.#emit();}
   }
   resumeForeground(): Promise<void> {
     const maker = this.#owner();
@@ -505,7 +567,7 @@ export class NativeSwapSession {
       }
       const handle = this.#settlement;
       if (handle && this.#backupFile.phase === 'pending-verification') {
-        if (readNativeSwapSourcePolicy().settlementPreparation !== 'available') return refuse('unavailable');
+        if (this.#settlementPolicy(handle).settlementPreparation !== 'available') return refuse('unavailable');
         try { await handle.verifyReadyBackupFile(); this.#check(); this.#readBackupFile(handle); }
         catch (error) { this.#backupFailureView(handle); throw error; }
       } else if (!suspended) return refuse('phase');
@@ -515,7 +577,7 @@ export class NativeSwapSession {
     return this.#run(async () => {
       const maker = this.#owner();
       if (!['offer-prepared', 'awaiting-connect'].includes(maker.view().phase)) return refuse('phase');
-      await this.#retire(maker); this.#check(); this.#removeMakerListener?.(); this.#removeMakerListener = undefined; this.#maker = undefined;
+      await this.#retire(maker); this.#check(); this.#removeMakerListener?.(); this.#removeMakerListener = undefined; this.#maker = undefined;this.#firstCaseOwner=undefined;
     });
   }
   close(): Promise<void> {

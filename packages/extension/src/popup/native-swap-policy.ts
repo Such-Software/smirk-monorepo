@@ -23,7 +23,7 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED&&INITIAL_ACTIVE_FOLLOWER_ENABLED;
   return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
-    // Complete backup/restore, inventory, monitor and case admission are still missing.
+    // General funding requires qualified source admission.
     settlementActions:Object.freeze([]),
     followerRecovery:productAvailable&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?'available':'unavailable',
     historicalRecovery: productAvailable ? 'available' : 'unavailable',

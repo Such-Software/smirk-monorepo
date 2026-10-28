@@ -2878,6 +2878,12 @@ function App() {
                 assertNativeDraft(captured);
                 if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
                 await manager.initializeMaker(proposal, draft.relays);
+              }, onInitializeFirst:async()=>{
+                const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
+                if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)throw Error('Open a persistent surface and unlock this wallet fully before initializing.');
+                const manager=await ensureNativeManager();
+                if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
+                await manager.initializeFirstMaker();
               }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
               takerAuthoringAvailable:readNativeSwapSourcePolicy().takerAuthoring==='available',
               onScanOffers:async(relays,signal)=>{

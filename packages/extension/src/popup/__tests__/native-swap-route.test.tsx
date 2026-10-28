@@ -44,6 +44,49 @@ test('scoped and popup availability never initialize from render or a forced dis
  show({ ...base(), availability: { state: 'needs-full-unlock' }, onInitialize: async () => { initialize++; } });
  click(byTestId(root, 'native-maker-unlock')!); await flush(); assert.ok(byTestId(root, 'native-full-unlock')); assert.equal(initialize, 0);
 });
+test('only the admitted fixed-terms path invokes the distinct no-argument first initializer',async()=>{
+ let first=0,ordinary=0;const actual=presentation();Object.assign(actual.view,{maker:null});
+ const props={...base(),manager:actual.manager,onInitialize:async()=>{ordinary++;},onInitializeFirst:async function(){assert.equal(arguments.length,0);first++;}};
+ show(props);await flush();assert.equal(byTestId(root,'native-first-maker-initialize'),null);
+ const proposal=nativeSwapProposal(draft(),Date.now());
+ Object.assign(actual.view,{firstMaker:{availability:{state:'ready'},active:false,terms:{proposal,relays:['wss://fixed.example.invalid/'],wowSweepFeeAtoms:'1000'}}});
+ show({...props,draft:{...draft(),sendLtc:'999'}});await flush();assert.equal(first,0);assert.equal(ordinary,0);
+ assert.equal(byTestId(root,'native-draft-sendLtc'),null);assert(root.textContent.includes('fixed.example.invalid'));
+ const button=byTestId(root,'native-first-maker-initialize')!;assert(!isDisabled(button));click(button);await flush();assert.equal(first,1);assert.equal(ordinary,0);
+ click(button);Object.assign(actual.view,{revision:2});await flush();assert.equal(first,1);
+ const old=byTestId(root,'native-first-maker-initialize')!;show({...props,manager:presentation('replacement').manager});await flush();click(old);await flush();assert.equal(first,1);
+});
+test('first-case preparation retains the admitted sweep cap instead of an editable draft',async()=>{
+ const actual=presentation(),proposal=nativeSwapProposal(draft(),Date.now());let cap:string|undefined;
+ Object.assign(actual.view,{proposal,settlementPreparation:'available',maker:{...actual.view.maker!,phase:'recovery-prepared',recoveryCatalogEnrolled:true,settlementStoreEnrolled:true},firstMaker:{availability:{state:'ready'},active:true,terms:{proposal,relays:[],wowSweepFeeAtoms:'1000'}}});
+ Object.assign(actual.manager,{async prepareSettlement(value:string){cap=value;}});
+ show({...base(),manager:actual.manager});await flush();assert.equal(byTestId(root,'native-maker-sweep-fee'),null);
+ const button=byTestId(root,'native-maker-prepare-settlement')!;assert(!isDisabled(button));click(button);await flush();assert.equal(cap,'1000');
+});
+test('ordinary preparation retains its editable cap through the existing enrollment-guarded control',async()=>{
+ const actual=presentation(),proposal=nativeSwapProposal(draft(),Date.now());let cap:string|undefined;
+ Object.assign(actual.view,{proposal,settlementPreparation:'available',maker:{...actual.view.maker!,phase:'recovery-prepared',recoveryCatalogEnrolled:true,settlementStoreEnrolled:true}});
+ Object.assign(actual.manager,{async prepareSettlement(value:string){cap=value;}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'}});await flush();assert(isDisabled(byTestId(root,'native-maker-prepare-settlement')!));
+ input(byTestId(root,'native-maker-sweep-fee')!,'0.00000001');await flush();const button=byTestId(root,'native-maker-prepare-settlement')!;assert(!isDisabled(button));click(button);await flush();assert.equal(cap,'1000');
+});
+test('capture markers expose only a current genuine-owner projection and every busy epoch',async()=>{
+ const actual=presentation(),proposal=nativeSwapProposal(draft(),Date.now()),case32=hash(40);
+ Object.assign(actual.view,{firstMaker:{availability:{state:'ready'},active:false,terms:{case32,proposal,relays:[],wowSweepFeeAtoms:'1000'}}});
+ const props={...base(),manager:actual.manager};show(props);await flush();let surface=byTestId(root,'native-swap-route')!;
+ assert.equal(surface.getAttribute('data-native-swap-case'),null);
+ Object.assign(actual.view,{firstMaker:{...actual.view.firstMaker,active:true}});show({...props});await flush();surface=byTestId(root,'native-swap-route')!;
+ assert.equal(surface.getAttribute('data-native-swap-case'),case32);assert.equal(surface.getAttribute('data-native-swap-revision'),'1');assert.equal(surface.getAttribute('data-native-swap-busy'),'false');
+ for(const change of [{busy:true},{busy:false,maker:{...actual.view.maker!,busy:true}}]){
+  Object.assign(actual.view,change);show({...props});await flush();assert.equal(byTestId(root,'native-swap-route')!.getAttribute('data-native-swap-busy'),'true');
+ }
+ Object.assign(actual.view,{notice:'outcome-unknown'});show({...props});await flush();assert.equal(byTestId(root,'native-swap-route')!.getAttribute('data-native-swap-case'),null);
+});
+test('unknown manager projection has no capture case and remains busy for the recorder',async()=>{
+ const actual=presentation();Object.assign(actual.manager,{view(){throw Error('Unknown admission');}});
+ show({...base(),manager:actual.manager});await flush();const surface=byTestId(root,'native-swap-route')!;
+ assert.equal(surface.getAttribute('data-native-swap-case'),null);assert.equal(surface.getAttribute('data-native-swap-busy'),'true');
+});
 test('detached action cannot operate on a replaced parent manager', async () => {
  const first = presentation('first'), second = presentation('second');
  show({ ...base(), manager: first.manager, availability: { state: 'ready' } }); await flush(); const old = byTestId(root, 'native-maker-prepare-offer')!;

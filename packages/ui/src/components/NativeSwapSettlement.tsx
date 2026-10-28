@@ -144,7 +144,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
      onClick={()=>run(props.onVerifyBackupFile,Boolean(metadata),false,()=>latest.current.backupFile?.phase==='pending-verification'&&latest.current.metadata.state==='ready'&&valid(latest.current.metadata.value)&&!latest.current.busy)}>
      {props.foregroundSuspended?'Resume and verify file':'Verify recovery file'}</Button></div>}
    {props.backupFile?.phase==='verifying'&&<p role="status">Verifying the saved recovery file.</p>}
-   {props.backupFile?.phase==='verified'&&<p>Saved recovery file verified. Funding remains unavailable.</p>}
+   {props.backupFile?.phase==='verified'&&<p>Saved recovery file verified.{props.enabledActions?.includes('fund-lock')?' Review the current swap before requesting funding.':' Funding remains unavailable.'}</p>}
    {props.backupFile?.phase==='failed'&&<p role="alert">The recovery file action did not complete. Keep any saved file and review this swap.</p>}
    {props.backupFile?.phase==='closed'&&<p>Recovery file actions are closed.</p>}
   </section>

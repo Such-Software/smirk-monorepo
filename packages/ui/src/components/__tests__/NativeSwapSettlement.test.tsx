@@ -113,6 +113,11 @@ test('saved readback requires explicit verification even without blur and never 
  click(element('backup-verify'));await flush();assert.equal(verifies,1);assert(isDisabled(element('fund')));
  show({revision:2,backupFile:{phase:'verified',platform:'desktop'}});assert(isDisabled(element('fund')));
 });
+test('verified backup copy distinguishes an admitted funding action from the default closed view',()=>{
+ show({backupFile:{phase:'verified',platform:'browser'}});assert(isDisabled(element('fund')));assert.match(root.textContent,/Funding remains unavailable/);
+ show({backupFile:{phase:'verified',platform:'browser'},enabledActions:['fund-lock'],onAction:()=>{}});
+ assert(!isDisabled(element('fund')));assert(!root.textContent.includes('Funding remains unavailable'));assert.match(root.textContent,/Saved recovery file verified/);
+});
 test('backup gesture ignores detached scope/revision and busy clicks, while owning a pending callback',async()=>{
  const pending=gate();let saves=0;
  show({backupFile:{phase:'ready-to-save',platform:'browser'},onSaveBackupFile:()=>{saves++;return pending.promise;}});const old=element('backup-save');click(old);click(old);assert.equal(saves,1);
