@@ -864,6 +864,8 @@ export class WalletKeystore {
         let restored: Awaited<ReturnType<typeof import('./swaps/basicswap/protocol-bridge-host')['restoreFollowerRecovery']>> | undefined;
         let installed = false, closed = false, revoked = false;
         let unsubscribe: (() => void) | undefined, detachAbort: (() => void) | undefined;
+        let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+        const actionTerminals = new Set<Promise<void>>();
         const generation = this.lockGeneration, resources = this.sessionResources.signal;
         const transport = scope.transport, signal = scope.signal, validUntil = scope.validUntil;
         const assertScope = scope.assertCurrent, actionScope = scope.action;
@@ -888,7 +890,10 @@ export class WalletKeystore {
         const close = (): Promise<void> => closing ??= (async () => {
           closed = true;
           const cleanup: unknown[] = [];
-          try { await restored?.close(); } catch (error) { cleanup.push(error); }
+          if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+          const retirement = restored ? Promise.resolve().then(() => restored?.close()) : undefined;
+          const terminals = await Promise.allSettled([...(retirement ? [retirement] : []), ...actionTerminals]);
+          cleanup.push(...terminals.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
           try { codec?.close(); } catch (error) { cleanup.push(error); }
           try { unsubscribe?.(); } catch (error) { cleanup.push(error); }
           try { detachAbort?.(); } catch (error) { cleanup.push(error); }
@@ -910,6 +915,14 @@ export class WalletKeystore {
             if (api.getBackendGeneration() !== backendEpoch || api.getBaseUrl() !== backendUrl
               || api.getWalletApiStyle() !== backendStyle || api.request !== backendRequest) return followerBackupFail('backend_source');
           };
+          const bridgeScope: RestoredFollowerScope = Object.freeze({ signal, validUntil: deadline,
+            transport: Object.freeze({ client: api, signal,
+              assertCurrent() { checked(); },
+              trackTerminal(terminal: Promise<void>) { trackTerminal.call(transport, terminal); checked(); },
+            }),
+            assertCurrent: checked,
+            action() { checked(); const action = actionScope.call(scope); checked(); return action; },
+          });
           unsubscribe = this.storage.subscribe(key => { if ([FOLLOWER_ONLY_MARKER, KEYSTORE_KEY, BACKEND_CONFIG_KEY].includes(key)) revoked = true; });
           if (typeof unsubscribe !== 'function') return followerBackupFail('reopen_subscription');
           await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async profile => {
@@ -933,7 +946,7 @@ export class WalletKeystore {
           await WalletKeystore.wowSpendGateFor(wallet).captureFollowerBackupSnapshot(wallet); checked();
           codec = await this.captureNativeFollowerBackupCodec(wallet); checked();
           const bridge = await import('./swaps/basicswap/protocol-bridge-host');
-          restored = await bridge.restoreFollowerRecovery(wallet, codec, archive, scope); checked();
+          restored = await bridge.restoreFollowerRecovery(wallet, codec, archive, bridgeScope); checked();
           const actions = new WeakMap<object, { reference: FollowerRecoveryPreparedAction; used: boolean }>();
           const result: PortableFollowerHistoricalHandle = Object.freeze({
             addresses: Object.freeze({ ...wallet.addresses }), metadata: restored.metadata, validUntil: deadline,
@@ -943,28 +956,38 @@ export class WalletKeystore {
               actions.set(reference, { reference: prepared.reference, used: false });
               return Object.freeze({ reference, preview: prepared.preview as unknown as Readonly<Record<string, unknown>> });
             },
-            execute: async (reference: object, operationPassword: string) => {
-              checked(); const prepared = reference && typeof reference === 'object' ? actions.get(reference) : undefined;
-              if (!prepared || prepared.used || typeof operationPassword !== 'string' || !operationPassword || operationPassword.length > 1024)
-                return followerBackupFail('historical_action');
-              prepared.used = true;
-              const marker = await this.storage.readPresence!(FOLLOWER_ONLY_MARKER); checked();
-              if (!marker.present || !sameNativeBackupStorageRecord(marker.value, { schema: 1, state: 'historical-only', archiveDigest32 }))
-                return followerBackupFail('reopen_marker');
-              const saved = await this.storage.readPresence!(KEYSTORE_KEY); checked();
-              if (!saved.present || backupEncryptedKeystore(saved.value) !== headerJson) return followerBackupFail('reopen_header');
-              const backend = await readBackendConfig(this.storage); checked();
-              if (!backend || backend.url !== bundle.backend.url || backend.apiStyle !== bundle.backend.apiStyle)
-                return followerBackupFail('reopen_backend');
-              const temporary = await unlockKeystore(saved.value as EncryptedKeystore, operationPassword);
-              try { if (temporary.fingerprint !== wallet.fingerprint) return followerBackupFail('wallet_identity'); checked(); }
-              finally { clearUnlockedWallet(temporary); }
-              return bridge.executeFollowerRecoveryAction(restored!.host, prepared.reference);
+            execute: (reference: object, operationPassword: string) => {
+              try {
+                checked(); const prepared = reference && typeof reference === 'object' ? actions.get(reference) : undefined;
+                if (!prepared || prepared.used || typeof operationPassword !== 'string' || !operationPassword || operationPassword.length > 1024)
+                  return Promise.reject(new NativeFollowerBackupRefusal('historical_action'));
+                prepared.used = true;
+                const job = Promise.resolve().then(async () => {
+                  checked();
+                  const marker = await this.storage.readPresence!(FOLLOWER_ONLY_MARKER); checked();
+                  if (!marker.present || !sameNativeBackupStorageRecord(marker.value, { schema: 1, state: 'historical-only', archiveDigest32 }))
+                    return followerBackupFail('reopen_marker');
+                  const saved = await this.storage.readPresence!(KEYSTORE_KEY); checked();
+                  if (!saved.present || backupEncryptedKeystore(saved.value) !== headerJson) return followerBackupFail('reopen_header');
+                  const backend = await readBackendConfig(this.storage); checked();
+                  if (!backend || backend.url !== bundle.backend.url || backend.apiStyle !== bundle.backend.apiStyle)
+                    return followerBackupFail('reopen_backend');
+                  const temporary = await unlockKeystore(saved.value as EncryptedKeystore, operationPassword);
+                  try { if (temporary.fingerprint !== wallet.fingerprint) return followerBackupFail('wallet_identity'); checked(); }
+                  finally { clearUnlockedWallet(temporary); }
+                  checked(); return bridge.executeFollowerRecoveryAction(restored!.host, prepared.reference);
+                });
+                const terminal = job.then(() => {}, () => {});
+                actionTerminals.add(terminal);
+                void terminal.then(() => actionTerminals.delete(terminal));
+                return job;
+              } catch (error) { return Promise.reject(error); }
             }, close: async () => { try { await close(); } finally { await leaseTerminal; } },
           });
           const onAbort = () => { void result.close().catch(() => {}); };
           scope.signal.addEventListener('abort', onAbort, { once: true });
           detachAbort = () => scope.signal.removeEventListener('abort', onAbort);
+          expiryTimer = setTimeout(() => { void result.close().catch(() => {}); }, Math.max(0, deadline * 1000 - Date.now()));
           checked(); archive.fill(0); published = true; resolve(result);
           await retained;
         } catch (error) { primary = error; }

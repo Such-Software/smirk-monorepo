@@ -1467,7 +1467,9 @@ Core historical reopen path requires the same authenticated version 2 file and
 password, the exact historical-only marker and saved wallet/backend, three complete
 current protocol pairs and the authenticated current WOW ledger. It calls R6 again
 without reimporting archived rows, and returns a bounded public-metadata and
-password-approved historical-action handle. No app entry uses that handle yet.
+password-approved historical-action handle. Idle expiry retires its native owner;
+close waits for password checks and native actions to settle before releasing custody.
+No app entry uses that handle yet.
 The captured source fence is an observation, not proof that another device stopped, and
 an old file cannot prove global freshness or exclusive ownership across devices.
 Observation alone cannot promote a record. An older archive cannot replace a

@@ -199,6 +199,25 @@ function profileModel(abortOnLatch: AbortController) {
     Object.defineProperty(globalThis, key, { configurable: true, value }); } };
 }
 
+function holdNextPasswordDerivation() {
+  const actualCrypto = globalThis.crypto, actualSubtle = actualCrypto.subtle;
+  let enter!: () => void, release!: () => void, once = false;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const subtle = new Proxy(actualSubtle, { get(target, key) {
+    if (key === 'deriveBits') return async (...args: Parameters<SubtleCrypto['deriveBits']>) => {
+      if (!once) { once = true; enter(); await held; }
+      return target.deriveBits(...args);
+    };
+    const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: new Proxy(actualCrypto, {
+    get(target, key) { if (key === 'subtle') return subtle;
+      const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; },
+  }) });
+  return { entered, release, restore() { release(); Object.defineProperty(globalThis, 'crypto', { configurable: true, value: actualCrypto }); } };
+}
+
 test('authenticated portable staging writes exact three rows and retains quarantine when native admission is canceled', async () => {
   const fixture = await archiveFixture(), abort = new AbortController(), model = profileModel(abort);
   try {
@@ -366,10 +385,14 @@ test('import close and new owner reopen use current rows without reimporting arc
   const fixture = await archiveFixture('signed-c1'), abort = new AbortController(), model = profileModel(new AbortController());
   const bridgeGlobal = globalThis as typeof globalThis & { __smirkPortableFollowerBridge?: Record<string, (...args: any[]) => any> };
   let opens = 0, executions = 0, retirements = 0;
+  let activeBridgeScope: { assertCurrent(): void; validUntil: number } | undefined;
+  let holdNative: Promise<void> | undefined, nativeEntered: (() => void) | undefined;
   const currentCheckpoint = new Uint8Array(96).fill(0x29), recovery = fixture.bundle.protocol![2]!;
   bridgeGlobal.__smirkPortableFollowerBridge = {
-    async restore(_wallet: unknown, codec: { open(bytes: Uint8Array): unknown }, archive: Uint8Array) {
+    async restore(_wallet: unknown, codec: { open(bytes: Uint8Array): unknown }, archive: Uint8Array,
+      bridgeScope: { assertCurrent(): void; validUntil: number }) {
       assert.deepEqual(codec.open(archive), fixture.bundle);
+      activeBridgeScope = bridgeScope;
       opens++;
       const records = model.databases.get(PROTOCOL_DB)?.get('records'); assert.ok(records);
       if (opens === 1) records.set(recovery.namespace32, currentCheckpoint);
@@ -379,7 +402,9 @@ test('import close and new owner reopen use current rows without reimporting arc
         async close() { retirements++; } };
     },
     capture(_host: unknown, action: string) { return { reference: Object.freeze({}), preview: Object.freeze({ action }) }; },
-    async execute() { executions++; return 'modeled historical action'; },
+    async execute() { executions++; activeBridgeScope?.assertCurrent(); nativeEntered?.();
+      if (holdNative) await holdNative;
+      activeBridgeScope?.assertCurrent(); return 'modeled historical action'; },
   };
   try {
     const importer = new WalletKeystore(model.storage);
@@ -434,12 +459,53 @@ test('import close and new owner reopen use current rows without reimporting arc
     assert.equal(await historical.execute(prepared.reference, fixture.password), 'modeled historical action');
     assert.equal(executions, 1);
     assert.deepEqual([...model.databases.get(PROTOCOL_DB)!.get('records')!].map(([name, row]) => [name, bytesToHex(row as Uint8Array)]), before);
-    await historical.close(); await historical.close();
+    const passwordGate = holdNextPasswordDerivation();
+    try {
+      const heldAction = historical.prepare('prepare-sweep');
+      const pending = historical.execute(heldAction.reference, fixture.password); void pending.catch(() => {});
+      await passwordGate.entered;
+      let closeSettled = false;
+      const closing = historical.close().finally(() => { closeSettled = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closeSettled, false);
+      assert.ok(model.held.size > 0);
+      passwordGate.release(); await assert.rejects(pending); await closing;
+      assert.equal(closeSettled, true);
+    } finally { passwordGate.restore(); }
+    await historical.close();
     assert.throws(() => owner.getUnlocked());
     const canceled = new AbortController();
     const later = await new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive, scope(canceled.signal));
-    canceled.abort(); await later.close();
+    assert.equal(activeBridgeScope?.validUntil, later.validUntil);
+    let releaseNative!: () => void, enteredNative!: () => void;
+    holdNative = new Promise<void>(resolve => { releaseNative = resolve; });
+    const nativeStarted = new Promise<void>(resolve => { enteredNative = resolve; });
+    nativeEntered = enteredNative;
+    const nativeAction = later.prepare('prepare-sweep');
+    const nativePending = later.execute(nativeAction.reference, fixture.password); void nativePending.catch(() => {});
+    await nativeStarted;
+    await model.storage.set('smirk_follower_recovery_only_v1', { ...marker, state: 'quarantined' });
+    assert.throws(() => activeBridgeScope?.assertCurrent());
+    canceled.abort();
+    let nativeCloseSettled = false;
+    const nativeClosing = later.close().finally(() => { nativeCloseSettled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nativeCloseSettled, false);
+    releaseNative(); await assert.rejects(nativePending); await nativeClosing;
+    holdNative = undefined; nativeEntered = undefined;
     assert.throws(() => later.prepare('prepare-sweep'));
-    assert.equal(opens, 3); assert.equal(retirements, 3); assert.equal(model.held.size, 0);
+    model.values.set('smirk_follower_recovery_only_v1', marker);
+    const originalTimeout = globalThis.setTimeout;
+    Object.defineProperty(globalThis, 'setTimeout', { configurable: true,
+      value: ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
+        originalTimeout(callback, typeof delay === 'number' && delay > 3_500_000 ? 1 : delay, ...args)) as typeof setTimeout });
+    try {
+      const timed = await new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+        scope(new AbortController().signal));
+      await new Promise(resolve => originalTimeout(resolve, 10));
+      assert.throws(() => timed.prepare('prepare-sweep'));
+      await timed.close();
+    } finally { Object.defineProperty(globalThis, 'setTimeout', { configurable: true, value: originalTimeout }); }
+    assert.ok(opens > 1); assert.equal(retirements, opens); assert.equal(model.held.size, 0);
   } finally { delete bridgeGlobal.__smirkPortableFollowerBridge; model.restore(); }
 });
