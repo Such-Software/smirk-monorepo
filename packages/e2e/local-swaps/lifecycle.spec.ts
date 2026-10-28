@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { LocalSwapHarness } from './harness';
+import { localSwapHarnessBuildOptions } from './harness-build';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, '../test-results/local-swaps-harness');
@@ -39,8 +40,7 @@ const test = base.extend<{ localPage: Page }>({
 
 test.beforeAll(async () => {
   mkdirSync(out, { recursive: true });
-  await build({ entryPoints: [join(here, 'harness.tsx')], bundle: true, format: 'iife', platform: 'browser', target: 'es2022',
-    jsx: 'automatic', jsxImportSource: 'preact', outfile: join(out, 'harness.js'), logLevel: 'silent' });
+  await build({ ...localSwapHarnessBuildOptions(join(here, '../../..')), write: true, outfile: join(out, 'harness.js') });
   writeFileSync(join(out, 'popup.css'), readFileSync(join(here, '../../extension/src/popup/styles.css')));
   writeFileSync(join(out, 'index.html'), '<!doctype html><html lang="en"><head><meta charset="UTF-8"><link rel="stylesheet" href="popup.css"></head><body><div id="root"></div><script src="harness.js"></script></body></html>');
 });
