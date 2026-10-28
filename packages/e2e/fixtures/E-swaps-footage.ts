@@ -206,6 +206,11 @@ export async function surfaceOf(page: Page): Promise<FrameSurface> {
   return page.evaluate(frameSurface, { masks: MASK_SELECTORS, patterns: CARD_PATTERNS });
 }
 
+/** An additional restriction may suppress frames; it never replaces the secret guard. */
+export interface CaptureRestriction {
+  inspect(page: Page): Promise<Readonly<{ eligible: boolean; epoch: string | null }>>;
+}
+
 /** The frame loop for one page. Takes no frame until `start()`. */
 export class PageRecorder {
   private stopped = false;
@@ -218,7 +223,18 @@ export class PageRecorder {
     private readonly role: string,
     private readonly timeline: WalletTimeline,
     private readonly canary: Canary,
+    private readonly restriction?: CaptureRestriction,
   ) {}
+
+  private async restrictedSurface(): Promise<Readonly<{ eligible: boolean; epoch: string | null }>> {
+    if (!this.restriction) return { eligible: true, epoch: null };
+    const value = await this.restriction.inspect(this.page);
+    if (!value || typeof value.eligible !== 'boolean' ||
+        (value.eligible ? typeof value.epoch !== 'string' || !/^[0-9a-f:.\-]{1,160}$/.test(value.epoch) : value.epoch !== null)) {
+      throw new Error('Capture restriction unavailable.');
+    }
+    return value;
+  }
 
   /** Begin taking frames, once. A no-op when footage is off. */
   start(): void {
@@ -253,8 +269,11 @@ export class PageRecorder {
         continue;
       }
       try {
+        const restrictionBefore = this.restriction ? await this.restrictedSurface() : { eligible: true, epoch: null };
         const before = await surfaceOf(this.page);
-        if (before.card || this.canary.hit(before)) {
+        if (!restrictionBefore.eligible) {
+          this.timeline.card('restricted view', Date.now());
+        } else if (before.card || this.canary.hit(before)) {
           this.timeline.card(before.card ?? 'known secret', Date.now());
         } else {
           const jpeg = await this.page.screenshot({
@@ -266,7 +285,8 @@ export class PageRecorder {
             timeout: 5_000,
           });
           const after = await surfaceOf(this.page);
-          if (this.paused || after.card || this.canary.hit(after) || before.masked.join() !== after.masked.join()) {
+          const restrictionAfter = this.restriction ? await this.restrictedSurface() : restrictionBefore;
+          if (!restrictionAfter.eligible || restrictionBefore.epoch !== restrictionAfter.epoch || this.paused || after.card || this.canary.hit(after) || before.masked.join() !== after.masked.join()) {
             this.timeline.dropped();
           } else {
             const hash = createHash('sha1').update(jpeg).digest('hex');
