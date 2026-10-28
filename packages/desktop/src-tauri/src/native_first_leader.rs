@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tauri::{utils::config::Config, Manager};
+use tauri::{utils::config::Config, Listener, Manager};
 use tauri_plugin_store::StoreExt;
 
 const IDENTIFIER: &str = "cash.smirk.wallet.native-first-leader";
@@ -276,6 +276,18 @@ fn header_matches(header: &serde_json::Value, binding: &Binding) -> ResultIpc<()
     Ok(())
 }
 
+fn store_change_revokes(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_none_or(|key| key == HEADER_KEY)
+}
+
 fn caller(webview: &tauri::Webview) -> ResultIpc<()> {
     let url = webview.url().map_err(|_| fail("origin-unavailable"))?;
     origin(webview.label(), webview.window().label(), &url)
@@ -323,10 +335,6 @@ impl Owner {
             .ok_or_else(|| fail("encrypted-header-absent"))?;
         header_matches(&header, binding)
     }
-    fn revoke(&self) -> ResultIpc<()> {
-        *self.active.lock().map_err(|_| fail("owner-unknown"))? = None;
-        Ok(())
-    }
 }
 
 #[tauri::command]
@@ -335,15 +343,13 @@ fn begin_enrollment(
     state: tauri::State<'_, Owner>,
     binding: Binding,
 ) -> ResultIpc<LeaseRef> {
-    if let Err(error) = state.verify(&webview, &binding) {
-        if caller(&webview).is_ok() {
-            state.revoke()?;
-        }
-        return Err(error);
-    }
     let mut active = state.active.lock().map_err(|_| fail("owner-unknown"))?;
     if active.is_some() {
         return Err(fail("enrollment-lease-pending"));
+    }
+    if let Err(error) = state.verify(&webview, &binding) {
+        *active = None;
+        return Err(error);
     }
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
@@ -400,11 +406,19 @@ fn close_enrollment(
 
 pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let active = Arc::new(Mutex::new(None));
+    let on_store_change = active.clone();
     let on_navigation = active.clone();
     let on_load = active.clone();
     let on_event = active.clone();
     tauri::plugin::Builder::new("native-first-leader")
         .setup(move |app, _| {
+            app.listen_any("store://change", move |event| {
+                if store_change_revokes(event.payload()) {
+                    if let Ok(mut lease) = on_store_change.lock() {
+                        *lease = None;
+                    }
+                }
+            });
             app.manage(Owner { prepared, active });
             Ok(())
         })
@@ -485,5 +499,12 @@ mod tests {
         assert!(header_matches(&header, &binding).is_err());
         header["fingerprint"] = serde_json::json!("c".repeat(64));
         assert!(header_matches(&header, &binding).is_err());
+    }
+
+    #[test]
+    fn header_change_event_revokes_and_unknown_event_fails_closed() {
+        assert!(store_change_revokes(r#"{"key":"smirk_keystore_v1"}"#));
+        assert!(!store_change_revokes(r#"{"key":"theme"}"#));
+        assert!(store_change_revokes("unreadable"));
     }
 }

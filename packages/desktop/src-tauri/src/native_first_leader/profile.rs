@@ -188,7 +188,19 @@ mod tests {
         assert!(super::lock_at(&path).is_err());
         first.current(&path).unwrap();
         drop(first);
-        let second = super::lock_at(&path).unwrap();
+        // A parallel test may fork while the first descriptor is held. Its
+        // copy closes at exec, so allow that short inherited-lock window.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let second = loop {
+            match super::lock_at(&path) {
+                Ok(lock) => break lock,
+                Err(error) if std::time::Instant::now() < deadline => {
+                    let _ = error;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("profile lock did not retire: {error}"),
+            }
+        };
         let reopened = std::fs::metadata(path.join(".native-first-leader.lock")).unwrap();
         use std::os::unix::fs::MetadataExt;
         assert_eq!(inode.ino(), reopened.ino());
