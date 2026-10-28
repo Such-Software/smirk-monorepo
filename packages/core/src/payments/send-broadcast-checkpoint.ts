@@ -133,6 +133,15 @@ export interface AdmittedSend {
     assertCurrent(): void;
     bounded<T>(operation: () => Promise<T>): Promise<T>;
 }
+const admittedOwners = new WeakSet<object>();
+/** A copied statement or caller-supplied object cannot authorize the retained WOW wire. */
+export function assertAdmittedSendOwner(value: AdmittedSend): AdmittedSend {
+    if (!value || typeof value !== 'object' || !admittedOwners.has(value))
+        refuse('fresh_admission_required');
+    value.assertCurrent();
+    void value.admissionId;
+    return value;
+}
 /** Caller guard checks the exact active wallet object and captured provider/base. */
 export function admitControlledSend(control: ControlledSend, walletFingerprint: string, backendUrl: string, guard: () => void, request: Pick<SendAdmissionContext, 'asset' | 'sourceAddress' | 'destination' | 'requestedAmountAtomic' | 'sweep'>): AdmittedSend {
     if (control.mode !== 'durable-required' || !control.sink || typeof control.sink.admit !== 'function' || typeof control.sink.prepare !== 'function' || typeof control.sink.recordOutcome !== 'function')
@@ -185,6 +194,8 @@ export function admitControlledSend(control: ControlledSend, walletFingerprint: 
                 clearTimeout(timer);
             }
         } };
+    Object.freeze(admitted);
+    admittedOwners.add(admitted);
     return admitted;
 }
 export function preparedSend(admitted: AdmittedSend, actual: Omit<PreparedSend, 'schema' | 'submissionMayOccur' | 'review' | 'network' | 'wireSha256' | 'admissionId' | 'admissionContextSha256'>): PreparedSend {

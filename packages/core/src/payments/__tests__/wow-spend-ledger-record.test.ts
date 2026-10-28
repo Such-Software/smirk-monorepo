@@ -128,3 +128,13 @@ test('FollowerWow requires immutable purpose through every persisted phase witho
   const started=transitionWowSpendRecord(follower,'PreparingStarted');assert.deepEqual(started.purpose,purpose);assert.equal(started.kind,'FollowerWow');
   assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[row,{...row,kind:'FollowerWow',purpose}]},snapshot.namespace));
 });
+
+test('controlled ordinary rows retain their kind and cannot be read as unclassified sends', () => {
+  const { snapshot, row } = fixture(), controlled: WowSpendRecord = { ...row, kind: 'ControlledWow' };
+  const state = { ...snapshot, operations: [controlled] };
+  assert.equal(validateWowLedgerSnapshot(state, state.namespace).operations[0]!.kind, 'ControlledWow');
+  const started = transitionWowSpendRecord(controlled, 'PreparingStarted');
+  assert.equal(started.kind, 'ControlledWow');
+  assert.throws(() => assertWowBroadcastTransition(controlled, { ...controlled, kind: 'OrdinaryWow' }));
+  assert.throws(() => validateWowLedgerSnapshot({ ...state, operations: [{ ...controlled, kind: 'UnrecognizedWow' as never }] }, state.namespace));
+});

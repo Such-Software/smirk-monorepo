@@ -70,7 +70,7 @@ export function validateWowFollowerPurpose(value: unknown): WowFollowerPurpose {
     recoveryPolicyDigest32: hash(v.recoveryPolicyDigest32), baseCapsuleDigest32: hash(v.baseCapsuleDigest32), queryDigest32: hash(v.queryDigest32) };
 }
 export interface WowSpendRecord {
-  readonly id32: string; readonly kind: 'OrdinaryWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly phase: WowSpendPhase;
+  readonly id32: string; readonly kind: 'OrdinaryWow' | 'ControlledWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly phase: WowSpendPhase;
   readonly plan: WowSpendPlan; readonly planDigest32: string; readonly authorityHistory: readonly WowRoutingAuthority[];
   readonly preparation: WowSpendPreparation | null; readonly signed: WowSignedIntent | null; readonly observation: WowSpendObservation | null;
 }
@@ -178,7 +178,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
     const fields = ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation'];
     const row = object(raw, kind === 'FollowerWow' ? [...fields, 'purpose'] : fields);
     const purpose = kind === 'FollowerWow' ? validateWowFollowerPurpose(row.purpose) : undefined;
-    if (!['OrdinaryWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'].includes(row.phase))
+    if (!['OrdinaryWow', 'ControlledWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'].includes(row.phase))
       return wowLedgerFail('operation_scope');
     const plan = validateWowSpendPlan(row.plan), planDigest32 = hash(row.planDigest32);
     if (wowSpendPlanDigest(plan) !== planDigest32) return wowLedgerFail('plan_digest');

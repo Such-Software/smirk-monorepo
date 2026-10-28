@@ -20,6 +20,7 @@ import { wowAddress, wowSubaddress } from '../address';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { generateMnemonicPhrase } from '../hd';
 import { applyBackendConfig, writeBackendConfig } from '../api/backend-config';
+import { assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend } from './send-broadcast-checkpoint';
 import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification';
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
@@ -303,6 +304,7 @@ export interface WowSignedBroadcastSummary {
 interface OperationSession {
   listOutputs: LwsChainProvider['listOutputs']; getRandomOutputs: LwsChainProvider['getRandomOutputs'];
   followerBindings: Map<string, { binding: NativeFollowerWowFundingBinding; reference: WowSpendOperationRef }>;
+  controlledBindings: Map<string, AdmittedSend>;
   provider: LwsChainProvider; broadcast: LwsChainProvider['broadcast']; signal: AbortSignal; deadline: number; monotonicDeadline: number;
   gate: WalletWowSpendGate; wallet: UnlockedWallet; codec: WalletWowLedgerCodec; database: Database;
   snapshot: WalletWowLedgerSnapshot; envelope: WalletWowLedgerEnvelope; admission: WowSpendAdmission;
@@ -311,6 +313,7 @@ interface OperationSession {
 }
 const sessions = new WeakMap<WowSpendAdmission, OperationSession>();
 const operationRefs = new WeakMap<WowSpendOperationRef, { session: OperationSession; id: string }>();
+const controlledRefs = new WeakMap<WowSpendOperationRef, AdmittedSend>();
 function operationSummary(row: WowSpendRecord): WowSpendOperationSummary {
   return Object.freeze({ operation32: row.id32, planDigest32: row.planDigest32, phase: row.phase,
     ...(row.preparation ? { feeAtoms: row.preparation.feeAtoms, preparationDigest32: row.preparation.digest32 } : {}),
@@ -323,15 +326,24 @@ function operationRow(session: OperationSession, ref: WowSpendOperationRef): Wow
   const bound = operationRefs.get(ref);
   if (!bound || bound.session !== session) return fail('operation_reference_required');
   const row = session.snapshot.operations.find(row => row.id32 === bound.id);
-  if (!row || !['OrdinaryWow', 'FollowerWow'].includes(row.kind)) return fail('operation_missing'); return row;
+  if (!row || !['OrdinaryWow', 'ControlledWow', 'FollowerWow'].includes(row.kind)) return fail('operation_missing'); return row;
 }
 function ordinaryOperationRow(session: OperationSession, reference: WowSpendOperationRef): WowSpendRecord {
-  const row = operationRow(session, reference); if (row.kind !== 'OrdinaryWow') return fail('follower_binding_required'); return row;
+  const row = operationRow(session, reference); if (row.kind !== 'OrdinaryWow' && row.kind !== 'ControlledWow') return fail('follower_binding_required'); return row;
 }
 function assertNoUnresolvedOrdinary(session: OperationSession): void {
   session.current();
-  if (session.snapshot.operations.some(row => row.kind === 'OrdinaryWow' && row.phase !== 'ReleasedBeforePreparation'
+  if (session.snapshot.operations.some(row => row.kind !== 'FollowerWow' && row.phase !== 'ReleasedBeforePreparation'
     && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted')))) return fail('ordinary_operation_unresolved');
+}
+function assertControlledWow(session: OperationSession, admitted: AdmittedSend, recipient: string, amount: string, sweep: boolean): AdmittedSend {
+  const owned = assertAdmittedSendOwner(admitted), context = owned.context;
+  session.current();
+  if (context.asset !== 'wow' || context.walletFingerprint !== session.wallet.fingerprint
+    || context.sourceAddress !== session.wallet.addresses.wow || context.destination !== recipient
+    || context.requestedAmountAtomic !== amount || context.sweep !== sweep
+    || context.backendUrl !== api.getBaseUrl()) return fail('controlled_binding_changed');
+  return owned;
 }
 export interface WowOwnedOperationView extends WowSpendOperationSummary {
   readonly kind: WowSpendRecord['kind']; readonly purpose: WowFollowerPurpose | null;
@@ -730,7 +742,15 @@ function assertLocalOrdinaryOwnership(session: OperationSession, plan: WowSpendP
 }
 function nativeOperation(session: OperationSession, kind: 'prepare' | 'validate-preparation' | 'sign' | 'validate-signed', row: WowSpendRecord,
   recipe?: Uint8Array, wire?: Uint8Array, signedTxid?: string): ReturnType<typeof walletWowSpend.prepare> | ReturnType<typeof walletWowSpend.signExact> | string {
-  session.current(); followerRow(session, row, kind === 'sign' ? 'sign' : kind === 'prepare' ? 'prepare' : row.phase === 'Signed' ? 'reconcile' : 'prepare'); const context = wowSpendContext(session.snapshot, row);
+  session.current(); followerRow(session, row, kind === 'sign' ? 'sign' : kind === 'prepare' ? 'prepare' : row.phase === 'Signed' ? 'reconcile' : 'prepare');
+  // A reopened signed row may be checked for reconciliation. It cannot regain
+  // prepare, sign or broadcast authority from the persisted reference.
+  if (row.kind === 'ControlledWow' && (row.phase !== 'Signed' || kind === 'prepare' || kind === 'sign')) {
+    const controlled = session.controlledBindings.get(row.id32);
+    if (!controlled) return fail('controlled_reference_required');
+    assertControlledWow(session, controlled, row.plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+  }
+  const context = wowSpendContext(session.snapshot, row);
   const view = new Uint8Array(session.wallet.keys.wow.privateViewKey), spend = new Uint8Array(session.wallet.keys.wow.privateSpendKey);
   let result: ReturnType<typeof walletWowSpend.prepare> | ReturnType<typeof walletWowSpend.signExact> | string | undefined;
   try {
@@ -865,7 +885,7 @@ export class WalletWowSpendGate {
       });
       admissions.set(admission, wallet);
       if (authenticated && saved && database) sessions.set(admission, {
-        provider, broadcast, listOutputs: list, getRandomOutputs: random, followerBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
+        provider, broadcast, listOutputs: list, getRandomOutputs: random, followerBindings: new Map(), controlledBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
         gate: this, wallet, codec, database, snapshot: authenticated, envelope: saved, admission, current: operationCurrent,
         authority: revision => { operationCurrent(); return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
           backendIdentity32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(selected))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
@@ -919,17 +939,24 @@ export class WalletWowSpendGate {
     if (walletWasmArtifactDigest().state !== 'ready') return fail('wallet_module_unqualified');
     return session;
   }
-  reserveOrdinary(admission: WowSpendAdmission, input: WowSpendPlan): { readonly reference: WowSpendOperationRef; readonly committed: Promise<WowSpendOperationSummary> } {
+  reserveOrdinary(admission: WowSpendAdmission, input: WowSpendPlan, controlled?: AdmittedSend): { readonly reference: WowSpendOperationRef; readonly committed: Promise<WowSpendOperationSummary> } {
     const session = this.operationSession(admission), plan = validateWowSpendPlan(input);
     if (session.busy || session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) return fail('operation_capacity');
+    if (controlled) {
+      const owned = assertAdmittedSendOwner(controlled);
+      assertControlledWow(session, owned, plan.recipient.address, owned.context.requestedAmountAtomic, owned.context.sweep);
+      if (!owned.context.sweep && plan.recipient.amount !== owned.context.requestedAmountAtomic) return fail('controlled_binding_changed');
+    }
     const qualification = qualifiedAdmission(this, admission);
     if (!qualification) assertNoUnresolvedOrdinary(session);
     assertLocalOrdinaryOwnership(session, plan);
     const id = randomId(), reference = operationRef(session, id);
+    if (controlled) { controlledRefs.set(reference, controlled); session.controlledBindings.set(id, controlled); }
     const committed = queueOperation(session, async () => {
       await rotateOperationFence(session); session.current();
       if (!qualification) assertNoUnresolvedOrdinary(session);
-      const row: WowSpendRecord = { id32: id, kind: 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
+      if (controlled) assertControlledWow(session, controlled, plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+      const row: WowSpendRecord = { id32: id, kind: controlled ? 'ControlledWow' : 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
         authorityHistory: [session.authority(session.snapshot.revision + 1)], preparation: null, signed: null, observation: null };
       await persistOperationSnapshot(session, { ...session.snapshot, revision: session.snapshot.revision + 1, operations: [...session.snapshot.operations, row] });
       return operationSummary(operationRow(session, reference));
@@ -937,19 +964,20 @@ export class WalletWowSpendGate {
     return Object.freeze({ reference, committed });
   }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
-  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string> }>): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
+  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string> }>, controlled?: AdmittedSend): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
     const session = this.operationSession(admission);
     if (typeof request?.recipient !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,256}$/.test(request.recipient)
       || typeof request.amountAtomic !== 'string' || !(request.sweep ? /^(0|[1-9][0-9]{0,19})$/ : /^[1-9][0-9]{0,19}$/).test(request.amountAtomic)
       || BigInt(request.amountAtomic) > 0xffff_ffff_ffff_ffffn || typeof request.sweep !== 'boolean'
       || !(request.excludedKeyImages instanceof Set) || [...request.excludedKeyImages].some(value => !/^[0-9a-f]{64}$/.test(value))) return fail('ordinary_request_scope');
+    if (controlled) assertControlledWow(session, controlled, request.recipient, request.amountAtomic, request.sweep);
     if (session.busy) return fail('ordinary_operation_unresolved');
     assertNoUnresolvedOrdinary(session);
     const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
     session.current();
     if (session.busy) return fail('ordinary_operation_unresolved');
     assertNoUnresolvedOrdinary(session);
-    const reserved = this.reserveOrdinary(admission, plan);
+    const reserved = this.reserveOrdinary(admission, plan, controlled);
     return Object.freeze({ reference: reserved.reference, summary: await reserved.committed, amountAtomic: plan.recipient.amount });
   }
   resumeOrdinary(admission: WowSpendAdmission, operationId32: string): Promise<WowSpendOperationRef> {
@@ -957,7 +985,8 @@ export class WalletWowSpendGate {
     if (typeof operationId32 !== 'string' || !/^[0-9a-f]{64}$/.test(operationId32)) return fail('operation_identity');
     return queueOperation(session, async () => {
       const original = session.snapshot.operations.find(row => row.id32 === operationId32);
-      if (!original || original.kind !== 'OrdinaryWow' || original.phase === 'ReleasedBeforePreparation') return fail('operation_missing');
+      if (!original || !['OrdinaryWow', 'ControlledWow'].includes(original.kind) || original.phase === 'ReleasedBeforePreparation') return fail('operation_missing');
+      if (original.kind === 'ControlledWow' && original.phase !== 'Signed') return fail('controlled_reference_required');
       const source = original.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1);
       if (source.url !== actual.url || source.dialect !== actual.dialect || source.backendIdentity32 !== actual.backendIdentity32 || original.authorityHistory.length >= 32)
         return fail('original_operation_route');
@@ -1016,12 +1045,45 @@ export class WalletWowSpendGate {
     return queueOperation(session, () => reconcileCachedSigned(session, reference));
   }
   prepareAndSignExact(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<WowSpendOperationSummary> {
-    const session = this.operationSession(admission); ordinaryOperationRow(session, reference);
-    return queueOperation(session, () => prepareSignOperation(session, reference));
+    const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);
+    if (row.kind === 'ControlledWow') {
+      const controlled = controlledRefs.get(reference);
+      if (!controlled) return fail('controlled_reference_required');
+      assertControlledWow(session, controlled, row.plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+    }
+    return queueOperation(session, () => {
+      if (row.kind === 'ControlledWow') {
+        const controlled = controlledRefs.get(reference)!;
+        assertControlledWow(session, controlled, row.plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+      }
+      return prepareSignOperation(session, reference);
+    });
   }
   broadcastSignedOnce(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
-    const session = this.operationSession(admission); ordinaryOperationRow(session, reference);
+    const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);
+    if (row.kind === 'ControlledWow') return fail('controlled_reference_required');
     return queueOperation(session, () => broadcastCachedSigned(session, reference));
+  }
+  broadcastControlledSignedOnce(admission: WowSpendAdmission, reference: WowSpendOperationRef, controlled: AdmittedSend): Promise<Readonly<{ outcome: Awaited<ReturnType<typeof submitControlled>>; broadcast: WowSignedBroadcastSummary }>> {
+    const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);
+    if (row.kind !== 'ControlledWow' || controlledRefs.get(reference) !== controlled) return fail('controlled_reference_required');
+    assertControlledWow(session, controlled, row.plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+    return queueOperation(session, async () => {
+      const saved = ordinaryOperationRow(session, reference);
+      if (saved.kind !== 'ControlledWow' || controlledRefs.get(reference) !== controlled || saved.phase !== 'Signed' || !saved.signed || !saved.preparation)
+        return fail('controlled_reference_required');
+      assertControlledWow(session, controlled, saved.plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
+      const statement = preparedSend(controlled, { asset: 'wow', walletFingerprint: session.wallet.fingerprint,
+        sourceAddress: session.wallet.addresses.wow, destination: saved.plan.recipient.address,
+        amountAtomic: saved.plan.recipient.amount, feeAtomic: saved.preparation.feeAtoms,
+        inputIds: saved.plan.inputs.map(input => input.keyImage32), signedWire: saved.signed.wireHex, txid: saved.signed.txid });
+      if (statement.wireSha256 !== saved.signed.wireDigest32) return fail('signed_binding');
+      const outcome = await submitControlled(controlled, statement, async () => {
+        const sent = await broadcastCachedSigned(session, reference);
+        return sent.state === 'submitted';
+      });
+      return Object.freeze({ outcome, broadcast: signedBroadcastSummary(operationRow(session, reference)) });
+    });
   }
   reconcileSignedAttempt(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
     const session = this.operationSession(admission); ordinaryOperationRow(session, reference);

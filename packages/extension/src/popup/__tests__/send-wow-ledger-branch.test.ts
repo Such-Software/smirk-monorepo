@@ -14,10 +14,11 @@ async function sendBranch(mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unk
   const gate = { async enter() { events.push('enter'); return admission; }, async reserveOrdinaryWalletSend() { events.push('reserve'); return { reference: {}, amountAtomic: '42' }; },
     async prepareAndSignExact() { events.push('sign'); return { phase: 'Signed', feeAtoms: '7', txid32: 'tx' }; },
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },
+    async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
-  const send = new Function('WalletKeystore', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', body)(
+  const send = new Function('WalletKeystore', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', body)(
     { wowSpendGateFor: () => gate }, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
-    () => events.push('receipt'), Error);
+    () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }));
   return { send, events };
 }
 
@@ -44,9 +45,16 @@ test('unknown enrolled WOW outcome reconciles without replacement or legacy send
   assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'broadcast', 'reconcile', 'close']);
 });
 
-test('controlled enrolled WOW refuses before reserving or signing', async () => {
+test('controlled enrolled WOW uses the Core-owned durable checkpoint before a receipt', async () => {
   const f = await sendBranch('ledger');
   const result = await f.send({}, 'wow', 42n, 'WW', new Set(), false, undefined, {});
+  assert.equal(result.ok, true);
+  assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'controlled-broadcast', 'receipt', 'close']);
+});
+
+test('unknown controlled WOW outcome retains intent and skips a send receipt', async () => {
+  const f = await sendBranch('ledger', 'unknown');
+  const result = await f.send({}, 'wow', 42n, 'WW', new Set(), false, undefined, {});
   assert.equal(result.ok, false);
-  assert.deepEqual(f.events, ['enter', 'close']);
+  assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'controlled-broadcast', 'close']);
 });
