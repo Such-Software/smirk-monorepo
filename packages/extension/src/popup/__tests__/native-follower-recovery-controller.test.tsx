@@ -27,10 +27,10 @@ async function fixture(){
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
  let available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let portablePassword='synthetic-password',portableCanceled=false;
- let scope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
+ let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
  const historical={addresses:wallet.addresses,metadata:metadata(),validUntil:Math.floor(Date.now()/1000)+120,
-  assertCurrent(){if(!live)throw Error('Historical custody revoked');},
+  assertCurrent(){if(!live)throw Error('Historical custody revoked');portableScope?.assertCurrent();},
   prepare(action:string,frame?:Uint8Array){calls.push('historical-prepare-'+action);return {reference:{action,frame},preview:{wireDigest32:hash(21),localId:hash(22)}};},
   async execute(reference:any,password:string){calls.push('historical-execute-'+reference.action);assert.equal(password,'synthetic-password');await executing?.promise;
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
@@ -41,7 +41,7 @@ async function fixture(){
   currentPortableFollowerImportSource:()=>({selected:true}),
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;},
    async restorePortableFollowerRecovery(){calls.push('historical-import');return {async close(){calls.push('historical-import-close');}};},
-   async reopenPortableFollowerRecovery(){calls.push('historical-reopen');return historical;}},
+   async reopenPortableFollowerRecovery(_password:string,_archive:Uint8Array,actualScope:any){calls.push('historical-reopen');portableScope=actualScope;return historical;}},
   async promptOperationPassword(_label:string,verify:(password:string)=>Promise<void>){calls.push('historical-password');if(portableCanceled)throw Error('Password canceled');await verify(portablePassword);},
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
