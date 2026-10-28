@@ -9,6 +9,7 @@ import { dirname, resolve, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { grinCeremonyBuildOptions } from '../fixtures/grin-browser-builders';
 
 type Ref = { namespace: string; slateId: string };
 type Summary = { sessionRef: Ref; phase: string; amount: number; fee: number; armored: string; kernelExcessHex?: string };
@@ -30,8 +31,7 @@ function json(response: import('node:http').ServerResponse, value: unknown, stat
 test.beforeAll(async () => {
   // Refuse missing generated inputs before bundling or opening any browser.
   const wasm = await readFile(resolve(root, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'));
-  const bundled = await build({ absWorkingDir: root, entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-ceremony.ts')],
-    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', metafile: true });
+  const bundled = await build(grinCeremonyBuildOptions(root));
   const inputs = Object.keys(bundled.metafile!.inputs).map(path => resolve(root, path));
   if (inputs.some(path => /[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)
     && (!path.startsWith(root + sep) || /[/\\]packages[/\\](core|wasm)[/\\]src[/\\]/.test(path))))
@@ -48,7 +48,7 @@ test.beforeAll(async () => {
   if (process.env.GRIN_CEREMONY_EVIDENCE_DIR) {
     await mkdir(process.env.GRIN_CEREMONY_EVIDENCE_DIR, { recursive: true });
     await writeFile(resolve(process.env.GRIN_CEREMONY_EVIDENCE_DIR, 'browser-compiled-authority.json'), JSON.stringify({
-      compiledPackages: true, aliases: false, currentWorktree: root, inputs: packageInputs,
+      compiledPackages: true, aliases: false, privateNativeBinding: 'closed-app-loader', currentWorktree: root, inputs: packageInputs,
       bundleSha256: createHash('sha256').update(bundled.outputFiles[0]!.contents).digest('hex'),
       wasmSha256: createHash('sha256').update(wasm).digest('hex'),
     }, null, 2));

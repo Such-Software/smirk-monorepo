@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
+import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTINUITY_MODULE } from './native-swap-product-disabled-config';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
@@ -234,7 +235,7 @@ export function nativeSwapProductPlugin(): Plugin {
       throw new Error('Native product bindings contain an unadmitted import.');
     },
     load(id) {
-      if (id === '\0ready-backup-continuity-qualification') return 'export const configuration=Object.freeze({enabled:false});';
+      if (id === '\0ready-backup-continuity-qualification') return DISABLED_READY_BACKUP_CONTINUITY_MODULE;
       if (id === PRODUCT) {
         need(admitted, 'Native product was not admitted.');
         return { code: admitted.module.toString('utf8'), map: null };
@@ -245,7 +246,7 @@ export function nativeSwapProductPlugin(): Plugin {
           clientSource.check(); }
         return admitted
         ? `export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(clientSource!.sourceCommit40)},metadata:Object.freeze(${JSON.stringify(admitted.metadata)}),wasmUrl:import.meta.ROLLUP_FILE_URL_${wasmAsset}});export const loadProduct=()=>import(${JSON.stringify(PRODUCT)});`
-        : 'export const configuration=Object.freeze({enabled:false});export const loadProduct=()=>Promise.reject(new Error("Native swap product is disabled in this build."));';
+        : DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE;
       }
       return null;
     },

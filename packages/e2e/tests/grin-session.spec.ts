@@ -6,19 +6,13 @@ import { createServer, type Server } from 'node:http';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { grinSessionBuildOptions } from '../fixtures/grin-browser-builders';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 let server: Server, base: string;
 const broadcastProof = new Map<string, { digest: string; count: number }>();
 test.beforeAll(async () => {
-  const result = await build({ entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-session.ts')],
-    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
-    alias: {
-      '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
-      ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
-        .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
-    },
-  });
+  const result = await build(grinSessionBuildOptions(root));
   const bundle = result.outputFiles[0]!.text;
   server = createServer((request, response) => {
     if (request.method === 'POST' && request.url?.endsWith('/grin/broadcast')) {
