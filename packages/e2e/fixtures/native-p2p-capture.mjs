@@ -11,6 +11,10 @@ export function inspectNativeP2PFrame(binding) {
   const routes = [...document.querySelectorAll('[data-testid="native-swap-route"]')];
   if (routes.length !== 1 || !visible(routes[0])) return denied();
   const route = routes[0], revision = route.getAttribute('data-native-swap-revision');
+  const box = route.getBoundingClientRect(), width = window.innerWidth, height = window.innerHeight;
+  if (![box.left, box.right, box.top, box.bottom, box.width, box.height, width, height].every(Number.isFinite)
+      || width <= 0 || height <= 0 || box.right <= box.left || box.bottom <= box.top
+      || box.right <= 0 || box.bottom <= 0 || box.left >= width || box.top >= height) return denied();
   if (route.getAttribute('data-native-swap-case') !== binding.case32
       || route.getAttribute('data-native-swap-busy') !== 'false'
       || typeof revision !== 'string' || !/^(0|[1-9][0-9]{0,14})$/.test(revision)
