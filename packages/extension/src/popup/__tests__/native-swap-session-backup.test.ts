@@ -30,7 +30,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
- const readFirstNativeLeaderTerms=()=>null;
+ const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
  const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[]});const isActionPopup=()=>false;
  class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
  `;

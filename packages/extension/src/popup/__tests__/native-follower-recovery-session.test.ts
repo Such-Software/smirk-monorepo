@@ -19,6 +19,7 @@ async function fixture(){
  const context={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,document:{visibilityState:'visible',hasFocus:()=>true,addEventListener(){},removeEventListener(){}},window:{addEventListener(){},removeEventListener(){}},
   crypto,performance,api,chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>1,smirkBackendBinding:()=>binding,backendScope:()=>backend,BACKEND_CONFIG_KEY:'backend',
   storage:{subscribe:()=>()=>{}},walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(controller.signal.aborted)throw Error('Locked');},captureSessionSignal:()=>controller.signal,captureSessionGeneration:()=>1},
+  FIRST_ORIGINAL_LEADER_SURFACE:'browser',readFirstDesktopLeaderTerms:()=>null,
   isActionPopup:()=>false,readFirstNativeLeaderTerms:()=>null,readNativeSwapSourcePolicy:()=>({makerAuthoring:'unavailable',takerAuthoring:'unavailable',followerRecovery:allowed?'available':'unavailable',settlementPreparation:'unavailable',settlementActions:[]}),
   NativeFollowerRecoveryController:{async open(actual:any,archive:Uint8Array,actualScope:any){assert.equal(actual,wallet);scope=actualScope;bytes=archive;calls.push('open');await gate?.promise;return recovery;}},
   ProtocolOwnerRefusal:class extends Error{},NativeFollowerCoordinatorRefusal:class extends Error{},NativeMakerSettlementPolicyRefusal:class extends Error{},settlementBackendIdentity:()=> '0'.repeat(64),
