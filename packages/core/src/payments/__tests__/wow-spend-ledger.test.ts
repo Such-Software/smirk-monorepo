@@ -149,9 +149,9 @@ function syntheticAbsence() {
       } }; return tx;
     },
   };
-  const locks = { request: async (_name: string, options: { signal: AbortSignal }, callback: (lock: object) => Promise<void>) => {
-    if (options.signal.aborted) throw new DOMException('Revoked', 'AbortError');
-    held++; try { await callback({}); } finally { held--; }
+  const locks = { request: async <T>(_name: string, options: { signal?: AbortSignal }, callback: (lock: object) => Promise<T>) => {
+    if (options.signal?.aborted) throw new DOMException('Revoked', 'AbortError');
+    held++; try { return await callback({}); } finally { held--; }
   } };
   const idb = { open: () => {
     dbProbes++;
