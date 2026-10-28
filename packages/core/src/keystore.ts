@@ -1,3 +1,4 @@
+/// <reference path="./internal/native-first-leader-platform.d.ts" />
 import { currentFirstDesktopLeaderAdmission, firstDesktopLeaderRequiresLedger, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 import type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 import { currentFirstNativeLeaderAdmission, firstNativeLeaderRequiresLedger, FirstNativeLeaderRefusal, type FirstNativeLeaderAdmission } from './internal/native-first-leader-admission';

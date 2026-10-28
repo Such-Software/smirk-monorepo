@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { build } from 'esbuild';
+import { runtimeBundles } from './basicswap-browser-builders.mjs';
 import { chromium, firefox } from '@playwright/test';
 import { WebSocketServer } from 'ws';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -28,10 +28,7 @@ async function until(check, label) {
   }
   throw new Error(label + ' timed out.');
 }
-const [fixture, worker] = await Promise.all([
-  build({ entryPoints: [join(root, 'packages/e2e/fixtures/basicswap-runtime.ts')], bundle: true, write: false, format: 'iife', globalName: 'runtimeFixture', platform: 'browser' }),
-  build({ entryPoints: [join(root, 'packages/core/src/swaps/basicswap/worker-entry.ts')], bundle: true, write: false, format: 'esm', platform: 'browser' }),
-]);
+const { fixture, worker } = await runtimeBundles(root);
 const files = new Map([
   ['/', ['<script src="/fixture.js"></script>', 'text/html']],
   ['/fixture.js', [fixture.outputFiles[0].contents, 'text/javascript']],

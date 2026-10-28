@@ -6,6 +6,7 @@ import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { protocolVaultBuildOptions } from './basicswap-browser-builders.mjs';
 import { chromium, firefox } from '@playwright/test';
 import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 import { runCheck } from './basicswap-suite.mjs';
@@ -67,25 +68,7 @@ export async function artifacts(pkg) {
 }
 
 export async function bundle(pkg, admitted) {
-  const host = join(root, 'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
-  const driver = join(root, 'packages/e2e/fixtures/basicswap-protocol-vault-bridge.ts');
-  // One bundle means the generated Rust imports and the fixture share the same sealed registry.
-  const source = `import * as wasm from 'smirk-fixture-wasm-module';
-    import { createProtocolBridgeHost } from ${JSON.stringify(host)};
-    import { bind } from ${JSON.stringify(driver)};
-    globalThis.protocolVaultBridgeReady = (async () => {
-      const response = await fetch('/swap_core_bg.wasm', {cache:'no-store'});
-      if (!response.ok) throw new Error('Bridge WASM route unavailable.');
-      await wasm.default({module_or_path:await response.arrayBuffer()});
-      globalThis.protocolVaultBridge = bind(wasm, createProtocolBridgeHost);
-      return true;
-    })();`;
-  const result = await build({ stdin: { contents: source, loader: 'ts', resolveDir: root }, bundle: true,
-    write: false, format: 'esm', platform: 'browser', alias: { '@smirk/internal/protocol-bridge-host': host },
-    plugins: [{ name: 'admitted-wasm-bindings', setup(builder) {
-      builder.onResolve({ filter: /^smirk-fixture-wasm-module$/ }, () => ({ path: 'bindings', namespace: 'admitted' }));
-      builder.onLoad({ filter: /^bindings$/, namespace: 'admitted' }, () => ({ contents: admitted.js, loader: 'js', resolveDir: pkg }));
-    } }] });
+  const result = await build(await protocolVaultBuildOptions(root, pkg, admitted));
   // Recheck both inputs after bundling; no different generated module may be admitted silently.
   const after = await artifacts(pkg);
   assert.deepEqual(after.manifest, admitted.manifest, 'Bridge artifacts changed during bundling.');

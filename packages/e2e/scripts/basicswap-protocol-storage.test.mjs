@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { access, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { build } from 'esbuild';
+import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions } from './basicswap-browser-builders.mjs';
 import { admit, allowedRequest, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 test('runner requires both engines and refuses headed, partial and debug overrides', () => {
@@ -46,4 +51,52 @@ test('a hanging close has a finite refusal and preserves its uncertain profile',
     await assert.rejects(withProfile(engine, async () => {}, 10), /cleanup unknown.*deadline/);
     await access(path);
   } finally { if (path) await rm(path, { recursive: true, force: true }); }
+});
+
+const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+test('actual storage fixtures carry the keystore private platform type boundary', () => {
+  const options = { noEmit: true, strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const host = ts.createCompilerHost(options); host.getCurrentDirectory = () => root;
+  const program = ts.createProgram(['basicswap-protocol-storage.ts', 'basicswap-protocol-storage-worker.ts']
+    .map(file => resolve(root, 'packages/e2e/fixtures', file)), options, host);
+  const errors = ts.getPreEmitDiagnostics(program).filter(value => value.category === ts.DiagnosticCategory.Error)
+    .map(value => `${value.code}: ${ts.flattenDiagnosticMessageText(value.messageText, '\n')}`);
+  assert.deepEqual(errors, []);
+});
+
+function assertClosedNativeBinding(result) {
+  const inputs = Object.keys(result.metafile.inputs);
+  assert.ok(inputs.some(path => path.endsWith('/native-swap-product-loader.ts')));
+  assert.ok(inputs.some(path => path.endsWith(':native-product-disabled')));
+  assert.ok(Object.values(result.metafile.outputs).every(output =>
+    output.imports.every(entry => !entry.path.startsWith('@smirk/internal/'))));
+}
+
+test('actual protocol storage bundles retain the closed app loader and worker', async () => {
+  const bundles = await protocolStorageBundles(root);
+  assertClosedNativeBinding(bundles.get('/fixture.js'));
+  assert.ok(bundles.get('/worker.js').outputFiles[0].contents.byteLength > 0);
+});
+
+test('actual runtime bundles retain the closed app loader and worker', async () => {
+  const result = await runtimeBundles(root);
+  assertClosedNativeBinding(result.fixture);
+  assert.ok(result.worker.outputFiles[0].contents.byteLength > 0);
+});
+
+test('actual vault builder keeps the explicit fixture Rust binding on the same host', async () => {
+  const js = `export {createProtocolBridgeHost as fixtureHost} from '@smirk/internal/protocol-bridge-host';
+    export default async function initialize() {}`;
+  const options = await protocolVaultBuildOptions(root, root, { js });
+  const result = await build(options);
+  assertClosedNativeBinding(result);
+  const fixture = result.metafile.inputs['admitted:bindings'];
+  assert.ok(fixture.imports.some(entry => entry.path.endsWith('packages/core/src/swaps/basicswap/protocol-bridge-host.ts')));
+});
+
+test('actual vault builder rejects an unadmitted private owner import', async () => {
+  const js = `export * from '@smirk/internal/protocol-owner'; export default async function initialize() {}`;
+  const options = await protocolVaultBuildOptions(root, root, { js });
+  await assert.rejects(build({ ...options, logLevel: 'silent' }));
 });

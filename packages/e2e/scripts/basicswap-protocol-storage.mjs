@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { protocolStorageBundles } from './basicswap-browser-builders.mjs';
 import { chromium, firefox } from '@playwright/test';
 import { runCheck } from './basicswap-suite.mjs';
 
@@ -62,15 +62,9 @@ export async function withProfile(engine, work, cleanupMs = 5000) {
 }
 
 async function serve() {
-  const bundles = new Map();
-  for (const [url, file, format, globalName] of [
-    ['/fixture.js', 'basicswap-protocol-storage.ts', 'iife', 'protocolStorageFixture'],
-    ['/worker.js', 'basicswap-protocol-storage-worker.ts', 'esm', undefined],
-  ]) {
-    const result = await build({ entryPoints: [fileURLToPath(new URL(`../fixtures/${file}`, import.meta.url))],
-      bundle: true, write: false, format, globalName, platform: 'browser' });
-    bundles.set(url, result.outputFiles[0].contents);
-  }
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const bundles = new Map([...(await protocolStorageBundles(root))]
+    .map(([url, result]) => [url, result.outputFiles[0].contents]));
   const server = createServer((request, response) => {
     const content = request.url === '/' ? '<script src="/fixture.js"></script>' : bundles.get(request.url);
     if (request.method !== 'GET' || content === undefined) { response.writeHead(404); response.end(); return; }
