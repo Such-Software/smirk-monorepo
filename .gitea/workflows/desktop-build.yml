@@ -466,6 +466,13 @@ jobs:
       # This pass runs first and with --no-sign, so it never touches the shared
       # signing queue. The signed pass follows and reuses the compiled objects,
       # so the second build is mostly re-bundling.
+      - name: Test Windows encrypted backup ownership
+        if: matrix.os_label == 'windows'
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
+            --no-default-features --features native-ready-backup-file --lib native_ready_backup
+
       - name: Build unsigned Windows artifacts
         if: matrix.os_label == 'windows'
         shell: bash

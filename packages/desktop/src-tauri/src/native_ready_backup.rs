@@ -139,12 +139,12 @@ async fn save_readback(
     state: tauri::State<'_, Owner>,
 ) -> Result<tauri::ipc::Response> {
     caller(&webview)?;
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (request, state);
         Err(fail("platform-unavailable"))
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         use std::str::FromStr;
         use tauri_plugin_dialog::DialogExt;
@@ -211,7 +211,7 @@ async fn save_readback(
                         }
                         Ok(())
                     };
-                    unix::save(&path, &bytes, &current)
+                    file_io::save(&path, &bytes, &current)
                 })
                 .await
                 .map_err(|_| fail("file-terminal-unknown"))??;
@@ -247,6 +247,14 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .invoke_handler(tauri::generate_handler![save_readback, cancel_readback])
         .build()
 }
+
+#[cfg(unix)]
+use unix as file_io;
+#[cfg(windows)]
+#[path = "native_ready_backup_windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows as file_io;
 
 #[cfg(unix)]
 mod unix {

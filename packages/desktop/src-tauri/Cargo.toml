@@ -17,7 +17,7 @@ default-run = "smirk-desktop"
 [features]
 default = []
 # Purpose-only native encrypted backup save/readback; no default installation.
-native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures"]
+native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures", "dep:windows-sys"]
 # Independent opt-ins. Building the offline enrollment tool does not enable IPC.
 local-swap-native = ["dep:basicswap-desktop-engine", "dep:hex", "dep:sha2", "dep:zeroize", "dep:security-framework"]
 local-swap-engine = ["local-swap-native", "dep:futures", "dep:cc"]
@@ -67,6 +67,10 @@ rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 tauri-plugin-dialog = { version = "=2.7.3", default-features = false, features = ["gtk3"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-dialog = { version = "=2.7.3", default-features = false, optional = true }
+windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "=3.7.0", optional = true }

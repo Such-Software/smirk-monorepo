@@ -57,7 +57,7 @@ fn main() {
     }
     #[cfg(feature = "native-ready-backup-file")]
     {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             builder = builder.plugin(tauri_plugin_dialog::init());
         }
