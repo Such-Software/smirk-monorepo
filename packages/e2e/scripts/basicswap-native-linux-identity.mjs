@@ -8,7 +8,7 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 const require=createRequire(import.meta.url),{chromium}=require('@playwright/test');
 const root=resolve(new URL('../../../',import.meta.url).pathname);
-const base='/home/jw/Build/smirk-first-native-r6-case-20261027',extension=join(base,'prepared/extension'),profile=join(base,'identity-profile-r1'),output=join(base,'identity-probe-r1.json');
+const base='/home/jw/Build/smirk-first-native-r6-case-20261027',extension=join(base,'prepared/extension'),profile=join(base,'identity-profile-r2'),output=join(base,'identity-probe-r2.json');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const pause=()=>new Promise(yes=>setTimeout(yes,20));
 async function absent(path){try{await lstat(path);throw Error('Identity probe output is occupied');}catch(error){if(error.code!=='ENOENT')throw error;}}
@@ -26,7 +26,7 @@ let proxyRequests=0,blockedRequests=0,context,browserPid,identity,sandbox,primar
 const proxy=createServer((_req,res)=>{proxyRequests++;res.writeHead(502);res.end();});proxy.on('connect',(_req,socket)=>{proxyRequests++;socket.destroy();});
 await new Promise((yes,no)=>{proxy.once('error',no);proxy.listen(0,'127.0.0.1',yes);});await mkdir(profile,{mode:0o700});
 try{
- context=await chromium.launchPersistentContext(profile,{timeout:15000,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--disable-extensions'],args:[
+ context=await chromium.launchPersistentContext(profile,{executablePath:executable,timeout:15000,headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--disable-extensions'],args:[
   '--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check',
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--proxy-server=http://127.0.0.1:'+proxy.address().port,'--proxy-bypass-list=<-loopback>',
   '--disable-extensions-except='+extension,'--load-extension='+extension
