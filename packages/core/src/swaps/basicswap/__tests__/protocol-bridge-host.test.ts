@@ -574,7 +574,7 @@ test('synthetic leader host claim requires an actual settlement owner before cre
 });
 
 /** Actual association bodies with isolated private registries; this models no native/MV3 provenance. */
-async function firstHostAssociationModel(){
+async function firstHostAssociationModel(releases:readonly object[]=[]){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const names=['bindFirstNativeLeaderOriginal','assertFirstNativeLeaderOriginal','claimFirstNativeLeaderHost','assertInitialFundingRelease'];
  const bodies=names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');});
@@ -584,7 +584,7 @@ async function firstHostAssociationModel(){
  const signal=new AbortController(),wallet={fingerprint:publicHash(1)},parent={admission:{signal:signal.signal,assertCurrent(){if(signal.signal.aborted)throw undefined;}},supervisor:{checkLive(){}},grant:{},namespace:new Uint8Array(32).fill(3),deadline:2000000000n,committedDigest:bytes(),readbackDigest:bytes(),stopped:false},host={},enrollment={},hosts=new WeakMap([[host,parent]]),settlements=new WeakMap(),originals=new WeakMap(),cases=new WeakMap();
  let installs=0,claims=0,spent:object|undefined,current=true;
  const guard=()=>{if(!current)throw undefined;return policy;};
- const values={sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),owner:(value:object)=>{const result=hosts.get(value);if(!result)throw new ProtocolStoreError('ConfirmedNotWritten',0n,'arguments','NotSubmitted');return result;},settlementOwner:(value:object)=>{const result=settlements.get(value);if(!result)throw Error('unowned');return result;},refused:()=>new ProtocolStoreError('ConfirmedNotWritten',0n,'arguments','NotSubmitted'),WalletKeystore:{assertFirstNativeLeaderEnrollment:(ref:object,w:object)=>{assert.equal(ref,enrollment);assert.equal(w,wallet);return guard();},bindFirstNativeLeaderOriginal(){installs++;},claimFirstNativeLeaderHost(){claims++;},assertFirstNativeLeaderHost:guard,consumeFirstNativeLeaderFunding(_ref:unknown,_w:unknown,_parent:unknown,_host:unknown,attempt:object){if(spent)throw Error('already spent');spent=attempt;},assertFirstNativeLeaderFunding(_ref:unknown,_w:unknown,_parent:unknown,_host:unknown,attempt:object){assert.equal(spent,attempt);}},firstNativeLeaderOriginals:originals,firstNativeLeaderHosts:cases,syntheticLeaderHosts:new WeakMap(),currentFirstNativeLeaderAdmission:guard,settlementObject,settlementHash,validateSettlementPolicy,validateRecoveryDescriptor:JSON.parse,nativeLeaderApprovalCommitment,assertFirstNativeLeaderPlan,sha256,concatBytes,hexToBytes,bytesToHex,canonicalJson:JSON.stringify,api:{getBaseUrl:()=>policy.backend.url,getWalletApiStyle:()=>policy.backend.dialect},readyBackupFilePlatform:()=> 'browser',initialFundingReleases:[],initialFundingReleaseDenials:new WeakSet()};
+ const values={sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),owner:(value:object)=>{const result=hosts.get(value);if(!result)throw new ProtocolStoreError('ConfirmedNotWritten',0n,'arguments','NotSubmitted');return result;},settlementOwner:(value:object)=>{const result=settlements.get(value);if(!result)throw Error('unowned');return result;},refused:()=>new ProtocolStoreError('ConfirmedNotWritten',0n,'arguments','NotSubmitted'),WalletKeystore:{assertFirstNativeLeaderEnrollment:(ref:object,w:object)=>{assert.equal(ref,enrollment);assert.equal(w,wallet);return guard();},bindFirstNativeLeaderOriginal(){installs++;},claimFirstNativeLeaderHost(){claims++;},assertFirstNativeLeaderHost:guard,consumeFirstNativeLeaderFunding(_ref:unknown,_w:unknown,_parent:unknown,_host:unknown,attempt:object){if(spent)throw Error('already spent');spent=attempt;},assertFirstNativeLeaderFunding(_ref:unknown,_w:unknown,_parent:unknown,_host:unknown,attempt:object){assert.equal(spent,attempt);}},firstNativeLeaderOriginals:originals,firstNativeLeaderHosts:cases,syntheticLeaderHosts:new WeakMap(),currentFirstNativeLeaderAdmission:guard,settlementObject,settlementHash,validateSettlementPolicy,validateRecoveryDescriptor:JSON.parse,nativeLeaderApprovalCommitment,assertFirstNativeLeaderPlan,sha256,concatBytes,hexToBytes,bytesToHex,canonicalJson:JSON.stringify,api:{getBaseUrl:()=>policy.backend.url,getWalletApiStyle:()=>policy.backend.dialect},readyBackupFilePlatform:()=> 'browser',initialFundingReleases:releases,initialFundingReleaseDenials:new WeakSet()};
  const api=new Function(...Object.keys(values),compiled+`;return {${names.join(',')}};`)(...Object.values(values));
  const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),new Uint8Array([1])))),descriptor={schema:1,kdfVersion:1,codec:'owned-offer-v2',network:'mainnet',role:'leader',direction:'ltc-for-wow',walletScope32:scope,approvalID32:publicHash(2),approvalCommitment32:nativeLeaderApprovalCommitment(scope,publicHash(2),policy.proposal),backendIdentity32:policy.backend.identity32,storeNamespace32:bytesToHex(parent.namespace)};
  return{api,host,parent,wallet,enrollment,policy,descriptor,source:policy.source,originals,cases,signal,get installs(){return installs;},get claims(){return claims;},get spent(){return spent;},invalidate(){current=false;},descendant(otherParent=parent){const h={},data=publicBackupData(),state={wallet,completed:false,original:{leader:{parent:otherParent,approval:hexToBytes(descriptor.approvalCommitment32),trade:{wallet}},createdPlan:{amountAtoms:'101000',feeAtoms:'100',feeRate:1},reservation:{}},descriptor:{...data.descriptor,backendIdentity32:policy.backend.identity32,policyJson:JSON.stringify({...JSON.parse(data.descriptor.policyJson),wowMaxFee:'100'}),recoveryDescriptorJson:JSON.stringify({ownerDescriptorJson:JSON.stringify(descriptor)})},relayUrls:policy.relayUrls};settlements.set(h,state);return{host:h,state};}};
@@ -600,6 +600,22 @@ test('real-case original association requires private initialized parent exact d
  const saved={state:own.state,facts:{host:own.host,schema:1,file:{flow:{}},stamp:{source:f.source,sourceDigest:publicHash(10)}}};
  assert.throws(()=>f.api.assertInitialFundingRelease(saved));assert.equal(f.spent,saved);assert.throws(()=>f.api.assertInitialFundingRelease(saved));assert.equal(f.spent,saved);
  assert.throws(()=>f.api.assertInitialFundingRelease({...saved}));f.invalidate();assert.throws(()=>f.api.assertFirstNativeLeaderOriginal(f.host,f.enrollment,f.wallet));
+});
+
+test('a matching release row still requires the exact original case and rejects copied continuity',async()=>{
+ const algorithm='BasicSwap/LTC-WOW/leader-settlement/v1',sourceDigest32=publicHash(10);
+ for(const surface of ['browser','desktop']) {
+  const f=await firstHostAssociationModel([{schema:1,algorithm,sourceDigest32,surface}]);
+  f.api.bindFirstNativeLeaderOriginal(f.host,f.enrollment,f.wallet,f.descriptor,f.source);
+  const own=f.descendant();f.api.claimFirstNativeLeaderHost(own.host,f.enrollment);
+  const saved={state:own.state,facts:{host:own.host,schema:1,file:{flow:{}},stamp:{source:f.source,sourceDigest:sourceDigest32}}};
+  if(surface==='desktop')assert.throws(()=>f.api.assertInitialFundingRelease(saved));
+  else {
+   f.api.assertInitialFundingRelease(saved);f.api.assertInitialFundingRelease(saved);
+   assert.equal(f.spent,saved);assert.throws(()=>f.api.assertInitialFundingRelease({...saved}));
+   f.cases.delete(own.state);assert.throws(()=>f.api.assertInitialFundingRelease(saved));
+  }
+ }
 });
 
 test('active follower child retains the actual long original cutoff, readback and revocation',async()=>{

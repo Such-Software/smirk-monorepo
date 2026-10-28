@@ -543,11 +543,12 @@ export async function continueFirstNativeLeaderFunded(ref){
  need(state.saved.policy.backend.dialect==='namespaced','policy-unavailable');
  state.fundedClaimed=true;
  try{
-  await continueFirstNativeLeaderReady(ref);need(state.readyCompleted&&!state.closed&&!state.failed&&cases.get(ref)===state,'canceled');
+  const ready=await continueFirstNativeLeaderReady(ref);need(state.readyCompleted&&!state.closed&&!state.failed&&cases.get(ref)===state,'canceled');
   // Routing is opened only for this claimed exact case after the original encrypted file is verified.
   state.saved.fundedSelected=true;
   let monitor;
   return Object.freeze({
+   readyEvidence:()=>{need(!state.closed&&!state.failed&&cases.get(ref)===state,'canceled');return ready;},
    fundLock:()=>trustedEconomicAction(state,'fund'),retryFundingIntent:()=>trustedEconomicAction(state,'retry-funding'),
    publishMsg4:(retry=false)=>trustedEconomicAction(state,retry?'retry-msg4':'publish-msg4'),
    observeWowDeposit:transaction=>{need(hex(transaction),'arguments');return trustedEconomicAction(state,'observe-wow',transaction);},
