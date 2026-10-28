@@ -2367,9 +2367,10 @@ export class WalletKeystore {
 
   /** Decrypt the on-disk keystore and cache the result in memory. */
   async unlock(password: string): Promise<UnlockedWallet> {
+    const generation = this.lockGeneration;
     if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
       return followerBackupFail('follower_recovery_only');
-    const generation = this.lockGeneration;
+    if (generation !== this.lockGeneration) throw new WalletLockedError();
     const keystore = await this.loadKeystore();
     if (!keystore) {
       throw new Error('No wallet to unlock — create one first.');
