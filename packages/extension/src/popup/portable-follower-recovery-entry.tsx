@@ -36,7 +36,8 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
  const close=async()=>{epoch.current++;abort.current?.abort();abort.current=null;
   const active=owner.current;owner.current=null;setBusy(true);
   const done=Promise.allSettled([retirement.current,opening.current??Promise.resolve(),active?.close()??Promise.resolve()]).then(results=>{
-   if(results.some(result=>result.status==='rejected'))throw Error('Recovery retirement is unknown.');
+   const failures=results.flatMap(result=>result.status==='rejected'?[result.reason]:[]);
+   if(failures.length)throw new AggregateError(failures,'Recovery retirement did not settle. Keep this window open.');
   });retirement.current=done;
   try{await done;if(mounted.current){setView(null);setError('');}}catch(failure){if(mounted.current)setError(String(failure));throw failure;}
   finally{if(mounted.current)setBusy(false);}
@@ -46,7 +47,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
    ||api.getWalletApiStyle()!==route.style||api.getBackendGeneration()!==route.generation)throw Error('The recovery owner or selected backend changed.');
  };
  const open=async(file:File)=>{
-  if(!available||!ready||!selected||busy||owner.current||!(file instanceof File)||file.size<52||file.size>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES){setError('Recovery file or selected backend is unavailable.');return;}
+  if(!available||!ready||!selected||busy||owner.current||opening.current||!(file instanceof File)||file.size<52||file.size>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES){setError('Recovery file or selected backend is unavailable.');return;}
   const secret=password.current?.value??'';if(password.current)password.current.value='';
   if(!secret){setError('Enter the encrypted recovery file password.');return;}
   setBusy(true);setError('');const token=++epoch.current,signalOwner=new AbortController();abort.current=signalOwner;
@@ -62,7 +63,14 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
    });
    current(token,signalOwner.signal,route);owner.current=controller;setView(controller.view());
    controller.subscribe(next=>{if(mounted.current&&owner.current===controller)setView(next);});
-  }catch(failure){if(controller)await controller.close().catch(()=>{});if(mounted.current&&token===epoch.current)setError(failure instanceof Error?failure.message:'Recovery opening refused.');}
+  }catch(failure){
+   let cleanupFailed=false,cleanup:unknown;
+   if(controller)try{await controller.close();}catch(error){cleanupFailed=true;cleanup=error;}
+   const unknown=cleanupFailed?new AggregateError([failure,cleanup],'Recovery opening cleanup failed. Keep this window open.')
+    :failure instanceof AggregateError?failure:null;
+   if(mounted.current&&token===epoch.current)setError(unknown?unknown.message:failure instanceof Error?failure.message:'Recovery opening refused.');
+   if(unknown)throw unknown;
+  }
   finally{bytes?.fill(0);if(mounted.current&&token===epoch.current)setBusy(false);}
  };
  const act=(action:FollowerEconomicAction,digest32?:string)=>{const active=owner.current;if(!active)return;
@@ -94,7 +102,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
    catch(failure){setRelays([]);setError(failure instanceof Error?failure.message:'Relay selection refused.');}
   }}/></label>}
   <NativeFollowerRecoveryPanel available={available} ready={ready&&selected} busy={busy} activeSession={false} entryMode="portable" view={view} relays={relays}
-   onOpen={file=>{const pending=open(file),terminal=pending.then(()=>{},()=>{});opening.current=terminal;void terminal.then(()=>{if(opening.current===terminal)opening.current=null;});}} onAction={act} onMessage={text=>{try{owner.current?.addMessage(text);}catch(failure){setError(String(failure));}}}
+   onOpen={file=>{const pending=open(file);opening.current=pending;void pending.then(()=>{if(opening.current===pending)opening.current=null;},()=>{});}} onAction={act} onMessage={text=>{try{owner.current?.addMessage(text);}catch(failure){setError(String(failure));}}}
    onScan={()=>{try{owner.current?.scanMessages(relays);}catch(failure){setError(String(failure));}}} onResume={()=>{try{owner.current?.resumeForeground();}catch(failure){setError(String(failure));}}} onClose={()=>{void close().catch(()=>{});}}/>
  </main>;
 }
