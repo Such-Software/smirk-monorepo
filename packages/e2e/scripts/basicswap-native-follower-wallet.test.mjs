@@ -4,7 +4,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES,admitEncryptedBackupSize} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES,admitEncryptedBackupSize,exerciseNativeErrorRetirement,NATIVE_ERROR_CASES} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -302,4 +302,23 @@ test('saved v2 archives use the source-owned product capacity instead of the old
  const {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:limit}=await import('../../core/src/swaps/basicswap/settlement-backup-format.ts');
  assert.doesNotThrow(()=>admitEncryptedBackupSize(8*1024*1024+1));assert.equal(admitEncryptedBackupSize(limit),limit);
  for(const value of [limit+1,39,NaN,Infinity,1.5,-1])assert.throws(()=>admitEncryptedBackupSize(value));
+});
+
+
+test('native-error-only workload uses the exact bad-release path and forbids redemption POSTs',async()=>{
+ const state={claimPosts:0,wowSweepPosts:0,fundingPosts:1,wowPosts:1},calls=[],cipher={rows:['PUBLIC_CIPHERTEXT_DIGEST']};
+ const perform=async(_page,name,args)=>{calls.push(name);if(name==='followerRejectBadRelease'){assert.deepEqual(args,[1,2]);return {refused:true};}if(name==='protocolCiphertextFacts')return cipher;if(name==='nativeErrorFacts')return {calls:1,refusals:1};return {installed:true};};
+ const result=await exerciseNativeErrorRetirement(perform,{},[1,2],state);assert.equal(result.stoppedBeforeRedemption,true);assert.ok(calls.includes('followerRejectBadRelease'));assert.ok(!calls.some(name=>['followerClaim','leaderRedeem','coldDispatchClaim','portableApproveAction'].includes(name)));
+ await assert.rejects(exerciseNativeErrorRetirement(async(...args)=>{const value=await perform(...args);if(args[1]==='followerRejectBadRelease')state.claimPosts++;return value;},{},[1,2],state));
+ assert.ok(NATIVE_ERROR_CASES.includes('follower-native-error-retirement'));
+});
+
+test('native failure observation preserves actual receiver, arguments and falsy rejection',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=new Set(['observeNativeErrorResult','observedNativeErrorCall','nativeErrorFacts']);
+ const body=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&names.has(node.name?.text)).map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
+ const js=ts.transpileModule('let nativeErrorObservationInstalled=true,nativeErrorCalls=0,nativeErrorRefusals=0,nativeErrorCaught=false,nativeErrorPrimary;'+body+';return {call:observedNativeErrorCall,facts:nativeErrorFacts}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const fixture=new Function('check',js)(value=>assert.ok(value)),receiver={},argument={public:true};let observedThis,observedArg;
+ const failed=function(value){observedThis=this;observedArg=value;throw null;};let caught=false;
+ try{fixture.call(failed,receiver,[argument]);}catch(error){caught=true;assert.equal(error,null);}assert.equal(caught,true);assert.equal(observedThis===receiver,true);assert.equal(observedArg===argument,true);
+ await assert.rejects(fixture.call(()=>Promise.reject(0),receiver,[]),value=>value===0);const facts=fixture.facts();assert.equal(facts.calls,2);assert.equal(facts.refusals,2);assert.ok(!JSON.stringify(facts).includes('public'));
 });

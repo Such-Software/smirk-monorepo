@@ -16,6 +16,7 @@ export const ARTIFACT_PINS=Object.freeze({productJavaScript:'a604bf8951264b90c77
 export function assertArtifactPins(observed){for(const [name,digest]of Object.entries(ARTIFACT_PINS))assert.equal(observed[name],digest,'Fixed artifact digest differs');}
 export function admitEncryptedBackupSize(bytes){assert.ok(Number.isSafeInteger(bytes)&&bytes>=40&&bytes<=MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,'Encrypted backup exceeds the source-owned product bounds');return bytes;}
 export const ECONOMIC_CASES=Object.freeze(['follower-economic-live','follower-economic-cold']);
+export const NATIVE_ERROR_CASES=Object.freeze(['follower-native-error-retirement']);
 export const PORTABLE_CASES=Object.freeze(['follower-economic-portable']);
 export const COLD_CASES=Object.freeze(['follower-economic-cold']);
 export const CASES=Object.freeze(['follower-c1-submitted','follower-c1-unknown','follower-watch-cancel']);
@@ -66,6 +67,16 @@ export function admit(args,env=process.env){
 export function allowedRequest(value,origin){try{const base=new URL(origin),url=new URL(value);return base.protocol==='http:'&&base.hostname==='127.0.0.1'&&!base.username&&!base.password&&!base.search&&!base.hash&&url.origin===base.origin&&!url.username&&!url.password&&!url.search&&!url.hash&&[
  '/leader/','/follower/','/leader/fixture.js','/follower/fixture.js','/leader/swap_core_bg.wasm','/follower/native-product.wasm','/smirk_wasm_bg.wasm','/fixture/control',
  '/api/v1/capabilities','/api/v1/wallet/heights','/api/v1/wallet/utxo/utxos','/api/v1/wallet/utxo/balance','/api/v1/wallet/utxo/fee','/api/v1/wallet/utxo/ltc_evidence','/api/v1/wallet/utxo/broadcast','/api/v1/wallet/lws/wow_watch','/api/v1/wallet/lws/wow_evidence','/api/v1/wallet/lws/unspent_outs','/api/v1/wallet/lws/random_outs','/api/v1/wallet/lws/submit_tx'].includes(url.pathname)}catch{return false}}
+/** Existing real native bad-release path, then stop without redemption. */
+export async function exerciseNativeErrorRetirement(perform,page,msg5,state){
+ assert.equal(state.claimPosts,0);assert.equal(state.wowSweepPosts,0);const funding=state.fundingPosts,deposit=state.wowPosts;
+ await perform(page,'installNativeErrorObservation');const before=await perform(page,'protocolCiphertextFacts');
+ const rejected=await perform(page,'followerRejectBadRelease',msg5);assert.equal(rejected.refused,true);
+ const after=await perform(page,'protocolCiphertextFacts');assert.deepEqual(after,before,'Rejected release changed durable ciphertext');
+ const native=await perform(page,'nativeErrorFacts');assert.ok(native.calls>0&&native.refusals>0,'The real native error boundary was not reached');
+ assert.equal(state.claimPosts,0);assert.equal(state.wowSweepPosts,0);assert.equal(state.fundingPosts,funding);assert.equal(state.wowPosts,deposit);
+ return {actualNativeRejection:true,nativeCalls:native.calls,nativeRefusals:native.refusals,rejectedReleasePreservedCiphertext:true,stoppedBeforeRedemption:true,claimPosts:0,wowSweepPosts:0};
+}
 /** Only the three reviewed closed initializers may differ in a synthetic bundle. */
 export function activateFixtureSource(source,path,name){
  const ts=require('typescript'),allowed=new Map([['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]);
@@ -177,8 +188,8 @@ export async function prepare(options){
  native.check();return {native,art,bundles,closures,projections,client};
 }
 async function runQualification(args,env,cases){
- assert.ok(cases===CASES||cases===ECONOMIC_CASES||cases===COLD_CASES||cases===PORTABLE_CASES,'Fixed workload required');
- const portable=cases===PORTABLE_CASES,economic=cases===ECONOMIC_CASES||cases===COLD_CASES||portable;
+ assert.ok(cases===CASES||cases===ECONOMIC_CASES||cases===COLD_CASES||cases===PORTABLE_CASES||cases===NATIVE_ERROR_CASES,'Fixed workload required');
+ const nativeError=cases===NATIVE_ERROR_CASES,portable=cases===PORTABLE_CASES,economic=cases===ECONOMIC_CASES||cases===COLD_CASES||portable||nativeError;
  runnerObservation={schema:1,ok:false,stage:'admission',failure:null,cleanupFailures:0};
  const options=admit(args,env);assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=normal'],{cwd:ROOT,encoding:'utf8'}).trim(),'','Runtime requires a frozen clean canonical checkout');runnerObservation.stage='source-preparation';await mkdir(options.out,{mode:0o700});const report=(name,value)=>writeFile(join(options.out,name),JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600});
  let prepared;const {chromium}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer'),{bounded,withProfile}=await import('./basicswap-protocol-storage.mjs');
@@ -254,7 +265,8 @@ async function runQualification(args,env,cases){
       const observed=await perform(l,'leaderExactWowSource',depositWire);assert.equal(observed.transaction32,before.rows[0].transaction32);
       const followerDeposit=await perform(f,'followerObserveDeposit');assert.equal(followerDeposit.metadata.signedDeposit.transaction32,observed.transaction32);
       await perform(l,'leaderObserveDeposit',observed.transaction32);await perform(l,'leaderExactWowSource',depositWire);await perform(l,'leaderRelease');const msg5=publicWire(state.events.at(-1));
-      state.allowClaim=true;let claim;
+      state.allowClaim=true;
+      if(nativeError){result={...result,...await exerciseNativeErrorRetirement(perform,f,msg5,state)};}else{let claim;
       if(mode==='follower-economic-portable'){
        const portableFile=await savedFile(f,directory,'portable-v2.encrypted'),sourceFacts=await perform(f,'protocolCiphertextFacts');assert.equal(sourceFacts.rows.length,3);
        const retired=await perform(f,'retireRole');assert.equal(retired.closed,true);assert.ok(retired.nativeCloses>0&&retired.nativeFrees>0);await followerContext.close();
@@ -283,6 +295,7 @@ async function runQualification(args,env,cases){
       if(!portable)await perform(f,'rejectRepeatClaim',mode==='follower-economic-cold');assert.equal(state.claimPosts,1);
       await perform(l,'leaderClaimSource',Array.from(Buffer.from(state.claimWire,'hex')),depositWire);state.allowSweep=true;const redeemed=await perform(l,'leaderRedeem');assert.equal(state.wowSweepPosts,1);assert.equal(state.wowSweepDigests[0],redeemed.effect.digest32);await perform(l,'leaderRepeatSweep');assert.equal(state.wowSweepPosts,1);
       assert.equal(state.wowPosts,1);assert.equal(state.fundingPosts,1);result={...result,actualEconomicOwners:true,claimPosts:state.claimPosts,wowSweepPosts:state.wowSweepPosts,ltcClaimWireDigest32:effect.wireDigest32,wowSweepWireDigest32:state.wowSweepDigests[0],bothNativeRedemptionLegs:true};
+      }
      }
     }
     assert.equal(leader.blocked()+follower.blocked(),0);
@@ -297,9 +310,10 @@ async function runQualification(args,env,cases){
  await Promise.allSettled([...httpJobs]);if(httpCleanupFailed)cleanup.push(new Error('HTTP retirement unknown'));
  runnerObservation.cleanupFailures+=cleanup.length;
  try{prepared.native.check()}catch(error){if(!primaryCaught){primaryCaught=true;primary=error;runnerObservation.stage='source-after'}else runnerObservation.cleanupFailures++}
- await report('result.json',{schema:1,ok:!primaryCaught&&!cleanup.length,results,primaryCaught,cleanupFailures:cleanup.length,sourceArtifact:SOURCE,coldBoundary:results.some(row=>row.coldBoundary===true),economicSyntheticQualified:cases===ECONOMIC_CASES&&!primaryCaught&&!cleanup.length,portableSyntheticQualified:portable&&!primaryCaught&&!cleanup.length,settlementQualified:false,productionActivated:false,browserContextsRetired:contexts.size===0&&launches.size===0});
+ await report('result.json',{schema:1,ok:!primaryCaught&&!cleanup.length,results,primaryCaught,cleanupFailures:cleanup.length,sourceArtifact:SOURCE,coldBoundary:results.some(row=>row.coldBoundary===true),economicSyntheticQualified:cases===ECONOMIC_CASES&&!primaryCaught&&!cleanup.length,portableSyntheticQualified:portable&&!primaryCaught&&!cleanup.length,nativeErrorRetirementQualified:nativeError&&!primaryCaught&&!cleanup.length,settlementQualified:false,productionActivated:false,browserContextsRetired:contexts.size===0&&launches.size===0});
  if(primaryCaught||cleanup.length)throw Error('Fixed follower qualification refused');
 }
+export async function runNativeErrorQualification(args=process.argv.slice(2),env=process.env){return runQualification(args,env,NATIVE_ERROR_CASES);}
 export async function runPortableQualification(args=process.argv.slice(2),env=process.env){return runQualification(args,env,PORTABLE_CASES);}
 export async function runColdQualification(args=process.argv.slice(2),env=process.env){return runQualification(args,env,COLD_CASES);}
 export async function main(args=process.argv.slice(2),env=process.env){return runQualification(args,env,CASES);}

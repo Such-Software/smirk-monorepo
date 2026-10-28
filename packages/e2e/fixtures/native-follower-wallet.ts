@@ -292,3 +292,26 @@ export function observeCapturePhase(label:string){
  const record=(globalThis as unknown as {_recordFollowerCaptureStage?:(label:string)=>Promise<void>})._recordFollowerCaptureStage;
  if(record)void record(label).catch(()=>{});
 }
+
+let nativeErrorObservationInstalled=false,nativeErrorCalls=0,nativeErrorRefusals=0,nativeErrorCaught=false,nativeErrorPrimary:unknown;
+function observeNativeErrorResult(value:unknown){
+ if(typeof value!=='string')return;
+ try{const row=JSON.parse(value);if(row&&typeof row==='object'&&Object.hasOwn(row,'kind')&&['Refused','OutcomeUnknown'].includes(row.kind))nativeErrorRefusals++;}catch{}
+}
+/** Preserve receiver, arguments, result and even a falsy thrown value. */
+function observedNativeErrorCall(original:Function,receiver:unknown,args:unknown[]){
+ nativeErrorCalls++;
+ const failed=(error:unknown):never=>{nativeErrorRefusals++;if(!nativeErrorCaught){nativeErrorCaught=true;nativeErrorPrimary=error;}throw error;};
+ try{const result=Reflect.apply(original,receiver,args);
+  if(result instanceof Promise)return result.then(value=>{observeNativeErrorResult(value);return value;},failed);
+  observeNativeErrorResult(result);return result;
+ }catch(error){return failed(error);}
+}
+export async function installNativeErrorObservation(){
+ check(role==='follower'&&!nativeErrorObservationInstalled&&!!follower,'native_error_observation_state');nativeErrorObservationInstalled=true;
+ const {loadProduct}=await import('@smirk/internal/native-swap-product-config'),native=await loadProduct();
+ const prototype=native.PlatformFollowerRecovery!.prototype as unknown as Record<string,unknown>;
+ for(const name of ['previewAction','prepareClaim']){const original=prototype[name];check(typeof original==='function','native_error_method_missing');prototype[name]=function(this:unknown,...args:unknown[]){return observedNativeErrorCall(original as Function,this,args);};}
+ return {installed:true};
+}
+export function nativeErrorFacts(){check(nativeErrorObservationInstalled,'native_error_observation_state');return {calls:nativeErrorCalls,refusals:nativeErrorRefusals};}
