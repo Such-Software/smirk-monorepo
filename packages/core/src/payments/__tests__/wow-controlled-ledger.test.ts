@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
-import { admitControlledSend, assertAdmittedSendOwner, preparedSend, submitControlled, type DurableSendSink } from '../send-broadcast-checkpoint';
+import { admitControlledSend, assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend, type DurableSendSink } from '../send-broadcast-checkpoint';
 import { WowLedgerRefusal, wowLedgerDigest } from '../wow-spend-ledger-record';
 
 const h = (value: string) => wowLedgerDigest(new TextEncoder().encode(value));
@@ -42,17 +42,54 @@ async function harness() {
   const session = { wallet, busy: false, poisoned: false, tasks: new Set<Promise<unknown>>(), admission: { async close() {} }, current() { if (changed) throw new WowLedgerRefusal('wallet_changed'); } };
   const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
   const controlledRefs = new WeakMap<object, unknown>([[ref, controlled]]);
+  const controlledClaims = new WeakMap<object, unknown>([[controlled, { session, reference: ref, state: 'reserved' }]]);
   const assertControlledWow = new Function('assertAdmittedSendOwner', 'api', 'fail', await sourcePart('assertControlledWow'))(
     assertAdmittedSendOwner, { getBaseUrl: () => 'https://fixture.invalid' }, fail);
+  const assertControlledReference = new Function('controlledClaims', 'controlledRefs', 'fail', await sourcePart('assertControlledReference'))(
+    controlledClaims, controlledRefs, fail);
   const queueOperation = new Function('WowLedgerRefusal', await sourcePart('queueOperation'))(WowLedgerRefusal);
   const summary = () => ({ state: row.signed.attempts.at(-1)?.state ?? 'unattempted', txid32: row.signed.txid });
-  const Probe = new Function('controlledRefs', 'ordinaryOperationRow', 'assertControlledWow', 'queueOperation', 'preparedSend', 'submitControlled',
+  const Probe = new Function('controlledRefs', 'ordinaryOperationRow', 'assertControlledWow', 'assertControlledReference', 'queueOperation', 'preparedSend', 'submitControlled',
     'broadcastCachedSigned', 'signedBroadcastSummary', 'operationRow', 'fail', await sourcePart('broadcastControlledSignedOnce', true))(
-      controlledRefs, () => row, assertControlledWow, queueOperation, preparedSend, submitControlled,
+      controlledRefs, () => row, assertControlledWow, assertControlledReference, queueOperation, preparedSend, submitControlled,
       async () => { events.push('broadcast'); row.signed.attempts.push({ state: outcome }); return summary(); }, summary, () => row, fail);
   const probe = new Probe(); probe.operationSession = () => session;
   return { events, sink, controlled, ref, row, probe, setPrepare(value: DurableSendSink['prepare']) { prepare = value; },
     setOutcome(value: 'submitted' | 'unknown') { outcome = value; }, refuseOutcome() { outcomeAck = false; }, change() { changed = true; } };
+}
+
+async function reservationHarness(controlled: AdmittedSend) {
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const session = { wallet: { fingerprint: controlled.context.walletFingerprint, addresses: { wow: controlled.context.sourceAddress } },
+    snapshot: { revision: 0, operations: [] as Array<{ id32: string; phase: string }> }, busy: false, current() {},
+    controlledBindings: new Map(), authority: () => ({}) };
+  const plan = { recipient: { address: controlled.context.destination, amount: controlled.context.requestedAmountAtomic }, inputs: [] };
+  const controlledClaims = new WeakMap<object, unknown>(), controlledRefs = new WeakMap<object, unknown>();
+  const controlledQueryPermit = Symbol('query'), events: string[] = [];
+  const assertControlledWow = new Function('assertAdmittedSendOwner', 'api', 'fail', await sourcePart('assertControlledWow'))(
+    assertAdmittedSendOwner, { getBaseUrl: () => controlled.context.backendUrl }, fail);
+  const assertControlledReference = new Function('controlledClaims', 'controlledRefs', 'fail', await sourcePart('assertControlledReference'))(
+    controlledClaims, controlledRefs, fail);
+  let id = 0;
+  const Reserve = new Function('controlledClaims', 'controlledRefs', 'controlledQueryPermit', 'assertAdmittedSendOwner', 'assertControlledWow',
+    'assertControlledReference', 'validateWowSpendPlan', 'WOW_LEDGER_MAX_OPERATIONS', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
+    'assertLocalOrdinaryOwnership', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest',
+    'persistOperationSnapshot', 'operationSummary', 'operationRow', 'fail', await sourcePart('reserveOrdinary', true))(
+      controlledClaims, controlledRefs, controlledQueryPermit, assertAdmittedSendOwner, assertControlledWow, assertControlledReference,
+      (value: unknown) => value, 64, () => true, () => {}, () => {}, () => h(`operation-${++id}`),
+      (_session: unknown, operation32: string) => Object.freeze({ type: 'wow-spend-operation', operation32 }),
+      (_session: unknown, work: () => Promise<unknown>) => Promise.resolve().then(work), async () => {}, () => h('plan'),
+      async (_session: unknown, next: typeof session.snapshot) => { events.push('reserved'); session.snapshot = next; },
+      (row: { phase: string }) => ({ phase: row.phase }),
+      (_session: unknown, reference: { operation32: string }) => session.snapshot.operations.find(row => row.id32 === reference.operation32), fail);
+  const reserve = new Reserve(); reserve.operationSession = () => session;
+  const Query = new Function('controlledClaims', 'controlledQueryPermit', 'assertControlledWow', 'queryOrdinaryPlan',
+    'assertNoUnresolvedOrdinary', 'fail', await sourcePart('reserveOrdinaryWalletSend', true))(
+      controlledClaims, controlledQueryPermit, assertControlledWow, async () => { events.push('query'); return plan; }, () => {}, fail);
+  const query = new Query(); query.operationSession = () => session; query.reserveOrdinary = reserve.reserveOrdinary.bind(reserve);
+  const request = { recipient: controlled.context.destination, amountAtomic: controlled.context.requestedAmountAtomic,
+    sweep: false, excludedKeyImages: new Set<string>() };
+  return { reserve, query, request, plan, events };
 }
 
 test('controlled WOW waits for durable prepare before the retained wire can broadcast', async () => {
@@ -103,6 +140,45 @@ test('controlled WOW cannot report success when the broadcast outcome is not dur
   const again = await f.probe.broadcastControlledSignedOnce({}, f.ref, f.controlled);
   assert.equal(again.outcome.ok, false);
   assert.equal(f.events.filter(event => event === 'broadcast').length, 1);
+});
+
+test('a submitted admission cannot query or reserve a second controlled WOW operation', async () => {
+  const f = await harness(), r = await reservationHarness(f.controlled);
+  await r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled);
+  assert.equal((await f.probe.broadcastControlledSignedOnce({}, f.ref, f.controlled)).outcome.ok, true);
+  await assert.rejects(r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled), error =>
+    error instanceof WowLedgerRefusal && error.cause === 'controlled_reference_required');
+  assert.throws(() => r.reserve.reserveOrdinary({}, r.plan, f.controlled), error =>
+    error instanceof WowLedgerRefusal && error.cause === 'controlled_reference_required');
+  assert.deepEqual(r.events, ['query', 'reserved']);
+});
+
+test('a refused durable prepare retains the admission claim before any second query', async () => {
+  const f = await harness(), r = await reservationHarness(f.controlled);
+  await r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled);
+  f.setPrepare(async statement => ({ status: 'fresh', admissionId: 'wrong', txid: statement.txid, wireSha256: statement.wireSha256 }));
+  assert.equal((await f.probe.broadcastControlledSignedOnce({}, f.ref, f.controlled)).outcome.ok, false);
+  await assert.rejects(r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled), error =>
+    error instanceof WowLedgerRefusal && error.cause === 'controlled_reference_required');
+  assert.throws(() => r.reserve.reserveOrdinary({}, r.plan, f.controlled), error =>
+    error instanceof WowLedgerRefusal && error.cause === 'controlled_reference_required');
+  assert.deepEqual(r.events, ['query', 'reserved']);
+});
+
+test('a second reference cannot reach controlled WOW signing with the claimed admission', async () => {
+  const f = await harness(), fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const session = {}, other = Object.freeze({ type: 'wow-spend-operation', operation32: h('other-operation') });
+  const controlledRefs = new WeakMap<object, unknown>([[f.ref, f.controlled], [other, f.controlled]]);
+  const controlledClaims = new WeakMap<object, unknown>([[f.controlled, { session, reference: f.ref, state: 'reserved' }]]);
+  const assertControlledReference = new Function('controlledClaims', 'controlledRefs', 'fail', await sourcePart('assertControlledReference'))(
+    controlledClaims, controlledRefs, fail);
+  const Prepare = new Function('ordinaryOperationRow', 'controlledRefs', 'assertControlledReference', 'assertControlledWow',
+    'queueOperation', 'prepareSignOperation', 'fail', await sourcePart('prepareAndSignExact', true))(
+      () => f.row, controlledRefs, assertControlledReference, () => {},
+      () => { throw Error('second reference entered queue'); }, () => { throw Error('second reference reached signing'); }, fail);
+  const gate = new Prepare(); gate.operationSession = () => session;
+  assert.throws(() => gate.prepareAndSignExact({}, other), error =>
+    error instanceof WowLedgerRefusal && error.cause === 'controlled_reference_required');
 });
 
 test('generic WOW broadcast and copied controlled references cannot bypass the sink', async () => {
