@@ -104,12 +104,12 @@ async function childModel(value, behavior) {
   const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough()];
   const sent=[],signals=[];let stop;
   child.stop=()=>{child.emit('close',0,null);};
-  const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,argv:[process.execPath,'/not-the-entry']});
+  const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
   processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
   const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console});
   const childProcess={spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
   const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
-  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
   function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
   function durableIntent(){
@@ -122,7 +122,7 @@ async function childModel(value, behavior) {
   value.publicCase.offer={offerId28:'1'.repeat(56)};
   child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
   const task=module.namespace.runOwnedStockChild({python:'/unused/python',path:'/unused'},value.review,value.publicCase,binding,value.owner);
-  return {task,sent,signals,child,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
+  return {task,sent,signals,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
 }
 
 test('actual child body retains real budget through held terminal and dispatches only after durable intent',async()=>{
@@ -205,4 +205,20 @@ test('last diagnostic channel close fault remains cleanup failure after earlier 
   const model=await childModel(value,({message,frame,child})=>{if(message.phase==='bound-go'){frame({schema:1,phase:'failure',cause:'fixed_parent_revoked',cleanupFailed:false});queueMicrotask(()=>child.emit('close',2,null));}});
   await assert.rejects(model.task,error=>{const diagnostic=model.diagnostic(model.wrapRetirement(error));assert.equal(diagnostic.cause,'fixed_parent_revoked');assert.equal(diagnostic.childCleanupFailed,true);assert.equal(diagnostic.cleanupFailed,true);return true;});
  }finally{value.close();}
+});
+
+test('runtime check pins canonical interpreter bytes while retaining the reviewed venv path',async()=>{
+ const value=syntheticCase();
+ try {
+  const nodeImage=path.join(value.directory,'node-image'),pythonImage=path.join(value.directory,'python-image'),nodeAlias=path.join(value.directory,'node-alias'),pythonAlias=path.join(value.directory,'python-alias');
+  fs.writeFileSync(nodeImage,'public-node-fixture',{mode:0o600});fs.writeFileSync(pythonImage,'public-python-fixture',{mode:0o600});
+  fs.symlinkSync(nodeImage,nodeAlias);fs.symlinkSync(pythonImage,pythonAlias);
+  const model=await childModel(value,()=>{});
+  model.processModel.execPath=nodeAlias;
+  const selected={nodeSha256:digest('public-node-fixture'),python:pythonAlias,pythonSha256:digest('public-python-fixture')};
+  assert.doesNotThrow(()=>model.verifyRuntime(selected));
+  fs.writeFileSync(pythonImage,'changed-public-image');
+  assert.throws(()=>model.verifyRuntime(selected),error=>model.diagnostic(error).cause==='selected-interpreter-changed');
+  model.child.stop();await assert.rejects(model.task);
+ } finally {value.close();}
 });

@@ -127,7 +127,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     ownBoundary(review, caseValue, binding, owner);
     need(!primaryCaught,'owner-canceled-before-child');
     child = spawn(selection.python, childArgs, { cwd: ROOT, detached: true, shell: false,
-      env: { PATH: selection.path, HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['ignore','pipe','pipe','pipe','pipe'] });
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['ignore','pipe','pipe','pipe','pipe'] });
     terminal = new Promise(resolve => { child.once('close', (code, signal) => {terminalKnown=true;if(code===2)childCleanupFailed=true;else if(signal===null&&(code===0||childFailureDelivered&&code===1))childCleanupFailed??=false;else if(childCleanupFailed!==true)childCleanupFailed=null;resolve({code,signal});}); });
     child.once('error',fail);
     child.stdio[4].on('error',fail);
@@ -207,11 +207,17 @@ function retireStockBudget(owner,caught,primary,cleanup) {
   return unknown;
 }
 
+/** Keep the reviewed venv invocation while checking its actual executable bytes. */
+function assertSelectedRuntime(selection) {
+  need(hash(readOwned(fs.realpathSync(process.execPath),128*1024*1024,false))===selection.nodeSha256
+    && hash(readOwned(fs.realpathSync(selection.python),128*1024*1024,false))===selection.pythonSha256,'selected-interpreter-changed');
+}
+
 export async function main(args = process.argv.slice(2)) {
   // Cheap CLOSED check precedes files, budget, profile, interpreter and child creation.
   need(ADMISSION !== null, 'case-admission-unavailable'); const selection = ADMISSION;
   need(process.platform === 'darwin', 'supported-mac-required');need(process.execArgv.length===0 && !process.env.NODE_OPTIONS && !process.env.NODE_PATH && path.isAbsolute(process.argv[1]) && path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
-  need(hash(readOwned(fs.realpathSync(process.execPath),128*1024*1024,false))===selection.nodeSha256 && hash(readOwned(selection.python,128*1024*1024,false))===selection.pythonSha256,'selected-interpreter-changed'); const input = parse(args);
+  assertSelectedRuntime(selection); const input = parse(args);
   const raw = readOwned(input.file); need(hash(raw) === input.digest, 'review-digest'); const review = JSON.parse(raw);
   need(review.schema === 2 && review.operation === 'take_mv3_stock_once' && review.source_sha256 === selection.childSha256, 'fixed-review-kind');
   need(hash(readOwned(CHILD,256*1024,false)) === selection.childSha256, 'fixed-child-source');
