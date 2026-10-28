@@ -221,3 +221,143 @@ test('Saved recovery cannot use an old wallet action after manager replacement',
  show({...base(),manager:first.manager,availability:{state:'ready'},followerRecoveryAvailable:true});await flush();const old=byTestId(root,'native-saved-dispatch-claim')!;assert(old);
  show({...base(),manager:second.manager,availability:{state:'ready'},followerRecoveryAvailable:true});await flush();click(old);await flush();assert(!first.calls.includes('claim'));assert(!second.calls.includes('claim'));
 });
+
+// Inert route collaborator models the reviewed session's owned read and revision rejection.
+function publicPresentation() {
+ const actual=presentation(), proposal=nativeSwapProposal(draft(),Date.now()), listeners=new Set<(view:NativeSwapSessionView)=>void>();
+ const terms={case32:hash(41),proposal,relays:['wss://fixed.example.invalid/'],wowSweepFeeAtoms:'1000'};
+ Object.assign(actual.view,{firstMaker:{active:true,availability:{state:'ready'},terms},maker:{...actual.view.maker!,phase:'awaiting-connect',offerEvent:hash(42)}});
+ const value={schema:1,kind:'native-first-leader-public-case',case32:terms.case32,network:'mainnet',direction:'LtcForWow',
+  campaign32:hash(43),allocationDigest32:hash(44),clientSourceCommit40:'a'.repeat(40),source:{producer:'owned source'},descriptor:{producer:'owned descriptor'},
+  offer:{eventId32:hash(42),digest32:hash(45),validUntil:String(Math.floor(Date.now()/1000)+600)},proposal,
+  discoveryRecipient33:'02'+'ab'.repeat(32),relayUrls:terms.relays,publication:{eventId32:hash(42),outcome:'submitted',relayAcknowledgements:1},
+  financialAuthority:false,stockReceiptVerified:false};
+ const emit=()=>{for(const listener of listeners)listener({...actual.view});};
+ const update=(patch:Partial<NativeSwapSessionView>)=>{Object.assign(actual.view,patch,{revision:actual.view.revision+1});emit();};
+ let exports=0,hold:Promise<void>|undefined;
+ Object.assign(actual.manager,{view:()=>({...actual.view}),subscribe(listener:(view:NativeSwapSessionView)=>void){listeners.add(listener);return()=>listeners.delete(listener);},
+  async publicStockCase(){assert.equal(arguments.length,0);exports++;update({busy:true});const revision=actual.view.revision;
+   try{if(hold)await hold;if(actual.view.revision!==revision)throw Error('The owned read changed.');return value;}
+   finally{update({busy:false});}
+  }});
+ return {...actual,value,update,get exports(){return exports;},hold(){let release!:()=>void;hold=new Promise<void>(resolve=>{release=resolve;});return release;}};
+}
+async function unlockPublicOffer(actual:ReturnType<typeof publicPresentation>){
+ actual.update({firstMaker:{...actual.view.firstMaker!,availability:{state:'needs-full-unlock'}}});await flush();
+ click(byTestId(root,'native-maker-unlock')!);await flush();assert(byTestId(root,'native-full-unlock'));
+}
+function renderedPublicJson(){const area=byTestId(root,'native-public-offer-json');return area?.getAttribute('value')??(area as unknown as {value?:string}|null)?.value;}
+function clipboard(writeText:(text:string)=>Promise<void>){
+ const original=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText}}});
+ return()=>{if(original)Object.defineProperty(globalThis,'navigator',original);else Reflect.deleteProperty(globalThis,'navigator');};
+}
+test('public offer control exports with no arguments and renders the entire producer value at its completed revision',async()=>{
+ const actual=publicPresentation();show({...base(),manager:actual.manager});await flush();
+ assert.equal(actual.exports,0);assert.equal(renderedPublicJson(),undefined);
+ click(byTestId(root,'native-public-offer-show')!);await flush();
+ assert.equal(actual.exports,1);assert.deepEqual(JSON.parse(renderedPublicJson()!),actual.value);
+ const area=byTestId(root,'native-public-offer-json')!;assert(area.hasAttribute('readonly')||area.hasAttribute('readOnly')||(area as unknown as {readOnly?:boolean}).readOnly===true);
+ assert.equal(JSON.parse(renderedPublicJson()!).financialAuthority,false);assert.equal(JSON.parse(renderedPublicJson()!).stockReceiptVerified,false);
+ assert(!root.textContent.includes('Public offer details copied.'));
+ assert.equal(byTestId(root,'native-swap-route')!.getAttribute('data-native-swap-revision'),String(actual.view.revision));
+});
+test('public export is unavailable for ordinary, unpublished, busy, suspended, closed and unready sessions',async()=>{
+ const changes:Partial<NativeSwapSessionView>[]=[{firstMaker:null},{firstMaker:{...publicPresentation().view.firstMaker!,active:false}},
+  {maker:{...publicPresentation().view.maker!,phase:'offer-prepared'}},{busy:true},{maker:{...publicPresentation().view.maker!,busy:true}},
+  {maker:{...publicPresentation().view.maker!,foregroundSuspended:true}},{closed:true},{notice:'outcome-unknown'},
+  {firstMaker:{...publicPresentation().view.firstMaker!,availability:{state:'needs-full-unlock'}}}];
+ for(const patch of changes){
+  const actual=publicPresentation();show({...base(),manager:actual.manager});await flush();const detached=byTestId(root,'native-public-offer-show')!;
+  actual.update(patch);await flush();assert.equal(byTestId(root,'native-public-offer-show'),null);click(detached);await flush();assert.equal(actual.exports,0);
+ }
+});
+test('late public export results are discarded after owner replacement, navigation, unlock, suspension, close and unmount',async()=>{
+ for(const change of ['owner','scope','navigate','navigate-back','unlock','suspend','close','unmount','remount'] as const){
+  const actual=publicPresentation(),release=actual.hold(),props={...base(),manager:actual.manager};show(props);await flush();
+  click(byTestId(root,'native-public-offer-show')!);await flush();assert.equal(actual.exports,1);
+  if(change==='owner')show({...props,manager:publicPresentation().manager});
+  if(change==='scope')show({...props,draftScope:{...props.draftScope!,fingerprint:'replacement-wallet'}});
+  if(change==='navigate'||change==='navigate-back')click(buttonsByText(root,/^Browse$/)[0]!);
+  if(change==='navigate-back'){await flush();click(buttonsByText(root,/^My offers$/)[0]!);}
+  if(change==='unlock')await unlockPublicOffer(actual);
+  if(change==='suspend')actual.update({maker:{...actual.view.maker!,foregroundSuspended:true}});
+  if(change==='close')actual.update({closed:true});
+  if(change==='unmount'||change==='remount')render(null,root as unknown as Element);
+  if(change==='remount')show(props);
+  await flush();release();await flush();assert.equal(renderedPublicJson(),undefined,change);
+  render(null,root as unknown as Element);await router.navigate('swap/native/my-offers');
+ }
+});
+test('a revision invalidation rejected by the owned export never prepares public output',async()=>{
+ const actual=publicPresentation(),release=actual.hold();show({...base(),manager:actual.manager});await flush();
+ click(byTestId(root,'native-public-offer-show')!);await flush();actual.update({});release();await flush();
+ assert.equal(renderedPublicJson(),undefined);assert.match(root.textContent,/Public offer details are unavailable/);
+});
+test('prepared output disappears when its revision, case, scope, phase, foreground or owner changes',async()=>{
+ for(const kind of ['revision','case','scope','phase','suspend','close','owner','navigate','unlock'] as const){
+  const actual=publicPresentation(),props={...base(),manager:actual.manager};show(props);await flush();click(byTestId(root,'native-public-offer-show')!);await flush();assert(renderedPublicJson());
+  if(kind==='revision')actual.update({});
+  if(kind==='case')actual.update({firstMaker:{...actual.view.firstMaker!,terms:{...actual.view.firstMaker!.terms,case32:hash(55)}}});
+  if(kind==='scope')actual.update({scopeKey:'replacement-scope'});
+  if(kind==='phase')actual.update({maker:{...actual.view.maker!,phase:'ack-prepared'}});
+  if(kind==='suspend')actual.update({maker:{...actual.view.maker!,foregroundSuspended:true}});
+  if(kind==='close')actual.update({closed:true});
+  if(kind==='owner')show({...props,manager:publicPresentation().manager});
+  if(kind==='navigate')click(buttonsByText(root,/^Browse$/)[0]!);
+  if(kind==='unlock')await unlockPublicOffer(actual);
+  await flush();assert.equal(renderedPublicJson(),undefined,kind);
+  render(null,root as unknown as Element);await router.navigate('swap/native/my-offers');
+ }
+});
+test('public output expires on its own timer and an expired export is discarded',async()=>{
+ const actual=publicPresentation(),original=Date.now;let now=original();
+ Date.now=()=>now;
+ try{
+  actual.value.offer.validUntil=String(Math.floor(now/1000)+1);show({...base(),manager:actual.manager});await flush();click(byTestId(root,'native-public-offer-show')!);await flush();assert(renderedPublicJson());
+  now+=1001;await act(()=>new Promise(resolve=>setTimeout(resolve,1010)));assert.equal(renderedPublicJson(),undefined);
+  click(byTestId(root,'native-public-offer-show')!);await flush();assert.equal(renderedPublicJson(),undefined);
+ }finally{Date.now=original;}
+});
+test('a public export that expires while pending never exposes JSON',async()=>{
+ const actual=publicPresentation(),release=actual.hold(),original=Date.now;let now=original();Date.now=()=>now;
+ try{
+  actual.value.offer.validUntil=String(Math.floor(now/1000)+1);show({...base(),manager:actual.manager});await flush();
+  click(byTestId(root,'native-public-offer-show')!);await flush();now+=1001;release();await flush();assert.equal(renderedPublicJson(),undefined);
+ }finally{Date.now=original;}
+});
+test('copy enters the shared clipboard on the original gesture and reports success only after resolution',async()=>{
+ const actual=publicPresentation();let inClick=false,copied:string|undefined,resolve!:()=>void;
+ const restoreClipboard=clipboard(text=>{assert(inClick);copied=text;return new Promise<void>(done=>{resolve=done;});});
+ try{
+  show({...base(),manager:actual.manager});await flush();click(byTestId(root,'native-public-offer-show')!);await flush();
+  inClick=true;click(byTestId(root,'native-public-offer-copy')!);inClick=false;
+  assert.equal(copied,renderedPublicJson());await flush();assert(!root.textContent.includes('Public offer details copied.'));
+  resolve();await flush();assert(root.textContent.includes('Public offer details copied.'));
+ }finally{restoreClipboard();}
+});
+test('clipboard failure retains manual read-only JSON without claiming success',async()=>{
+ const restoreClipboard=clipboard(async()=>{throw Error('Synthetic clipboard denial');});
+ try{
+  const actual=publicPresentation();show({...base(),manager:actual.manager});await flush();click(byTestId(root,'native-public-offer-show')!);await flush();const original=renderedPublicJson();
+  click(byTestId(root,'native-public-offer-copy')!);await flush();assert.equal(renderedPublicJson(),original);
+  assert.match(root.textContent,/copy the read-only public offer details manually/);assert(!root.textContent.includes('Public offer details copied.'));
+ }finally{restoreClipboard();}
+});
+test('stale copy clicks and late clipboard completion cannot claim or copy a changed public offer',async()=>{
+ for(const kind of ['revision','owner','navigate','unlock','suspend','close','unmount'] as const){
+  let writes=0,resolve!:()=>void;const restoreClipboard=clipboard(async()=>{writes++;await new Promise<void>(done=>{resolve=done;});});
+  try{
+   const actual=publicPresentation(),props={...base(),manager:actual.manager};show(props);await flush();click(byTestId(root,'native-public-offer-show')!);await flush();
+   const old=byTestId(root,'native-public-offer-copy')!;click(old);await flush();assert.equal(writes,1);
+   if(kind==='revision')actual.update({});
+   if(kind==='owner')show({...props,manager:publicPresentation().manager});
+   if(kind==='navigate')click(buttonsByText(root,/^Browse$/)[0]!);
+   if(kind==='unlock')await unlockPublicOffer(actual);
+   if(kind==='suspend')actual.update({maker:{...actual.view.maker!,foregroundSuspended:true}});
+   if(kind==='close')actual.update({closed:true});
+   if(kind==='unmount')render(null,root as unknown as Element);
+   await flush();click(old);resolve();await flush();assert.equal(writes,1,kind);assert(!root.textContent.includes('Public offer details copied.'));
+  }finally{restoreClipboard();render(null,root as unknown as Element);await router.navigate('swap/native/my-offers');}
+ }
+});
