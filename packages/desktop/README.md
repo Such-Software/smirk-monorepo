@@ -54,7 +54,9 @@ The fixed overlay uses `cash.smirk.wallet.native-first-leader`, a separate
 WebKit store identifier, and an updater disabled for that case. On macOS, the
 admitted startup first proves the OS account home, opens its private app-data
 directory without following symlinks, and retains a nonblocking profile lock
-through the process lifetime. It does this before Tauri Store or any webview.
+through the process lifetime. It also checks any existing fixed wallet store
+file without following symlinks before Tauri Store or any webview. A newly
+provisioned store must be private and retain the same inode while leased.
 Windows and Linux admission remain unavailable pending platform ownership
 proof. The lock inode remains in place after normal retirement.
 
@@ -62,7 +64,7 @@ The private `@smirk/internal/native-first-leader-platform` adapter exposes only
 begin, check, and close references. Native IPC checks the bundled main caller,
 the compiled public binding, the held profile lock, and the actual already
 loaded `smirk-storage.json` header. The opaque lease stays inside the adapter;
-navigation, window destruction, changed header, or an unknown lease revokes it.
+navigation, window destruction, any store write, or an unknown lease revokes it.
 No command accepts a path, key, password, or encrypted header. The exact native
 binary digest belongs to later external release evidence.
 

@@ -76,3 +76,14 @@ test('invalid binding refuses before IPC', async () => {
   await assert.rejects(api.beginNativeFirstLeaderEnrollment({ ...binding, walletFingerprint: 'invalid' }, new AbortController().signal));
   assert.deepEqual(calls, []);
 });
+
+test('every rejected check value retires the lease', async () => {
+  for (const reason of [undefined, null, false, '']) {
+    const { api, calls, setCheck } = await harness();
+    const reference = await api.beginNativeFirstLeaderEnrollment(binding, new AbortController().signal);
+    setCheck(() => Promise.reject(reason));
+    await assert.rejects(api.checkNativeFirstLeaderEnrollment(reference));
+    assert.equal(calls.at(-1)?.command, 'plugin:native-first-leader|close_enrollment');
+    await assert.rejects(api.checkNativeFirstLeaderEnrollment(reference));
+  }
+});

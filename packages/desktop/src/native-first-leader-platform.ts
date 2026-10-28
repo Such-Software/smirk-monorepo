@@ -50,15 +50,17 @@ export async function checkNativeFirstLeaderEnrollment(reference: object): Promi
   if (state.closed || state.signal.aborted) throw new Error('Desktop enrollment lease is closed.');
   const work = invoke<boolean>(command('check_enrollment'), { opaqueLease: state.opaqueLease });
   state.pending.add(work);
+  let caught = false;
   let failure: unknown;
   try {
     if (await work !== true || state.closed || state.signal.aborted) throw new Error('Desktop enrollment lease is no longer current.');
   } catch (error) {
+    caught = true;
     failure = error;
   } finally {
     state.pending.delete(work);
   }
-  if (failure) {
+  if (caught) {
     try { await closeNativeFirstLeaderEnrollment(reference); }
     catch (cleanup) { throw new AggregateError([failure, cleanup], 'Desktop enrollment check retirement failed.'); }
     throw failure;

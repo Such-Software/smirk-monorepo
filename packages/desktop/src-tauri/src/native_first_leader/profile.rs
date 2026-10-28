@@ -2,6 +2,8 @@
 
 use std::{fs::File, path::Path};
 
+pub const STORE_NAME: &str = "smirk-storage.json";
+
 #[cfg(unix)]
 use std::{
     ffi::CString,
@@ -16,6 +18,39 @@ pub struct ProfileLock {
     directory: File,
     #[cfg(unix)]
     lock: File,
+}
+
+pub struct StoreFile {
+    #[cfg(unix)]
+    file: File,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl StoreFile {
+    pub fn same_inode(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.file
+                .metadata()
+                .ok()
+                .is_some_and(|meta| meta.dev() == self.device && meta.ino() == self.inode)
+                && other
+                    .file
+                    .metadata()
+                    .ok()
+                    .is_some_and(|meta| meta.dev() == other.device && meta.ino() == other.inode)
+                && self.device == other.device
+                && self.inode == other.inode
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = other;
+            false
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -140,6 +175,62 @@ pub fn lock_at(path: &Path) -> Result<ProfileLock, String> {
 
 #[cfg(unix)]
 impl ProfileLock {
+    pub fn store_file(&self, required: bool) -> Result<Option<StoreFile>, String> {
+        let name = CString::new(STORE_NAME).unwrap();
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if !required && error.raw_os_error() == Some(libc::ENOENT) {
+                return Ok(None);
+            }
+            return Err(format!("wallet store file open failed: {error}"));
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        let meta = file
+            .metadata()
+            .map_err(|error| format!("wallet store file stat failed: {error}"))?;
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o777 != 0o600
+            || meta.nlink() != 1
+        {
+            return Err("wallet store file has unsafe ownership, mode, or links".into());
+        }
+        let mut linked = unsafe { std::mem::zeroed::<libc::stat>() };
+        if unsafe {
+            libc::fstatat(
+                self.directory.as_raw_fd(),
+                name.as_ptr(),
+                &mut linked,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return Err(format!(
+                "wallet store file recheck failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if meta.dev() != linked.st_dev as u64
+            || meta.ino() != linked.st_ino as u64
+            || linked.st_nlink != 1
+            || linked.st_mode & libc::S_IFMT != libc::S_IFREG
+        {
+            return Err("wallet store file changed during inspection".into());
+        }
+        Ok(Some(StoreFile {
+            file,
+            device: meta.dev(),
+            inode: meta.ino(),
+        }))
+    }
+
     pub fn current(&self, path: &Path) -> Result<(), String> {
         private_directory(&self.directory)?;
         let directory = self
@@ -172,12 +263,26 @@ impl ProfileLock {
 }
 
 #[cfg(not(unix))]
+impl ProfileLock {
+    pub fn store_file(&self, _required: bool) -> Result<Option<StoreFile>, String> {
+        Err("wallet store file ownership is unavailable on this platform".into())
+    }
+}
+
+#[cfg(not(unix))]
 pub fn lock_at(_path: &Path) -> Result<ProfileLock, String> {
     Err("native first leader profile ownership is unavailable on this platform".into())
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    fn private_store(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, b"{}").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn lock_is_exclusive_and_retains_inode() {
@@ -277,5 +382,53 @@ mod tests {
         if let Some(path) = std::env::var_os("SMIRK_TEST_PROFILE_LOCK_PATH") {
             assert!(super::lock_at(std::path::Path::new(&path)).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_absence_only_precedes_provisioning() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("case");
+        let owner = super::lock_at(&path).unwrap();
+        assert!(owner.store_file(false).unwrap().is_none());
+        assert!(owner.store_file(true).is_err());
+        private_store(&path.join("smirk-storage.json"));
+        assert!(owner.store_file(true).unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_symlink_hardlink_and_unsafe_mode_are_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("case");
+        let owner = super::lock_at(&path).unwrap();
+        let store = path.join("smirk-storage.json");
+        let outside = root.path().join("outside.json");
+        private_store(&outside);
+        symlink(&outside, &store).unwrap();
+        assert!(owner.store_file(false).is_err());
+        std::fs::remove_file(&store).unwrap();
+        private_store(&store);
+        std::fs::hard_link(&store, path.join("alias.json")).unwrap();
+        assert!(owner.store_file(true).is_err());
+        std::fs::remove_file(path.join("alias.json")).unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(owner.store_file(true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_bytes_in_replaced_store_have_a_new_inode() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("case");
+        let owner = super::lock_at(&path).unwrap();
+        let store = path.join("smirk-storage.json");
+        private_store(&store);
+        let original = owner.store_file(true).unwrap().unwrap();
+        std::fs::rename(&store, path.join("old-store.json")).unwrap();
+        private_store(&store);
+        let replacement = owner.store_file(true).unwrap().unwrap();
+        assert!(!original.same_inode(&replacement));
     }
 }
