@@ -3,7 +3,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -238,4 +238,19 @@ test('actual saved-file flow joins the reopen terminal before verification despi
  const run=new Function('perform','join','lstat','chmod','readFile','hash','assert',saved.getText(ast)+';return savedFile')(perform,(_a,b)=>'/synthetic/'+b,async()=>{if(reads++===0)throw Object.assign(new Error('absent'),{code:'ENOENT'});return {isFile:()=>true,isSymbolicLink:()=>false,size:40}},async()=>{},async()=>new Uint8Array(40),()=> 'digest',assert);
  const pending=run(page,'/synthetic','encrypted');while(!reopen)await new Promise(yes=>setImmediate(yes));await new Promise(yes=>setImmediate(yes));assert.equal(viewPending,true);assert.equal(verified,false);
  release();await pending;assert.equal(verified,true);
+});
+
+
+test('cold native refusals retain only source-vocabulary own fields without invoking getters',()=>{
+ const allowed=new Set(['follower original association differs']);
+ for(const error of [{kind:'Refused',cause:'follower original association differs'},{nativeKind:'Refused',nativeCause:'follower original association differs'}])assert.deepEqual(closedNativeRefusal(error,allowed),{nativeKind:'Refused',nativeCause:'follower original association differs'});
+ let read=false;assert.deepEqual(closedNativeRefusal({get cause(){read=true;throw Error('PRIVATE_CANARY')},kind:'Refused'},allowed),{});assert.equal(read,false);
+ assert.deepEqual(closedNativeRefusal({kind:'Refused',cause:'PRIVATE_CANARY'},allowed),{});
+});
+test('cold native construction is observed only after the actual restore returns and preserves its values',async()=>{
+ const source=await readFile(new URL('../fixtures/native-follower-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='observeColdRestore');assert.ok(node);
+ const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const make=new Function('let phase,coldNativeConstructed=false;'+code+';return {observeColdRestore,constructed:()=>coldNativeConstructed,phase:()=>phase}');
+ const f=make(),sentinel={},capability={},Recovery={restore:async function(value){assert.equal(this,Recovery);assert.equal(value,capability);return sentinel}};f.observeColdRestore(Recovery);assert.equal(f.constructed(),false);assert.equal(await Recovery.restore(capability),sentinel);assert.equal(f.constructed(),true);
+ const g=make(),error={},rejected={restore:async()=>{throw error}};g.observeColdRestore(rejected);await assert.rejects(rejected.restore(),x=>x===error);assert.equal(g.constructed(),false);assert.equal(g.phase(),'cold_native_restore_refused');
 });

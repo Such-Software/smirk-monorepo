@@ -18,6 +18,7 @@ let fileInteraction:Promise<void>|undefined;
 let nativeCase:{fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array;fixtureWowTransactionEvidence(transaction:Uint8Array,ring:boolean):Uint8Array}|undefined;
 let coldManager:import('../../extension/src/popup/native-swap-session').NativeSwapSession|undefined;
 let coldOpening:Promise<void>|undefined;
+let coldNativeConstructed=false;
 let sourceOutput:ReturnType<typeof publicOutputFixture>|undefined;
 let walletFailure:unknown;
 export const walletFailureCause=()=>{try{return walletFailure&&typeof walletFailure==='object'?Object.getOwnPropertyDescriptor(walletFailure,'cause')?.value:undefined}catch{return undefined}};
@@ -29,6 +30,12 @@ export const costObservation=()=>Object.fromEntries(costs);
 function observeNativeCosts(prototype:Record<string,unknown>,names:readonly string[]){for(const name of names){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){const start=performance.now();try{return Reflect.apply(original,this,args)}finally{cost(name,start)}}}}
 function observeWalletGate(gate:import('../../core/src/payments/wow-spend-ledger').WalletWowSpendGate){
  for(const [name,label]of [['reserveFollower','follower_reserve'],['prepareFollowerAndSignExact','follower_sign']] as const){const original=gate[name];Object.defineProperty(gate,name,{configurable:true,enumerable:true,writable:true,value:function(this:unknown,...args:unknown[]){phase=label;const start=performance.now();try{const result=Reflect.apply(original,this,args) as Promise<unknown>;return result.catch((error:unknown)=>{walletFailure=error;phase=label+'_refused';throw error;}).finally(()=>cost(name,start));}catch(error){cost(name,start);walletFailure=error;phase=label+'_refused';throw error;}}});}
+}
+function observeColdRestore(Recovery:{restore:(...args:any[])=>Promise<unknown>}){
+ const restore=Recovery.restore;Recovery.restore=function(this:unknown,...args:unknown[]){
+  phase='cold_native_restore';const result=Reflect.apply(restore,this,args) as Promise<unknown>;
+  return result.then(value=>{coldNativeConstructed=true;phase='cold_native_restore_returned';return value},error=>{phase='cold_native_restore_refused';throw error});
+ };
 }
 function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
 export const currentPhase=()=>phase;
@@ -142,7 +149,7 @@ export async function closeRole(){
  const {walletKeystore}=await import('../../extension/src/popup/singletons');
  try{await walletKeystore.lock()}catch(error){if(!failed){failed=true;primary=error}}
  password='';try{restoreLedgerObserver?.()}catch(error){if(!failed){failed=true;primary=error}}
- if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker||coldManager),nativeCloses,nativeFrees};
+ if(failed)throw primary;phase='closed';return {closed:true,nativeConstructed:!!(follower||settlement||journal||maker)||coldNativeConstructed,nativeCloses,nativeFrees};
 }
 
 
@@ -206,7 +213,7 @@ export async function initializeColdFollower(input:{password:string;epoch:number
  const {readBackendConfig,applyBackendConfig}=await import('../../core/src/api/backend-config');const saved=await readBackendConfig(storage);check(!!saved,'cold_backend_missing');applyBackendConfig(saved!);
  const {chainProviders}=await import('../../core/src/chain/registry'),{SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));
  const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');await ensureSessionSecrets(wallet);
- const {loadProduct}=await import('@smirk/internal/native-swap-product-config');const native=await loadProduct();observeCleanup([native.PlatformFollowerRecovery]);
+ const {loadProduct}=await import('@smirk/internal/native-swap-product-config');const native=await loadProduct();observeCleanup([native.PlatformFollowerRecovery]);check(typeof native.PlatformFollowerRecovery==='function','cold_recovery_class_missing');observeColdRestore(native.PlatformFollowerRecovery!);
  const {NativeSwapSession}=await import('../../extension/src/popup/native-swap-session');coldManager=new NativeSwapSession(wallet);
  const file=document.createElement('input');file.type='file';file.id='qualification-cold-file';file.addEventListener('change',()=>{const selected=file.files?.[0];check(!!selected&&!coldOpening,'cold_file_selection');phase='cold_file_open';coldOpening=coldManager!.openFollowerRecoveryFile(selected!,qualificationLife.signal);void coldOpening.catch(()=>{});});document.body.append(file);
  phase='cold_initialized';return {initialized:true};
