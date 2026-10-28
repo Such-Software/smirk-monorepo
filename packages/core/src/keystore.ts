@@ -1,5 +1,6 @@
 import { currentFirstNativeLeaderAdmission, firstNativeLeaderRequiresLedger, FirstNativeLeaderRefusal, type FirstNativeLeaderAdmission } from './internal/native-first-leader-admission';
 import { currentNativeLeaderFundingQualification, type NativeLeaderFundingQualification } from './internal/native-leader-funding-qualification';
+import { currentPortableFollowerImportSource } from './internal/portable-follower-import-source';
 import { canonicalJson } from './state/session-state';
 /**
  * Wallet keystore: encrypted seed storage + unlock state machine.
@@ -741,6 +742,7 @@ export class WalletKeystore {
   async restorePortableFollowerRecovery(password: string, input: Uint8Array, scope: RestoredFollowerScope): Promise<Readonly<{
     host: ProtocolBridgeHost; metadata: NativeFollowerRecoveryMetadata; close(): Promise<void>;
   }>> {
+    const selectedSource = currentPortableFollowerImportSource();
     if (this.cached !== null || this.nativeRestoreTarget || this.nativeRestartActive || this.followerOnly
       || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
       || !(input instanceof Uint8Array) || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES
@@ -759,6 +761,7 @@ export class WalletKeystore {
     try {
       opened = await authenticatePortableFollowerArchive(password, archive);
       const { wallet, bundle, headerJson, archiveDigest32 } = opened;
+      if (canonicalJson(bundle.source) !== canonicalJson(selectedSource)) return followerBackupFail('portable_source_mismatch');
       if (bundle.backend.url !== api.getBaseUrl() || bundle.backend.apiStyle !== api.getWalletApiStyle())
         return followerBackupFail('backend_source');
       const backendEpoch = api.getBackendGeneration(), backendUrl = api.getBaseUrl(),
@@ -1900,27 +1903,39 @@ export class WalletKeystore {
       args.password,
       args.iterations ?? PBKDF2_ITERATIONS,
     );
-    checkSynthetic();await this.storage.set(KEYSTORE_KEY, keystore);checkSynthetic();
-    const wallet = await unlockKeystore(keystore, args.password);
-    try {checkSynthetic();if(synthetic){const actual=await this.loadKeystore();checkSynthetic();if(canonicalJson(actual)!==canonicalJson(keystore))throw new Error('Synthetic keystore readback changed.');}}
-    catch(error){clearUnlockedWallet(wallet);throw error;}
-    if (generation !== this.lockGeneration) {
-      clearUnlockedWallet(wallet);
-      throw new WalletLockedError();
+    const writeAndAdmit = async ():Promise<UnlockedWallet> => {
+      checkSynthetic();
+      if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+        return followerBackupFail('follower_recovery_only');
+      const present = await this.storage.readPresence?.(KEYSTORE_KEY);
+      if (present?.present || await this.loadKeystore()) throw new Error('A wallet already exists in this storage. Destroy it first.');
+      checkSynthetic();
+      if (this.cached !== expectedWallet || generation !== this.lockGeneration || this.sessionResources.signal !== expectedResources)
+        throw new WalletLockedError();
+      await this.storage.set(KEYSTORE_KEY, keystore);checkSynthetic();
+      const wallet = await unlockKeystore(keystore, args.password);
+      try {checkSynthetic();if(synthetic){const actual=await this.loadKeystore();checkSynthetic();if(canonicalJson(actual)!==canonicalJson(keystore))throw new Error('Synthetic keystore readback changed.');}}
+      catch(error){clearUnlockedWallet(wallet);throw error;}
+      if (generation !== this.lockGeneration) { clearUnlockedWallet(wallet); throw new WalletLockedError(); }
+      let resources:AbortSignal;
+      try {checkSynthetic();resources=this.revokeSessionResources();checkSynthetic(resources);}
+      catch(error){clearUnlockedWallet(wallet);throw error;}
+      if (generation !== this.lockGeneration) { clearUnlockedWallet(wallet); throw new WalletLockedError(); }
+      this.cached = wallet;
+      this.sessionAdmissionReady = true;
+      this.sessionAdmissionFingerprint = wallet.fingerprint;
+      ltcWalletOwners.set(wallet, this);
+      if(synthetic){synthetic.wallet=wallet;synthetic.resources=resources;syntheticLeaderWallets.set(wallet,synthetic);syntheticLeaderCurrent(synthetic);}
+      return wallet;
+    };
+    if (Object.getPrototypeOf(this.storage) === ChromeLocalStorage.prototype) {
+      if (!globalThis.navigator?.locks) return followerBackupFail('create_profile_lock_unavailable');
+      return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, lock => {
+        if (!lock) return followerBackupFail('create_profile_busy');
+        return writeAndAdmit();
+      });
     }
-    let resources:AbortSignal;
-    try {checkSynthetic();resources=this.revokeSessionResources();checkSynthetic(resources);}
-    catch(error){clearUnlockedWallet(wallet);throw error;}
-    if (generation !== this.lockGeneration) {
-      clearUnlockedWallet(wallet);
-      throw new WalletLockedError();
-    }
-    this.cached = wallet;
-    this.sessionAdmissionReady = true;
-    this.sessionAdmissionFingerprint = wallet.fingerprint;
-    ltcWalletOwners.set(wallet, this);
-    if(synthetic){synthetic.wallet=wallet;synthetic.resources=resources;syntheticLeaderWallets.set(wallet,synthetic);syntheticLeaderCurrent(synthetic);}
-    return wallet;
+    return writeAndAdmit();
   }
 
   /** Fixed real-case password verification; ordinary create/unlock never enrolls. */

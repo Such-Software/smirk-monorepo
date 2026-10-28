@@ -202,6 +202,15 @@ export function authenticateNativeFollowerBackupBundle(input: unknown, codec: Wa
   }
   return bundle;
 }
+/** A live successor checkpoint has no archived predecessor inventory of its own. */
+export function validateCurrentFollowerCheckpointBundle(
+  archived: NativeFollowerBackupBundle,
+  native: NativeFollowerBackupBundle['native'],
+  wow: NativeFollowerBackupBundle['wow'],
+): NativeFollowerBackupBundle {
+  return validateNativeFollowerBackupBundle({ schema: 1, kind: 'native-follower-backup',
+    fingerprint: archived.fingerprint, source: archived.source, native, wow });
+}
 export interface NativeFollowerBackupHeader {
   readonly schema: 1 | 2; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_FOLLOWER_BACKUP_PURPOSE | typeof PORTABLE_FOLLOWER_BACKUP_PURPOSE; readonly network: 'mainnet';
   readonly role: 'follower'; readonly fingerprint: string; readonly encryptedKeystoreJson: string; readonly encryptedKeystoreDigest32: string; readonly ciphertextBytes: number;

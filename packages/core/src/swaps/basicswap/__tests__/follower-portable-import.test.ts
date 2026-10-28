@@ -4,15 +4,28 @@ import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
-import { WalletKeystore, restoreUnlockedFromCache } from '../../../keystore';
-import { api } from '../../../api';
-import { ChromeLocalStorage, InMemoryStorage } from '../../../state/platform';
-import { canonicalJson } from '../../../state/session-state';
-import { PROTOCOL_DB, ProtocolDatabase } from '../protocol-indexeddb';
-import { WOW_LEDGER_DB, wowLedgerLatchKey } from '../../../payments/wow-spend-ledger';
-import { NATIVE_FOLLOWER_BACKUP_ALGORITHM, nativeFollowerBackupSourceFacts,
-  nativeFollowerPurposeDigest, validateNativeFollowerBackupBundle } from '../follower-backup';
-import { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowSpendPlanDigest, wowSpendPreparationDigest } from '../../../payments/wow-spend-ledger-record';
+import { registerHooks } from 'node:module';
+
+// Project one reviewed source selector into this isolated process. Shipping source stays null.
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  if (!url.endsWith('/internal/portable-follower-import-source.ts')) return result;
+  const source = String(result.source);
+  const selected = `Object.freeze({sourceCommit40:'${'01'.repeat(20)}',nativeInputsDigest32:'${'3'.padStart(64, '0')}',productWasmDigest32:'${'4'.padStart(64, '0')}',productGlueDigest32:'${'5'.padStart(64, '0')}',walletWasmDigest32:'${'6'.padStart(64, '0')}',algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'})`;
+  const replacement = source.replace(/(portableFollowerImportSource\s*=\s*)null/, `$1${selected}`);
+  assert.notEqual(replacement, source, 'the test projection must replace the source-owned closed selector');
+  return { ...result, source: replacement };
+} });
+
+const { WalletKeystore, restoreUnlockedFromCache } = await import('../../../keystore');
+const { api } = await import('../../../api');
+const { ChromeLocalStorage, InMemoryStorage } = await import('../../../state/platform');
+const { canonicalJson } = await import('../../../state/session-state');
+const { PROTOCOL_DB, ProtocolDatabase } = await import('../protocol-indexeddb');
+const { WOW_LEDGER_DB, wowLedgerLatchKey } = await import('../../../payments/wow-spend-ledger');
+const { NATIVE_FOLLOWER_BACKUP_ALGORITHM, nativeFollowerBackupSourceFacts,
+  nativeFollowerPurposeDigest, validateNativeFollowerBackupBundle } = await import('../follower-backup');
+const { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowSpendPlanDigest, wowSpendPreparationDigest } = await import('../../../payments/wow-spend-ledger-record');
 
 const h = (n: number) => n.toString(16).padStart(64, '0');
 const digest = (value: Uint8Array) => bytesToHex(sha256(value));
@@ -295,5 +308,38 @@ test('pre-C1 and signed-C1 archives on two fresh targets remain follower-only wi
       } finally { model.restore(); }
     }
     assert.notDeepEqual(targetFences[0], targetFences[1]);
+  }
+});
+
+test('held ordinary derivation cannot write over imported custody on the same or another owner', async () => {
+  for (const sameOwner of [true, false]) {
+    const fixture = await archiveFixture(), abort = new AbortController(), model = profileModel(abort);
+    const actualCrypto = globalThis.crypto, actualSubtle = actualCrypto.subtle;
+    let enter!: () => void, release!: () => void, once = false;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const subtle = new Proxy(actualSubtle, { get(target, key) {
+      if (key === 'deriveBits') return async (...args: Parameters<SubtleCrypto['deriveBits']>) => {
+        if (!once) { once = true; enter(); await held; }
+        return target.deriveBits(...args);
+      };
+      const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: new Proxy(actualCrypto, {
+      get(target, key) { if (key === 'subtle') return subtle;
+        const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; },
+    }) });
+    try {
+      const owner = new WalletKeystore(model.storage), importer = sameOwner ? owner : new WalletKeystore(model.storage);
+      const pending = owner.createWallet({ mnemonic: generateMnemonic(wordlist), password: crypto.randomUUID(), iterations: 1000 });
+      await entered;
+      await assert.rejects(importer.restorePortableFollowerRecovery(fixture.password, fixture.archive, scope(abort.signal)));
+      release(); await assert.rejects(pending);
+      assert.equal((model.values.get('smirk_keystore_v1') as { fingerprint: string }).fingerprint, fixture.bundle.fingerprint);
+      assert.equal((model.values.get('smirk_follower_recovery_only_v1') as { state: string }).state, 'quarantined');
+      assert.equal(model.held.size, 0);
+    } finally {
+      release(); Object.defineProperty(globalThis, 'crypto', { configurable: true, value: actualCrypto }); model.restore();
+    }
   }
 });

@@ -42,7 +42,9 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   if(mode==='held-native'){enteredNative();await nativeGate;}if(mode==='late-wallet')abort.abort();return native;}};
  const deps={__fixedNativeModule:async()=>({default:async()=>{},PlatformFollowerRecovery:factory}),sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
   WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},wowSpendGateFor(w:unknown){assert.equal(w,wallet);return {captureFollowerBackupSnapshot:async()=>({})};}},
-  nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,canonicalJson:JSON.stringify,
+  nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,
+  validateCurrentFollowerCheckpointBundle:(archived:any,current:any,wow:any)=>({schema:1,kind:'native-follower-backup',fingerprint:archived.fingerprint,source:archived.source,native:current,wow}),
+  canonicalJson:JSON.stringify,
   createProtocolBridgeHost(namespace:Uint8Array,session:Uint8Array,generation:bigint,admission:any){const host={},state={namespace,session,generation,admission,stopped:false,claimed:false,supervisor:{observeTerminalCleanup:()=>Promise.resolve(),checkLive(grant:unknown){assert.ok(grant);if(abort.signal.aborted)throw Error('revoked');}}};states.push(state);hostStates.set(host,state);return host;},
   owner(host:object){const value=hostStates.get(host);if(!value)throw Error('foreign host');return value;},
   stop(state:any){state.stopped=true;},async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),

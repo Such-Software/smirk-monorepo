@@ -1455,12 +1455,15 @@ wallet header, complete authenticated WOW spend ledger and enrollment latch, and
 held-fence observations for the outbox, original protocol and recovery records. Export
 reads each live grant without advancing its native operation sequence and compares two
 complete snapshots before sealing and again after file readback. Version 1 remains a
-same-profile restart format. A fresh profile import authenticates the outer file and
+same-profile restart format. The portable import source selector is null in this
+build and refuses before password or storage work. Once a reviewed fixed-source
+build selects it, a fresh profile import authenticates the outer file and
 full WOW ledger before writing a durable follower-only marker, then inserts all three
 protocol ciphertexts with new local released fences and imports the full WOW ledger
 without merging or filtering operations. Existing native R6 authenticates all three
 records before acquiring successors. A failed or unknown import retains quarantine;
 ordinary unlock, ledger installation and new funding stay closed after import. The
+historical controller currently has no supported reopen path after close or restart.
 captured source fence is an observation, not proof that another device stopped, and
 an old file cannot prove global freshness or exclusive ownership across devices.
 Observation alone cannot promote a record. An older archive cannot replace a

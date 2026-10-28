@@ -8,7 +8,7 @@ import { WalletKeystore, type WalletWowLedgerCodec } from '../../../keystore';
 import { InMemoryStorage } from '../../../state/platform';
 import { canonicalJson } from '../../../state/session-state';
 import { decodeNativeBackup } from '../settlement-backup';
-import { authenticateNativeFollowerBackupBundle, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody,
+import { authenticateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody,
   nativeFollowerBackupSourceFacts, nativeFollowerPurposeDigest, NativeFollowerBackupRefusal,
   NATIVE_FOLLOWER_BACKUP_ALGORITHM, NATIVE_FOLLOWER_BACKUP_PURPOSE, PORTABLE_FOLLOWER_BACKUP_PURPOSE,
   validateNativeFollowerBackupBundle } from '../follower-backup';
@@ -80,6 +80,14 @@ test('portable archive keeps all three predecessor records and binds its version
       const archive = codec.seal(bundle);
       assert.equal(decodeNativeFollowerBackup(archive).header.purpose, PORTABLE_FOLLOWER_BACKUP_PURPOSE);
       assert.deepEqual(codec.open(archive), bundle);
+      const successor = crypto.getRandomValues(new Uint8Array(112));
+      const current = { ...bundle.native, checkpointHex: bytesToHex(successor),
+        metadataJson: canonicalJson({ ...f.metadata, checkpointDigest32: digest(successor), revision: '2' }) };
+      assert.throws(() => validateNativeFollowerBackupBundle({ ...bundle, native: current }), closed);
+      const authenticated = validateCurrentFollowerCheckpointBundle(bundle, current, bundle.wow);
+      assert.equal(authenticated.schema, 1);
+      assert.equal(authenticated.native.checkpointHex, bytesToHex(successor));
+      assert.doesNotThrow(() => codec.authenticate(authenticated));
       for (const change of [
         (copy: typeof protocol) => { copy[2]!.ciphertextHex = 'aa'.repeat(48); },
         (copy: typeof protocol) => { copy[1]!.namespace32 = h(80); },

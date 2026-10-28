@@ -1,6 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
-import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
+import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
 import type { WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
 import type { ProtocolSuccessorCandidate } from './protocol-storage-supervisor';
 import { currentFirstNativeLeaderAdmission, nativeLeaderApprovalCommitment, assertFirstNativeLeaderPlan, type FirstNativeLeaderAdmission } from '../../internal/native-first-leader-admission';
@@ -2396,8 +2396,8 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
     const currentArchive=await native.archive();
     try{
       check();const wow=await WalletKeystore.wowSpendGateFor(wallet).captureFollowerBackupSnapshot(wallet);check();
-      codec.authenticate(validateNativeFollowerBackupBundle({...bundle,native:{schema:1,locatorJson:currentArchive.locatorJson,
-        checkpointHex:bytesToHex(currentArchive.checkpoint),metadataJson:currentArchive.metadataJson},wow}));check();
+      codec.authenticate(validateCurrentFollowerCheckpointBundle(bundle,{schema:1,locatorJson:currentArchive.locatorJson,
+        checkpointHex:bytesToHex(currentArchive.checkpoint),metadataJson:currentArchive.metadataJson},wow));check();
       if(canonicalJson(nativeFollowerRecoveryMetadata(followerJson(currentArchive.metadataJson)))!==canonicalJson(metadata)
         ||canonicalJson(nativeFollowerRecoveryMetadata(followerJson(native.metadata())))!==canonicalJson(metadata))throw refused();
     }finally{currentArchive.checkpoint.fill(0);}
