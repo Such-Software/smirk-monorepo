@@ -6,6 +6,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { Transaction } from '@scure/btc-signer';
 import { WalletKeystore } from '../../../keystore';
+import { profileWriteLocks } from '../../../__tests__/profile-write-locks';
 import { NativeRecoveryCatalog } from '../protocol-recovery-catalog';
 import { SettlementStore } from '../settlement-store';
 import { ProtocolDatabase, PROTOCOL_DB, ProtocolStoreError } from '../protocol-indexeddb';
@@ -273,7 +274,8 @@ function persistentStorageModel() {
   return storage;
 }
 
-test('fixed actual-wallet inventory session holds profile exclusion through terminal read and close without fence writes', async () => {
+test('fixed actual-wallet inventory session holds profile exclusion through terminal read and close without fence writes', async t => {
+  profileWriteLocks(t);
   const storage = persistentStorageModel();
   const f = await fixture(storage), model = readerModel(f);
   let session: Awaited<ReturnType<ReturnType<typeof WalletKeystore.ltcSpendGateFor>['openBackupSnapshot']>> | undefined;
@@ -310,7 +312,8 @@ test('the production double-collection predicate rejects stable-looking encrypte
 });
 
 
-test('readonly inventory cleanup reports lock retirement failure without exposing a successful close', async () => {
+test('readonly inventory cleanup reports lock retirement failure without exposing a successful close', async t => {
+  profileWriteLocks(t);
   const storage = persistentStorageModel(), f = await fixture(storage), model = readerModel(f);
   let session: Awaited<ReturnType<ReturnType<typeof WalletKeystore.ltcSpendGateFor>['openBackupSnapshot']>> | undefined;
   try {

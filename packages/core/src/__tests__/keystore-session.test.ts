@@ -14,10 +14,14 @@
 import { sessionCacheFixture, sessionSecretsFixture, SESSION_TEST_MNEMONIC } from './session-fixture';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { profileWriteLocks } from './profile-write-locks';
+import { WALLET_SPEND_PROFILE_LOCK } from '../payments/utxo-spend-ledger';
+import { followerBackupFail } from '../swaps/basicswap/follower-backup';
 
 import {
   AUTO_LOCK_MAX_MINUTES,
   WalletKeystore,
+  WalletLockedError,
   clampAutoLockMinutes,
   deriveAddresses,
   parseSessionCache,
@@ -572,14 +576,16 @@ async function syntheticCreationModel(){
  const selected=['createWallet','createWalletMaterial','createSyntheticLeaderQualification','assertSyntheticLeaderCreation','consumeSyntheticLeaderInstallation','claimSyntheticLeaderHost','consumeSyntheticLeaderFunding','assertSyntheticLeaderFunding'];
  const members=selected.map(name=>{const member=owner.members.find(node=>node.name?.getText(source)===name);assert(member);return member.getText(source);}).join('\n');
  const globals=['revokeSyntheticLeaderCreation','syntheticLeaderCurrent'].map(name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(source);}).join('\n');
- const code=ts.transpileModule(globals+`\nclass WalletKeystore {cached=null;lockGeneration=0;sessionResources=new AbortController();constructor(storage){this.storage=storage;}captureSessionGeneration(){return this.lockGeneration;}captureSessionSignal(wallet){this.assertUnlockedWallet(wallet);return this.sessionResources.signal;}assertUnlockedWallet(wallet){if(this.cached!==wallet||this.sessionResources.signal.aborted)throw Error('Stale inert custody');}async loadKeystore(){return this.storage.value;}revokeSessionResources(){this.sessionResources.abort();this.sessionResources=new AbortController();return this.sessionResources.signal;}\n${members}\n}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const marker=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='FOLLOWER_ONLY_MARKER'));assert(marker);
+ const code=ts.transpileModule(marker.getText(source)+'\n'+globals+`\nclass WalletKeystore {cached=null;lockGeneration=0;sessionResources=new AbortController();constructor(storage){this.storage=storage;}captureSessionGeneration(){return this.lockGeneration;}captureSessionSignal(wallet){this.assertUnlockedWallet(wallet);return this.sessionResources.signal;}assertUnlockedWallet(wallet){if(this.cached!==wallet||this.sessionResources.signal.aborted)throw Error('Stale inert custody');}async loadKeystore(){return this.storage.value;}revokeSessionResources(){this.sessionResources.abort();this.sessionResources=new AbortController();return this.sessionResources.signal;}\n${members}\n}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const config=Object.freeze({purpose:'synthetic-native-leader-postsign'});let cleared=0,hold:Promise<void>|undefined,entered:(()=>void)|undefined;
- class Area {value:unknown=undefined;listeners=new Set<unknown>();async assertEmpty(){assert.equal(this.value,undefined);}async set(_key:string,value:unknown){this.value=value;}subscribe(fn:unknown){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}}
- const values={currentNativeLeaderFundingQualification:()=>config,ChromeLocalStorage:Area,syntheticLeaderCreations:new WeakMap(),syntheticLeaderWallets:new WeakMap(),syntheticLeaderAttempts:new WeakSet(),ltcWalletOwners:new WeakMap(),KEYSTORE_KEY:'keystore',PBKDF2_ITERATIONS:1,generateMnemonicPhrase:()=>'',createKeystore:async()=>Object.freeze({schema:1}),unlockKeystore:async()=>{entered?.();await hold;return {};},clearUnlockedWallet:()=>{cleared++;},canonicalJson:JSON.stringify};
+ class Area {value:unknown=undefined;listeners=new Set<unknown>();async assertEmpty(){assert.equal(this.value,undefined);}async readPresence(key:string){return key==='keystore'&&this.value!==undefined?{present:true,value:this.value}:{present:false};}async set(_key:string,value:unknown){this.value=value;}subscribe(fn:unknown){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}}
+ const values={currentNativeLeaderFundingQualification:()=>config,ChromeLocalStorage:Area,WALLET_SPEND_PROFILE_LOCK,followerBackupFail,WalletLockedError,syntheticLeaderCreations:new WeakMap(),syntheticLeaderWallets:new WeakMap(),syntheticLeaderAttempts:new WeakSet(),ltcWalletOwners:new WeakMap(),KEYSTORE_KEY:'keystore',PBKDF2_ITERATIONS:1,generateMnemonicPhrase:()=>'',createKeystore:async()=>Object.freeze({schema:1}),unlockKeystore:async()=>{entered?.();await hold;return {};},clearUnlockedWallet:()=>{cleared++;},canonicalJson:JSON.stringify};
  const Actual=new Function(...Object.keys(values),code+';return WalletKeystore;')(...Object.values(values));
  return{Actual,Area,cleared:()=>cleared,hold(){let release!:()=>void;hold=new Promise<void>(resolve=>{release=resolve;});let announce!:()=>void;const ready=new Promise<void>(resolve=>{announce=resolve;});entered=announce;return{ready,release};}};
 }
-test('actual synthetic creator stamps only its committed wallet and independently consumes installation host and funding',async()=>{
+test('actual synthetic creator stamps only its committed wallet and independently consumes installation host and funding',async t=>{
+ profileWriteLocks(t);
  const f=await syntheticCreationModel(),storage=new f.Area(),owner=new f.Actual(storage),signal=new AbortController();
  const reference=await owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal),wallet=owner.cached,host={};
  f.Actual.assertSyntheticLeaderCreation(reference,owner,wallet);
@@ -591,9 +597,10 @@ test('actual synthetic creator stamps only its committed wallet and independentl
  f.Actual.assertSyntheticLeaderFunding(reference,wallet,host);signal.abort();assert.throws(()=>f.Actual.assertSyntheticLeaderFunding(reference,wallet,host));assert.equal(storage.listeners.size,0);
  const ordinary=new f.Actual(new f.Area());await ordinary.createWallet({mnemonic:'',password:crypto.randomUUID()});assert.throws(()=>f.Actual.consumeSyntheticLeaderInstallation(ordinary.cached,ordinary,ordinary.storage));
 });
-test('canceled actual synthetic creation retains partial encrypted target but cannot install or stamp its late wallet',async()=>{
+test('canceled actual synthetic creation retains partial encrypted target but cannot install or stamp its late wallet',async t=>{
+ profileWriteLocks(t);
  const f=await syntheticCreationModel(),storage=new f.Area(),owner=new f.Actual(storage),signal=new AbortController(),held=f.hold();
- const work=owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal);await held.ready;signal.abort();held.release();await assert.rejects(work);
+ const work=assert.rejects(owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal));await held.ready;signal.abort();held.release();await work;
  assert(storage.value);assert.equal(owner.cached,null);assert.equal(f.cleared(),1);assert.equal(storage.listeners.size,0);
 });
 
