@@ -11,3 +11,12 @@ test('the identity probe launches the exact executable whose bytes were hashed',
  const field=options.properties.find(node=>ts.isPropertyAssignment(node)&&node.name.getText(tree)==='executablePath');assert(field&&ts.isIdentifier(field.initializer));assert.equal(field.initializer.text,hashed.text);
  const sandbox=options.properties.find(node=>ts.isPropertyAssignment(node)&&node.name.getText(tree)==='chromiumSandbox');assert(sandbox&&sandbox.initializer.kind===ts.SyntaxKind.TrueKeyword);
 });
+
+test('proxy observations retain only fixed host classes without URL, query or payload data',async()=>{
+ const source=await readFile(new URL('./basicswap-native-linux-identity.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('probe.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const node=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name.text==='destinationClass');assert(node);
+ const classify=new Function(node.getText(tree)+';return destinationClass;')();
+ for(const [method,target,wanted]of [['CONNECT','api.smirk.cash:443','smirk-api'],['GET','https://relay.smirk.cash/path?hidden=ignored','smirk-relay'],['CONNECT','clients2.google.com:443','google-services'],['GET','https://unrecognized.invalid/path?hidden=ignored','other'],['GET','https://user:ignored@api.smirk.cash/','invalid'],['GET','not a url','invalid']]){
+  const result=classify(method,target);assert.equal(result,wanted);assert(!result.includes('ignored'));
+ }
+});
