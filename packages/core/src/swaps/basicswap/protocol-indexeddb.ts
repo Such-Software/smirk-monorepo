@@ -279,6 +279,56 @@ export class ProtocolDatabase {
     });
   }
 
+  /** Exact current predecessor inventory without import or fence rotation. */
+  static async inspectPortableFollowerCurrent(namespaces: readonly string[], current: () => void): Promise<void> {
+    const op = { id: 0n, submitted: false };
+    current();
+    if (namespaces.length !== 3 || new Set(namespaces).size !== 3 || !globalThis.navigator?.locks)
+      throw new ProtocolStoreError('ConfirmedNotWritten', op.id, 'unsupported', 'NotSubmitted');
+    const names = [...namespaces].sort();
+    const hold = async (index: number, work: () => Promise<void>): Promise<void> => {
+      current();
+      if (index === names.length) return work();
+      await navigator.locks.request(`${PROTOCOL_DB}:${names[index]}`, { mode: 'exclusive', ifAvailable: true }, async lock => {
+        if (!lock) throw new ProtocolStoreError('Conflict', op.id, 'busy');
+        current(); await hold(index + 1, work); current();
+      });
+    };
+    await hold(0, async () => {
+      const db = new ProtocolDatabase(hexToBytes(names[0]!), current, () => {});
+      try {
+        await db.open(false, op); current();
+        await db.transact<void>(op, 'readonly', (tx, done, fail) => {
+          for (const name of [FENCES, RECORDS]) {
+            const store = tx.objectStore(name);
+            if (store.keyPath !== null || store.autoIncrement || store.indexNames.length)
+              throw new ProtocolStoreError('Conflict', op.id, 'schema');
+          }
+          const fk = tx.objectStore(FENCES).getAllKeys(), fv = tx.objectStore(FENCES).getAll();
+          const rk = tx.objectStore(RECORDS).getAllKeys(), rv = tx.objectStore(RECORDS).getAll();
+          let left = 4;
+          const ready = () => {
+            if (--left) return;
+            try {
+              current();
+              if (!Array.isArray(fk.result) || !Array.isArray(fv.result) || !Array.isArray(rk.result) || !Array.isArray(rv.result)
+                || fk.result.length !== 3 || fv.result.length !== 3 || rk.result.length !== 3 || rv.result.length !== 3
+                || names.some((name, index) => fk.result[index] !== name || rk.result[index] !== name))
+                throw new ProtocolStoreError('Conflict', op.id, 'orphan');
+              for (let index = 0; index < names.length; index++) {
+                const saved = fence(fv.result[index], op), bytes = record(rv.result[index], op);
+                if (!saved || !bytes || saved.state !== 'released') throw new ProtocolStoreError('Conflict', op.id, 'schema');
+              }
+              done(undefined);
+            } catch (error) { fail(error instanceof ProtocolStoreError ? error : new ProtocolStoreError('Conflict', op.id, 'schema')); }
+          };
+          for (const request of [fk, fv, rk, rv]) request.onsuccess = ready;
+        });
+        current();
+      } finally { db.revoke(); await db.drain(); db.close(); }
+    });
+  }
+
   /** One create-only transaction for the fixed follower predecessor set. */
   static async importPortableFollower(ref: PortableFollowerRestoreRef, signal: AbortSignal): Promise<void> {
     const custody = WalletKeystore.claimPortableFollowerRestore(ref, 'protocol');

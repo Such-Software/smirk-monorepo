@@ -12,5 +12,7 @@ test('shipping portable import refuses before password, scope, or storage work',
   const owner = new WalletKeystore(storage as never);
   await assert.rejects(owner.restorePortableFollowerRecovery(password as never, new Uint8Array(), scope as never),
     error => { assert.ok(error instanceof Error); assert.ok(!error.message.includes('touched')); return true; });
+  await assert.rejects(owner.reopenPortableFollowerRecovery(password as never, new Uint8Array(), scope as never),
+    error => { assert.ok(error instanceof Error); assert.ok(!error.message.includes('touched')); return true; });
   assert.equal(storageWork, false);
 });

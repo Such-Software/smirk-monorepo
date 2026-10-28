@@ -115,7 +115,7 @@ export interface WalletLtcLedgerCodec {
 import { WalletWowSpendGate, type WowSpendAdmission } from './payments/wow-spend-ledger';
 import { restorePortableFollowerWow } from './payments/wow-spend-ledger';
 import { ProtocolDatabase } from './swaps/basicswap/protocol-indexeddb';
-import type { RestoredFollowerScope, ProtocolBridgeHost } from './swaps/basicswap/protocol-bridge-host';
+import type { RestoredFollowerScope, ProtocolBridgeHost, FollowerEconomicAction, FollowerRecoveryPreparedAction } from './swaps/basicswap/protocol-bridge-host';
 import type { NativeFollowerRecoveryMetadata } from './swaps/basicswap/follower-backup';
 import { WowLedgerRefusal, wowLedgerNamespace, wowLedgerAad, validateWowLedgerEnvelope, validateWowLedgerSnapshot,
   type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './payments/wow-spend-ledger-record';
@@ -163,6 +163,15 @@ type PortableFollowerRestoreState = {
 };
 const portableFollowerRestoreRefs = new WeakMap<PortableFollowerRestoreRef, PortableFollowerRestoreState>();
 const FOLLOWER_ONLY_MARKER = 'smirk_follower_recovery_only_v1';
+const FOLLOWER_HISTORICAL_OPEN_LOCK = 'smirk_follower_historical_open_v1';
+export interface PortableFollowerHistoricalHandle {
+  readonly addresses: Readonly<WalletAddresses>;
+  readonly metadata: NativeFollowerRecoveryMetadata;
+  readonly validUntil: number;
+  prepare(action: FollowerEconomicAction, frame?: Uint8Array): Readonly<{ reference: object; preview: Readonly<Record<string, unknown>> }>;
+  execute(reference: object, password: string): Promise<string>;
+  close(): Promise<void>;
+}
 async function authenticatePortableFollowerArchive(password: string, archive: Uint8Array): Promise<Readonly<{
   wallet: UnlockedWallet; bundle: PortableFollowerRestoreState['bundle']; headerJson: string; archiveDigest32: string;
 }>> {
@@ -827,6 +836,144 @@ export class WalletKeystore {
       if (cleanup.length) throw new AggregateError([error, ...cleanup], 'Portable follower restore and retirement failed.');
       throw error;
     } finally { archive.fill(0); }
+  }
+
+  /** Reopen only already imported historical custody. No archived row is written again. */
+  async reopenPortableFollowerRecovery(password: string, input: Uint8Array, scope: RestoredFollowerScope): Promise<PortableFollowerHistoricalHandle> {
+    const selectedSource = currentPortableFollowerImportSource();
+    if (this.cached !== null || this.nativeRestoreTarget || this.nativeRestartActive
+      || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
+      || !(input instanceof Uint8Array) || input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES
+      || !(scope?.signal instanceof AbortSignal) || scope.signal.aborted
+      || !Number.isSafeInteger(scope.validUntil) || scope.validUntil <= Math.floor(Date.now() / 1000)
+      || scope.transport?.client !== api || scope.transport.signal !== scope.signal
+      || typeof scope.assertCurrent !== 'function' || typeof scope.action !== 'function'
+      || typeof scope.transport.assertCurrent !== 'function' || typeof scope.transport.trackTerminal !== 'function'
+      || !globalThis.navigator?.locks || typeof this.storage.readPresence !== 'function')
+      return followerBackupFail('reopen_admission');
+    const archive = new Uint8Array(input);
+    return new Promise<PortableFollowerHistoricalHandle>((resolve, reject) => {
+      let release!: () => void;
+      const retained = new Promise<void>(done => { release = done; });
+      let published = false;
+      let leaseTerminal: Promise<unknown> | undefined;
+      leaseTerminal = navigator.locks.request(FOLLOWER_HISTORICAL_OPEN_LOCK, { mode: 'exclusive', ifAvailable: true }, async grant => {
+        if (!grant) { reject(new NativeFollowerBackupRefusal('reopen_busy')); archive.fill(0); return; }
+        let opened: Awaited<ReturnType<typeof authenticatePortableFollowerArchive>> | undefined;
+        let codec: NativeFollowerBackupCodec | undefined;
+        let restored: Awaited<ReturnType<typeof import('./swaps/basicswap/protocol-bridge-host')['restoreFollowerRecovery']>> | undefined;
+        let installed = false, closed = false, revoked = false;
+        let unsubscribe: (() => void) | undefined, detachAbort: (() => void) | undefined;
+        const generation = this.lockGeneration, resources = this.sessionResources.signal;
+        const transport = scope.transport, signal = scope.signal, validUntil = scope.validUntil;
+        const assertScope = scope.assertCurrent, actionScope = scope.action;
+        const assertTransport = transport.assertCurrent, trackTerminal = transport.trackTerminal;
+        const started = Date.now(), monotonic = performance.now(), deadline = Math.min(scope.validUntil, Math.floor(started / 1000) + 3600);
+        let lastWall = started, lastMono = monotonic;
+        const current = () => {
+          if (scope.transport !== transport || scope.signal !== signal || scope.validUntil !== validUntil
+            || scope.assertCurrent !== assertScope || scope.action !== actionScope
+            || transport.assertCurrent !== assertTransport || transport.trackTerminal !== trackTerminal
+            || transport.signal !== scope.signal || transport.client !== api) return followerBackupFail('reopen_scope_changed');
+          assertScope.call(scope); assertTransport.call(transport);
+          const now = Date.now(), mono = performance.now();
+          if (closed || revoked || scope.signal.aborted || resources.aborted || this.lockGeneration !== generation
+            || this.sessionResources.signal !== resources || (installed ? this.cached !== opened?.wallet || !this.followerOnly : this.cached !== null)
+            || !Number.isSafeInteger(now) || now < lastWall || !Number.isFinite(mono) || mono < lastMono
+            || now >= deadline * 1000 || mono - monotonic >= deadline * 1000 - started)
+            return followerBackupFail('reopen_revoked');
+          lastWall = now; lastMono = mono;
+        };
+        let closing: Promise<void> | undefined;
+        const close = (): Promise<void> => closing ??= (async () => {
+          closed = true;
+          const cleanup: unknown[] = [];
+          try { await restored?.close(); } catch (error) { cleanup.push(error); }
+          try { codec?.close(); } catch (error) { cleanup.push(error); }
+          try { unsubscribe?.(); } catch (error) { cleanup.push(error); }
+          try { detachAbort?.(); } catch (error) { cleanup.push(error); }
+          try { if (installed) await this.lock(); else if (opened) clearUnlockedWallet(opened.wallet); }
+          catch (error) { cleanup.push(error); }
+          release();
+          if (cleanup.length) throw new AggregateError(cleanup, 'Historical follower retirement failed.');
+        })();
+        let primary: unknown;
+        try {
+          current(); opened = await authenticatePortableFollowerArchive(password, archive); current();
+          const { wallet, bundle, headerJson, archiveDigest32 } = opened;
+          if (canonicalJson(bundle.source) !== canonicalJson(selectedSource)) return followerBackupFail('portable_source_mismatch');
+          if (bundle.backend.url !== api.getBaseUrl() || bundle.backend.apiStyle !== api.getWalletApiStyle())
+            return followerBackupFail('backend_source');
+          const backendEpoch = api.getBackendGeneration(), backendUrl = api.getBaseUrl(), backendStyle = api.getWalletApiStyle(), backendRequest = api.request;
+          const priorCurrent = current;
+          const checked = () => { priorCurrent();
+            if (api.getBackendGeneration() !== backendEpoch || api.getBaseUrl() !== backendUrl
+              || api.getWalletApiStyle() !== backendStyle || api.request !== backendRequest) return followerBackupFail('backend_source');
+          };
+          unsubscribe = this.storage.subscribe(key => { if ([FOLLOWER_ONLY_MARKER, KEYSTORE_KEY, BACKEND_CONFIG_KEY].includes(key)) revoked = true; });
+          if (typeof unsubscribe !== 'function') return followerBackupFail('reopen_subscription');
+          await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async profile => {
+            if (!profile) return followerBackupFail('reopen_profile_busy');
+            checked();
+            const marker = await this.storage.readPresence!(FOLLOWER_ONLY_MARKER); checked();
+            if (!marker.present || !sameNativeBackupStorageRecord(marker.value, { schema: 1, state: 'historical-only', archiveDigest32 }))
+              return followerBackupFail('reopen_marker');
+            const header = await this.storage.readPresence!(KEYSTORE_KEY); checked();
+            if (!header.present || backupEncryptedKeystore(header.value) !== headerJson) return followerBackupFail('reopen_header');
+            const backend = await readBackendConfig(this.storage); checked();
+            if (!backend || backend.url !== bundle.backend.url || backend.apiStyle !== bundle.backend.apiStyle)
+              return followerBackupFail('reopen_backend');
+            this.followerOnly = true; this.followerWallet = wallet;
+            this.sessionAdmissionReady = false; this.sessionAdmissionFingerprint = null;
+            this.cached = wallet; ltcWalletOwners.set(wallet, this); installed = true; checked();
+            await ProtocolDatabase.inspectPortableFollowerCurrent(bundle.protocol.map(row => row.namespace32), checked);
+            checked();
+          });
+          checked();
+          await WalletKeystore.wowSpendGateFor(wallet).captureFollowerBackupSnapshot(wallet); checked();
+          codec = await this.captureNativeFollowerBackupCodec(wallet); checked();
+          const bridge = await import('./swaps/basicswap/protocol-bridge-host');
+          restored = await bridge.restoreFollowerRecovery(wallet, codec, archive, scope); checked();
+          const actions = new WeakMap<object, { reference: FollowerRecoveryPreparedAction; used: boolean }>();
+          const result: PortableFollowerHistoricalHandle = Object.freeze({
+            addresses: Object.freeze({ ...wallet.addresses }), metadata: restored.metadata, validUntil: deadline,
+            prepare: (action: FollowerEconomicAction, frame?: Uint8Array) => {
+              checked(); const prepared = bridge.captureFollowerRecoveryAction(restored!.host, action, frame); checked();
+              const reference = Object.freeze({ type: 'historical-follower-action' });
+              actions.set(reference, { reference: prepared.reference, used: false });
+              return Object.freeze({ reference, preview: prepared.preview as unknown as Readonly<Record<string, unknown>> });
+            },
+            execute: async (reference: object, operationPassword: string) => {
+              checked(); const prepared = reference && typeof reference === 'object' ? actions.get(reference) : undefined;
+              if (!prepared || prepared.used || typeof operationPassword !== 'string' || !operationPassword || operationPassword.length > 1024)
+                return followerBackupFail('historical_action');
+              prepared.used = true;
+              const marker = await this.storage.readPresence!(FOLLOWER_ONLY_MARKER); checked();
+              if (!marker.present || !sameNativeBackupStorageRecord(marker.value, { schema: 1, state: 'historical-only', archiveDigest32 }))
+                return followerBackupFail('reopen_marker');
+              const saved = await this.storage.readPresence!(KEYSTORE_KEY); checked();
+              if (!saved.present || backupEncryptedKeystore(saved.value) !== headerJson) return followerBackupFail('reopen_header');
+              const backend = await readBackendConfig(this.storage); checked();
+              if (!backend || backend.url !== bundle.backend.url || backend.apiStyle !== bundle.backend.apiStyle)
+                return followerBackupFail('reopen_backend');
+              const temporary = await unlockKeystore(saved.value as EncryptedKeystore, operationPassword);
+              try { if (temporary.fingerprint !== wallet.fingerprint) return followerBackupFail('wallet_identity'); checked(); }
+              finally { clearUnlockedWallet(temporary); }
+              return bridge.executeFollowerRecoveryAction(restored!.host, prepared.reference);
+            }, close: async () => { try { await close(); } finally { await leaseTerminal; } },
+          });
+          const onAbort = () => { void result.close().catch(() => {}); };
+          scope.signal.addEventListener('abort', onAbort, { once: true });
+          detachAbort = () => scope.signal.removeEventListener('abort', onAbort);
+          checked(); archive.fill(0); published = true; resolve(result);
+          await retained;
+        } catch (error) { primary = error; }
+        finally { archive.fill(0); if (!published) {
+          try { await close(); } catch (cleanup) { primary = new AggregateError([primary, cleanup], 'Historical follower reopen and retirement failed.'); }
+          reject(primary ?? new NativeFollowerBackupRefusal('reopen_unknown'));
+        } }
+      }).catch(error => { if (!published) reject(error); });
+    });
   }
 
   static isPortableFollowerOnly(wallet: UnlockedWallet): boolean {

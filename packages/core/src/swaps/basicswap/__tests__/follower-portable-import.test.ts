@@ -5,10 +5,27 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { registerHooks } from 'node:module';
+import ts from 'typescript';
 
 // Project one reviewed source selector into this isolated process. Shipping source stays null.
 registerHooks({ load(url, context, nextLoad) {
   const result = nextLoad(url, context);
+  if (url.endsWith('/swaps/basicswap/protocol-bridge-host.ts')) {
+    let source = String(result.source);
+    const tree = ts.createSourceFile(url, source, ts.ScriptTarget.ES2022, true);
+    const names = new Set(['restoreFollowerRecovery', 'captureFollowerRecoveryAction', 'executeFollowerRecoveryAction']);
+    const functions = tree.statements.filter((statement): statement is ts.FunctionDeclaration =>
+      ts.isFunctionDeclaration(statement) && !!statement.name && names.has(statement.name.text));
+    assert.equal(functions.length, names.size);
+    for (const statement of functions.sort((a, b) => b.getStart(tree) - a.getStart(tree))) {
+      const name = statement.name!.text, operation = name === 'restoreFollowerRecovery' ? 'restore'
+        : name === 'captureFollowerRecoveryAction' ? 'capture' : 'execute';
+      const prefix = operation === 'restore' || operation === 'execute' ? 'async function' : 'function';
+      source = source.slice(0, statement.getStart(tree)) + `${prefix} ${name}(...args) { return globalThis.__smirkPortableFollowerBridge.${operation}(...args); }`
+        + source.slice(statement.end);
+    }
+    return { ...result, source };
+  }
   if (!url.endsWith('/internal/portable-follower-import-source.ts')) return result;
   const source = String(result.source);
   const selected = `Object.freeze({sourceCommit40:'${'01'.repeat(20)}',nativeInputsDigest32:'${'3'.padStart(64, '0')}',productWasmDigest32:'${'4'.padStart(64, '0')}',productGlueDigest32:'${'5'.padStart(64, '0')}',walletWasmDigest32:'${'6'.padStart(64, '0')}',algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'})`;
@@ -19,6 +36,7 @@ registerHooks({ load(url, context, nextLoad) {
 
 const { WalletKeystore, restoreUnlockedFromCache } = await import('../../../keystore');
 const { api } = await import('../../../api');
+const { BACKEND_CONFIG_KEY } = await import('../../../api/backend-config');
 const { ChromeLocalStorage, InMemoryStorage } = await import('../../../state/platform');
 const { canonicalJson } = await import('../../../state/session-state');
 const { PROTOCOL_DB, ProtocolDatabase } = await import('../protocol-indexeddb');
@@ -342,4 +360,86 @@ test('held ordinary derivation cannot write over imported custody on the same or
       release(); Object.defineProperty(globalThis, 'crypto', { configurable: true, value: actualCrypto }); model.restore();
     }
   }
+});
+
+test('import close and new owner reopen use current rows without reimporting archived ciphertext', async () => {
+  const fixture = await archiveFixture('signed-c1'), abort = new AbortController(), model = profileModel(new AbortController());
+  const bridgeGlobal = globalThis as typeof globalThis & { __smirkPortableFollowerBridge?: Record<string, (...args: any[]) => any> };
+  let opens = 0, executions = 0, retirements = 0;
+  const currentCheckpoint = new Uint8Array(96).fill(0x29), recovery = fixture.bundle.protocol![2]!;
+  bridgeGlobal.__smirkPortableFollowerBridge = {
+    async restore(_wallet: unknown, codec: { open(bytes: Uint8Array): unknown }, archive: Uint8Array) {
+      assert.deepEqual(codec.open(archive), fixture.bundle);
+      opens++;
+      const records = model.databases.get(PROTOCOL_DB)?.get('records'); assert.ok(records);
+      if (opens === 1) records.set(recovery.namespace32, currentCheckpoint);
+      const actual = records.get(recovery.namespace32) as Uint8Array;
+      return { host: Object.freeze({ type: 'protocol-bridge-host' }),
+        metadata: Object.freeze({ ...JSON.parse(fixture.bundle.native.metadataJson), checkpointDigest32: digest(actual), revision: String(opens + 1) }),
+        async close() { retirements++; } };
+    },
+    capture(_host: unknown, action: string) { return { reference: Object.freeze({}), preview: Object.freeze({ action }) }; },
+    async execute() { executions++; return 'modeled historical action'; },
+  };
+  try {
+    const importer = new WalletKeystore(model.storage);
+    const first = await importer.restorePortableFollowerRecovery(fixture.password, fixture.archive, scope(abort.signal));
+    await first.close();
+    const marker = model.values.get('smirk_follower_recovery_only_v1') as { state: string; archiveDigest32: string };
+    assert.equal(marker.state, 'historical-only');
+    assert.deepEqual(model.databases.get(PROTOCOL_DB)?.get('records')?.get(recovery.namespace32), currentCheckpoint);
+    model.values.set('smirk_follower_recovery_only_v1', { ...marker, state: 'quarantined' });
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    model.values.set('smirk_follower_recovery_only_v1', { ...marker, archiveDigest32: h(199) });
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    model.values.set('smirk_follower_recovery_only_v1', marker);
+    const records = model.databases.get(PROTOCOL_DB)!.get('records')!;
+    const successor = records.get(recovery.namespace32);
+    records.delete(recovery.namespace32);
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    records.set(recovery.namespace32, successor);
+    const header = model.values.get('smirk_keystore_v1');
+    model.values.set('smirk_keystore_v1', { ...(header as object), createdAt: 0 });
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    model.values.set('smirk_keystore_v1', header);
+    const backend = model.values.get(BACKEND_CONFIG_KEY);
+    model.values.set(BACKEND_CONFIG_KEY, { ...(backend as object), url: 'https://other.invalid' });
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    model.values.set(BACKEND_CONFIG_KEY, backend);
+    const wow = model.databases.get(WOW_LEDGER_DB)!.get('wallets')!, envelope = wow.get(fixture.bundle.wow.ledger.namespace) as { ciphertext: Uint8Array };
+    wow.set(fixture.bundle.wow.ledger.namespace, { ...envelope, ciphertext: new Uint8Array(envelope.ciphertext.length) });
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    wow.set(fixture.bundle.wow.ledger.namespace, envelope);
+    const owner = new WalletKeystore(model.storage), openSignal = new AbortController();
+    const historical = await owner.reopenPortableFollowerRecovery(fixture.password, fixture.archive, scope(openSignal.signal));
+    assert.equal(historical.metadata.checkpointDigest32, digest(currentCheckpoint));
+    assert.ok(historical.addresses.ltc);
+    assert.ok(!Object.hasOwn(historical, 'wallet') && !Object.hasOwn(historical, 'codec') && !Object.hasOwn(historical, 'host'));
+    assert.throws(() => owner.getUnlocked());
+    await assert.rejects(owner.verifyPassword(fixture.password));
+    await assert.rejects(owner.beginWowSpend({} as never));
+    const before = [...model.databases.get(PROTOCOL_DB)!.get('records')!].map(([name, row]) => [name, bytesToHex(row as Uint8Array)]);
+    await assert.rejects(new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive,
+      scope(new AbortController().signal)));
+    const wrong = historical.prepare('prepare-sweep');
+    await assert.rejects(historical.execute(wrong.reference, 'wrong-password'));
+    await assert.rejects(historical.execute(wrong.reference, fixture.password));
+    const prepared = historical.prepare('prepare-sweep');
+    assert.equal(await historical.execute(prepared.reference, fixture.password), 'modeled historical action');
+    assert.equal(executions, 1);
+    assert.deepEqual([...model.databases.get(PROTOCOL_DB)!.get('records')!].map(([name, row]) => [name, bytesToHex(row as Uint8Array)]), before);
+    await historical.close(); await historical.close();
+    assert.throws(() => owner.getUnlocked());
+    const canceled = new AbortController();
+    const later = await new WalletKeystore(model.storage).reopenPortableFollowerRecovery(fixture.password, fixture.archive, scope(canceled.signal));
+    canceled.abort(); await later.close();
+    assert.throws(() => later.prepare('prepare-sweep'));
+    assert.equal(opens, 3); assert.equal(retirements, 3); assert.equal(model.held.size, 0);
+  } finally { delete bridgeGlobal.__smirkPortableFollowerBridge; model.restore(); }
 });
