@@ -23,8 +23,16 @@ test('fixed options refuse missing, extra, relative and execution override value
  for(const name of ['NODE_OPTIONS','VITE_BACKEND','CHROME_PATH','SMIRK_NATIVE_SWAP_ADMISSION'])assert.throws(()=>admitFirstNativeLeader(args,{[name]:'unavailable'}));
  assert.ok(admitFirstNativeLeader(args,{}));
 });
-test('actual shipping null refuses before touching nonexistent profile or allocating output',async()=>{
- const value=admitFirstNativeLeader(args,{});await assert.rejects(prepareFirstNativeLeader(value),error=>nativeFirstLeaderFailure(error).cause==='policy-closed');
+async function assertClosedPolicyBeforePreparation(value) {
+ const options=new WeakSet([value]),closed=Error('closed policy'),reads=[];
+ const api=actual(['selectedCase','prepareFirstNativeLeader'],{options,require,ROOT,join,
+  readBounded:async(path,max)=>{reads.push({path,max});return Buffer.from('export const firstNativeLeaderAdmission = null;');},
+  need:(ok,cause)=>{if(!ok){assert.equal(cause,'policy-closed');throw closed;}}});
+ await assert.rejects(api.prepareFirstNativeLeader(value),error=>error===closed);
+ assert.deepEqual(reads.map(row=>row.path),[join(ROOT,'packages/core/src/internal/native-first-leader-admission.ts')]);
+}
+test('actual null-policy path refuses before touching nonexistent profile or allocating output',async()=>{
+ await assertClosedPolicyBeforePreparation(admitFirstNativeLeader(args,{}));
 });
 test('diagnostics withhold forged properties, accessors and arbitrary thrown values',()=>{
  let reads=0;const forged=Object.create(null,{cause:{get(){reads++;throw Error('PRIVATE_CANARY');}},message:{get(){reads++;throw Error('PRIVATE_CANARY');}}});
@@ -247,10 +255,10 @@ test('Ready mode alone admits fixed evidence/Watch routes and still rejects fina
  for(const suffix of ['/wallet/utxo/broadcast','/wallet/lws/submit_tx'])assert.equal(pageRouteAllowed(saved.policy.backend.url+suffix,'POST',saved,'chrome-extension://fixed'),false);
 });
 
-test('Ready preparation remains a closed literal mode and shipping null refuses before its extra artifacts',async()=>{
+test('Ready preparation remains a closed literal mode and null policy refuses before its extra artifacts',async()=>{
  const ready=[...args,'--recovery-build','/unavailable/recovery-build.json','--recovery-build-sha256','b'.repeat(64)];
  for(const candidate of [ready.slice(0,-2),[...ready,'--wallet','unavailable'],ready.map((value,index)=>index===9?'relative':value)])assert.throws(()=>admitFirstNativeLeaderReady(candidate,{}));
- const selected=admitFirstNativeLeaderReady(ready,{});await assert.rejects(prepareFirstNativeLeader(selected),error=>nativeFirstLeaderFailure(error).cause==='policy-closed');
+ await assertClosedPolicyBeforePreparation(admitFirstNativeLeaderReady(ready,{}));
 });
 
 test('actual recovery build reader binds fixed tools and refuses arbitrary/hidden input paths before reading them',async()=>{
