@@ -25,15 +25,15 @@ async function fixture(){
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
  let available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
- let scope:any,actionScope:any,resultOverride:any,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
+ let scope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
  const env={h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,
   readNativeSwapSourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;}},
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
-  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();
-   const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
+  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw Error('Synthetic native refusal');
+   const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },
   async authorizeOperation(){calls.push('authorize');await auth?.promise;},
   nativeMakerRelaySelection:(urls:any)=>{if(!urls.length)throw Error('No relay');return urls;},
@@ -41,7 +41,7 @@ async function fixture(){
  };
  const Constructor=new Function(...Object.keys(env),code+';return NativeFollowerRecoveryController;')(...Object.values(env)) as typeof NativeFollowerRecoveryController;
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
-  disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;}};
+  disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
 test('opening uses the fixed wallet codec and restore host without network, signing or funding',async()=>{const f=await fixture(),controller=await f.open();assert.deepEqual(f.calls,['codec','restore']);assert.equal(controller.view().phase,'restored');assert.equal((controller as any).fund,undefined);await assert.rejects(controller.request('fund-wow' as any));await controller.close();assert.deepEqual(f.calls.slice(-2),['native-close','codec-close']);});
@@ -55,3 +55,25 @@ test('unknown dispatch retains the exact preview identity and never reports conf
 test('relay acquisition during revocation remains owned and physically retired',async()=>{const f=await fixture(),controller=await f.open();f.relayHook(()=>f.lock());assert.throws(()=>controller.scanMessages(['wss://selected.invalid/']));await controller.close();assert(f.calls.includes('relay-close'));await Promise.allSettled(f.terminals);});
 
 test('failed release scan reports unknown and retains retirement failure instead of claiming an empty healthy scan',async()=>{const f=await fixture(),controller=await f.open();controller.scanMessages(['wss://selected.invalid/']);assert.equal(controller.view().messageScan,'listening');f.failRelay();await flush();assert.equal(controller.view().messageScan,'unknown');assert.equal(controller.view().listening,false);assert(f.calls.includes('relay-close'));await assert.rejects(controller.close(),/retirement/);});
+
+
+test('a dispatch attempt is single use while held and after submitted or unknown outcomes',async()=>{
+ for(const outcome of ['submitted','unknown'] as const){
+  const f=await fixture(),controller=await f.open(),gate=f.holdExecute();f.outcome(outcome);
+  const pending=controller.request('dispatch-claim');await approve();
+  const before=f.calls.slice();await assert.rejects(controller.request('dispatch-claim'));assert.deepEqual(f.calls,before);
+  gate.resolve();await pending;assert.equal(controller.view().effect?.outcome,outcome);
+  const finished=f.calls.slice();await assert.rejects(controller.request('dispatch-claim'));assert.deepEqual(f.calls,finished);
+  const other=controller.request('dispatch-swipe');await approve();await other;
+  assert(f.calls.includes('execute-dispatch-swipe'));await controller.close();assert(f.calls.includes('native-close'));
+ }
+});
+test('cancelled and failed dispatch attempts cannot recapture or execute after retirement',async()=>{
+ for(const cancelled of [true,false]){
+  const f=await fixture(),controller=await f.open();if(!cancelled)f.failExecution();
+  const pending=controller.request('dispatch-wow-sweep'),rejected=assert.rejects(pending);await flush();
+  if(cancelled)click(byTestId(body,'native-recovery-cancel')!);else await approve();
+  await rejected;const before=f.calls.slice();assert.throws(()=>controller.request('dispatch-wow-sweep'));assert.deepEqual(f.calls,before);
+  await controller.close();assert(f.calls.includes('native-close'));assert.equal(controller.view().closed,true);
+ }
+});

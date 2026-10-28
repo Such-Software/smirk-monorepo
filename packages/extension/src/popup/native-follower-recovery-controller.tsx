@@ -36,6 +36,7 @@ export class NativeFollowerRecoveryController {
  readonly #until:number;readonly #monoUntil:number;readonly #timer:ReturnType<typeof setTimeout>;
  readonly #listeners=new Set<(view:NativeFollowerRecoveryView)=>void>();readonly #jobs=new Set<Promise<void>>();readonly #terminals=new Set<Promise<void>>();
  readonly #messages=new Map<string,Uint8Array>();readonly #relays=new Set<NativeMakerRelay>();
+ readonly #dispatchAttempts=new Set<FollowerEconomicAction>();
  #codec:NativeFollowerBackupCodec|undefined;#handle:Awaited<ReturnType<typeof restoreFollowerRecovery>>|undefined;
  #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
@@ -109,9 +110,11 @@ export class NativeFollowerRecoveryController {
  request(action:FollowerEconomicAction,digest32?:string):Promise<void>{
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));
   if(!Object.hasOwn(labels,action)||(action==='prepare-claim'?typeof digest32!=='string'||!this.#messages.has(digest32):digest32!==undefined))return Promise.reject(new Error('Native recovery action is unavailable.'));
+  if(action.startsWith('dispatch-')&&this.#dispatchAttempts.has(action))return Promise.reject(new Error('This recovery transaction already has a dispatch attempt.'));
   if(!this.#handle)return fail('not opened');const host=this.#handle.host;
   const frame=action==='prepare-claim'?new Uint8Array(this.#messages.get(digest32!)!):undefined;
   let prepared:ReturnType<typeof captureFollowerRecoveryAction>;try{prepared=captureFollowerRecoveryAction(host,action,frame);}finally{frame?.fill(0);}
+  if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);
   this.#busy=true;
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture();
