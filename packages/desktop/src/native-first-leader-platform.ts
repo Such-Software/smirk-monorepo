@@ -1,5 +1,7 @@
 /** Private desktop enrollment reference. It carries public identity only. */
 import { invoke } from '@tauri-apps/api/core';
+export { assertNativeFirstLeaderStorage } from './chrome-shim';
+export const FIRST_ORIGINAL_LEADER_SURFACE = 'desktop' as const;
 
 type Binding = Readonly<{ walletFingerprint: string; encryptedHeaderDigest: string }>;
 type State = { opaqueLease: string; signal: AbortSignal; aborted: () => void; pending: Set<Promise<unknown>>; closed: boolean; closing?: Promise<void> };

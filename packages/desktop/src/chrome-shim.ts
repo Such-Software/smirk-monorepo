@@ -47,6 +47,7 @@
  *    button does nothing in desktop (single-window app).
  */
 
+import { capturedChromeLocalStorageMatches, type PlatformStorage } from '@smirk/core/internal/captured-storage';
 import { load, Store } from '@tauri-apps/plugin-store';
 
 const STORE_FILENAME = 'smirk-storage.json';
@@ -93,6 +94,15 @@ type ChromeOnChangedListener = (
 ) => void;
 
 const onChangedListeners = new Set<ChromeOnChangedListener>();
+
+const stableOnChanged = Object.freeze({
+  addListener(listener:ChromeOnChangedListener) {onChangedListeners.add(listener);},
+  removeListener(listener:ChromeOnChangedListener) {onChangedListeners.delete(listener);},
+});
+/** Only the shim's actual captured local area and event bus are admitted. */
+export function assertNativeFirstLeaderStorage(storage:PlatformStorage):void {
+  if(!capturedChromeLocalStorageMatches(storage,localApi,stableOnChanged))throw new Error('Desktop enrollment requires the actual persistent storage adapter.');
+}
 
 function emitChange(
   area: 'local' | 'session',
@@ -291,14 +301,7 @@ export function installChromeShim(): void {
     storage: {
       local: localApi,
       session: sessionApi,
-      onChanged: {
-        addListener(listener: ChromeOnChangedListener) {
-          onChangedListeners.add(listener);
-        },
-        removeListener(listener: ChromeOnChangedListener) {
-          onChangedListeners.delete(listener);
-        },
-      },
+      onChanged: stableOnChanged,
     },
     windows: {
       async create(_options: unknown): Promise<void> {

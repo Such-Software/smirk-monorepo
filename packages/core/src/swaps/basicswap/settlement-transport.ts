@@ -1,4 +1,5 @@
 /** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
+import { refreshSettlementTransportNative } from './protocol-bridge-host';
 import type { SmirkApi } from '../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../api/client';
 
@@ -77,6 +78,7 @@ function toHex(bytes: Uint8Array): string { return Array.from(bytes, byte => byt
 async function post<T>(scope: SettlementTransportScope, path: string, body: object, cap: number): Promise<ApiResponse<T>> {
   try {
     check(scope);
+    await refreshSettlementTransportNative(scope);check(scope);
     const read = limits(scope, cap);
     const response = await scope.client.request<T>(path, { method: 'POST', redirect: 'error', cache: 'no-store',
       body: JSON.stringify(body), boundedRead: read });
@@ -136,6 +138,7 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
       ...(request.restore_pow_nonce === undefined ? {} : { restore_pow_nonce: request.restore_pow_nonce }) };
     const api = scope.client as unknown as WowApi;
     if (typeof api.registerWowSwapWatch !== 'function') return failure();
+    await refreshSettlementTransportNative(scope);check(scope);
     const read = limits(scope, 4096);
     const response = await api.registerWowSwapWatch(r, read);
     check(scope);
@@ -153,6 +156,7 @@ export async function readSettlementWowEvidence(scope: SettlementTransportScope,
     if (typeof api.getWowEvidence !== 'function') return failure();
     const r = { transaction: request.transaction, ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
       ...(request.ring_indices === undefined ? {} : { ring_indices: request.ring_indices.slice() }) };
+    await refreshSettlementTransportNative(scope);check(scope);
     const read = limits(scope, MAX_SOURCE);
     const result = await api.getWowEvidence(r, read); check(scope);
     return !read.wasTracked() || result.error || result.data?.transaction !== r.transaction ? failure() : result;
@@ -216,7 +220,12 @@ function publishOne(scope: SettlementTransportScope, url: string, frame: string,
       socket.addEventListener('close', () => { terminalResolve(); finish(false); });
       socket.addEventListener('error', () => finish(false));
       socket.addEventListener('open', () => {
-        try { check(scope); if (!frameLive(expiration)) { finish(false); return; } if (!finished) socket!.send(frame); } catch { finish(false); }
+        const refresh=(async()=>{
+          try { check(scope);await refreshSettlementTransportNative(scope);check(scope);
+            if (!frameLive(expiration)) { finish(false); return; } if (!finished) socket!.send(frame);
+          } catch { finish(false); }
+        })();
+        scope.trackTerminal(refresh);
       });
       socket.addEventListener('message', event => {
         if (finished) return;

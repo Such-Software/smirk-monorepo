@@ -981,6 +981,8 @@ class Session {
           if (!allowSignature || op.state !== 'ReservedUnsigned' || op.funding || typeof sign !== 'function') return fail('intent_retained');
           // The fixed caller signs only this frozen plan. No transaction leaves before exact readback.
           if(!cursor||cursor.signingUsed)return fail('funding_continuity_used');cursor.signingUsed=true;
+          await native.refreshNative();check();op=operation();
+          if(op.state!=='ReservedUnsigned'||op.attempted||op.funding)return fail('intent_retained');
           observe('signer-entered');wire = sign(plan); check();
           const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
           if (actual.txid !== native.unsignedLockTxid) return fail('protocol_funding_txid');
@@ -1001,6 +1003,8 @@ class Session {
         const actual = validateSignedProtocolLtcPlan(plan, wire, native.unsignedLockTxid);
         if (actual.txid !== native.unsignedLockTxid || actual.txid !== op.txid || actual.wireDigest !== op.wireDigest
           || wire !== op.wire) return fail('intent_retained');
+        await native.refreshNative();check();op=operation();
+        if(wire!==op.wire||actual.txid!==op.txid||actual.wireDigest!==op.wireDigest)return fail('intent_retained');
         check(); let submitted = false;
         try {
           observe('post-entered');const response = await this.fundingRoute.broadcast(wire, {

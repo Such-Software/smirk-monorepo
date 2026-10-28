@@ -55,6 +55,10 @@ export function validateFirstNativeLeaderAdmission(input: unknown): Readonly<Fir
   const p = data(input, [...caseFields, 'clientSourceCommit40']);
   if (p.schema !== 1 || p.purpose !== 'first-native-ltc-leader' || p.surface !== 'persistent-browser-mv3'
     || typeof p.extensionId !== 'string' || !/^[a-p]{32}$/.test(p.extensionId)) return refuse('schema');
+  return Object.freeze({...validateFirstOriginalLeaderTerms(p),extensionId:p.extensionId,surface:'persistent-browser-mv3'});
+}
+/** Pure shared economics and source validation. No surface or custody authority. */
+export function validateFirstOriginalLeaderTerms(p: Record<string, unknown>): Omit<FirstNativeLeaderAdmission,'extensionId'|'surface'> {
   const raw = data(p.proposal, [...numericTerms,'message_nets']);
   const proposal = Object.freeze(Object.fromEntries([...numericTerms.map(name => [name,atoms(raw[name])]),['message_nets',raw.message_nets]])) as FirstNativeLeaderProposal;
   if (proposal.protocol_version !== '7' || proposal.coin_from !== '3' || proposal.coin_to !== '9' || proposal.min_bid_amount !== proposal.amount_from
@@ -82,10 +86,11 @@ export function validateFirstNativeLeaderAdmission(input: unknown): Readonly<Fir
   }));
   if (new Set(relayUrls).size !== relayUrls.length || typeof p.discoveryRecipient33 !== 'string' || !/^(02|03)[0-9a-f]{64}$/.test(p.discoveryRecipient33)) return refuse('schema');
   return Object.freeze({schema:1,purpose:'first-native-ltc-leader',campaign32:hash(p.campaign32),case32:hash(p.case32),allocationDigest32:hash(p.allocationDigest32),
-    walletFingerprint:hash(p.walletFingerprint),extensionId:p.extensionId,surface:'persistent-browser-mv3',ltcAllocationAtoms,wowAllocationAtoms,proposal,relayUrls,
+    walletFingerprint:hash(p.walletFingerprint),ltcAllocationAtoms,wowAllocationAtoms,proposal,relayUrls,
     discoveryRecipient33:p.discoveryRecipient33,backend:Object.freeze({url:endpoint(backend.url),dialect:backend.dialect as 'flat'|'namespaced',identity32:hash(backend.identity32)}),
     source:Object.freeze({...source}) as unknown as FirstNativeLeaderAdmission['source'],clientSourceCommit40:hash(p.clientSourceCommit40,40),fees});
 }
+
 function selectedFirstNativeLeaderAdmission(): Readonly<FirstNativeLeaderAdmission> | null {
   const input = firstNativeLeaderAdmission;if (input === null) return null;
   const source = firstNativeLeaderClientSourceIdentity();if (source === null) return refuse('source');
@@ -114,7 +119,7 @@ export function nativeLeaderApprovalCommitment(walletScope32: string, approvalID
 }
 
 /** Conservative combined recovery-fee reserve, not exact graph fees or live capacity. */
-export function assertFirstNativeLeaderPlan(policy:Readonly<FirstNativeLeaderAdmission>,plan:Readonly<{amountAtoms:string;feeAtoms:string}>):void {
+export function assertFirstNativeLeaderPlan(policy:Readonly<Omit<FirstNativeLeaderAdmission,'extensionId'|'surface'>>,plan:Readonly<{amountAtoms:string;feeAtoms:string}>):void {
   const lock=BigInt(atoms(plan.amountAtoms));
   if(plan.amountAtoms!==policy.proposal.amount_from||BigInt(atoms(plan.feeAtoms))>BigInt(policy.fees.fundingAtoms)
     ||BigInt(policy.fees.refundAtoms)<lock||BigInt(policy.fees.refundSpendAtoms)<lock

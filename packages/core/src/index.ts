@@ -106,3 +106,6 @@ export type { LtcSpendPlan, LtcSpendLease, LtcSpendOperation } from './payments/
 
 // UI receives locators and public exchange summaries, never sealed record payloads.
 export type { GrinSessionRef, GrinSessionSummary } from './payments/grin-session';
+
+export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
+export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';

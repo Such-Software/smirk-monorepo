@@ -312,7 +312,7 @@ async function fundingSessionModel() {
   const descriptor={recoveryDescriptorJson,reservationOperation32:id,planDigest32:planDigest,authorityHistory32:history,unsignedLockTxid};
   const otherPlan=actual.validateLtcSpendPlan({...plan,inputs:plan.inputs.map(input=>({...input,txid:h(88)}))});
   const predecessor=actual.validateLtcLedgerSnapshot({schema:1,namespace:codec.namespace,genesis:h(40),revision:1,fence:h(41),operations:[{authority,protocol,id,state:'ReservedUnsigned',plan,planDigest,attempted:false,wire:null,txid:null,wireDigest:null},{authority:{...authority,session:h(87)},id:h(86),state:'ReservedUnsigned',plan:otherPlan,planDigest:hash(encode(otherPlan)),attempted:false,wire:null,txid:null,wireDigest:null}]},codec.namespace);
-  const before=codec.seal(predecessor);let stored=before,live=true,signs=0,posts=0,readbackMismatch=false,readThrown=false,readFailure:unknown,broadcastUnknown=false;
+  const before=codec.seal(predecessor);let stored=before,live=true,signs=0,posts=0,readbackMismatch=false,readThrown=false,readFailure:unknown,broadcastUnknown=false,nativeEpoch=true,nativeChecks=0,revokeNativeAt=0;
   const envelopeIdentity=(value:typeof before)=>hash(new Uint8Array([...actual.ltcLedgerAad(value),...value.ciphertext]));
   const database={async write(_namespace:string,expected:typeof before,next:typeof before){assert.equal(envelopeIdentity(expected),envelopeIdentity(stored));stored=next;},async readBackup(){return stored;},async read(){if(readThrown)throw readFailure;return readbackMismatch?{...stored,ciphertext:new Uint8Array(stored.ciphertext).fill(0)}:stored;},async close(){}};
   const route={url:authority.url,dialect:authority.dialect,signal:new AbortController().signal,async broadcast(wire:string){posts++;const saved=codec.open(stored).operations[0]!;assert.ok(['ExactBroadcastIntent','Submitted','Unknown'].includes(saved.state));assert.equal(saved.wire,wire);if(broadcastUnknown)throw undefined;return{data:{txid:unsignedLockTxid}};}};
@@ -322,9 +322,9 @@ async function fundingSessionModel() {
   const instance=await acquire(codec,before,database,()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},constructor,route.url,route.dialect,route.signal,(_asset:string,wire:string)=>route.broadcast(wire),{},clone,()=>bytesToHex(crypto.getRandomValues(new Uint8Array(32))),stateIdentity,envelopeIdentity,(cause:string)=>{throw new LtcLedgerRefusal(cause);})();
   let instanceClosed=false;const closeInstance=async()=>{if(instanceClosed)return;instanceClosed=true;await instance.close();};
   const proof={type:'ltc-funding-lease-continuity'};proofRegistry.set(proof,{wallet:f.wallet});const claim=()=>instance.claimFundingContinuity(proof,envelopeIdentity(before),descriptor);
-  const native={operationId:id,planDigest,authorityHistory:history,association,plan,unsignedLockTxid,capsuleDigest32:h(55),continuity:proof,assertCurrent(){instance.assertFundingContinuity(instance.fundingCursor);}};
+  const native={operationId:id,planDigest,authorityHistory:history,association,plan,unsignedLockTxid,capsuleDigest32:h(55),continuity:proof,assertCurrent(){instance.assertFundingContinuity(instance.fundingCursor);},async refreshNative(){nativeChecks++;if(revokeNativeAt===nativeChecks)nativeEpoch=false;if(!nativeEpoch)throw new LtcLedgerRefusal('native_epoch_revoked');}};
   const sign=()=>{signs++;tx.sign(key);tx.finalize();return bytesToHex(tx.extract());};
-  return{instance,claim,native,sign,plan,descriptor,predecessor,proof,observed,storage:f.storage,wallet:f.wallet,codec,get signs(){return signs;},get posts(){return posts;},get stored(){return codec.open(stored);},mismatch(){readbackMismatch=true;},readThrow(value:unknown){readThrown=true;readFailure=value;},uncertain(){broadcastUnknown=true;},revoke(){live=false;},async retry(){await closeInstance();const next=new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route);const binding={};retryBindings.set(binding,{...native,continuity:undefined,assertCurrent(){codec.assertCurrent();if(!live)throw new LtcLedgerRefusal('lease_closed');}});try{const operation=next.reserveProtocolFundingRetry(binding,{});assert.equal('signAndSubmit'in operation,false);return await operation.submitExact();}finally{await next.close();}},async close(){key.fill(0);await closeInstance();await f.owner.lock();}};
+  return{instance,claim,native,sign,plan,descriptor,predecessor,proof,observed,storage:f.storage,wallet:f.wallet,codec,revokeNativeBefore(check:number){revokeNativeAt=check;},get nativeChecks(){return nativeChecks;},get signs(){return signs;},get posts(){return posts;},get stored(){return codec.open(stored);},mismatch(){readbackMismatch=true;},readThrow(value:unknown){readThrown=true;readFailure=value;},uncertain(){broadcastUnknown=true;},revoke(){live=false;},async retry(){await closeInstance();const next=new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route);const binding={};retryBindings.set(binding,{...native,continuity:undefined,assertCurrent(){codec.assertCurrent();if(!live)throw new LtcLedgerRefusal('lease_closed');}});try{const operation=next.reserveProtocolFundingRetry(binding,{});assert.equal('signAndSubmit'in operation,false);return await operation.submitExact();}finally{await next.close();}},async close(){key.fill(0);await closeInstance();await f.owner.lock();}};
 }
 test('funding continuity real Session accepts only its fence-only acquisition and a one-use cursor',async()=>{
   const f=await fundingSessionModel();try{const cursor=f.claim();assert.equal(cursor.phase,'acquired');assert.throws(()=>f.claim());f.instance.consumeFundingContinuity(cursor);assert.throws(()=>f.instance.consumeFundingContinuity(cursor));f.revoke();assert.throws(()=>f.instance.assertFundingContinuity(cursor));}finally{await f.close();}
@@ -435,4 +435,20 @@ test('selected real wallet cannot use legacy absence even before its one-use ins
 test('actual real installation spends before writes and exposes completion only after terminal retirement',async()=>{
  const f=await firstInstallGateModel();const work=f.gate.install(f.wallet);assert.equal(f.used,true);await work;assert.equal(f.installed,true);assert(f.events.indexOf('consume')<f.events.indexOf('write'));assert(f.events.indexOf('database-close')<f.events.indexOf('installed'));assert(f.events.indexOf('profile-close')<f.events.indexOf('installed'));await assert.rejects(f.gate.install(f.wallet));
  for(const fault of ['write','readback','close'] as const){const g=await firstInstallGateModel(fault);await assert.rejects(g.gate.install(g.wallet));assert.equal(g.used,true);assert.equal(g.live,false);assert.equal(g.installed,false);assert(g.marker);await assert.rejects(g.gate.install(g.wallet));assert(g.events.includes('profile-close'));}
+});
+
+
+test('native epoch refresh before the actual signer refuses without creating signed intent',async()=>{
+ const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);f.revokeNativeBefore(1);
+  const operation=f.instance.protocolFunding(f.native,true);await assert.rejects(operation.signAndSubmit(f.sign),{cause:'native_epoch_revoked'});
+  assert.equal(f.signs,0);assert.equal(f.posts,0);assert.equal(f.stored.operations[0]!.state,'ReservedUnsigned');
+ }finally{await f.close();}
+});
+test('native epoch loss after durable signed intent refuses the next broadcast and preserves exact intent',async()=>{
+ const f=await fundingSessionModel();try{const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);f.revokeNativeBefore(2);
+  const operation=f.instance.protocolFunding(f.native,true);await assert.rejects(operation.signAndSubmit(f.sign),{cause:'native_epoch_revoked'});
+  assert.equal(f.signs,1);assert.equal(f.posts,0);assert(f.observed.includes('intent-readback'));
+  const intent=f.stored.operations[0]!;assert.equal(intent.state,'ExactBroadcastIntent');assert.equal(intent.attempted,true);assert(intent.wire);assert.equal(intent.txid,f.native.unsignedLockTxid);
+  await assert.rejects(operation.signAndSubmit(f.sign));assert.equal(f.signs,1);assert.equal(f.posts,0);
+ }finally{await f.close();}
 });

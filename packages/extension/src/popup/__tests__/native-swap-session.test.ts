@@ -72,6 +72,7 @@ test('normal manager construction and view subscriptions do not create an actor,
   assert.equal(first.maker, null); assert.equal(first.availability.state, 'unavailable');
   assert.equal(first.firstMaker,null);
   await assert.rejects(manager.initializeFirstMaker(),{cause:'unavailable'});
+  await assert.rejects(manager.initializeFirstDesktopMaker(),{cause:'unavailable'});
   assert.equal(first.taker,null);assert.deepEqual(first.offers,[]);assert.equal(first.offerScan,'idle');assert.equal(first.takerAvailability,'unavailable');
   await assert.rejects(manager.scanOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
   await assert.rejects(manager.takeOffer('11'.repeat(32),'1',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
@@ -194,4 +195,25 @@ test('actual public-case session final idle listener cannot expose the old case 
  const detach=session.subscribe((view:{busy:boolean})=>{if(!view.busy&&!once){once=true;queued=session.queueSameMakerWork();void queued!.catch(()=>{});}});
  const read=session.publicStockCase();await assert.rejects(read);assert.equal(once,true);assert.equal(maker.phase,'changed');assert(session.pending()>0);
  detach();session.finishQueuedWork();await queued;await new Promise(r=>setTimeout(r,0));assert.equal(session.pending(),0);
+});
+
+/** Actual App callback body, with presentation aliases and inert manager ownership only. */
+async function appFirstMakerEntry(surface:'browser'|'desktop'){
+ const ts=(await import('typescript')).default,source=ts.createSourceFile('app.tsx',await readFile(new URL('../index.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ let callback:import('typescript').Expression|undefined;
+ const visit=(node:import('typescript').Node)=>{if(ts.isPropertyAssignment(node)&&node.name.getText(source)==='onInitializeFirst')callback=node.initializer;ts.forEachChild(node,visit);};visit(source);assert(callback);
+ const code=ts.transpileModule('const callback='+callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ let wallet={seed:new Uint8Array(64)},owner={},current=true,epoch=1,style='namespaced',held:Promise<void>|undefined;const calls:string[]=[];
+ const manager={async initializeFirstMaker(){assert.equal(arguments.length,0);calls.push('browser');},async initializeFirstDesktopMaker(){assert.equal(arguments.length,0);calls.push('desktop');}};
+ const values={FIRST_ORIGINAL_LEADER_SURFACE:surface,nativeCurrentWallet:()=>wallet,nativeOwnerNow:()=>owner,backendScope:()=>({current:()=>current}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=>style},ACTION_POPUP:false,ensureNativeManager:async()=>{if(held)await held;return manager;},sameNativeContextOwner:(a:object,b:object)=>a===b};
+ const run=new Function(...Object.keys(values),code+';return callback;')(...Object.values(values));
+ return{run,calls,hold(p:Promise<void>){held=p;},change(kind:string){switch(kind){case 'wallet':wallet={seed:new Uint8Array(64)};break;case 'owner':owner={};break;case 'backend':current=false;break;case 'epoch':epoch++;break;case 'style':style='flat';break;}}};
+}
+test('actual App first-case callback selects only the fixed build initializer and passes no terms or custody',async()=>{
+ for(const surface of ['browser','desktop'] as const){const f=await appFirstMakerEntry(surface);await f.run();assert.deepEqual(f.calls,[surface]);}
+});
+test('actual App first-case callback rejects wallet and backend drift across manager acquisition',async()=>{
+ for(const kind of ['wallet','owner','backend','epoch','style']){const f=await appFirstMakerEntry('desktop');let release!:()=>void;f.hold(new Promise<void>(yes=>{release=yes;}));
+  const pending=f.run(),refused=assert.rejects(pending);f.change(kind);release();await refused;assert.deepEqual(f.calls,[]);
+ }
 });

@@ -192,6 +192,13 @@ export class ChromeSessionStorage implements PlatformStorage {
   }
 }
 
+const capturedLocalStorage = new WeakMap<object, {area:ChromeStorageArea;events:ChromeStorageOnChanged}>();
+/** Identity only: no storage values, setters, or authority escape. */
+export function capturedChromeLocalStorageMatches(storage:PlatformStorage,area:object,events:object):boolean {
+  const captured=capturedLocalStorage.get(storage);
+  return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&captured?.area===area&&captured.events===events;
+}
+
 /**
  * Backend backed by `chrome.storage.local`: survives browser close.
  * Right tier for user preferences (denomination, theme, spam mode,
@@ -212,6 +219,7 @@ export class ChromeLocalStorage implements PlatformStorage {
     }
     this.area = chromeApi.storage.local;
     this.onChanged = chromeApi.storage.onChanged;
+    capturedLocalStorage.set(this,{area:this.area,events:this.onChanged});
   }
 
   /** Fixed empty-target proof over this captured area. No keys or values escape. */

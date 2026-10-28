@@ -10,6 +10,8 @@ import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, complete
   type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { nativeFollowerBackupSourceFacts, nativeFollowerRecoveryMetadata, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import { currentFirstNativeLeaderAdmission, FirstNativeLeaderRefusal, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
+import { currentFirstDesktopLeaderAdmission } from '../../../core/dist/internal/native-first-desktop-leader-admission.js';
+import type { FirstOriginalLeaderAdmission } from '../../../core/dist/internal/first-original-leader-admission.js';
 import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
 import { assertFirstNativeLeaderOriginal, bindFirstNativeLeaderOriginal, claimFirstNativeLeaderHost, claimSyntheticLeaderQualificationHost } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -496,6 +498,7 @@ function manage(actor:Pick<Actor,'close'|'free'>,s:Session) {
     try{s.dispose();}catch{failed=true;}
     const terminals:Promise<unknown>[]=[];
     const attempt=(work:()=>unknown)=>{try{terminals.push(Promise.resolve(work()));}catch(error){terminals.push(Promise.reject(error));}};
+    attempt(()=>{const first=firstMakerCases.get(s);return first?WalletKeystore.closeFirstNativeLeaderEnrollment(first.enrollment):undefined;});
     attempt(()=>actor.close());
     attempt(()=>s.drain());
     if(!s.settlementTransferred)attempt(()=>s.settlementStore?.close());
@@ -607,12 +610,12 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
           epoch.assertCurrent();current();if(stage==='accept')assertMakerAccept(s);await confirmTradeStage(`Publish the cached ${stage} messages`,s,
             `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`,epoch);
           epoch.assertCurrent();current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,epoch.signal);
-          epoch.assertCurrent();const now=current();if(stage==='accept')assertMakerAccept(s);cache.take(stage,frames,now);
+          await checkFirstMakerCase(s);epoch.assertCurrent();const now=current();if(stage==='accept')assertMakerAccept(s);cache.take(stage,frames,now);
           ticket=Object.freeze({stage,scope:epoch,binding,frames,until:Math.min(s.deadline,now+30),monoUntil:performance.now()+Math.min(30000,s.deadline*1000-clock())});
           activePublication=ticket;const admitted=ticket;
           timer=setTimeout(()=>{if(activePublication===admitted)void io.suspendForeground().catch(()=>{});},Math.max(0,Math.min(30000,admitted.until*1000-clock())));
           const results=await Promise.all(frames.map(async frame=>{
-            publicationCurrent(admitted);const relay=new NativeMakerRelay(scope(admitted),relays);publishers.add(relay);
+            await checkFirstMakerCase(s);publicationCurrent(admitted);const relay=new NativeMakerRelay(scope(admitted),relays);publishers.add(relay);
             try{return await relay.publish(frame.wire);}
             finally{const terminal=relay.close();track(terminal);void terminal.finally(()=>publishers.delete(relay)).catch(()=>{});}
           }));
@@ -645,7 +648,7 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
 }
 
 interface FirstMakerCase {
-  readonly enrollment:FirstNativeLeaderEnrollment;readonly policy:Readonly<FirstNativeLeaderAdmission>;
+  readonly enrollment:FirstNativeLeaderEnrollment;readonly policy:Readonly<FirstOriginalLeaderAdmission>;
   readonly source:Awaited<ReturnType<typeof settlementBackupArtifact>>;parent?:ProtocolBridgeHost;descriptor?:JournalDescriptor;
 }
 const firstMakerCases=new WeakMap<Session,FirstMakerCase>();
@@ -655,7 +658,7 @@ export interface FirstNativeLeaderMakerTerms {
   readonly proposal:OwnedJournalProposal;readonly relays:readonly string[];readonly wowSweepFeeAtoms:string;
   readonly walletFingerprint:string;readonly backendUrl:string;readonly backendDialect:'flat'|'namespaced';readonly backendIdentity32:string;
 }
-function firstMakerTerms(policy:Readonly<FirstNativeLeaderAdmission>):FirstNativeLeaderMakerTerms {
+function firstMakerTerms(policy:Readonly<FirstOriginalLeaderAdmission>):FirstNativeLeaderMakerTerms {
   return Object.freeze({case32:policy.case32,proposal:Object.freeze({...policy.proposal}),relays:Object.freeze([...policy.relayUrls]),wowSweepFeeAtoms:policy.fees.wowSweepAtoms,
     walletFingerprint:policy.walletFingerprint,backendUrl:policy.backend.url,backendDialect:policy.backend.dialect,backendIdentity32:policy.backend.identity32});
 }
@@ -671,6 +674,11 @@ function firstMakerBrowserSurface(policy:Readonly<FirstNativeLeaderAdmission>):b
 /** Source-selected public terms only. Unknown or malformed admission remains a refusal. */
 export function readFirstNativeLeaderTerms():FirstNativeLeaderMakerTerms|null {
   try{const policy=currentFirstNativeLeaderAdmission();return firstMakerBrowserSurface(policy)?firstMakerTerms(policy):null;}
+  catch(error){if(error instanceof FirstNativeLeaderRefusal&&error.cause==='closed')return null;throw error;}
+}
+/** Desktop preview reads reviewed source only and never acquires native custody. */
+export function readFirstDesktopLeaderTerms():FirstNativeLeaderMakerTerms|null {
+  try{return firstMakerTerms(currentFirstDesktopLeaderAdmission());}
   catch(error){if(error instanceof FirstNativeLeaderRefusal&&error.cause==='closed')return null;throw error;}
 }
 const firstMakerSettlements=new WeakMap<OwnedSettlementHandle,{session:Session;check:()=>void}>();
@@ -695,10 +703,22 @@ export async function createFirstNativeLeaderMaker(cancelSignal:AbortSignal):Pro
   if(!(cancelSignal instanceof AbortSignal)||cancelSignal.aborted)return fail('canceled');
   return createNativeMakerOwned(policy.proposal,policy.relayUrls,policy.discoveryRecipient33,cancelSignal,undefined,policy);
 }
+/** Fixed desktop entry, independently admitted by the native enrollment adapter. */
+export async function createFirstDesktopLeaderMaker(cancelSignal:AbortSignal):Promise<NativeMakerCoordinator> {
+  const policy=currentFirstDesktopLeaderAdmission();
+  if(!(cancelSignal instanceof AbortSignal)||cancelSignal.aborted)return fail('canceled');
+  return createNativeMakerOwned(policy.proposal,policy.relayUrls,policy.discoveryRecipient33,cancelSignal,undefined,policy);
+}
+async function checkFirstMakerCase(s:Session):Promise<void> {
+  if(!firstMakerCases.has(s))return;
+  const saved=assertFirstMakerCase(s);
+  const policy=await WalletKeystore.checkFirstNativeLeaderEnrollment(saved.enrollment,s.wallet,s.controller.signal);
+  if(assertFirstMakerCase(s)!==saved||policy!==saved.policy)return fail('capability');
+}
 function assertFirstMakerCase(s:Session):FirstMakerCase {
-  const saved=firstMakerCases.get(s);if(!saved||saved.policy!==currentFirstNativeLeaderAdmission())return fail('capability');
+  const saved=firstMakerCases.get(s);if(!saved)return fail('capability');
   s.checkOwner();saved.source.assertCurrent();
-  WalletKeystore.assertFirstNativeLeaderEnrollment(saved.enrollment,s.wallet,s.controller.signal);
+  if(WalletKeystore.assertFirstNativeLeaderEnrollment(saved.enrollment,s.wallet,s.controller.signal)!==saved.policy)return fail('capability');
   assertFirstMakerConstraints(saved.policy,saved.policy.proposal,api.getBaseUrl(),api.getWalletApiStyle(),saved.policy.relayUrls,s.wallet.fingerprint,s.deadline);
   return saved;
 }
@@ -717,8 +737,8 @@ function firstMakerPublicOriginal(s:Session):FirstMakerCase {
   assertFirstNativeLeaderOriginal(saved.parent,saved.enrollment,s.wallet);return saved;
 }
 async function firstMakerPublicClientSource(s:Session):Promise<string> {
-  const saved=firstMakerPublicOriginal(s),{configuration}=await import('@smirk/internal/native-swap-product-config');
-  if(firstMakerPublicOriginal(s)!==saved||!configuration.enabled
+  await checkFirstMakerCase(s);const saved=firstMakerPublicOriginal(s),{configuration}=await import('@smirk/internal/native-swap-product-config');
+  await checkFirstMakerCase(s);if(firstMakerPublicOriginal(s)!==saved||!configuration.enabled
     ||configuration.clientSourceCommit40!==saved.policy.clientSourceCommit40)return fail('artifact');
   return configuration.clientSourceCommit40;
 }
@@ -765,7 +785,7 @@ export async function exportFirstNativeLeaderPublicCase(maker:NativeMakerCoordin
     return copyFirstMakerPublicCase(publication.value);
   }catch(error){firstMakerPublications.delete(s);throw error;}
 }
-async function confirmFirstMakerPassword(s:Session,policy:Readonly<FirstNativeLeaderAdmission>):Promise<FirstNativeLeaderEnrollment> {
+async function confirmFirstMakerPassword(s:Session,policy:Readonly<FirstOriginalLeaderAdmission>):Promise<FirstNativeLeaderEnrollment> {
   const scope=s.foregroundEpoch.capture();scope.assertCurrent();s.checkOwner();
   const {promptOperationPassword}=await import('./operation-password-dialog');scope.assertCurrent();s.checkOwner();
   let closed=false,enrollment:FirstNativeLeaderEnrollment|undefined,verification:Promise<void>|undefined,caught=false,primary:unknown;
@@ -778,19 +798,27 @@ async function confirmFirstMakerPassword(s:Session,policy:Readonly<FirstNativeLe
         let acquired:FirstNativeLeaderEnrollment|undefined;
         try{
           scope.assertCurrent();s.checkOwner();
-          acquired=await walletKeystore.captureFirstNativeLeaderEnrollment(password,s.controller.signal);
-          if(closed){WalletKeystore.revokeFirstNativeLeaderEnrollment(acquired);return fail('canceled');}
+          acquired=await (policy.surface==='native-desktop-macos'
+            ?walletKeystore.captureFirstDesktopLeaderEnrollment(password,s.controller.signal)
+            :walletKeystore.captureFirstNativeLeaderEnrollment(password,s.controller.signal));
+          if(closed){await WalletKeystore.closeFirstNativeLeaderEnrollment(acquired);return fail('canceled');}
           scope.assertCurrent();s.checkOwner();
           if(WalletKeystore.assertFirstNativeLeaderEnrollment(acquired,s.wallet,s.controller.signal)!==policy)return fail('capability');
           enrollment=acquired;resolve();
-        }catch(error){if(acquired)WalletKeystore.revokeFirstNativeLeaderEnrollment(acquired);reject(error);}
+        }catch(error){
+          try{if(acquired)await WalletKeystore.closeFirstNativeLeaderEnrollment(acquired);}catch(cleanup){reject(new AggregateError([error,cleanup],'Native maker password verification or retirement refused.'));return;}
+          reject(error);
+        }
         finally{if(verification===task)verification=undefined;}
       })();return task;
     },scope.signal);
     scope.assertCurrent();s.checkOwner();if(!enrollment)return fail('password');
   }catch(error){caught=true;primary=error;}
   closed=true;const pending=verification;if(pending)await pending.catch(()=>undefined);
-  if(caught){if(enrollment)WalletKeystore.revokeFirstNativeLeaderEnrollment(enrollment);throw primary;}
+  if(caught){
+    try{if(enrollment)await WalletKeystore.closeFirstNativeLeaderEnrollment(enrollment);}catch(cleanup){throw new AggregateError([primary,cleanup],'Native maker password confirmation or retirement refused.');}
+    throw primary;
+  }
   return enrollment!;
 }
 export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal):Promise<NativeMakerCoordinator>{
@@ -822,7 +850,7 @@ export async function createSyntheticFollowerFundingQualificationMaker(creation:
   if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
   return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal,creation);
 }
-async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal,synthetic?:SyntheticLeaderCreation,firstCase?:Readonly<FirstNativeLeaderAdmission>):Promise<NativeMakerCoordinator>{
+async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal,synthetic?:SyntheticLeaderCreation,firstCase?:Readonly<FirstOriginalLeaderAdmission>):Promise<NativeMakerCoordinator>{
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
   const relays=nativeMakerRelaySelection(relayUrls);
@@ -841,12 +869,15 @@ async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],
 async function retireJournalInitialization(s:Session,life:ReturnType<typeof manage>|undefined,detach:()=>void,primary:unknown):Promise<void> {
   const failures:unknown[]=[];
   const attempt=(work:()=>void)=>{try{work();}catch(error){failures.push(error);}};
-  attempt(()=>{const first=firstMakerCases.get(s);if(first)WalletKeystore.revokeFirstNativeLeaderEnrollment(first.enrollment);});
+  const retiring:Promise<unknown>[]=[];
+  const join=(work:()=>unknown)=>{try{retiring.push(Promise.resolve(work()));}catch(error){failures.push(error);}};
+  join(()=>{const first=firstMakerCases.get(s);return first?WalletKeystore.closeFirstNativeLeaderEnrollment(first.enrollment):undefined;});
   attempt(detach);attempt(()=>s.controller.signal.removeEventListener('abort',detach));attempt(()=>s.dispose());
-  try{if(life)await life.close();else await s.drain();}catch(error){failures.push(error);}
+  join(()=>life?life.close():s.drain());
+  for(const result of await Promise.allSettled(retiring))if(result.status==='rejected')failures.push(result.reason);
   if(failures.length)throw new AggregateError([primary,...failures],'Native journal initialization or retirement refused.');
 }
-async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void,cancelSignal?:AbortSignal,firstCase?:Readonly<FirstNativeLeaderAdmission>):Promise<OwnedJournalHandle> {
+async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void,cancelSignal?:AbortSignal,firstCase?:Readonly<FirstOriginalLeaderAdmission>):Promise<OwnedJournalHandle> {
   const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
   const cancel=()=>s.dispose(),detach=()=>cancelSignal?.removeEventListener('abort',cancel);
   s.controller.signal.addEventListener('abort',detach,{once:true});
@@ -861,8 +892,8 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       if(canonicalJson(source.value)!==canonicalJson(firstCase.source))return fail('artifact');
       const enrollment=await confirmFirstMakerPassword(s,firstCase);
       firstMakerCases.set(s,{enrollment,policy:firstCase,source});
-      try{await walletKeystore.installLtcSpendLedger(s.wallet);s.check();assertFirstMakerCase(s);}
-      catch(error){WalletKeystore.revokeFirstNativeLeaderEnrollment(enrollment);throw error;}
+      try{await checkFirstMakerCase(s);await walletKeystore.installLtcSpendLedger(s.wallet);s.check();await checkFirstMakerCase(s);}
+      catch(error){try{await WalletKeystore.closeFirstNativeLeaderEnrollment(enrollment);}catch(cleanup){throw new AggregateError([error,cleanup],'Native maker installation or retirement refused.');}throw error;}
     }else{
       try{await authorizeOperation('send',s.wallet,ordinaryEnrollment?'Set up protected Litecoin and WOW spending records and initialize this offer.':'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
       if(ordinaryEnrollment){
@@ -870,7 +901,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       }
     }
     if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
-    foreground();s.check();const wasm=await artifact();foreground();s.check();
+    foreground();s.check();await checkFirstMakerCase(s);const wasm=await artifact();foreground();s.check();await checkFirstMakerCase(s);
     const capability=mint(s,p,undefined);let actor:Actor;
     try{actor=new wasm.PlatformOwnedJournal(capability.handle);}finally{capability.wipe();}
     life=manage(actor,s);
@@ -882,8 +913,8 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
         s.settlementStore=new SettlementStore(s.wallet,codec);
       }
     }
-    const raw=await actor.initialize();s.check();const publicResult=result(raw,capability.descriptor,'initialized');s.check();
-    if(firstCase){const saved=assertFirstMakerCase(s);bindFirstNativeLeaderOriginal(capability.host,saved.enrollment,s.wallet,capability.descriptor,saved.source.value);saved.parent=capability.host;saved.descriptor=publicResult.descriptor;s.check();}
+    await checkFirstMakerCase(s);const raw=await actor.initialize();s.check();await checkFirstMakerCase(s);const publicResult=result(raw,capability.descriptor,'initialized');s.check();
+    if(firstCase){const saved=assertFirstMakerCase(s);bindFirstNativeLeaderOriginal(capability.host,saved.enrollment,s.wallet,capability.descriptor,saved.source.value);saved.parent=capability.host;saved.descriptor=publicResult.descriptor;s.check();await checkFirstMakerCase(s);}
     s.endStage();
     const cache=maker?new MakerFrames():undefined;
     const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
@@ -1021,11 +1052,11 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         current();if(typeof recipient!=='string'||! /^(02|03)[0-9a-f]{64}$/.test(recipient))return fail('arguments');
         await confirmMessaging(recipient,p,s);current();
         try{await authorizeOperation('send',s.wallet,'Prepare one local offer and one matching reply. No messages will be sent.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
-        current();until=s.trade?s.beginStage('offer',recipient):Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));if(!s.trade)s.narrow(until);
+        await checkFirstMakerCase(s);current();until=s.trade?s.beginStage('offer',recipient):Math.min(s.deadline,s.check()+30,Number(uint(p.deadline)));if(!s.trade)s.narrow(until);
         const capability=Object.freeze({type:'foreground-messaging-preparation'});
         preparations.set(capability,{session:s,actor,descriptor:desc,session32,recipient,deadline:until});
         prepared=true;
-        let raw:unknown;try{raw=await actor.prepareOfferOnce!(capability);}finally{preparations.delete(capability);}
+        let raw:unknown;try{await checkFirstMakerCase(s);raw=await actor.prepareOfferOnce!(capability);await checkFirstMakerCase(s);}finally{preparations.delete(capability);}
         current();const result=expose(messagingFrame(raw,'offer',s,until));cache?.remember('offer',[{wire:result.wire,eventId:result.eventId,expires:result.transportExpiresAt,semanticDeadline:result.semanticDeadline}]);return result;
       }catch(error){if(prepared)s.dispose();throw refusal(error);}finally{if(s.trade)s.endStage();busy=false;}
     })();
@@ -1043,7 +1074,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           if(owned.length===0)return fail('arguments');
           await confirmTradeStage('Prepare the matching ACK',s);current();await authorizeOperation('send',s.wallet,'Prepare one matching local ACK.',s.foregroundEpoch.capture().signal);current();until=s.beginStage('ack',bytesToHex(sha256(owned)));
         }
-        const raw=await actor.answerConnectOnce!(owned);current();
+        await checkFirstMakerCase(s);current();const raw=await actor.answerConnectOnce!(owned);await checkFirstMakerCase(s);current();
         const result=expose(messagingFrame(raw,'ack',s,until));answered=true;cache?.remember('ack',[{wire:result.wire,eventId:result.eventId,expires:result.transportExpiresAt,semanticDeadline:result.semanticDeadline}]);return result;
       }catch(error){
         const typed=refusal(error);
@@ -1068,10 +1099,10 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         const selection=await selectLeaderTemplate(s,p,lease);current();lease.assertCurrent();
         await confirmLeaderTemplate(selection.template,p,s);current();lease.assertCurrent();
         try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
-        current();lease.assertCurrent();creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
+        await checkFirstMakerCase(s);current();lease.assertCurrent();creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
         const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,address:selection.address,feeRate:selection.feeRate,amount:p.amount_from};
         leaderPreparations.set(capability,state);
-        const raw=await actor.prepareLeaderOnce!(capability,ownedBid,ownedSplits);current();lease.assertCurrent();
+        await checkFirstMakerCase(s);current();lease.assertCurrent();const raw=await actor.prepareLeaderOnce!(capability,ownedBid,ownedSplits);await checkFirstMakerCase(s);current();lease.assertCurrent();
         let createdBinding:CreatedLeaderBinding|undefined;
         let projected=raw;
         if(s.trade){const value=raw as Record<string,unknown>;createdBinding=value.createdBinding as CreatedLeaderBinding;const {createdBinding:_,...publicPart}=value;projected=publicPart;}
@@ -1084,7 +1115,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           const committed=await reservation.committed;operation={id:committed.operationId,planDigest:committed.planDigest};
         }else operation=await lease.reserve(plan);
         current();lease.assertCurrent();
-        const fresh=leaderPreview(await actor.observeLeaderPreparation!(),state);current();lease.assertCurrent();
+        await checkFirstMakerCase(s);current();lease.assertCurrent();const fresh=leaderPreview(await actor.observeLeaderPreparation!(),state);await checkFirstMakerCase(s);current();lease.assertCurrent();
         if(JSON.stringify({...preview,unsignedLock:Array.from(preview.unsignedLock),lockOutputScript:Array.from(preview.lockOutputScript),lockScript:Array.from(preview.lockScript),kal:Array.from(preview.kal)})!==JSON.stringify({...fresh,unsignedLock:Array.from(fresh.unsignedLock),lockOutputScript:Array.from(fresh.lockOutputScript),lockScript:Array.from(fresh.lockScript),kal:Array.from(fresh.kal)}))return fail('storage');
         const result:OwnedLeaderFundingPreview=Object.freeze({...preview,unsignedLock:new Uint8Array(preview.unsignedLock),lockOutputScript:new Uint8Array(preview.lockOutputScript),lockScript:new Uint8Array(preview.lockScript),kal:new Uint8Array(preview.kal),
           reservation:Object.freeze({operationId:operation.id,planDigest:operation.planDigest,namespace:ltcLedgerNamespace(s.wallet.fingerprint),walletFingerprint:s.wallet.fingerprint})});
@@ -1165,8 +1196,10 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         if(initialMaterialization){s.endStage();shortStage=false;foregroundScope.assertCurrent();s.checkOwner();}
       }
       if(initialMaterialization)s.beginMaterialization(binding);else if(!shortStage)s.beginStage(action,binding);
+      await checkFirstMakerCase(s);foregroundScope.assertCurrent();s.checkOwner();
       const result=owned?continuationResult(await actor.prepareLeaderRecovery!(owned),retainedLeader.preview,s.assertStage(action,binding),true)
         :await materializeLeaderResult(s,actor,retainedLeader.preview,binding,foregroundScope,initialMaterialization);
+      await checkFirstMakerCase(s);foregroundScope.assertCurrent();
       if(initialMaterialization)localMaterialized=true;
       const exposedAt=s.assertStage(action,binding);
       if(exposedAt>=result.validUntil||exposedAt>=retainedLeader.preview.validUntil
@@ -1192,12 +1225,12 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           const foregroundScope=s.foregroundEpoch.capture();
           await confirmSettlementPreparation(s,policyJson,relays);foregroundScope.assertCurrent();s.checkOwner();
           await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',foregroundScope.signal);foregroundScope.assertCurrent();s.checkOwner();
-          s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
+          await checkFirstMakerCase(s);foregroundScope.assertCurrent();s.checkOwner();s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
           capability=Object.freeze({type:'foreground-leader-settlement-preparation'});
           settlementPreparations.set(capability,{session:s,policyJson,preview});
-          acquired=await actor.prepareFundedLeader!(capability);s.assertStage('prepare-funded-leader',preview.stageBinding32);
+          await checkFirstMakerCase(s);acquired=await actor.prepareFundedLeader!(capability);await checkFirstMakerCase(s);s.assertStage('prepare-funded-leader',preview.stageBinding32);
           const host=s.settlementHost??fail('capability');
-          wrapped=ownedSettlement(acquired,host,s);
+          await checkFirstMakerCase(s);s.assertStage('prepare-funded-leader',preview.stageBinding32);wrapped=ownedSettlement(acquired,host,s);
           s.assertStage('prepare-funded-leader',preview.stageBinding32);
           if(s.assertStage('prepare-funded-leader',preview.stageBinding32)>=Number(uint(policy.fundingValidUntil)))return fail('clock');
           s.settlementTransferred=true;acquired=undefined;return wrapped;
@@ -1310,15 +1343,19 @@ function continuationResult(value:unknown,preview:OwnedLeaderFundingPreview,now:
 
 /** First local production stays private until the same actor proves its exact committed cache. */
 async function materializeLeaderResult(s:Session,actor:Actor,preview:OwnedLeaderFundingPreview,binding:string,scope:NativeSwapForegroundScope,initial:boolean):Promise<OwnedLeaderMessages> {
+  await checkFirstMakerCase(s);
   const materialize=actor.materializeLeader;if(typeof materialize!=='function')return fail('capability');
   const first=continuationResult(await materialize.call(actor),preview,s.assertStage('materialize-leader',binding),false);
+  await checkFirstMakerCase(s);
   if(!('envelopes' in first))return fail('storage');
   scope.assertCurrent();const firstAt=s.assertStage('materialize-leader',binding);
   if(firstAt>=first.validUntil||firstAt>=preview.validUntil||first.envelopes.some(frame=>firstAt>=frame.validUntil||firstAt>=frame.expires))return fail('clock');
   if(!initial)return first;
   s.endStage();scope.assertCurrent();s.checkOwner();
   s.beginStage('materialize-leader',binding);
+  await checkFirstMakerCase(s);
   const second=continuationResult(await materialize.call(actor),preview,s.assertStage('materialize-leader',binding),false);
+  await checkFirstMakerCase(s);
   if(!('envelopes' in second))return fail('storage');
   const fields=['schema','tag','graphDigest32','session32','storeNamespace32','checkpointDigest32','validUntil','fundingReady','proofDigest32'] as const;
   if(fields.some(key=>first[key]!==second[key])||first.envelopes.length!==second.envelopes.length)return fail('storage');
@@ -1804,7 +1841,8 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       session.beginStage(action,binding);session.consumeStage(action,binding);
       const active=session;
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);
-      const result=await execute(capability);active.assertStage(action,binding);return result;
+      await checkFirstMakerCase(original);current();active.assertStage(action,binding);
+      const result=await execute(capability);await checkFirstMakerCase(original);current();active.assertStage(action,binding);return result;
     }catch(error){throw refusal(error);}
     finally{
       let failed=false;try{session?.endStage();}catch{failed=true;}try{session?.dispose();}catch{failed=true;}
@@ -1833,6 +1871,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     synchronous(()=>original.dispose());for(const session of activeSessions)synchronous(()=>session.dispose());
     const cleanup:Promise<unknown>[]=[];
     const attempt=(work:()=>unknown)=>{try{cleanup.push(Promise.resolve(work()));}catch(error){cleanup.push(Promise.reject(error));}};
+    attempt(()=>{const first=firstMakerCases.get(original);return first?WalletKeystore.closeFirstNativeLeaderEnrollment(first.enrollment):undefined;});
     attempt(()=>native.close());attempt(()=>original.releaseLedger());
     for(const session of activeSessions)attempt(()=>session.releaseLedger());
     if(backupFile)attempt(()=>closeLeaderReadyBackupFile(backupFile!));

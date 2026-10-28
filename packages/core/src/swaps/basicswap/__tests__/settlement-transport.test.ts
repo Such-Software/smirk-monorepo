@@ -173,7 +173,7 @@ test('relay framing preserves the exact signed JSON bytes and waits for actual c
   try {
     const f = fixture(), event = eventWire();
     const pending = dispatchSettlementWire(f.scope, 'msg5', event.wire, event.id, ['wss://selected.invalid']);
-    const socket = Socket.instances[0]!; socket.open(); assert.equal(socket.sent[0], '["EVENT",' + event.text + ']');
+    const socket = Socket.instances[0]!; socket.open(); await turn();assert.equal(socket.sent[0], '["EVENT",' + event.text + ']');
     socket.receive(['OK', hash('other-id'), true]);
     socket.receive(['OK', event.id, true]);
     assert.equal((await pending).outcome, 'submitted'); assert.ok(socket.closeCalled);

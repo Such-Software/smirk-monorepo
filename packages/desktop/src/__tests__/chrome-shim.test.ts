@@ -242,3 +242,16 @@ test('desktop keyed reads preserve presence through the shared Chrome adapter', 
   assert.equal(await storage.get('null'), null);
   assert.equal(await storage.get('undefined'), null);
 });
+
+import { ChromeLocalStorage as CapturedLocalStorage } from '@smirk/core/internal/captured-storage';
+import { assertNativeFirstLeaderStorage } from '../chrome-shim';
+test('desktop enrollment admits only the actual captured shim area and stable event bus',()=>{
+  installChromeShim();
+  const host=(globalThis as {chrome?:unknown}).chrome as ConstructorParameters<typeof CapturedLocalStorage>[0];
+  const storage=new CapturedLocalStorage(host);
+  assert.doesNotThrow(()=>assertNativeFirstLeaderStorage(storage));
+  installChromeShim();assert.doesNotThrow(()=>assertNativeFirstLeaderStorage(storage));
+  assert.throws(()=>assertNativeFirstLeaderStorage(Object.assign(Object.create(CapturedLocalStorage.prototype),storage)));
+  assert.throws(()=>assertNativeFirstLeaderStorage(new CapturedLocalStorage({storage:{...host!.storage,local:{...host!.storage!.local!}}})));
+  assert.throws(()=>assertNativeFirstLeaderStorage(new CapturedLocalStorage({storage:{...host!.storage,onChanged:{...host!.storage!.onChanged!}}})));
+});

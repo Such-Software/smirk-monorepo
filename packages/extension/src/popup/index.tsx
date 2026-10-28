@@ -1,3 +1,4 @@
+/// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 import { GrinSessionController } from './grin-session-controller';
 import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';
 /**
@@ -260,6 +261,7 @@ import { clearPendingPremium } from './premium-pending';
 import { ApprovalApp } from './routes/approval';
 import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
+import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { NativeSwapSession } from './native-swap-session';
 import { readNativeSwapSourcePolicy } from './native-swap-policy';
 import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
@@ -2883,7 +2885,7 @@ function App() {
                 if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)throw Error('Open a persistent surface and unlock this wallet fully before initializing.');
                 const manager=await ensureNativeManager();
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
-                await manager.initializeFirstMaker();
+                if(FIRST_ORIGINAL_LEADER_SURFACE==='desktop')await manager.initializeFirstDesktopMaker();else await manager.initializeFirstMaker();
               }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
               takerAuthoringAvailable:readNativeSwapSourcePolicy().takerAuthoring==='available',
               onScanOffers:async(relays,signal)=>{

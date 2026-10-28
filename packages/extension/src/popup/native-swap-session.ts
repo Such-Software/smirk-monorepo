@@ -1,3 +1,4 @@
+/// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
@@ -14,7 +15,8 @@ import { nativeFollowerTransport } from './native-follower-transport';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
-import { createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
+import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
+import { createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
   inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -82,6 +84,7 @@ export class NativeSwapSession {
   #removeMakerListener: (() => void) | undefined;
   #maker: NativeMakerCoordinator | undefined;
   #firstCaseOwner: NativeMakerCoordinator | undefined;
+  #firstCaseKind:'browser'|'desktop'|undefined;
   #taker:NativeFollowerCoordinator|undefined;
   #followerRecovery:NativeFollowerRecoveryController|undefined;
   #removeFollowerRecoveryListener:(()=>void)|undefined;
@@ -142,7 +145,7 @@ export class NativeSwapSession {
     return Object.freeze({ state: 'ready' });
   }
   #firstTerms():FirstNativeLeaderMakerTerms|null {
-    const terms=readFirstNativeLeaderTerms();
+    const terms=FIRST_ORIGINAL_LEADER_SURFACE==='desktop'?readFirstDesktopLeaderTerms():readFirstNativeLeaderTerms();
     if(!terms||terms.walletFingerprint!==this.#wallet.fingerprint||terms.backendUrl!==this.#backend.url||terms.backendDialect!==this.#style
       ||terms.backendIdentity32!==settlementBackendIdentity(this.#backend.url,this.#style))return null;
     return terms;
@@ -156,7 +159,7 @@ export class NativeSwapSession {
     return Object.freeze({state:'ready'});
   }
   #firstPresentation(handle?:OwnedSettlementHandle) {
-    const maker=this.#firstCaseOwner;if(!maker||this.#maker!==maker)return refuse('changed');
+    const maker=this.#firstCaseOwner;if(!maker||this.#maker!==maker||this.#firstCaseKind!==FIRST_ORIGINAL_LEADER_SURFACE)return refuse('changed');
     const value=firstNativeLeaderMakerPresentation(maker,handle);this.#check();
     if(this.#maker!==maker||this.#firstCaseOwner!==maker)return refuse('changed');return value;
   }
@@ -274,7 +277,16 @@ export class NativeSwapSession {
   #owner(): NativeMakerCoordinator { this.#check(); return this.#maker ?? refuse('phase'); }
   /** Fixed reviewed entry. Route state cannot select terms, custody, source or admission. */
   initializeFirstMaker():Promise<void> {
-    this.#check();if(arguments.length!==0)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    if(arguments.length!==0)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    return this.#initializeFirstMaker('browser');
+  }
+  /** Native desktop has a distinct no-argument entry; route state supplies no authority. */
+  initializeFirstDesktopMaker():Promise<void> {
+    if(arguments.length!==0)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    return this.#initializeFirstMaker('desktop');
+  }
+  #initializeFirstMaker(kind:'browser'|'desktop'):Promise<void> {
+    this.#check();if(kind!==FIRST_ORIGINAL_LEADER_SURFACE)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const terms=this.#firstTerms();if(this.#firstAvailability(terms).state!=='ready'||!terms)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('phase'));
     const check=(revision:number)=>{
@@ -283,11 +295,11 @@ export class NativeSwapSession {
     };
     return this.#run(async revision=>{
       await this.#stopDiscovery();check(revision);
-      const maker=await createFirstNativeLeaderMaker(this.#controller.signal);
+      const maker=await (kind==='desktop'?createFirstDesktopLeaderMaker(this.#controller.signal):createFirstNativeLeaderMaker(this.#controller.signal));
       try{
         check(revision);const value=firstNativeLeaderMakerPresentation(maker);check(revision);
         if(JSON.stringify(value.terms)!==JSON.stringify(terms))return refuse('changed');
-        this.#maker=maker;this.#firstCaseOwner=maker;this.#proposal=value.terms.proposal;this.#relays=value.terms.relays;
+        this.#maker=maker;this.#firstCaseOwner=maker;this.#firstCaseKind=kind;this.#proposal=value.terms.proposal;this.#relays=value.terms.relays;
         this.#removeMakerListener=maker.subscribe(()=>{this.#emit();});this.#check();
       }catch(error){await this.#retire(maker);throw error;}
     });
@@ -577,7 +589,7 @@ export class NativeSwapSession {
     return this.#run(async () => {
       const maker = this.#owner();
       if (!['offer-prepared', 'awaiting-connect'].includes(maker.view().phase)) return refuse('phase');
-      await this.#retire(maker); this.#check(); this.#removeMakerListener?.(); this.#removeMakerListener = undefined; this.#maker = undefined;this.#firstCaseOwner=undefined;
+      await this.#retire(maker); this.#check(); this.#removeMakerListener?.(); this.#removeMakerListener = undefined; this.#maker = undefined;this.#firstCaseOwner=undefined;this.#firstCaseKind=undefined;
     });
   }
   close(): Promise<void> {

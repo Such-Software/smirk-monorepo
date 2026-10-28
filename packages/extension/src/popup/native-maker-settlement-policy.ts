@@ -1,4 +1,4 @@
-import type { FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
+import type { FirstOriginalLeaderAdmission } from '../../../core/dist/internal/first-original-leader-admission.js';
 /** Public calculations and closed request parsing. These values grant no execution authority. */
 import { validateSettlementPolicy } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapSettlementMetadata, NativeSwapSettlementRequest } from '@smirk/ui';
@@ -120,7 +120,7 @@ export function assertMakerSettlementContext(expected:MakerSettlementViewContext
 }
 
 /** Exact public constraints only. The original controller and Core retain authority. */
-export function assertFirstMakerConstraints(policy:Readonly<FirstNativeLeaderAdmission>,proposal:unknown,backendUrl:string,dialect:string,
+export function assertFirstMakerConstraints(policy:Readonly<FirstOriginalLeaderAdmission>,proposal:unknown,backendUrl:string,dialect:string,
   relayUrls:readonly string[],walletFingerprint:string,ownerDeadline:number):void {
   const terms=data(proposal,Object.keys(policy.proposal),'request');
   if(Object.keys(policy.proposal).some(key=>terms[key]!==policy.proposal[key as keyof typeof policy.proposal])
@@ -128,7 +128,7 @@ export function assertFirstMakerConstraints(policy:Readonly<FirstNativeLeaderAdm
     ||ownerDeadline!==Number(policy.proposal.deadline)||relayUrls.length!==policy.relayUrls.length
     ||relayUrls.some((url,i)=>url!==policy.relayUrls[i]))refuse('context');
 }
-export function assertFirstMakerFundingCaps(policy:Readonly<FirstNativeLeaderAdmission>,amountAtoms:string,feeAtoms:string,wowMaximum?:string):void {
+export function assertFirstMakerFundingCaps(policy:Readonly<FirstOriginalLeaderAdmission>,amountAtoms:string,feeAtoms:string,wowMaximum?:string):void {
   const lock=positive(amountAtoms,'cap'),fee=positive(feeAtoms,'cap');
   if(amountAtoms!==policy.proposal.amount_from||fee>BigInt(policy.fees.fundingAtoms)
     ||BigInt(policy.fees.refundAtoms)<lock||BigInt(policy.fees.refundSpendAtoms)<lock

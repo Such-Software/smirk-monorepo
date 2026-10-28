@@ -13,6 +13,10 @@
     "./internal/wallet-authority": {
       "types": "./dist/internal/wallet-authority.d.ts",
       "import": "./dist/internal/wallet-authority.js"
+    },
+    "./internal/captured-storage": {
+      "types": "./dist/state/platform.d.ts",
+      "import": "./dist/state/platform.js"
     }
   },
   "files": [
