@@ -49,6 +49,7 @@ import {
   sendGrinExchangeInFlight,
 } from '../send-handoff';
 import { swapOpenSendHandler } from '../swap-handoff';
+import { openPremiumPaymentInSend } from '../premium-handoff';
 
 const KEY = 'smirk:popup-state';
 
@@ -517,4 +518,45 @@ test('pay link: another window saving in between never leaves half a handoff', a
     other.destroy();
     store.destroy();
   }
+});
+
+/** A premium invoice's BTC destination, as walletPayOptions hands it over. Placeholder address. */
+const PREMIUM_BTC = { assetId: 'btc', address: 'bc1qpremiumplaceholder', amount: '0.00006216' };
+
+test("paying premium from the wallet opens Send on Compose with the invoice's coin, address and exact amount", async () => {
+  const { storage, store, mounts } = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, undefined, 'feed');
+  const asked: string[] = [];
+  const handoff = await openPremiumPaymentInSend(store, PREMIUM_BTC, (q) => {
+    asked.push(q);
+    return true;
+  });
+  await settle();
+  assert.equal(handoff.opened, true);
+  assert.deepEqual(asked, []);
+  const s = await store.load();
+  assert.equal(s.route.current, SEND_ROUTE);
+  assert.deepEqual(mounts, [SEND_ROUTE]);
+  const send = s.wizards[SEND_WIZARD_ID]!;
+  assert.equal(send.step, 2);
+  assert.deepEqual(send.fields, {
+    fromAssetId: 'btc',
+    toAddress: PREMIUM_BTC.address,
+    amountText: PREMIUM_BTC.amount,
+  });
+  assertNeverHalfStored(storage, PREMIUM_BTC.address, 'premium payment');
+});
+
+test('paying premium from the wallet keeps a Send draft when the replace is declined, and never replaces a Grin payment', async () => {
+  const declined = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, LTC_DRAFT, 'feed');
+  const kept = await openPremiumPaymentInSend(declined.store, PREMIUM_BTC, () => false);
+  await settle();
+  assert.equal(kept.opened, false);
+  assert.deepEqual((await declined.store.load()).wizards[SEND_WIZARD_ID], LTC_DRAFT);
+
+  const grin = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, GRIN_EXCHANGE, 'feed');
+  const refused = await openPremiumPaymentInSend(grin.store, PREMIUM_BTC, () => true);
+  await settle();
+  assert.equal(refused.opened, false);
+  assert.ok(refused.refusal, 'a refused handoff says why');
+  assert.deepEqual((await grin.store.load()).wizards[SEND_WIZARD_ID], GRIN_EXCHANGE);
 });

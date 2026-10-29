@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  walletPayOptions,
   planPeriodLabel,
   planLabel,
   planName,
@@ -151,4 +152,18 @@ test('only invoices that can never activate stop automatic checking', () => {
   assert.equal(premiumActivationOutcome(undefined), 'waiting');
   assert.equal(premiumActivationOutcome('Unknown or invalid premium invoice.'), 'final');
   assert.equal(premiumActivationOutcome('This premium invoice has already been used.'), 'final');
+});
+
+test('only destinations the wallet can send to, with a positive amount, are offered from Send', () => {
+  const offered = walletPayOptions([
+    { asset: 'BTC', address: ' bc1qdest ', amount: '0.00006216', uri: 'bitcoin:bc1qdest' },
+    { asset: 'BTC', address: 'bc1qsecond', amount: '0.00006216' },
+    { asset: 'GRIN', address: 'grin1slatepack', amount: '409.8' },
+    { asset: 'LTC', address: '', amount: '0.088' },
+    { asset: 'XMR', address: '48xmr', amount: '0' },
+    { asset: 'WOW', address: 'Wo3wow', amount: '1e3' },
+    { asset: 'DOGE', address: 'D7doge', amount: '10' },
+  ]);
+  assert.deepEqual(offered, [{ assetId: 'btc', address: 'bc1qdest', amount: '0.00006216' }]);
+  assert.deepEqual(walletPayOptions(undefined), []);
 });

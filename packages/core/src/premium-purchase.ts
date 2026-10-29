@@ -6,7 +6,7 @@
  * offer, and when a remembered invoice is still worth trying to redeem.
  */
 
-import type { PremiumPlanInfo, PremiumRailInfo } from './api/capabilities';
+import type { PremiumPayOption, PremiumPlanInfo, PremiumRailInfo } from './api/capabilities';
 
 /** "1 year", "90 days", "1 day". Whole years read as years; nothing else does. */
 export function planPeriodLabel(days: number): string {
@@ -76,6 +76,8 @@ export interface PendingPremiumInvoice {
   /** Rail it was minted on; `null` for a backend without rails. */
   rail: string | null;
   payTo: string;
+  /** Destinations this wallet can pay from Send (see `walletPayOptions`). */
+  payOptions?: WalletPayOption[];
   /** Which backend minted it: an invoice is only redeemable where it was made. */
   apiBase: string;
   createdAt: number;
@@ -156,4 +158,41 @@ export function isCheckoutUrl(payTo: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Coins the wallet's Send screen pays to a plain address. Grin is left out: a
+ * processor's Grin destination is a slatepack address, which Send's Grin
+ * exchange does not take as a recipient.
+ */
+export const WALLET_PAYABLE_ASSETS: readonly string[] = ['btc', 'ltc', 'xmr', 'wow'];
+
+/** A processor destination this wallet can pay: `assetId` is the wallet's own id. */
+export interface WalletPayOption {
+  assetId: string;
+  address: string;
+  amount: string;
+}
+
+/**
+ * The invoice destinations this wallet can pay itself, in the processor's
+ * order: a coin Send handles, a non-empty address, and a positive decimal
+ * amount. Anything else stays with the checkout page.
+ */
+export function walletPayOptions(
+  options: PremiumPayOption[] | undefined,
+  payable: readonly string[] = WALLET_PAYABLE_ASSETS,
+): WalletPayOption[] {
+  const seen = new Set<string>();
+  const out: WalletPayOption[] = [];
+  for (const o of options ?? []) {
+    const assetId = String(o.asset ?? '').trim().toLowerCase();
+    const address = String(o.address ?? '').trim();
+    const amount = String(o.amount ?? '').trim();
+    if (!payable.includes(assetId) || !address || seen.has(assetId)) continue;
+    if (!/^\d+(\.\d+)?$/.test(amount) || !/[1-9]/.test(amount)) continue;
+    seen.add(assetId);
+    out.push({ assetId, address, amount });
+  }
+  return out;
 }

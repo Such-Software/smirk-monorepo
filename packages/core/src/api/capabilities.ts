@@ -237,6 +237,22 @@ export interface PremiumInvoice {
   currency: string;
   /** The rail it was minted on. Absent from backends that predate rails. */
   rail?: string;
+  /**
+   * On-chain destinations the wallet can pay from its own Send screen. Absent
+   * from older backends and empty for processors that do not list them;
+   * `pay_to` is then the way to pay.
+   */
+  pay_options?: PremiumPayOption[];
+}
+
+/** Send exactly `amount` of `asset` (upper-case ticker) to `address`. */
+export interface PremiumPayOption {
+  asset: string;
+  address: string;
+  /** Decimal amount still due, as the processor states it. */
+  amount: string;
+  /** The processor's payment URI, when it gives one. */
+  uri?: string;
 }
 
 /**
