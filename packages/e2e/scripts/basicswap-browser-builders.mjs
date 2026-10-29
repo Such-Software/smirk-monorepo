@@ -9,6 +9,11 @@ async function closedModule(root) {
   return (await closedResolver).closedPrivateNativeModule(root);
 }
 
+/** Keep admitted fixture bindings first and all remaining app imports closed. */
+export async function nativeWalletBundle(root, options) {
+  return build({ ...options, plugins: [...(options.plugins ?? []), await closedModule(root)] });
+}
+
 export async function protocolStorageBundles(root) {
   const bundles = new Map(), plugin = await closedModule(root);
   for (const [url, file, format, globalName] of [

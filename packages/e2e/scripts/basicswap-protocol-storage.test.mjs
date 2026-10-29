@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { build } from 'esbuild';
-import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions } from './basicswap-browser-builders.mjs';
+import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions, nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import { admit, allowedRequest, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 test('runner requires both engines and refuses headed, partial and debug overrides', () => {
@@ -100,3 +100,40 @@ test('actual vault builder rejects an unadmitted private owner import', async ()
   const options = await protocolVaultBuildOptions(root, root, { js });
   await assert.rejects(build({ ...options, logLevel: 'silent' }));
 });
+
+for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts']) {
+  test(`actual ${driver} bundle preserves explicit artifacts and closes app admission`, async () => {
+    const result = await nativeWalletBundle(root, {
+      entryPoints: [resolve(root, 'packages/e2e/fixtures', driver)],
+      bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true,
+      jsx: 'automatic', jsxImportSource: 'preact',
+      define: { 'import.meta.env': '{}', 'process.env.NODE_ENV': '"test"' },
+      alias: {
+        '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
+        '@smirk/core': resolve(root, 'packages/core/src/index.ts'),
+        '@smirk/wasm': resolve(root, 'packages/wasm/src/index.ts'),
+        '@smirk/assets': resolve(root, 'packages/assets/src/index.ts'),
+        '@smirk/internal/protocol-bridge-host': resolve(root, 'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),
+        '@smirk/internal/protocol-owner': resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'),
+      },
+      plugins: [{ name: 'compile-only-artifact-boundary', setup(builder) {
+        builder.onResolve({ filter: /^@smirk\/internal\/protocol-owner-(wasm|counterparty|counterparty-next)$/ }, args =>
+          ({ path: args.path, namespace: 'compile-only-artifact' }));
+        builder.onResolve({ filter: /smirk_wasm\.js$/ }, args => {
+          assert.equal(args.importer, resolve(root, 'packages/wasm/src/index.ts'));
+          return { path: 'wallet', namespace: 'compile-only-artifact' };
+        });
+        builder.onLoad({ filter: /.*/, namespace: 'compile-only-artifact' }, args => ({
+          contents: args.path === 'wallet' ? 'export const wasm_bindgen = () => {};' : 'export default async function initialize() {}',
+          loader: 'js',
+        }));
+      } }],
+    });
+    const inputs = Object.keys(result.metafile.inputs);
+    assert.ok(inputs.some(path => path.endsWith('/popup/protocol-owner.tsx')));
+    assert.ok(inputs.some(path => path.endsWith(':native-product-disabled')));
+    assert.ok(inputs.includes('compile-only-artifact:@smirk/internal/protocol-owner-wasm'));
+    assert.ok(Object.values(result.metafile.outputs).every(output =>
+      output.imports.every(entry => !entry.path.startsWith('@smirk/internal/'))));
+  });
+}

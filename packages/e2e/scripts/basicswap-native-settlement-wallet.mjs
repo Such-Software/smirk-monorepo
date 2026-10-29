@@ -1,3 +1,4 @@
+import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -31,7 +32,7 @@ const options=admit(args,env),root=canonicalRoot,q=options.out,pkg=options.pkg,w
 // The caller must provide a new leaf. No existing path is overwritten or removed.
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
-const require=createRequire(root+'/package.json');const {build}=require('esbuild'),{chromium,firefox}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer');
+const require=createRequire(root+'/package.json');const {chromium,firefox}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer');
 const common=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-owner.mjs'));
 const {withProfile,bounded}=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-storage.mjs'));
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -40,7 +41,7 @@ const exports=WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm
 admitExports(exports);
 const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');const ledgerSource=await readFile(ledger,'utf8');const activation=common.activateLedgerFixture(ledgerSource,ledger);
 const driver=join(root,'packages/e2e/fixtures/native-settlement-wallet.ts');
-const built=await build({absWorkingDir:root,stdin:{contents:`import{run,reopen,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,reopen,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
