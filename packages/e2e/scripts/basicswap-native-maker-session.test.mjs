@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm,readdir,mkdir} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -8,6 +9,17 @@ import {EventEmitter} from 'node:events';
 import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
+test('admission module imports without installed build dependencies',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
+ try{
+  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','scripts/basicswap-funded-leader-wasm.mjs']){
+   const target=join(root,file);await mkdir(join(target,'..'),{recursive:true});
+   await writeFile(target,await readFile(new URL('../../../'+file,import.meta.url)));
+  }
+  const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 test('all artifact roles and exactly one supported browser must be explicit',()=>{
  for(const browser of ['chromium','firefox']){const result=admit(args(browser),{});assert.equal(result.browser,browser);assert.equal(result.peerPkg,join(base,'peer'));}
  for(const input of [[],args('webkit'),args('chromium').slice(0,8),[...args('chromium'),'--skip'],[...args('chromium'),'--video'],['--pkg','relative',...args('chromium').slice(2)]])assert.throws(()=>admit(input,{}));

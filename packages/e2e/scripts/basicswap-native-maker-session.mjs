@@ -1,4 +1,3 @@
-import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
@@ -392,6 +391,7 @@ export function allowedRequest(value, origin) {
 }
 /** Read-only preparation for reviewed source/bundle equivalence, no service or browser startup. */
 export async function prepareFixture(options) {
+const {nativeWalletBundle}=await import('./basicswap-browser-builders.mjs');
 const root=canonicalRoot,pkg=options.pkg,walletPkg=options.walletPkg;
 const require=createRequire(root+'/package.json');const {chromium,firefox}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer');
 const common=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-owner.mjs'));
