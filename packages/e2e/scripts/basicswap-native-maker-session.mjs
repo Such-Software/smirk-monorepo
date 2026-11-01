@@ -389,6 +389,13 @@ export function allowedRequest(value, origin) {
     '/api/v1/wallet/lws/wow_watch','/api/v1/wallet/lws/wow_evidence','/api/v1/wallet/lws/random_outs','/api/v1/wallet/lws/submit_tx'].includes(url.pathname);
   }catch{return false;}
 }
+/** Resolve the fixture's existing private bindings before the closed fallback. */
+export function nativeMakerPrivateBindings(root) {
+return {name:'native-maker-private-bindings',setup(builder){
+ builder.onResolve({filter:/^@smirk\/internal\/protocol-bridge-host$/},()=>({path:join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts')}));
+ builder.onResolve({filter:/^@smirk\/internal\/protocol-owner$/},()=>({path:join(root,'packages/extension/src/popup/protocol-owner.tsx')}));
+}};
+}
 /** Read-only preparation for reviewed source/bundle equivalence, no service or browser startup. */
 export async function prepareFixture(options) {
 const {nativeWalletBundle}=await import('./basicswap-browser-builders.mjs');
@@ -414,7 +421,7 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
- plugins:[{name:'exact-fundless-artifacts',setup(builder){
+ plugins:[nativeMakerPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
   builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{assert.equal(resolve(args.path),ledger);return{contents:activation.source,loader:'ts'};});
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-counterparty$/},()=>({path:'counterparty',namespace:'admitted'}));

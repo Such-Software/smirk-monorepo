@@ -1,12 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,rm,readdir} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm,readdir,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import ts from 'typescript';
+import {nativeWalletBundle} from './basicswap-browser-builders.mjs';
+import {nativeMakerPrivateBindings} from './basicswap-native-maker-session.mjs';
 import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+
+test('reviewed maker bindings resolve before the closed fallback while other private imports refuse',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'native-maker-private-bindings-'));
+ try{
+  const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
+  const owner=join(root,'packages/extension/src/popup/protocol-owner.tsx');
+  for(const [path,binding]of [[host,'host'],[owner,'owner']]){
+   await mkdir(join(path,'..'),{recursive:true});await writeFile(path,`export const binding=${JSON.stringify(binding)};`);
+  }
+  const options={bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent',
+   alias:{'@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':owner},plugins:[nativeMakerPrivateBindings(root)]};
+  const result=await nativeWalletBundle(root,{...options,stdin:{contents:"export {binding as host} from '@smirk/internal/protocol-bridge-host'; export {binding as owner} from '@smirk/internal/protocol-owner';",loader:'ts',resolveDir:root}});
+  const module=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  assert.equal(module.host,'host');assert.equal(module.owner,'owner');
+  await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'ts',resolveDir:root}}));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 
 // Execute the actual private stop handler with inert process/clock observations.
 // This tests shutdown ordering without launching a browser or signalling a process.
