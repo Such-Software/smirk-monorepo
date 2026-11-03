@@ -2,7 +2,7 @@
 import {initialize} from '../../wasm/src/index';
 import {authoritativeChromeStorage} from './authoritative-chrome-storage';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '../../core/src/index';
-import {bytesToHex,hexToBytes} from '@noble/hashes/utils';
+import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
 import type {NativeMakerCoordinator} from '../../extension/src/popup/native-maker-coordinator';
 const check=(value:unknown,cause:string):void=>{if(!value)throw new Error(cause);};
@@ -47,17 +47,19 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
  // @ts-expect-error no production module or runtime selector exists for this fixture alias.
  const counterparty=await import('@smirk/internal/protocol-owner-counterparty') as {
    default(input:unknown):Promise<unknown>;owned_messaging_discovery():string;
-   owned_leader_continuation_connect(wire:Uint8Array,now:bigint):Uint8Array;
-   owned_leader_continuation_bid(wire:Uint8Array,now:bigint):Uint8Array[];
-   owned_leader_continuation_msg3(frames:Uint8Array[],graph:Uint8Array,destination:Uint8Array,now:bigint):Uint8Array;
  };
  const peerBytes=await fetch('/counterparty_core_bg.wasm',{cache:'no-store'});check(peerBytes.ok,'counterparty_artifact');
  const peerModuleBytes=await peerBytes.arrayBuffer();await counterparty.default({module_or_path:peerModuleBytes});
- // Each legitimate synthetic trade needs its own retained peer, never a reset.
- // @ts-expect-error this second test-only alias has no production runtime selector.
- const counterpartyNext=await import('@smirk/internal/protocol-owner-counterparty-next') as typeof counterparty;
- await counterpartyNext.default({module_or_path:peerModuleBytes});
- const counterparties=[counterparty,counterpartyNext] as const;
+ // Each trade uses its own owned Node public peer. Genuine leader work stays here.
+ const peerWire=(value:unknown):Uint8Array=>{check(Array.isArray(value)&&value.length>0&&value.length<=72*1024&&value.every(byte=>Number.isInteger(byte)&&byte>=0&&byte<=255),'fixture_event_shape');return Uint8Array.from(value as number[]);};
+ const peerJob=async(trade:number,kind:'connect'|'bid'|'msg3',input:Record<string,unknown>):Promise<unknown>=>{
+  check(trade===0||trade===1,'fixture_event_shape');
+  const surface=globalThis as typeof globalThis&{__smirkContinuationPeer?:(job:Record<string,unknown>)=>Promise<unknown>;__smirkContinuationPeerNext?:(job:Record<string,unknown>)=>Promise<unknown>;__smirkOwnerPhase?:(phase:string)=>Promise<void>};
+  const binding=trade===0?surface.__smirkContinuationPeer:surface.__smirkContinuationPeerNext;
+  check(typeof binding==='function'&&typeof surface.__smirkOwnerPhase==='function','fixture_event_shape');
+  await surface.__smirkOwnerPhase!({connect:'leader_connect',bid:'leader_bid',msg3:'continuation_msg3'}[kind]);
+  return binding!({schema:1,id:{connect:1,bid:2,msg3:3}[kind],kind,...input});
+ };
  const free=native.PlatformOwnedJournal.prototype.free;
  native.PlatformOwnedJournal.prototype.free=function(){nativeFrees++;return free.call(this);};
  const initializeOwner=native.PlatformOwnedJournal.prototype.initialize,prepareOffer=native.PlatformOwnedJournal.prototype.prepareOfferOnce!;
@@ -134,20 +136,19 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
  try{
   await cancelInitialFactory('terms');await cancelInitialFactory('password');properties.push('Actual initial factory AbortSignal cancellation at real terms and password prompts exposed no native initialization or offer preparation, left the same wallet/generation, and removed the prompts.');
   for(let trade=0;trade<2;trade++){
-   const peer=counterparties[trade]!;
    phase=`trade_${trade}_factory`;await request('/fixture/inventory',{trade});
-   maker=await approved(createNativeMaker(proposal(),[input.relay],peer.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
+   maker=await approved(createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
    phase=`trade_${trade}_offer`;await approved(maker.prepareOffer(),input.password,'protocol-messaging-confirm');
    const before=(await published()).length;await approved(maker.publish('offer'),input.password);const offer=(await published())[before]!;check(offer,'offer_not_published');
    const firstDigest=bytesToHex(sha256(offer));await approved(maker.publish('offer'),input.password);check(bytesToHex(sha256((await published())[before+1]!))===firstDigest,'offer_retry_changed');
    if(trade===0)await foregroundPublicationChecks(maker,firstDigest);
    maker.listen();await request('/fixture/await-listener');
    if(trade===0){await foregroundListenerChecks(maker,firstDigest);maker.listen();await request('/fixture/await-listener');}
-   const connect=peer.owned_leader_continuation_connect(offer,BigInt(Math.floor(Date.now()/1000)));await inject([connect]);
+   const connect=peerWire(await peerJob(trade,'connect',{offer:Array.from(offer),now:String(Math.floor(Date.now()/1000))}));await inject([connect]);
    await wait(()=>maker!.view().connects.length===1,'connect_not_authenticated');await maker.stopListening();
    phase=`trade_${trade}_ack`;await approved(maker.answerConnect(maker.view().connects[0]!.digest32),input.password);const ackStart=(await published()).length;
    await approved(maker.publish('ack'),input.password);const ack=(await published())[ackStart]!;check(ack,'ack_not_published');
-   maker.listen();await request('/fixture/await-listener');const bid=peer.owned_leader_continuation_bid(ack,BigInt(Math.floor(Date.now()/1000)));
+   maker.listen();await request('/fixture/await-listener');const publicBid=await peerJob(trade,'bid',{ack:Array.from(ack),now:String(Math.floor(Date.now()/1000))});check(Array.isArray(publicBid)&&publicBid.length===5,'fixture_event_shape');const bid=(publicBid as unknown[]).map(peerWire);
    await inject([bid[4]!,bid[2]!,bid[3]!,bid[1]!,bid[1]!,bid[0]!]);await wait(()=>maker!.view().bids.some(row=>row.state==='complete-unverified'),'bid_not_collected');await maker.stopListening();
    const parent=maker.view().bids[0]!.parentId28;maker.verifyBid(parent);
    phase=`trade_${trade}_leader`;await approved(maker.prepareLeader(parent),input.password,'protocol-leader-confirm');const graph=await graphForCurrentReservation();
@@ -156,7 +157,7 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    await approved(maker.publish('accept'),input.password);const messages=(await published()).slice(acceptStart);check(messages.length===5,'accept_batch_missing');
    check(maker.view().deliveries.filter(row=>row.stage==='accept').every(row=>row.outcome==='submitted'),'accept_batch_not_submitted');
    const target=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
-   const msg3=peer.owned_leader_continuation_msg3(messages,hexToBytes(graph),target,BigInt(Math.floor(Date.now()/1000)));
+   const msg3=peerWire(await peerJob(trade,'msg3',{frames:messages.map(wire=>Array.from(wire)),graphDigest32:graph,destination20:bytesToHex(target),now:String(Math.floor(Date.now()/1000))}));
    maker.listen();await request('/fixture/await-listener');await inject([msg3]);await wait(()=>maker!.view().recoveryReplies.length===1,'msg3_not_authenticated');await maker.stopListening();
    phase=`trade_${trade}_recovery`;await approved(maker.prepareRecovery(maker.view().recoveryReplies[0]!.digest32),input.password);
    if(trade===0)await approved(maker.enrollSettlementStore(),input.password);else await maker.openExistingSettlementStore();

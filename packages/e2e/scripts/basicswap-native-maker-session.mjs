@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { cleanupDataProperty, chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
+import {prepareFirefoxNativeFocus} from './basicswap-native-firefox-focus.mjs';
 export { chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 import {validateExports} from '../../../scripts/basicswap-funded-leader-wasm.mjs';
@@ -421,6 +422,10 @@ const options=admit(args,env),q=options.out;
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
 const {admitted,built,source,activation,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
+const focusedFirefox=options.browser==='firefox'?await prepareFirefoxNativeFocus(firefox,q):undefined;
+const common=await import('./basicswap-protocol-owner.mjs');
+const peerArtifacts={...admitted,js:admitted.counterpartyJs,wasm:admitted.counterpartyWasm,manifest:admitted.manifest.counterparty};
+let publicPeers=[];
 await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance},null,2)+'\n');
 await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
 const subscriptions=new Map();let paused=[],foregroundPage;
@@ -489,24 +494,30 @@ ws.on('connection',socket=>{state.relayConnections++;subscriptions.set(socket,ne
 await bounded(new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
 let password=randomBytes(32).toString('hex'),activePage,blocked=0;const started=performance.now();
 try{
- const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work,receipt=>writeReport(q+'/browser-terminal.json',JSON.stringify(receipt,null,2)+'\n')):work=>withProfile(firefox,work);
+ const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work,receipt=>writeReport(q+'/browser-terminal.json',JSON.stringify(receipt,null,2)+'\n')):work=>withProfile(focusedFirefox,work);
  const result=await profileRunner(async(context)=>{
-  let pageError='none';try{
+  const peers=[];let pageError='none';try{
+   peers.push(await common.createPublicPeer(peerArtifacts,true));peers.push(await common.createPublicPeer(peerArtifacts,true));
    if(typeof context.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');
    await context.routeWebSocket(url=>url.href!==relay,route=>{blocked++;route.close();});
    await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
    const page=await context.newPage();activePage=page;page.on('pageerror',error=>{pageError=error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});
+   const tracker=await common.installOwnerPhaseSink(page,options.browser,()=>{});
+   await common.installContinuationPeer(page,origin,tracker,peers[0],options.browser);
+   await common.installContinuationPeer(page,origin,tracker,peers[1],options.browser,true);
    await page.goto(origin);await page.bringToFront();await page.waitForFunction(()=>!!globalThis.makerSessionFixture);
    const browser=await page.evaluate(()=>navigator.userAgent);
    const expected=await bounded(page.evaluate(input=>makerSessionFixture.run(input),{password,relay}),'genuine original Session maker',240000);
    assert.equal(expected.schema,1);assert.deepEqual(expected.platformStorage,{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false});assert.equal(expected.walletSigns,0);assert.ok(expected.passwordApprovals>0);assert.equal(blocked,0);
    return{ok:true,mode:'genuine-maker-session',platform:process.platform,node:process.version,browser,engine:'headless ephemeral '+options.browser,chromiumFocusMode:options.browser==='chromium'?'owned-loopback-cdp-noDefaults':'not-applicable',actualWalletKeystore:true,actualChromeLocalStorageWrapper:true,platformStorage:expected.platformStorage,actualIndexedDB:true,actualNativeOwner:true,shippingProductActor:true,separateSyntheticCounterparty:true,actualSessionFactory:true,loopbackOnly:true,blocked,properties:expected.properties,passwordApprovals:expected.passwordApprovals,nativeLifecycle:expected.nativeLifecycle,walletSigns:expected.walletSigns,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};
   }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.makerSessionFixture?.phase()??'before_fixture',failure:globalThis.makerSessionFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return{ok:false,mode:'genuine-maker-session',phase,pageError,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
+  finally{const outcomes=await Promise.allSettled(peers.map(peer=>peer.close()));publicPeers=peers.map(peer=>peer.metadata());const failed=outcomes.filter(row=>row.status==='rejected');if(failed.length)throw new AggregateError(failed.map(row=>row.reason),'Public counterparty retirement refused');}
  });
+ result.publicPeers=publicPeers;result.firefoxFocusMode=options.browser==='firefox'?'pinned-official-public-bidi':'not-applicable';
  await writeReport(q+'/case.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
  if(!result.ok)throw Error('Genuine original Session maker qualification refused');
  for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await readArtifacts()).manifest,admitted.manifest);
- await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Fundless synthetic peer and selected-node source only','One focused original Session maker/foreground flow, not canonical11','Foreground covers actual DOM blur and cancellation, not an elapsed30second publication grant-timeout claim','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
+ await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Fundless synthetic peer and selected-node source only','Synthetic counterparty CONNECT, BID and MSG3 run in separate Node workers; no Firefox follower performance claim','One focused original Session maker/foreground flow, not canonical11','Foreground covers actual DOM blur and cancellation, not an elapsed30second publication grant-timeout claim','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
 }finally{password='';for(const socket of paused)socket._socket.resume();for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();

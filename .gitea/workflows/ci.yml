@@ -467,7 +467,7 @@ jobs:
           node-version: '22'
 
       - name: Native maker runner admission guards (fundless, no dependencies)
-        run: node --test packages/e2e/scripts/basicswap-native-maker-session.test.mjs
+        run: node --test packages/e2e/scripts/basicswap-native-maker-session.test.mjs packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs
 
       - name: Continuation peer boundary guards (fundless, no dependencies)
         run: node --test packages/e2e/scripts/basicswap-continuation-peer-worker.test.mjs
@@ -577,6 +577,7 @@ jobs:
         run: |
           node --import tsx --test --test-timeout=120000 \
             packages/e2e/scripts/basicswap-native-ready-backup.test.mjs \
+            packages/e2e/scripts/basicswap-first-entry-file-projection.test.mjs \
             packages/e2e/scripts/basicswap-native-first-leader.test.mjs \
             packages/e2e/scripts/basicswap-native-linux-identity.test.mjs
           node --experimental-vm-modules --test --test-timeout=120000 \

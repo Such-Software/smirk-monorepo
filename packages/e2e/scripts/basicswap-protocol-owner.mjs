@@ -576,10 +576,11 @@ function emitContinuationBindingObservation(record,peer,engine,phase,when) {
   try{console.error(JSON.stringify(observation));}catch(error){record.observerFailures.push(error);}
 }
 
-export async function installContinuationPeer(page, origin, tracker, peer, engine) {
+export async function installContinuationPeer(page, origin, tracker, peer, engine, next = false) {
+  if(typeof next!=='boolean')throw peerError('arguments');
   const caseIdentity = Symbol('continuation case'); let currentCase = caseIdentity,observation;
   page.once('close', () => { currentCase = undefined; void peer.close().catch(() => {}); });
-  await page.exposeBinding('__smirkContinuationPeer', async ({ frame }, value) => {
+  await page.exposeBinding(next?'__smirkContinuationPeerNext':'__smirkContinuationPeer', async ({ frame }, value) => {
     const phase = tracker.snapshot().phase;
     const current = () => currentCase === caseIdentity && !page.isClosed() && frame === page.mainFrame()
       && page.url() === origin + '/' && frame.url() === origin + '/' && tracker.snapshot().phase === phase;

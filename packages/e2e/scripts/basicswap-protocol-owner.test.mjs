@@ -669,6 +669,19 @@ test('continuation binding rechecks exact case page/frame/phase after awaited wo
   }
  }finally{await f.close();}
 });
+test('two retained maker trades use distinct fixed peer bindings without broadening frame authority',async()=>{
+ const f=await privatePeerSource();try{
+  const page=new EventEmitter(),frame={url:()=> 'http://127.0.0.1:12345/'},bindings=new Map(),calls=[];
+  page.mainFrame=()=>frame;page.url=frame.url;page.isClosed=()=>false;page.exposeBinding=async(name,callback)=>{assert.ok(!bindings.has(name));bindings.set(name,callback);};
+  for(const next of [false,true])await f.api.__installContinuationPeer(page,'http://127.0.0.1:12345',{snapshot:()=>({phase:'leader_connect'})},{continuation:async()=>{calls.push(next);return new Uint8Array([next?2:1]);},close:async()=>{}},'firefox',next);
+  const job={schema:1,id:1,kind:'connect',offer:[1],now:'100'};
+  assert.deepEqual(await bindings.get('__smirkContinuationPeer')({frame},job),[1]);
+  assert.deepEqual(await bindings.get('__smirkContinuationPeerNext')({frame},job),[2]);
+  assert.deepEqual(calls,[false,true]);
+  await assert.rejects(bindings.get('__smirkContinuationPeerNext')({frame:{}},job));assert.deepEqual(calls,[false,true]);
+  await assert.rejects(f.api.__installContinuationPeer(page,'http://127.0.0.1:12345',{}, {},'firefox','arbitrary-binding'));
+ }finally{await f.close();}
+});
 test('copy-expiry properties use separate actual purpose budgets and retain all existing scenarios',async()=>{
  const source=await readFile(new URL('../fixtures/basicswap-protocol-owner.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
