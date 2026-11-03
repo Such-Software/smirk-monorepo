@@ -743,8 +743,8 @@ test('actual main admission rejects an unsupported import before source bundle o
   const execute=Function('process','admitOwnerChild','ownerExecutionPlan','stockPacket','artifacts','WebAssembly','admitOwnerExports','preflightPublicPeer','bundle','return async function(args){'+prefix.join('\n')+'}');
   let lateWork=0;const work=execute({platform:'linux'},()=>({continuation:true,leaderPreparation:true,browsers:['firefox']}),ownerExecutionPlan,()=>{throw Error('unexpected stock call');},async()=>admitted,{compile:async()=>({}),Module:{exports:()=>[]}},()=>{},f.api.__preflight,()=>{lateWork++;throw Error('late work entered');});
   await assert.rejects(work([]),error=>f.api.ownerFailureProjection(error).stage==='host-import');assert.equal(lateWork,0);
-  for(const options of [{},{continuation:true,recovery:true},{leaderPreparation:true,continuation:true,recovery:true}]){assert.equal(f.api.__needsPeer(options),false);await f.api.__preflight(options,admitted);}
-  for(const options of [{continuation:true},{leaderPreparation:true},{continuation:true,leaderPreparation:true}])assert.equal(f.api.__needsPeer(options),true);
+  assert.equal(f.api.__needsPeer({}),false);await f.api.__preflight({},admitted);
+  for(const options of [{continuation:true},{leaderPreparation:true},{continuation:true,leaderPreparation:true},{continuation:true,recovery:true},{leaderPreparation:true,continuation:true,recovery:true}]){assert.equal(f.api.__needsPeer(options),true);await assert.rejects(f.api.__preflight(options,admitted),error=>f.api.ownerFailureProjection(error).stage==='host-import');}
  }finally{await f.close();}
 });
 
@@ -1363,4 +1363,15 @@ test('actual recovery catch retains original phase deadline when metadata evalua
   await assert.rejects(run(error,tracker,{evaluate(){events.push('metadata');return Promise.reject(failure);}},async(value,_label,ms)=>{assert.equal(ms,2000);return value;},new Set(['recovery_catalog_pages']),boundedOwnerRefusal,(caught,...args)=>{events.push('project');assert.equal(caught,error);return recoveryFailureProjection(caught,...args);},{error(value){logged.push(JSON.parse(value));}},'firefox','recovery-ready',stage));
   assert.ok(events.indexOf('project')<events.indexOf('metadata'));assert.equal(logged.length,1);assert.equal(logged[0].recoveryStage,stage);assert.equal(logged[0].phase,'recovery_catalog_pages');assert.equal(logged[0].nodeFailure.kind,'recovery-phase-deadline');assert.equal(logged[0].nodeFailure.workRetired,false);assert.ok(!JSON.stringify(logged).includes(canary));
  }
+});
+
+test('historical recovery host imports are throw-only in the counterparty worker',async()=>{
+ const f=await privatePeerSource();try{
+  const source="import {registerLeaderRecovery,completeLeaderRecovery} from '@smirk/internal/protocol-bridge-host'; import {claimHistoricalPrepared} from '@smirk/internal/protocol-owner'; export const denied=[registerLeaderRecovery,completeLeaderRecovery,claimHistoricalPrepared]; export default async()=>{};";
+  const wasm=new Uint8Array([0,97,115,109,1,0,0,0]),admitted={js:Buffer.from(source),wasm,manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(wasm)}}};
+  const capture=await f.api.__module(admitted),old=Object.getOwnPropertyDescriptor(globalThis,'__smirkPublicPeerForbiddenImport');let calls=0;
+  Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',{configurable:true,value(){calls++;throw Error('Denied synthetic peer host');}});
+  try{const module=await import('data:text/javascript;base64,'+Buffer.from(capture.moduleSource).toString('base64'));for(const deny of module.denied)assert.throws(()=>deny());assert.ok(calls>0);}
+  finally{if(old)Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',old);else delete globalThis.__smirkPublicPeerForbiddenImport;}
+ }finally{await f.close();}
 });

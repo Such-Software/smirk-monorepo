@@ -419,7 +419,7 @@ async function publicPeerModule(admitted) {
   if (Buffer.byteLength(moduleSource) > PEER.moduleBytes) throw peerError('bounds');
   return { moduleSource, moduleDigest32: sha256(moduleSource), wasm: new Uint8Array(admitted.wasm), wasmDigest32: sha256(admitted.wasm) };
 }
-function needsPublicPeer(options) { return (!!options.continuation&&!options.recovery)||(!!options.leaderPreparation&&!options.continuation); }
+function needsPublicPeer(options) { return !!options.continuation||!!options.leaderPreparation; }
 async function preflightPublicPeer(options,admitted) { if(needsPublicPeer(options))await publicPeerModule(admitted); }
 
 async function createPublicPeerWith(captured, spawnWorker, continuation = false, diagnosticSelector) {
@@ -757,7 +757,7 @@ export async function main(args=process.argv.slice(2)) {
     for(const name of execution.browsers) for(const scenario of execution.scenarios) {
       let result;
       await preserveOwnerRetirement(capture=>withProfile(engine(name),async(context,restart)=>capture(async()=>{
-        const continuationPeer=!!options.continuation&&!options.recovery;
+        const continuationPeer=!!options.continuation;
         const publicPeer=needsPublicPeer(options)?await createPublicPeer(admitted,continuationPeer,options.diagnosticBid?CONTINUATION_BID_DIAGNOSTIC:undefined):undefined;
         await withPublicPeerFinalization(publicPeer,async()=>{
         const {page,blocked,phaseTracker}=await pageAt(context,origin,name,publicPeer,continuationPeer);const version=context.browser()?.version()??await page.evaluate(()=>navigator.userAgent);

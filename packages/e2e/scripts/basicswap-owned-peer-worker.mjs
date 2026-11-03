@@ -6,8 +6,8 @@ export const PUBLIC_PEER_LIMITS = Object.freeze({ frameBytes: 72 * 1024, frames:
   initializeMs: 10_000, jobMs: 20_000, closeMs: 5_000, moduleBytes: 4 * 1024 * 1024, wasmBytes: 16 * 1024 * 1024 });
 export const PUBLIC_PEER_HOST_IMPORTS = Object.freeze({
   '@smirk/internal/protocol-bridge-host': Object.freeze(['acquireCreate','checkLive','claimHost','compareReplace','completeLeaderCreated','completeLeaderInitialAdmission',
-    'leaderSnapshot','liveSnapshot','loadUnderGrant','openObservation','quiesceAndRelease','readbackUnderGrant','revoke']),
-  '@smirk/internal/protocol-owner': Object.freeze(['claimLeaderPreparation','claimLeaderSibling','claimMessagingPreparation','claimOwner','claimTradeStage']),
+    'registerLeaderRecovery','completeLeaderRecovery','leaderSnapshot','liveSnapshot','loadUnderGrant','openObservation','quiesceAndRelease','readbackUnderGrant','revoke']),
+  '@smirk/internal/protocol-owner': Object.freeze(['claimHistoricalPrepared','claimLeaderPreparation','claimLeaderSibling','claimMessagingPreparation','claimOwner','claimTradeStage']),
 });
 const records = new WeakMap();
 function fail(stage) { const error = new Error('Public peer worker refused: ' + stage + '.'); records.set(error, stage); throw error; }

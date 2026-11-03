@@ -377,12 +377,12 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   check(typeof handle.prepareOfferOnce==='function'&&typeof handle.answerConnectOnce==='function'&&typeof handle.prepareLeaderOnce==='function','Leader fixture artifact absent.');
   await checkpoint('leader_offer');const preparing=handle.prepareOfferOnce!(native.owned_messaging_discovery());await button('protocol-messaging-confirm');await approvePassword();const offer=await preparing;
   if(trade&&!continuation){await rejected(handle.answerConnectOnce!(new Uint8Array(72*1024+1)),owner,'peer');check(!document.querySelector('[data-testid="protocol-stage-confirm"]'),'Oversized peer input reached consent.');offset+=31000;}
-  await checkpoint('leader_connect');const connect=continuation&&!recovery?continuationWire(await fixedContinuationPeer('connect',{offer:Array.from(offer.wire),now:String(Math.floor(Date.now()/1000))})):(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
+  await checkpoint('leader_connect');const connect=continuation?continuationWire(await fixedContinuationPeer('connect',{offer:Array.from(offer.wire),now:String(Math.floor(Date.now()/1000))})):(continuation?native.owned_leader_continuation_connect:native.owned_messaging_peer_request)(offer.wire,BigInt(Math.floor(Date.now()/1000)));const ackWork=handle.answerConnectOnce!(connect);if(trade){await button('protocol-stage-confirm');await approvePassword();}const ack=await ackWork;
   check(native.owned_messaging_peer_ack(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)))&&ack.responderRetained,'Original retained ACK differs.');
   if(trade&&!continuation)offset+=31000;
-  await checkpoint('leader_bid');const peerFrames=continuation&&!recovery?await fixedContinuationPeer('bid',{ack:Array.from(ack.wire),now:String(Math.floor(Date.now()/1000))}):undefined;
-  if(continuation&&!recovery)check(Array.isArray(peerFrames)&&peerFrames.length===5,'Continuation Bid frame count differs.');
-  const frames=continuation?(recovery?native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000))):(peerFrames as unknown[]).map(continuationWire)):await fixedPublicPeerBid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
+  await checkpoint('leader_bid');const peerFrames=continuation?await fixedContinuationPeer('bid',{ack:Array.from(ack.wire),now:String(Math.floor(Date.now()/1000))}):undefined;
+  if(continuation)check(Array.isArray(peerFrames)&&peerFrames.length===5,'Continuation Bid frame count differs.');
+  const frames=continuation?(peerFrames as unknown[]).map(continuationWire):await fixedPublicPeerBid(offer.wire,ack.wire,BigInt(Math.floor(Date.now()/1000)));
   await checkpoint('leader_bid_ready');
   check(frames.length===5,'Authenticated Bid split count differs.');
   if(continuation&&mode==='reservation-unknown'){
@@ -488,17 +488,14 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    await checkpoint('continuation_msg3');
    const {Address,OutScript}=await import('@scure/btc-signer');
    const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
-   const msg3=recovery?native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)))
-    :continuationWire(await fixedContinuationPeer('msg3',{frames:messages.envelopes.map(v=>Array.from(v.wire)),graphDigest32:preview.graphDigest32,destination20:bytesToHex(destination),now:String(Math.floor(Date.now()/1000))}));
-   if(recovery)continuationVerification=native.owned_leader_continuation_public();
-   else{
+   const msg3=continuationWire(await fixedContinuationPeer('msg3',{frames:messages.envelopes.map(v=>Array.from(v.wire)),graphDigest32:preview.graphDigest32,destination20:bytesToHex(destination),now:String(Math.floor(Date.now()/1000))}));
+   {
     const result=await fixedContinuationPeer('public',{}) as {packet?:unknown;secondUseRefused?:unknown};
     check(typeof result?.packet==='string'&&new TextEncoder().encode(result.packet).length<=128*1024&&result.secondUseRefused===true,'Continuation public packet refused.');continuationVerification=result.packet as string;
    }
    const packet=JSON.parse(continuationVerification!) as {graph_digest:string;proof:string;leader:string;lock:string};
    check(packet.graph_digest===preview.graphDigest32&&packet.leader===bytesToHex(preview.kal)
     &&packet.lock===bytesToHex(preview.unsignedLock)&&bytesToHex(sha256(hexToBytes(packet.proof)))===messages.proofDigest32,'Public verification packet belongs to another actor.');
-   if(recovery){let stalePacket=false;try{native.owned_leader_continuation_public();stalePacket=true;}catch{}check(!stalePacket,'Public peer packet was replayable.');}
    if(recovery){
     const {NATIVE_RECOVERY_DB}=await import('../../core/src/swaps/basicswap/protocol-recovery');
     const recoveryCodec=await walletKeystore.captureNativeRecoveryCatalogCodec(wallet);
