@@ -18,13 +18,14 @@ test('reviewed maker bindings resolve before the closed fallback while other pri
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const owner=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   for(const [path,binding]of [[host,'host'],[owner,'owner']]){
-   await mkdir(join(path,'..'),{recursive:true});await writeFile(path,`export const binding=${JSON.stringify(binding)};`);
+   await mkdir(join(path,'..'),{recursive:true});await writeFile(path,`export const binding=${JSON.stringify(binding)};export const identity={};`);
   }
-  const options={bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent',
+  const options={absWorkingDir:root,bundle:true,write:false,metafile:true,format:'esm',platform:'browser',logLevel:'silent',
    alias:{'@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':owner},plugins:[nativeMakerPrivateBindings(root)]};
-  const result=await nativeWalletBundle(root,{...options,stdin:{contents:"export {binding as host} from '@smirk/internal/protocol-bridge-host'; export {binding as owner} from '@smirk/internal/protocol-owner';",loader:'ts',resolveDir:root}});
+  const result=await nativeWalletBundle(root,{...options,stdin:{sourcefile:join(root,'entry.ts'),contents:"export {binding as host,identity as sourceIdentity} from '@smirk/internal/protocol-bridge-host'; export {binding as owner} from '@smirk/internal/protocol-owner'; export {identity as distIdentity} from './packages/core/dist/swaps/basicswap/protocol-bridge-host.js';",loader:'ts',resolveDir:root}});
   const module=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
-  assert.equal(module.host,'host');assert.equal(module.owner,'owner');
+  assert.equal(module.host,'host');assert.equal(module.owner,'owner');assert.equal(module.sourceIdentity,module.distIdentity,'Direct dist imports must retain the same source module identity');
+  assert.ok(!Object.keys(result.metafile.inputs).some(path=>path.includes('/core/dist/')));
   await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'ts',resolveDir:root}}));
  }finally{await rm(root,{recursive:true,force:true});}
 });

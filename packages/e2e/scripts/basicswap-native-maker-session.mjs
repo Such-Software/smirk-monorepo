@@ -370,6 +370,7 @@ export function allowedRequest(value, origin) {
 /** Resolve the fixture's existing private bindings before the closed fallback. */
 export function nativeMakerPrivateBindings(root) {
 return {name:'native-maker-private-bindings',setup(builder){
+ builder.onResolve({filter:/core\/dist\/.+\.js$/},args=>{const path=resolve(dirname(args.importer),args.path);assert.ok(path.startsWith(join(root,'packages/core/dist/')));return {path:path.replace('/core/dist/','/core/src/').replace(/\.js$/,'.ts')};});
  builder.onResolve({filter:/^@smirk\/internal\/protocol-bridge-host$/},()=>({path:join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts')}));
  builder.onResolve({filter:/^@smirk\/internal\/protocol-owner$/},()=>({path:join(root,'packages/extension/src/popup/protocol-owner.tsx')}));
 }};
@@ -407,6 +408,7 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
   builder.onResolve({filter:/smirk_wasm\.js$/},args=>{assert.equal(resolve(args.importer),join(root,'packages/wasm/src/index.ts'));return{path:'wallet',namespace:'admitted'};});
   builder.onLoad({filter:/^(owner|counterparty|counterparty-next|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:args.path.startsWith('counterparty')?admitted.counterpartyJs:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:args.path.startsWith('counterparty')?counterpartPkg:walletPkg}));
  }}]});
+assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-maker-session.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
