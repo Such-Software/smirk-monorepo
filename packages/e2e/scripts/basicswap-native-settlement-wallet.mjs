@@ -10,6 +10,12 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export const CASES = Object.freeze(['ready-only','funding-unknown','complete-sweep','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-funding-headers','late-funding-body','late-acquisition','late-wrapper-expiry','stale-preflight-funding']);
 const QUALIFICATION_ORIGIN='http://127.0.0.1:39572';
+export function publicSettlementTiming(text){
+ if(typeof text!=='string'||!text.startsWith('smirk-settlement-timing:')||text.length>256)return;
+ try{const value=JSON.parse(text.slice('smirk-settlement-timing:'.length));if(!value||Object.keys(value).sort().join(',')!=='edge,monotonicMs,operation'||!['artifact-initialization','synthetic-wallet-create','wallet-session-signing','native-ready-protocol','wallet-password-verify'].includes(value.operation)||!['begin','end'].includes(value.edge)||!Number.isSafeInteger(value.monotonicMs)||value.monotonicMs<0)return;
+ return {operation:value.operation,edge:value.edge,monotonicMs:value.monotonicMs};}catch{return;}
+}
+export function remainingCaseTime(deadline,now=performance.now()){const remaining=deadline-now;if(!Number.isFinite(remaining)||remaining<=0)throw Error('Settlement case deadline exceeded');return remaining;}
 export function admit(args, env=process.env) {
   if(args.length!==12||args[8]!=='--admission'||args[10]!=='--expect-admission'||!/^[0-9a-f]{64}$/.test(args[11])||args[0]!=='--pkg'||args[2]!=='--wallet-pkg'||args[4]!=='--out'||args[6]!=='--browser'||!['chromium','firefox'].includes(args[7]))throw Error('Exact package, wallet package, new output directory and browser required');
   for(const value of [args[1],args[3],args[5],args[9]])if(typeof value!=='string'||value.includes('\0')||value.length>4096||!isAbsolute(value)||resolve(value)!==value)throw Error('Normalized absolute paths required');
@@ -28,9 +34,10 @@ export function activateSettlementQualification(source,configuration){
  return {source:projected,provenance:{syntheticOnly:true,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
 }
 /** Real browser download and exact saved-file reopen; no plaintext or injected readback. */
-async function settlementSavedFileInteraction(page,context,directory,progress){
+async function settlementSavedFileInteraction(page,context,directory,progress,deadline){
  const note=phase=>progress(phase);assert.equal(page.context(),context);assert.equal(page.url(),QUALIFICATION_ORIGIN+'/');
- note('await-save');await page.getByTestId('settlement-file-save').waitFor({timeout:120000});
+ // Preparation and the file waiter share the same original case deadline.
+ note('await-save');await page.getByTestId('settlement-file-save').waitFor({timeout:remainingCaseTime(deadline)});
  const downloaded=page.waitForEvent('download');await page.getByTestId('settlement-file-save').click();const download=await downloaded;
  assert.equal(download.page(),page);assert.equal(await download.failure(),null);const file=join(directory,'recovery.smkr');await writeFile(file,Buffer.alloc(0),{flag:'wx',mode:0o600});await download.saveAs(file);
  const saved=await lstat(file);assert.ok(saved.isFile()&&!saved.isSymbolicLink()&&saved.nlink===1);await chmod(file,0o600);
@@ -146,9 +153,10 @@ try{
     let pageError='none',filePhase='not-started';try{
     const pageAt=async ctx=>{if(typeof ctx.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');await ctx.routeWebSocket('**/*',route=>{if(route.url()===relay){route.connectToServer();return;}blocked++;route.close();});await ctx.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});const page=await ctx.newPage();activePage=page;page.on('pageerror',error=>{const m=error.message;pageError=/before initialization/.test(m)?'module_initialization_cycle':/chrome/.test(m)?'chrome_unavailable':/undefined|Cannot read properties/.test(m)?'undefined_member':/export/.test(m)?'module_export':error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});await page.goto(origin);await page.bringToFront();await page.waitForFunction(()=>!!globalThis.settlementFixture);return page;};
     let page=await pageAt(context);const browser=await page.evaluate(()=>navigator.userAgent);
-    const running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
-    let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',180000);
-    else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;})]).then(([value])=>value),'genuine saved-file funded create',180000);}
+    page.on('console',message=>{const timing=publicSettlementTiming(message.text());if(timing)console.log(JSON.stringify({diagnostic:'settlement-phase',mode,...timing}));});
+    const deadline=performance.now()+180000,running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
+    let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',remainingCaseTime(deadline));
+    else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;},deadline)]).then(([value])=>value),'genuine saved-file funded create',remainingCaseTime(deadline));}
     assert.equal(expected.schema,1);assert.match(expected.id,/^[0-9a-f]{64}$/);assert.equal(expected.mode,mode);
     let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
     assert.equal(blocked,0);return{ok:true,mode,platform:process.platform,engine:'headless ephemeral '+options.browser,node:process.version,browser,actualWalletKeystore:true,actualChromeLocalStorage:true,actualIndexedDB:true,actualNativeReadyCapsule:true,actualRootController:true,loopbackOnly:true,blocked,properties:[...expected.properties,...reopened],fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,wowPosts:state.wowPosts,elapsedMonotonicMs:Math.floor(performance.now()-started)};

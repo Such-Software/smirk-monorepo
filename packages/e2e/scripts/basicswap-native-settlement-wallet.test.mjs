@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
@@ -62,4 +62,12 @@ test('an early owned-operation refusal survives approval polling without a missi
  const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  let passwords=0;const {approved}=new Function('button','approvePassword',compiled+';return {approved};')(()=>new Promise(()=>{}),()=>{passwords++;throw Error('unexpected password')});
  const refusal=Object.freeze({cause:'capability'});await assert.rejects(approved(Promise.reject(refusal),'inert'),error=>error===refusal);assert.equal(passwords,0);
+});
+test('phase diagnostics project only fixed operation names and bounded numeric timing',()=>{
+ const prefix='smirk-settlement-timing:',value={operation:'synthetic-wallet-create',edge:'end',monotonicMs:170000};assert.deepEqual(publicSettlementTiming(prefix+JSON.stringify(value)),value);
+ for(const bad of [{...value,operation:'PRIVATE_CANARY'},{...value,edge:'PRIVATE_CANARY'},{...value,detail:'PRIVATE_CANARY'},{...value,monotonicMs:-1},{...value,monotonicMs:1.5}])assert.equal(publicSettlementTiming(prefix+JSON.stringify(bad)),undefined);
+ assert.equal(publicSettlementTiming('unowned console content'),undefined);
+});
+test('saved-file preparation uses the original case deadline without adding a shorter or renewable budget',()=>{
+ const deadline=180000;assert.equal(remainingCaseTime(deadline,120000),60000);assert.equal(remainingCaseTime(deadline,170000),10000);assert.throws(()=>remainingCaseTime(deadline,180000));assert.throws(()=>remainingCaseTime(deadline,180001));
 });

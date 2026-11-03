@@ -7,6 +7,9 @@ import { sha256 } from '@noble/hashes/sha256';
 import { NativeMakerInbox } from '../../extension/src/popup/native-maker-inbox';
 const check = (value:unknown,cause:string):void => {if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error(cause);await new Promise(r=>setTimeout(r,5));}};
+type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify';
+const timing=(operation:TimingOperation,edge:'begin'|'end')=>console.info('smirk-settlement-timing:'+JSON.stringify({operation,edge,monotonicMs:Math.floor(performance.now())}));
+async function measured<T>(operation:TimingOperation,work:()=>Promise<T>):Promise<T>{timing(operation,'begin');try{return await work();}finally{timing(operation,'end');}}
 function memoryChrome(){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
  const emit=(keys:string[],name:string)=>{const changes=Object.fromEntries(keys.map(key=>[key,{}]));for(const fn of listeners)fn(changes,name);};
@@ -113,15 +116,17 @@ async function savedFileFlow(settlement:import('../../extension/src/popup/protoc
  finally{window.removeEventListener('blur',blur);status.remove();await pause;}
 }
 export async function run(input:{password:string;mode:PublicCase['mode'];relay:string}):Promise<PublicCase>{
- check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await initializeFixture();
+ check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await measured('artifact-initialization',initializeFixture);
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
+ const verifyPassword=walletKeystore.verifyPassword.bind(walletKeystore);walletKeystore.verifyPassword=(...args:Parameters<typeof verifyPassword>)=>measured('wallet-password-verify',()=>verifyPassword(...args));
  const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');
- phase='wallet';const lifetime=new AbortController(),creation=await walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal),wallet=walletKeystore.getUnlocked()!;await ensureSessionSecrets(wallet);
+ phase='wallet';const lifetime=new AbortController(),creation=await measured('synthetic-wallet-create',()=>walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal)),wallet=walletKeystore.getUnlocked()!;await measured('wallet-session-signing',()=>ensureSessionSecrets(wallet));
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
  let journal:Awaited<ReturnType<typeof owner.createSyntheticSettlementQualificationJournal>>|undefined,settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle|undefined;
  try{
+ timing('native-ready-protocol','begin');
  phase='original_owner';journal=await approved(owner.createSyntheticSettlementQualificationJournal(creation,proposal(),[input.relay],lifetime.signal),input.password,'protocol-owner-confirm');
  phase='offer';const offer=await approved(journal.prepareOfferOnce!(native.owned_messaging_discovery()),input.password,'protocol-messaging-confirm');
  phase='connect';const connect=native.owned_leader_continuation_connect(offer.wire,BigInt(Math.floor(Date.now()/1000)));
@@ -189,6 +194,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
    const ids=await owner.listNativeSettlements();check(ids.length===1,'late_case_missing');phase='complete';return{schema:1,mode:input.mode,id:ids[0]!,...acquiredPublic!,properties:['actual native capsule acquisition completes, real31second expiry suppresses exposure, and the newly acquired native handle is closed and freed before any wallet signature or POST']};
  }
  settlement=await approved(journal.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve');check(nativeCase,'genuine_native_case');
+ timing('native-ready-protocol','end');
  phase='watch_preflight_source';const preflight=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,empty,empty)));preflight.lock=null;preflight.refund=null;preflight.claim=null;preflight.unspent.lock.rows=[];preflight.unspent.refund.rows=[];await control({ltc:preflight});
  if(input.mode.startsWith('watch-')){
    const before=JSON.parse(settlement.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};const ids=await owner.listNativeSettlements();check(ids.length===1,'case_discovery');
