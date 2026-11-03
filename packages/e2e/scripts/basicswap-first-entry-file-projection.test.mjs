@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {FIRST_ENTRY_FILE_SOURCE,projectFirstEntryFileFlow} from './basicswap-first-entry-file-projection.mjs';
 
-const retained=name=>execFileSync('git',['show',FIRST_ENTRY_FILE_SOURCE+':packages/e2e/fixtures/'+name],{encoding:'utf8'});
+// Unit coverage uses current checked-in declarations, so shallow CI needs no lab commit.
+// The optional full qualifier separately loads the exact retained commit through Git.
+const retained=name=>readFileSync(new URL('../fixtures/'+name,import.meta.url),'utf8');
 const fixture=readFileSync(new URL('../fixtures/native-ready-backup.ts',import.meta.url),'utf8');
-const entry=retained('native-first-leader.ts'),waiting=retained('native-first-leader-waiting.ts');
+const entry=retained('native-first-leader.ts');
+const waiting='function firstNativeLeaderWaitingAction(){return undefined;}';
 const tokens=source=>{const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,source),out=[];while(scanner.scan()!==ts.SyntaxKind.EndOfFileToken)out.push(scanner.getTokenText());return out;};
 test('retained entry projection preserves actual file-control declarations and surrounding synthetic owner',()=>{
  const projected=projectFirstEntryFileFlow(fixture,entry,waiting);
