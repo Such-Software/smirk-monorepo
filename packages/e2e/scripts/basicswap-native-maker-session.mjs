@@ -3,11 +3,12 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, lstat, mkdtemp, rm, realpath } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { tmpdir, constants as osConstants } from 'node:os';
+import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-const publicErrnoNames = new Set(Object.keys(osConstants.errno));
+import { cleanupDataProperty, chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
+export { chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 import {validateExports} from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 // Chromium's default Playwright focus emulation suppresses real DOM blur. This
@@ -72,29 +73,6 @@ const deadline=async(work,milliseconds,label)=>{
  let timer;try{return await Promise.race([Promise.resolve().then(work),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label)),milliseconds);})]);}
  finally{clearTimeout(timer);}
 };
-function cleanupDataProperty(value, key) {
- try {
-  let current = value;
-  for (let depth = 0; current && ['object', 'function'].includes(typeof current) && depth < 6; depth++) {
-   const descriptor = Object.getOwnPropertyDescriptor(current, key);
-   if (descriptor) return 'value' in descriptor ? { value: descriptor.value, unavailable: false } : { unavailable: true };
-   current = Object.getPrototypeOf(current);
-  }
-  return { unavailable: false };
- } catch { return { unavailable: true }; }
-}
-export function chromiumCleanupCause(stage, error) {
- const fields = Object.fromEntries(['message', 'code', 'syscall', 'name'].map(key => [key, cleanupDataProperty(error, key)]));
- const raw = typeof fields.message.value === 'string' ? fields.message.value.split('\n', 1)[0] : 'Diagnostic fields unavailable';
- const code = typeof fields.code.value === 'string' && publicErrnoNames.has(fields.code.value) ? fields.code.value : null;
- const calls = ['kill', 'rmdir', 'unlink', 'scandir', 'lstat', 'stat', 'fstat', 'open', 'close', 'read', 'write', 'mkdir', 'mkdtemp', 'spawn'];
- const syscall = calls.includes(fields.syscall.value) ? fields.syscall.value : null;
- const known = ['Owned Chromium CDP close timed out', 'Owned Chromium disconnect timed out', 'Owned Chromium cleanup result unavailable'];
- const detail = known.includes(raw) ? raw : raw.includes('Target page, context or browser has been closed') ? 'Target page, context or browser has been closed' : null;
- const names = ['Error', 'TypeError', 'TimeoutError', 'AggregateError', 'TargetClosedError'];
- return { stage, name: names.includes(fields.name.value) ? fields.name.value : 'Unclassified', code, syscall, detail,
-  diagnosticFieldsUnavailable: Object.values(fields).some(value => value.unavailable), causeDigest: createHash('sha256').update(raw).digest('hex') };
-}
 export function createOwnedGroupObserver(probe) {
  let absenceSeen = false, reappeared = false, uncertain = false;
  return {
@@ -385,7 +363,7 @@ export function admitExports(product,peer) {
 export function allowedRequest(value, origin) {
   try {const base=new URL(origin),url=new URL(value);return base.protocol==='http:'&&['127.0.0.1','[::1]'].includes(base.hostname)&&!base.username&&!base.password&&!base.search&&!base.hash&&
     url.origin===base.origin&&!url.username&&!url.password&&!url.search&&!url.hash&&['/','/fixture.js','/swap_core_bg.wasm','/counterparty_core_bg.wasm','/smirk_wasm_bg.wasm','/fixture/control','/fixture/stats','/fixture/events','/fixture/last-ltc','/fixture/foreground-away','/fixture/foreground-back','/fixture/focus-target','/fixture/incoming','/fixture/inventory','/fixture/await-listener','/fixture/pause-close','/fixture/release-close',
-    '/api/v1/capabilities','/api/v1/wallet/utxo/utxos','/api/v1/wallet/utxo/balance','/api/v1/wallet/utxo/fee','/api/v1/wallet/utxo/ltc_evidence','/api/v1/wallet/utxo/broadcast',
+    '/api/v1/capabilities','/api/v1/wallet/heights','/api/v1/wallet/lws/unspent_outs','/api/v1/wallet/utxo/utxos','/api/v1/wallet/utxo/balance','/api/v1/wallet/utxo/fee','/api/v1/wallet/utxo/ltc_evidence','/api/v1/wallet/utxo/broadcast',
     '/api/v1/wallet/lws/wow_watch','/api/v1/wallet/lws/wow_evidence','/api/v1/wallet/lws/random_outs','/api/v1/wallet/lws/submit_tx'].includes(url.pathname);
   }catch{return false;}
 }
@@ -455,6 +433,7 @@ const server=createServer(async(req,res)=>{try{
  if(req.method==='GET'&&path==='/fixture.js'){res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'});res.end(built.outputFiles[0].contents);return;}
  if(req.method==='GET'&&['/swap_core_bg.wasm','/counterparty_core_bg.wasm','/smirk_wasm_bg.wasm'].includes(path)){res.writeHead(200,{'Content-Type':'application/wasm','Cache-Control':'no-store'});res.end(path.startsWith('/swap_')?admitted.wasm:path.startsWith('/counterparty_')?admitted.counterpartyWasm:admitted.walletWasm);return;}
  if(req.method==='GET'&&path==='/api/v1/capabilities'){state.capabilitiesReads++;const features={native_ltc_evidence:true,native_wow_evidence:true};if(state.capabilityMode==='watch-missing-ltc')delete features.native_ltc_evidence;if(state.capabilityMode==='watch-false-wow')features.native_wow_evidence=false;send(res,200,{features});return;}
+ if(req.method==='GET'&&path==='/api/v1/wallet/heights'){send(res,200,{btc:null,ltc:106,xmr:null,wow:51,grin:null});return;}
  if(req.method==='GET'&&path==='/fixture/last-ltc'){send(res,200,{wire:state.lastLtc});return;}
  if(req.method==='GET'&&path==='/fixture/events'){send(res,200,state.events);return;}
  if(req.method==='GET'&&path==='/fixture/stats'){send(res,200,{fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,capabilitiesReads:state.capabilitiesReads,ltcReads:state.ltcReads,relayConnections:state.relayConnections,eventsCount:state.events.length,wireDigests:state.wireDigests});return;}
@@ -469,6 +448,7 @@ const server=createServer(async(req,res)=>{try{
  if(path==='/api/v1/wallet/utxo/utxos'){assert.equal(body.asset,'ltc');send(res,200,{asset:'ltc',address:body.address,utxos:Array.from({length:(state.inventoryTrade??0)+1},(_,index)=>({txid:hash('synthetic-selected-maker-input-'+index),vout:300,value:200000,height:1}))});return;}
  if(path==='/api/v1/wallet/utxo/balance'){send(res,200,{asset:'ltc',address:body.address,confirmed:200000*((state.inventoryTrade??0)+1),unconfirmed:0});return;}
  if(path==='/api/v1/wallet/utxo/fee'){send(res,200,{asset:'ltc',sat_per_vb:1});return;}
+ if(path==='/api/v1/wallet/lws/unspent_outs'){assert.equal(body.asset,'wow');assert.equal(typeof body.address,'string');assert.match(body.view_key,/^[0-9a-f]{64}$/);send(res,200,{outputs:[],per_byte_fee:1,fee_mask:1});return;}
  if(path==='/api/v1/wallet/lws/wow_watch'){
   state.watchPosts++;assert.equal(typeof body.joint_view_key,'string');assert.match(body.joint_view_key,/^[0-9a-f]{64}$/);
   send(res,200,{preparation_digest:body.preparation_digest,address:body.address,restore_origin:body.restore_origin,start_height:body.restore_origin,scanned_height:body.restore_origin+1,tip_height:body.restore_origin+2,tip_hash:hash('synthetic-watch-tip')});return;

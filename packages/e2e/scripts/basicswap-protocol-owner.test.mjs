@@ -353,7 +353,7 @@ async function privatePeerSource(){
  const sourcePath=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url));
  let source=await readFile(sourcePath,'utf8');
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
- for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-native-maker-session.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
+ for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-runner-diagnostics.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
  await writeFile(path,source+'\nexport {admitOwnerChild as __childOptions,ownerChildInvocations as __childInvocations,withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations,continuationPeerMetadata as __peerMetadata};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}

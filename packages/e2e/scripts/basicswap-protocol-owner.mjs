@@ -14,7 +14,7 @@ import ts from 'typescript';
 import { chromium, firefox } from '@playwright/test';
 import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 import { runCheck } from './basicswap-suite.mjs';
-import { chromiumCleanupCause } from './basicswap-native-maker-session.mjs';
+import { chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const owned = new Set();

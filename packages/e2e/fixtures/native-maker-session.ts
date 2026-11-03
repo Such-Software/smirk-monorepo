@@ -11,9 +11,13 @@ let phase='initialize',passwordApprovals=0,walletSigns=0,nativeFrees=0,nativeIni
 export const currentPhase=()=>phase;
 async function request(path:string,body?:unknown):Promise<unknown>{const response=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});check(response.ok,'fixture_route_refused');return response.json();}
 async function button(id:string):Promise<void>{await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'control_missing');document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();}
-async function approved<T>(work:Promise<T>,password:string,control='protocol-stage-confirm'):Promise<T>{
- void work.catch(()=>{});await button(control);await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'password_control_missing');
- const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,0));passwordApprovals++;await button('operation-password-confirm');return work;
+async function approved<T>(work:Promise<T>,password:string,controls:string|readonly string[]='protocol-stage-confirm'):Promise<T>{
+ let rejected!:(error:unknown)=>void;const failure=new Promise<never>((_resolve,reject)=>{rejected=reject;});void failure.catch(()=>{});void work.catch(rejected);
+ for(const control of typeof controls==='string'?[controls]:controls){
+  await Promise.race([button(control),failure]);await Promise.race([wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'password_control_missing'),failure]);
+  const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,0));passwordApprovals++;await Promise.race([button('operation-password-confirm'),failure]);
+ }
+ return work;
 }
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+172800)});
 async function published():Promise<Uint8Array[]>{const events=await request('/fixture/events');check(Array.isArray(events),'fixture_event_shape');return (events as string[]).map(value=>{check(typeof value==='string'&&value.length<=72*1024,'fixture_event_bound');return new TextEncoder().encode(value);});}
@@ -156,8 +160,7 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    maker.listen();await request('/fixture/await-listener');await inject([msg3]);await wait(()=>maker!.view().recoveryReplies.length===1,'msg3_not_authenticated');await maker.stopListening();
    phase=`trade_${trade}_recovery`;await approved(maker.prepareRecovery(maker.view().recoveryReplies[0]!.digest32),input.password);
    if(trade===0)await approved(maker.enrollSettlementStore(),input.password);else await maker.openExistingSettlementStore();
-   const policy=JSON.stringify({schema:1,wowDestination:wallet.addresses.wow,wowMaxFee:'1000000000',wowFeePerWeight:'1',wowFeeMask:'1',wowRestoreOrigin:'10',fundingValidUntil:String(Math.floor(Date.now()/1000)+600),wowMinConfirmations:10,ltcLockMinConfirmations:6,ltcReleaseMarginSeconds:3600,refundSpendMinConfirmations:6});
-   phase=`trade_${trade}_capsule`;const settlement=await approved(maker.prepareSettlement(policy),input.password,'settlement-approve');
+   phase=`trade_${trade}_capsule`;const settlement=await approved(maker.prepareSettlement('1000000000'),input.password,['protocol-stage-confirm','settlement-approve']);
    await approved(settlement.registerWowWatch(),input.password,'settlement-approve');
    await settlement.close();await maker.close();maker=undefined;
    const catalog=await captureNativeRecoveryCatalog(wallet);try{const page=await catalog.list(null,32);check(page.entries.filter(row=>row.phase==='Ready').length>=trade+1,'retained_catalog_missing');}finally{await catalog.close();}

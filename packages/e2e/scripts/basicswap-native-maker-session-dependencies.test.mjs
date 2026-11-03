@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {nativeWalletBundle} from './basicswap-browser-builders.mjs';
 import {nativeMakerPrivateBindings} from './basicswap-native-maker-session.mjs';
@@ -200,4 +202,20 @@ test('installed upload routing keeps real pathname for local browser and seriali
  const path='/owned/new-case/saved-recovery.smkr',params={localPaths:[path]},frame=local=>({attribution:{playwright:{options:{isClientCollocatedWithServer:true}}},_page:{browserContext:{_browser:{_isBrowserCollocatedWithServer:local}}}});
  const local=await actual(frame(true),params);assert.deepEqual(local.localPaths,[path]);assert.equal(local.filePayloads,undefined);assert.equal(reads,0);
  const remote=await actual(frame(false),params);assert.equal(remote.localPaths,undefined);assert.equal(remote.filePayloads[0].name,'saved-recovery.smkr');assert.equal(reads,1);
+});
+
+// Library imports complete before main() runs and cannot reveal a CLI import cycle.
+test('actual maker CLI reaches missing-artifact admission without an entry-point import deadlock',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'native-maker-cli-admission-'));
+ try{
+  const result=spawnSync(process.execPath,[fileURLToPath(new URL('./basicswap-native-maker-session.mjs',import.meta.url)),
+   '--pkg',join(root,'product'),'--peer-pkg',join(root,'peer'),'--wallet-pkg',join(root,'wallet'),'--out',join(root,'output'),'--browser','chromium'],
+   {env:{PATH:process.env.PATH},encoding:'utf8',timeout:10000});
+  assert.equal(result.error,undefined);assert.equal(result.signal,null);
+  let admissionFailure;const {artifacts}=await import('./basicswap-protocol-owner.mjs');
+  try{await artifacts(join(root,'peer'),join(root,'wallet'));}catch(error){admissionFailure=error;}
+  assert.ok(admissionFailure instanceof Error);assert.equal(result.status,1,result.stderr);
+  assert.ok(result.stderr.includes(admissionFailure.message),'CLI must report the actual artifact admission refusal');
+  assert.deepEqual(await readdir(join(root,'output')),[],'No bundle, service or browser may start before artifact admission');
+ }finally{await rm(root,{recursive:true,force:true});}
 });

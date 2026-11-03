@@ -12,7 +12,7 @@ const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer')
 test('admission module imports without installed build dependencies',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
  try{
-  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','scripts/basicswap-funded-leader-wasm.mjs']){
+  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','scripts/basicswap-funded-leader-wasm.mjs']){
    const target=join(root,file);await mkdir(join(target,'..'),{recursive:true});
    await writeFile(target,await readFile(new URL('../../../'+file,import.meta.url)));
   }

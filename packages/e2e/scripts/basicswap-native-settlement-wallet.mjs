@@ -103,7 +103,7 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
  }}]});
 assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
-for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
+for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-runner-diagnostics.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-settlement-wallet.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
  'packages/core/src/keystore.ts','packages/core/src/payments/utxo-spend-ledger.ts','packages/core/src/api/client.ts','packages/core/src/chain/registry.ts','packages/wasm/src/index.ts'])if(!source.some(row=>row.path===join(root,name)))throw Error('Actual source closure is incomplete');
