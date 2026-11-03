@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { admitCoreIdentity } from './basicswap-native-swap-app.mjs';
 import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBackupSavedFileRetirement, prepareReadyBackupSavedFilePage } from './basicswap-native-maker-session.mjs';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
+import { FIRST_ENTRY_FILE_SOURCE, projectFirstEntryFileFlow } from './basicswap-first-entry-file-projection.mjs';
 import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -36,7 +37,7 @@ const hex = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const absolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0') && isAbsolute(value) && resolve(value) === value && dirname(value) !== value;
 export function admitReadyBackup(args, env = process.env) {
   const flags = ['--admission', '--admission-sha', '--peer-pkg', '--wallet-pkg', '--out', '--browser'];
-  need(Array.isArray(args) && (args.length === 12 || args.length === 13 && ['--saved-file','--saved-file-continuity','--signed-intent'].includes(args[12])) && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
+  need(Array.isArray(args) && (args.length === 12 || args.length === 13 && ['--saved-file','--saved-file-continuity','--signed-intent','--saved-file-first-entry'].includes(args[12])) && flags.every((flag, index) => args[index * 2] === flag), 'exact-options');
   const value = { admission: args[1], admissionSha: args[3], peerPkg: args[5], walletPkg: args[7], out: args[9], browser: args[11] };
   need(hex(value.admissionSha) && value.browser === 'chromium' && [value.admission, value.peerPkg, value.walletPkg, value.out].every(absolute), 'paths-digest-browser');
   for (const [name, value] of Object.entries(env)) if (value && (name.startsWith('VITE_') || ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH', 'SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].includes(name))) throw new Refusal('execution-override');
@@ -44,6 +45,7 @@ export function admitReadyBackup(args, env = process.env) {
   need(dirs.every((a, i) => dirs.every((b, j) => i === j || a !== b && !a.startsWith(b + '/') && !b.startsWith(a + '/'))) && !value.admission.startsWith(value.out + '/'), 'overlapping-paths');
   if (args.length === 13) value.savedFile = true;
   if (args[12] === '--saved-file-continuity') value.continuity = true;
+  if (args[12] === '--saved-file-first-entry') value.firstEntryFile = true;
   if (args[12] === '--signed-intent') value.signedIntent = true;
   const result = Object.freeze(value); admitted.add(result); return result;
 }
@@ -440,6 +442,7 @@ export async function prepareReadyBackup(options) {
   const walletJs = await boundedFile(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024), walletWasm = await boundedFile(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
   const ledger = join(ROOT, 'packages/core/dist/payments/utxo-spend-ledger.js'), originalLedger = await readFile(ledger, 'utf8'), activation = options.signedIntent?null:common.activateLedgerFixture(originalLedger, ledger);
   const clientSourceCommit40=execFileSync('git',['-C',ROOT,'rev-parse','HEAD'],{encoding:'utf8',timeout:5000,maxBuffer:128}).trim();need(/^[0-9a-f]{40}$/.test(clientSourceCommit40),'client-source-head');
+  let entryProjection;const retainedEntry=options.firstEntryFile?['native-first-leader.ts','native-first-leader-waiting.ts'].map(name=>execFileSync('git',['-C',ROOT,'show',FIRST_ENTRY_FILE_SOURCE+':packages/e2e/fixtures/'+name],{encoding:'utf8',timeout:5000,maxBuffer:256*1024})):null;
   const consumed = new Map(), envDir = join(options.out, 'empty-environment'); await mkdir(envDir, { mode: 0o700 }); let transformed = 0;
   const previous = ['SMIRK_NATIVE_SWAP_ADMISSION', 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256'].map(key => [key, process.env[key]]);
   process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha;
@@ -463,6 +466,7 @@ export async function prepareReadyBackup(options) {
       },
       async transform(source, id) {
         if (id.startsWith(ROOT + '/packages/') && !id.includes('?')) { const bytes = await readFile(id); need(bytes.toString('utf8') === source, 'consumed-source-changed'); consumed.set(id, hash(bytes)); }
+        if(retainedEntry&&id===join(ROOT,'packages/e2e/fixtures/native-ready-backup.ts')){const projected=projectFirstEntryFileFlow(source,...retainedEntry);entryProjection=projected.metadata;return {code:projected.source,map:null};}
         if (id === ledger&&!options.signedIntent) { need(source === originalLedger && transformed++ === 0, 'single-overlay'); return { code: activation.source, map: null }; } return null;
       },
       buildStart() { this.emitFile({ type: 'asset', fileName: 'wasm/smirk_wasm_bg.wasm', source: walletWasm }); this.emitFile({ type: 'asset', fileName: 'peer/swap_core_bg.wasm', source: peerWasm }); },
@@ -481,7 +485,7 @@ export async function prepareReadyBackup(options) {
     await mkdir(join(options.out,'extension'),{mode:0o700});for(const[path,bytes]of files){const dest=join(options.out,'extension',path.slice(1));await mkdir(dirname(dest),{recursive:true,mode:0o700});await writeFile(dest,bytes,{flag:'wx',mode:0o600});}
   }
   const value = Object.freeze({ files, native, peerJs, peerWasm, walletJs, walletWasm, source, nativeInputs, recoveryAlgorithm,
-    metadata: { schema: 1, source, nativeInputs, product: native.metadata, peer: { moduleSha256: hash(peerJs), wasmSha256: hash(peerWasm) },
+    metadata: { schema: 1, ...(entryProjection?{entryProjection}:{}), source, nativeInputs, product: native.metadata, peer: { moduleSha256: hash(peerJs), wasmSha256: hash(peerWasm) },
       wallet: { javascriptDigest32: hash(walletJs), wasmDigest32: hash(walletWasm) }, overlay: options.signedIntent?null:{ originalSha256: hash(originalLedger), transformedSha256: hash(activation.source), sites: 1 }, realm,
       files: [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: hash(bytes) })), scope: options.signedIntent?'Synthetic original leader signed-intent qualification only; actual MV3 Chrome local storage and retained profile. Physical process proof is external, no financial release.':'Synthetic crypto/export test only; IDB-backed E2E local adapter, no privileged Chrome storage, restore or funding qualification.' } });
   preparations.add(value); preparationOptions.set(value,options); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
