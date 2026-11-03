@@ -4,9 +4,21 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings } from './basicswap-native-settlement-wallet.mjs';
+import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser];
+test('settlement bindings resolve their exact source while all other private imports stay closed', async () => {
+ const root = join(base,'binding-owner');
+ const options={bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent',plugins:[nativeSettlementPrivateBindings(root),{name:'inert-owner-source',setup(builder){
+  builder.onLoad({filter:/protocol-(bridge-host\.ts|owner\.tsx)$/},args=>({contents:`export const binding=${JSON.stringify(args.path)};`,loader:'js'}));
+ }}]};
+ const bundle=await nativeWalletBundle(root,{...options,stdin:{contents:"export {binding as host} from '@smirk/internal/protocol-bridge-host'; export {binding as owner} from '@smirk/internal/protocol-owner';",loader:'js',resolveDir:root}});
+ const result=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+ assert.equal(result.host,join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
+ assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
+ await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
+});
 test('runner requires one explicit supported browser and closed absolute arguments', () => {
   for (const browser of ['chromium','firefox']) assert.equal(admit(args(browser),{}).browser,browser);
   for (const input of [[],args('webkit'),[...args('chromium'),'--skip'],['--pkg','relative',...args('chromium').slice(2)],

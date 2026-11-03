@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { build } from 'esbuild';
 import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions, nativeWalletBundle } from './basicswap-browser-builders.mjs';
+import { nativeSettlementPrivateBindings } from './basicswap-native-settlement-wallet.mjs';
+import { nativeMakerPrivateBindings } from './basicswap-native-maker-session.mjs';
 import { admit, allowedRequest, bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 test('runner requires both engines and refuses headed, partial and debug overrides', () => {
@@ -116,7 +118,7 @@ for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts'])
         '@smirk/internal/protocol-bridge-host': resolve(root, 'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),
         '@smirk/internal/protocol-owner': resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'),
       },
-      plugins: [{ name: 'compile-only-artifact-boundary', setup(builder) {
+      plugins: [driver === 'native-settlement-wallet.ts' ? nativeSettlementPrivateBindings(root) : nativeMakerPrivateBindings(root), { name: 'compile-only-artifact-boundary', setup(builder) {
         builder.onResolve({ filter: /^@smirk\/internal\/protocol-owner-(wasm|counterparty|counterparty-next)$/ }, args =>
           ({ path: args.path, namespace: 'compile-only-artifact' }));
         builder.onResolve({ filter: /smirk_wasm\.js$/ }, args => {

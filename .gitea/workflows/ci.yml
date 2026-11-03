@@ -743,6 +743,7 @@ jobs:
         timeout-minutes: 20
         run: |
           ulimit -c 0
+          node --test packages/e2e/scripts/basicswap-native-settlement-wallet.test.mjs
           export CC_wasm32_unknown_unknown=clang
           AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
           export AR_wasm32_unknown_unknown
