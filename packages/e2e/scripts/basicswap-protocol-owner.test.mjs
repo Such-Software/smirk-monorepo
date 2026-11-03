@@ -1365,9 +1365,10 @@ test('actual recovery catch retains original phase deadline when metadata evalua
  }
 });
 
-test('historical recovery host imports are throw-only in the counterparty worker',async()=>{
+test('every admitted historical, settlement and follower host import is throw-only in the counterparty worker',async()=>{
  const f=await privatePeerSource();try{
-  const source="import {registerLeaderRecovery,completeLeaderRecovery} from '@smirk/internal/protocol-bridge-host'; import {claimHistoricalPrepared} from '@smirk/internal/protocol-owner'; export const denied=[registerLeaderRecovery,completeLeaderRecovery,claimHistoricalPrepared]; export default async()=>{};";
+  const {PUBLIC_PEER_HOST_IMPORTS}=await import('./basicswap-owned-peer-worker.mjs');
+  const source=Object.entries(PUBLIC_PEER_HOST_IMPORTS).map(([path,names])=>'import {'+names.join(',')+'} from '+JSON.stringify(path)+';').join('\n')+'export const denied=['+Object.values(PUBLIC_PEER_HOST_IMPORTS).flat().join(',')+'];export default async()=>{};';
   const wasm=new Uint8Array([0,97,115,109,1,0,0,0]),admitted={js:Buffer.from(source),wasm,manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(wasm)}}};
   const capture=await f.api.__module(admitted),old=Object.getOwnPropertyDescriptor(globalThis,'__smirkPublicPeerForbiddenImport');let calls=0;
   Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',{configurable:true,value(){calls++;throw Error('Denied synthetic peer host');}});

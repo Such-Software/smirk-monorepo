@@ -12,7 +12,7 @@ export const CASES = Object.freeze(['ready-only','funding-unknown','complete-swe
 const QUALIFICATION_ORIGIN='http://127.0.0.1:39572';
 export function publicSettlementTiming(text){
  if(typeof text!=='string'||!text.startsWith('smirk-settlement-timing:')||text.length>256)return;
- try{const value=JSON.parse(text.slice('smirk-settlement-timing:'.length));if(!value||Object.keys(value).sort().join(',')!=='edge,monotonicMs,operation'||!['artifact-initialization','synthetic-wallet-create','wallet-session-signing','native-ready-protocol','wallet-password-verify'].includes(value.operation)||!['begin','end'].includes(value.edge)||!Number.isSafeInteger(value.monotonicMs)||value.monotonicMs<0)return;
+ try{const value=JSON.parse(text.slice('smirk-settlement-timing:'.length));if(!value||Object.keys(value).sort().join(',')!=='edge,monotonicMs,operation'||!['artifact-initialization','synthetic-wallet-create','wallet-session-signing','native-ready-protocol','wallet-password-verify','native-connect','native-bid','native-public-inspection','native-leader-prepare','native-leader-materialize','native-ready-prepare'].includes(value.operation)||!['begin','end'].includes(value.edge)||!Number.isSafeInteger(value.monotonicMs)||value.monotonicMs<0)return;
  return {operation:value.operation,edge:value.edge,monotonicMs:value.monotonicMs};}catch{return;}
 }
 export function remainingCaseTime(deadline,now=performance.now()){const remaining=deadline-now;if(!Number.isFinite(remaining)||remaining<=0)throw Error('Settlement case deadline exceeded');return remaining;}
@@ -103,6 +103,7 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
  }}]});
 assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
+for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-settlement-wallet.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
  'packages/core/src/keystore.ts','packages/core/src/payments/utxo-spend-ledger.ts','packages/core/src/api/client.ts','packages/core/src/chain/registry.ts','packages/wasm/src/index.ts'])if(!source.some(row=>row.path===join(root,name)))throw Error('Actual source closure is incomplete');
@@ -149,10 +150,11 @@ try{
  for(const mode of CASES){
   reset();let password=randomBytes(32).toString('hex'),activePage,closedResult;let blocked=0;const started=performance.now();
   try{
-   const result=await withProfile(options.browser==='chromium'?chromium:firefox,async(context,restart)=>{
+   const peer=await common.createPublicPeer(admitted,true);
+   const result=await common.withPublicPeerFinalization(peer,()=>withProfile(options.browser==='chromium'?chromium:firefox,async(context,restart)=>{
     let pageError='none',filePhase='not-started';try{
     const pageAt=async ctx=>{if(typeof ctx.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');await ctx.routeWebSocket('**/*',route=>{if(route.url()===relay){route.connectToServer();return;}blocked++;route.close();});await ctx.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});const page=await ctx.newPage();activePage=page;page.on('pageerror',error=>{const m=error.message;pageError=/before initialization/.test(m)?'module_initialization_cycle':/chrome/.test(m)?'chrome_unavailable':/undefined|Cannot read properties/.test(m)?'undefined_member':/export/.test(m)?'module_export':error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});await page.goto(origin);await page.bringToFront();await page.waitForFunction(()=>!!globalThis.settlementFixture);return page;};
-    let page=await pageAt(context);const browser=await page.evaluate(()=>navigator.userAgent);
+    let page=await pageAt(context);const tracker=await common.installOwnerPhaseSink(page,options.browser,()=>{});await common.installContinuationPeer(page,origin,tracker,peer,options.browser);const browser=await page.evaluate(()=>navigator.userAgent);
     page.on('console',message=>{const timing=publicSettlementTiming(message.text());if(timing)console.log(JSON.stringify({diagnostic:'settlement-phase',mode,...timing}));});
     const deadline=performance.now()+180000,running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
     let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',remainingCaseTime(deadline));
@@ -161,13 +163,14 @@ try{
     let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
     assert.equal(blocked,0);return{ok:true,mode,platform:process.platform,engine:'headless ephemeral '+options.browser,node:process.version,browser,actualWalletKeystore:true,actualChromeLocalStorage:true,actualIndexedDB:true,actualNativeReadyCapsule:true,actualRootController:true,loopbackOnly:true,blocked,properties:[...expected.properties,...reopened],fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,wowPosts:state.wowPosts,elapsedMonotonicMs:Math.floor(performance.now()-started)};
     }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.settlementFixture?.phase()??'before_fixture',failure:globalThis.settlementFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return {ok:false,mode,phase,pageError,filePhase,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
-   });closedResult=result;results.push(result);await writeReport(q+'/'+mode+'.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));if(!result.ok){await writeReport(q+'/closed-failure.json',JSON.stringify(result,null,2)+'\n');throw Error('closed browser refusal');}
+   }),async()=>{assert.deepEqual((await common.artifacts(pkg,walletPkg)).manifest,admitted.manifest);assert.equal(hash(await readFile(join(root,'packages/e2e/scripts/basicswap-continuation-peer-worker.mjs'))),peer.metadata().workerSourceDigest32);});
+   result.publicPeer=peer.metadata();closedResult=result;results.push(result);await writeReport(q+'/'+mode+'.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));if(!result.ok){await writeReport(q+'/closed-failure.json',JSON.stringify(result,null,2)+'\n');throw Error('closed browser refusal');}
   }catch{let phase='unknown';try{phase=await bounded(activePage.evaluate(()=>settlementFixture.phase()),'closed failure phase',1000);}catch{}const result=closedResult??{ok:false,mode,phase:typeof phase==='string'&&phase.length<=64?phase:'unknown',blocked,elapsedMonotonicMs:Math.floor(performance.now()-started)};if(!closedResult){results.push(result);await writeReport(q+'/'+mode+'.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));}throw Error('Genuine browser qualification refused');}
   finally{password='';}
  }
  native.check();
  for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await common.artifacts(pkg,walletPkg)).manifest,admitted.manifest);
- await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results,limits:['Fundless synthetic selected-node chain sources only','Headless source fixture only; packaged/signed/mainnet outcomes are not qualified','No activation or publication']},null,2)+'\n');
+ await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results,limits:['Fundless synthetic selected-node chain sources only','Synthetic counterparty runs in an owned Node worker; browser follower performance is not qualified','Headless source fixture only; packaged/signed/mainnet outcomes are not qualified','No activation or publication']},null,2)+'\n');
 }finally{for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}
 
 }

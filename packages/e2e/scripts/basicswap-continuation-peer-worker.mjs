@@ -19,7 +19,7 @@ function wire(value) {
   if (!(value instanceof Uint8Array) || !value.byteLength || value.byteLength > PUBLIC_PEER_LIMITS.frameBytes) fail('bounds');
   return new Uint8Array(value);
 }
-const kinds = Object.freeze(['connect','bid','msg3','public']);
+const kinds = Object.freeze(['connect','bid','msg3','public','claim']);
 export const CONTINUATION_BID_DIAGNOSTIC = 'chromium-continuation-bid';
 export function validateContinuationPolicy(value) {
   if (value !== undefined && value !== CONTINUATION_BID_DIAGNOSTIC) fail('arguments');
@@ -38,14 +38,15 @@ export function validateContinuationJob(value) {
   // Own data fields only, before any value reads or native work.
   const fields = Object.getOwnPropertyDescriptors(value ?? {}), kind = fields.kind?.value;
   const keys = kind === 'connect' ? ['schema','id','kind','offer','now'] : kind === 'bid' ? ['schema','id','kind','ack','now']
-    : kind === 'msg3' ? ['schema','id','kind','frames','graphDigest32','destination20','now'] : ['schema','id','kind'];
+    : kind === 'msg3' ? ['schema','id','kind','frames','graphDigest32','destination20','now'] : kind==='claim'?['schema','id','kind','msg4','msg5','now']:['schema','id','kind'];
   data(value, keys);
-  if (value.schema !== 1 || !kinds.includes(kind) || value.id !== kinds.indexOf(kind) + 1) fail('sequence');
+  if (value.schema !== 1 || !kinds.includes(kind) || value.id !== (kind==='claim'?4:kinds.indexOf(kind) + 1)) fail('sequence');
   if (kind === 'public') return { schema: 1, id: 4, kind };
   if (typeof value.now !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(value.now) || BigInt(value.now) > (1n << 64n) - 1n) fail('arguments');
   const common = { schema: 1, id: value.id, kind, now: value.now };
   if (kind === 'connect') return { ...common, offer: wire(value.offer) };
   if (kind === 'bid') return { ...common, ack: wire(value.ack) };
+  if (kind === 'claim') return {...common,msg4:wire(value.msg4),msg5:wire(value.msg5)};
   if (typeof value.destination20 !== 'string' || !/^[0-9a-f]{40}$/.test(value.destination20)) fail('identity');
   return { ...common, frames: validatePublicPeerFrames(value.frames), graphDigest32: hash(value.graphDigest32), destination20: value.destination20 };
 }
@@ -54,7 +55,7 @@ export function validatePublicPeerFrames(value) {
   return Array.from(value, wire);
 }
 export function validateContinuationResult(kind, value) {
-  if (kind === 'connect' || kind === 'msg3') return wire(value);
+  if (kind === 'connect' || kind === 'msg3' || kind==='claim') return wire(value);
   if (kind === 'bid') return validatePublicPeerFrames(value);
   if (kind !== 'public') fail('sequence');
   data(value, ['packet','secondUseRefused']);
@@ -74,6 +75,10 @@ export function createContinuationSequence(native) {
       if (request.kind === 'connect') result = native.owned_leader_continuation_connect(request.offer, BigInt(request.now));
       else if (request.kind === 'bid') result = native.owned_leader_continuation_bid(request.ack, BigInt(request.now));
       else if (request.kind === 'msg3') result = native.owned_leader_continuation_msg3(request.frames, Uint8Array.from(Buffer.from(request.graphDigest32, 'hex')), Uint8Array.from(Buffer.from(request.destination20, 'hex')), BigInt(request.now));
+      else if(request.kind==='claim'){
+        if(typeof native.owned_leader_funded_peer_claim!=='function')fail('exports');
+        result=native.owned_leader_funded_peer_claim(request.msg4,request.msg5,BigInt(request.now));
+      }
       else {
         const packet = native.owned_leader_continuation_public();
         let secondUseRefused = false;

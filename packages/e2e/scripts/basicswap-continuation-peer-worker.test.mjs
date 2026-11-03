@@ -64,6 +64,18 @@ test('actual disposable worker keeps one module across jobs and bounded copied p
  await child(inertModule,async(worker,next)=>{assert.equal((await next()).type,'ready');for(const job of jobs()){worker.postMessage(job);const result=await next();assert.equal(result.type,'continuation');assert.equal(result.kind,job.kind);assert.equal(result.id,job.id);assert.ok(result.elapsedMs<LIMITS.jobMs);if(job.kind==='public')assert.equal(result.result.secondUseRefused,true);}
  worker.postMessage(jobs()[0]);assert.equal((await next()).type,'failure');});
 });
+test('funded public claim is an exclusive terminal fourth job with copied bounded signed public inputs',()=>{
+ const {native,calls}=nativeFixture();native.owned_leader_funded_peer_claim=(msg4,msg5,now)=>{assert.equal(now,100n);assert.deepEqual([...msg4],[4]);assert.deepEqual([...msg5],[5]);calls.push(['claim']);return new Uint8Array([6]);};
+ const dispatch=createContinuationSequence(native);jobs().slice(0,3).forEach(dispatch);
+ const request={schema:1,id:4,kind:'claim',msg4:new Uint8Array([4]),msg5:new Uint8Array([5]),now:'100'},copied=validateContinuationJob(request);request.msg4.fill(9);
+ assert.deepEqual([...dispatch(copied)],[6]);assert.throws(()=>dispatch(copied));assert.throws(()=>dispatch(jobs()[3]));assert.equal(calls.filter(row=>row[0]==='claim').length,1);
+ for(const update of [{id:5},{password:'PRIVATE_CANARY'},{msg4:new Uint8Array()},{msg5:new Uint8Array(LIMITS.frameBytes+1)}])assert.throws(()=>validateContinuationJob({...copied,...update}));
+});
+test('actual disposable worker derives only a public claim after the retained same-peer sequence',async()=>{
+ const source=inertModule+'\nexport const owned_leader_funded_peer_claim=(msg4,msg5,now)=>{if(now!==100n||msg4[0]!==4||msg5[0]!==5)throw Error("refused");return new Uint8Array([6]);};';
+ await child(source,async(worker,next)=>{assert.equal((await next()).type,'ready');for(const request of jobs().slice(0,3)){worker.postMessage(request);assert.equal((await next()).type,'continuation');}
+ worker.postMessage({schema:1,id:4,kind:'claim',msg4:new Uint8Array([4]),msg5:new Uint8Array([5]),now:'100'});const result=await next();assert.equal(result.kind,'claim');assert.deepEqual([...result.result],[6]);worker.postMessage(jobs()[3]);assert.equal((await next()).type,'failure');});
+});
 test('actual worker refuses host/network use without leaking thrown values',async()=>{
  for(const expression of ['globalThis.__smirkPublicPeerForbiddenImport()','fetch("https://example.invalid")','new WebSocket("wss://example.invalid")']){
   const source=inertModule.replace('export default async()=>{}',`export default async()=>{${expression}}`);
@@ -77,7 +89,7 @@ test('stateful peer retains original fixed initialization, job, transport and re
 });
 
 test('only continuation BID has the proof-production bound in ordinary and diagnostic modes',()=>{
- for(const kind of ['connect','bid','msg3','public']){
+ for(const kind of ['connect','bid','msg3','public','claim']){
   const bound=kind==='bid'?120000:20000;
   for(const selector of [undefined,CONTINUATION_BID_DIAGNOSTIC]){
    assert.equal(continuationJobMs(kind,selector),bound);

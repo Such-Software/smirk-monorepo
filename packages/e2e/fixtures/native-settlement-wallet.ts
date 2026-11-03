@@ -7,9 +7,17 @@ import { sha256 } from '@noble/hashes/sha256';
 import { NativeMakerInbox } from '../../extension/src/popup/native-maker-inbox';
 const check = (value:unknown,cause:string):void => {if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error(cause);await new Promise(r=>setTimeout(r,5));}};
-type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify';
+type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify'|'native-connect'|'native-bid'|'native-public-inspection'|'native-leader-prepare'|'native-leader-materialize'|'native-ready-prepare';
 const timing=(operation:TimingOperation,edge:'begin'|'end')=>console.info('smirk-settlement-timing:'+JSON.stringify({operation,edge,monotonicMs:Math.floor(performance.now())}));
 async function measured<T>(operation:TimingOperation,work:()=>Promise<T>):Promise<T>{timing(operation,'begin');try{return await work();}finally{timing(operation,'end');}}
+function measuredSync<T>(operation:TimingOperation,work:()=>T):T{timing(operation,'begin');try{return work();}finally{timing(operation,'end');}}
+async function fixedPeer(kind:'connect'|'bid'|'msg3'|'claim',input:Record<string,unknown>):Promise<unknown>{
+ const surface=globalThis as typeof globalThis&{__smirkContinuationPeer?:(job:Record<string,unknown>)=>Promise<unknown>;__smirkOwnerPhase?:(phase:string)=>Promise<void>};
+ check(typeof surface.__smirkContinuationPeer==='function'&&typeof surface.__smirkOwnerPhase==='function','public_peer_unavailable');
+ await surface.__smirkOwnerPhase!({connect:'leader_connect',bid:'leader_bid',msg3:'continuation_msg3',claim:'continuation_msg3'}[kind]);
+ return surface.__smirkContinuationPeer!({schema:1,id:{connect:1,bid:2,msg3:3,claim:4}[kind],kind,...input});
+}
+function peerWire(value:unknown):Uint8Array{check(Array.isArray(value)&&value.length>0&&value.length<=72*1024&&value.every(byte=>Number.isInteger(byte)&&byte>=0&&byte<=255),'public_peer_wire');return Uint8Array.from(value as number[]);}
 function memoryChrome(){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
  const emit=(keys:string[],name:string)=>{const changes=Object.fromEntries(keys.map(key=>[key,{}]));for(const fn of listeners)fn(changes,name);};
@@ -33,7 +41,7 @@ function withoutInspectionEffects<T>(work:()=>T):T {
  let writes=0;const signed=walletSigns;let result!:T;
  try{
   for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,{...descriptor,value:function(this:IDBObjectStore,...args:unknown[]){writes++;return Reflect.apply(descriptor.value,this,args);}});
-  result=work();
+  result=measuredSync('native-public-inspection',work);
  }finally{for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,descriptor);}
  check(writes===0&&walletSigns===signed,'candidate_side_effect');return result;
 }
@@ -129,14 +137,14 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  timing('native-ready-protocol','begin');
  phase='original_owner';journal=await approved(owner.createSyntheticSettlementQualificationJournal(creation,proposal(),[input.relay],lifetime.signal),input.password,'protocol-owner-confirm');
  phase='offer';const offer=await approved(journal.prepareOfferOnce!(native.owned_messaging_discovery()),input.password,'protocol-messaging-confirm');
- phase='connect';const connect=native.owned_leader_continuation_connect(offer.wire,BigInt(Math.floor(Date.now()/1000)));
+ phase='connect';const connect=peerWire(await measured('native-connect',()=>fixedPeer('connect',{offer:Array.from(offer.wire),now:String(Math.floor(Date.now()/1000))})));
  if(input.mode==='ready-only'){
   phase='candidate_connect';
   check(typeof journal.inspectConnect==='function','candidate_connect_api_absent');
   inspectCandidateWithoutEffects('connect',[connect],()=>journal!.inspectConnect!(connect),[()=>journal!.inspectConnect!(new Uint8Array([0]))]);
  }
  const ack=await approved(journal.answerConnectOnce!(connect),input.password);
- phase='created';const bid=native.owned_leader_continuation_bid(ack.wire,BigInt(Math.floor(Date.now()/1000)));
+ phase='created';const peerBid=await measured('native-bid',()=>fixedPeer('bid',{ack:Array.from(ack.wire),now:String(Math.floor(Date.now()/1000))}));check(Array.isArray(peerBid)&&peerBid.length===5,'public_peer_bid');const bid=(peerBid as unknown[]).map(peerWire);
  if(input.mode==='ready-only'){
   phase='candidate_bid';
   check(typeof journal.inspectFollowerCandidate==='function','candidate_bid_api_absent');
@@ -162,17 +170,17 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
   });
   selectedBid=bundle.bid;selectedSplits=bundle.splits;
  }
- const preview=await approved(journal.prepareLeaderOnce!(selectedBid,selectedSplits),input.password,'protocol-leader-confirm');
+ const preview=await measured('native-leader-prepare',()=>approved(journal!.prepareLeaderOnce!(selectedBid,selectedSplits),input.password,'protocol-leader-confirm'));
  phase='catalog';await approved(journal.enrollRecoveryCatalog!(),input.password);
- phase='materialize';const messages=await approved(journal.materializeLeader!(),input.password);
+ phase='materialize';const messages=await measured('native-leader-materialize',()=>approved(journal!.materializeLeader!(),input.password));
  const {Address,OutScript}=await import('@scure/btc-signer');const destination=OutScript.encode(Address({bech32:'ltc',pubKeyHash:48,scriptHash:50,wif:176}).decode(wallet.addresses.ltc)).slice(2);
- const msg3=native.owned_leader_continuation_msg3(messages.envelopes.map(v=>v.wire),hexToBytes(preview.graphDigest32),destination,BigInt(Math.floor(Date.now()/1000)));
+ const msg3=peerWire(await fixedPeer('msg3',{frames:messages.envelopes.map(v=>Array.from(v.wire)),graphDigest32:preview.graphDigest32,destination20:bytesToHex(destination),now:String(Math.floor(Date.now()/1000))}));
  if(input.mode==='ready-only'){
   phase='candidate_msg3';
   check(typeof journal.inspectLeaderRecovery==='function','candidate_msg3_api_absent');
   inspectCandidateWithoutEffects('msg3',[msg3],()=>journal!.inspectLeaderRecovery!(msg3),[()=>journal!.inspectLeaderRecovery!(new Uint8Array([0]))]);
  }
- phase='ready_v5';const prepared=await approved(journal.prepareLeaderRecovery!(msg3),input.password);check(prepared.fundingReady===false,'ready_authority_widened');
+ phase='ready_v5';const prepared=await measured('native-ready-prepare',()=>approved(journal!.prepareLeaderRecovery!(msg3),input.password));check(prepared.fundingReady===false,'ready_authority_widened');
  phase='settlement_enroll';await approved(journal.enrollSettlementStore!(),input.password);
  const policy=JSON.stringify({schema:1,wowDestination:wallet.addresses.wow,wowMaxFee:'1000000000',wowFeePerWeight:'1',wowFeeMask:'1',wowRestoreOrigin:'10',fundingValidUntil:String(Math.floor(Date.now()/1000)+600),wowMinConfirmations:10,ltcLockMinConfirmations:6,ltcReleaseMarginSeconds:3600,refundSpendMinConfirmations:6});
  phase='capsule';if(input.mode==='late-wrapper-expiry'){
@@ -250,7 +258,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
    phase='wow_tip_advance';const advanced=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureWowEvidence(false)));await control({wow:advanced,ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,empty,empty)))});
    phase='release_msg5';const msg5=JSON.parse(await approved(settlement.releaseMsg5(),input.password,'settlement-approve')) as {effects?:Array<{kind:string;state:string}>};check(msg5.effects?.some(e=>e.kind==='msg5'&&e.state==='submitted'),'msg5_not_submitted');check((await stats()).eventsCount===2,'msg5_physical_relay_missing');
    const response=await fetch('/fixture/events');check(response.ok,'fixture_events');const events=await response.json() as string[];check(events.length===2,'fixed_msg4_msg5_missing');
-   const claim=native.owned_leader_funded_peer_claim(new TextEncoder().encode(events[0]!),new TextEncoder().encode(events[1]!),BigInt(Math.floor(Date.now()/1000)));
+   const claim=peerWire(await fixedPeer('claim',{msg4:Array.from(new TextEncoder().encode(events[0]!)),msg5:Array.from(new TextEncoder().encode(events[1]!)),now:String(Math.floor(Date.now()/1000))}));
    phase='claim_source';await control({ltc:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(155n,empty,claim))),wow:JSON.parse(new TextDecoder().decode(nativeCase!.fixtureWowEvidence(true))),wowUnknown:true});
    phase='sweep_prepare';await approved(settlement.prepareWowSweep(),input.password,'settlement-approve');
    phase='sweep_unknown';const swept=JSON.parse(await approved(settlement.publishRecovery('wow-sweep'),input.password,'settlement-approve')) as {effects?:Array<{kind:string;state:string}>};check(swept.effects?.some(e=>e.kind==='wow-sweep'&&e.state==='unknown'),'sweep_unknown_missing');

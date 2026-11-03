@@ -319,8 +319,11 @@ and exact loopback origin. Initial funding requires the original handle's real
 encrypted recovery-file download, file chooser readback and fresh password
 verification. The runner records the disposable source projection; it does not
 activate a production release row or qualify external file-picker focus behavior.
-The retained peer produces
-a real cryptographic claim; chain observations remain synthetic. A passing result
+An owned Node worker retains the synthetic counterparty and produces CONNECT,
+BID/splits, MSG3 and its real cryptographic claim. Only bounded public protocol
+inputs and outputs cross the browser binding. The genuine leader, wallet, saved
+file, funding and recovery operations stay in the selected browser. This does not
+qualify Firefox follower performance; chain observations remain synthetic. A passing result
 qualifies source integration, not a packaged wallet or funded mainnet trade.
 
 ### Native follower funding regression

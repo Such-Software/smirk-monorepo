@@ -375,7 +375,7 @@ function peerRetirementFailure(primaryCaught, primary, cleanup) {
   return error;
 }
 function peerRetirement(primary, cleanup) { return peerRetirementFailure(true,primary,[cleanup]); }
-async function withPublicPeerFinalization(peer, work, recheck) {
+export async function withPublicPeerFinalization(peer, work, recheck) {
   if (!peer) return work();
   let primaryCaught = false, primary, result;
   try { result = await work(); } catch (error) { primaryCaught = true; primary = error; }
@@ -453,7 +453,7 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false,
       try {
         if (!continuation || pending) throw peerError(pending ? 'busy' : 'phase');
         const request = validateContinuationJob(value);
-        const expectedPhase = { connect: 'leader_connect', bid: 'leader_bid', msg3: 'continuation_msg3', public: 'continuation_msg3' }[request.kind];
+        const expectedPhase = { connect: 'leader_connect', bid: 'leader_bid', msg3: 'continuation_msg3', public: 'continuation_msg3',claim:'continuation_msg3' }[request.kind];
         if (phase !== expectedPhase || request.id !== requests + 1) throw peerError('sequence');
         return await send(request);
       } catch (error) {
@@ -516,7 +516,7 @@ async function createPublicPeerWith(captured, spawnWorker, continuation = false,
     await ready.promise; return owner;
   } catch (error) { setup.resolve(); failed ??= error; try { await owner.close(); } catch (cleanup) { throw peerRetirement(error, cleanup); } throw error; }
 }
-async function createPublicPeer(admitted, continuation = false, diagnosticSelector) {
+export async function createPublicPeer(admitted, continuation = false, diagnosticSelector) {
   if (interrupted) throw peerError('closed');
   const captured = await publicPeerModule(admitted);
   const workerUrl = new URL(continuation ? './basicswap-continuation-peer-worker.mjs' : './basicswap-owned-peer-worker.mjs', import.meta.url);
@@ -552,7 +552,7 @@ function continuationPeerMetadata(peer) {
   if(typeof raw.workerTerminal!=='boolean'||!['open','known','failed','unknown'].includes(raw.retirementState)
     ||!Array.isArray(raw.jobs)||raw.jobs.length>PEER.requests)throw peerError('encoding');
   const jobs=raw.jobs.map(row=>{
-    if(!['connect','bid','msg3','public'].includes(row.kind))throw peerError('encoding');
+    if(!['connect','bid','msg3','public','claim'].includes(row.kind))throw peerError('encoding');
     const result={kind:row.kind,elapsedMs:integer(row.elapsedMs,continuationJobMs(row.kind,policy.selector)-1)};
     if(row.kind==='public'){
       if(row.secondUseRefused!==true)throw peerError('encoding');
@@ -576,7 +576,7 @@ function emitContinuationBindingObservation(record,peer,engine,phase,when) {
   try{console.error(JSON.stringify(observation));}catch(error){record.observerFailures.push(error);}
 }
 
-async function installContinuationPeer(page, origin, tracker, peer, engine) {
+export async function installContinuationPeer(page, origin, tracker, peer, engine) {
   const caseIdentity = Symbol('continuation case'); let currentCase = caseIdentity,observation;
   page.once('close', () => { currentCase = undefined; void peer.close().catch(() => {}); });
   await page.exposeBinding('__smirkContinuationPeer', async ({ frame }, value) => {
@@ -588,7 +588,7 @@ async function installContinuationPeer(page, origin, tracker, peer, engine) {
       // Only bounded public wire arrays cross the browser serialization boundary.
       const kind = Object.getOwnPropertyDescriptors(value ?? {}).kind?.value;
       peerObject(value, kind === 'connect' ? ['schema','id','kind','offer','now'] : kind === 'bid' ? ['schema','id','kind','ack','now']
-        : kind === 'msg3' ? ['schema','id','kind','frames','graphDigest32','destination20','now'] : ['schema','id','kind']);
+        : kind === 'msg3' ? ['schema','id','kind','frames','graphDigest32','destination20','now'] : kind==='claim'?['schema','id','kind','msg4','msg5','now']:['schema','id','kind']);
       const wire = bytes => {
         if (!Array.isArray(bytes) || !bytes.length || bytes.length > PEER.frameBytes || bytes.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) throw peerError('bounds');
         return Uint8Array.from(bytes);
@@ -596,6 +596,7 @@ async function installContinuationPeer(page, origin, tracker, peer, engine) {
       const request = { ...value };
       if (request.kind === 'connect') request.offer = wire(request.offer);
       if (request.kind === 'bid') request.ack = wire(request.ack);
+      if(request.kind==='claim'){request.msg4=wire(request.msg4);request.msg5=wire(request.msg5);}
       if (request.kind === 'msg3') { if (!Array.isArray(request.frames) || request.frames.length !== 5) throw peerError('bounds'); request.frames = request.frames.map(wire); }
       const result = await peer.continuation(request, phase);
       if (!current()) throw peerError('frame');
