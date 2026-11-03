@@ -755,8 +755,8 @@ jobs:
           node --import tsx packages/extension/scripts/check-native-swap-product.ts \
             --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256" \
             --fixture "$NATIVE_PRODUCT_DIR/fixture" --out "$RUNNER_TEMP/native-swap-product-loader"
-          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-chromium" --browser chromium
-          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-firefox" --browser firefox
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-chromium" --browser chromium --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256"
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-firefox" --browser firefox --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256"
 
       - name: Explicit maker and follower F1 product admission (fundless)
         timeout-minutes: 10

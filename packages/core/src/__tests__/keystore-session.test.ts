@@ -603,6 +603,16 @@ test('canceled actual synthetic creation retains partial encrypted target but ca
  const work=assert.rejects(owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal));await held.ready;signal.abort();held.release();await work;
  assert(storage.value);assert.equal(owner.cached,null);assert.equal(f.cleared(),1);assert.equal(storage.listeners.size,0);
 });
+test('synthetic enrollment refuses both unlocked and locked existing wallets without changing their encrypted target',async t=>{
+ profileWriteLocks(t);
+ const f=await syntheticCreationModel(),storage=new f.Area(),owner=new f.Actual(storage);
+ await owner.createWallet({mnemonic:'',password:crypto.randomUUID()});const retained=storage.value,wallet=owner.cached;
+ await assert.rejects(owner.createSyntheticLeaderQualification(crypto.randomUUID(),new AbortController().signal));
+ assert.equal(storage.value,retained);assert.equal(owner.cached,wallet);
+ owner.cached=null;
+ await assert.rejects(owner.createSyntheticLeaderQualification(crypto.randomUUID(),new AbortController().signal));
+ assert.equal(storage.value,retained);assert.equal(owner.cached,null);assert.equal(storage.listeners.size,0);
+});
 
 import {FirstNativeLeaderRefusal} from '../internal/native-first-leader-admission';
 test('real-case enrollment defaults closed before password custody or storage observation',async()=>{

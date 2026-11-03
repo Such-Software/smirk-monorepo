@@ -1,7 +1,7 @@
 /** Fundless genuine wallet/native settlement controller qualification. Loopback only. */
-import { initialize } from '../../wasm/src/index';
+import { initializeWithArtifactDigest } from '../../wasm/src/index';
 import { authoritativeChromeStorage } from './authoritative-chrome-storage';
-import { generateMnemonicPhrase, api, writeBackendConfig } from '../../core/src/index';
+import { api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
 import { NativeMakerInbox } from '../../extension/src/popup/native-maker-inbox';
@@ -54,10 +54,14 @@ async function installPreflightSource(){check(nativeCase,'native_preflight_fixtu
 
 async function button(id:string){await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'control_missing');document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();}
 async function approvePassword(password:string){await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'password_control_missing');const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');}
-async function approved<T>(work:Promise<T>,password:string,control='protocol-stage-confirm'):Promise<T>{void work.catch(()=>{});await button(control);await approvePassword(password);return work;}
+async function approved<T>(work:Promise<T>,password:string,control='protocol-stage-confirm'):Promise<T>{
+ // A refused operation must win over waiting for a control it will never render.
+ let rejected!:(error:unknown)=>void;const failure=new Promise<never>((_resolve,reject)=>{rejected=reject;});void failure.catch(()=>{});void work.catch(rejected);
+ await Promise.race([button(control),failure]);await Promise.race([approvePassword(password),failure]);return work;
+}
 async function control(body:unknown):Promise<void>{const response=await fetch('/fixture/control',{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'}});check(response.ok,'fixture_control_refused');}
 async function stats():Promise<{fundingPosts:number;refundPosts:number;watchPosts:number;capabilitiesReads:number;ltcReads:number;relayConnections:number;eventsCount:number;wireDigests:string[]}>{const response=await fetch('/fixture/stats');check(response.ok,'fixture_stats_refused');return response.json();}
-async function initializeFixture(){memoryChrome();const {Transaction}=await import('@scure/btc-signer');const sign=Transaction.prototype.signIdx;Transaction.prototype.signIdx=function(...args:Parameters<typeof sign>){walletSigns++;return sign.apply(this,args);};const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initialize(await response.arrayBuffer());const native=await import('@smirk/internal/protocol-owner-wasm') as Awaited<typeof import('@smirk/internal/protocol-owner-wasm')>&{
+async function initializeFixture(){memoryChrome();const {Transaction}=await import('@scure/btc-signer');const sign=Transaction.prototype.signIdx;Transaction.prototype.signIdx=function(...args:Parameters<typeof sign>){walletSigns++;return sign.apply(this,args);};const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());const native=await import('@smirk/internal/protocol-owner-wasm') as Awaited<typeof import('@smirk/internal/protocol-owner-wasm')>&{
  owned_messaging_discovery():string;
  owned_leader_funded_peer_claim(msg4:Uint8Array,msg5:Uint8Array,now:bigint):Uint8Array;
  owned_leader_continuation_connect(offer:Uint8Array,now:bigint):Uint8Array;
@@ -90,17 +94,35 @@ async function retainedSignedFunding(wallet:import('../../core/src/keystore').Un
  return codec.open(value).operations.some(op=>op.attempted&&['Unknown','ExactBroadcastIntent','Submitted'].includes(op.state)&&typeof op.wire==='string'&&op.wire.length>0&&typeof op.txid==='string');
 }
 const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
+async function savedFileFlow(settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle,journal:{suspendForeground():Promise<void>;resumeForeground():void},password:string,signal:AbortSignal):Promise<void>{
+ let pending=false,reopening=false,blurred=false,pause:Promise<void>|undefined;
+ const status=document.createElement('output');status.dataset.testid='settlement-file-state';document.body.append(status);
+ const publish=()=>{status.dataset.phase=settlement.readyBackupFileView().phase;status.dataset.pending=String(pending);status.dataset.blur=String(blurred);};
+ const blur=(event:Event)=>{if(event.isTrusted&&pending&&reopening){blurred=true;pause??=journal.suspendForeground();void pause.catch(()=>{});publish();}};
+ window.addEventListener('blur',blur);
+ const action=(name:'save'|'reopen'|'verify')=>new Promise<void>((resolve,reject)=>{
+  const node=document.createElement('button');node.type='button';node.dataset.testid='settlement-file-'+name;node.textContent=name;let used=false;
+  const finish=(error?:unknown)=>{signal.removeEventListener('abort',abort);node.remove();error===undefined?resolve():reject(error);};
+  const abort=()=>finish(new Error('saved_file_canceled'));signal.addEventListener('abort',abort,{once:true});
+  node.addEventListener('click',event=>{try{check(event.isTrusted&&!used&&!signal.aborted&&document.hasFocus(),'saved_file_gesture');used=true;node.disabled=true;pending=true;reopening=name==='reopen';if(reopening){pause??=journal.suspendForeground();void pause.catch(()=>{});}publish();
+   const work=name==='save'?settlement.saveReadyBackupFile():name==='reopen'?settlement.reopenReadyBackupFile():(async()=>{check(pause,'saved_file_suspension');await pause;journal.resumeForeground();const verifying=settlement.verifyReadyBackupFile();void verifying.catch(()=>{});await approvePassword(password);await verifying;})();
+   void work.then(()=>{pending=false;reopening=false;publish();finish();},error=>{pending=false;reopening=false;publish();finish(error);});
+  }catch(error){finish(error);}});document.body.append(node);publish();
+ });
+ try{phase='backup_save';await action('save');phase='backup_reopen';await action('reopen');phase='backup_verify';await action('verify');check(settlement.readyBackupFileView().phase==='verified','saved_file_not_verified');}
+ finally{window.removeEventListener('blur',blur);status.remove();await pause;}
+}
 export async function run(input:{password:string;mode:PublicCase['mode'];relay:string}):Promise<PublicCase>{
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await initializeFixture();
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
  const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');
- phase='wallet';const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password:input.password,iterations:1000});await ensureSessionSecrets(wallet);
+ phase='wallet';const lifetime=new AbortController(),creation=await walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal),wallet=walletKeystore.getUnlocked()!;await ensureSessionSecrets(wallet);
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
- let journal:Awaited<ReturnType<typeof owner.createTradeOwnedJournal>>|undefined,settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle|undefined;
+ let journal:Awaited<ReturnType<typeof owner.createSyntheticSettlementQualificationJournal>>|undefined,settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle|undefined;
  try{
- phase='original_owner';journal=await approved(owner.createTradeOwnedJournal(proposal()),input.password,'protocol-owner-confirm');
+ phase='original_owner';journal=await approved(owner.createSyntheticSettlementQualificationJournal(creation,proposal(),[input.relay],lifetime.signal),input.password,'protocol-owner-confirm');
  phase='offer';const offer=await approved(journal.prepareOfferOnce!(native.owned_messaging_discovery()),input.password,'protocol-messaging-confirm');
  phase='connect';const connect=native.owned_leader_continuation_connect(offer.wire,BigInt(Math.floor(Date.now()/1000)));
  if(input.mode==='ready-only'){
@@ -181,6 +203,12 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  const properties=['actual WalletKeystore, ChromeLocalStorage, IndexedDB and original native Ready V5 produce the sealed settlement capsule','separate genuine foreground password approval registers only the joint swap watch before funding'];
  if(input.mode==='ready-only')properties.push('genuine public CONNECT/BID+splits/MSG3 inspection rejects bad traffic then repeats the valid SAME-owner digest with bounded peer expiry, no actual IDB write entry points or wallet funding signatures; original authority then reaches Ready capsule and watch');
  if(input.mode==='ready-only')properties.push('actual same-owner follower frame routing feeds the bounded NativeMakerInbox with reordered orphan splits and duplicates before BID; complete groups remain unverified until explicit full R4 verification, exact copied frames revalidate then feed the original one-use producer without synchronous IDB writes or wallet funding signatures');
+ if(input.mode!=='ready-only'){
+   phase='backup_prepare';await approved(settlement.prepareReadyBackupFile(),input.password,'settlement-approve');
+   await savedFileFlow(settlement,journal,input.password,lifetime.signal);
+   check(settlement.readyBackupFileView().phase==='verified'&&walletSigns===0&&(await stats()).fundingPosts===0,'saved_file_not_prefunding');
+   properties.push('same original native handle saves and reopens the encrypted recovery file through trusted browser controls and freshly verifies it before funding');
+ }
  if(input.mode.startsWith('late-funding-')){
    const ids=await owner.listNativeSettlements(),metadata=JSON.parse(settlement.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};check(ids.length===1,'case_discovery');
    await installPreflightSource();const delayed=delayedFundingDelivery(input.mode==='late-funding-headers'?'headers':'body');let operation:Promise<unknown>|undefined;
@@ -226,7 +254,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  phase='case_list';const ids=await owner.listNativeSettlements();check(ids.length===1,'case_discovery');const metadata=JSON.parse(settlement.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};
  await settlement.close();settlement=undefined;await journal.close();journal=undefined;await walletKeystore.lock();phase='complete';
  return {schema:1,mode:input.mode,id:ids[0]!,session32:metadata.session32,graphDigest32:metadata.graphDigest32,capsuleDigest32:metadata.capsuleDigest32,properties};
- }finally{await settlement?.close().catch(()=>{});await journal?.close().catch(()=>{});await walletKeystore.lock();}
+ }finally{lifetime.abort();await settlement?.close().catch(()=>{});await journal?.close().catch(()=>{});await walletKeystore.lock();}
 }
 export async function reopen(input:{password:string;expected:PublicCase;relay:string}):Promise<string[]>{
  await initializeFixture();const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const owner=await import('../../extension/src/popup/protocol-owner');

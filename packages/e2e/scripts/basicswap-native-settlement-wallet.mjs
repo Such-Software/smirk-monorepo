@@ -1,19 +1,42 @@
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, chmod, lstat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve, join, isAbsolute } from 'node:path';
+import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export const CASES = Object.freeze(['ready-only','funding-unknown','complete-sweep','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-funding-headers','late-funding-body','late-acquisition','late-wrapper-expiry','stale-preflight-funding']);
+const QUALIFICATION_ORIGIN='http://127.0.0.1:39572';
 export function admit(args, env=process.env) {
-  if(args.length!==8||args[0]!=='--pkg'||args[2]!=='--wallet-pkg'||args[4]!=='--out'||args[6]!=='--browser'||!['chromium','firefox'].includes(args[7]))throw Error('Exact package, wallet package, new output directory and browser required');
-  for(const value of [args[1],args[3],args[5]])if(typeof value!=='string'||value.includes('\0')||value.length>4096||!isAbsolute(value)||resolve(value)!==value)throw Error('Normalized absolute paths required');
+  if(args.length!==12||args[8]!=='--admission'||args[10]!=='--expect-admission'||!/^[0-9a-f]{64}$/.test(args[11])||args[0]!=='--pkg'||args[2]!=='--wallet-pkg'||args[4]!=='--out'||args[6]!=='--browser'||!['chromium','firefox'].includes(args[7]))throw Error('Exact package, wallet package, new output directory and browser required');
+  for(const value of [args[1],args[3],args[5],args[9]])if(typeof value!=='string'||value.includes('\0')||value.length>4096||!isAbsolute(value)||resolve(value)!==value)throw Error('Normalized absolute paths required');
   if(args[1]===args[3]||[args[1],args[3]].includes(args[5]))throw Error('Separate artifact and output paths required');
   for(const name of ['PWDEBUG','DEBUG','NODE_OPTIONS','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','PLAYWRIGHT_FIREFOX_EXECUTABLE_PATH'])if(env[name])throw Error('Execution override refused');
-  return Object.freeze({pkg:args[1],walletPkg:args[3],out:args[5],browser:args[7]});
+  return Object.freeze({pkg:args[1],walletPkg:args[3],out:args[5],browser:args[7],admission:args[9],admissionSha:args[11]});
+}
+/** Replace only this named default-closed qualification initializer in the disposable bundle. */
+export function activateSettlementQualification(source,configuration){
+ assert.equal(configuration.purpose,'synthetic-native-settlement-wallet');assert.equal(configuration.origin,QUALIFICATION_ORIGIN);assert.equal(configuration.schema,1);
+ assert.deepEqual(Object.keys(configuration).sort(),['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].sort());
+ assert.match(configuration.clientSourceCommit40,/^[0-9a-f]{40}$/);for(const key of ['nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'])assert.match(configuration[key],/^[0-9a-f]{64}$/);
+ const require=createRequire(import.meta.url),ts=require('typescript'),tree=ts.createSourceFile('qualification.ts',source,ts.ScriptTarget.Latest,true),nodes=[];
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='nativeLeaderFundingQualification')nodes.push(node.initializer);ts.forEachChild(node,visit)};visit(tree);assert.equal(nodes.length,1);const node=nodes[0];assert.equal(node.kind,ts.SyntaxKind.NullKeyword);
+ const start=node.getStart(tree),end=node.end,replacement='Object.freeze('+JSON.stringify(configuration)+')',projected=source.slice(0,start)+replacement+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
+ return {source:projected,provenance:{syntheticOnly:true,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
+}
+/** Real browser download and exact saved-file reopen; no plaintext or injected readback. */
+async function settlementSavedFileInteraction(page,context,directory,progress){
+ const note=phase=>progress(phase);assert.equal(page.context(),context);assert.equal(page.url(),QUALIFICATION_ORIGIN+'/');
+ note('await-save');await page.getByTestId('settlement-file-save').waitFor({timeout:120000});
+ const downloaded=page.waitForEvent('download');await page.getByTestId('settlement-file-save').click();const download=await downloaded;
+ assert.equal(download.page(),page);assert.equal(await download.failure(),null);const file=join(directory,'recovery.smkr');await writeFile(file,Buffer.alloc(0),{flag:'wx',mode:0o600});await download.saveAs(file);await chmod(file,0o600);
+ const bytes=await readFile(file);assert.ok(bytes.length>0&&bytes.length<=32*1024*1024);const digest=createHash('sha256').update(bytes).digest('hex');bytes.fill(0);
+ note('await-chooser');const chosen=page.waitForEvent('filechooser');await page.getByTestId('settlement-file-reopen').click();const chooser=await chosen;assert.equal(chooser.page(),page);assert.equal(chooser.isMultiple(),false);
+ note('set-file');await chooser.setFiles(file);note('await-verify');await page.getByTestId('settlement-file-verify').waitFor();await page.bringToFront();await page.getByTestId('settlement-file-verify').click();
+ const info=await lstat(file);assert.equal(info.mode&0o777,0o600);const reopened=await readFile(file);assert.equal(createHash('sha256').update(reopened).digest('hex'),digest);reopened.fill(0);
 }
 export function admitExports(names) {
   const present=new Set(names);
@@ -44,20 +67,33 @@ const common=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-pr
 const {withProfile,bounded}=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-storage.mjs'));
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const admitted=await common.artifacts(pkg,walletPkg);
+const {tsImport}=require('tsx/esm/api');const {readNativeProductAdmission}=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
+const native=readNativeProductAdmission(options.admission,options.admissionSha);
+const qualification=JSON.parse(await readFile(JSON.parse(await readFile(options.admission,'utf8')).qualification.path,'utf8'));
+const fixtureRow=qualification.artifacts?.find(row=>row.mode==='fixture');
+for(const [name,bytes]of [['swap_core.js',admitted.js],['swap_core_bg.wasm',admitted.wasm]])assert.ok(fixtureRow?.files?.some(row=>row.path===join(pkg,name)&&row.sha256===hash(bytes)&&row.bytes===bytes.length),'Fixture must belong to admitted native build');
+const clientSourceCommit40=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',timeout:5000}).trim();assert.match(clientSourceCommit40,/^[0-9a-f]{40}$/);
+const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin:QUALIFICATION_ORIGIN,clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)};
+const qualificationPath=join(root,'packages/core/src/internal/native-leader-funding-qualification.ts'),qualificationSource=await readFile(qualificationPath,'utf8');
+const activation=activateSettlementQualification(qualificationSource,configuration);
 const exports=WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name);
 admitExports(exports);
-const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');const ledgerSource=await readFile(ledger,'utf8');const activation=common.activateLedgerFixture(ledgerSource,ledger);
+
 const driver=join(root,'packages/e2e/fixtures/native-settlement-wallet.ts');
 const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,reopen,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
  plugins:[nativeSettlementPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
-  builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{assert.equal(resolve(args.path),ledger);return{contents:activation.source,loader:'ts'};});
+  builder.onResolve({filter:/core\/dist\/.+\.js$/},args=>{const path=resolve(dirname(args.importer),args.path);assert.ok(path.startsWith(join(root,'packages/core/dist/')));return {path:path.replace('/core/dist/','/core/src/').replace(/\.js$/,'.ts')};});
+  builder.onLoad({filter:/native-leader-funding-qualification\.ts$/},args=>{assert.equal(args.path,qualificationPath);return {contents:activation.source,loader:'ts'};});
+  builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'configuration',namespace:'admitted'}));
+  builder.onLoad({filter:/^configuration$/,namespace:'admitted'},()=>({contents:'export const configuration=Object.freeze('+JSON.stringify({enabled:true,clientSourceCommit40,metadata:native.metadata,wasmUrl:'/swap_core_bg.wasm'})+');',loader:'js'}));
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
   builder.onResolve({filter:/smirk_wasm\.js$/},args=>{assert.equal(resolve(args.importer),join(root,'packages/wasm/src/index.ts'));return{path:'wallet',namespace:'admitted'};});
   builder.onLoad({filter:/^(owner|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:walletPkg}));
  }}]});
+assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-settlement-wallet.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
@@ -99,25 +135,28 @@ const server=createServer(async(req,res)=>{try{
  }catch{send(res,400,{error:'Closed fixture request refused'});}});
 const ws=new WebSocketServer({server,path:'/relay',maxPayload:72*1024+256});
 ws.on('connection',socket=>{state.relayConnections++;socket.on('message',data=>{try{const frame=JSON.parse(data.toString());if(frame[0]!=='EVENT'||frame[1]?.kind!==4859||!frame[1]?.tags?.some(t=>t[0]==='t'&&t[1]==='bsx')){socket.close();return;}const wire=data.toString();assert.ok(wire.startsWith('[\"EVENT\",')&&wire.endsWith(']'));state.events.push(wire.slice(9,-1));socket.send(JSON.stringify(['OK',frame[1].id,true,'']));}catch{socket.close();}});});
-await bounded(new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
+await bounded(new Promise(resolve=>server.listen(Number(new URL(QUALIFICATION_ORIGIN).port),'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
 const results=[];
 try{
  for(const mode of CASES){
   reset();let password=randomBytes(32).toString('hex'),activePage,closedResult;let blocked=0;const started=performance.now();
   try{
    const result=await withProfile(options.browser==='chromium'?chromium:firefox,async(context,restart)=>{
-    let pageError='none';try{
+    let pageError='none',filePhase='not-started';try{
     const pageAt=async ctx=>{if(typeof ctx.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');await ctx.routeWebSocket('**/*',route=>{if(route.url()===relay){route.connectToServer();return;}blocked++;route.close();});await ctx.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});const page=await ctx.newPage();activePage=page;page.on('pageerror',error=>{const m=error.message;pageError=/before initialization/.test(m)?'module_initialization_cycle':/chrome/.test(m)?'chrome_unavailable':/undefined|Cannot read properties/.test(m)?'undefined_member':/export/.test(m)?'module_export':error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});await page.goto(origin);await page.bringToFront();await page.waitForFunction(()=>!!globalThis.settlementFixture);return page;};
     let page=await pageAt(context);const browser=await page.evaluate(()=>navigator.userAgent);
-    const expected=await bounded(page.evaluate(input=>settlementFixture.run(input),{password,mode,relay}),'genuine funded create',180000);
+    const running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
+    let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',180000);
+    else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;})]).then(([value])=>value),'genuine saved-file funded create',180000);}
     assert.equal(expected.schema,1);assert.match(expected.id,/^[0-9a-f]{64}$/);assert.equal(expected.mode,mode);
     let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
     assert.equal(blocked,0);return{ok:true,mode,platform:process.platform,engine:'headless ephemeral '+options.browser,node:process.version,browser,actualWalletKeystore:true,actualChromeLocalStorage:true,actualIndexedDB:true,actualNativeReadyCapsule:true,actualRootController:true,loopbackOnly:true,blocked,properties:[...expected.properties,...reopened],fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,wowPosts:state.wowPosts,elapsedMonotonicMs:Math.floor(performance.now()-started)};
-    }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.settlementFixture?.phase()??'before_fixture',failure:globalThis.settlementFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return {ok:false,mode,phase,pageError,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
+    }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.settlementFixture?.phase()??'before_fixture',failure:globalThis.settlementFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return {ok:false,mode,phase,pageError,filePhase,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
    });closedResult=result;results.push(result);await writeReport(q+'/'+mode+'.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));if(!result.ok){await writeReport(q+'/closed-failure.json',JSON.stringify(result,null,2)+'\n');throw Error('closed browser refusal');}
   }catch{let phase='unknown';try{phase=await bounded(activePage.evaluate(()=>settlementFixture.phase()),'closed failure phase',1000);}catch{}const result=closedResult??{ok:false,mode,phase:typeof phase==='string'&&phase.length<=64?phase:'unknown',blocked,elapsedMonotonicMs:Math.floor(performance.now()-started)};if(!closedResult){results.push(result);await writeReport(q+'/'+mode+'.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));}throw Error('Genuine browser qualification refused');}
   finally{password='';}
  }
+ native.check();
  for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await common.artifacts(pkg,walletPkg)).manifest,admitted.manifest);
  await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results,limits:['Fundless synthetic selected-node chain sources only','Headless source fixture only; packaged/signed/mainnet outcomes are not qualified','No activation or publication']},null,2)+'\n');
 }finally{for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}

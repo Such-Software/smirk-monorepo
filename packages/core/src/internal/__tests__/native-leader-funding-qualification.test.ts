@@ -1,4 +1,4 @@
-/** The two synthetic purposes have separate, fixed execution surfaces. */
+/** Synthetic purposes have separate, fixed execution surfaces. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -18,4 +18,10 @@ test('follower funding requires the exact same loopback origin and a complete pu
  const value={...tuple,purpose:'synthetic-native-follower-funding'};assert.equal(reader(value,{protocol:'http:',origin:value.origin}),value);
  for(const location of [{protocol:'chrome-extension:'},{protocol:'http:',origin:'http://127.0.0.1:9001'},{protocol:'https:',origin:value.origin}])assert.throws(()=>reader(value,location));
  for(const bad of [{...value,purpose:'caller-approved'},{...value,origin:'http://localhost:9000'},{...value,origin:'http://user@127.0.0.1:9000'},{...value,nativeSourceDigest32:''},{...value,clientSourceCommit40:''}])assert.throws(()=>reader(bad,{protocol:'http:',origin:bad.origin}));
+});
+
+test('settlement controller qualification is distinct and bound to one exact loopback origin',()=>{
+ const value={...tuple,purpose:'synthetic-native-settlement-wallet'};assert.equal(reader(value,{protocol:'http:',origin:value.origin}),value);
+ for(const location of [{protocol:'chrome-extension:'},{protocol:'moz-extension:'},{protocol:'http:',origin:'http://127.0.0.1:9001'},{protocol:'https:',origin:value.origin}])assert.throws(()=>reader(value,location));
+ for(const origin of ['https://127.0.0.1:9000','http://localhost:9000','http://user@127.0.0.1:9000','http://127.0.0.1:9000/path','http://127.0.0.1'])assert.throws(()=>reader({...value,origin},{protocol:'http:',origin}));
 });

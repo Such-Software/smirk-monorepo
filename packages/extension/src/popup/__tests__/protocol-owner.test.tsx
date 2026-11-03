@@ -584,13 +584,15 @@ test('shared prefix preserves first falsy refusal and independently joins cleanu
  const value=await initialFundingPrefixModel('cleanup',false,undefined);await assert.rejects(value.model.run(true,async()=>assert.fail('no operation'),()=>assert.fail('no publication before cleanup')),(error:unknown)=>error instanceof AggregateError&&error.errors[0]===value.denial&&error.errors[1]===undefined);assert.equal(value.model.state().retirementFailed,true);assert(value.events.includes('end'));
 });
 
-test('fixed synthetic maker refuses closed source before observing wallet or creating a coordinator',async()=>{
+test('synthetic factories refuse closed source before observing wallet or creating a native owner',async()=>{
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='createSyntheticLeaderQualificationMaker');assert(declaration);
+ for(const name of ['createSyntheticLeaderQualificationMaker','createSyntheticFollowerFundingQualificationMaker','createSyntheticSettlementQualificationJournal']){
+ const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);
  const code=ts.transpileModule(declaration.getText(source).replace('export ',''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const primary=Object.freeze({});let touched=0;
- const actual=new Function('currentNativeLeaderFundingQualification','walletKeystore',code+';return createSyntheticLeaderQualificationMaker;')(()=>{throw primary;},{getUnlocked(){touched++;throw Error('Unexpected wallet observation');}});
+ const actual=new Function('currentNativeLeaderFundingQualification','walletKeystore',code+';return '+name+';')(()=>{throw primary;},{getUnlocked(){touched++;throw Error('Unexpected wallet observation');}});
  await assert.rejects(actual({}, {}, [], '',new AbortController().signal),error=>error===primary);assert.equal(touched,0);
+ }
 });
 
 test('fixed real-maker default refuses before foreground password storage or native construction',async()=>{
@@ -1115,4 +1117,24 @@ test('fixed desktop password continuation selects native capture and joins late 
  let done=false;void failed.then(()=>{done=true;});await new Promise<void>(yes=>setImmediate(yes));
  assert.deepEqual(f.captures,['desktop']);assert(f.revoked()>0);assert.equal(done,false);
  release();await Promise.all([failed,verificationFailed]);
+});
+
+test('settlement qualification requires its own purpose, fresh custody, fixed terms and exact selected loopback services',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createSyntheticSettlementQualificationJournal');assert.ok(node);
+ const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function');
+ const now=2000000000,creation={},wallet={sessionExpiresAtMs:(now+7200)*1000},configuration={purpose:'synthetic-native-settlement-wallet',origin:'http://127.0.0.1:39572'},relay=configuration.origin.replace('http:','ws:')+'/relay';
+ let base=configuration.origin+'/api/v1',forwarded=0,closed=false,suspends=0,resumes=0,drained=false;const session={checkOwner(){if(closed)throw Error('Closed owner');},foregroundEpoch:{suspend(){suspends++;},resume(){resumes++;}},async drain(){drained=true;}};
+ const invoke=new Function('currentNativeLeaderFundingQualification','walletKeystore','WalletKeystore','proposal','clock','api','fail','createJournal','foreground',code+';return createSyntheticSettlementQualificationJournal;')(()=>configuration,{getUnlocked:()=>wallet},{assertSyntheticLeaderCreation:(value:unknown)=>{if(value!==creation)throw Error('Unbranded custody');}},(value:unknown)=>value,()=>now*1000,{getBaseUrl:()=>base,getWalletApiStyle:()=>'namespaced'},(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},async(...args:any[])=>{assert.equal(args[1],true);assert.equal(args[5].creation,creation);args[5].opened(session);forwarded++;return {close(){closed=true;}};},()=>{});
+ const fixed={...p(),lock_value:'172800',deadline:String(now+7200)},signal=new AbortController().signal;
+ for(const purpose of ['synthetic-native-leader-postsign','synthetic-native-follower-funding']){configuration.purpose=purpose;await assert.rejects(invoke(creation,fixed,[relay],signal));}
+ configuration.purpose='synthetic-native-settlement-wallet';
+ await assert.rejects(invoke({},fixed,[relay],signal));
+ for(const bad of [{...fixed,amount_from:'2'},{...fixed,time_valid:'1200'},{...fixed,lock_value:'7680'},{...fixed,deadline:String(now+7201)},{...fixed,deadline:String(now+599)},{...fixed,message_nets:'caller'}])await assert.rejects(invoke(creation,bad,[relay],signal));
+ for(const url of ['https://backend.example.invalid/api/v1','http://127.0.0.1:39573/api/v1']){base=url;await assert.rejects(invoke(creation,fixed,[relay],signal));}base=configuration.origin+'/api/v1';
+ for(const relays of [[],[relay,relay],['wss://relay.example.invalid'],[relay.replace('39572','39573')]])await assert.rejects(invoke(creation,fixed,relays,signal));
+ const canceled=new AbortController();canceled.abort();await assert.rejects(invoke(creation,fixed,[relay],canceled.signal));assert.equal(forwarded,0);
+ const handle=await invoke(creation,fixed,[relay],signal);assert.equal(forwarded,1);assert.throws(()=>handle.resumeForeground());
+ const first=handle.suspendForeground();assert.equal(handle.suspendForeground(),first);await first;assert.equal(suspends,1);assert.equal(drained,true);handle.resumeForeground();assert.equal(resumes,1);
+ handle.close();assert.throws(()=>handle.suspendForeground());
 });

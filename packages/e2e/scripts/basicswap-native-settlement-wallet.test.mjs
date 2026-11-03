@@ -4,10 +4,10 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
-const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser];
+const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
 test('settlement bindings resolve their exact source while all other private imports stay closed', async () => {
  const root = join(base,'binding-owner');
  const options={bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent',plugins:[nativeSettlementPrivateBindings(root),{name:'inert-owner-source',setup(builder){
@@ -43,4 +43,23 @@ test('existing output is refused before artifact reads or browser startup withou
   try {await writeFile(marker,'owned guard marker',{flag:'wx'});const input=args('chromium');input[5]=out;
     await assert.rejects(main(input,{}));assert.equal(await readFile(marker,'utf8'),'owned guard marker');
   } finally {await rm(out,{recursive:true,force:true});}
+});
+
+test('settlement qualification changes only the closed initializer and binds exact loopback source artifacts', async()=>{
+ const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
+ const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin:'http://127.0.0.1:39572',clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
+ const result=activateSettlementQualification(source,configuration),{start,end}=result.provenance.initializer,replacement='Object.freeze('+JSON.stringify(configuration)+')';
+ assert.equal(result.source.slice(0,start)+source.slice(start,end)+result.source.slice(start+replacement.length),source);
+ assert.equal(result.provenance.syntheticOnly,true);assert.deepEqual(result.provenance.configuration,configuration);
+ for(const update of [{purpose:'synthetic-native-leader-postsign'},{origin:'http://127.0.0.1:39573'},{origin:'https://external.invalid'},{walletWasmDigest32:''},{extra:true}])assert.throws(()=>activateSettlementQualification(source,{...configuration,...update}));
+ assert.throws(()=>activateSettlementQualification(result.source,configuration));
+});
+
+test('an early owned-operation refusal survives approval polling without a missing-control timeout',async()=>{
+ const {createRequire}=await import('node:module'),ts=createRequire(import.meta.url)('typescript');
+ const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='approved');assert.ok(node);
+ const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ let passwords=0;const {approved}=new Function('button','approvePassword',compiled+';return {approved};')(()=>new Promise(()=>{}),()=>{passwords++;throw Error('unexpected password')});
+ const refusal=Object.freeze({cause:'capability'});await assert.rejects(approved(Promise.reject(refusal),'inert'),error=>error===refusal);assert.equal(passwords,0);
 });

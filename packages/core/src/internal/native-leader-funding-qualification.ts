@@ -1,7 +1,7 @@
 /** Fixed synthetic source build only. This is never a shipping release row. */
 export interface NativeLeaderFundingQualification {
   readonly schema: 1;
-  readonly purpose: 'synthetic-native-leader-postsign' | 'synthetic-native-follower-funding';
+  readonly purpose: 'synthetic-native-leader-postsign' | 'synthetic-native-follower-funding' | 'synthetic-native-settlement-wallet';
   readonly origin: string;
   readonly clientSourceCommit40: string;
   readonly nativeSourceDigest32: string;
@@ -13,7 +13,7 @@ export interface NativeLeaderFundingQualification {
 export const nativeLeaderFundingQualification: Readonly<NativeLeaderFundingQualification> | null = null;
 export function currentNativeLeaderFundingQualification(): Readonly<NativeLeaderFundingQualification> {
   const value = nativeLeaderFundingQualification;
-  if (!value || value.schema !== 1 || !['synthetic-native-leader-postsign', 'synthetic-native-follower-funding'].includes(value.purpose)) throw new Error('Synthetic leader qualification source is closed.');
+  if (!value || value.schema !== 1 || !['synthetic-native-leader-postsign', 'synthetic-native-follower-funding', 'synthetic-native-settlement-wallet'].includes(value.purpose)) throw new Error('Synthetic leader qualification source is closed.');
   const url = new URL(value.origin);
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value.origin
     || typeof location === 'undefined'

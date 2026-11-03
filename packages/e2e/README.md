@@ -298,21 +298,28 @@ implemented suite. The precise adapter boundaries are owned by
 
 The separate `basicswap-native-settlement-wallet.mjs` runner exercises the actual
 wallet keystore, IndexedDB, foreground password approval and Rust/WASM settlement
-controller. Build `swap-core` with `browser-funded-leader-fixtures` and the wallet
-WASM package, then run:
+controller. Build the paired native product and `browser-funded-leader-fixtures`
+artifacts with product admission, plus the wallet WASM package, then run:
 
 ```sh
 node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs \
   --pkg /absolute/path/to/funded-fixture \
   --wallet-pkg /absolute/path/to/wallet-wasm \
-  --out /absolute/path/to/new-results-directory --browser chromium
+  --out /absolute/path/to/new-results-directory --browser chromium \
+  --admission /absolute/path/to/admission.json --expect-admission ADMISSION_SHA256
 ```
 
 Required source CI runs both Chromium and Firefox. The eleven cases cover sealed
 capsule creation, funding and exact retries after restart, physical MSG4/MSG5
 relay delivery, deposit and claim validation, WOW sweep, fixed refunds, missing
 service capabilities, delayed I/O cleanup and expired operation approval. Each
-case uses a fresh browser profile and loopback sources. The retained peer produces
+case uses a fresh browser profile and loopback sources. A distinct, default-closed
+synthetic qualification binds fresh wallet custody to the admitted artifact tuple
+and exact loopback origin. Initial funding requires the original handle's real
+encrypted recovery-file download, file chooser readback and fresh password
+verification. The runner records the disposable source projection; it does not
+activate a production release row or qualify external file-picker focus behavior.
+The retained peer produces
 a real cryptographic claim; chain observations remain synthetic. A passing result
 qualifies source integration, not a packaged wallet or funded mainnet trade.
 

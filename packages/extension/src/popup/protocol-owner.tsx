@@ -850,6 +850,25 @@ export async function createSyntheticFollowerFundingQualificationMaker(creation:
   if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
   return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal,creation);
 }
+/** Fresh disposable original journal for the exact loopback settlement controller qualification. */
+export async function createSyntheticSettlementQualificationJournal(creation:SyntheticLeaderCreation,input:unknown,relayUrls:readonly string[],cancelSignal:AbortSignal):Promise<OwnedJournalHandle & {suspendForeground():Promise<void>;resumeForeground():void}> {
+  const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
+  if(configuration.purpose!=='synthetic-native-settlement-wallet')return fail('capability');
+  if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
+  if(!(cancelSignal instanceof AbortSignal)||cancelSignal.aborted)return fail('canceled');
+  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
+  const now=Math.floor(clock()/1000),until=Number(p.deadline);
+  if(p.message_nets!=='nostr'||until-now<600||until-now>7200||wallet.sessionExpiresAtMs!==undefined&&until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
+  if(api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'||relayUrls.length!==1||relayUrls[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('backend');
+  let session:Session|undefined,suspension:Promise<void>|undefined,retired=false;
+  const journal=await createJournal(p,true,undefined,cancelSignal,undefined,{creation,opened(value){session=value;}});
+  const current=()=>{WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);if(!session||cancelSignal.aborted)return fail('canceled');session.checkOwner();return session;};
+  return Object.freeze({...journal,
+    suspendForeground(){if(suspension)return suspension;const owned=current();owned.foregroundEpoch.suspend();suspension=owned.drain().then(()=>{current();retired=true;});return suspension;},
+    resumeForeground(){const owned=current();if(!suspension||!retired)return fail('busy');foreground();owned.foregroundEpoch.resume();suspension=undefined;retired=false;},
+  });
+}
 async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal,synthetic?:SyntheticLeaderCreation,firstCase?:Readonly<FirstOriginalLeaderAdmission>):Promise<NativeMakerCoordinator>{
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
@@ -877,7 +896,7 @@ async function retireJournalInitialization(s:Session,life:ReturnType<typeof mana
   for(const result of await Promise.allSettled(retiring))if(result.status==='rejected')failures.push(result.reason);
   if(failures.length)throw new AggregateError([primary,...failures],'Native journal initialization or retirement refused.');
 }
-async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void,cancelSignal?:AbortSignal,firstCase?:Readonly<FirstOriginalLeaderAdmission>):Promise<OwnedJournalHandle> {
+async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJournalHandle,s:Session,cache:MakerFrames)=>void,cancelSignal?:AbortSignal,firstCase?:Readonly<FirstOriginalLeaderAdmission>,qualification?:{creation:SyntheticLeaderCreation;opened(session:Session):void}):Promise<OwnedJournalHandle> {
   const p=proposal(input), s=await capture(Number(uint(p.deadline)),trade);let life:ReturnType<typeof manage>|undefined;
   const cancel=()=>s.dispose(),detach=()=>cancelSignal?.removeEventListener('abort',cancel);
   s.controller.signal.addEventListener('abort',detach,{once:true});
@@ -920,6 +939,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
     const messaging = typeof actor.prepareOfferOnce==='function' && typeof actor.answerConnectOnce==='function'
       ? messagingMethods(actor,s,p,capability.descriptor,capability.session32,capability.host,cache) : {};
     const owner=Object.freeze({...publicResult,close:life.close,...messaging});
+    if(qualification){WalletKeystore.assertSyntheticLeaderCreation(qualification.creation,walletKeystore,s.wallet);s.syntheticLeaderCreation=qualification.creation;qualification.opened(s);}
     maker?.(owner,s,cache!);foreground();s.checkOwner();return owner;
   }catch(error){await retireJournalInitialization(s,life,detach,error);throw refusal(error);}
 }
