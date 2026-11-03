@@ -102,10 +102,15 @@ export function LegacyFundsRoute({
   const needsPhrase = !wallet.mnemonic;
 
   useEffect(() => {
-    void readLegacyCheck(wallet.fingerprint).then(setRecord);
-    void legacyAutoCheckEnabled().then(setAutoCheck);
+    let active = true;
+    setRecord(null);
     setReminders({});
-    void readLegacyReminders(wallet.fingerprint).then(setReminders).catch(() => setMessage('Could not read reminder preferences.'));
+    void readLegacyCheck(wallet.fingerprint).then(value => { if (active) setRecord(value); });
+    void legacyAutoCheckEnabled().then(value => { if (active) setAutoCheck(value); });
+    void readLegacyReminders(wallet.fingerprint)
+      .then(value => { if (active) setReminders(value); })
+      .catch(() => { if (active) setMessage('Could not read reminder preferences.'); });
+    return () => { active = false; };
   }, [wallet.fingerprint]);
 
   const check = async (mode: 'probe' | 'scan') => {
