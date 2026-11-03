@@ -32,11 +32,12 @@ async function settlementSavedFileInteraction(page,context,directory,progress){
  const note=phase=>progress(phase);assert.equal(page.context(),context);assert.equal(page.url(),QUALIFICATION_ORIGIN+'/');
  note('await-save');await page.getByTestId('settlement-file-save').waitFor({timeout:120000});
  const downloaded=page.waitForEvent('download');await page.getByTestId('settlement-file-save').click();const download=await downloaded;
- assert.equal(download.page(),page);assert.equal(await download.failure(),null);const file=join(directory,'recovery.smkr');await writeFile(file,Buffer.alloc(0),{flag:'wx',mode:0o600});await download.saveAs(file);await chmod(file,0o600);
+ assert.equal(download.page(),page);assert.equal(await download.failure(),null);const file=join(directory,'recovery.smkr');await writeFile(file,Buffer.alloc(0),{flag:'wx',mode:0o600});await download.saveAs(file);
+ const saved=await lstat(file);assert.ok(saved.isFile()&&!saved.isSymbolicLink()&&saved.nlink===1);await chmod(file,0o600);
  const bytes=await readFile(file);assert.ok(bytes.length>0&&bytes.length<=32*1024*1024);const digest=createHash('sha256').update(bytes).digest('hex');bytes.fill(0);
  note('await-chooser');const chosen=page.waitForEvent('filechooser');await page.getByTestId('settlement-file-reopen').click();const chooser=await chosen;assert.equal(chooser.page(),page);assert.equal(chooser.isMultiple(),false);
  note('set-file');await chooser.setFiles(file);note('await-verify');await page.getByTestId('settlement-file-verify').waitFor();await page.bringToFront();await page.getByTestId('settlement-file-verify').click();
- const info=await lstat(file);assert.equal(info.mode&0o777,0o600);const reopened=await readFile(file);assert.equal(createHash('sha256').update(reopened).digest('hex'),digest);reopened.fill(0);
+ const info=await lstat(file);assert.ok(info.isFile()&&!info.isSymbolicLink()&&info.nlink===1);assert.equal(info.dev,saved.dev);assert.equal(info.ino,saved.ino);assert.equal(info.mode&0o777,0o600);const reopened=await readFile(file);assert.equal(createHash('sha256').update(reopened).digest('hex'),digest);reopened.fill(0);
 }
 export function admitExports(names) {
   const present=new Set(names);

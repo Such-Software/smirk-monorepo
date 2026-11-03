@@ -1138,3 +1138,19 @@ test('settlement qualification requires its own purpose, fresh custody, fixed te
  const first=handle.suspendForeground();assert.equal(handle.suspendForeground(),first);await first;assert.equal(suspends,1);assert.equal(drained,true);handle.resumeForeground();assert.equal(resumes,1);
  handle.close();assert.throws(()=>handle.suspendForeground());
 });
+
+test('cancel during synthetic settlement suspension joins native retirement and cannot resume the owner',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const code=ts.transpileModule(['manage','createSyntheticSettlementQualificationJournal'].map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(node);return node.getText(tree).replace(/^export /,'');}).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const now=2000000000,creation={},wallet={},config={purpose:'synthetic-native-settlement-wallet',origin:'http://127.0.0.1:39572'},cancel=new AbortController(),controller=new AbortController();let release!:()=>void,closed=0,freed=0,resumed=0;
+ const drain=new Promise<void>(resolve=>{release=resolve;}),session={controller,foregroundEpoch:{suspend(){},resume(){resumed++;}},checkOwner(){if(controller.signal.aborted)throw new ProtocolOwnerRefusal('canceled');},dispose(){controller.abort();},drain:()=>drain};
+ const values={currentNativeLeaderFundingQualification:()=>config,walletKeystore:{getUnlocked:()=>wallet},WalletKeystore:{assertSyntheticLeaderCreation(reference:unknown){assert.equal(reference,creation);}},proposal:(value:unknown)=>value,clock:()=>now*1000,api:{getBaseUrl:()=>config.origin+'/api/v1',getWalletApiStyle:()=>'namespaced'},fail:(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},foreground:()=>{},firstMakerCases:new WeakMap(),ProtocolOwnerRefusal};
+ const actual=new Function(...Object.keys(values),code+';return {manage,createSyntheticSettlementQualificationJournal};')(...Object.values(values));
+ // Use the actual manager and the same cancellation binding as createJournal.
+ const open=async(...args:any[])=>{cancel.signal.addEventListener('abort',()=>session.dispose(),{once:true});const life=actual.manage({async close(){closed++;},free(){freed++;}},session);args[5].opened(session);return {close:life.close};};
+ const invoke=new Function(...Object.keys(values),'createJournal',code+';return createSyntheticSettlementQualificationJournal;')(...Object.values(values),open);
+ const handle=await invoke(creation,{...p(),lock_value:'172800',deadline:String(now+7200)},[config.origin.replace('http:','ws:')+'/relay'],cancel.signal);
+ const suspended=handle.suspendForeground(),refused=assert.rejects(suspended);cancel.abort();let retired=false;const closing=handle.close().then(()=>{retired=true;});
+ await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(closed,1);assert.equal(freed,0);assert.equal(retired,false);assert.throws(()=>handle.resumeForeground());
+ release();await Promise.all([refused,closing]);assert.equal(freed,1);assert.equal(retired,true);assert.equal(resumed,0);await handle.close();assert.equal(freed,1);
+});
