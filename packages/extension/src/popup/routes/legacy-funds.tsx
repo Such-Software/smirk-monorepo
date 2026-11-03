@@ -18,6 +18,7 @@ import {
   readLegacyCheck,
   runLegacyCheck,
 } from '../legacy-funds';
+import { legacyReminderHidden, readLegacyReminders, setLegacyReminder, type LegacyReminders } from '../legacy-funds-reminders';
 import { claimLegacyTip, listLegacyTips, type LegacyTip } from '../legacy-tips';
 import type { SweepSummary } from '../tip-claim-handler';
 import type { WalletSession } from '../types';
@@ -47,7 +48,7 @@ function shortAddress(a: string): string {
 
 function amountText(f: LegacyFinding): string {
   const parts: string[] = [];
-  if (BigInt(f.spendableAtomic) > 0n) parts.push(`${formatAmountWithTicker(BigInt(f.spendableAtomic), f.asset)} ready to move`);
+  if (BigInt(f.spendableAtomic) > 0n) parts.push(`${formatAmountWithTicker(BigInt(f.spendableAtomic), f.asset)} available before network fees`);
   if (BigInt(f.pendingAtomic) > 0n) parts.push(`${formatAmountWithTicker(BigInt(f.pendingAtomic), f.asset)} still arriving`);
   return parts.join(' · ');
 }
@@ -95,6 +96,7 @@ export function LegacyFundsRoute({
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
+  const [reminders, setReminders] = useState<LegacyReminders>({});
   const [autoCheck, setAutoCheck] = useState(true);
   const [tips, setTips] = useState<LegacyTip[] | null>(null);
   const needsPhrase = !wallet.mnemonic;
@@ -102,6 +104,8 @@ export function LegacyFundsRoute({
   useEffect(() => {
     void readLegacyCheck(wallet.fingerprint).then(setRecord);
     void legacyAutoCheckEnabled().then(setAutoCheck);
+    setReminders({});
+    void readLegacyReminders(wallet.fingerprint).then(setReminders).catch(() => setMessage('Could not read reminder preferences.'));
   }, [wallet.fingerprint]);
 
   const check = async (mode: 'probe' | 'scan') => {
@@ -135,6 +139,18 @@ export function LegacyFundsRoute({
       void onRefresh();
     } else if (outcome.error !== 'Not moved.') {
       setMessage(outcome.error);
+    }
+  };
+
+  const reminder = async (finding: LegacyFinding, action: 'tomorrow' | 'dismiss' | 'restore') => {
+    setBusy('reminder');
+    setMessage(null);
+    try {
+      setReminders(await setLegacyReminder(wallet.fingerprint, finding, action));
+    } catch {
+      setMessage('Could not save reminder preferences. Try again.');
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -220,6 +236,24 @@ export function LegacyFundsRoute({
               {shortAddress(f.address)}
             </div>
             <div style={{ fontSize: 12, marginTop: 4 }}>{stateText(f)}</div>
+            {f.state === 'funds' && (
+              <div style={{ marginTop: 8 }}>
+                {legacyReminderHidden(f, reminders) ? (
+                  <>
+                    <p style={muted}>Reminder dismissed. These funds remain at the older address.</p>
+                    <button style={btn} disabled={!!busy} onClick={() => void reminder(f, 'restore')} data-testid={`legacy-reminder-restore-${f.asset}`}>Restore reminder</button>
+                  </>
+                ) : (
+                  <>
+                    <p style={muted}>Balance too small to move, or saving it for later? Dismissing the reminder leaves your funds here. You can restore it on this screen.</p>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                      <button style={btn} disabled={!!busy} onClick={() => void reminder(f, 'tomorrow')} data-testid={`legacy-reminder-tomorrow-${f.asset}`}>Remind me tomorrow</button>
+                      <button style={btn} disabled={!!busy} onClick={() => void reminder(f, 'dismiss')} data-testid={`legacy-reminder-dismiss-${f.asset}`}>Dismiss reminder</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             {f.state === 'funds' && BigInt(f.spendableAtomic) > 0n && (
               <button
                 style={{ ...btn, marginTop: 8 }}

@@ -39,7 +39,7 @@ import {
   recordUtxoActivity,
   utxoAddressAt,
   type UnlockedWallet,
-  buildDecoyRings,
+  fetchDecoyRings,
 } from '@smirk/core';
 import { WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
 import { storage, ltcSpendLedger } from './singletons';
@@ -883,40 +883,19 @@ async function sendXmrWowLegacy(
     effectiveAmount = target;
   }
 
-  // 3. Fetch decoys. (ringSize - 1) per input from one batched call, then
-  //    assemble one ring per input.
-  //
-  //    One extra input's worth is requested as slack. `random_outs` samples
-  //    independently per draw, so the pool can contain the same global index
-  //    twice or contain the output being spent, and both are unusable: a
-  //    repeated index is a zero delta that CLSAG cannot encode. The slack lets
-  //    buildDecoyRings skip collisions and still fill every ring.
+  // Replenish duplicate-heavy pools before signing, within a fixed request bound.
   const ringSize = asset === 'wow' ? 22 : 16;
-  const decoysPerInput = ringSize - 1;
-  const totalDecoys = decoysPerInput * selected.length;
-  wowAdmission?.assertLegacySpend();
-  const decoysResp = await chainProviders
-    .lws(asset)
-    .getRandomOutputs(decoysPerInput * (selected.length + 1));
-  wowAdmission?.assertLegacySpend();
-  if (decoysResp.error || !decoysResp.data) {
-    return { ok: false, error: decoysResp.error ?? 'Failed to fetch decoys' };
-  }
-  const decoyPool = decoysResp.data.outputs;
-  if (decoyPool.length < totalDecoys) {
-    return {
-      ok: false,
-      error: `LWS returned ${decoyPool.length} decoys, expected ${totalDecoys}`,
-    };
-  }
-  const ringsResult = buildDecoyRings(
-    decoyPool,
+  const ringsResult = await fetchDecoyRings(
+    async (count) => {
+      wowAdmission?.assertLegacySpend();
+      const response = await chainProviders.lws(asset).getRandomOutputs(count);
+      wowAdmission?.assertLegacySpend();
+      return response;
+    },
     selected.map((o) => o.global_index),
-    decoysPerInput,
+    ringSize - 1,
   );
-  if (!ringsResult.ok) {
-    return { ok: false, error: ringsResult.error };
-  }
+  if (!ringsResult.ok) return { ok: false, error: ringsResult.error };
   const rings = ringsResult.rings;
 
   // 4. Build TxParams JSON. Field names are snake_case to match the

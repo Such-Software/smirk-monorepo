@@ -265,3 +265,44 @@ test('change still goes to the PRIMARY address even when spending a subaddress o
   const params = calls.signedParams[0] as { change_address: string };
   assert.equal(params.change_address, PRIMARY_WOW);
 });
+
+for (const sweep of [true, false]) {
+  test(`${sweep ? 'Send Max' : '35 WOW send'} replenishes duplicate decoys in a 39.66 WOW wallet`, async () => {
+    const outputs = Array.from({ length: 30 }, (_, index) => out({ index, amount: '132200000000' }));
+    stubLws(outputs);
+    const requests: number[] = [];
+    mock.method(chainProviders.lws('wow'), 'getRandomOutputs', async (count: number) => {
+      requests.push(count);
+      return { data: { outputs: Array.from({ length: count }, (_, i) => ({ global_index: requests.length === 1 ? 9000 + i % 400 : 9400 + i, public_key: `decoy${requests.length}-${i}`, rct: 'rct' })) }, status: 200 };
+    });
+    const result = await sendWow(await makeWallet(), sweep ? 0n : 3500000000000n, sweep);
+    assert.equal(result.ok, true, result.ok ? '' : result.error);
+    assert.ok(requests.length > 1);
+    assert.ok(requests.every(count => count === requests[0]));
+    if (sweep) assert.equal(requests[0], 651);
+    assert.equal(calls.signedParams.length, 1);
+    const params = calls.signedParams[0] as { inputs: Array<{ output: { global_index: number }; decoys: Array<{ global_index: number }> }> };
+    assert.ok(params.inputs.length > 1);
+    if (sweep) assert.equal(params.inputs.length, outputs.length);
+    const used = new Set<number>();
+    for (const input of params.inputs) {
+      assert.equal(input.decoys.length, 21);
+      for (const member of input.decoys) {
+        assert.ok(!used.has(member.global_index));
+        assert.ok(!outputs.some(o => o.global_index === member.global_index));
+        used.add(member.global_index);
+      }
+    }
+  });
+}
+
+test('a permanently deficient WOW pool never reaches signing or broadcast', async () => {
+  stubLws([out({ index: 0 })]);
+  mock.method(chainProviders.lws('wow'), 'getRandomOutputs', async () => ({ data: { outputs: [{ global_index: 9000, public_key: 'decoy', rct: 'rct' }] } }));
+  let broadcasts = 0;
+  mock.method(chainProviders.lws('wow'), 'broadcast', async () => { broadcasts++; return { data: { success: true } }; });
+  const result = await sendWow(await makeWallet(), 0n, true);
+  assert.equal(result.ok, false);
+  assert.equal(calls.signedParams.length, 0);
+  assert.equal(broadcasts, 0);
+});

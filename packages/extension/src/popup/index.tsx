@@ -108,7 +108,6 @@ import {
   verifyNpubTipKey,
   legacyCheckRecordKey,
   legacyFindingNeedsAttention,
-  type LegacyCheckRecord,
   type BackendCapabilities,
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
@@ -237,6 +236,7 @@ import {
 } from './session-cache';
 import { maybeAutoLegacyCheck, readLegacyCheck } from './legacy-funds';
 import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from './legacy-after-sign-in';
+import { legacyReminderKey, legacyReminderCount, readLegacyReminders } from './legacy-funds-reminders';
 import { LegacyFundsBanner } from './routes/legacy-funds';
 import { lockWalletContexts, subscribeWalletLock } from './session-lock';
 import { readBootstrapCache, writeBootstrapCache, clearBootstrapCache } from './bootstrap-cache';
@@ -4069,15 +4069,27 @@ function HomeRouter({
   // reading it on mount.
   const [legacyFundsCount, setLegacyFundsCount] = useState(0);
   useEffect(() => {
-    const slot = legacyCheckRecordKey(wallet.fingerprint);
-    const apply = (r: LegacyCheckRecord | null | undefined) =>
-      setLegacyFundsCount((r?.findings ?? []).filter(legacyFindingNeedsAttention).length);
-    void readLegacyCheck(wallet.fingerprint).then(apply);
+    const slots = [legacyCheckRecordKey(wallet.fingerprint), legacyReminderKey(wallet.fingerprint)];
+    let active = true;
+    let revision = 0;
+    const apply = async () => {
+      const request = ++revision;
+      try {
+        const [record, reminders] = await Promise.all([readLegacyCheck(wallet.fingerprint), readLegacyReminders(wallet.fingerprint)]);
+        if (active && request === revision) setLegacyFundsCount(legacyReminderCount(record?.findings ?? [], reminders));
+      } catch {
+        // An unreadable preference must not silently hide findings.
+        const record = await readLegacyCheck(wallet.fingerprint);
+        if (active && request === revision) setLegacyFundsCount((record?.findings ?? []).filter(legacyFindingNeedsAttention).length);
+      }
+    };
+    void apply();
     const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && slot in changes) apply(changes[slot]?.newValue as LegacyCheckRecord | undefined);
+      if (area === 'local' && slots.some(slot => slot in changes)) void apply();
     };
     chrome.storage.onChanged.addListener(onChanged);
-    return () => chrome.storage.onChanged.removeListener(onChanged);
+    const timer = setInterval(() => void apply(), 60000);
+    return () => { active = false; clearInterval(timer); chrome.storage.onChanged.removeListener(onChanged); };
   }, [wallet.fingerprint]);
 
   // Sent public tips whose funding has buried past the per-asset

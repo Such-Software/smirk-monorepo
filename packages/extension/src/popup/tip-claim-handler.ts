@@ -65,7 +65,7 @@ import {
   chainProviders,
   isTipEnvelope,
   parseTipEnvelope,
-  buildDecoyRings,
+  fetchDecoyRings,
   decodeGrinVoucher,
   type GrinVoucher,
   openSecp256k1,
@@ -1097,7 +1097,7 @@ export async function sweepCryptonoteKeys(
   if (total <= feeAtomic) {
     return {
       ok: false,
-      error: `Sweep impossible: total ${total} ≤ fee ${feeAtomic}`,
+      error: 'This balance is too small to cover the network fee. No funds were moved.',
     };
   }
   const sweepAmount = total - feeAtomic;
@@ -1118,36 +1118,14 @@ export async function sweepCryptonoteKeys(
     }
   }
 
-  // Decoy fetch: ring-size minus 1 per input, plus one input's worth of slack.
-  // The pool can contain duplicates or the output being spent, both unusable in
-  // a ring; see buildDecoyRings. Same handling as the send path.
+  // The sweep uses the same bounded collision recovery as a normal send.
   const ringSize = asset === 'wow' ? 22 : 16;
-  const decoysPerInput = ringSize - 1;
-  const decoysNeeded = decoysPerInput * spendable.length;
-  const decoysResp = await chainProviders
-    .lws(asset)
-    .getRandomOutputs(decoysPerInput * (spendable.length + 1));
-  if (decoysResp.error || !decoysResp.data) {
-    return {
-      ok: false,
-      error: decoysResp.error ?? 'Failed to fetch decoys',
-    };
-  }
-  const decoyPool = decoysResp.data.outputs;
-  if (decoyPool.length < decoysNeeded) {
-    return {
-      ok: false,
-      error: `LWS returned ${decoyPool.length} decoys, expected ${decoysNeeded}`,
-    };
-  }
-  const ringsResult = buildDecoyRings(
-    decoyPool,
+  const ringsResult = await fetchDecoyRings(
+    (count) => chainProviders.lws(asset).getRandomOutputs(count),
     spendable.map((o) => o.global_index),
-    decoysPerInput,
+    ringSize - 1,
   );
-  if (!ringsResult.ok) {
-    return { ok: false, error: ringsResult.error };
-  }
+  if (!ringsResult.ok) return { ok: false, error: ringsResult.error };
   const rings = ringsResult.rings;
 
   const inputs = spendable.map((out, i) => ({
