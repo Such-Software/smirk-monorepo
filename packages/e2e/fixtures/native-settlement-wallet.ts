@@ -125,10 +125,10 @@ async function savedFileFlow(settlement:import('../../extension/src/popup/protoc
 }
 export async function run(input:{password:string;mode:PublicCase['mode'];relay:string}):Promise<PublicCase>{
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await measured('artifact-initialization',initializeFixture);
- const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');const {ensureSessionSecrets}=await import('../../extension/src/popup/session-signing');
+ const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
  const verifyPassword=walletKeystore.verifyPassword.bind(walletKeystore);walletKeystore.verifyPassword=(...args:Parameters<typeof verifyPassword>)=>measured('wallet-password-verify',()=>verifyPassword(...args));
  const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');
- phase='wallet';const lifetime=new AbortController(),creation=await measured('synthetic-wallet-create',()=>walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal)),wallet=walletKeystore.getUnlocked()!;await measured('wallet-session-signing',()=>ensureSessionSecrets(wallet));
+ phase='wallet';const lifetime=new AbortController(),creation=await measured('synthetic-wallet-create',()=>walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal)),wallet=walletKeystore.getUnlocked()!;check(wallet.sessionSecrets===undefined,'fresh_wallet_scoped_keys');
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
