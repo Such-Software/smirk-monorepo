@@ -6,9 +6,19 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+import {admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
+test('BiDi handshake admission remains exact relay, origin, method and WebSocket semantics',async()=>{
+ const origin='http://127.0.0.1:12345',headers={origin,'sec-fetch-mode':'websocket','sec-fetch-site':'same-origin','sec-websocket-version':'13','sec-websocket-key':Buffer.alloc(16).toString('base64')};
+ const request=(url=origin+'/relay',method='GET',fields=headers)=>({url:()=>url,method:()=>method,allHeaders:async()=>fields});
+ assert.equal(await allowedMakerRelayHandshake(request(),origin),true);
+ assert.equal(allowedRequest(origin+'/relay',origin),false,'Ordinary relay HTTP remains refused');
+ for(const url of [origin+'/relay?x=1',origin+'/relay#x',origin+'/other','http://127.0.0.1:12346/relay','https://external.invalid/relay'])assert.equal(await allowedMakerRelayHandshake(request(url),origin),false);
+ assert.equal(await allowedMakerRelayHandshake(request(undefined,'POST'),origin),false);
+ for(const name of Object.keys(headers)){const fields={...headers};delete fields[name];assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);}
+ for(const fields of [{...headers,origin:'http://127.0.0.1:12346'},{...headers,'sec-fetch-mode':'navigate'},{...headers,'sec-fetch-site':'cross-site'},{...headers,'sec-websocket-key':'invalid'}])assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);
+});
 test('admission module imports without installed build dependencies',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
  try{

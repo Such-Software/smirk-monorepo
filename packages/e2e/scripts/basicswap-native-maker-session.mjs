@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { cleanupDataProperty, chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
-import {prepareFirefoxNativeFocus} from './basicswap-native-firefox-focus.mjs';
+import {assertFirefoxFocusPlatform,prepareFirefoxNativeFocus} from './basicswap-native-firefox-focus.mjs';
 export { chromiumCleanupCause } from './basicswap-runner-diagnostics.mjs';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 import {validateExports} from '../../../scripts/basicswap-funded-leader-wasm.mjs';
@@ -368,6 +368,13 @@ export function allowedRequest(value, origin) {
     '/api/v1/wallet/lws/wow_watch','/api/v1/wallet/lws/wow_evidence','/api/v1/wallet/lws/random_outs','/api/v1/wallet/lws/submit_tx'].includes(url.pathname);
   }catch{return false;}
 }
+/** BiDi exposes the already admitted WebSocket's HTTP handshake to HTTP routing. */
+export async function allowedMakerRelayHandshake(request,origin){
+ if(!allowedRequest(origin+'/',origin)||request.url()!==origin+'/relay'||request.method()!=='GET')return false;
+ const headers=await request.allHeaders();
+ return headers.origin===origin&&headers['sec-fetch-mode']==='websocket'&&headers['sec-fetch-site']==='same-origin'
+  &&headers['sec-websocket-version']==='13'&&/^[A-Za-z0-9+/]{22}==$/.test(headers['sec-websocket-key']??'');
+}
 /** Resolve the fixture's existing private bindings before the closed fallback. */
 export function nativeMakerPrivateBindings(root) {
 return {name:'native-maker-private-bindings',setup(builder){
@@ -418,6 +425,7 @@ return {admitted,built,source,activation,readArtifacts,withProfile,bounded,chrom
 }
 export async function main(args=process.argv.slice(2),env=process.env) {
 const options=admit(args,env),q=options.out;
+if(options.browser==='firefox')assertFirefoxFocusPlatform();
 // Refuse existing output before loading build/browser dependencies. Never remove caller paths.
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
@@ -500,7 +508,7 @@ try{
    peers.push(await common.createPublicPeer(peerArtifacts,true));peers.push(await common.createPublicPeer(peerArtifacts,true));
    if(typeof context.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');
    await context.routeWebSocket(url=>url.href!==relay,route=>{blocked++;route.close();});
-   await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});
+   await context.route('**/*',async route=>{const request=route.request();if(allowedRequest(request.url(),origin)||options.browser==='firefox'&&await allowedMakerRelayHandshake(request,origin))return route.continue();blocked++;return route.abort();});
    const page=await context.newPage();activePage=page;page.on('pageerror',error=>{pageError=error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});
    const tracker=await common.installOwnerPhaseSink(page,options.browser,()=>{});
    await common.installContinuationPeer(page,origin,tracker,peers[0],options.browser);

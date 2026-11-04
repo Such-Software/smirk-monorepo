@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,symlink,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {FIREFOX_FOCUS_ARTIFACT,verifyFirefoxFocusArchive} from './basicswap-native-firefox-focus.mjs';
+import {FIREFOX_FOCUS_ARTIFACT,verifyFirefoxFocusArchive,assertFirefoxFocusPlatform} from './basicswap-native-firefox-focus.mjs';
+test('unsupported browser platforms refuse without touching artifacts or a browser',()=>{
+ assertFirefoxFocusPlatform('linux','x64');for(const [platform,arch]of[['darwin','x64'],['linux','arm64'],['win32','x64']])assert.throws(()=>assertFirefoxFocusPlatform(platform,arch));
+});
 test('physical-focus browser pin is an immutable official HTTPS artifact with a bounded archive',()=>{
  assert.ok(Object.isFrozen(FIREFOX_FOCUS_ARTIFACT));const url=new URL(FIREFOX_FOCUS_ARTIFACT.url);assert.equal(url.protocol,'https:');assert.equal(url.hostname,'archive.mozilla.org');assert.match(FIREFOX_FOCUS_ARTIFACT.sha512,/^[0-9a-f]{128}$/);assert.ok(FIREFOX_FOCUS_ARTIFACT.maximumBytes<128*1024*1024);
 });

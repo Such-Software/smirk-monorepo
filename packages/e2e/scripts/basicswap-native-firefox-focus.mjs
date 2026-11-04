@@ -12,13 +12,16 @@ export const FIREFOX_FOCUS_ARTIFACT=Object.freeze({
  sha512:'d81bb0b4334cd3e1add28102c8cad149d80a5441f96389a469f48d6268d53a8b2cf8582f1de946a44c9c088c526adbd006e1a8be1ac188ca43dfd15ae2d684c0',
  maximumBytes:100*1024*1024,
 });
+export function assertFirefoxFocusPlatform(platform=process.platform,arch=process.arch){
+ assert.equal(platform,FIREFOX_FOCUS_ARTIFACT.platform,'Physical Firefox qualification requires the pinned Linux artifact');assert.equal(arch,FIREFOX_FOCUS_ARTIFACT.arch);
+}
 export async function verifyFirefoxFocusArchive(path){
  const info=await lstat(path);assert.ok(info.isFile()&&!info.isSymbolicLink()&&info.uid===process.getuid()&&info.size>0&&info.size<=FIREFOX_FOCUS_ARTIFACT.maximumBytes,'Pinned Firefox archive ownership or bounds refused');
  const bytes=await readFile(path);assert.equal(bytes.length,info.size);assert.equal(createHash('sha512').update(bytes).digest('hex'),FIREFOX_FOCUS_ARTIFACT.sha512,'Pinned official Firefox archive digest refused');
  return info.size;
 }
 export async function prepareFirefoxNativeFocus(firefox,caseDirectory){
- assert.equal(process.platform,FIREFOX_FOCUS_ARTIFACT.platform,'Physical Firefox qualification requires the pinned Linux artifact');assert.equal(process.arch,FIREFOX_FOCUS_ARTIFACT.arch);
+ assertFirefoxFocusPlatform();
  const parent=await lstat(caseDirectory);assert.ok(parent.isDirectory()&&!parent.isSymbolicLink()&&parent.uid===process.getuid()&&(parent.mode&0o777)===0o700&&await realpath(caseDirectory)===caseDirectory,'Owned private Firefox artifact directory required');
  const directory=join(caseDirectory,'official-firefox');await mkdir(directory,{mode:0o700});const archive=join(directory,'firefox.tar.xz');
  await run('curl',['--fail','--silent','--show-error','--location','--proto','=https','--tlsv1.2','--max-time','120','--max-filesize',String(FIREFOX_FOCUS_ARTIFACT.maximumBytes),'--output',archive,FIREFOX_FOCUS_ARTIFACT.url],{timeout:125000,maxBuffer:8192});
