@@ -173,7 +173,7 @@ function firstFailure(state,error) {state.password='';if(!state.caught){state.ca
 function caseFailure(state,fallback,cleanup=[]) {
  const projection=state.caught?state.cause:{cause:fallback,entryCause:null};
  const error=new Refusal(projection.cause,state.caught,state.primary,cleanup);
- failures.get(error).entryCause=projection.entryCause;if(projection.recoveryDiagnostic)failures.get(error).recoveryDiagnostic=projection.recoveryDiagnostic;if(projection.fileDiagnostic)failures.get(error).fileDiagnostic=projection.fileDiagnostic;return error;
+ failures.get(error).entryCause=projection.entryCause??(['case-retirement','ready-complete'].includes(state.stage)||/^economic-(?:fund|retry-funding|publish-msg4|retry-msg4|observe-wow|release-msg5|retry-msg5|prepare-wow-sweep|wow-sweep|retry-wow-sweep|refund|retry-refund|refund-spend|retry-refund-spend)$/.test(state.stage??'')?state.stage:null);if(projection.recoveryDiagnostic)failures.get(error).recoveryDiagnostic=projection.recoveryDiagnostic;if(projection.fileDiagnostic)failures.get(error).fileDiagnostic=projection.fileDiagnostic;return error;
 }
 function unexpectedTerminal(state) { if(!state.closed)firstFailure(state,new Refusal('browser')); }
 async function verifyPrepared(saved) {
@@ -260,15 +260,19 @@ async function trustedAction(state,action) {
 }
 function closeCase(state) {
  if(state.closing)return state.closing;
+ if(!state.caught)state.stage='case-retirement';
  let yes,no;state.closing=new Promise((resolve,reject)=>{yes=resolve;no=reject;});state.closed=true;state.password='';state.archive?.fill(0);state.archive=undefined;
  clearTimeout(state.expiry);const cleanup=[];try{state.controller?.abort();}catch(error){cleanup.push(error);}const attempt=async work=>{try{return await work();}catch(error){cleanup.push(error);return undefined;}};
  state.actualRetirement=(async()=>{
   const retirements=[];const start=work=>{const terminal=own(state,work);retirements.push(terminal);};
   if(state.fileInteraction)start(()=>state.fileInteraction.close());
   if(state.recoveryOwner)start(()=>state.recoveryOwner.close());
-  if(state.page&&state.fixtureLoaded)start(()=>fixture(state.page,'close'));
-  if(state.page)start(()=>state.page.close());
-  if(state.browser?.isConnected())await attempt(()=>bounded(own(state,async()=>{const session=await state.browser.newBrowserCDPSession();try{await session.send('Browser.close');}finally{await session.detach();}}),2000,'retirement'));
+  // Retire page-owned wallet work before destroying its execution context.
+  // A stalled page still yields to bounded browser and process retirement.
+  if(state.page&&state.fixtureLoaded)await attempt(()=>bounded(own(state,()=>fixture(state.page,'close')),5000,'retirement'));
+  if(!state.browser&&state.page)start(()=>state.page.close());
+  // The browser owns its pages and shutdown CDP session. Close through that owner once.
+  if(state.browser?.isConnected())await attempt(()=>bounded(own(state,async()=>{const session=await state.browser.newBrowserCDPSession();await session.send('Browser.close');const until=performance.now()+2000;while(state.browser.isConnected()&&performance.now()<until)await delay(20);need(!state.browser.isConnected(),'retirement');}),2500,'retirement'));
   if(state.child){
    await Promise.race([state.childClosed,delay(2000)]);
    for(const signal of ['SIGTERM','SIGKILL']){
@@ -484,7 +488,7 @@ export async function continueFirstNativeLeaderReady(ref){
  if(state.closed||state.failed||state.caught||cleanup.length){
   closing??=closeCase(state);try{await closing;}catch(error){cleanup.push(error);}throw caseFailure(state,'entry',cleanup);
  }
- need(cases.get(ref)===state&&!state.closed&&!state.failed&&!state.controller.signal.aborted&&result,'canceled');state.readyCompleted=true;return result;
+ need(cases.get(ref)===state&&!state.closed&&!state.failed&&!state.controller.signal.aborted&&result,'canceled');state.readyCompleted=true;state.stage='ready-complete';return result;
 
 }
 
@@ -517,7 +521,7 @@ async function economicReceipt(state,action){
  await active(state,()=>writeNew(join(state.readyDirectory,'economic-'+String(sequence).padStart(4,'0')+'.json'),Buffer.from(JSON.stringify(receipt)+'\n')));return receipt;
 }
 async function trustedEconomicAction(state,action,transaction){
- need(Object.hasOwn(economicPrompts,action)&&!state.economicBusy,'arguments');state.economicBusy=true;
+ need(Object.hasOwn(economicPrompts,action)&&!state.economicBusy,'arguments');state.economicBusy=true;state.stage='economic-'+action;
  try{
   await active(state,()=>verifyPrepared(state.saved));
   const selected={action,...(transaction===undefined?{}:{transaction})};

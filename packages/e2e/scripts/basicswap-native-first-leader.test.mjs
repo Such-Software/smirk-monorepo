@@ -1,3 +1,4 @@
+import './basicswap-native-first-leader-retirement.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, mkdtemp, mkdir, writeFile, rm, lstat } from 'node:fs/promises';
