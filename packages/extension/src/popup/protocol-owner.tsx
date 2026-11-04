@@ -1995,6 +1995,8 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
           if(fundingActions.get(original)!==action||backupFile!==file||verifiedBackup!==verified)return fail('capability');
         },assertCurrent:()=>{action!.assertContext();assertBackupMetadataUnchanged(action!.metadata,native.metadata());action!.assertContext();}};
         if(fundingActions.has(original))return fail('busy');fundingActions.set(original,action);action.assertCurrent();
+        // Fresh full unlocks with no session cache still need scoped LTC signer keys.
+        await ensureSessionSecrets(original.wallet);action.assertCurrent();
         await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
         const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
         if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
