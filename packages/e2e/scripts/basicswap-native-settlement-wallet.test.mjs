@@ -1,10 +1,11 @@
 import test from 'node:test';
+import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
@@ -47,12 +48,16 @@ test('existing output is refused before artifact reads or browser startup withou
 
 test('settlement qualification changes only the closed initializer and binds exact loopback source artifacts', async()=>{
  const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
- const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin:'http://127.0.0.1:39572',clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
- const result=activateSettlementQualification(source,configuration),{start,end}=result.provenance.initializer,replacement='Object.freeze('+JSON.stringify(configuration)+')';
+ const server=createServer(),origin=await listenSettlementLoopback(server);try{
+ const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
+ const result=activateSettlementQualification(source,configuration,server),{start,end}=result.provenance.initializer,replacement='Object.freeze('+JSON.stringify(configuration)+')';
  assert.equal(result.source.slice(0,start)+source.slice(start,end)+result.source.slice(start+replacement.length),source);
  assert.equal(result.provenance.syntheticOnly,true);assert.deepEqual(result.provenance.configuration,configuration);
- for(const update of [{purpose:'synthetic-native-leader-postsign'},{origin:'http://127.0.0.1:39573'},{origin:'https://external.invalid'},{walletWasmDigest32:''},{extra:true}])assert.throws(()=>activateSettlementQualification(source,{...configuration,...update}));
- assert.throws(()=>activateSettlementQualification(result.source,configuration));
+ for(const update of [{purpose:'synthetic-native-leader-postsign'},{origin:'http://127.0.0.1:1'},{origin:'https://external.invalid'},{walletWasmDigest32:''},{extra:true}])assert.throws(()=>activateSettlementQualification(source,{...configuration,...update},server));
+ assert.throws(()=>activateSettlementQualification(result.source,configuration,server));
+ assert.throws(()=>activateSettlementQualification(source,configuration,createServer()));
+ }finally{await new Promise(resolve=>server.close(resolve));}
+ assert.throws(()=>settlementQualificationOrigin(server));
 });
 
 test('an early owned-operation refusal survives approval polling without a missing-control timeout',async()=>{
@@ -70,4 +75,15 @@ test('phase diagnostics project only fixed operation names and bounded numeric t
 });
 test('saved-file preparation uses the original case deadline without adding a shorter or renewable budget',()=>{
  const deadline=180000;assert.equal(remainingCaseTime(deadline,120000),60000);assert.equal(remainingCaseTime(deadline,170000),10000);assert.throws(()=>remainingCaseTime(deadline,180000));assert.throws(()=>remainingCaseTime(deadline,180001));
+});
+
+test('concurrent actual loopback owners retain distinct OS ports and exact route isolation',async()=>{
+ const first=createServer(),second=createServer();
+ try{const [a,b]=await Promise.all([listenSettlementLoopback(first),listenSettlementLoopback(second)]);assert.notEqual(a,b);assert.equal(settlementQualificationOrigin(first),a);assert.equal(settlementQualificationOrigin(second),b);assert.equal(allowedRequest(a+'/',a),true);assert.equal(allowedRequest(b+'/',a),false);await assert.rejects(listenSettlementLoopback(first));}
+ finally{await Promise.all([first,second].map(server=>new Promise(resolve=>server.close(resolve))));}
+});
+test('listener failures reject before qualification instead of emitting an unhandled error',async()=>{
+ const retained=createServer(),failed=createServer();
+ try{await listenSettlementLoopback(retained);const listen=failed.listen.bind(failed);failed.listen=()=>listen(retained.address().port,'127.0.0.1');await assert.rejects(listenSettlementLoopback(failed),error=>error.code==='EADDRINUSE');assert.throws(()=>settlementQualificationOrigin(failed));assert.equal(retained.listening,true);}
+ finally{await new Promise(resolve=>retained.close(resolve));}
 });

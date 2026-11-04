@@ -9,7 +9,16 @@ import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export const CASES = Object.freeze(['ready-only','funding-unknown','complete-sweep','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-funding-headers','late-funding-body','late-acquisition','late-wrapper-expiry','stale-preflight-funding']);
-const QUALIFICATION_ORIGIN='http://127.0.0.1:39572';
+const qualificationServers=new WeakSet();
+/** The OS allocates the port while the actual loopback listener retains it. */
+export async function listenSettlementLoopback(server){
+ assert.equal(server.listening,false);
+ await new Promise((resolve,reject)=>{const failed=error=>{server.off('listening',listening);reject(error);};const listening=()=>{server.off('error',failed);resolve();};server.once('error',failed);server.once('listening',listening);server.listen(0,'127.0.0.1');});
+ qualificationServers.add(server);return settlementQualificationOrigin(server);
+}
+export function settlementQualificationOrigin(server){
+ assert.ok(qualificationServers.has(server)&&server.listening);const address=server.address();assert.equal(address?.address,'127.0.0.1');assert.ok(Number.isInteger(address.port)&&address.port>0&&address.port<=65535);return 'http://127.0.0.1:'+address.port;
+}
 export function publicSettlementTiming(text){
  if(typeof text!=='string'||!text.startsWith('smirk-settlement-timing:')||text.length>256)return;
  try{const value=JSON.parse(text.slice('smirk-settlement-timing:'.length));if(!value||Object.keys(value).sort().join(',')!=='edge,monotonicMs,operation'||!['artifact-initialization','synthetic-wallet-create','wallet-session-signing','native-ready-protocol','wallet-password-verify','native-connect','native-bid','native-public-inspection','native-leader-prepare','native-leader-materialize','native-ready-prepare'].includes(value.operation)||!['begin','end'].includes(value.edge)||!Number.isSafeInteger(value.monotonicMs)||value.monotonicMs<0)return;
@@ -24,8 +33,8 @@ export function admit(args, env=process.env) {
   return Object.freeze({pkg:args[1],walletPkg:args[3],out:args[5],browser:args[7],admission:args[9],admissionSha:args[11]});
 }
 /** Replace only this named default-closed qualification initializer in the disposable bundle. */
-export function activateSettlementQualification(source,configuration){
- assert.equal(configuration.purpose,'synthetic-native-settlement-wallet');assert.equal(configuration.origin,QUALIFICATION_ORIGIN);assert.equal(configuration.schema,1);
+export function activateSettlementQualification(source,configuration,server){
+ assert.equal(configuration.purpose,'synthetic-native-settlement-wallet');assert.equal(configuration.origin,settlementQualificationOrigin(server));assert.equal(configuration.schema,1);
  assert.deepEqual(Object.keys(configuration).sort(),['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].sort());
  assert.match(configuration.clientSourceCommit40,/^[0-9a-f]{40}$/);for(const key of ['nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'])assert.match(configuration[key],/^[0-9a-f]{64}$/);
  const require=createRequire(import.meta.url),ts=require('typescript'),tree=ts.createSourceFile('qualification.ts',source,ts.ScriptTarget.Latest,true),nodes=[];
@@ -34,8 +43,8 @@ export function activateSettlementQualification(source,configuration){
  return {source:projected,provenance:{syntheticOnly:true,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
 }
 /** Real browser download and exact saved-file reopen; no plaintext or injected readback. */
-async function settlementSavedFileInteraction(page,context,directory,progress,deadline){
- const note=phase=>progress(phase);assert.equal(page.context(),context);assert.equal(page.url(),QUALIFICATION_ORIGIN+'/');
+async function settlementSavedFileInteraction(page,context,directory,progress,deadline,origin){
+ const note=phase=>progress(phase);assert.equal(page.context(),context);assert.equal(page.url(),origin+'/');
  // Preparation and the file waiter share the same original case deadline.
  note('await-save');await page.getByTestId('settlement-file-save').waitFor({timeout:remainingCaseTime(deadline)});
  const downloaded=page.waitForEvent('download');await page.getByTestId('settlement-file-save').click();const download=await downloaded;
@@ -70,9 +79,11 @@ const options=admit(args,env),root=canonicalRoot,q=options.out,pkg=options.pkg,w
 // The caller must provide a new leaf. No existing path is overwritten or removed.
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
+const {withProfile,bounded}=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-storage.mjs'));
+const server=createServer(),origin=await listenSettlementLoopback(server),relay=origin.replace('http:','ws:')+'/relay';
+try{
 const require=createRequire(root+'/package.json');const {chromium,firefox}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer');
 const common=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-owner.mjs'));
-const {withProfile,bounded}=await import(pathToFileURL(root+'/packages/e2e/scripts/basicswap-protocol-storage.mjs'));
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const admitted=await common.artifacts(pkg,walletPkg);
 const {tsImport}=require('tsx/esm/api');const {readNativeProductAdmission}=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
@@ -81,9 +92,9 @@ const qualification=JSON.parse(await readFile(JSON.parse(await readFile(options.
 const fixtureRow=qualification.artifacts?.find(row=>row.mode==='fixture');
 for(const [name,bytes]of [['swap_core.js',admitted.js],['swap_core_bg.wasm',admitted.wasm]])assert.ok(fixtureRow?.files?.some(row=>row.path===join(pkg,name)&&row.sha256===hash(bytes)&&row.bytes===bytes.length),'Fixture must belong to admitted native build');
 const clientSourceCommit40=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',timeout:5000}).trim();assert.match(clientSourceCommit40,/^[0-9a-f]{40}$/);
-const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin:QUALIFICATION_ORIGIN,clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)};
+const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)};
 const qualificationPath=join(root,'packages/core/src/internal/native-leader-funding-qualification.ts'),qualificationSource=await readFile(qualificationPath,'utf8');
-const activation=activateSettlementQualification(qualificationSource,configuration);
+const activation=activateSettlementQualification(qualificationSource,configuration,server);
 const exports=WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name);
 admitExports(exports);
 
@@ -111,7 +122,7 @@ await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,s
 await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
 let state;const reset=()=>{state={fundingUnknown:false,refundUnknown:false,fundingPosts:0,refundPosts:0,watchPosts:0,wowPosts:0,capabilitiesReads:0,ltcReads:0,relayConnections:0,events:[],headers:new Map(),wireDigests:[],fundingWire:undefined,ltc:undefined};};reset();
 const send=(res,status,value)=>{const bytes=typeof value==='string'?value:JSON.stringify(value);res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json','Cache-Control':'no-store'});res.end(bytes);};
-const server=createServer(async(req,res)=>{try{
+server.on('request',async(req,res)=>{try{
  const path=req.url;
  if(req.method==='GET'&&path==='/'){res.writeHead(200,{'Content-Type':'text/html','Content-Security-Policy':`default-src 'none';script-src 'self' 'wasm-unsafe-eval';style-src 'unsafe-inline';connect-src 'self' ws://127.0.0.1:${server.address().port}`});res.end('<script type="module" src="/fixture.js"></script>');return;}
  if(req.method==='GET'&&path==='/fixture.js'){res.writeHead(200,{'Content-Type':'text/javascript','Cache-Control':'no-store'});res.end(built.outputFiles[0].contents);return;}
@@ -144,7 +155,7 @@ const server=createServer(async(req,res)=>{try{
  }catch{send(res,400,{error:'Closed fixture request refused'});}});
 const ws=new WebSocketServer({server,path:'/relay',maxPayload:72*1024+256});
 ws.on('connection',socket=>{state.relayConnections++;socket.on('message',data=>{try{const frame=JSON.parse(data.toString());if(frame[0]!=='EVENT'||frame[1]?.kind!==4859||!frame[1]?.tags?.some(t=>t[0]==='t'&&t[1]==='bsx')){socket.close();return;}const wire=data.toString();assert.ok(wire.startsWith('[\"EVENT\",')&&wire.endsWith(']'));state.events.push(wire.slice(9,-1));socket.send(JSON.stringify(['OK',frame[1].id,true,'']));}catch{socket.close();}});});
-await bounded(new Promise(resolve=>server.listen(Number(new URL(QUALIFICATION_ORIGIN).port),'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
+assert.equal(settlementQualificationOrigin(server),origin);
 const results=[];
 try{
  for(const mode of CASES){
@@ -158,7 +169,7 @@ try{
     page.on('console',message=>{const timing=publicSettlementTiming(message.text());if(timing)console.log(JSON.stringify({diagnostic:'settlement-phase',mode,...timing}));});
     const deadline=performance.now()+180000,running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
     let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',remainingCaseTime(deadline));
-    else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;},deadline)]).then(([value])=>value),'genuine saved-file funded create',remainingCaseTime(deadline));}
+    else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;},deadline,origin)]).then(([value])=>value),'genuine saved-file funded create',remainingCaseTime(deadline));}
     assert.equal(expected.schema,1);assert.match(expected.id,/^[0-9a-f]{64}$/);assert.equal(expected.mode,mode);
     let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
     assert.equal(blocked,0);return{ok:true,mode,platform:process.platform,engine:'headless ephemeral '+options.browser,node:process.version,browser,actualWalletKeystore:true,actualChromeLocalStorage:true,actualIndexedDB:true,actualNativeReadyCapsule:true,actualRootController:true,loopbackOnly:true,blocked,properties:[...expected.properties,...reopened],fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,wowPosts:state.wowPosts,elapsedMonotonicMs:Math.floor(performance.now()-started)};
@@ -171,7 +182,8 @@ try{
  native.check();
  for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await common.artifacts(pkg,walletPkg)).manifest,admitted.manifest);
  await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results,limits:['Fundless synthetic selected-node chain sources only','Synthetic counterparty runs in an owned Node worker; browser follower performance is not qualified','Headless source fixture only; packaged/signed/mainnet outcomes are not qualified','No activation or publication']},null,2)+'\n');
-}finally{for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}
+}finally{for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);}
+}finally{server.closeAllConnections();await bounded(new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve())),'HTTP cleanup',5000);}
 
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();
