@@ -26,7 +26,7 @@ import { assertFirstMakerConstraints, assertFirstMakerFundingCaps, makerWowTip, 
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { api, chainProviders, ChromeLocalStorage, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { api, chainProviders, ChromeLocalStorage, readBackendConfig, BACKEND_CONFIG_KEY, createLtcSpendPlan, estimateP2wpkhVsize, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
@@ -1510,7 +1510,8 @@ async function selectLeaderTemplate(s:Session,p:OwnedJournalProposal,lease:LtcSp
   const selected:LeaderInput[]=[];let total=0n,fee=0n,change=0n;
   for(const input of candidates){
     selected.push(Object.freeze({txid:input.txid,vout:input.vout,sequence:0xfffffffd,value:String(input.value)}));total+=BigInt(input.value);if(total>MONEY)return fail('arguments');
-    fee=(BigInt(10+selected.length*68+43+31)*rate+999n)/1000n;
+    // Include SegWit marker/flag, worst-case witnesses and CompactSize counts.
+    fee=(BigInt(estimateP2wpkhVsize(selected.length,[43,31]))*rate+999n)/1000n;
     if(total>=amount+fee){change=total-amount-fee;if(change<546n){change=0n;fee=total-amount;}break;}
   }
   if(selected.length===0||total<amount+fee)return fail('arguments');
