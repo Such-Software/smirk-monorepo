@@ -20,15 +20,17 @@ test('BiDi handshake admission remains exact relay, origin, method and WebSocket
  for(const name of Object.keys(headers)){const fields={...headers};delete fields[name];assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);}
  for(const fields of [{...headers,origin:'http://127.0.0.1:12346'},{...headers,'sec-fetch-mode':'navigate'},{...headers,'sec-fetch-site':'cross-site'},{...headers,'sec-websocket-key':'invalid'}])assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);
 });
-test('admission module imports without installed build dependencies',async()=>{
+test('admission and clock-boundary guards run without installed build dependencies',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
  try{
-  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs']){
+  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/fixtures/native-maker-session.ts']){
    const target=join(root,file);await mkdir(join(target,'..'),{recursive:true});
    await writeFile(target,await readFile(new URL('../../../'+file,import.meta.url)));
   }
   const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
   assert.equal(result.status,0,result.stderr);
+  const guards=spawnSync(process.execPath,['--test','--test-name-pattern=maker proposal|maker diagnostics','packages/e2e/scripts/basicswap-native-maker-session.test.mjs'],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  assert.equal(guards.status,0,guards.stdout+guards.stderr);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 test('all artifact roles and exactly one supported browser must be explicit',()=>{
@@ -170,14 +172,14 @@ test('saved-file helper requires its own fresh private artifact leaf and preserv
 // Execute the actual fixture's pure proposal declaration without loading wallet
 // modules or granting a Node test access to browser custody.
 test('maker proposal preserves full validity after approval crosses a second with bounded slack',async()=>{
- const ts=await import('typescript'),text=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8');
- const source=ts.createSourceFile('fixture.ts',text,ts.ScriptTarget.Latest,true);
- const statement=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(row=>row.name.getText(source)==='makerSessionProposal'));
- assert.ok(statement,'Actual maker proposal declaration must be present');
- const code=ts.transpileModule(statement.getText(source),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
- const exports={};runInNewContext(code,{exports});
+ const text=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8');
+ // This isolated declaration is plain JavaScript. Execute it with Node alone,
+ // since this owning guard runs before any workspace packages are installed.
+ const declaration=text.match(/^export const makerSessionProposal=([^;\n]+);$/m);
+ assert.ok(declaration,'Actual pure maker proposal declaration must be present');
+ const proposalFor=runInNewContext('('+declaration[1]+')',Object.create(null),{timeout:1000});
  for(const proposedAt of [1793753999,1793754000,1793754001]){
-  const proposal=exports.makerSessionProposal(proposedAt),validity=Number(proposal.time_valid),deadline=Number(proposal.deadline),slack=deadline-proposedAt-validity;
+  const proposal=proposalFor(proposedAt),validity=Number(proposal.time_valid),deadline=Number(proposal.deadline),slack=deadline-proposedAt-validity;
   assert.equal(validity,172800,'Keep the original full offer lifetime');
   assert.ok(slack>=60&&slack<=300,'Approval slack must remain bounded');
   for(const delay of [1,2,30,60])assert.ok(proposedAt+delay+validity<=deadline,'Delayed creation still satisfies the native sent + validity guard');
