@@ -14,6 +14,13 @@ export async function nativeWalletBundle(root, options) {
   return build({ ...options, plugins: [...(options.plugins ?? []), await closedModule(root)] });
 }
 
+export async function wasmCodecBundle(root) {
+  return nativeWalletBundle(root, {
+    entryPoints: [join(root, 'packages/e2e/fixtures/basicswap-wasm.ts')],
+    bundle: true, write: false, format: 'iife', globalName: 'wasmFixture', platform: 'browser', metafile: true,
+  });
+}
+
 export async function protocolStorageBundles(root) {
   const bundles = new Map(), plugin = await closedModule(root);
   for (const [url, file, format, globalName] of [

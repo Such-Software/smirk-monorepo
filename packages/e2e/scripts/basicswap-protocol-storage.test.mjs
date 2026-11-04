@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { build } from 'esbuild';
-import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions, nativeWalletBundle } from './basicswap-browser-builders.mjs';
+import { protocolStorageBundles, runtimeBundles, protocolVaultBuildOptions, nativeWalletBundle, wasmCodecBundle } from './basicswap-browser-builders.mjs';
 import { nativeSettlementPrivateBindings } from './basicswap-native-settlement-wallet.mjs';
 import { nativeMakerPrivateBindings } from './basicswap-native-maker-session.mjs';
 import { admit, allowedRequest, bounded, withProfile } from './basicswap-protocol-storage.mjs';
@@ -79,6 +79,15 @@ test('actual protocol storage bundles retain the closed app loader and worker', 
   const bundles = await protocolStorageBundles(root);
   assertClosedNativeBinding(bundles.get('/fixture.js'));
   assert.ok(bundles.get('/worker.js').outputFiles[0].contents.byteLength > 0);
+});
+
+test('actual WASM codec fixture bundles Core with closed app bindings and no external private imports', async () => {
+  const result = await wasmCodecBundle(root);
+  assertClosedNativeBinding(result);
+  const inputs = Object.keys(result.metafile.inputs);
+  for (const file of ['basicswap-wasm.ts', 'swaps/basicswap/session.ts', 'swaps/basicswap/protocol-bridge-host.ts'])
+    assert.ok(inputs.some(path => path.endsWith('/' + file)), file);
+  assert.ok(result.outputFiles[0].contents.byteLength > 0);
 });
 
 test('actual runtime bundles retain the closed app loader and worker', async () => {

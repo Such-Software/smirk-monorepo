@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { build } from 'esbuild';
+import { wasmCodecBundle } from './basicswap-browser-builders.mjs';
 import { chromium, firefox } from '@playwright/test';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -21,8 +21,7 @@ const engines = values.browsers.split(',');
 if (!engines.length || engines.some((name) => !['chromium', 'firefox'].includes(name))) throw new Error('Unsupported browser selection.');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const NOW = 1_800_000_000;
-const { outputFiles } = await build({ entryPoints: [join(root, 'packages/e2e/fixtures/basicswap-wasm.ts')],
-  bundle: true, write: false, format: 'iife', globalName: 'wasmFixture', platform: 'browser' });
+const { outputFiles } = await wasmCodecBundle(root);
 const files = new Map([
   ['/fixture.js', [outputFiles[0].contents, 'text/javascript']],
   ['/swap_core.js', [await readFile(join(values.pkg, 'swap_core.js')), 'text/javascript']],
