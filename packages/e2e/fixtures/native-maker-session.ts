@@ -19,7 +19,8 @@ async function approved<T>(work:Promise<T>,password:string,controls:string|reado
  }
  return work;
 }
-const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+172800)});
+// Five minutes cover approval and local preparation without changing offer validity.
+export const makerSessionProposal=(now=Math.floor(Date.now()/1000))=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(now+172800+300)});
 async function published():Promise<Uint8Array[]>{const events=await request('/fixture/events');check(Array.isArray(events),'fixture_event_shape');return (events as string[]).map(value=>{check(typeof value==='string'&&value.length<=72*1024,'fixture_event_bound');return new TextEncoder().encode(value);});}
 async function inject(wires:readonly Uint8Array[]):Promise<void>{await request('/fixture/incoming',{events:wires.map(wire=>new TextDecoder('utf-8',{fatal:true}).decode(wire))});}
 function memoryChrome(){
@@ -86,7 +87,7 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
  const sameOriginalActor=(initializations:number,preparations:number)=>{sameWallet();check(nativeInitializations===initializations&&nativeOfferPreparations===preparations&&nativeFrees===0,'foreground_original_actor_replaced');};
  const cancelInitialFactory=async(stage:'terms'|'password')=>{
   phase=`factory_cancel_${stage}`;const signal=new AbortController();let refused=false,exposed=false;
-  const starting=createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery(),signal.signal).then(async value=>{exposed=true;await value.close();},()=>{refused=true;});
+  const starting=createNativeMaker(makerSessionProposal(),[input.relay],counterparty.owned_messaging_discovery(),signal.signal).then(async value=>{exposed=true;await value.close();},()=>{refused=true;});
   await wait(()=>!!document.querySelector('[data-testid="protocol-owner-confirm"]'),'factory_terms_missing');
   if(stage==='password'){await button('protocol-owner-confirm');await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'factory_password_missing');}
   signal.abort();await wait(()=>refused||exposed,'factory_cancel_not_settled');await starting;
@@ -137,7 +138,10 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
   await cancelInitialFactory('terms');await cancelInitialFactory('password');properties.push('Actual initial factory AbortSignal cancellation at real terms and password prompts exposed no native initialization or offer preparation, left the same wallet/generation, and removed the prompts.');
   for(let trade=0;trade<2;trade++){
    phase=`trade_${trade}_factory`;await request('/fixture/inventory',{trade});
-   maker=await approved(createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
+   const proposedAt=Math.floor(Date.now()/1000);
+   maker=await approved(createNativeMaker(makerSessionProposal(proposedAt),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
+   // Offer creation must survive approval crossing a wall-clock second.
+   await wait(()=>Math.floor(Date.now()/1000)>proposedAt,'offer_clock_boundary_missing');
    phase=`trade_${trade}_offer`;await approved(maker.prepareOffer(),input.password,'protocol-messaging-confirm');
    const before=(await published()).length;await approved(maker.publish('offer'),input.password);const offer=(await published())[before]!;check(offer,'offer_not_published');
    const firstDigest=bytesToHex(sha256(offer));await approved(maker.publish('offer'),input.password);check(bytesToHex(sha256((await published())[before+1]!))===firstDigest,'offer_retry_changed');
@@ -167,12 +171,13 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    const catalog=await captureNativeRecoveryCatalog(wallet);try{const page=await catalog.list(null,32);check(page.entries.filter(row=>row.phase==='Ready').length>=trade+1,'retained_catalog_missing');}finally{await catalog.close();}
    const store=new SettlementStore(wallet,await walletKeystore.captureSettlementCodec(wallet));try{const summary=await store.readRecoverySummaries();check(summary.state==='ready'&&summary.summaries.filter(row=>row.phase==='Ready').length>=trade+1,'retained_store_missing');}finally{await store.close();}
   }
+  properties.push('Both original makers prepared and published their full-validity offers after a deliberate wall-clock second crossing; the native approval deadline guard remained active.');
   properties.push('Two actual shipping-product WASM actors published exact native-issued OFFER/ACK/ACCEPT through real loopback WebSockets with fresh password approvals; retry preserved exact OFFER bytes.');
   properties.push('Second trade used disjoint additional synthetic inputs, opened authenticated nonempty existing catalog/store without enrollment or ledger erasure, and retained both Ready records.');
-  phase='backend_aba';maker=await approved(createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
+  phase='backend_aba';maker=await approved(createNativeMaker(makerSessionProposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
   api.setBaseUrl(location.origin+'/different-api');api.setBaseUrl(config.url);let refused=false;try{await maker.prepareOffer();}catch{refused=true;}check(refused,'backend_aba_revived');await maker.close();maker=undefined;
   properties.push('Actual API A-B-A generation refused the same original actor before a new producer.');
-  phase='delayed_physical_close';maker=await approved(createNativeMaker(proposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
+  phase='delayed_physical_close';maker=await approved(createNativeMaker(makerSessionProposal(),[input.relay],counterparty.owned_messaging_discovery()),input.password,'protocol-owner-confirm');
   await approved(maker.prepareOffer(),input.password,'protocol-messaging-confirm');await approved(maker.publish('offer'),input.password);maker.listen();await request('/fixture/await-listener');
   await request('/fixture/pause-close');const beforeFree=nativeFrees;let closed=false;walletKeystore.lock();const closing=maker.close().then(()=>{closed=true;});
   await new Promise(resolve=>setTimeout(resolve,100));check(!closed&&nativeFrees===beforeFree,'physical_close_not_joined');await request('/fixture/release-close');await closing;maker=undefined;

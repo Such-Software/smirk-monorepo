@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,readFile,rm,readdir,mkdir} from 'node:fs/promises';
 import {spawnSync} from 'node:child_process';
@@ -6,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+import {makerCoordinatorDiagnostic,admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
 test('BiDi handshake admission remains exact relay, origin, method and WebSocket semantics',async()=>{
@@ -164,4 +165,32 @@ test('saved-file helper requires its own fresh private artifact leaf and preserv
   await assert.rejects(withReadyBackupSavedFileFocus({executablePath(){throw Error('must not run');}},out,()=>{}),error=>error.code==='EEXIST');
   await assert.rejects(withChromiumNativeFocus({},()=>{},undefined,{}));
  }finally{await rm(out,{recursive:true,force:true});}
+});
+
+// Execute the actual fixture's pure proposal declaration without loading wallet
+// modules or granting a Node test access to browser custody.
+test('maker proposal preserves full validity after approval crosses a second with bounded slack',async()=>{
+ const ts=await import('typescript'),text=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8');
+ const source=ts.createSourceFile('fixture.ts',text,ts.ScriptTarget.Latest,true);
+ const statement=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(row=>row.name.getText(source)==='makerSessionProposal'));
+ assert.ok(statement,'Actual maker proposal declaration must be present');
+ const code=ts.transpileModule(statement.getText(source),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ const exports={};runInNewContext(code,{exports});
+ for(const proposedAt of [1793753999,1793754000,1793754001]){
+  const proposal=exports.makerSessionProposal(proposedAt),validity=Number(proposal.time_valid),deadline=Number(proposal.deadline),slack=deadline-proposedAt-validity;
+  assert.equal(validity,172800,'Keep the original full offer lifetime');
+  assert.ok(slack>=60&&slack<=300,'Approval slack must remain bounded');
+  for(const delay of [1,2,30,60])assert.ok(proposedAt+delay+validity<=deadline,'Delayed creation still satisfies the native sent + validity guard');
+  assert.ok(proposedAt+slack+1+validity>deadline,'The same native guard still refuses beyond the bounded allowance');
+  assert.equal(proposal.amount_from,'101000');assert.equal(proposal.amount_to,'50000000000');assert.equal(proposal.lock_value,'172800');
+ }
+});
+test('maker diagnostics retain only closed coordinator fields without inspecting payloads or getters',()=>{
+ assert.deepEqual(makerCoordinatorDiagnostic({detail:{sourceCause:'storage',storageKind:'Refused'}}),{sourceCause:'storage',storageKind:'Refused'});
+ const secret=randomUUID(),hostile={detail:{sourceCause:secret,storageKind:secret},message:secret,stack:secret};
+ assert.deepEqual(makerCoordinatorDiagnostic(hostile),{sourceCause:null,storageKind:null});assert.ok(!JSON.stringify(makerCoordinatorDiagnostic(hostile)).includes(secret));
+ let reads=0;const getter={};Object.defineProperty(getter,'detail',{get(){reads++;throw Error(secret);}});
+ assert.deepEqual(makerCoordinatorDiagnostic(getter),{sourceCause:null,storageKind:null});
+ const detail={};for(const name of ['sourceCause','storageKind'])Object.defineProperty(detail,name,{get(){reads++;throw Error(secret);}});
+ assert.deepEqual(makerCoordinatorDiagnostic({detail}),{sourceCause:null,storageKind:null});assert.equal(reads,0);
 });
