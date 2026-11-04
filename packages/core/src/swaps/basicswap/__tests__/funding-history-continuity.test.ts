@@ -6,27 +6,19 @@ import ts from 'typescript';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../../state/session-state';
-import { nativeRecoveryEnvelopeDigest, validateRecoveryDescriptor, validateRecoveryEnvelope, MAX_RECOVERY_ENTRIES } from '../protocol-recovery';
+import { nativeRecoveryEnvelopeDigest, validateRecoveryDescriptor } from '../protocol-recovery';
 import { settlementDescriptor } from './backup-selection-fixtures';
-import { settlementCaseId, settlementEnvelopeDigest, settlementHash, validateSettlementDescriptor,
-  validateSettlementEnvelope, MAX_SETTLEMENT_CASES } from '../settlement-record';
+import { settlementCaseId, settlementEnvelopeDigest, validateSettlementDescriptor } from '../settlement-record';
 
-/** Actual selected-history and continuity functions with inert custody, never a genuine host. */
+/** Actual shipping continuity functions with inert custody, never a genuine host. Historical admission stays closed. */
 function functions(file:string,names:string[],bindings:Record<string,unknown>) {
  const tree=ts.createSourceFile(file,readFileSync(new URL('../'+file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
  const bodies=names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node,name);return node.getText(tree).replace(/^export\s+/,'');});
  const code=ts.transpileModule(bodies.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  return new Function(...Object.keys(bindings),code+'\nreturn {'+names.join(',')+'};')(...Object.values(bindings));
 }
-function method(file:string,className:string,name:string,bindings:Record<string,unknown>) {
- const tree=ts.createSourceFile(file,readFileSync(new URL('../'+file,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
- const owner=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text===className);assert(owner&&ts.isClassDeclaration(owner));
- const node=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(tree)===name);assert(node);
- const code=ts.transpileModule('class Extracted {'+node.getText(tree)+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- return new Function(...Object.keys(bindings),code+';return Extracted.prototype.'+name)(...Object.values(bindings));
-}
 const h=(n:number)=>n.toString(16).padStart(64,'0'),fail=(cause='continuity')=>{throw new Error(cause);};
-function model(historyCount=4) {
+function model(historyCount=0) {
  const namespace=h(80),fingerprint=h(81),genesis=h(82),descriptorJson=settlementDescriptor(2,h(7));
  const selected=validateSettlementDescriptor(descriptorJson),id=settlementCaseId(namespace,descriptorJson),decoded=new Map<string,any>();
  const codec={namespace,seal(value:any){const {schema,kind,id,namespace,genesis,revision}=value;const header={schema,kind,id,namespace,genesis,revision};
@@ -42,43 +34,40 @@ function model(historyCount=4) {
  const makeIndex=(revision:number)=>codec.seal({schema:1,kind:'index',id:'index',namespace,genesis,revision,entries:cases.map(row=>({id:row.id,envelopeDigest32:settlementEnvelopeDigest(row),byteLength:row.ciphertext.length}))});
  const rows={anchor:envelope('anchor','anchor',1),index:makeIndex(16),cases};
  const store:any={codec,backupSelections:new Map(),current(){},snapshotCiphertextsForBackup:async()=>structuredClone(rows),readCase:async(id:string)=>records.get(id)??fail('missing history')};
- store.snapshotSelectedCiphertextsForBackup=method('settlement-store.ts','SettlementStore','snapshotSelectedCiphertextsForBackup',{settlementHash,settlementEnvelopeDigest,settlementFail:fail,MAX_SETTLEMENT_CASES,validateSettlementEnvelope}).bind(store);
  const wallet={fingerprint},review={case32:h(90),walletFingerprint:fingerprint,sameSourceSuccessor:true,existingSettlementStore:true,historicalReadyBackupCases:histories};
- const select=functions('settlement-backup-selection.ts',['selectReviewedLeaderSettlementSnapshot','selectSettlementRows','reviewedHistory','storeNamespace'],{firstNativeUnsignedRetirementAdmission:historyCount?review:null,currentFirstNativeLeaderAdmission:()=>({case32:review.case32,walletFingerprint:fingerprint}),backupFail:fail,validateSettlementDescriptor,settlementCaseId,settlementEnvelopeDigest});
  const serializeBackupEnvelope=(value:any)=>({schema:1,kind:value.kind,namespace:value.namespace,genesis:value.genesis,id:value.id,revision:value.revision,ciphertextHex:bytesToHex(value.ciphertext)});
  const state:any={id,wallet,descriptorJson,store},saved:any={state,phase:'watching',failed:false,grant:{},watchComplete:true,ltcComplete:true,watchCalls:1,ltcCalls:1,casCalls:0};state.fundingContinuity=saved;
  const owner=(value:any)=>{if(value.failed||value.state.fundingContinuity!==value)fail('owner');};
- const api=functions('protocol-bridge-host.ts',['beginFundingWatchCas','finishFundingWatchCas','settlementComponentFacts','backupComponentFacts'],{selectReviewedLeaderSettlementSnapshot:select.selectReviewedLeaderSettlementSnapshot,canonicalJson,serializeBackupEnvelope,bytesToHex,hexToBytes,sha256,refused:()=>new Error('continuity'),fundingContinuityOwner:owner});
- const projection=()=>select.selectReviewedLeaderSettlementSnapshot(wallet,descriptorJson,store,()=>owner(saved));
+ const api=functions('protocol-bridge-host.ts',['beginFundingWatchCas','finishFundingWatchCas','settlementComponentFacts','backupComponentFacts'],{canonicalJson,serializeBackupEnvelope,bytesToHex,hexToBytes,sha256,refused:()=>new Error('continuity'),fundingContinuityOwner:owner});
+ const projection=()=>store.snapshotCiphertextsForBackup();
  return {api,state,saved,rows,records,histories,store,projection,codec,selected,serializeBackupEnvelope,owner,review,async start(){const before=await projection();saved.facts={stamp:{revision:3,checkpoint:h(600)},components:{settlement:api.settlementComponentFacts(before)}};return api.beginFundingWatchCas(state,3,4,h(600));},advance(){cases[0]=envelope('case',id,4);rows.index=makeIndex(17);}};
 }
-test('funding Watch CAS preserves four authenticated historical rows and stable selected ciphertext',async()=>{
- for(const count of [0,1,4]){
-  const f=model(count),prior=structuredClone(f.rows.cases.slice(1));await f.start();
-  assert.deepEqual(await f.projection(),await f.projection(),'unchanged live index uses the same projected ciphertext');
+test('shipping funding Watch CAS commits only its exact current case and successor',async()=>{
+  const f=model(),prior=structuredClone(f.rows.cases.slice(1));await f.start();
+  assert.deepEqual(await f.projection(),await f.projection(),'unchanged store snapshot retains its exact ciphertext');
   f.advance();await f.api.finishFundingWatchCas(f.saved,4);
   assert.equal(f.saved.phase,'cas-committed');assert.equal(f.saved.failed,false);
   assert.equal(f.saved.successor.index.revision,17);assert.equal(f.saved.successor.cases[0].id,f.state.id);
-  assert.deepEqual(f.rows.cases.slice(1),prior,'selected CAS leaves all historical envelopes unchanged');
+  assert.deepEqual(f.rows.cases.slice(1),prior,'CAS does not add historical envelopes');
   assert.deepEqual(f.saved.successor,f.api.settlementComponentFacts(await f.projection()));
- }
 });
-test('funding Watch CAS refuses missing, duplicate, altered or foreign history and wrong successors',async()=>{
- for(const fault of ['missing-current','duplicate-current','altered-prior','foreign-locator','index-revision','case-revision','anchor']){
+test('shipping funding Watch CAS refuses missing, duplicate, foreign or altered successors',async()=>{
+ for(const fault of ['missing-current','duplicate-current','foreign-case','index-revision','case-revision','anchor']){
   const f=model();await f.start();f.advance();
   if(fault==='missing-current')f.rows.cases.shift();
   if(fault==='duplicate-current')f.rows.cases.push(structuredClone(f.rows.cases[0]));
-  if(fault==='altered-prior')f.rows.cases[1].ciphertext[0]^=1;
-  if(fault==='foreign-locator'){const record=f.records.get(f.rows.cases[1].id),d=JSON.parse(record.descriptor);d.readyLocatorId=h(700);record.descriptor=JSON.stringify(d);}
+  if(fault==='foreign-case')f.rows.cases[0].id=h(700);
   if(fault==='index-revision')f.rows.index.revision++;
   if(fault==='case-revision')f.rows.cases[0].revision++;
   if(fault==='anchor')f.rows.anchor.ciphertext[0]^=1;
   await assert.rejects(f.api.finishFundingWatchCas(f.saved,4),fault);assert.equal(f.saved.failed,true);
  }
 });
-test('retained row enumeration order does not change the selected funding successor',async()=>{
- const f=model();await f.start();f.advance();f.rows.cases.reverse();await f.api.finishFundingWatchCas(f.saved,4);
- assert.equal(f.saved.phase,'cas-committed');assert.equal(f.saved.successor.cases[0].id,f.state.id);
+test('shipping funding Watch CAS refuses retained history in either enumeration order',async()=>{
+ for(const count of [1,4,5])for(const reverse of [false,true]){
+  const f=model(count);await f.start();f.advance();if(reverse)f.rows.cases.reverse();
+  await assert.rejects(f.api.finishFundingWatchCas(f.saved,4));assert.equal(f.saved.failed,true);
+ }
 });
 
 function fundingCollector(f:ReturnType<typeof model>) {
@@ -93,7 +82,6 @@ function fundingCollector(f:ReturnType<typeof model>) {
  catalogRows.index=codec.seal({...catalogRows.index,ciphertext:undefined,entries:catalogRows.locators.map(row=>({id:row.id,envelopeDigest32:nativeRecoveryEnvelopeDigest(row),byteLength:row.ciphertext.length}))});
  const prepared={public:'synthetic-current'},currentRecord={phase:'Ready',prepared,descriptor:selected.recoveryDescriptorJson};catalogRecords.set(selected.readyLocatorId,currentRecord);
  const catalog:any={codec,backupSelections:new Map(),current(){},read:async(id:string)=>catalogRecords.get(id),snapshotCiphertextsForBackup:async()=>structuredClone(catalogRows)};
- catalog.snapshotSelectedCiphertextsForBackup=method('protocol-recovery-catalog.ts','NativeRecoveryCatalog','snapshotSelectedCiphertextsForBackup',{recoveryHash:settlementHash,nativeRecoveryEnvelopeDigest,recoveryFail:fail,MAX_RECOVERY_ENTRIES,validateRecoveryEnvelope}).bind(catalog);
  const childBytes=new Uint8Array(80).fill(41),originalV6=sha256(childBytes),checkpoint=h(600);
  state.original={leader:{trade:{recoveryCatalog:catalog}},readbackDigest:originalV6,committedDigest:originalV6,recoveryDescriptor:selected.recoveryDescriptorJson,recoveryReady:prepared};
  state.readback=checkpoint;state.committed=checkpoint;state.backupOwner=()=>{};state.runtime={hasPendingIo:()=>false,observe(){},signal:new AbortController().signal};
@@ -102,24 +90,32 @@ function fundingCollector(f:ReturnType<typeof model>) {
  const operations=[{id:selected.reservationOperation32,state:'ReservedUnsigned',attempted:false,wire:null,txid:null,wireDigest:null},...histories.map(row=>({id:row.operation32,state:'ReleasedBeforeIntent',attempted:false,wire:null,txid:null,wireDigest:null,planDigest:row.planDigest32,protocol:{association:{namespace:row.protocolNamespace32,session:row.session32,graph:row.graphDigest32}}}))];
  const backupInventories=new WeakMap([[inventory,{state:{operations},current(){}}]]);
  const ledgerPath=new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),ledgerTree=ts.createSourceFile('ledger.ts',readFileSync(ledgerPath,'utf8'),ts.ScriptTarget.Latest,true);
- const guardNames=['assertNativeBackupUnsignedOperation','assertLtcBackupInventoryUnfunded','assertLtcBackupReleasedHistory'];
+ const guardNames=['assertNativeBackupUnsignedOperation','assertLtcBackupInventoryUnfunded'];
  const guardCode=guardNames.map(name=>{const node=ledgerTree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(ledgerTree).replace(/^export\s+/,'');}).join('\n');
- const guard=new Function('backupInventories','fail','assertNativeBackupReservation',ts.transpileModule(guardCode,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText+';return {assertLtcBackupInventoryUnfunded,assertLtcBackupReleasedHistory};')(backupInventories,fail,()=>{});
- const selector=functions('settlement-backup-selection.ts',['selectReviewedLeaderBackupSnapshots','selectSettlementRows','reviewedHistory','storeNamespace'],{firstNativeUnsignedRetirementAdmission:review,currentFirstNativeLeaderAdmission:()=>({case32:review.case32,walletFingerprint:state.wallet.fingerprint}),backupFail:fail,assertLtcBackupReleasedHistory:guard.assertLtcBackupReleasedHistory,validateRecoveryDescriptor,validateSettlementDescriptor,nativeRecoveryEnvelopeDigest,settlementEnvelopeDigest,settlementCaseId});
+ const guard=new Function('backupInventories','fail','assertNativeBackupReservation',ts.transpileModule(guardCode,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText+';return {assertLtcBackupInventoryUnfunded};')(backupInventories,fail,()=>{});
  const child={namespace32:validateRecoveryDescriptor(selected.recoveryDescriptorJson).protocolNamespace32,fence:{present:true,value:{version:1,token32:h(900),state:'released'}},record:{ciphertext:childBytes}};
- const api=functions('protocol-bridge-host.ts',['collectLeaderBackupPass','bindLeaderFundingLease','backupJob','backupComponentFacts'],{validateSettlementDescriptor,validateRecoveryDescriptor,recoveryStore:()=>catalog,settlementOwner:()=>state,backupFail:fail,assertFundingInventoryOwner:()=>{},readLtcFundingLeaseInventory:async()=>inventory,assertLtcBackupInventoryUnfunded:guard.assertLtcBackupInventoryUnfunded,selectReviewedLeaderBackupSnapshots:selector.selectReviewedLeaderBackupSnapshots,canonicalJson,ProtocolDatabase:class{async snapshotReleasedForBackup(){return structuredClone(child);}revoke(){}async drain(){}close(){}},hexToBytes,bytesToHex,sha256,sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024,backupComponents:(value:unknown)=>value,serializeBackupEnvelope:f.serializeBackupEnvelope,fundingContinuity:(ref:object)=>{assert.equal(ref,host);return saved;},fundingContinuityOwner:f.owner,refused:()=>new Error('continuity'),claimLtcFundingLeaseContinuity:()=>proof,assertLtcFundingLeaseContinuity:()=>{}});
- return {api,host,lease,inventory,operations,child,catalogRows,async capture(){const components=await api.collectLeaderBackupPass(host,state,checkpoint,originalV6,{funding:proof});return api.backupComponentFacts(components);},acquire(){ledger=hrow('index','index',21);},async bind(){saved.phase='finished';saved.facts.stamp.originalV6=bytesToHex(originalV6);await api.bindLeaderFundingLease(host,lease);}};
+ let childReads=0;
+ const api=functions('protocol-bridge-host.ts',['collectLeaderBackupPass','bindLeaderFundingLease','backupJob','backupComponentFacts'],{validateSettlementDescriptor,validateRecoveryDescriptor,recoveryStore:()=>catalog,settlementOwner:()=>state,backupFail:fail,assertFundingInventoryOwner:()=>{},readLtcFundingLeaseInventory:async()=>inventory,assertLtcBackupInventoryUnfunded:guard.assertLtcBackupInventoryUnfunded,canonicalJson,ProtocolDatabase:class{async snapshotReleasedForBackup(){childReads++;return structuredClone(child);}revoke(){}async drain(){}close(){}},hexToBytes,bytesToHex,sha256,sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024,backupComponents:(value:unknown)=>value,serializeBackupEnvelope:f.serializeBackupEnvelope,fundingContinuity:(ref:object)=>{assert.equal(ref,host);return saved;},fundingContinuityOwner:f.owner,refused:()=>new Error('continuity'),claimLtcFundingLeaseContinuity:()=>proof,assertLtcFundingLeaseContinuity:()=>{}});
+ return {api,host,lease,inventory,operations,child,catalogRows,get childReads(){return childReads;},async capture(){const components=await api.collectLeaderBackupPass(host,state,checkpoint,originalV6,{funding:proof});return api.backupComponentFacts(components);},acquire(){ledger=hrow('index','index',21);},async bind(){saved.phase='finished';saved.facts.stamp.originalV6=bytesToHex(originalV6);await api.bindLeaderFundingLease(host,lease);}};
 }
-test('four-case history crosses the actual funding lease collector without changing retained components',async()=>{
+test('shipping funding lease collector accepts the exact current case without changing retained components',async()=>{
  const f=model(),collector=fundingCollector(f);await f.start();f.saved.facts.components=await collector.capture();f.advance();await f.api.finishFundingWatchCas(f.saved,4);collector.acquire();await collector.bind();assert.equal(f.saved.phase,'ready');assert.equal(f.saved.failed,false);
 });
-test('funding lease collector refuses changed retained data and active historical reservations',async()=>{
- for(const fault of ['child-fence','catalog-ciphertext','funded-history','selected-funding']){
+test('shipping funding lease collector refuses changed retained data or selected funding',async()=>{
+ for(const fault of ['child-fence','catalog-ciphertext','selected-funding']){
   const f=model(),collector=fundingCollector(f);await f.start();f.saved.facts.components=await collector.capture();f.advance();await f.api.finishFundingWatchCas(f.saved,4);collector.acquire();
   if(fault==='child-fence')collector.child.fence.value.token32=h(901);
-  if(fault==='catalog-ciphertext')collector.catalogRows.locators[1].ciphertext[0]^=1;
-  if(fault==='funded-history')collector.operations[1].state='ReservedUnsigned';
+  if(fault==='catalog-ciphertext')collector.catalogRows.locators[0].ciphertext[0]^=1;
   if(fault==='selected-funding')Object.assign(collector.operations[0],{funding:{}});
   await assert.rejects(collector.bind(),fault);assert.equal(f.saved.failed,true);
+ }
+});
+
+test('shipping collector refuses additional catalog or settlement history before reading child custody',async()=>{
+ for(const fault of ['catalog-history','settlement-history']){
+  const f=model(),collector=fundingCollector(f);
+  if(fault==='catalog-history')collector.catalogRows.locators.push({...collector.catalogRows.locators[0],id:h(701)});
+  else f.rows.cases.push({...f.rows.cases[0],id:h(702)});
+  await assert.rejects(collector.capture());assert.equal(collector.childReads,0);
  }
 });
