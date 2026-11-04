@@ -6,4 +6,7 @@ export * from './types';
 export * from './provider';
 export * from './registry';
 export * from './dm';
+export * from './sender';
 export { NostrMessagingProvider, unwrapDmSecurely, wrapToDirectMessage } from './nostr';
+
+export * from './chat-policy';

@@ -13,7 +13,7 @@
  * live run (rc-11599).
  */
 
-import type { ApiResponse } from './api/client';
+import type { ApiResponse, BoundedReadOptions } from './api/client';
 import type { GrinScanResult } from './chain/types';
 import { loadCapabilities, type CapabilitiesApi } from './api/capabilities-cache';
 import type { GrinChainProvider } from './chain/provider';
@@ -27,6 +27,7 @@ export interface GrinScanParams {
   rewindHash: string;
   startHeight?: number | undefined;
   restorePowNonce?: number | undefined;
+  restoreMode?: 'resume' | 'height' | undefined;
 }
 
 /**
@@ -47,13 +48,26 @@ export async function grinScanParams(
   rewindHash: string,
   tip: number,
   restorePolicy: RestorePowPolicy | null | undefined,
+  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
 ): Promise<GrinScanParams | null> {
+  if (selection) {
+    if (!Number.isSafeInteger(selection.startHeight) || selection.startHeight < 0) return null;
+    if (restorePolicy?.pow_days_per_bit && !(Number.isSafeInteger(tip) && tip >= selection.startHeight)) return null;
+    const bits = restorePolicy ? requiredRestorePowBits('grin', selection.startHeight, tip, restorePolicy) : 0;
+    const nonce = await solveRestorePow('grin', rewindHash, selection.startHeight, bits);
+    selection.assertCurrent?.();
+    return { rewindHash, startHeight: selection.startHeight, restoreMode: selection.restoreMode, ...(nonce !== undefined ? { restorePowNonce: nonce } : {}) };
+  }
+  // Ordinary v1 scans require a retained origin. Only explicit Create completion
+  // invokes the separate birthdated near-tip creation path.
+  if (restorePolicy?.planning?.version === 1 && restorePolicy.planning.deferred_import === true) return { rewindHash, restoreMode: 'resume' };
+  if (restorePolicy?.policy === 'existing-only' || restorePolicy?.policy === 'create-only') return null;
   if (!restorePolicy?.pow_days_per_bit) return { rewindHash };
   if (!(tip > 0)) return null;
-  // `null` means unbounded; fall back to a year, which is what the backend
-  // caps a bounded policy at anyway.
-  const maxDepthDays = restorePolicy.max_depth_days ?? 365;
-  const startHeight = Math.max(0, tip - maxDepthDays * GRIN_BLOCKS_PER_DAY);
+  // Unlimited means block zero. A missing bound is unknown, never a one-year scan.
+  const maxDepthDays = restorePolicy.max_depth_days;
+  if (restorePolicy.policy !== 'unlimited' && maxDepthDays == null) return null;
+  const startHeight = restorePolicy.policy === 'unlimited' ? 0 : Math.max(0, tip - maxDepthDays! * GRIN_BLOCKS_PER_DAY);
   const bits = requiredRestorePowBits('grin', startHeight, tip, restorePolicy);
   const restorePowNonce = await solveRestorePow('grin', rewindHash, startHeight, bits);
   return { rewindHash, startHeight, ...(restorePowNonce !== undefined ? { restorePowNonce } : {}) };
@@ -78,10 +92,17 @@ export async function pricedGrinScan(
   grin: Pick<GrinChainProvider, 'scan' | 'getHeight'>,
   rewindHash: string,
   restorePolicy: RestorePowPolicy | null | undefined,
+  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  readOptions?: BoundedReadOptions,
 ): Promise<PricedGrinScan> {
-  const height = await grin.getHeight();
+  selection?.assertCurrent?.();
+  readOptions?.assertCurrent?.();
+  const height = await grin.getHeight(readOptions);
+  readOptions?.assertCurrent?.();
+  selection?.assertCurrent?.();
   const tip = height.data?.height ?? 0;
-  const params = await grinScanParams(rewindHash, tip, restorePolicy);
+  const params = await grinScanParams(rewindHash, tip, restorePolicy, selection);
+  readOptions?.assertCurrent?.();
   if (!params) {
     return {
       height,
@@ -91,7 +112,10 @@ export async function pricedGrinScan(
       },
     };
   }
-  return { height, scan: await grin.scan(params) };
+  selection?.assertCurrent?.();
+  const scan = await grin.scan(params, readOptions);
+  readOptions?.assertCurrent?.();
+  return { height, scan };
 }
 
 /**
@@ -108,7 +132,13 @@ export async function pricedGrinScan(
  * restore pricing and prices nothing, so that maps to an empty policy, which
  * {@link grinScanParams} treats as free.
  */
-export async function loadGrinRestorePolicy(api: CapabilitiesApi): Promise<RestorePowPolicy | null> {
+export async function loadGrinRestorePolicy(api: CapabilitiesApi, readOptions?: BoundedReadOptions): Promise<RestorePowPolicy | null> {
+  if (readOptions !== undefined) {
+    readOptions.assertCurrent?.();
+    const response = await (api as CapabilitiesApi & { getCapabilities(read?: BoundedReadOptions): ReturnType<CapabilitiesApi['getCapabilities']> }).getCapabilities(readOptions);
+    readOptions.assertCurrent?.();
+    return response.data ? response.data.restore ?? {} : null;
+  }
   const caps = (await loadCapabilities(api)) ?? (await loadCapabilities(api, { force: true }));
   if (!caps) return null;
   return caps.restore ?? {};

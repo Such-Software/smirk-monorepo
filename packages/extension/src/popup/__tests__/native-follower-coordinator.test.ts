@@ -1,0 +1,63 @@
+/** Coordinator properties use modeled native handles and relay terminals, not cryptographic authority. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sha256} from '@noble/hashes/sha256';
+import {bytesToHex} from '@noble/hashes/utils';
+import {NativeFollowerCoordinator,type NativeFollowerIo} from '../native-follower-coordinator';
+import {acceptDigest} from '../native-follower-inbox';
+import type {OwnedInitialActiveFollowerHandle} from '../protocol-owner';
+const enc=new TextEncoder(),hash=(v:Uint8Array)=>bytesToHex(sha256(v)),h=(text:string)=>hash(enc.encode(text));
+function deferred(){let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return {promise,resolve};}
+function fixture(){const abort=new AbortController(),calls:Record<string,number>={},sent:Uint8Array[][]=[];
+ let now=Math.floor(Date.now()/1000),file='not-prepared',receiver:((wire:Uint8Array)=>void)|undefined,suspension:(()=>void)|undefined;
+ let currentListener:{done:Promise<'closed'>;close():Promise<void>}|undefined,listenHook:(()=>void)|undefined;
+ const parent=h('accept').slice(0,56),bid=h('bid').slice(0,56),session=h('session'),known=new Map<string,any>();
+ const count=(key:string)=>{calls[key]=(calls[key]??0)+1;};let holdDeposit:ReturnType<typeof deferred>|undefined;
+ const frame=(kind:string,sequence?:number)=>{const wire=enc.encode(JSON.stringify({id:h(kind+String(sequence)),kind,sequence}));return {schema:1,tag:kind,wire,id:h('id'+kind).slice(0,56),eventId:JSON.parse(new TextDecoder().decode(wire)).id,sent:String(now),expires:String(now+7200),validUntil:String(now+20000),fundingReady:false};};
+ const acceptance=(sequence:number|null,id=sequence===null?'accept':'split'+sequence)=>{const wire=enc.encode(JSON.stringify({id:h(id),kind:sequence===null?'accept':'split',sequence}));known.set(hash(wire),{kind:sequence===null?'accept':'split',frameDigest32:hash(wire),messageId28:sequence===null?parent:h(id).slice(0,56),bidId28:bid,parentId28:parent,sequence,validUntil:String(now+20000)});return wire;};
+ const economic=(kind?:'claim'|'swipe'|'wow-sweep')=>({metadata:{schema:1},effect:kind?{kind,wireDigest32:h('wire'+kind),localId:h('tx'+kind),outcome:'unknown'}:null});
+ const owner={
+  observe:()=>({session32:session,validUntil:String(now+20000)}),async close(){count('close');},
+  async prepareConnectOnce(){count('connect');return frame('connect');},
+  inspectAck(wire:Uint8Array){count('inspectAck');const value=JSON.parse(new TextDecoder().decode(wire));if(value.kind!=='ack')throw Error('Wrong acknowledgement');return{schema:1,kind:'ack',digest32:hash(wire),validUntil:String(now+20000)};},
+  async acceptAckOnce(){count('ack');},async materializeBid(){count('bid');return{frames:[frame('bid'),...[1,2,3,4].map(n=>frame('split',n))]};},
+  inspectLeaderMessage(wire:Uint8Array){count('inspectAccept');const value=known.get(hash(wire));if(!value)throw Error('Unknown leader frame');return value;},
+  inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]){count('verifyAccept');return{schema:1,kind:'accept',digest32:acceptDigest(session,[accept,...splits]),graphDigest32:h('graph'),validUntil:String(now+20000)};},
+  async prepareRefundOnce(){count('msg3');return frame('msg3');},async retainLockSpend(wire:Uint8Array){count('msg4');if(JSON.parse(new TextDecoder().decode(wire)).kind!=='msg4')throw Error('Wrong maker lock');},
+  ltcLockEvidenceRequest:()=>({}),async retainLtcLockEvidenceOnce(){count('ltc');},async configureRecovery(){count('configure');},async prepareRecovery(){count('recovery');},
+  recoveryBackupFileView:()=>({phase:file,platform:file==='not-prepared'?null:'browser'}),async prepareRecoveryBackupFile(){count('file');file='save';},
+  async saveRecoveryBackupFile(){count('save');file='reopen';},async reopenRecoveryBackupFile(){count('reopen');file='verify';},async verifyRecoveryBackupFile(){count('verifyFile');file='verified';},
+  async prepareWowDeposit(){count('signDeposit');await holdDeposit?.promise;return{operation32:h('operation'),phase:'Signed',txid32:h('deposit'),feeAtoms:'50'};},
+  async broadcastWowDeposit(){count('postDeposit');return {operation32:h('operation'),state:'unknown'};},async reconcileWowDeposit(){count('reconcile');return{operation32:h('operation'),state:'unknown'};},
+  async observeDeposit(){count('observe');return economic();},async prepareClaim(wire:Uint8Array){count('prepareClaim');if(JSON.parse(new TextDecoder().decode(wire)).kind!=='msg5')throw Error('Wrong native release');return economic();},
+  async prepareSwipe(){return economic();},async prepareSweep(){return economic();},async signSweep(){return economic();},
+  async dispatchClaim(){count('dispatchClaim');return economic('claim');},async dispatchSwipe(){return economic('swipe');},async dispatchWowSweep(){return economic('wow-sweep');},
+ } as unknown as OwnedInitialActiveFollowerHandle;
+ const io:NativeFollowerIo={signal:abort.signal,relays:['wss://selected.invalid/'],offerEventId:h('offer'),
+  assertCurrent(){if(abort.signal.aborted)throw Error('Wallet changed');return now;},
+  async publish(frames){count('publish');sent.push(frames.map(row=>new Uint8Array(row.wire)));return frames.map(row=>({eventId:row.eventId,outcome:'unknown',relayAcknowledgements:0}));},
+  listen(next){count('listen');receiver=next;const done=deferred();const listener={done:done.promise.then(()=>'closed' as const),async close(){count('listenerClose');done.resolve();receiver=undefined;}};currentListener=listener;listenHook?.();return listener;},
+  async readLtc(){count('readLtc');return '{}';},subscribeForegroundSuspension(listener){suspension=listener;return()=>{suspension=undefined;};},
+  async suspendForeground(){count('suspend');suspension?.();await currentListener?.close();},resumeForeground(){count('resume');},async close(){count('ioClose');await currentListener?.close();},
+ };
+ const coordinator=new NativeFollowerCoordinator(owner,io);
+ return {coordinator,owner,io,abort,calls,sent,parent,frame,acceptance,deliver(wire:Uint8Array){assert(receiver);receiver(wire);},advance:(seconds:number)=>{now+=seconds;},listenHook:(hook:()=>void)=>{listenHook=hook;},holdDeposit(){holdDeposit=deferred();return holdDeposit;}};
+}
+async function accepted(f:ReturnType<typeof fixture>){await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();await f.coordinator.publish('bid');for(const n of [4,2,null,1,3])f.deliver(f.acceptance(n));f.coordinator.verifyAccept(f.parent);await f.coordinator.prepareMsg3(f.parent);await f.coordinator.publish('msg3');}
+async function ready(f:ReturnType<typeof fixture>){await accepted(f);f.deliver(f.frame('msg4').wire);await f.coordinator.retainLock(f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32);await f.coordinator.prepareRecovery();}
+async function backup(f:ReturnType<typeof fixture>){await f.coordinator.prepareFile();const saving=f.coordinator.fileGesture('save');assert.ok(f.calls.save);await saving;await f.coordinator.fileGesture('reopen');await f.coordinator.verifyFile();}
+test('constructing, viewing and subscribing perform no message production, network or funding operation',async()=>{const f=fixture();assert.equal(f.coordinator.view().phase,'selected');const remove=f.coordinator.subscribe(()=>{});remove();assert.deepEqual(f.calls,{});assert.throws(()=>f.coordinator.listen());await f.coordinator.close();});
+test('exact cached messages may be resent after an unknown relay acknowledgement without a new producer',async()=>{const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');await f.coordinator.publish('connect');assert.equal(f.calls.connect,1);assert.equal(f.calls.publish,2);assert.deepEqual(f.sent[0],f.sent[1]);await f.coordinator.close();});
+test('maker messages are staged without automatic signing or transaction submission',async()=>{const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);assert.equal(f.coordinator.view().phase,'awaiting-msg4');assert.equal(f.calls.msg4,undefined);assert.equal(f.calls.postDeposit,undefined);await f.coordinator.close();});
+test('verified base and updated Signed files gate the one-shot deposit and unknown remains non-retryable',async()=>{const f=fixture();await ready(f);assert.throws(()=>f.coordinator.broadcastDeposit());await assert.rejects(f.coordinator.prepareDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'base');await f.coordinator.prepareDeposit();assert.equal(f.coordinator.view().backupVersion,'none');await assert.rejects(f.coordinator.broadcastDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'signed');await f.coordinator.broadcastDeposit();assert.equal(f.coordinator.view().phase,'deposit-unknown');assert.throws(()=>f.coordinator.broadcastDeposit());await f.coordinator.reconcileDeposit();assert.equal(f.calls.postDeposit,1);assert.equal(f.calls.signDeposit,1);assert.equal(f.calls.reconcile,1);await f.coordinator.close();});
+test('MSG5 is passed to actual native claim preparation only on explicit selection and unknown claim is retained',async()=>{const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();f.deliver(f.frame('msg5').wire);assert.equal(f.calls.prepareClaim,undefined);const message=f.coordinator.view().messages.find(row=>row.stage==='claim')!;await f.coordinator.prepareClaim(message.digest32);await f.coordinator.dispatch('claim');assert.equal(f.calls.dispatchClaim,1);assert.equal(f.coordinator.view().economic?.effect?.outcome,'unknown');assert.throws(()=>f.coordinator.dispatch('claim'));await f.coordinator.close();});
+test('expired cached frames never reach the relay publisher',async()=>{const f=fixture();await f.coordinator.prepareConnect();f.advance(7201);await assert.rejects(f.coordinator.publish('connect'));assert.equal(f.calls.publish,undefined);await f.coordinator.close();});
+test('close owns a late signing result and suppresses its exposure',async()=>{const f=fixture();await ready(f);await backup(f);const gate=f.holdDeposit();const preparing=f.coordinator.prepareDeposit();await new Promise<void>(yes=>setImmediate(yes));let ended=false;const close=f.coordinator.close().then(()=>{ended=true;});await new Promise<void>(yes=>setImmediate(yes));assert.equal(ended,false);gate.resolve();await assert.rejects(preparing);await close;assert.equal(f.coordinator.view().signedDeposit,null);assert.equal(f.calls.postDeposit,undefined);});
+test('listener acquisition during wallet revocation is retained and drained',async()=>{const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.listenHook(()=>f.abort.abort());assert.throws(()=>f.coordinator.listen());await f.coordinator.close();assert.ok(f.calls.listenerClose);assert.equal(f.coordinator.view().phase,'closed');});
+test('a reentrant presentation close cannot start the queued native producer',async()=>{const f=fixture();f.coordinator.subscribe(view=>{if(view.busy)void f.coordinator.close();});await assert.rejects(f.coordinator.prepareConnect());await f.coordinator.close();assert.equal(f.calls.connect,undefined);});
+
+test('unreadable file health stays unknown and cannot authorize a deposit',async()=>{
+ const f=fixture();await ready(f);await backup(f);const original=f.owner.recoveryBackupFileView;
+ f.owner.recoveryBackupFileView=()=>{throw Error('File health unavailable');};assert.equal(f.coordinator.view().backupFile.phase,'unknown');
+ assert.throws(()=>f.coordinator.prepareDeposit());assert.equal(f.calls.signDeposit,undefined);f.owner.recoveryBackupFileView=original;await f.coordinator.close();
+});

@@ -1,13 +1,20 @@
 # Wallet browser integration tests
 
-> Status: active · Updated 2026-10-22 · Applies to: Smirk client source
+> Status: active · Updated 2026-10-27 · Applies to: Smirk client source
 
 Playwright drives the real MV3 extension against an explicitly selected backend.
 The suite supplies release evidence for the scenarios that execute. It does not
 prove live chain behavior, desktop integration or store readiness by itself.
-The active Gitea workflow gates fundless lane guards and excludes the ordinary
-backend-dependent browser suite. Historical GitHub E2E workflows are not evidence
-that the current release passed browser integration.
+Gitea CI runs fundless lane guards and the BasicSwap browser suite described
+below. It excludes the ordinary backend-dependent browser suite, packaged-wallet
+release suite and live financial lanes. Historical GitHub E2E workflows are not
+evidence that the current release passed integration.
+
+## Native startup privacy
+
+The [manual macOS lane](NATIVE_STARTUP_PRIVACY.md) uses an isolated, unfunded
+candidate and process-scoped PKTAP capture. Native, DNS and WebKit positive
+controls are mandatory. Its UI-only mode cannot qualify network silence.
 
 ## Run the fundless release check
 
@@ -175,6 +182,319 @@ raw backend/browser output is discarded. Fresh secrets exist only in memory, the
 wallet's own temporary storage. A pass is emitted after cleanup. Unknown owned
 process or database cleanup retains the fixture and refuses. Do not invoke
 this lane with an owner profile, existing-wallet inputs or a production environment.
+
+## Grin transfers
+
+The fundless Grin persistence lane uses actual wallet custody, IndexedDB and
+Web Locks in Chromium and Firefox. It covers competing tabs, namespace isolation,
+exact signed-artifact retention, duplicate submission suppression, uncertain
+commits and native transaction aborts. It also covers sealed active-reservation
+migration, histories exceeding active capacity, interrupted cache cleanup and
+exact cached recovery while new authoring is blocked. Historical records remain
+retained. It uses fresh synthetic wallets and makes no backend or chain calls:
+
+```sh
+E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
+```
+
+After `make wasm`, the actual wallet WASM checker exercises standard and invoice
+ceremonies, validation-only finalization, omitted invoice fees, deterministic
+payer replay and required explicit offset input:
+
+```sh
+node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
+```
+
+It uses synthetic in-memory inputs and makes no backend or chain calls. Genuine
+independent peer production and consensus validation are covered by
+[the native reference tests](../../crates/grin-ext/tests/README.md).
+
+The controller lane runs the actual wallet WASM, encrypted session custody,
+Chrome storage, IndexedDB and Web Locks in isolated Chromium extension profiles.
+Two loopback API doubles model separate backend routes. It exercises standard
+sends and invoices in both directions, cached responder replies, competing valid
+responses, backend/provider revocation, browser interruption between durable
+preparation and input-hold writes, clean restart and exact-byte retry
+after an uncertain broadcast. Cached backend replies retain their original route
+across reopen; changing backends preserves manual armor and refuses automatic
+delivery through the new backend. A stalled response body must drain when the wallet
+locks without losing the durable submission intent. The fixture resolves compiled
+core and WASM packages from the current worktree. A genuine priced scan can retire
+selection holds when every expected own output is present and prior inputs are
+absent, while preserving the submitted phase and signed bytes. A backend change
+during the tip request prevents the subsequent credential scan and retirement.
+This selected-backend observation does not establish chain confirmation; a
+no-change transaction remains held without separate affirmative evidence:
+
+```sh
+E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-ceremony.config.ts
+```
+
+This lane uses synthetic outputs that have never existed on a chain. It does not
+render the wallet UI, start a full backend or LWS, or qualify a packaged wallet,
+Grim build, Tor delivery or funded transfer. The storage lane separately covers
+Chromium and Firefox; the controller lane requires Chromium extension APIs.
+Complete-transfer acceptance requires standard sends and invoices in both
+directions between the default and moon.vote backends, plus a pinned independent
+wallet peer. Manual Slatepacks can cross backend boundaries. Automatic Tor
+receipt requires a compatible receiver; Tor connectivity alone is insufficient.
+Failed delivery must preserve the original exchange for fallback and exact-byte
+retry. Public-backend funded execution is separate from this CI lane.
+
+## BasicSwap native swaps: v0.3.2 qualification
+
+BasicSwap has two separate gates: implemented fundless source integration, and
+planned packaged-wallet settlement qualification. The v0.3.1 provider-swap lane
+does not cover native P2P swaps. Its run selection and existing evidence remain
+version-specific. The v0.3.2 target does not activate an unqualified pair.
+
+### Fundless browser suite
+
+Install the locked JavaScript dependencies and Chromium/Firefox. Build the assets
+package and the separate experimental WASM artifact, then prepare the clean
+reference checkout and Python environment specified in
+[swap-core](../../docs/swap-core.md#verification). Use absolute paths:
+
+```sh
+npm ci
+npm run build -w @smirk/assets
+npx playwright install chromium firefox
+CARGO_TARGET_DIR="$HOME/Build/smirk/swap-browser" make basicswap-worker
+npm run test:basicswap -w @smirk/e2e -- \
+  --pkg "$HOME/Build/smirk/swap-browser/basicswap-browser" \
+  --python /path/to/reference-venv/bin/python \
+  --reference /path/to/basicswap-reference
+```
+
+`scripts/basicswap-suite.mjs` is the suite entry point used by required source CI.
+`--list` lists checks without running them. Each browser layer runs in a separate
+process, with Chromium and Firefox required. The suite checks artifact access,
+Python execution and reference admission before starting browsers. It stops at
+the first failed check and imposes a five-minute deadline per process. On timeout
+or interruption it sends SIGTERM, allows five seconds for Playwright cleanup,
+then kills remaining members of the owned process group and fails the run. Forced
+termination cannot prove cleanup of independently detached browsers; those
+processes and disposable profiles may require local cleanup. Debug logging and
+capture are refused by the wallet E2E capture policy before peers or browsers start.
+The suite runner requires a POSIX host; CI uses Linux. Its offline guards run through
+`npm run test:basicswap-suite-guards -w @smirk/e2e`.
+
+| Implemented layer | Evidence supplied |
+| --- | --- |
+| Storage | IndexedDB persistence, concurrent writers, revocation and restart |
+| WASM bridge | Real encrypted Rust checkpoints, custody cancellation and reference message compatibility |
+| Worker and relay | Dedicated worker execution, bounded delivery, pre-send lock checks and exact retries |
+| Live upstream transport | Pinned BasicSwap WebSocket client and route handlers, both connection roles, corrupted/duplicate messages and delayed ACK recovery |
+
+The individual `test:basicswap-*` commands remain available for diagnosis.
+A partial run does not satisfy this suite. These tests use temporary browser
+profiles, random unfunded keys, in-memory peer state and loopback relays. They
+load source fixtures, not release extensions or desktop packages. Full BasicSwap
+service startup, automatic wallet offer discovery and settlement are outside the
+implemented suite. The precise adapter boundaries are owned by
+[swap-core](../../docs/swap-core.md#live-upstream-transport-qualification).
+
+### Native settlement controller regression
+
+The separate `basicswap-native-settlement-wallet.mjs` runner exercises the actual
+wallet keystore, IndexedDB, foreground password approval and Rust/WASM settlement
+controller. Build the paired native product and `browser-funded-leader-fixtures`
+artifacts with product admission, plus the wallet WASM package, then run:
+
+```sh
+node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs \
+  --pkg /absolute/path/to/funded-fixture \
+  --wallet-pkg /absolute/path/to/wallet-wasm \
+  --out /absolute/path/to/new-results-directory --browser chromium \
+  --admission /absolute/path/to/admission.json --expect-admission ADMISSION_SHA256
+```
+
+Required source CI runs both Chromium and Firefox. The eleven cases cover sealed
+capsule creation, funding and exact retries after restart, physical MSG4/MSG5
+relay delivery, deposit and claim validation, WOW sweep, fixed refunds, missing
+service capabilities, delayed I/O cleanup and expired operation approval. Each
+case uses a fresh browser profile and loopback sources. A distinct, default-closed
+synthetic qualification binds fresh wallet custody to the admitted artifact tuple
+and exact loopback origin. Initial funding requires the original handle's real
+encrypted recovery-file download, file chooser readback and fresh password
+verification. The runner records the disposable source projection; it does not
+activate a production release row or qualify external file-picker focus behavior.
+An owned Node worker retains the synthetic counterparty and produces CONNECT,
+BID/splits, MSG3 and its real cryptographic claim. Only bounded public protocol
+inputs and outputs cross the browser binding. The genuine leader, wallet, saved
+file, funding and recovery operations stay in the selected browser. This does not
+qualify Firefox follower performance; chain observations remain synthetic. A passing result
+qualifies source integration, not a packaged wallet or funded mainnet trade.
+
+### Native follower funding regression
+
+`basicswap-native-follower-wallet.mjs` uses two isolated Chromium profiles with
+actual wallet keystores, protocol owners, native recovery and the WOW spend
+ledger. The maker uses a fixture artifact for synthetic chain evidence; the
+taker uses the separately admitted product artifact. Both share one Core source
+cohort. The maker uses fresh synthetic enrollment and its dedicated installer;
+the taker uses the declared ledger selectors. A separate, default-closed funding
+qualification binds the disposable maker to the exact loopback origin and
+artifact tuple. Each projection is recorded. Ordinary WOW transaction
+production remains disabled.
+
+The runner checks encrypted recovery-file save and reopen, durable signing and
+submission intent, an ambiguous submission without retry, and cancellation of a
+pending Watch request. It requires the exact artifact hashes embedded in the
+runner and a clean source checkout. Linux execution verifies the Chromium
+namespace and seccomp sandboxes. The loopback-only cases use fresh disposable
+wallets; they do not contact a public chain or move funds.
+
+```sh
+node packages/e2e/scripts/basicswap-native-follower-wallet.mjs \
+  --admission /absolute/path/to/admission.json \
+  --admission-sha256 ADMISSION_SHA256 \
+  --fixture-pkg /absolute/path/to/maker-fixture \
+  --wallet-pkg /absolute/path/to/wow-signing-wallet \
+  --out /absolute/path/to/new-results-directory
+```
+
+A relocated admission is a separate descriptor with retained original evidence
+and unchanged artifact hashes. This regression covers follower funding and
+resource cleanup. It does not qualify settlement, cold recovery, a packaged
+wallet or a funded mainnet trade. Required source CI runs its offline guards
+and checks the fixture types; the artifact-bound browser run is separate.
+
+### Native follower redemption and restart recovery
+
+`basicswap-native-follower-economic.mjs` uses the same arguments, artifact
+admission and Linux sandbox as the follower funding runner. Its live case
+continues the exact signed WOW deposit through the native LTC claim and maker
+WOW redemption. Its restart case first submits an invalid maker release, checks
+that committed recovery ciphertext is unchanged, retires the original owner,
+restarts the browser profile and opens the saved file through `NativeSwapSession`.
+The restored controller must refuse new funding and accept the authenticated
+release before claiming. HTTP arrival counters retain refused duplicate attempts.
+
+The maker fixture constructs synthetic selected-node evidence for the actual
+public deposit bytes. Product admission and transaction validation remain in
+the native consumers. These cases use loopback chain sources and disposable
+wallets. They do not establish mainnet acceptance, a complete BasicSwap peer,
+packaged wallet behavior or standalone recovery after losing the wallet profile.
+Required CI runs the source guards and fixture type checks; a completed browser
+run requires its separate artifact-bound result.
+
+### Required before native swaps are enabled
+
+The following release scenarios are planned and are not implemented by the
+fundless command. Start with WOW/LTC in both commercial directions and both
+participant roles. Qualify BTC and XMR separately; this BasicSwap lane does not
+establish Grin or ETH peer support. Every enabled pair, protocol revision and
+platform needs its own complete result.
+
+| Required scenario | Acceptance evidence |
+| --- | --- |
+| Packaged wallet | Run the exact Chrome/Firefox extension or desktop candidate, bind its digest to source, and exercise the P2P UI without test-only preparation calls |
+| Full peer and discovery | Start the pinned unmodified BasicSwap service and required coin interfaces; discover real offers over an isolated relay and verify terms before negotiation |
+| Take and publish | Take an offer and publish, replace, expire and withdraw an offer; reserve inventory across competing requests and ordinary sends; publication grants no funding authority |
+| Settlement | Validate the complete transaction graph, fund each role, observe chain acceptance and confirmation, and reconcile both final assets and fees |
+| Refund and compensation | Exercise every reachable cancellation, refund and compensation branch; verify the actual recovered asset and amount, including peer loss, fee pressure and reorganizations |
+| Persistence and lifecycle | Reopen after popup closure, lock, worker suspension, browser/desktop exit and interrupted writes; recover uncertain broadcasts without duplicate signing or funding |
+| Concurrency and hostile messages | Refuse conflicting tabs, stale backups, changed terms, malformed/split proofs, repeated accepts and unavailable chain evidence |
+| User recovery | Show persistent progress and the correct recovery action; retain funded records and recovery access when discovery or new swaps are disabled |
+
+The release run must bind the client artifact, test source, peer revision, coin
+binaries, network parameters and selected cases. Record actual case outcomes,
+public transaction identifiers, chain observations and reconciliation. An absent
+peer, unsupported role, missing recovery path or skipped required case is
+incomplete qualification. Message ACKs, a rendered balance and elapsed time alone
+do not establish settlement or refund eligibility.
+
+Use fundless fixtures for protocol and fault regressions. Funded native-swap
+qualification uses mainnet directly, with a separate reviewed financial lane,
+explicit custody enrollment and bounded spending admission. Its durable in-flight ledger and recovery records must survive failed
+runs; cleanup must not delete profiles with unresolved funds. The current
+fundless suite's disposable-profile cleanup is unsuitable for that lane. Keep
+capture and secret logging closed, and retain private run evidence in the journal.
+The public peer adapter reads only the stock bid endpoint's default projection.
+It never requests private extra fields, follows redirects or promotes a peer's
+terminal label to settlement confirmation. Its loopback HTTP regressions run with
+`test:basicswap-suite-guards`; they do not start a complete peer or move funds.
+No funded-wallet enrollment or activation is established by those checks.
+
+
+`fixtures/basicswap-mainnet-budget.mjs` retains a campaign's immutable mainnet
+scope, review digest and operator-supplied LTC/WOW caps. Each intent reserves its
+full amount plus maximum source fee before acknowledgement. Reservations remain
+cumulative across restart; duplicate intents require reconciliation, and reported
+transaction IDs or refunds never release capacity. The exclusive local writer
+lease has no automatic stale takeover. Missing, unsafe or uncertain storage
+refuses further writes. This is public accounting evidence, with no sender or
+funding authority. Whole-directory rollback, cloned campaigns and hostile writers
+under the same owner require independent custody and intent reconciliation;
+the helper does not establish those protections or qualify the financial lane.
+
+The separate `fixtures/basicswap-settlement-transactions.py` observer accepts only
+an externally quiesced, standalone, owner-only SQLite snapshot. It neither reads
+a live peer database nor creates or copies a snapshot. It verifies the pinned
+source and public schema profile, then selects only bid-linked public transaction
+IDs and public state/height metadata through a read-only connection and column
+allowlist. It does not select credential data, key shares, signatures or raw
+transactions. Snapshot producer authenticity remains external evidence. A recorded
+ID may precede broadcast, and database state or height proves neither chain
+inclusion nor confirmation. Missing IDs and ambiguous WOW spender purpose remain
+unknown. The allowlist includes normal adaptor types 7 through 14, plus LTC
+mercy (16) and swipe-sweep (18) public IDs; other transaction types refuse.
+Mercy transaction data may contain a private key share and is never selected.
+Those IDs establish no recovery proof. Synthetic SQL regressions run in
+`test:basicswap-suite-guards`; they do
+not establish a funded trade or full peer operation.
+
+The UI and recovery semantics remain owned by
+[P2P swaps](../../docs/P2P_SWAPS.md). A candidate without the required evidence
+keeps native swaps disabled.
+
+### Stock peer dependencies only
+
+`scripts/setup-basicswap-full-peer.py` prepares dependencies for the clean pinned
+BasicSwap reference on a POSIX host, using an explicit Python 3.12 or 3.13 interpreter and a fresh
+private absolute directory. The default `--check` is a local preflight with no
+writes or network. Explicit `--prepare` creates a new venv, preserves all upstream
+non-coincurve requirement hashes, installs public-index binary dependencies with
+`--require-hashes`, and reuses the reviewed forced-C source-build helper for the
+pinned coincurve fork. Occupied targets refuse; failed attempts retain their
+owned logs and require a different fresh directory for another attempt.
+
+The final diagnostic imports BasicSwap, LTCInterface, WOWInterface and prepare
+without instantiation. It caches the public stdlib architecture probe before
+blocking later Python-mediated process, network and filesystem-write attempts;
+context blinding during coincurve import is permitted. Private-key constructors
+and secret-side signer/prover entrypoints remain refused in that diagnostic.
+The public receipt records source/requirement/helper/archive/native artifact and
+log hashes. PEP517 build dependencies resolve separately, so this is not a
+reproducible artifact-build attestation or cryptographic audit. Preparation does
+not create wallet, config or runtime data, access Keychain, start a peer/daemon,
+enroll custody, authorize funding or establish any swap result. Service capability
+stays closed. Offline policy tests run through `scripts/__tests__/*.test.mjs`;
+required CI does not perform the dependency build by default.
+
+### Mainnet native-swap matrix
+
+Qualify WOW/LTC under both offer directions and both participant roles against
+an unmodified, pinned BasicSwap peer. Also qualify two independent Smirk wallets
+on each ordered backend combination: default/default, default/moon.vote,
+moon.vote/default and moon.vote/moon.vote. Backend selection is retained per
+participant and cannot silently change for an in-flight swap. A local-engine
+result is labelled as such; it does not establish native Rust/WASM execution.
+
+Every required case reconciles both assets, transaction relationships, confirmed
+chain receipts and actual fees. Cover success, each reachable refund and
+compensation branch, and interruption before and after funding. Missing custody,
+a peer, chain evidence or a required case is incomplete qualification. Preserve
+unresolved profiles and the durable in-flight ledger across failure or restart.
+
+Recording is optional. With footage off, the same settlement assertions still
+run. With `FOOTAGE=guarded`, use the existing guarded recorder and encoder, with
+normal Playwright capture, traces and HAR disabled. Import, unlock, custody and
+raw peer-response screens are never recorded. Public progress and reconciliation
+frames require explicit surface admission and secret-canary checks. Recording
+failure cannot discard an unresolved swap or turn its result into a pass. Retain
+original qualification evidence independently of any edited promotional clip.
 
 ## Run the v0.3.1 release run (every live area, recorded)
 
@@ -425,4 +745,5 @@ node --import tsx --test fixtures/C-tips-guard.test.mjs fixtures/C-tips-encode.t
 - [ ] Keep secrets out of command arguments, logs, failure output and artifacts.
 - [ ] Confirm the expected tests executed and disclose skips or missing services.
 - [ ] Separate fundless browser evidence from live-chain, desktop and store checks.
+- [ ] For native swaps, qualify every enabled pair, role, recovery path and packaged platform.
 - [ ] Record private operational evidence under `~/journal`.

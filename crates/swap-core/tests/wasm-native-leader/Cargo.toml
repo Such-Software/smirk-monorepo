@@ -1,0 +1,12 @@
+[package]
+name = "basicswap-native-leader-wasm-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+swap-core = { path = "../..", default-features = false, features = ["basicswap-native-leader-fixtures"] }
+[workspace]
+[profile.release]
+panic = "abort"

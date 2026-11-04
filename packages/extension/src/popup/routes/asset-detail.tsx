@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   api,
   capHasTips,
@@ -10,7 +10,9 @@ import {
   buildUtxoScanRefs,
   type UnlockedWallet,
 } from '@smirk/core';
-import { storage } from '../singletons';
+import { storage, walletKeystore } from '../singletons';
+import { backendScope } from '../backend-generation';
+import { createActivityRefresh } from '../asset-activity-refresh';
 import {
   AssetDetailScreen,
   formatApproximateUsd,
@@ -73,28 +75,60 @@ export function AssetDetailRoute({
   onTipClaim?: (
     tipId: string,
     assetId: InboxTipItem['assetId'],
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; confirming?: boolean }>;
   resolveIcon: (key: string) => string | undefined;
 }) {
   const sessionState = useSessionState();
   const { navigate } = useRoute();
-  const [history, setHistory] = useState<AssetDetailTxRow[]>([]);
-  const [sparkline, setSparkline] = useState<SparklinePoint | undefined>(
-    undefined,
-  );
-  const [loading, setLoading] = useState(true);
-  // Why this chain's history could not be read, or null. Kept apart from an
-  // empty list: "No activity yet" on a wallet whose history merely failed to
-  // load tells the user nothing ever happened.
-  const [historyError, setHistoryError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [tipHeight, setTipHeight] = useState<number | undefined>(undefined);
-  // The journal key is derived from the unlocked wallet on demand and never
-  // stored; a wallet without a BTC key has no journal.
-  const journalKey = useMemo(() => {
-    const k = wallet.keys.btc?.privateKey;
-    return k ? sendJournalKey(k) : null;
-  }, [wallet]);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const ownerRef = useRef<object | null>(null);
+  const nextOwnerId = useRef(0);
+  const userId = session?.bootstrap?.userId;
+  const token = api.getAccessToken();
+  const url = api.getBaseUrl();
+  const generation = walletKeystore.captureSessionGeneration();
+  const ownership = useRef<{
+    marker: object; id: number; assetId: string; wallet: UnlockedWallet;
+    userId: string | undefined; token: string | null; url: string; generation: number;
+    scope: ReturnType<typeof backendScope>; current(): boolean; stop(): void; assertCurrent(): void;
+  } | null>(null);
+  const priorOwner = ownership.current;
+  if (!priorOwner || priorOwner.assetId !== assetId || priorOwner.wallet !== wallet
+      || priorOwner.userId !== userId || priorOwner.token !== token || priorOwner.url !== url
+      || priorOwner.generation !== generation || !priorOwner.scope.current()) {
+    priorOwner?.stop();
+    const marker = {};
+    const scope = backendScope(api);
+    let active = true;
+    const current = () => {
+      if (!active || ownerRef.current !== marker || !userId || !token
+          || !scope.current() || api.getAccessToken() !== token || api.isSessionRejected()
+          || sessionRef.current?.bootstrap.userId !== userId
+          || walletKeystore.captureSessionGeneration() !== generation) return false;
+      try { return walletKeystore.getUnlocked() === wallet; } catch { return false; }
+    };
+    ownership.current = {
+      marker, id: ++nextOwnerId.current, assetId, wallet, userId, token, url, generation, scope,
+      current, stop: () => { active = false; },
+      assertCurrent: () => { if (!current()) throw new Error('The wallet session changed.'); },
+    };
+  }
+  const owner = ownership.current!;
+  // Invalidate old work during render, before passive effect cleanup.
+  ownerRef.current = owner.marker;
+  const [view, setView] = useState<{
+    owner: object | null; history: AssetDetailTxRow[]; loading: boolean;
+    error: string | null; sparkline: SparklinePoint | undefined; tipHeight: number | undefined;
+  }>({ owner: null, history: [], loading: true, error: null, sparkline: undefined, tipHeight: undefined });
+  const visible = view.owner === owner.marker && owner.current();
+  const history = visible ? view.history : [];
+  const loading = visible ? view.loading : owner.current();
+  const historyError = visible ? view.error : null;
+  const sparkline = visible ? view.sparkline : undefined;
+  const tipHeight = visible ? view.tipHeight : undefined;
+  const refreshRef = useRef<{ owner: object; request(): void } | null>(null);
   // assetId arrives as a freeform string from the `home/asset/<id>`
   // route segment. The router only ever navigates here with a valid
   // SmirkAsset id (see `home/asset/${a.id}` in the asset list), but
@@ -109,7 +143,7 @@ export function AssetDetailRoute({
   // payment, carrying what only the in-flight entry knew
   // (mergePendingOutgoing).
   const pendingRows = useMemo(() => {
-    const entries = sessionState.pendingOutgoing ?? [];
+    const entries = owner.current() ? sessionState.pendingOutgoing ?? [] : [];
     return entries
       .filter((e) => e.asset === assetId)
       .map((e) => {
@@ -124,7 +158,7 @@ export function AssetDetailRoute({
         };
         return row;
       });
-  }, [sessionState.pendingOutgoing, assetId]);
+  }, [sessionState.pendingOutgoing, assetId, owner]);
 
   const mergedHistory = useMemo(
     () => mergePendingOutgoing(pendingRows, history),
@@ -132,82 +166,84 @@ export function AssetDetailRoute({
   );
 
   useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setHistory([]);
-    setHistoryError(null);
-    setSparkline(undefined);
-    void (async () => {
-      const [chain, journal, tipRows, spark] = await Promise.all([
-        loadAssetHistory(assetId, wallet, session?.bootstrap?.userId, (h) => {
-          if (alive) setTipHeight(h);
-        }).then(
-          (rows) => ({ rows, error: null }),
-          (e: unknown) => {
-            // A request that failed and a mapper that threw land here alike.
-            // Either way the list is unknown, not empty: say so and keep the
-            // tip and pending rows, which come from elsewhere.
-            console.warn('[asset-detail] history failed:', e);
-            return { rows: [] as AssetDetailTxRow[], error: historyFailureReason(e) };
-          },
-        ),
-        journalKey
-          ? readSendJournal(journalKey).then((all) => all.filter((e) => e.asset === assetId))
-          : Promise.resolve([] as SendJournalEntry[]),
-        // Opt-in: only load the tip history when the backend runs social tips.
-        capHasTips(peekCapabilities())
-          ? loadAssetTipRows(assetId).catch((e) => {
-              console.warn('[asset-detail] tips failed:', e);
-              return [] as AssetDetailTxRow[];
-            })
-          : Promise.resolve([] as AssetDetailTxRow[]),
-        // Sparkline only for a priced asset: skip the request (and its 404) when
-        // the feed has no quote for this asset or the backend serves no prices.
-        capAllowsPrices(peekCapabilities()) &&
-        (session?.prices as Record<string, number | null> | null | undefined)?.[assetId] != null
-          ? api.getSparkline(assetId).then(
-              (r) =>
-                r.data
-                  ? ({
-                      prices: r.data.prices,
-                      min: r.data.min,
-                      max: r.data.max,
-                      changePct: r.data.change_pct,
-                    } as SparklinePoint)
-                  : undefined,
-              () => undefined,
-            )
-          : Promise.resolve(undefined),
-      ]);
-      if (!alive) return;
-      const chainRows = mergeSendJournal(chain.rows, journal);
-      // Merge + sort newest-first. Tips and chain rows both carry an
-      // ISO timestamp (Grin / cryptonote / utxo-with-timestamp /
-      // tip-{sent,received}). Rows without a timestamp (UTXO with
-      // height-only) sort last.
-      const merged = [...chainRows, ...tipRows].sort((a, b) => {
-        // Unconfirmed first. They are the newest thing that exists, and they
-        // carry no timestamp, so ordering by the timestamp rule alone put them
-        // last, beneath transactions from days earlier.
-        const pa = isPendingRow(a);
-        const pb = isPendingRow(b);
-        if (pa !== pb) return pa ? -1 : 1;
-        const ta = rowTimestamp(a);
-        const tb = rowTimestamp(b);
-        if (ta === null && tb === null) return 0;
-        if (ta === null) return 1;
-        if (tb === null) return -1;
-        return tb - ta;
-      });
-      setHistory(merged);
-      setHistoryError(chain.error);
-      setSparkline(spark);
-      setLoading(false);
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [assetId, wallet, session?.bootstrap?.userId, reloadKey]);
+    let priorChain: { rows: AssetDetailTxRow[]; tipHeight: number | undefined } = { rows: [], tipHeight: undefined };
+    let priorJournal: SendJournalEntry[] = [];
+    let priorTips: AssetDetailTxRow[] = [];
+    let priorSpark: SparklinePoint | undefined;
+    const refresh = createActivityRefresh({
+      current: owner.current,
+      async load() {
+        owner.assertCurrent();
+        const btcKey = wallet.keys.btc?.privateKey;
+        const journalKey = btcKey ? sendJournalKey(btcKey) : null;
+        const [chain, journal, tips, spark] = await Promise.allSettled([
+          (async () => {
+            let height: number | undefined;
+            const rows = await loadAssetHistory(assetId, wallet, userId, (h) => { height = h; }, owner.assertCurrent);
+            return { rows, tipHeight: height };
+          })(),
+          journalKey
+            ? readSendJournal(journalKey).then((all) => all.filter((e) => e.asset === assetId))
+            : Promise.resolve([] as SendJournalEntry[]),
+          capHasTips(peekCapabilities())
+            ? loadAssetTipRows(assetId, owner.assertCurrent)
+            : Promise.resolve([] as AssetDetailTxRow[]),
+          (async () => {
+            if (!capAllowsPrices(peekCapabilities())
+                || (sessionRef.current?.prices as Record<string, number | null> | null | undefined)?.[assetId] == null) return undefined;
+            owner.assertCurrent();
+            const r = await api.getSparkline(assetId);
+            if (r.error || !r.data) throw new HistoryUnavailableError(r.error || 'the server returned no price history');
+            return { prices: r.data.prices, min: r.data.min, max: r.data.max, changePct: r.data.change_pct };
+          })(),
+        ]);
+        owner.assertCurrent();
+        const errors: string[] = [];
+        function keep<T>(result: PromiseSettledResult<T>, previous: T, label: string): T {
+          if (result.status === 'fulfilled') return result.value;
+          errors.push(`${label}: ${historyFailureReason(result.reason)}`);
+          return previous;
+        }
+        priorChain = keep(chain, priorChain, 'Transactions');
+        priorJournal = keep(journal, priorJournal, 'Send records');
+        priorTips = keep(tips, priorTips, 'Tips');
+        priorSpark = keep(spark, priorSpark, 'Price history');
+        const rows = [...mergeSendJournal(priorChain.rows, priorJournal), ...priorTips].sort((a, b) => {
+          const pa = isPendingRow(a);
+          const pb = isPendingRow(b);
+          if (pa !== pb) return pa ? -1 : 1;
+          const ta = rowTimestamp(a);
+          const tb = rowTimestamp(b);
+          if (ta === null && tb === null) return 0;
+          if (ta === null) return 1;
+          if (tb === null) return -1;
+          return tb - ta;
+        });
+        return { history: rows, error: errors.length ? errors.join('; ') : null,
+          sparkline: priorSpark, tipHeight: priorChain.tipHeight };
+      },
+      commit(value) { setView({ owner: owner.marker, loading: false, ...value }); },
+      failed(error) {
+        setView((previous) => previous.owner === owner.marker
+          ? { ...previous, loading: false, error: historyFailureReason(error) }
+          : { owner: owner.marker, history: [], loading: false, error: historyFailureReason(error), sparkline: undefined, tipHeight: undefined });
+      },
+      busy(value) {
+        setView((previous) => previous.owner === owner.marker
+          ? { ...previous, loading: value }
+          : { owner: owner.marker, history: [], loading: value, error: null, sparkline: undefined, tipHeight: undefined });
+      },
+    });
+    refreshRef.current = { owner: owner.marker, request: refresh.request };
+    return () => { owner.stop(); refresh.stop(); };
+  }, [owner]);
+
+  // Reuse the wallet's completed refresh cadence. Repeated completions while a
+  // history read is pending coalesce into one follow-up read, without a timer.
+  useEffect(() => {
+    const refresh = refreshRef.current;
+    if (refresh?.owner === owner.marker) refresh.request();
+  }, [owner, session?.refreshedAt?.getTime(), reloadKey]);
 
   // USD under the balance, the same total the Home row shows (confirmed plus
   // pending plus locked). Hidden on a backend without prices, or while the
@@ -221,6 +257,7 @@ export function AssetDetailRoute({
 
   return (
     <AssetDetailScreen
+      key={owner.id}
       assetId={assetId}
       {...(fiatDisplay ? { fiatDisplay } : {})}
       balanceAtomic={balance?.confirmed ?? 0n}
@@ -257,8 +294,11 @@ export function AssetDetailRoute({
       // chain lists a deposit, its sheet offers both.
       onOpenSwap={() => void navigate('swap')}
       onRevealTxKey={async (row) => {
-        if (!journalKey || !('txid' in row)) return null;
-        const entries = await readSendJournal(journalKey);
+        if (!owner.current()) return null;
+        const btcKey = wallet.keys.btc?.privateKey;
+        if (!btcKey || !('txid' in row)) return null;
+        const entries = await readSendJournal(sendJournalKey(btcKey));
+        if (!owner.current()) return null;
         const hit = entries.find((e) => e.txid.toLowerCase() === row.txid.toLowerCase());
         return hit?.txKeyHex ?? null;
       }}
@@ -302,12 +342,18 @@ export function AssetDetailRoute({
  *  tip-key backups so sent-tip rows surface a 🔐 badge + an
  *  always-available clawback affordance even if the backend doesn't
  *  know about the tip (DR scenario). */
-async function loadAssetTipRows(assetId: string): Promise<AssetDetailTxRow[]> {
+async function loadAssetTipRows(assetId: string, assertCurrent: () => void): Promise<AssetDetailTxRow[]> {
+  assertCurrent();
   const [sentResp, recvResp, backups] = await Promise.all([
-    api.getSentSocialTips(),
-    api.getReceivedSocialTips().catch(() => ({ data: undefined, error: undefined })),
+    api.request<NonNullable<Awaited<ReturnType<typeof api.getSentSocialTips>>['data']>>('/tips/social/sent', { method: 'GET' }),
+    api.request<NonNullable<Awaited<ReturnType<typeof api.getReceivedSocialTips>>['data']>>('/tips/social/received', { method: 'GET' }),
     listTipKeyBackups().catch(() => []),
   ]);
+  assertCurrent();
+  for (const response of [sentResp, recvResp]) {
+    if (response.error || !response.data) throw new HistoryUnavailableError(response.error || 'the server returned no tip history');
+    if (!Array.isArray(response.data.tips)) throw new HistoryUnavailableError('the server returned invalid tip history');
+  }
   const backupIds = new Set(backups.map((b) => b.tipId));
   const out: AssetDetailTxRow[] = [];
 
@@ -326,8 +372,9 @@ async function loadAssetTipRows(assetId: string): Promise<AssetDetailTxRow[]> {
         ...(t.recipient_platform ? { platform: t.recipient_platform } : {}),
         timestamp: t.created_at,
         status: t.status,
-        fundingConfirmations: t.funding_confirmations,
-        confirmationsRequired: t.confirmations_required,
+        ...(typeof t.funding_confirmations === 'number' ? { fundingConfirmations: t.funding_confirmations } : {}),
+        ...(typeof t.confirmations_required === 'number' ? { confirmationsRequired: t.confirmations_required } : {}),
+        ...(typeof t.is_claimable === 'boolean' ? { isClaimable: t.is_claimable } : {}),
         ...(backupIds.has(t.id) ? { hasLocalBackup: true } : {}),
         ...(t.claimed_at ? { claimedAt: t.claimed_at } : {}),
         ...(t.clawed_back_at ? { clawedBackAt: t.clawed_back_at } : {}),
@@ -397,8 +444,9 @@ async function loadAssetTipRows(assetId: string): Promise<AssetDetailTxRow[]> {
         // confirmation progress + the Claim button on ready tips.
         // Matches the InboxTab plumbing.
         status: t.status,
-        fundingConfirmations: t.funding_confirmations ?? 0,
-        confirmationsRequired: t.confirmations_required ?? 1,
+        ...(typeof t.funding_confirmations === 'number' ? { fundingConfirmations: t.funding_confirmations } : {}),
+        ...(typeof t.confirmations_required === 'number' ? { confirmationsRequired: t.confirmations_required } : {}),
+        ...(typeof t.is_claimable === 'boolean' ? { isClaimable: t.is_claimable } : {}),
         ...(t.claimed_at ? { claimedAt: t.claimed_at } : {}),
         ...(t.clawed_back_at ? { clawedBackAt: t.clawed_back_at } : {}),
         isPublic: t.is_public,
@@ -419,8 +467,10 @@ async function loadAssetHistory(
   assetId: string,
   wallet: UnlockedWallet,
   userId: string | undefined,
-  onTipHeight?: (height: number) => void,
+  onTipHeight: (height: number) => void,
+  assertCurrent: () => void,
 ): Promise<AssetDetailTxRow[]> {
+  assertCurrent();
   // Grin (the only consumer of userId) is now scan-based with no server history;
   // kept in the signature for call-site stability.
   void userId;
@@ -437,6 +487,7 @@ async function loadAssetHistory(
     if (btcLtcFreshAddrsEnabled() && typeof accountXpub === 'string') {
       const book = new UtxoAddressBook(storage, wallet.fingerprint, assetId);
       const refs = await buildUtxoScanRefs(book, assetId, accountXpub);
+      assertCurrent();
       return utxoHistoryRows(
         await chainProviders.utxo(assetId).getHistoryMulti(refs.map((x) => x.address)),
       );
@@ -448,6 +499,7 @@ async function loadAssetHistory(
     const viewKeyHex = bytesToHex(wallet.keys[assetId].privateViewKey);
     if (!addr) return [];
     const r = await chainProviders.lws(assetId).getHistory(addr, viewKeyHex);
+    assertCurrent();
     if (r.error || !r.data) {
       throw new HistoryUnavailableError(r.error || 'the server returned no history');
     }
@@ -472,6 +524,7 @@ async function loadAssetHistory(
       // theft.
       let spent = 0n;
       for (const o of t.spent_outputs) {
+        assertCurrent();
         let ours = false;
         try {
           const computed = await verifyKeyImage({
@@ -491,6 +544,7 @@ async function loadAssetHistory(
           // ours. A verifier that throws leaves this candidate out.
           ours = false;
         }
+        assertCurrent();
         if (ours) spent += BigInt(o.amount);
       }
 

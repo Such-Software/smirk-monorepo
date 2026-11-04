@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,7 +33,7 @@ const HEADER_CONTROLS = ['Switch identity', 'Open in a browser tab', 'Open in it
 
 test.beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
-  await build({
+  const bundle = await build({
     entryPoints: [join(here, 'harness.tsx')],
     bundle: true,
     // A classic script: browsers refuse module scripts from file:// (origin null).
@@ -43,7 +44,14 @@ test.beforeAll(async () => {
     jsxImportSource: 'preact',
     outfile: join(outDir, 'harness.js'),
     logLevel: 'silent',
+    metafile: true,
+    plugins: [closedPrivateNativeModule(join(here, '../../..'))],
   });
+  const inputs = Object.keys(bundle.metafile!.inputs);
+  expect(inputs.some(path => path.endsWith('/native-swap-product-loader.ts'))).toBe(true);
+  expect(inputs.some(path => path.endsWith(':native-product-disabled'))).toBe(true);
+  for (const output of Object.values(bundle.metafile!.outputs))
+    expect(output.imports.filter(entry => entry.path.startsWith('@smirk/internal/'))).toEqual([]);
   const css = readFileSync(join(here, '..', '..', 'extension', 'src', 'popup', 'styles.css'), 'utf8');
   writeFileSync(join(outDir, 'popup.css'), css);
   writeFileSync(
@@ -57,7 +65,7 @@ test.beforeAll(async () => {
 
 async function open(
   page: Page,
-  opts: { firefoxOuterWidth?: number; theme?: string; layout?: 'auto' | 'popup' | 'wide'; brand?: 'text' },
+  opts: { firefoxOuterWidth?: number; theme?: string; layout?: 'auto' | 'popup' | 'wide'; brand?: 'text'; surface?: 'desktop'; identity?: 'long' },
 ) {
   if (opts.firefoxOuterWidth !== undefined) {
     await page.addInitScript((outer: number) => {
@@ -68,6 +76,8 @@ async function open(
   if (opts.theme) url.searchParams.set('theme', opts.theme);
   if (opts.layout) url.searchParams.set('layout', opts.layout);
   if (opts.brand) url.searchParams.set('brand', opts.brand);
+  if (opts.surface) url.searchParams.set('surface', opts.surface);
+  if (opts.identity) url.searchParams.set('identity', opts.identity);
   await page.goto(url.href);
   await expect(page.getByTestId('app-shell-root')).toBeVisible();
 }
@@ -289,3 +299,58 @@ test('a wide window (tab, desktop) still gets the sidebar layout', async ({ brow
   await expect(page.locator('header')).toHaveCount(0);
   await context.close();
 });
+
+
+// Desktop shares this shell with the extension. Its identity and refresh group
+// must leave every control inside the sidebar, including on a scrolled route.
+for (const theme of ['default', 'winxp']) {
+  for (const width of [600, 1024]) {
+    for (const identity of ['npub', 'long'] as const) {
+      test(`desktop sidebar ${width}px, theme ${theme}, identity ${identity}: controls stay inside and remain clickable`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: { width, height: 768 } });
+        const page = await context.newPage();
+        await open(page, { theme, surface: 'desktop', ...(identity === 'long' ? { identity } : {}) });
+        await expect(page.getByTestId('app-shell-root')).toHaveAttribute('data-layout', 'wide');
+        const controls = [
+          { label: 'Active identity', control: page.getByTestId('header-identity-switcher') },
+          { label: 'Refresh balances', control: page.getByRole('button', { name: 'Refresh balances', exact: true }) },
+          { label: 'Lock wallet', control: page.getByRole('button', { name: 'Lock wallet', exact: true }) },
+        ];
+        const checkControls = async () => {
+          const sidebar = await page.locator('aside').boundingBox();
+          const content = await page.locator('main').boundingBox();
+          expect(sidebar).not.toBeNull();
+          expect(content).not.toBeNull();
+          for (const { label, control } of controls) {
+            await expect(control).toBeVisible();
+            const box = await control.boundingBox();
+            expect(box).not.toBeNull();
+            expect(box!.x, `${label} starts inside the sidebar`).toBeGreaterThanOrEqual(sidebar!.x);
+            expect(box!.x + box!.width, `${label} ends inside the sidebar`).toBeLessThanOrEqual(sidebar!.x + sidebar!.width);
+            expect(box!.x + box!.width, `${label} does not overlap route content`).toBeLessThanOrEqual(content!.x);
+            await control.click({ trial: true });
+          }
+        };
+        await checkControls();
+        const lockBefore = await page.getByRole('button', { name: 'Lock wallet', exact: true }).boundingBox();
+        await page.getByRole('tab', { name: /Swap/ }).click();
+        await expect(page.getByTestId('route-swap')).toBeVisible();
+        await page.locator('main').evaluate((el) => { el.scrollTop = 500; });
+        expect(await page.locator('main').evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        await checkControls();
+        const lockAfter = await page.getByRole('button', { name: 'Lock wallet', exact: true }).boundingBox();
+        expect(lockAfter!.x).toBeCloseTo(lockBefore!.x);
+        expect(lockAfter!.y).toBeCloseTo(lockBefore!.y);
+        await page.getByTestId('header-identity-switcher').click();
+        await expect(page.getByRole('listbox')).toBeVisible();
+        await page.getByRole('option').first().click();
+        await expect(page.getByRole('listbox')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Refresh balances', exact: true }).click();
+        await page.getByRole('button', { name: 'Lock wallet', exact: true }).click();
+        expect(await page.evaluate(() => window.__shellClicks)).toEqual(['identity', 'refresh', 'lock']);
+        await shot(page, `desktop-${theme}-${width}-${identity}`);
+        await context.close();
+      });
+    }
+  }
+}

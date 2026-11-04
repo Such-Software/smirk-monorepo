@@ -57,3 +57,12 @@ test('isNip05Name + validateSendRecipient accept a NIP-05 name for Grin (federat
   // Other assets do NOT: a name is not a BTC address.
   assert.match(validateSendRecipient('btc', 'alice@goblin.st') ?? '', /Not a valid BTC/);
 });
+
+test('BTC legacy recipients pass popup dispatch without accepting checksum errors or another network', () => {
+  for (const address of ['1BoatSLRHtKNngkdXEeobR76b53LETtpyT', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy']) {
+    assert.equal(validateAddress('btc', ` ${address} `), null);
+    assert.equal(validateSendRecipient('btc', address), null);
+    assert.notEqual(validateAddress('ltc', address), null);
+    assert.notEqual(validateAddress('btc', address.slice(0, -1) + '0'), null);
+  }
+});

@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": false,
+    "types": [
+      "node",
+      "chrome"
+    ]
+  },
+  "include": [
+    "playwright.privacy.config.ts",
+    "fixtures/startup-privacy*.ts",
+    "privacy/**/*.ts"
+  ]
+}

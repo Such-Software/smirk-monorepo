@@ -2,9 +2,56 @@
  * XMR/WOW wallet API methods (via Light Wallet Server).
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, BoundedReadOptions } from './client';
+
+/** Untrusted selected-node reports. Native code must parse every source blob. */
+export interface WowSourceOutput {
+  global_index: number; key: string; commitment: string; transaction: string;
+  height: number; unlocked_report: boolean;
+}
+export interface WowChainEvidence {
+  schema_version: 1;
+  transaction: string; transaction_blob: string; inclusion_height: number;
+  output_indices: number[]; tip_height: number; tip_hash: string;
+  blocks: Array<{ height: number; hash: string; blob: string }>;
+  outputs: WowSourceOutput[]; ring: WowSourceOutput[];
+}
+export interface WowEvidenceRequest {
+  transaction: string;
+  prior_tip_height?: number;
+  ring_indices?: number[];
+}
+
+/** Private consented watch transport. This acknowledgement is not deposit evidence. */
+export interface WowSwapWatchRequest {
+  preparation_digest: string;
+  address: string;
+  joint_view_key: string;
+  restore_origin: number;
+  restore_pow_nonce?: number;
+}
+
+export interface WowSwapWatchAcknowledgement {
+  preparation_digest: string;
+  address: string;
+  restore_origin: number;
+  start_height: number;
+  scanned_height: number;
+  tip_height: number;
+  tip_hash: string;
+  registration_id?: string;
+}
 
 export interface WalletLwsMethods {
+  getWowEvidence(
+    request: WowEvidenceRequest,
+    boundedRead?: BoundedReadOptions,
+  ): Promise<ApiResponse<WowChainEvidence>>;
+  registerWowSwapWatch(
+    request: WowSwapWatchRequest,
+    boundedRead?: BoundedReadOptions,
+  ): Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
+
   getLwsBalance(
     asset: 'xmr' | 'wow',
     address: string,
@@ -50,6 +97,7 @@ export interface WalletLwsMethods {
     asset: 'xmr' | 'wow',
     address: string,
     viewKey: string,
+    boundedRead?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       outputs: Array<{
@@ -59,6 +107,8 @@ export interface WalletLwsMethods {
         index: number;
         global_index: number;
         height: number;
+        /** Unverified backend-reported transaction identity, not funding evidence. */
+        tx_hash?: string;
         rct: string;
         spend_key_images: string[];
         /**
@@ -79,6 +129,7 @@ export interface WalletLwsMethods {
   getRandomOuts(
     asset: 'xmr' | 'wow',
     count: number,
+    boundedRead?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       outputs: Array<{
@@ -92,6 +143,7 @@ export interface WalletLwsMethods {
   submitLwsTx(
     asset: 'xmr' | 'wow',
     txHex: string,
+    boundedRead?: BoundedReadOptions,
   ): Promise<ApiResponse<{ success: boolean; status: string }>>;
 
   getLwsHistory(
@@ -106,6 +158,11 @@ export interface WalletLwsMethods {
         height: number;
         timestamp: string;
         is_pending: boolean;
+        /**
+         * Unverified backend-reported value. Missing or malformed stays absent;
+         * even reported zero does not prove the source transaction was unlocked.
+         */
+        unlock_time?: number;
         total_received: string;
         spent_outputs: Array<{
           amount: string;
@@ -154,6 +211,7 @@ export interface WalletLwsMethods {
      * unreadable on a priced backend.
      */
     restorePowNonce?: number,
+    restoreMode?: 'resume' | 'height',
   ): Promise<
     ApiResponse<{ success: boolean; message: string; start_height?: number }>
   >;
@@ -211,8 +269,92 @@ const LWS_PATHS = {
 const lwsPath = (client: ApiClient, key: keyof (typeof LWS_PATHS)['flat']): string =>
   LWS_PATHS[client.getWalletApiStyle()][key];
 
+// Preserve legacy request options. Enrolled callers opt into finite terminal-owned I/O.
+const boundedTransport = (read: BoundedReadOptions | undefined) => read === undefined
+  ? {}
+  : { boundedRead: read, redirect: 'error' as const, cache: 'no-store' as const };
+
 export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
   return {
+    async getWowEvidence(request, boundedRead) {
+      if (!boundedRead || client.getWalletApiStyle() !== 'namespaced') {
+        return { error: 'WOW source evidence requires bounded namespaced transport' };
+      }
+      const indices = request.ring_indices ?? [];
+      if (!/^[0-9a-f]{64}$/.test(request.transaction) ||
+          (request.prior_tip_height !== undefined &&
+            (!Number.isSafeInteger(request.prior_tip_height) || request.prior_tip_height < 0)) ||
+          (indices.length !== 0 && indices.length !== 22) ||
+          indices.some((value, index) => !Number.isSafeInteger(value) || value < 0 ||
+            (index > 0 && value <= indices[index - 1]!))) {
+        return { error: 'Invalid WOW source request' };
+      }
+      const response = await client.request<WowChainEvidence>('/wallet/lws/wow_evidence', {
+        method: 'POST', redirect: 'error', cache: 'no-store',
+        boundedRead: { ...boundedRead, maxResponseBytes: Math.min(boundedRead.maxResponseBytes, 8 * 1024 * 1024) },
+        body: JSON.stringify({ transaction: request.transaction,
+          ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
+          ring_indices: indices }),
+      });
+      if (response.error) return response;
+      const data = response.data;
+      const safe = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+      const output = (value: WowSourceOutput | null) => value !== null && typeof value === 'object' &&
+        safe(value.global_index) && safe(value.height);
+      // Preserve every source integer exactly when the private caller serializes
+      // this response into native verification. Rounded u64 reports are unknown.
+      if (!data || data.schema_version !== 1 || data.transaction !== request.transaction ||
+          !safe(data.inclusion_height) || !safe(data.tip_height) ||
+          !Array.isArray(data.output_indices) || data.output_indices.length === 0 || data.output_indices.length > 64 ||
+          !data.output_indices.every(safe) || !Array.isArray(data.blocks) || data.blocks.length > 4 ||
+          !data.blocks.every(value => value !== null && typeof value === 'object' && safe(value.height)) ||
+          !Array.isArray(data.outputs) || data.outputs.length > 64 || !data.outputs.every(output) ||
+          !Array.isArray(data.ring) || data.ring.length > 22 || !data.ring.every(output)) {
+        return { error: 'WOW source integers unavailable',
+          ...(response.status === undefined ? {} : { status: response.status }) };
+      }
+      return response;
+    },
+
+    async registerWowSwapWatch(request, boundedRead) {
+      if (!boundedRead || client.getWalletApiStyle() !== 'namespaced') {
+        return { error: 'WOW watch requires bounded namespaced transport' };
+      }
+      const hex32 = (value: unknown): value is string =>
+        typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+      const height = (value: unknown): value is number =>
+        Number.isSafeInteger(value) && (value as number) >= 0;
+      if (!hex32(request.preparation_digest) || !hex32(request.joint_view_key) ||
+          typeof request.address !== 'string' || request.address.length < 90 ||
+          request.address.length > 128 || !height(request.restore_origin) ||
+          (request.restore_pow_nonce !== undefined && !height(request.restore_pow_nonce))) {
+        return { error: 'Invalid WOW watch request' };
+      }
+      const response = await client.request<WowSwapWatchAcknowledgement>('/wallet/lws/wow_watch', {
+        method: 'POST', redirect: 'error', cache: 'no-store',
+        boundedRead: { ...boundedRead, maxResponseBytes: Math.min(boundedRead.maxResponseBytes, 4096) },
+        body: JSON.stringify({
+          preparation_digest: request.preparation_digest,
+          address: request.address,
+          joint_view_key: request.joint_view_key,
+          restore_origin: request.restore_origin,
+          ...(request.restore_pow_nonce === undefined ? {} : { restore_pow_nonce: request.restore_pow_nonce }),
+        }),
+      });
+      if (response.error) return response;
+      const ack = response.data;
+      if (!ack || ack.preparation_digest !== request.preparation_digest ||
+          ack.address !== request.address || ack.restore_origin !== request.restore_origin ||
+          !height(ack.start_height) || !height(ack.scanned_height) || !height(ack.tip_height) ||
+          ack.start_height > request.restore_origin || ack.scanned_height < request.restore_origin ||
+          ack.scanned_height > ack.tip_height || !hex32(ack.tip_hash) ||
+          (ack.registration_id !== undefined && !hex32(ack.registration_id))) {
+        return { error: 'WOW watch acknowledgement unavailable',
+          ...(response.status === undefined ? {} : { status: response.status }) };
+      }
+      return response;
+    },
+
     async getLwsBalance(asset, address, viewKey) {
       return client.request('/wallet/lws/balance', {
         method: 'POST',
@@ -220,18 +362,20 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       });
     },
 
-    async getUnspentOuts(asset, address, viewKey) {
+    async getUnspentOuts(asset, address, viewKey, boundedRead) {
       return client.request(lwsPath(client, 'unspent'), {
+        ...boundedTransport(boundedRead),
         method: 'POST',
         body: JSON.stringify({ asset, address, view_key: viewKey }),
       });
     },
 
-    async getRandomOuts(asset, count) {
+    async getRandomOuts(asset, count, boundedRead) {
       const path = lwsPath(client, 'decoys');
       if (client.getWalletApiStyle() !== 'namespaced') {
         // Legacy flat backend: {asset, count} -> flat {outputs}.
         return client.request(path, {
+          ...boundedTransport(boundedRead),
           method: 'POST',
           body: JSON.stringify({ asset, count }),
         });
@@ -258,7 +402,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
         // re-pulls the full RCT output distribution at idle, ~15-42s). A generous
         // timeout lets a valid send complete instead of aborting at the 30s
         // default; under real load the distribution stays cached and this is fast.
-        timeoutMs: 90_000,
+        ...(boundedRead === undefined ? { timeoutMs: 90_000 } : boundedTransport(boundedRead)),
       });
       if (r.error || !r.data) {
         return {
@@ -273,14 +417,26 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       };
     },
 
-    async submitLwsTx(asset, txHex) {
+    async submitLwsTx(asset, txHex, boundedRead) {
       // Only asset + tx_hex. The recipient address, amount, and tx_hash are NOT
       // sent: the LWS broadcasts from the raw tx alone, and transmitting them would
       // expose a sender<->recipient<->amount graph to the operator on every send.
-      return client.request(lwsPath(client, 'submit'), {
-        method: 'POST',
-        body: JSON.stringify({ asset, tx_hex: txHex }),
-      });
+      const path = lwsPath(client, 'submit');
+      const init = { ...boundedTransport(boundedRead), method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }) };
+      if (client.getWalletApiStyle() !== 'namespaced') {
+        return client.request<{ success: boolean; status: string }>(path, init);
+      }
+      // The namespaced backend acknowledges submission with {ok: true}.
+      // Normalize it to the provider contract used by controlled sends.
+      const response = await client.request<{ ok: boolean }>(path, init);
+      if (response.error || response.data?.ok !== true) {
+        return {
+          error: response.error ?? 'Transaction submission was not acknowledged',
+          ...(response.status !== undefined ? { status: response.status } : {}),
+          ...(response.code !== undefined ? { code: response.code } : {}),
+        };
+      }
+      return { ...response, data: { success: true, status: 'OK' } };
     },
 
     async getLwsHistory(asset, address, viewKey) {
@@ -299,6 +455,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           timestamp: string;
           is_pending?: boolean;
           mempool?: boolean;
+          unlock_time?: unknown;
           total_received: string;
           spent_outputs?: Array<{
             amount: string;
@@ -332,6 +489,10 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
             height: t.height,
             timestamp: t.timestamp,
             is_pending: t.is_pending ?? t.mempool ?? false,
+            ...(typeof t.unlock_time === 'number'
+              && Number.isSafeInteger(t.unlock_time)
+              && t.unlock_time >= 0
+              ? { unlock_time: t.unlock_time } : {}),
             total_received: t.total_received,
             spent_outputs: t.spent_outputs ?? [],
             ...(t.payment_id !== undefined ? { payment_id: t.payment_id } : {}),
@@ -347,7 +508,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       };
     },
 
-    async registerLws(userId, asset, address, viewKey, startHeight, subaddrCount, restorePowNonce) {
+    async registerLws(userId, asset, address, viewKey, startHeight, subaddrCount, restorePowNonce, restoreMode) {
       const response = await client.request<{
         success?: unknown; ok?: unknown; message?: unknown; start_height?: unknown;
       }>('/wallet/lws/register', {
@@ -358,6 +519,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           address,
           view_key: viewKey,
           start_height: startHeight,
+          ...(restoreMode !== undefined ? { restore_mode: restoreMode } : {}),
           // Omitted unless solved, so an unpriced backend receives exactly the
           // body it received before and the field is absent rather than null.
           ...(restorePowNonce !== undefined ? { restore_pow_nonce: restorePowNonce } : {}),

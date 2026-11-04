@@ -152,9 +152,8 @@ const SWEEP_AUTH = { authorize: async () => {}, assertActive: () => {} };
 
 /** A real unlocked v0.3 wallet (m/84' addresses) sealed from MNEMONIC. Built
  *  once: one 600k-PBKDF2 unlock shared across the sweep KATs. */
-const WALLET: UnlockedWallet = await new WalletKeystore(
-  new InMemoryStorage(),
-).createWallet({ mnemonic: MNEMONIC, password: PASSWORD });
+const WALLET_KEYSTORE = new WalletKeystore(new InMemoryStorage());
+const WALLET: UnlockedWallet = await WALLET_KEYSTORE.createWallet({ mnemonic: MNEMONIC, password: PASSWORD });
 
 const LEGACY_BTC = legacyBtcLtcKey(MNEMONIC, 'btc');
 
@@ -170,6 +169,7 @@ function fakeUtxo(cfg: {
 }) {
   const calls = { scanned: [] as string[], broadcasts: [] as string[] };
   const provider = {
+    asset: cfg.asset,
     async listOutputs(address: string) {
       calls.scanned.push(address);
       if (cfg.listError) return { error: cfg.listError };
@@ -403,9 +403,14 @@ test('sweepLegacyBtcLtc — LTC path pays the wallet LTC (ltc1q) address', async
     broadcastTxid: 'e'.repeat(64),
   });
 
-  const res = await withFakeUtxo('ltc', provider, () =>
-    sweepLegacyBtcLtc('ltc', WALLET, storage, SWEEP_AUTH),
-  );
+  const res = await withFakeUtxo('ltc', provider, async () => {
+    const lease = await WALLET_KEYSTORE.beginLtcSpend(WALLET);
+    try {
+      return await sweepLegacyBtcLtc('ltc', WALLET, storage, { ...SWEEP_AUTH, ltcSpend: lease });
+    } finally {
+      await lease.close();
+    }
+  });
 
   assert.equal(res.status, 'swept');
   assert.deepEqual(calls.scanned, [legacyLtc.address]);

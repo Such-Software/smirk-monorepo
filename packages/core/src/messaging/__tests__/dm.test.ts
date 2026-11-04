@@ -119,7 +119,9 @@ function withProvider(inbox: string[], run: (sent: string[][]) => Promise<void>)
     },
   } as unknown as MessagingProvider;
   setMessagingProvider(fake);
-  return run(sent).finally(() => setMessagingProvider(previous));
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}');
+  return run(sent).finally(() => { setMessagingProvider(previous); globalThis.fetch = previousFetch; });
 }
 
 test('a recipient whose inbox cannot be found is reported, not silently "sent"', async () => {
@@ -140,7 +142,7 @@ test('a recipient with a published inbox is delivered there too', async () => {
     const r = await sendDm(alice(), bob().npub, 'hi', 0);
     assert.equal(r.inboxFound, true);
     assert.ok(sent[0]?.includes('wss://relay.theirs.example/'));
-    assert.ok(sent[0]?.includes('wss://relay.ours.example/'), 'our copy still lands where we read');
+    assert.ok(!sent[0]?.includes('wss://relay.ours.example/'), 'recipient envelope is not copied to the home relay');
   });
 });
 

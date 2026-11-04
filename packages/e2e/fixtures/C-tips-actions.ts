@@ -309,8 +309,8 @@ export async function publicTip(tipId: string, base: string = BACKEND_URL): Prom
     asset: String(body.asset ?? ''),
     amount: Number(body.amount ?? NaN),
     isPublic: body.is_public === true,
-    fundingConfirmations: Number(body.funding_confirmations ?? 0),
-    confirmationsRequired: Number(body.confirmations_required ?? 0),
+    fundingConfirmations: typeof body.funding_confirmations === 'number' ? body.funding_confirmations : NaN,
+    confirmationsRequired: typeof body.confirmations_required === 'number' ? body.confirmations_required : NaN,
     isClaimable: body.is_claimable === true,
     encryptedKey: typeof body.encrypted_key === 'string' ? body.encrypted_key : null,
   };
@@ -346,14 +346,18 @@ export async function waitForPublicTip(
   }
 }
 
-/** Past the confirmation gate and still unclaimed. */
+/** Past the gate and explicitly verified by the backend, still unclaimed. */
 export function pastGate(s: PublicTipState): boolean {
-  return s.fundingConfirmations >= s.confirmationsRequired && s.status === 'pending';
+  return pendingPhase(s) === 'claimable';
 }
 
-/** The TipDetailSheet phase a pending tip's public record implies (tipTimeline's rule). */
-export function pendingPhase(state: PublicTipState): 'confirming' | 'claimable' {
-  return state.fundingConfirmations >= Math.max(1, state.confirmationsRequired) ? 'claimable' : 'confirming';
+/** The pending tip's UI phase, including backend receipt/amount verification. */
+export function pendingPhase(state: PublicTipState): 'confirming' | 'verifying' | 'claimable' | 'unknown' {
+  if (!Number.isSafeInteger(state.fundingConfirmations) || state.fundingConfirmations < 0
+    || !Number.isSafeInteger(state.confirmationsRequired) || state.confirmationsRequired < 0
+    || (state.status !== 'pending' && state.status !== 'pending_confirmation')) return 'unknown';
+  if (state.fundingConfirmations < state.confirmationsRequired) return 'confirming';
+  return state.status === 'pending' && state.isClaimable === true ? 'claimable' : 'verifying';
 }
 
 /** Confirmations never go backwards, and they end at or past the gate. */
@@ -711,14 +715,21 @@ export async function expectSentDetail(
   lane: TipLane,
   w: LiveWallet,
   tip: CreatedTip,
-  phase: 'confirming' | 'claimable' | 'claimed' | 'reclaimed',
+  phase: ReturnType<typeof pendingPhase> | 'claimed' | 'reclaimed',
 ): Promise<void> {
   const detail = await openSentDetail(lane, w, tip);
   const timeline = detail.getByTestId('tip-detail-timeline');
-  await expect(timeline).toContainText('Funded');
-  await expect(timeline).toContainText('Confirmed');
-  if (phase === 'confirming') await expect(timeline).toContainText(/\d+\/\d+/);
-  if (phase === 'claimable') await expect(timeline).toContainText('ready to claim');
+  if (phase !== 'unknown') await expect(timeline).toContainText('Funded');
+  const current = timeline.locator('[aria-current="step"]');
+  if (phase === 'confirming') {
+    await expect(current).toContainText('Confirming');
+    await expect(current).toContainText(/\d+\/\d+/);
+  }
+  if (phase === 'verifying' || phase === 'claimable') {
+    await expect(timeline).toContainText(/Confirmed|No confirmations required/);
+    await expect(current).toContainText(phase === 'verifying' ? 'Verifying tip status' : 'Ready to claim');
+  }
+  if (phase === 'unknown') await expect(current).toContainText(/Tip status unavailable|Confirmation status unknown/);
   if (phase === 'claimed') await expect(timeline).toContainText('Claimed');
   if (phase === 'reclaimed') await expect(timeline).toContainText(/Reclaimed\s*returned to the sender/);
   await expect(detail).toContainText(TICKER[tip.asset]);
@@ -740,8 +751,6 @@ export async function expectSentDetail(
 }
 
 const BADGE: Record<string, RegExp> = {
-  pending_confirmation: /Confirming/i,
-  pending: /Pending claim/i,
   claiming: /Claiming/i,
   claimed: /Claimed/i,
   clawed_back: /Clawed back/i,
@@ -749,14 +758,26 @@ const BADGE: Record<string, RegExp> = {
   cancelled: /Cancelled/i,
 };
 
+/** Pending rows need the full record; a status alone cannot prove readiness. */
+export function sentTipBadge(value: string | PublicTipState): RegExp {
+  const status = typeof value === 'string' ? value : value.status;
+  if (status === 'pending' || status === 'pending_confirmation') {
+    if (typeof value === 'string') throw new Error('Pending tip assertion needs count and backend claimability');
+    const phase = pendingPhase(value);
+    return phase === 'claimable' ? /^Pending claim$/i : phase === 'verifying' ? /^Verifying tip$/i : phase === 'confirming' ? /^Confirming$/i : /^Confirmation unknown$/i;
+  }
+  return BADGE[status] ?? new RegExp(status);
+}
+
 /** A Sent tips row: ticker, recipient, status badge and, while reclaimable, the date. */
-export async function expectSentRow(lane: TipLane, w: LiveWallet, tip: CreatedTip, status: string): Promise<void> {
+export async function expectSentRow(lane: TipLane, w: LiveWallet, tip: CreatedTip, state: string | PublicTipState): Promise<void> {
+  const status = typeof state === 'string' ? state : state.status;
   const card = sentCard(w, tip);
   await expect(card).toBeVisible({ timeout: 2 * MINUTE });
   await card.scrollIntoViewIfNeeded();
   await expect(card).toContainText(`${TICKER[tip.asset]} →`);
   await expect(card).toContainText(recipientPattern(tip));
-  await expect(card.getByTestId('sent-tip-status-badge')).toHaveText(BADGE[status] ?? new RegExp(status));
+  await expect(card.getByTestId('sent-tip-status-badge')).toHaveText(sentTipBadge(state));
   if (status === 'pending' || status === 'pending_confirmation') {
     await expect(card).toContainText(`reclaimable ${await reclaimDate(w.page, tip)}`);
   }
@@ -798,9 +819,9 @@ export async function waitForLiveLink(lane: TipLane, tip: CreatedTip, timeoutMs:
   const first = await publicTip(tip.tipId);
   if (first && first.fundingConfirmations < first.confirmationsRequired) {
     // The row counts confirmations while it waits, and offers no link yet.
-    if (first.status === 'pending_confirmation') await expect(card).toContainText(/Confirming on chain: \d+\/\d+/);
+    if (first.status === 'pending_confirmation') await expect(card).toContainText(/Funding confirmations: \d+\/\d+/);
     await expect(card.getByTestId('sent-tip-copy-link-btn')).toHaveCount(0);
-    await expectSentRow(lane, w, tip, first.status);
+    await expectSentRow(lane, w, tip, first);
     await expectSentDetail(lane, w, tip, 'confirming');
   }
   const samples = await waitForPublicTip(tip.tipId, pastGate, timeoutMs, 'its confirmation gate');
@@ -1039,7 +1060,7 @@ export async function reclaim(lane: TipLane, tip: CreatedTip, expectStatus: stri
   if (expectStatus) expect(state?.status, 'the tip is in the state this reclaim expects').toBe(expectStatus);
   expect(RECLAIMABLE.has(state?.status ?? ''), 'the tip is reclaimable').toBe(true);
   await openSentTips(lane, w);
-  await expectSentRow(lane, w, tip, state!.status);
+  await expectSentRow(lane, w, tip, state!);
   // A rescue (no expected status) only has to get the funds back; the detail
   // sheet is checked by the run's own reclaim tests.
   if (state!.status === 'pending' && expectStatus) await expectSentDetail(lane, w, tip, pendingPhase(state!));

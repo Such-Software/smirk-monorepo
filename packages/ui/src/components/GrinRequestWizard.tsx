@@ -1,3 +1,4 @@
+import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 /**
  * GrinRequestWizard: receiver-initiated Grin invoice flow.
  *
@@ -10,7 +11,7 @@
  *
  * State persists in `wizard.fields` under the `'grin-request'` id so
  * popup-close mid-invoice resumes here on reopen. Cancel triggers
- * server-side cleanup of the receiver's reserved output.
+ * phase-checked cancellation of the local sealed exchange.
  */
 
 import { useEffect, useState } from 'preact/hooks';
@@ -36,7 +37,8 @@ export interface GrinRequestFields extends Record<string, unknown> {
   /** Persisted I1 slatepack to display + paste box state. */
   armoredOutgoing?: string;
   /** Opaque JSON the wizard hands back to onFinalize. */
-  receiverContextJson?: string;
+  sessionRef?: GrinSessionRef;
+  phase?: GrinSessionSummary['phase'];
   slateId?: string;
   /** Filled on finalize-success: kernel excess shown on Done. */
   lastKernelExcessHex?: string;
@@ -51,7 +53,8 @@ export interface GrinRequestBuildResult {
   ok: true;
   slate_id: string;
   armored: string;
-  receiver_context_json: string;
+  sessionRef: GrinSessionRef;
+  phase: GrinSessionSummary['phase'];
   amount: number;
   fee: number;
 }
@@ -61,6 +64,7 @@ export type GrinRequestBuildOutcome =
 
 export interface GrinRequestFinalizeResult {
   ok: true;
+  phase: GrinSessionSummary['phase'];
   slate_id: string;
   kernel_excess_hex: string;
 }
@@ -75,11 +79,13 @@ export interface GrinRequestWizardProps {
   parseAmount: (assetId: string, text: string) => bigint | null;
 
   /**
-   * Build the I1 slate: derive a fresh receiver output, lock-reserve
-   * it on the backend, return the armored slatepack + receiver
-   * context. The receiver decides the amount + fee in the invoice;
-   * sender accepts or rejects.
+   * Build and seal the local I1 transcript before returning its public
+   * summary and armored Slatepack. The payer approves the selected-input fee.
    */
+  onContinue?: (ref: GrinSessionRef) => Promise<GrinRequestFinalizeOutcome>;
+  onRetry?: (ref: GrinSessionRef) => Promise<GrinRequestFinalizeOutcome>;
+  onMigrate?: () => Promise<GrinSessionSummary>;
+  onResume?: (ref: GrinSessionRef) => Promise<GrinSessionSummary>;
   onBuild: (args: {
     amountAtomic: bigint;
     feeAtomic: bigint;
@@ -90,14 +96,14 @@ export interface GrinRequestWizardProps {
    */
   onFinalize: (args: {
     i2: string;
-    receiverContextJson: string;
+    sessionRef: GrinSessionRef;
   }) => Promise<GrinRequestFinalizeOutcome>;
 
   /**
-   * User-cancel. Server-side should unlock the reserved output and
-   * mark the invoice cancelled.
+   * Cancel an unsigned local invoice through its retained session.
+   * Signed or uncertain exchanges retain their transaction state.
    */
-  onCancel: (args: { slateId: string | undefined }) => Promise<void>;
+  onCancel: (args: { slateId: string | undefined; sessionRef?: GrinSessionRef }) => Promise<void>;
 
   onExit: () => void;
 }
@@ -106,11 +112,27 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
   const wizard = useWizard<GrinRequestFields>(WIZARD_ID, {});
   const fields = wizard.fields;
 
+  const [loaded, setLoaded] = useState(false);
+  const [resumeError, setResumeError] = useState('');
+  useEffect(() => {
+    let live = true;
+    if (!fields.sessionRef) { setLoaded(true); return; }
+    setLoaded(false);
+    void (async () => {
+      if (!props.onResume) throw new Error();
+      const saved = await props.onResume(fields.sessionRef!);
+      if (!live) return;
+      await wizard.patchFields({ armoredOutgoing: saved.armored, phase: saved.phase });
+      if (live) setLoaded(true);
+    })().catch(() => { if (live) setResumeError('Saved Grin state is preserved but could not be opened.'); });
+    return () => { live = false; };
+  }, [fields.sessionRef?.namespace, fields.sessionRef?.slateId]);
   useEffect(() => {
     if (!wizard.active) void wizard.start();
   }, [wizard]);
 
-  if (!wizard.active) {
+  if (resumeError) return <p data-testid="grin-status">{resumeError}</p>;
+  if (!wizard.active || (fields.sessionRef && !loaded)) {
     return <FullPage>Loading…</FullPage>;
   }
 
@@ -139,12 +161,12 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
         <button
           onClick={async () => {
             // Step 0 = back to Receive root. Step 1 = cancel the in-flight
-            // invoice (unlocks reserved output server-side).
+            // unsigned local invoice through its retained session.
             if (step === 0) {
               await wizard.cancel();
               props.onExit();
             } else {
-              await props.onCancel({ slateId: fields.slateId });
+              await props.onCancel({ slateId: fields.slateId, ...(fields.sessionRef ? { sessionRef: fields.sessionRef } : {}) });
               await wizard.cancel();
               props.onExit();
             }
@@ -172,14 +194,25 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
       )}
 
       {step === 1 && fields.amountText !== undefined && (
-        <Exchange
+        ((fields.grinLegacyPending || fields.grinLegacyPreserved) ? <div><p>{fields.grinLegacyPreserved ? 'This saved exchange is preserved for inspection. Its earlier signing history is unknown.' : 'This saved exchange needs verified migration. Its original state is preserved.'}</p>
+          {!fields.grinLegacyPreserved && props.onMigrate && <Button testid="grin-migrate" onClick={() => { void props.onMigrate!().catch(() => setResumeError('The original exchange was preserved. Wallet ownership or storage could not be verified.')); }}>Preserve saved exchange</Button>}</div> : ['response_bound', 'signed', 'submission_intent', 'submission_unknown', 'submitted'].includes(fields.phase ?? '') ?
+          <div data-testid="grin-status"><p>{fields.phase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.phase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : 'Submission is unknown. The exact transaction is preserved.'}</p>
+            {fields.sessionRef && props.onContinue && fields.phase === 'response_bound' && <Button testid="grin-continue" onClick={async () => {
+              const result = await props.onContinue!(fields.sessionRef!);
+              if (result.ok) await wizard.patchFields({ phase: result.phase, lastKernelExcessHex: result.kernel_excess_hex });
+              else await wizard.patchFields({ exchangeError: result.error });
+            }}>Finish retained response</Button>}
+            {fields.sessionRef && props.onRetry && fields.phase !== 'submitted' && fields.phase !== 'response_bound' && <Button testid="grin-retry" onClick={async () => {
+              const result = await props.onRetry!(fields.sessionRef!);
+              if (result.ok) await wizard.patchFields({ phase: result.phase, lastKernelExcessHex: result.kernel_excess_hex });
+              else await wizard.patchFields({ exchangeError: result.error });
+            }}>Retry exact transaction</Button>}
+            {fields.exchangeError && <p>{fields.exchangeError}</p>}
+          </div> : <Exchange
           assetId={props.assetId}
           amountText={fields.amountText}
           parseAmount={props.parseAmount}
           {...(fields.armoredOutgoing ? { armoredOutgoing: fields.armoredOutgoing } : {})}
-          {...(fields.receiverContextJson
-            ? { receiverContextJson: fields.receiverContextJson }
-            : {})}
           {...(fields.slateId ? { slateId: fields.slateId } : {})}
           {...(fields.exchangeError ? { error: fields.exchangeError } : {})}
           {...(fields.pastedI2 ? { pastedI2: fields.pastedI2 } : {})}
@@ -188,7 +221,7 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
             if (result.ok) {
               await wizard.patchFields({
                 armoredOutgoing: result.armored,
-                receiverContextJson: result.receiver_context_json,
+                sessionRef: result.sessionRef, phase: result.phase,
                 slateId: result.slate_id,
                 exchangeError: '',
               });
@@ -198,28 +231,28 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
             return result;
           }}
           onFinalize={async ({ i2 }) => {
-            if (!fields.receiverContextJson) {
+            if (!fields.sessionRef) {
               return {
                 ok: false,
-                error: 'Missing receiver state — reset and try again',
+                error: 'The original exchange is unavailable; its saved state was preserved.',
               };
             }
             const result = await props.onFinalize({
               i2,
-              receiverContextJson: fields.receiverContextJson,
+              sessionRef: fields.sessionRef,
             });
             if (result.ok) {
               await wizard.patchFields({
-                lastKernelExcessHex: result.kernel_excess_hex,
+                lastKernelExcessHex: result.kernel_excess_hex, phase: result.phase,
                 exchangeError: '',
               });
-              await wizard.goToStep(TOTAL_STEPS);
+              if (result.phase === 'submitted') await wizard.goToStep(TOTAL_STEPS);
             } else {
               await wizard.patchFields({ exchangeError: result.error });
             }
             return result;
           }}
-        />
+        />)
       )}
     </div>
   );
@@ -250,7 +283,7 @@ function Compose({
         The payer sees this amount in the slatepack. They accept by
         signing; the fee is computed when you generate the invoice.
       </div>
-      <input
+      <input data-testid="grin-amount"
         type="text"
         inputMode="decimal"
         value={text}
@@ -318,12 +351,9 @@ function Exchange({
     if (amountAtomic === null || amountAtomic <= 0n) return;
     let alive = true;
     setBuilding(true);
-    // Grin fee = (inputs * 1 + outputs * 21 + kernels * 3) * 500_000
-    // per grin_core::core::transaction::TransactionBody::weight.
-    // Typical 1-input 2-output 1-kernel: 46 weight units * 500k = 23M
-    // nanogrin (0.023 GRIN). The payer's actual fee depends on their
-    // input count; this is what we declare as expectation in the invoice.
-    const feeAtomic = 23_000_000n;
+    // The payer quotes the exact fee for its selected inputs and approves it
+    // before I2. A zero I1 fee leaves that choice to the payer.
+    const feeAtomic = 0n;
     onBuild({ amountAtomic, feeAtomic }).finally(() => {
       if (alive) setBuilding(false);
     });
@@ -385,12 +415,12 @@ function Exchange({
       >
         {armoredOutgoing}
       </button>
-      <button onClick={() => copy(armoredOutgoing ?? '')} style={copyBtn}>
+      <button data-testid="grin-copy" onClick={() => copy(armoredOutgoing ?? '')} style={copyBtn}>
         {copied ? '✓ Copied' : '⧉ Copy invoice'}
       </button>
 
       <div style={{ ...subLabel, marginTop: 16 }}>Paste payer's signed response</div>
-      <textarea
+      <textarea data-testid="grin-response"
         value={i2Text}
         onInput={(e) => setI2Text((e.target as HTMLTextAreaElement).value)}
         placeholder="BEGINSLATEPACK…"
@@ -401,6 +431,7 @@ function Exchange({
 
       <div style={{ marginTop: 12 }}>
         <Button
+          data-testid="grin-finalize"
           onClick={submit}
           {...(!i2Text.trim() || finalizing ? { disabled: true } : {})}
         >

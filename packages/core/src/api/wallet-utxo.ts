@@ -2,7 +2,7 @@
  * BTC/LTC wallet API methods (UTXO-based, backed by Electrum on the server).
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 
 /** An owned address paired with its client-side BIP84 master path (G9). */
 export interface UtxoAddressRef {
@@ -37,6 +37,7 @@ export interface WalletUtxoMethods {
   getUtxos(
     asset: 'btc' | 'ltc',
     address: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       asset: string;
@@ -53,11 +54,13 @@ export interface WalletUtxoMethods {
   broadcastTx(
     asset: 'btc' | 'ltc',
     txHex: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<ApiResponse<{ asset: string; txid: string }>>;
 
   getHistory(
     asset: 'btc' | 'ltc',
     address: string,
+    readOptions?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       asset: string;
@@ -253,24 +256,25 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       });
     },
 
-    async getUtxos(asset, address) {
+    async getUtxos(asset, address, readOptions) {
       return client.request(utxoPath(client, 'utxos'), {
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
         method: 'POST',
         body: JSON.stringify({ asset, address }),
       });
     },
 
-    async broadcastTx(asset, txHex) {
-      // POST, no retry. Broadcasting twice could double-spend in theory
-      // (the server dedupes by txid, but better safe).
+    async broadcastTx(asset, txHex, readOptions) {
+      // Exact-intent dispatch can retain actual response/body cleanup through the bounded path.
       return client.request(utxoPath(client, 'broadcast'), {
-        method: 'POST',
-        body: JSON.stringify({ asset, tx_hex: txHex }),
+        method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }),
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions, redirect: 'error', cache: 'no-store' }),
       });
     },
 
-    async getHistory(asset, address) {
+    async getHistory(asset, address, readOptions) {
       return client.request(utxoPath(client, 'history'), {
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
         method: 'POST',
         body: JSON.stringify({ asset, address }),
       });

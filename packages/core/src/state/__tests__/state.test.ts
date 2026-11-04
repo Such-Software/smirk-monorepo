@@ -462,3 +462,31 @@ test('visibleAssetIds still honours the user hiding an enabled chain', () => {
     ['xmr'],
   );
 });
+
+test('Legacy Grin fields stay private in UI snapshots and cannot be changed, deleted or resurrected', async () => {
+  const storage = new InMemoryStorage();
+  const privateValue = Array.from(crypto.getRandomValues(new Uint8Array(32)), value => value.toString(16).padStart(2, '0')).join('');
+  const original = structuredClone(DEFAULT_SESSION_STATE);
+  original.wizards.send = { step: 3, startedAt: 1, fields: { grinSenderContextJson: JSON.stringify({ private: privateValue }), grinSenderInputsJson: '[]', grinArmoredOutgoing: 'synthetic original public envelope' } };
+  await storage.set('protected-grin', original);
+  const owner = new SessionStateStore(storage, 'protected-grin');
+  try {
+    const publicState = await owner.load();
+    assert.ok(!Object.hasOwn(publicState.wizards.send!.fields, 'grinSenderContextJson'));
+    assert.ok(publicState.wizards.send!.fields.grinLegacyPending);
+    let privateNotice = false;
+    owner.subscribe(state => { privateNotice ||= Object.hasOwn(state.wizards.send?.fields ?? {}, 'grinSenderContextJson'); });
+    await owner.update(state => { state.route.current = 'inbox'; });
+    assert.ok(!privateNotice);
+    const persisted = await storage.get<typeof original>('protected-grin');
+    assert.ok(persisted?.wizards.send?.fields.grinSenderContextJson === original.wizards.send!.fields.grinSenderContextJson);
+    await assert.rejects(owner.update(state => { state.wizards.send!.fields.grinSenderContextJson = 'changed'; }));
+    await assert.rejects(owner.update(state => { delete state.wizards.send; }));
+    const replaced = structuredClone(original);
+    replaced.wizards.send!.fields = { grinSessionRef: { namespace: 'synthetic-public-namespace', slateId: 'synthetic-public-id' } };
+    await storage.set('protected-grin', replaced);
+    await assert.rejects(owner.save(original));
+    const fresh = await storage.get<typeof original>('protected-grin');
+    assert.ok(!Object.hasOwn(fresh!.wizards.send!.fields, 'grinSenderContextJson'));
+  } finally { owner.destroy(); }
+});

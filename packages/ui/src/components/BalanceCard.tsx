@@ -15,6 +15,8 @@ export interface BalanceCardProps {
   assetId: string;
   /** Confirmed (spendable) balance in atomic units. */
   balanceAtomic: bigint | number;
+  /** Replaces all amount fields when scan history is unavailable. */
+  unavailableLabel?: string;
   /**
    * Optional incoming-pending balance (mempool / 0-conf). Only rendered
    * when non-zero: keeps the default row tight on pixel themes.
@@ -50,6 +52,7 @@ const HIDDEN_PLACEHOLDER = '••••';
 export function BalanceCard({
   assetId,
   balanceAtomic,
+  unavailableLabel,
   pendingAtomic,
   lockedAtomic,
   sendingAtomic,
@@ -68,22 +71,22 @@ export function BalanceCard({
   const displayCap = asset.displayDecimals ?? asset.decimals;
   // Balance list: trim zeros for compactness (`0.008` not `0.00800000`;
   // the latter only made sense back when we showed full precision).
-  const formatted = hidden
+  const formatted = unavailableLabel ?? (hidden
     ? HIDDEN_PLACEHOLDER
-    : formatAmountWithAsset(balanceAtomic, asset, displayCap);
+    : formatAmountWithAsset(balanceAtomic, asset, displayCap));
   // Progressive disclosure: only render extra rows when they're non-zero.
   // Most users at most times have nothing pending/locked, so the default
   // row stays tight (one-line right column) even on pixel themes.
   const pending =
-    !hidden && pendingAtomic !== undefined && pendingAtomic !== 0
+    !unavailableLabel && !hidden && pendingAtomic !== undefined && pendingAtomic !== 0
       ? formatAmountWithAsset(pendingAtomic, asset, displayCap)
       : null;
   const locked =
-    !hidden && lockedAtomic !== undefined && lockedAtomic !== 0
+    !unavailableLabel && !hidden && lockedAtomic !== undefined && lockedAtomic !== 0
       ? formatAmountWithAsset(lockedAtomic, asset, displayCap)
       : null;
   const sending =
-    !hidden && sendingAtomic !== undefined && sendingAtomic !== 0
+    !unavailableLabel && !hidden && sendingAtomic !== undefined && sendingAtomic !== 0
       ? formatAmountWithAsset(sendingAtomic, asset, displayCap)
       : null;
 
@@ -141,7 +144,7 @@ export function BalanceCard({
           >
             {loading ? '—' : formatted}
           </div>
-          {fiatDisplay && (
+          {!unavailableLabel && !hidden && fiatDisplay && (
             <div style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>{fiatDisplay}</div>
           )}
         </div>

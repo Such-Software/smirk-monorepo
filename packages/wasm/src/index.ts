@@ -7,8 +7,8 @@
  * Node-target variant); this package depends on the browser-target build
  * at `crates/smirk-wasm/pkg/`.
  *
- * Consumers must call {@link initialize} once before using any of the
- * exported functions. In a browser, no arguments are needed:
+ * Consumers must initialize once, through {@link initialize} or the fixed
+ * {@link initializeWithArtifactDigest} byte path, before using crypto functions. In a browser, no arguments are needed:
  *
  * ```ts
  * import { initialize, grin } from '@smirk/wasm';
@@ -40,23 +40,123 @@ import { wasm_bindgen } from '../../../crates/smirk-wasm/pkg/smirk_wasm.js';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const wasm = wasm_bindgen as any;
 
+/** Public code input bound, shared with the fixed local-asset reader. */
+export const MAX_WALLET_WASM_ARTIFACT_BYTES = 16 * 1024 * 1024;
+export type WalletWasmArtifactDigest = Readonly<{ schema: 1; state: 'ready'; digest32: string; byteLength: number }>
+  | Readonly<{ schema: 1; state: 'unknown'; cause: 'uninitialized' | 'untracked-initialization' | 'observer-unavailable' | 'module-changed' }>;
+type ModuleIdentity = Readonly<{ module: WebAssembly.Module | undefined; generation: bigint; ready: boolean }>;
+type PinnedArtifact = Readonly<{ module: WebAssembly.Module; generation: bigint;
+  report: Readonly<{ schema: 1; state: 'ready'; digest32: string; byteLength: number }> }>;
 let initialized = false;
+let initialization: Promise<void> | undefined;
+let pinnedArtifact: PinnedArtifact | undefined;
+const unknown = (cause: Extract<WalletWasmArtifactDigest, { state: 'unknown' }>['cause']): WalletWasmArtifactDigest =>
+  Object.freeze({ schema: 1, state: 'unknown', cause });
 
-/**
- * Initialize the WASM bundle. Must be called once before any other
- * function in this package. Idempotent: subsequent calls are no-ops.
- *
- * @param moduleOrPath Optional pre-fetched WASM bytes or URL. In browsers
- *   the no-modules glue auto-derives the .wasm URL from the script src;
- *   pass explicit bytes when running in a service worker or other env
- *   without `document.currentScript`.
- */
-export async function initialize(
-  moduleOrPath?: BufferSource | URL | string,
-): Promise<void> {
-  if (initialized) return;
-  await wasm_bindgen(moduleOrPath ? { module_or_path: moduleOrPath } : undefined);
-  initialized = true;
+/** The generated source-owned observer never returns instance exports or memory. */
+function moduleIdentity(): ModuleIdentity | undefined {
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(wasm_bindgen, '__smirkReadInitializedModule');
+    if (!descriptor || !('value' in descriptor) || typeof descriptor.value !== 'function'
+      || descriptor.configurable !== false || descriptor.writable !== false) return undefined;
+    const value: unknown = descriptor.value();
+    if (!value || typeof value !== 'object' || !Object.isFrozen(value)) return undefined;
+    const fields = Object.getOwnPropertyDescriptors(value);
+    if (Reflect.ownKeys(value).length !== 3 || ['module', 'generation', 'ready'].some(key => !fields[key] || !('value' in fields[key]!))) return undefined;
+    const module = fields.module!.value as unknown, generation = fields.generation!.value as unknown, ready = fields.ready!.value as unknown;
+    if ((module !== undefined && !(module instanceof WebAssembly.Module)) || typeof generation !== 'bigint' || generation < 0n
+      || typeof ready !== 'boolean' || (ready && (!(module instanceof WebAssembly.Module) || generation === 0n))) return undefined;
+    return { module: module as WebAssembly.Module | undefined, generation, ready };
+  } catch { return undefined; }
+}
+
+/** Readonly actual-module observation. Public metadata is not source, release or funding authority. */
+export function walletWasmArtifactDigest(): WalletWasmArtifactDigest {
+  if (arguments.length !== 0) throw new Error('Wallet WASM provenance getter accepts no arguments.');
+  const actual = moduleIdentity();
+  if (pinnedArtifact) {
+    return actual?.ready && actual.module === pinnedArtifact.module && actual.generation === pinnedArtifact.generation
+      ? pinnedArtifact.report : unknown('module-changed');
+  }
+  if (!actual) return unknown('observer-unavailable');
+  return unknown(actual.ready ? 'untracked-initialization' : 'uninitialized');
+}
+
+/** Join an existing initializer without creating or upgrading module provenance. */
+export function joinExistingWalletWasmInitialization(): Promise<void> | undefined {
+  if (arguments.length !== 0) throw new Error('Wallet WASM initialization join accepts no arguments.');
+  if (initialization) return initialization;
+  if (initialized || moduleIdentity()?.ready) return Promise.resolve();
+  return undefined;
+}
+
+function copyArtifactBytes(input: BufferSource): ArrayBuffer {
+  try {
+    const view = input instanceof ArrayBuffer ? new Uint8Array(input)
+      : ArrayBuffer.isView(input) && input.buffer instanceof ArrayBuffer
+        ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : undefined;
+    if (!view || view.byteLength < 8 || view.byteLength > MAX_WALLET_WASM_ARTIFACT_BYTES)
+      throw new Error('arguments');
+    const bytes = new Uint8Array(view.byteLength); bytes.set(view);
+    if (![0, 97, 115, 109, 1, 0, 0, 0].every((byte, n) => bytes[n] === byte)) throw new Error('arguments');
+    return bytes.buffer;
+  } catch { throw new Error('Wallet WASM artifact input refused.'); }
+}
+
+/** Publish ownership before invoking even a potentially reentrant input or generated loader. */
+function initializeOnce(prepare: () => () => Promise<void>): Promise<void> {
+  if (initialized) return Promise.resolve();
+  if (initialization) return initialization;
+  let resolve!: () => void, reject!: (error: unknown) => void;
+  const pending = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+  initialization = pending;
+  let work: () => Promise<void>;
+  try { work = prepare(); }
+  catch (error) { initialization = undefined; reject(error); return pending; }
+  void Promise.resolve().then(work).then(() => {
+    initialized = true; initialization = undefined; resolve();
+  }, error => { initialization = undefined; reject(error); });
+  return pending;
+}
+
+/** Legacy optional input behavior remains untracked; subsequent/in-flight calls join the first owner. */
+export function initialize(moduleOrPath?: BufferSource | URL | string): Promise<void> {
+  return initializeOnce(() => async () => {
+    await wasm_bindgen(moduleOrPath ? { module_or_path: moduleOrPath } : undefined);
+  });
+}
+
+/** Explicit byte tracking only. It never adopts a prior legacy/raw module from later equal bytes. */
+export function initializeWithArtifactDigest(input: BufferSource): Promise<void> {
+  return initializeOnce(() => {
+    const before = moduleIdentity();
+    if (before && before.generation > 0n) {
+      // Existing raw initialization owns the module. The provided input is ignored, never hashed.
+      return async () => { await wasm_bindgen(); };
+    }
+    // Own the exact view slice synchronously, before any returned Promise or compiler work.
+    const bytes = copyArtifactBytes(input);
+    return async () => {
+      if (!before) {
+        // Older generated glue remains usable, but it cannot establish provenance.
+        await wasm_bindgen({ module_or_path: bytes }); return;
+      }
+      let digest: ArrayBuffer, module: WebAssembly.Module;
+      try { [digest, module] = await Promise.all([crypto.subtle.digest('SHA-256', bytes), WebAssembly.compile(bytes)]); }
+      catch { throw new Error('Wallet WASM artifact compilation refused.'); }
+      const admitting = moduleIdentity();
+      await wasm_bindgen({ module_or_path: module });
+      const actual = moduleIdentity();
+      if (admitting && admitting.generation === 0n && !admitting.ready
+        && actual?.ready && actual.module === module && actual.generation === 1n) {
+        const digest32 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        pinnedArtifact = Object.freeze({ module, generation: actual.generation,
+          report: Object.freeze({ schema: 1, state: 'ready', digest32, byteLength: bytes.byteLength }) });
+      }
+      // Raw concurrent callers are unsupported and can still instantiate. Their later finalize
+      // changes the generation, so the pure getter can never credit this receipt afterward.
+    };
+  });
 }
 
 // =============================================================================
@@ -279,13 +379,30 @@ export const grin = {
       adaptorPointTHex,
       messageHex,
     ),
-  adaptorComplete: (adaptorPartialSHex: string, adaptorSecretTHex: string): string =>
-    wasm.grin_adaptor_complete(adaptorPartialSHex, adaptorSecretTHex),
-  adaptorExtractSecret: (
-    completedPartialSHex: string,
+  adaptorComplete: (
     adaptorPartialSHex: string,
+    adaptorSecretTHex: string,
+    publicNonceTotalNoTHex: string,
+    adaptorPointTHex: string,
   ): string =>
-    wasm.grin_adaptor_extract_secret(completedPartialSHex, adaptorPartialSHex),
+    wasm.grin_adaptor_complete(
+      adaptorPartialSHex,
+      adaptorSecretTHex,
+      publicNonceTotalNoTHex,
+      adaptorPointTHex,
+    ),
+  adaptorExtractSecret: (
+    completedScalarHex: string,
+    presignatureScalarHex: string,
+    publicNonceTotalNoTHex: string,
+    adaptorPointTHex: string,
+  ): string =>
+    wasm.grin_adaptor_extract_secret(
+      completedScalarHex,
+      presignatureScalarHex,
+      publicNonceTotalNoTHex,
+      adaptorPointTHex,
+    ),
 
   // ---- Slate v4
   slateRoundTrip: (slateJson: string): string => wasm.grin_slate_round_trip(slateJson),
@@ -583,12 +700,27 @@ export const grin = {
     const json = wasm.grin_identify_output(extKeyHex, legacyExtKeyHex, commitHex, value, maxN);
     return JSON.parse(json) as [number, number, number, number] | null;
   },
+  /** Ownership proof only. It does not certify an old signing nonce unused. */
+  verifyLegacySession: (extKeyHex: string, legacyExtKeyHex: string, session: {
+    original_slate_json: string; context_json: string; inputs: GrinUnspentOutput[]; own_output: GrinChangeOutputInfo | null;
+  }): boolean => wasm.grin_verify_legacy_session(extKeyHex, legacyExtKeyHex, JSON.stringify(session)),
+  /** Check one exact public output path against this wallet's existing derivations. */
+  verifyOutput: (extKeyHex: string, legacyExtKeyHex: string, input: GrinUnspentOutput): boolean =>
+    wasm.grin_verify_output(extKeyHex, legacyExtKeyHex, JSON.stringify(input)),
   signIncomingSendSlate: (
     params: GrinSignIncomingSendParams,
   ): GrinSignIncomingSendResult => {
     const json = wasm.grin_sign_incoming_send_slate(JSON.stringify(params));
     return JSON.parse(json) as GrinSignIncomingSendResult;
   },
+  /** Returns a validated canonical public reply without creating our signature. */
+  prepareFinalizeSend: (params: GrinFinalizeSendParams): string =>
+    wasm.grin_prepare_finalize_send(JSON.stringify(params)),
+  prepareFinalizeInvoice: (params: GrinFinalizeInvoiceParams): string =>
+    wasm.grin_prepare_finalize_invoice(JSON.stringify(params)),
+  /** Checked payer fee in nanogrin; selection and consent precede signing. */
+  quoteInvoiceFee: (i1SlateJson: string, inputs: GrinUnspentOutput[]): bigint =>
+    BigInt(wasm.grin_quote_invoice_fee(i1SlateJson, JSON.stringify(inputs))),
   finalizeSendSlate: (params: GrinFinalizeSendParams): GrinFinalizeSendResult => {
     const json = wasm.grin_finalize_send_slate(JSON.stringify(params));
     return JSON.parse(json) as GrinFinalizeSendResult;
@@ -767,6 +899,7 @@ export interface GrinSignInvoiceParams {
   inputs: GrinUnspentOutput[];
   change_path: [number, number, number, number];
   sender_kernel_nonce_hex: string;
+  sender_kernel_offset_hex: string;
   bp_rewind_nonce_hex: string;
   bp_private_nonce_hex: string;
 }
@@ -1010,3 +1143,40 @@ export const bitcoin = {
    */
   extractTx: (psbtBase64: string): string => wasm.btc_extract_tx(psbtBase64),
 };
+
+/** Fixed default-off WOW recipe operations on this package's initialized module.
+ * Private recipe/receipt bytes belong only in the authenticated wallet ledger.
+ * These crypto operations do not authorize a payment or submission.
+ */
+function assertWalletWowSpendInputs(context: string, view: Uint8Array, spend: Uint8Array, prepared?: Uint8Array, wire?: Uint8Array): void {
+  if (typeof context !== 'string' || context.length === 0 || context.length > 1_048_576 || /[^\x00-\x7f]/.test(context))
+    throw new Error('Wallet WOW context bounds or encoding refused.');
+  for (const key of [view, spend]) if (!(key instanceof Uint8Array) || key.byteLength !== 32 || !(key.buffer instanceof ArrayBuffer))
+    throw new Error('Wallet WOW custody bytes refused.');
+  for (const [bytes, limit] of [[prepared, 4_194_304], [wire, 1_000_000]] as const)
+    if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > limit || !(bytes.buffer instanceof ArrayBuffer)))
+      throw new Error('Wallet WOW private byte bounds refused.');
+}
+export const walletWowSpend = Object.freeze({
+  prepare(contextJson: string, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; prepared: Uint8Array} {
+    if (!initialized || typeof wasm.prepare_wallet_wow_spend !== 'function') throw new Error('Wallet WOW preparation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey);
+    return wasm.prepare_wallet_wow_spend(contextJson, viewKey, spendKey);
+  },
+  validatePreparation(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    if (!initialized || typeof wasm.validate_wallet_wow_spend_preparation !== 'function') throw new Error('Wallet WOW preparation validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared);
+    return wasm.validate_wallet_wow_spend_preparation(contextJson, prepared, viewKey, spendKey);
+  },
+  signExact(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; wire: Uint8Array; paymentReceipt: Uint8Array} {
+    if (!initialized || typeof wasm.sign_wallet_wow_spend_exact !== 'function') throw new Error('Wallet WOW exact signing is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared);
+    return wasm.sign_wallet_wow_spend_exact(contextJson, prepared, viewKey, spendKey);
+  },
+  validateSigned(contextJson: string, prepared: Uint8Array, wire: Uint8Array, txid32: string, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    if (!initialized || typeof wasm.validate_wallet_wow_spend_signed !== 'function') throw new Error('Wallet WOW signed validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, wire);
+    if (typeof txid32 !== 'string' || !/^[0-9a-f]{64}$/.test(txid32)) throw new Error('Wallet WOW transaction identity refused.');
+    return wasm.validate_wallet_wow_spend_signed(contextJson, prepared, wire, txid32, viewKey, spendKey);
+  },
+});

@@ -2342,7 +2342,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
+                  "$ref": "#/components/schemas/RegisterResponse"
                 }
               }
             }
@@ -2445,6 +2445,85 @@
           },
           "503": {
             "description": "Upstream node unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/restore/limits": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Public chain limits only. Call after explicit import consent, not on startup.\nThis response never authorizes a scan or asserts existing-account eligibility.",
+        "operationId": "limits",
+        "parameters": [
+          {
+            "name": "asset",
+            "in": "query",
+            "description": "xmr, wow or grin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Public configured policy and current chain-index bounds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreLimitsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Disabled or invalid asset"
+          },
+          "503": {
+            "description": "Source unavailable"
+          }
+        }
+      }
+    },
+    "/wallet/restore/plan": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestorePlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Read-only restore plan, not scan acknowledgment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePlanResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Planning disabled or invalid selection"
+          },
+          "401": {
+            "description": "Authentication required"
           }
         },
         "security": [
@@ -3521,7 +3600,6 @@
       },
       "ExtensionRegisterRequest": {
         "type": "object",
-        "description": "Register a new extension wallet or re-authenticate an existing one.",
         "required": [
           "keys",
           "signed_timestamp",
@@ -3545,6 +3623,17 @@
               "$ref": "#/components/schemas/AssetPublicKey"
             },
             "description": "Public keys for each supported asset. A `btc` key is required (it is the\nidentity)."
+          },
+          "onboarding_intent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OnboardingIntent",
+                "description": "Import authenticates identity without establishing scan origins. Requires restore planning."
+              }
+            ]
           },
           "payment_invoice_id": {
             "type": [
@@ -3922,6 +4011,16 @@
           "rewind_hash"
         ],
         "properties": {
+          "restore_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestoreMode"
+              }
+            ]
+          },
           "restore_pow_nonce": {
             "type": [
               "integer",
@@ -4101,7 +4200,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Satoshis this transaction spent FROM the queried address, when the\nserver resolved every input's prevout. Absent on a server that resolves\nnone (public ElectrumX), because a partial answer would look exact.",
+            "description": "Satoshis this transaction spent FROM the queried address(es), when\nevery input could be attributed exactly.\n\nThe Electrum server need not embed input values (production Fulcrum\ndoes not), so each input is attributed from its parent: a parent outside\nthe queried history cannot have paid a queried address and contributes\n0, and a parent inside it is fetched and its spent output read. Absent\nwhen any needed parent could not be fetched or matched, or the row falls\npast the per-request resolution budget, because a partial answer would\nlook exact.",
             "minimum": 0
           },
           "txid": {
@@ -4378,11 +4477,25 @@
         "type": "object",
         "required": [
           "asset",
-          "transactions"
+          "transactions",
+          "scanned_height",
+          "blockchain_height"
         ],
         "properties": {
           "asset": {
             "type": "string"
+          },
+          "blockchain_height": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The newest block the LWS has stored (monero-lws `get_last_block().id`),\nfrom the same read. The wallet counts a mined row's confirmations against\nit; without it the detail sheet can only show the row's block.",
+            "minimum": 0
+          },
+          "scanned_height": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The account's scan height at the LWS, from the same `get_address_txs`\nread as `transactions`.",
+            "minimum": 0
           },
           "transactions": {
             "type": "array",
@@ -4702,6 +4815,17 @@
             "type": "string",
             "description": "`Nostr <base64(event)>` signed-action token proving control of the npub AND\nbinding the server nonce + the `nostr_register` purpose."
           },
+          "onboarding_intent": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OnboardingIntent",
+                "description": "Import authenticates identity without establishing scan origins. Requires restore planning."
+              }
+            ]
+          },
           "payment_invoice_id": {
             "type": [
               "string",
@@ -4754,6 +4878,13 @@
             "type": "boolean"
           }
         }
+      },
+      "OnboardingIntent": {
+        "type": "string",
+        "description": "Register a new extension wallet or re-authenticate an existing one.",
+        "enum": [
+          "import"
+        ]
       },
       "PaymentInvoiceRequest": {
         "type": "object",
@@ -5185,6 +5316,16 @@
           "asset": {
             "type": "string"
           },
+          "restore_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestoreMode"
+              }
+            ]
+          },
           "restore_pow_nonce": {
             "type": [
               "integer",
@@ -5215,6 +5356,26 @@
           "view_key": {
             "type": "string",
             "description": "Private view key (64 hex). Forwarded to the LWS; never stored or logged."
+          }
+        }
+      },
+      "RegisterResponse": {
+        "type": "object",
+        "description": "A feature-enabled registration acknowledges the admitted scan origin.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "start_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -5339,6 +5500,25 @@
           }
         }
       },
+      "RestoreAssetCapability": {
+        "type": "object",
+        "required": [
+          "policy"
+        ],
+        "properties": {
+          "max_depth_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "policy": {
+            "type": "string"
+          }
+        }
+      },
       "RestoreCapability": {
         "type": "object",
         "description": "This instance's wallet-restore (import) policy. The wallet uses it to adapt\nits import UX — hide/grey the restore-height field under `create-only`, warn\nwhen a chosen date exceeds the bound. `max_depth_days` is present only for\nthe `bounded` policy.",
@@ -5349,6 +5529,18 @@
           "pow_max_bits"
         ],
         "properties": {
+          "assets": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RestoreAssetCapability"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "max_depth_days": {
             "type": [
               "integer",
@@ -5356,6 +5548,16 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "planning": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestorePlanningCapability"
+              }
+            ]
           },
           "policy": {
             "type": "string",
@@ -5378,6 +5580,237 @@
             "minimum": 0
           }
         }
+      },
+      "RestoreLimitsQuery": {
+        "type": "object",
+        "required": [
+          "asset"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RestoreLimitsResponse": {
+        "type": "object",
+        "required": [
+          "version",
+          "asset",
+          "network",
+          "height_unit",
+          "policy",
+          "tip_height",
+          "minimum_start_height",
+          "maximum_start_height",
+          "date_selection"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "date_selection": {
+            "type": "boolean"
+          },
+          "height_unit": {
+            "type": "string"
+          },
+          "maximum_start_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "minimum_start_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "network": {
+            "type": "string",
+            "description": "Configured mainnet scope. No claim of independent node identity verification."
+          },
+          "policy": {
+            "type": "string"
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RestoreMode": {
+        "type": "string",
+        "enum": [
+          "resume",
+          "height"
+        ]
+      },
+      "RestorePlanAsset": {
+        "type": "object",
+        "required": [
+          "asset",
+          "network",
+          "mode",
+          "policy",
+          "tip_height",
+          "minimum_start_height",
+          "maximum_start_height",
+          "result"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effective_start_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "maximum_start_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "minimum_start_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RestoreMode"
+          },
+          "network": {
+            "type": "string"
+          },
+          "policy": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string"
+          },
+          "saved_start_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "RestorePlanRequest": {
+        "type": "object",
+        "required": [
+          "selections"
+        ],
+        "properties": {
+          "selections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestoreSelection"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "RestorePlanResponse": {
+        "type": "object",
+        "required": [
+          "version",
+          "height_unit",
+          "backend_url",
+          "assets"
+        ],
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestorePlanAsset"
+            }
+          },
+          "backend_url": {
+            "type": "string",
+            "description": "Configured canonical API URL, not proof of a client's chosen alias."
+          },
+          "height_unit": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RestorePlanningCapability": {
+        "type": "object",
+        "required": [
+          "version",
+          "deferred_import",
+          "date_selection"
+        ],
+        "properties": {
+          "date_selection": {
+            "type": "boolean"
+          },
+          "deferred_import": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "RestoreSelection": {
+        "type": "object",
+        "required": [
+          "asset",
+          "mode",
+          "scan_key"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RestoreMode"
+          },
+          "scan_key": {
+            "type": "string"
+          },
+          "start_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SentTip": {
         "type": "object",

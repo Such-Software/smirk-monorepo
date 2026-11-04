@@ -1,0 +1,89 @@
+import test from 'node:test';
+import {createServer} from 'node:http';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
+import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
+const base=join(tmpdir(),'settlement-argument-guard');
+const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
+test('settlement bindings resolve their exact source while all other private imports stay closed', async () => {
+ const root = join(base,'binding-owner');
+ const options={bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent',plugins:[nativeSettlementPrivateBindings(root),{name:'inert-owner-source',setup(builder){
+  builder.onLoad({filter:/protocol-(bridge-host\.ts|owner\.tsx)$/},args=>({contents:`export const binding=${JSON.stringify(args.path)};`,loader:'js'}));
+ }}]};
+ const bundle=await nativeWalletBundle(root,{...options,stdin:{contents:"export {binding as host} from '@smirk/internal/protocol-bridge-host'; export {binding as owner} from '@smirk/internal/protocol-owner';",loader:'js',resolveDir:root}});
+ const result=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+ assert.equal(result.host,join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
+ assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
+ await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
+});
+test('runner requires one explicit supported browser and closed absolute arguments', () => {
+  for (const browser of ['chromium','firefox']) assert.equal(admit(args(browser),{}).browser,browser);
+  for (const input of [[],args('webkit'),[...args('chromium'),'--skip'],['--pkg','relative',...args('chromium').slice(2)],
+    args('chromium').slice(0,6),['--pkg',base+'/../other',...args('chromium').slice(2)]]) assert.throws(()=>admit(input,{}));
+  for (const field of ['PWDEBUG','DEBUG','NODE_OPTIONS','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','PLAYWRIGHT_FIREFOX_EXECUTABLE_PATH']) assert.throws(()=>admit(args('chromium'),{[field]:randomUUID()}));
+});
+test('loopback admission refuses external sources credentials aliases and unowned routes', () => {
+  const origin='http://127.0.0.1:9100';
+  assert.equal(allowedRequest(origin+'/api/v1/wallet/utxo/ltc_evidence',origin),true);
+  for (const value of ['https://external.invalid/api/v1/capabilities',origin+'/?unexpected=1',origin+'/#fragment',origin+'/unowned','http://localhost:9100/']) assert.equal(allowedRequest(value,origin),false);
+  const credentialed=new URL(origin);credentialed.username=randomUUID();credentialed.password=randomUUID();assert.equal(allowedRequest(credentialed.href,origin),false);
+  assert.equal(allowedRequest('https://external.invalid/','https://external.invalid'),false);
+});
+test('fixture export admission requires actual funded and private fixture families and refuses key getters', () => {
+  const required=['platformownedjournal_prepareFundedLeader','platformleadersettlement_open','platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_previewExactFundingRetry','owned_leader_funded_peer_claim'];
+  assert.doesNotThrow(()=>admitExports([...required,'memory']));
+  for (const missing of required) assert.throws(()=>admitExports(required.filter(name=>name!==missing)));
+  for (const unsafe of ['platformleadersettlement_raw_share','get_spend_key','recovery_pair']) assert.throws(()=>admitExports([...required,unsafe]));
+});
+test('existing output is refused before artifact reads or browser startup without overwriting', async () => {
+  const out=await mkdtemp(join(tmpdir(),'settlement-output-guard-')),marker=join(out,'marker');
+  try {await writeFile(marker,'owned guard marker',{flag:'wx'});const input=args('chromium');input[5]=out;
+    await assert.rejects(main(input,{}));assert.equal(await readFile(marker,'utf8'),'owned guard marker');
+  } finally {await rm(out,{recursive:true,force:true});}
+});
+
+test('settlement qualification changes only the closed initializer and binds exact loopback source artifacts', async()=>{
+ const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
+ const server=createServer(),origin=await listenSettlementLoopback(server);try{
+ const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
+ const result=activateSettlementQualification(source,configuration,server),{start,end}=result.provenance.initializer,replacement='Object.freeze('+JSON.stringify(configuration)+')';
+ assert.equal(result.source.slice(0,start)+source.slice(start,end)+result.source.slice(start+replacement.length),source);
+ assert.equal(result.provenance.syntheticOnly,true);assert.deepEqual(result.provenance.configuration,configuration);
+ for(const update of [{purpose:'synthetic-native-leader-postsign'},{origin:'http://127.0.0.1:1'},{origin:'https://external.invalid'},{walletWasmDigest32:''},{extra:true}])assert.throws(()=>activateSettlementQualification(source,{...configuration,...update},server));
+ assert.throws(()=>activateSettlementQualification(result.source,configuration,server));
+ assert.throws(()=>activateSettlementQualification(source,configuration,createServer()));
+ }finally{await new Promise(resolve=>server.close(resolve));}
+ assert.throws(()=>settlementQualificationOrigin(server));
+});
+
+test('an early owned-operation refusal survives approval polling without a missing-control timeout',async()=>{
+ const {createRequire}=await import('node:module'),ts=createRequire(import.meta.url)('typescript');
+ const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='approved');assert.ok(node);
+ const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ let passwords=0;const {approved}=new Function('button','approvePassword',compiled+';return {approved};')(()=>new Promise(()=>{}),()=>{passwords++;throw Error('unexpected password')});
+ const refusal=Object.freeze({cause:'capability'});await assert.rejects(approved(Promise.reject(refusal),'inert'),error=>error===refusal);assert.equal(passwords,0);
+});
+test('phase diagnostics project only fixed operation names and bounded numeric timing',()=>{
+ const prefix='smirk-settlement-timing:',value={operation:'synthetic-wallet-create',edge:'end',monotonicMs:170000};assert.deepEqual(publicSettlementTiming(prefix+JSON.stringify(value)),value);
+ for(const bad of [{...value,operation:'PRIVATE_CANARY'},{...value,edge:'PRIVATE_CANARY'},{...value,detail:'PRIVATE_CANARY'},{...value,monotonicMs:-1},{...value,monotonicMs:1.5}])assert.equal(publicSettlementTiming(prefix+JSON.stringify(bad)),undefined);
+ assert.equal(publicSettlementTiming('unowned console content'),undefined);
+});
+test('saved-file preparation uses the original case deadline without adding a shorter or renewable budget',()=>{
+ const deadline=180000;assert.equal(remainingCaseTime(deadline,120000),60000);assert.equal(remainingCaseTime(deadline,170000),10000);assert.throws(()=>remainingCaseTime(deadline,180000));assert.throws(()=>remainingCaseTime(deadline,180001));
+});
+
+test('concurrent actual loopback owners retain distinct OS ports and exact route isolation',async()=>{
+ const first=createServer(),second=createServer();
+ try{const [a,b]=await Promise.all([listenSettlementLoopback(first),listenSettlementLoopback(second)]);assert.notEqual(a,b);assert.equal(settlementQualificationOrigin(first),a);assert.equal(settlementQualificationOrigin(second),b);assert.equal(allowedRequest(a+'/',a),true);assert.equal(allowedRequest(b+'/',a),false);await assert.rejects(listenSettlementLoopback(first));}
+ finally{await Promise.all([first,second].map(server=>new Promise(resolve=>server.close(resolve))));}
+});
+test('listener failures reject before qualification instead of emitting an unhandled error',async()=>{
+ const retained=createServer(),failed=createServer();
+ try{await listenSettlementLoopback(retained);const listen=failed.listen.bind(failed);failed.listen=()=>listen(retained.address().port,'127.0.0.1');await assert.rejects(listenSettlementLoopback(failed),error=>error.code==='EADDRINUSE');assert.throws(()=>settlementQualificationOrigin(failed));assert.equal(retained.listening,true);}
+ finally{await new Promise(resolve=>retained.close(resolve));}
+});

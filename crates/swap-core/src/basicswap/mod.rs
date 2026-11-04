@@ -2,18 +2,58 @@
 //!
 //! See `docs/swap-core.md` for the supported subset and authentication limits.
 
+#[cfg(feature = "basicswap-ltc-graph")]
+pub mod ltc_graph;
+#[cfg(feature = "basicswap-ltc-graph")]
+pub mod ltc_observation;
+
+mod checkpoint;
+#[cfg(feature = "basicswap-dleag-fixtures")]
+pub mod dleag252_fixture;
+#[cfg(feature = "basicswap-dleag-primitives")]
+#[allow(dead_code)]
+mod dleag252_primitives;
+#[cfg(feature = "basicswap-dleag-proof-fixtures")]
+pub mod dleag252_proof_fixture;
+#[cfg(feature = "basicswap-settlement-state")]
+pub mod effect_journal;
 mod envelope;
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+pub(super) mod lock_spend_messages;
 mod messages;
+#[cfg(feature = "basicswap-negotiation")]
+pub mod negotiation;
+#[cfg(feature = "basicswap-protocol-vault")]
+pub mod otves_statement;
 mod outbound;
+pub mod outbox;
+#[cfg(feature = "basicswap-protocol-vault")]
+pub mod protocol_vault;
+#[cfg(feature = "basicswap-protocol-vault")]
+#[allow(dead_code)] // Internal core has no production caller or platform adapter.
+mod protocol_vault_async;
+#[cfg(feature = "basicswap-protocol-vault-async-fixtures")]
+pub use protocol_vault_async::fixture::run_synthetic_case as async_vault_synthetic_case;
+mod publication;
 mod routes;
+#[cfg(feature = "basicswap-secret-capsule")]
+pub mod secret_capsule;
+#[cfg(unix)]
+mod store;
+#[cfg(feature = "basicswap-proof-verification")]
+pub mod verification;
 mod wire;
 
 pub use envelope::{receive, ReceivedMessage};
 pub use messages::{Admission, Advertisement, Connect, Offer, OfferBook, Revoke};
 pub use outbound::{
-    prepare_ack, prepare_request, ConnectionDraft, MessageContext, PreparedEnvelope, WorkProgress,
+    prepare_ack, prepare_request, ConnectionDraft, MessageContext, MessageDraft, PreparedEnvelope,
+    WorkProgress,
 };
+pub use publication::{prepare_offer, prepare_revoke, OfferPublication};
 pub use routes::{PendingRoute, Route};
+#[cfg(unix)]
+pub use store::FileStore;
 pub use wire::WireMessage;
 
 /// The reference implementation used by the differential fixture runner.
@@ -41,3 +81,43 @@ pub(crate) fn hex_array<const N: usize>(s: &str) -> Result<[u8; N]> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "basicswap-otves-arithmetic")]
+#[allow(dead_code)] // Deliberately unreachable from production application paths.
+mod otves_arithmetic;
+#[cfg(feature = "basicswap-otves-fixtures")]
+pub mod otves_fixture;
+
+#[cfg(feature = "basicswap-native-follower-fixtures")]
+pub use protocol_vault_async::fixture::follower::end_to_end as native_follower_fixture_digest;
+
+#[cfg(feature = "basicswap-own-offer-fixtures")]
+pub use outbox::owned_offer::tests::handshake_digest as own_offer_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-fixtures")]
+pub use protocol_vault_async::fixture::leader::end_to_end as native_leader_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-fixtures")]
+pub use protocol_vault_async::fixture::leader::stock_public as native_leader_stock_public;
+
+#[cfg(feature = "basicswap-native-refund")]
+mod refund_messages;
+
+#[cfg(any(feature = "basicswap-funded-leader", feature = "basicswap-owned-follower"))]
+mod release_messages;
+
+#[cfg(feature = "basicswap-native-refund-fixtures")]
+pub use protocol_vault_async::fixture::refund::{
+    end_to_end as native_refund_fixture_digest, stock_public as native_refund_stock_public,
+};
+
+#[cfg(feature = "basicswap-native-leader-recovery-fixtures")]
+pub use protocol_vault_async::fixture::leader_recovery::end_to_end as native_leader_recovery_fixture_digest;
+
+#[cfg(feature = "basicswap-native-leader-recovery-fixtures")]
+pub use protocol_vault_async::fixture::leader_recovery::stock_public as native_leader_recovery_stock_public;
+
+#[cfg(feature = "basicswap-native-lock-spend-fixtures")]
+pub use protocol_vault_async::fixture::leader_lock_spend::{
+    end_to_end as native_lock_spend_fixture_digest, stock_public as native_lock_spend_stock_public,
+};

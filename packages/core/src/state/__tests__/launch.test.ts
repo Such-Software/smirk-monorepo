@@ -8,6 +8,7 @@
  */
 
 import { test } from 'node:test';
+import { protectedWriteLocks } from './protected-write-locks';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_SESSION_STATE,
@@ -175,13 +176,14 @@ class LateReads implements PlatformStorage {
   }
 }
 
-test('a launch write survives a first read that answers after it', async () => {
+test('a launch write survives a first read that answers after it', async (t) => {
+  protectedWriteLocks(t);
   // Found by relaunching a built popup: the settle wrote Home, then a read
   // issued before it answered late, replaced the cache with the old route, and
   // the next update saved that back.
   const storage = new LateReads();
   await storage.inner.set('k', session({ current: 'home/demo' }, { demo: wizard(2) }));
-  const store = new SessionStateStore(storage, 'k');
+  const store = new SessionStateStore(storage, 'k', null);
   storage.late = 1;
   const earlyRead = store.load();
   await settleForLaunch(store, RULES);
@@ -193,10 +195,11 @@ test('a launch write survives a first read that answers after it', async () => {
   store.destroy();
 });
 
-test('state written while the first read is in flight is not replaced by that read', async () => {
+test('state written while the first read is in flight is not replaced by that read', async (t) => {
+  protectedWriteLocks(t);
   const storage = new LateReads();
   await storage.inner.set('k', session({ current: 'home/demo' }, { demo: wizard(1) }));
-  const store = new SessionStateStore(storage, 'k');
+  const store = new SessionStateStore(storage, 'k', null);
   storage.late = 1;
   const earlyRead = store.load();
   await store.save(session({ current: 'settings' }, {}));

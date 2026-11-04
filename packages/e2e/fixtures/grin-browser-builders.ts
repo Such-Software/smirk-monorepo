@@ -1,0 +1,21 @@
+import { resolve } from 'node:path';
+import type { BuildOptions } from 'esbuild';
+import { closedPrivateNativeModule } from './closed-private-native-module';
+
+type BrowserFixtureBuildOptions = BuildOptions & { write: false; metafile: true };
+
+export function grinSessionBuildOptions(root: string): BrowserFixtureBuildOptions {
+  return { absWorkingDir: root, entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-session.ts')],
+    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', metafile: true,
+    alias: {
+      '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
+      ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
+        .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
+    }, plugins: [closedPrivateNativeModule(root)] };
+}
+
+export function grinCeremonyBuildOptions(root: string): BrowserFixtureBuildOptions {
+  return { absWorkingDir: root, entryPoints: [resolve(root, 'packages/e2e/fixtures/grin-ceremony.ts')],
+    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', metafile: true,
+    plugins: [closedPrivateNativeModule(root)] };
+}

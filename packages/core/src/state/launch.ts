@@ -41,6 +41,8 @@ export interface FinishedFlowRule {
    * A draft, or an operation still in flight, must answer false.
    */
   finished: (state: WizardState) => boolean;
+  /** Leave a dismissed view on relaunch without deleting its recoverable state. */
+  leaveOnLaunch?: (state: WizardState) => boolean;
 }
 
 /** Whether a result screen marked this route as finished. */
@@ -76,9 +78,13 @@ export function stateForLaunch(state: SessionState, rules: readonly FinishedFlow
   }
 
   const hosting = rules.filter((rule) => routeWithin(state.route.current, rule.routes));
+  const dismissed = (rule: FinishedFlowRule) => {
+    const wizard = state.wizards[rule.wizardId];
+    try { return wizard !== undefined && rule.leaveOnLaunch?.(wizard) === true; } catch { return false; }
+  };
   const routeLostItsFlow =
-    hosting.some((rule) => dropped.has(rule.wizardId)) &&
-    !hosting.some((rule) => !dropped.has(rule.wizardId) && state.wizards[rule.wizardId] !== undefined);
+    hosting.some((rule) => dropped.has(rule.wizardId) || dismissed(rule)) &&
+    !hosting.some((rule) => !dropped.has(rule.wizardId) && !dismissed(rule) && state.wizards[rule.wizardId] !== undefined);
   const leaveRoute = routeIsFinished(state.route) || routeLostItsFlow;
 
   if (dropped.size === 0 && !leaveRoute) return state;

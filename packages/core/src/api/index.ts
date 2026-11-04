@@ -14,7 +14,7 @@
  * a non-default backend (test fixtures, local dev).
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 import { createAuthMethods, AuthMethods } from './auth';
 import { createKeysMethods, KeysMethods } from './keys';
 import { createTipsMethods, TipsMethods } from './tips';
@@ -23,6 +23,8 @@ import { createWalletUtxoMethods, WalletUtxoMethods } from './wallet-utxo';
 import { createWalletLwsMethods, WalletLwsMethods } from './wallet-lws';
 import { createGrinMethods, GrinMethods } from './grin';
 import { createSwapMethods, SwapMethods } from './swap';
+import { createRestoreMethods, type RestoreMethods } from './restore';
+export * from './restore';
 import type { BackendCapabilities, PremiumInvoice, PremiumStatus } from './capabilities';
 
 export type { ApiResponse, WalletApiStyle } from './client';
@@ -69,8 +71,11 @@ export class SmirkApi
     WalletUtxoMethods,
     WalletLwsMethods,
     GrinMethods,
-    SwapMethods
+    SwapMethods,
+    RestoreMethods
 {
+  getRestoreLimits: RestoreMethods['getRestoreLimits'];
+  planWalletRestore: RestoreMethods['planWalletRestore'];
   // Auth
   telegramLogin: AuthMethods['telegramLogin'];
   refreshToken: AuthMethods['refreshToken'];
@@ -133,6 +138,8 @@ export class SmirkApi
   submitLwsTx: WalletLwsMethods['submitLwsTx'];
   getLwsHistory: WalletLwsMethods['getLwsHistory'];
   registerLws: WalletLwsMethods['registerLws'];
+  registerWowSwapWatch: WalletLwsMethods['registerWowSwapWatch'];
+  getWowEvidence: WalletLwsMethods['getWowEvidence'];
   deactivateLws: WalletLwsMethods['deactivateLws'];
   provisionSubaddrs: WalletLwsMethods['provisionSubaddrs'];
 
@@ -154,6 +161,9 @@ export class SmirkApi
   constructor(baseUrl?: string) {
     super(baseUrl);
 
+    const restore = createRestoreMethods(this);
+    this.getRestoreLimits = restore.getRestoreLimits;
+    this.planWalletRestore = restore.planWalletRestore;
     const auth = createAuthMethods(this);
     const keys = createKeysMethods(this);
     const tips = createTipsMethods(this);
@@ -217,6 +227,8 @@ export class SmirkApi
     this.submitLwsTx = lws.submitLwsTx;
     this.getLwsHistory = lws.getLwsHistory;
     this.registerLws = lws.registerLws;
+    this.registerWowSwapWatch = lws.registerWowSwapWatch;
+    this.getWowEvidence = lws.getWowEvidence;
     this.deactivateLws = lws.deactivateLws;
     this.provisionSubaddrs = lws.provisionSubaddrs;
 
@@ -235,7 +247,7 @@ export class SmirkApi
   }
 
   /** Current blockchain heights for all networks. */
-  getBlockchainHeights(): Promise<
+  getBlockchainHeights(readOptions?: BoundedReadOptions): Promise<
     ApiResponse<{
       btc: number | null;
       ltc: number | null;
@@ -244,7 +256,7 @@ export class SmirkApi
       grin: number | null;
     }>
   > {
-    return this.request('/wallet/heights', { method: 'GET' });
+    return this.request('/wallet/heights', { method: 'GET', ...(readOptions === undefined ? {} : { redirect: 'error', cache: 'no-store', boundedRead: readOptions }) });
   }
 
   /** Backend health check. */
@@ -258,8 +270,8 @@ export class SmirkApi
    * disabled chains/features and shape the import-restore UX to the policy (see
    * `earliestRestoreDate`).
    */
-  getCapabilities(): Promise<ApiResponse<BackendCapabilities>> {
-    return this.request('/capabilities', { method: 'GET' });
+  getCapabilities(readOptions?: BoundedReadOptions): Promise<ApiResponse<BackendCapabilities>> {
+    return this.request('/capabilities', { method: 'GET', ...(readOptions === undefined ? {} : { boundedRead: readOptions }) });
   }
 
   /**

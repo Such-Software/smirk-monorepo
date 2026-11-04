@@ -1,48 +1,19 @@
-//! Schnorr signature scheme over secp256k1, matching Grin's `aggsig` module.
+//! Grin aggsig-compatible Schnorr signatures over secp256k1.
 //!
-//! Grin uses a Schnorr variant (predates BIP-340) implemented in
-//! libsecp256k1-zkp's `aggsig` module. This module covers the single-signer
-//! case plus the multi-party aggregation primitives (`partial_sign` /
-//! `partial_verify` / `aggregate_partials` / `final_signature`) and the
-//! adaptor-signature helpers. No production path calls the multi-party or
-//! adaptor primitives yet; the two-party adaptor round-trip is quarantined
-//! (see the ignored test at the bottom of this file).
+//! The challenge is `SHA256(R.x || P_compressed || msg)`, reduced modulo the
+//! curve order. Signers negate their nonces when the aggregate nonce has
+//! non-quadratic-residue Y. The wire signature is `R.x || s` (64 bytes).
 //!
-//! ## Algorithm
-//!
-//! Sign:
-//! ```text
-//!   k = nonce (provided or sampled)
-//!   R = k · G                                  // 33-byte compressed
-//!   P = sk · G                                  // 33-byte compressed
-//!   e = blake2b32(R_compressed || P_compressed || msg)
-//!   s = (k + e · sk) mod n
-//!   sig = R_x_only (32) || s (32)               // 64-byte compact
-//! ```
-//!
-//! Verify:
-//! ```text
-//!   parse R from sig[0..32] (recovering even-Y point)
-//!   parse s from sig[32..64]
-//!   e = blake2b32(R_compressed || P_compressed || msg)
-//!   check s·G == R + e·P
-//! ```
-//!
-//! ## Wire format note
-//!
-//! This implementation produces a self-consistent (sign, verify) pair:
-//! signatures we generate verify with our verify function. Byte-for-byte
-//! interop with `grin-wallet`-produced signatures is **not yet verified**
-//! against fixture signatures; that's a TODO before any Grin transaction
-//! involving our signature lands on mainnet. The challenge-hash construction
-//! (BLAKE2b32 over compressed R, compressed P, message) matches what Grin's
-//! aggsig docs describe, but exact byte format details (esp. R encoding)
-//! need cross-validation with libsecp256k1-zkp.
+//! Ordinary slate signing uses the multi-party primitives. Adaptor helpers
+//! remain experimental and are not connected to wallet swap execution.
+//! Tests check completed adaptor signatures against Grin's C aggsig verifier.
 
 use k256::elliptic_curve::group::GroupEncoding;
 use k256::elliptic_curve::ops::Reduce;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
-use k256::{FieldElement, NonZeroScalar, ProjectivePoint, PublicKey, Scalar, SecretKey, U256};
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::{NonZeroScalar, ProjectivePoint, PublicKey, Scalar, U256};
+type FieldElement =
+    <k256::Secp256k1 as k256::elliptic_curve::hazmat::FieldArithmetic>::FieldElement;
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroize;
 
@@ -56,7 +27,7 @@ fn pubkey_y_is_qr(compressed: &[u8]) -> bool {
     let Ok(pk) = PublicKey::from_sec1_bytes(compressed) else {
         return false;
     };
-    let encoded = pk.to_encoded_point(false); // uncompressed: 04 || X || Y
+    let encoded = pk.to_sec1_point(false); // uncompressed: 04 || X || Y
     let bytes = encoded.as_bytes();
     if bytes.len() != 65 {
         return false;
@@ -165,7 +136,8 @@ pub fn sign<R: RngCore + CryptoRng>(
     // zero scalar (probability ~2^-256, never happens in practice).
     let mut nonce_bytes = [0u8; 32];
     loop {
-        rng.try_fill_bytes(&mut nonce_bytes).map_err(|e| format!("rng: {e}"))?;
+        rng.try_fill_bytes(&mut nonce_bytes)
+            .map_err(|e| format!("rng: {e}"))?;
         if NonZeroScalar::try_from(nonce_bytes.as_slice()).is_ok() {
             break;
         }
@@ -195,7 +167,11 @@ pub fn verify(
     let mut r_odd = [0u8; 33];
     r_odd[0] = 0x03;
     r_odd[1..].copy_from_slice(&sig.0[..32]);
-    let r_qr = if pubkey_y_is_qr(&r_even) { r_even } else { r_odd };
+    let r_qr = if pubkey_y_is_qr(&r_even) {
+        r_even
+    } else {
+        r_odd
+    };
 
     let mut s_bytes = [0u8; 32];
     s_bytes.copy_from_slice(&sig.0[32..]);
@@ -210,8 +186,7 @@ pub fn verify(
     Ok(false)
 }
 
-/// Helper: try to verify with a specific R parity. Returns Ok if the
-/// equation holds, Err otherwise (caller tries the other parity).
+/// Check the verification equation with the reconstructed QR-Y nonce.
 fn check_with_r(
     r_compressed: &[u8; 33],
     p_compressed: &[u8],
@@ -240,16 +215,9 @@ fn check_with_r(
 /// Compute the challenge hash `e = SHA256(R.X || P_compressed || msg)`,
 /// reduced to a secp256k1 scalar.
 ///
-/// Caller MUST pass `r_compressed` as 33-byte SEC1 form; we drop the
-/// parity byte and feed only the 32-byte X-coordinate, matching Grin's
-/// `secp256k1_compute_sighash_single` (see
-/// `secp256k1-zkp/src/modules/aggsig/main_impl.h:42-58`):
-/// - hash = SHA256 (NOT Blake2b: we had this wrong before, which is
-///   why local self-verify passed but grin's aggsig verifier always
-///   rejected with "IncorrectSignature" / "some kind of keychain
-///   error" on broadcast)
-/// - nonce contribution = 32 bytes (`buf+1`, X only, no parity prefix)
-/// - pubkey contribution = full 33 bytes (compressed, WITH prefix)
+/// The nonce contributes its 32-byte X coordinate; the public key contributes
+/// its full compressed encoding. Matches `secp256k1_compute_sighash_single`
+/// in the vendored C aggsig implementation.
 fn challenge_hash(
     r_compressed: &[u8],
     p_compressed: &[u8],
@@ -269,14 +237,13 @@ fn challenge_hash(
     let out = hasher.finalize();
     let mut buf = [0u8; 32];
     buf.copy_from_slice(&out);
-    Ok(<Scalar as Reduce<U256>>::reduce_bytes(&buf.into()))
+    Ok(<Scalar as Reduce<U256>>::reduce(&U256::from_be_slice(&buf)))
 }
 
-/// Convert raw 32 bytes to a secp256k1 scalar, returning `None` if invalid.
+/// Parse a canonical signature scalar, including zero.
 fn scalar_from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
-    let _ = SecretKey::from_slice(bytes).ok()?;
-    use k256::elliptic_curve::scalar::FromUintUnchecked;
-    Some(Scalar::from_uint_unchecked(U256::from_be_slice(bytes)))
+    use k256::elliptic_curve::PrimeField;
+    Option::<Scalar>::from(Scalar::from_repr((*bytes).into()))
 }
 
 // =============================================================================
@@ -290,8 +257,8 @@ fn scalar_from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
 //
 //   R_total = R_1 + R_2 + ... + R_n         (sum of public nonces, point add)
 //   P_total = P_1 + P_2 + ... + P_n         (sum of public keys, point add)
-//   e       = blake2b32(R_total || P_total || msg)
-//   s_i     = k_i + e * x_i                  (each participant computes own partial)
+//   e       = SHA256(R_total.x || P_total_compressed || msg) mod n
+//   s_i     = epsilon * k_i + e * x_i                  (each participant computes own partial)
 //   s_total = s_1 + s_2 + ... + s_n          (sum of partials, scalar add mod n)
 //
 // Final aggregate signature is `(R_total, s_total)`, the same shape and
@@ -343,8 +310,9 @@ pub fn point_sum(points: &[[u8; 33]]) -> Result<[u8; 33], String> {
 /// `public_nonce_total` and `public_key_total` are the SUMS of all
 /// participants' public nonces and public keys (both 33-byte compressed).
 ///
-/// Returns the partial scalar `s_i = k_i + e · x_i` (32 bytes) where
-/// `e = blake2b32(R_total || P_total || msg)`.
+/// Returns `s_i = epsilon * k_i + e * x_i`, where epsilon is +1 for
+/// QR-Y `R_total`, otherwise -1, and
+/// `e = SHA256(R_total.x || P_total_compressed || msg) mod n`.
 ///
 /// # Safety: single-use nonce
 ///
@@ -370,7 +338,7 @@ pub fn partial_sign(
     let nonce = NonZeroScalar::try_from(secret_nonce.as_slice())
         .map_err(|e| format!("invalid nonce: {e}"))?;
 
-    // MuSig with Grin's QR-Y convention: if R_total has Y that's not
+    // Grin's QR-Y convention: if R_total has Y that's not
     // a QR, all participants negate their local nonce so the
     // aggregated R lands on the QR branch the verifier picks. The
     // challenge is computed from the QR-form R_total (matching what
@@ -402,7 +370,7 @@ pub fn partial_sign(
 
 /// Verify one participant's partial signature.
 ///
-/// Checks `s_i · G == R_i + e · P_i` where `e` is computed using the
+/// Checks `s_i · G == epsilon * R_i + e · P_i` where `e` is computed using the
 /// shared `R_total` and `P_total`. Returns `Ok(true)` if valid.
 pub fn partial_verify(
     partial_s: &[u8; 32],
@@ -413,10 +381,9 @@ pub fn partial_verify(
     msg: &[u8; MSG_LEN],
 ) -> Result<bool, String> {
     let s = scalar_from_bytes(partial_s).ok_or("invalid partial s scalar")?;
-    let r_i = PublicKey::from_sec1_bytes(public_nonce_i)
-        .map_err(|e| format!("invalid R_i: {e}"))?;
-    let p_i = PublicKey::from_sec1_bytes(public_key_i)
-        .map_err(|e| format!("invalid P_i: {e}"))?;
+    let r_i =
+        PublicKey::from_sec1_bytes(public_nonce_i).map_err(|e| format!("invalid R_i: {e}"))?;
+    let p_i = PublicKey::from_sec1_bytes(public_key_i).map_err(|e| format!("invalid P_i: {e}"))?;
 
     // Use the QR-form R_total for both the challenge and the per-
     // participant nonce flip (matches partial_sign).
@@ -452,8 +419,7 @@ pub fn aggregate_partials(partials: &[[u8; 32]]) -> Result<[u8; 32], String> {
     }
     let mut acc = scalar_from_bytes(&partials[0]).ok_or("invalid first partial")?;
     for (i, p) in partials[1..].iter().enumerate() {
-        let s = scalar_from_bytes(p)
-            .ok_or_else(|| format!("invalid partial #{}", i + 1))?;
+        let s = scalar_from_bytes(p).ok_or_else(|| format!("invalid partial #{}", i + 1))?;
         acc += s;
     }
     Ok(acc.to_bytes().into())
@@ -466,78 +432,31 @@ pub fn aggregate_partials(partials: &[[u8; 32]]) -> Result<[u8; 32], String> {
 /// aggregate public key `P_total`; pass it to [`verify`] with `P_total` as
 /// `public_key_compressed`.
 pub fn final_signature(public_nonce_total: &[u8; 33], aggregate_s: &[u8; 32]) -> Signature {
-    // No parity adjustment needed here. The MuSig convention handles
-    // R-parity at PARTIAL SIGN time: when R_total has odd Y, each
-    // participant negates their local nonce k_i (so R_i_used = -R_i_committed)
-    // before computing s_i = k_i_used + e·x_i. The aggregated s then
-    // already corresponds to the canonical (X, even_Y) encoding the
-    // verifier reconstructs. See `partial_sign` for the negation.
+    // Partial signing already applies the aggregate nonce's QR-Y sign.
+    // The final encoding retains only its X coordinate.
     let mut sig = [0u8; SIG_LEN];
     sig[..32].copy_from_slice(&public_nonce_total[1..33]); // drop parity prefix, keep X
     sig[32..].copy_from_slice(aggregate_s);
     Signature(sig)
 }
 
-
 // =============================================================================
-// Schnorr adaptor signatures (the v0.4 atomic swap unlock)
+// Schnorr adaptor signatures
 // =============================================================================
 //
-// An adaptor signature is an "incomplete" Schnorr partial that anyone with
-// a particular secret scalar `t` (where the public point T = t·G is known
-// to all parties) can complete into a normal, broadcastable partial.
-// Conversely, anyone seeing the completed partial alongside the original
-// adaptor partial can extract `t`. This is the cryptographic glue for
-// trustless atomic swaps:
-//
-//   1. Bob picks `t`, publishes T = t·G
-//   2. Bob signs the chain-A transaction with an adaptor partial keyed
-//      to T (incomplete; can't broadcast yet)
-//   3. Alice locks chain-B funds in a way that lets Bob spend them by
-//      revealing `t` somehow (or sets up the converse)
-//   4. Bob spends the chain-B output, revealing `t`
-//   5. Alice (or any watcher) extracts `t` from the chain-B sig and
-//      uses it to complete Bob's chain-A adaptor → broadcasts chain-A
-//
-// Math (multi-party Schnorr with one adaptor signer):
-//
-//   R_total_eff = (Σ R_i) + T
-//   e           = blake2b32(R_total_eff || P_total || msg)
-//   s_i'        = k_i + e · x_i              // adaptor partial (no `t`)
-//
-//   Completion: s_i = s_i' + t                 // valid normal partial
-//   Aggregate : s   = Σ s_j (j ≠ i) + s_i      // valid aggregate
-//   Final sig : (R_total_eff, s)              // verifies against P_total
-//   Extraction: t   = s_i_completed - s_i'
-//
-// Reference: Andrew Poelstra's "Scriptless Scripts" (2018), the BIP-340
-// adaptor-sig literature, and Comit Network's xmr-btc-swap production
-// implementation. Same scheme as the upstream `secp256k1-zkp` aggsig
-// adaptor variants; we work in pure Rust over `k256`.
-//
-// The "verify" side of an adaptor partial is exactly the same shape as a
-// normal partial-verify, just with `R_total_eff` (which already contains T)
-// in the challenge. So we expose the adaptor variants as thin wrappers that
-// build R_total_eff from R_total + T and delegate to `partial_sign` /
-// `partial_verify`. The new operations are `complete_adaptor` and
-// `extract_adaptor_secret`.
+// R_eff = sum(R_i) + T; epsilon = +1 for QR-Y R_eff, otherwise -1.
+// e = SHA256(R_eff.x || P_total_compressed || msg) mod n.
+// Each presignature share is epsilon*k_i + e*x_i. Completion adds
+// epsilon*t exactly once; extraction reverses this adjustment.
+// These primitives do not provide a swap state machine or recovery protocol.
 
-/// Produce an adaptor partial signature. The result is INCOMPLETE: it
-/// behaves like a normal partial under verification (with the offset
-/// challenge), but combined with the adaptor secret `t` via
-/// [`complete_adaptor`] it becomes a valid broadcastable partial.
-///
-/// `public_nonce_total_no_t` is the sum of all participants' individual
-/// nonces, withOUT T mixed in. The function adds T internally to compute
-/// the offset challenge; this matches the canonical adaptor-sig math
-/// where the published signature's nonce is `(R_total_no_t + T)`.
+/// Produce an adaptor presignature share using `R_eff = R_total_no_t + T`.
+/// Verify all shares before completion and aggregation.
 ///
 /// # Safety: single-use nonce
 ///
-/// Delegates to [`partial_sign`], so the same rule applies: `secret_nonce`
-/// MUST be fresh and used exactly once. Reusing it across two adaptor partials
-/// leaks `secret_key` (see [`partial_sign`]). Enforce single use at the caller
-/// until the nonce state machine lands.
+/// `secret_nonce` must be fresh and used exactly once, as in [`partial_sign`].
+/// The caller must authenticate the signing context and enforce nonce custody.
 pub fn adaptor_partial_sign(
     secret_key: &[u8; 32],
     secret_nonce: &[u8; 32],
@@ -547,16 +466,17 @@ pub fn adaptor_partial_sign(
     msg: &[u8; MSG_LEN],
 ) -> Result<[u8; 32], String> {
     let r_total_eff = point_add(public_nonce_total_no_t, adaptor_point_t)?;
-    partial_sign(secret_key, secret_nonce, &r_total_eff, public_key_total, msg)
+    partial_sign(
+        secret_key,
+        secret_nonce,
+        &r_total_eff,
+        public_key_total,
+        msg,
+    )
 }
 
-/// Verify an adaptor partial signature. Verifies exactly the same way as
-/// a regular partial: `s_prime · G == R_i + e · P_i` with the
-/// challenge `e = blake2b32((R_total_no_t + T) || P_total || msg)`.
-///
-/// A valid result means: this partial WILL complete to a valid normal
-/// partial when combined with the adaptor secret `t`. The verifier doesn't
-/// learn `t` and doesn't need to.
+/// Verify a presignature share: `s_prime*G = epsilon*R_i + e*P_i`.
+/// The challenge and epsilon use the shared effective nonce `R_total_no_t + T`.
 pub fn adaptor_partial_verify(
     adaptor_partial_s: &[u8; 32],
     public_nonce_i: &[u8; 33],
@@ -577,33 +497,71 @@ pub fn adaptor_partial_verify(
     )
 }
 
-/// Complete an adaptor partial into a regular partial signature by adding
-/// the adaptor secret `t`. The output is a 32-byte scalar that combines
-/// (via [`aggregate_partials`]) into a valid aggregate signature.
+/// Validate the shared nonce and adaptor point before deriving their QR-Y sign.
+fn adaptor_nonce_is_qr(
+    public_nonce_total_no_t: &[u8; 33],
+    adaptor_point_t: &[u8; 33],
+) -> Result<bool, String> {
+    let effective_nonce = point_add(public_nonce_total_no_t, adaptor_point_t)?;
+    Ok(pubkey_y_is_qr(&effective_nonce))
+}
+
+/// Complete a presignature scalar by adding `epsilon*t`.
+///
+/// Accepts either one share or the aggregate presignature. Completion must
+/// occur exactly once. Requires `t*G == T` and the original aggregate nonce.
+/// The caller must verify the resulting aggregate signature and transaction.
 pub fn complete_adaptor(
     adaptor_partial_s: &[u8; 32],
     adaptor_secret_t: &[u8; 32],
+    public_nonce_total_no_t: &[u8; 33],
+    adaptor_point_t: &[u8; 33],
 ) -> Result<[u8; 32], String> {
     let s_prime = scalar_from_bytes(adaptor_partial_s).ok_or("invalid adaptor partial s")?;
-    let t = scalar_from_bytes(adaptor_secret_t).ok_or("invalid adaptor secret t")?;
-    let s = s_prime + t;
-    Ok(s.to_bytes().into())
+    let t = NonZeroScalar::try_from(adaptor_secret_t.as_slice())
+        .map_err(|_| "invalid adaptor secret t")?;
+    if PublicKey::from_secret_scalar(&t).to_sec1_bytes().as_ref() != adaptor_point_t {
+        return Err("adaptor secret does not match T".into());
+    }
+    let adjustment = if adaptor_nonce_is_qr(public_nonce_total_no_t, adaptor_point_t)? {
+        *t.as_ref()
+    } else {
+        -*t.as_ref()
+    };
+    Ok((s_prime + adjustment).to_bytes().into())
 }
 
-/// Extract the adaptor secret `t` from a completed partial signature given
-/// the original adaptor partial. Returns `t` as 32 bytes.
+/// Recover `t = epsilon*(s - s_prime)` and require `t*G == T`.
 ///
-/// This is what enables the "watch the other chain to learn the secret"
-/// half of an atomic swap. The watcher sees `s = s' + t` published on
-/// chain (or in a slate) and recovers `t` by subtraction.
+/// For an on-chain aggregate signature, use its scalar and the aggregate
+/// presignature scalar. Alternatively, remove known other shares first.
+/// This checks the adaptor relationship only. The caller must authenticate
+/// the original context and verify the completed signature and transaction.
 pub fn extract_adaptor_secret(
     completed_partial_s: &[u8; 32],
     adaptor_partial_s: &[u8; 32],
+    public_nonce_total_no_t: &[u8; 33],
+    adaptor_point_t: &[u8; 33],
 ) -> Result<[u8; 32], String> {
     let s = scalar_from_bytes(completed_partial_s).ok_or("invalid completed s")?;
     let s_prime = scalar_from_bytes(adaptor_partial_s).ok_or("invalid adaptor partial s")?;
-    let t = s - s_prime;
-    Ok(t.to_bytes().into())
+    let difference = s - s_prime;
+    let t = if adaptor_nonce_is_qr(public_nonce_total_no_t, adaptor_point_t)? {
+        difference
+    } else {
+        -difference
+    };
+    let t_bytes: [u8; 32] = t.to_bytes().into();
+    let secret = NonZeroScalar::try_from(t_bytes.as_slice())
+        .map_err(|_| "recovered adaptor secret is zero")?;
+    if PublicKey::from_secret_scalar(&secret)
+        .to_sec1_bytes()
+        .as_ref()
+        != adaptor_point_t
+    {
+        return Err("recovered adaptor secret does not match T".into());
+    }
+    Ok(t_bytes)
 }
 
 #[cfg(test)]
@@ -612,16 +570,14 @@ mod tests {
 
     /// Test secret + nonce vector: both deterministic non-zero scalars.
     const SK: [u8; 32] = [
-        0x43, 0x03, 0xf9, 0x02, 0x3f, 0x1b, 0x99, 0xad,
-        0xcc, 0xf5, 0x5b, 0xbb, 0x3a, 0xb0, 0xe3, 0xdc,
-        0x05, 0xb8, 0x95, 0x2a, 0x97, 0xb1, 0x3e, 0x5c,
-        0x21, 0xb3, 0x7f, 0xe7, 0x6b, 0x51, 0x05, 0x0e,
+        0x43, 0x03, 0xf9, 0x02, 0x3f, 0x1b, 0x99, 0xad, 0xcc, 0xf5, 0x5b, 0xbb, 0x3a, 0xb0, 0xe3,
+        0xdc, 0x05, 0xb8, 0x95, 0x2a, 0x97, 0xb1, 0x3e, 0x5c, 0x21, 0xb3, 0x7f, 0xe7, 0x6b, 0x51,
+        0x05, 0x0e,
     ];
     const NONCE: [u8; 32] = [
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff, 0x00,
     ];
     const MSG: [u8; 32] = [42u8; 32];
 
@@ -758,7 +714,9 @@ mod tests {
             .map(|i| partial_sign(&sks[i], &nonces[i], &r_total, &p_total, &msg).unwrap())
             .collect();
         for i in 0..3 {
-            assert!(partial_verify(&partials[i], &rs[i], &pks[i], &r_total, &p_total, &msg).unwrap());
+            assert!(
+                partial_verify(&partials[i], &rs[i], &pks[i], &r_total, &p_total, &msg).unwrap()
+            );
         }
 
         let s_total = aggregate_partials(&partials).unwrap();
@@ -798,94 +756,144 @@ mod tests {
         assert_eq!(agg, s);
     }
 
-    // =========================================================================
-    // Adaptor signature tests (the v0.4 atomic-swap building block)
-    // =========================================================================
-
-    /// End-to-end: two-party Schnorr sign with one party producing an
-    /// ADAPTOR partial. The other party signs normally. After the adaptor
-    /// secret `t` is revealed, the adaptor partial completes, partials
-    /// aggregate, and the final signature verifies as a standard Schnorr
-    /// against P_total with R = R_total_no_t + T.
-    ///
-    /// This is the cryptographic core of the v0.4 atomic-swap protocol.
-    ///
-    /// **Quarantined for v0.3.** The two-party aggregation path doesn't
-    /// pass the round-trip yet: needs the BIP340 challenge tweak for
-    /// `R = R_total_no_t + T` plus correct signer-share book-keeping
-    /// across the adaptor / non-adaptor split. Fixing this is a
-    /// pre-requisite for v0.4's Grin↔BTC atomic swap, not a v0.3
-    /// wallet blocker: no production code path calls this primitive
-    /// yet.
-    /// Re-enable when the v0.4 swap-core work starts.
-    #[test]
-    #[ignore = "v0.4 adaptor-signature WIP — quarantined; see test docstring"]
-    fn two_party_adaptor_atomic_swap_round_trip() {
-        // Setup: Alice (sender) + Bob (adaptor signer). Bob picks t.
-        let sk_a = det_scalar(11);
-        let nonce_a = det_scalar(101);
-        let sk_b = det_scalar(22);
-        let nonce_b = det_scalar(102);
-        let t = det_scalar(99); // Bob's adaptor secret
-        let msg = [0xab; 32];
-
-        let p_a = pubkey_for(&sk_a);
-        let p_b = pubkey_for(&sk_b);
-        let r_a = pubkey_for(&nonce_a);
-        let r_b = pubkey_for(&nonce_b);
-        let big_t = pubkey_for(&t);
-
-        let p_total = point_add(&p_a, &p_b).unwrap();
-        let r_total_no_t = point_add(&r_a, &r_b).unwrap();
-
-        // Bob produces his ADAPTOR partial (incomplete; can't broadcast).
-        let s_b_prime = adaptor_partial_sign(
-            &sk_b, &nonce_b, &r_total_no_t, &p_total, &big_t, &msg,
+    fn reference_verify(sig: &Signature, msg: &[u8; 32], public_key: &[u8; 33]) -> bool {
+        use secp256k1zkp::{aggsig, key::PublicKey, ContextFlag, Message, Secp256k1};
+        let secp = Secp256k1::with_caps(ContextFlag::VerifyOnly);
+        let signature = secp256k1zkp::Signature::from_raw_data(&sig.0).unwrap();
+        let message = Message::from_slice(msg).unwrap();
+        let public_key = PublicKey::from_slice(&secp, public_key).unwrap();
+        aggsig::verify_single(
+            &secp,
+            &signature,
+            &message,
+            None,
+            &public_key,
+            Some(&public_key),
+            None,
+            false,
         )
-        .unwrap();
-
-        // Alice verifies Bob's adaptor partial: confirms it WILL complete
-        // to a valid partial, without learning t.
-        let ok = adaptor_partial_verify(
-            &s_b_prime, &r_b, &p_b, &r_total_no_t, &p_total, &big_t, &msg,
-        )
-        .unwrap();
-        assert!(ok, "Alice must accept Bob's adaptor partial");
-
-        // Alice produces her own NORMAL partial. Both sides use the same
-        // effective R_total = R_total_no_t + T in the challenge; Alice
-        // does this via the same adaptor_partial_sign helper (with her
-        // own keys, no t needed for signing).
-        let s_a = adaptor_partial_sign(
-            &sk_a, &nonce_a, &r_total_no_t, &p_total, &big_t, &msg,
-        )
-        .unwrap();
-
-        // Time passes: Bob spends the OTHER chain's UTXO, revealing t.
-        // Alice (or any watcher) now completes Bob's adaptor partial.
-        let s_b_completed = complete_adaptor(&s_b_prime, &t).unwrap();
-
-        // Alice aggregates both completed partials and broadcasts.
-        let s_total = aggregate_partials(&[s_a, s_b_completed]).unwrap();
-
-        // The published signature has R = R_total_no_t + T. This is a
-        // standard Schnorr signature against P_total.
-        let r_total_eff = point_add(&r_total_no_t, &big_t).unwrap();
-        let final_sig = final_signature(&r_total_eff, &s_total);
-        assert!(verify(&final_sig, &msg, &p_total).unwrap(),
-            "aggregated adaptor signature must verify as standard Schnorr against P_total");
     }
 
     #[test]
-    fn extract_adaptor_secret_recovers_t() {
-        // After the swap completes, anyone who held the original adaptor
-        // partial can recover `t` by subtracting it from the completed
-        // partial. This is how the OTHER side of the swap learns t.
-        let s_prime = det_scalar(50);
+    fn two_party_adaptor_round_trip() {
+        // Fundless vectors exercise both effective nonce signs.
+        for (secret_seed, expected_qr) in [(99, false), (103, true)] {
+            let sk_a = det_scalar(11);
+            let sk_b = det_scalar(22);
+            let nonce_a = det_scalar(101);
+            let nonce_b = det_scalar(102);
+            let t = det_scalar(secret_seed);
+            let msg = [0xab; 32];
+            let p_a = pubkey_for(&sk_a);
+            let p_b = pubkey_for(&sk_b);
+            let r_a = pubkey_for(&nonce_a);
+            let r_b = pubkey_for(&nonce_b);
+            let big_t = pubkey_for(&t);
+            let p_total = point_add(&p_a, &p_b).unwrap();
+            let r_total = point_add(&r_a, &r_b).unwrap();
+            let r_eff = point_add(&r_total, &big_t).unwrap();
+            assert_eq!(pubkey_y_is_qr(&r_eff), expected_qr);
+
+            let s_b_prime =
+                adaptor_partial_sign(&sk_b, &nonce_b, &r_total, &p_total, &big_t, &msg).unwrap();
+            let s_a =
+                adaptor_partial_sign(&sk_a, &nonce_a, &r_total, &p_total, &big_t, &msg).unwrap();
+            assert!(adaptor_partial_verify(
+                &s_b_prime, &r_b, &p_b, &r_total, &p_total, &big_t, &msg,
+            )
+            .unwrap());
+            assert!(
+                adaptor_partial_verify(&s_a, &r_a, &p_a, &r_total, &p_total, &big_t, &msg,)
+                    .unwrap()
+            );
+
+            let presignature = aggregate_partials(&[s_a, s_b_prime]).unwrap();
+            assert!(!reference_verify(
+                &final_signature(&r_eff, &presignature),
+                &msg,
+                &p_total
+            ));
+            let completed_share = complete_adaptor(&s_b_prime, &t, &r_total, &big_t).unwrap();
+            let aggregate = aggregate_partials(&[s_a, completed_share]).unwrap();
+            assert_eq!(
+                aggregate,
+                complete_adaptor(&presignature, &t, &r_total, &big_t).unwrap()
+            );
+            let signature = final_signature(&r_eff, &aggregate);
+            assert!(verify(&signature, &msg, &p_total).unwrap());
+            assert!(reference_verify(&signature, &msg, &p_total));
+            assert!(!reference_verify(&signature, &[0xcd; 32], &p_total));
+
+            // Recover from the scalar actually published in the final signature.
+            let observed_scalar: [u8; 32] = signature.0[32..].try_into().unwrap();
+            assert_eq!(
+                extract_adaptor_secret(&observed_scalar, &presignature, &r_total, &big_t,).unwrap(),
+                t
+            );
+            let altered = aggregate_partials(&[aggregate, det_scalar(1)]).unwrap();
+            assert!(extract_adaptor_secret(&altered, &presignature, &r_total, &big_t).is_err());
+            let wrong_t = pubkey_for(&det_scalar(8));
+            assert!(extract_adaptor_secret(&aggregate, &presignature, &r_total, &wrong_t).is_err());
+
+            if !expected_qr {
+                let old_completion = aggregate_partials(&[presignature, t]).unwrap();
+                assert!(!reference_verify(
+                    &final_signature(&r_eff, &old_completion),
+                    &msg,
+                    &p_total
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn adaptor_scalars_accept_zero_but_reject_noncanonical_values() {
+        let r = pubkey_for(&det_scalar(9));
         let t = det_scalar(7);
-        let s_completed = complete_adaptor(&s_prime, &t).unwrap();
-        let recovered_t = extract_adaptor_secret(&s_completed, &s_prime).unwrap();
-        assert_eq!(recovered_t, t);
+        let big_t = pubkey_for(&t);
+        let zero = [0; 32];
+        let completed = complete_adaptor(&zero, &t, &r, &big_t).unwrap();
+        assert_eq!(
+            extract_adaptor_secret(&completed, &zero, &r, &big_t).unwrap(),
+            t
+        );
+        let negative: [u8; 32] = (-scalar_from_bytes(&completed).unwrap()).to_bytes().into();
+        assert_eq!(complete_adaptor(&negative, &t, &r, &big_t).unwrap(), zero);
+        assert_eq!(
+            extract_adaptor_secret(&zero, &negative, &r, &big_t).unwrap(),
+            t
+        );
+        assert_eq!(
+            aggregate_partials(&[zero, t, negative]).unwrap(),
+            aggregate_partials(&[t, negative]).unwrap()
+        );
+
+        let order: [u8; 32] =
+            hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")
+                .unwrap()
+                .try_into()
+                .unwrap();
+        for invalid in [order, [0xff; 32]] {
+            assert!(complete_adaptor(&invalid, &t, &r, &big_t).is_err());
+            assert!(complete_adaptor(&zero, &invalid, &r, &big_t).is_err());
+            assert!(extract_adaptor_secret(&invalid, &zero, &r, &big_t).is_err());
+            assert!(extract_adaptor_secret(&completed, &invalid, &r, &big_t).is_err());
+        }
+        assert!(complete_adaptor(&zero, &zero, &r, &big_t).is_err());
+        assert!(extract_adaptor_secret(&zero, &zero, &r, &big_t).is_err());
+    }
+
+    #[test]
+    fn adaptor_completion_and_extraction_reject_invalid_context() {
+        let t = det_scalar(7);
+        let big_t = pubkey_for(&t);
+        let s_prime = det_scalar(50);
+        let mut inverse_t = big_t;
+        inverse_t[0] ^= 1;
+        for (r, point) in [([0; 33], big_t), (big_t, [0; 33]), (inverse_t, big_t)] {
+            assert!(complete_adaptor(&s_prime, &t, &r, &point).is_err());
+            assert!(extract_adaptor_secret(&t, &s_prime, &r, &point).is_err());
+        }
     }
 
     #[test]
@@ -903,37 +911,24 @@ mod tests {
         let msg = [42u8; 32];
 
         // Single-signer adaptor: R_total_no_t is just R, P_total is just P.
-        let s_prime =
-            adaptor_partial_sign(&sk, &nonce, &r, &p, &big_t, &msg).unwrap();
+        let s_prime = adaptor_partial_sign(&sk, &nonce, &r, &p, &big_t, &msg).unwrap();
 
         // Adaptor verify (with T) accepts.
         assert!(adaptor_partial_verify(&s_prime, &r, &p, &r, &p, &big_t, &msg).unwrap());
 
         // Regular partial verify (without T) rejects.
         let regular_ok = partial_verify(&s_prime, &r, &p, &r, &p, &msg).unwrap_or(false);
-        assert!(!regular_ok,
-            "regular verify must reject an adaptor partial — different challenge hashes");
+        assert!(
+            !regular_ok,
+            "regular verify must reject an adaptor partial with a different challenge"
+        );
     }
 
     #[test]
-    fn completed_partial_with_wrong_t_fails_aggregation_verify() {
-        // If someone tries to "complete" an adaptor partial with the
-        // wrong t, aggregation produces an invalid signature.
-        let sk = det_scalar(1);
-        let nonce = det_scalar(2);
-        let t = det_scalar(7);
-        let wrong_t = det_scalar(8);
-        let p = pubkey_for(&sk);
-        let r = pubkey_for(&nonce);
-        let big_t = pubkey_for(&t);
-        let msg = [9u8; 32];
-
-        let s_prime = adaptor_partial_sign(&sk, &nonce, &r, &p, &big_t, &msg).unwrap();
-        let s_wrong = complete_adaptor(&s_prime, &wrong_t).unwrap();
-        let r_total_eff = point_add(&r, &big_t).unwrap();
-        let bad_sig = final_signature(&r_total_eff, &s_wrong);
-        assert!(!verify(&bad_sig, &msg, &p).unwrap_or(false),
-            "wrong t must produce an invalid signature");
+    fn complete_adaptor_rejects_wrong_secret() {
+        let r = pubkey_for(&det_scalar(2));
+        let big_t = pubkey_for(&det_scalar(7));
+        assert!(complete_adaptor(&det_scalar(50), &det_scalar(8), &r, &big_t).is_err());
     }
 
     #[test]
@@ -950,14 +945,11 @@ mod tests {
         let big_t_wrong = pubkey_for(&t_verifier_wrong);
         let msg = [11u8; 32];
 
-        let s_prime = adaptor_partial_sign(
-            &sk, &nonce, &r, &p, &big_t_signer, &msg,
-        )
-        .unwrap();
-        let ok = adaptor_partial_verify(
-            &s_prime, &r, &p, &r, &p, &big_t_wrong, &msg,
-        )
-        .unwrap();
-        assert!(!ok, "verify must reject when adaptor point doesn't match signer's");
+        let s_prime = adaptor_partial_sign(&sk, &nonce, &r, &p, &big_t_signer, &msg).unwrap();
+        let ok = adaptor_partial_verify(&s_prime, &r, &p, &r, &p, &big_t_wrong, &msg).unwrap();
+        assert!(
+            !ok,
+            "verify must reject when adaptor point doesn't match signer's"
+        );
     }
 }

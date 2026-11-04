@@ -1,4 +1,4 @@
-//! Schnorr adaptor signatures: v0.4 atomic-swap building block.
+//! Experimental Schnorr adaptor primitives; no wallet swap execution.
 //!
 //! An adaptor signature is an "incomplete" Schnorr signature whose
 //! completion requires a secret scalar `t`. A verifier can confirm that
@@ -10,6 +10,7 @@
 //! See `crates/grin-ext/src/schnorr.rs` for the underlying primitives.
 
 use wasm_bindgen::prelude::*;
+use zeroize::Zeroizing;
 
 /// Produce an adaptor partial signature.
 #[wasm_bindgen]
@@ -21,11 +22,11 @@ pub fn grin_adaptor_partial_sign(
     adaptor_point_t_hex: &str,
     message_hex: &str,
 ) -> Result<String, JsValue> {
-    let mut sk = [0u8; 32];
-    hex::decode_to_slice(secret_key_hex, &mut sk)
+    let mut sk = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(secret_key_hex, &mut *sk)
         .map_err(|e| JsValue::from_str(&format!("invalid secret_key_hex: {e}")))?;
-    let mut nonce = [0u8; 32];
-    hex::decode_to_slice(secret_nonce_hex, &mut nonce)
+    let mut nonce = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(secret_nonce_hex, &mut *nonce)
         .map_err(|e| JsValue::from_str(&format!("invalid secret_nonce_hex: {e}")))?;
     let mut r_total = [0u8; 33];
     hex::decode_to_slice(public_nonce_total_no_t_hex, &mut r_total)
@@ -45,9 +46,7 @@ pub fn grin_adaptor_partial_sign(
     Ok(hex::encode(s))
 }
 
-/// Verify an adaptor partial signature. Returns true if the partial WILL
-/// complete to a valid normal partial when combined with the adaptor
-/// secret `t` (where T = t·G).
+/// Verify a presignature share in the agreed nonce and adaptor context.
 #[wasm_bindgen]
 pub fn grin_adaptor_partial_verify(
     adaptor_partial_s_hex: &str,
@@ -90,25 +89,31 @@ pub fn grin_adaptor_partial_verify(
 pub fn grin_adaptor_complete(
     adaptor_partial_s_hex: &str,
     adaptor_secret_t_hex: &str,
+    public_nonce_total_no_t_hex: &str,
+    adaptor_point_t_hex: &str,
 ) -> Result<String, JsValue> {
     let mut s_prime = [0u8; 32];
     hex::decode_to_slice(adaptor_partial_s_hex, &mut s_prime)
         .map_err(|e| JsValue::from_str(&format!("invalid adaptor_partial_s_hex: {e}")))?;
-    let mut t = [0u8; 32];
-    hex::decode_to_slice(adaptor_secret_t_hex, &mut t)
+    let mut t = Zeroizing::new([0u8; 32]);
+    hex::decode_to_slice(adaptor_secret_t_hex, &mut *t)
         .map_err(|e| JsValue::from_str(&format!("invalid adaptor_secret_t_hex: {e}")))?;
-    let s = grin_ext::complete_adaptor(&s_prime, &t).map_err(|e| JsValue::from_str(&e))?;
+    let (r_total, t_point) =
+        parse_adaptor_context(public_nonce_total_no_t_hex, adaptor_point_t_hex)?;
+    let s = grin_ext::complete_adaptor(&s_prime, &t, &r_total, &t_point)
+        .map_err(|e| JsValue::from_str(&e))?;
     Ok(hex::encode(s))
 }
 
-/// Extract the adaptor secret `t` from a completed partial signature given
-/// the original adaptor partial. Used by atomic-swap watchers: once a
-/// counterparty publishes the completed signature on chain, the watcher
-/// recovers `t` and uses it to claim their side of the swap.
+/// Recover t from completed and pre-completion scalars in the original context.
+/// For an on-chain aggregate scalar, supply the aggregate presignature scalar.
+/// Callers must authenticate the context and verify the signature and transaction.
 #[wasm_bindgen]
 pub fn grin_adaptor_extract_secret(
     completed_partial_s_hex: &str,
     adaptor_partial_s_hex: &str,
+    public_nonce_total_no_t_hex: &str,
+    adaptor_point_t_hex: &str,
 ) -> Result<String, JsValue> {
     let mut s = [0u8; 32];
     hex::decode_to_slice(completed_partial_s_hex, &mut s)
@@ -116,6 +121,24 @@ pub fn grin_adaptor_extract_secret(
     let mut s_prime = [0u8; 32];
     hex::decode_to_slice(adaptor_partial_s_hex, &mut s_prime)
         .map_err(|e| JsValue::from_str(&format!("invalid adaptor_partial_s_hex: {e}")))?;
-    let t = grin_ext::extract_adaptor_secret(&s, &s_prime).map_err(|e| JsValue::from_str(&e))?;
-    Ok(hex::encode(t))
+    let (r_total, t_point) =
+        parse_adaptor_context(public_nonce_total_no_t_hex, adaptor_point_t_hex)?;
+    let t = Zeroizing::new(
+        grin_ext::extract_adaptor_secret(&s, &s_prime, &r_total, &t_point)
+            .map_err(|e| JsValue::from_str(&e))?,
+    );
+    Ok(hex::encode(*t))
+}
+
+fn parse_adaptor_context(
+    nonce_hex: &str,
+    point_hex: &str,
+) -> Result<([u8; 33], [u8; 33]), JsValue> {
+    let mut nonce = [0; 33];
+    hex::decode_to_slice(nonce_hex, &mut nonce)
+        .map_err(|e| JsValue::from_str(&format!("invalid public_nonce_total_no_t_hex: {e}")))?;
+    let mut point = [0; 33];
+    hex::decode_to_slice(point_hex, &mut point)
+        .map_err(|e| JsValue::from_str(&format!("invalid adaptor_point_t_hex: {e}")))?;
+    Ok((nonce, point))
 }

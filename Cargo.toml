@@ -32,6 +32,7 @@ members = [
   "crates/swap-core",
   "crates/grin-ext",
   "crates/btc-ext",
+  "crates/basicswap-desktop-engine",
 
   # Vendored grin_secp256k1zkp v0.7.15 — Grin's fork of rust-secp256k1-zkp
   # with Bulletproofs / Pedersen / aggsig bindings. Patched for

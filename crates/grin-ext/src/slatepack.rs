@@ -174,7 +174,8 @@ impl SlatepackBin {
             cursor.skip(opt_len - consumed)?;
         }
 
-        let payload_len = cursor.read_u64_be()? as usize;
+        let payload_len = usize::try_from(cursor.read_u64_be()?)
+            .map_err(|_| "slatepack payload length exceeds platform capacity".to_string())?;
         let payload = cursor.read_bytes(payload_len)?.to_vec();
 
         Ok(Self {
@@ -197,7 +198,7 @@ impl<'a> ByteCursor<'a> {
         Self { data, pos: 0 }
     }
     fn ensure(&self, n: usize) -> Result<(), String> {
-        if self.pos + n > self.data.len() {
+        if n > self.data.len() - self.pos {
             Err(format!(
                 "unexpected end of input at offset {}: needed {n} more bytes, have {}",
                 self.pos,
@@ -509,6 +510,56 @@ mod tests {
         let parsed = SlatepackBin::from_bytes(&bytes).expect("parses");
         assert_eq!(parsed, sp);
         assert_eq!(parsed.sender.as_deref(), Some(sender.as_str()));
+    }
+
+    #[test]
+    fn slatepack_bin_rejects_payload_lengths_beyond_available_bytes() {
+        for mode in [SlatepackMode::Plain, SlatepackMode::Encrypted] {
+            let mut bytes = SlatepackBin {
+                version: SlatepackVersion::V1_0,
+                mode,
+                sender: None,
+                payload: vec![1, 2, 3],
+            }
+            .to_bytes();
+            for advertised in [
+                4,
+                65_536,
+                u64::from(u32::MAX),
+                1_u64 << 32,
+                (1_u64 << 32) + 3,
+                u64::MAX,
+            ] {
+                bytes[9..17].copy_from_slice(&advertised.to_be_bytes());
+                assert!(SlatepackBin::from_bytes(&bytes).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn slatepack_bin_rejects_truncated_headers_and_payloads() {
+        for sender in [None, Some("grin1example".to_string())] {
+            let original = SlatepackBin::plain(vec![1, 2, 3], sender);
+            let bytes = original.to_bytes();
+            for end in 0..bytes.len() {
+                assert!(SlatepackBin::from_bytes(&bytes[..end]).is_err());
+            }
+            assert_eq!(SlatepackBin::from_bytes(&bytes).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn slatepack_bin_encrypted_payload_round_trips() {
+        let original = SlatepackBin {
+            version: SlatepackVersion::V1_0,
+            mode: SlatepackMode::Encrypted,
+            sender: Some("grin1example".to_string()),
+            payload: vec![1, 2, 3],
+        };
+        assert_eq!(
+            SlatepackBin::from_bytes(&original.to_bytes()).unwrap(),
+            original
+        );
     }
 
     #[test]

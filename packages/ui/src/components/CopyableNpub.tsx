@@ -61,6 +61,7 @@ export function CopyableNpub({
       title={copied ? `${label} copied` : `Click to copy ${label}`}
       aria-label={`Copy ${label}`}
       data-testid={testid}
+      data-npub={value}
       class={className}
       style={{
         background: 'transparent',

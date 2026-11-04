@@ -10,8 +10,10 @@
  * wallet read without a bearer token, as smirk-backend-core does.
  */
 import './_chrome-stub';
+import { installSessionWriteLocks } from './session-write-locks';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import {
   api,
   legacyCheckRecordKey,
@@ -37,6 +39,13 @@ const unlock = (): UnlockedWallet =>
     // without a destination); they never equal an older address.
     addresses: { btc: 'current-btc', ltc: 'current-ltc', xmr: 'current-xmr', wow: 'current-wow' },
   }) as unknown as UnlockedWallet;
+
+async function unlockForSweep(): Promise<UnlockedWallet> {
+  await walletKeystore.destroy();
+  return walletKeystore.createWallet({
+    mnemonic: MNEMONIC, password: randomBytes(24).toString('hex'), iterations: 1_000,
+  });
+}
 
 const LWS_BALANCE = {
   total_received: '0',
@@ -90,16 +99,19 @@ async function until(cond: () => boolean | Promise<boolean>, what: string, ms = 
 
 let backend: ReturnType<typeof fakeBackend> | null = null;
 
+let restoreLocks: () => Promise<void>;
 beforeEach(async () => {
+  restoreLocks = installSessionWriteLocks();
   api.setAccessToken(null);
   await store.update((s) => ({ ...s, ui: { ...s.ui, legacyFundsAutoCheck: true } }));
   await storage.remove(LEGACY_WALLET_KEY);
 });
 
-afterEach(() => {
+afterEach(async () => {
   backend?.restore();
   backend = null;
   api.setAccessToken(null);
+  await restoreLocks();
 });
 
 test('without a sign-in the automatic check reads nothing and keeps nothing', async () => {
@@ -186,10 +198,9 @@ test('turned off, the automatic check never reads', async () => {
 test('post-sign-in legacy work sends no unauthenticated read, and converges the sweep once per unlock', async () => {
   backend = fakeBackend();
   // A wallet upgraded from v0.2: the m/44' sweep convergence applies.
+  const wallet = await unlockForSweep();
   await storage.set(LEGACY_WALLET_KEY, { derivationVersion: 3 });
-  const session = mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined);
   try {
-    const wallet = unlock();
     const utxoReads = () => reads(backend!.calls).filter(isUtxoRead);
     startLegacyWorkAfterSignIn(wallet);
     await sleep(100);
@@ -210,7 +221,7 @@ test('post-sign-in legacy work sends no unauthenticated read, and converges the 
     assert.equal([...perAddress.values()].every((n) => n === 2), true);
     assert.deepEqual(errored(await readLegacyCheck(wallet.fingerprint)), []);
   } finally {
-    session.mock.restore();
+    await walletKeystore.destroy();
   }
 });
 
@@ -227,10 +238,9 @@ test('the automatic check reads the older addresses only after the sweep has fin
     await held;
     return new Response(JSON.stringify({ asset: 'btc', address: body.address, utxos: [] }), { status: 200 });
   }) as typeof fetch);
+  const wallet = await unlockForSweep();
   await storage.set(LEGACY_WALLET_KEY, { derivationVersion: 3 });
-  const session = mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined);
   try {
-    const wallet = unlock();
     api.setAccessToken('live-token');
     startLegacyWorkAfterSignIn(wallet);
     await sleep(200);
@@ -244,7 +254,7 @@ test('the automatic check reads the older addresses only after the sweep has fin
     assert.deepEqual(errored(await readLegacyCheck(wallet.fingerprint)), []);
   } finally {
     release();
-    session.mock.restore();
+    await walletKeystore.destroy();
     restore.mock.restore();
   }
 });

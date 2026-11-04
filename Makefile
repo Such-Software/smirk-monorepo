@@ -2,7 +2,7 @@
 #
 # Cross-language build commands. See MONOREPO.md for layout details.
 
-.PHONY: help build test check clean wasm wasm-node wasm-smoke rust-build \
+.PHONY: help build test check clean wasm wasm-node wasm-node-bindings wasm-smoke rust-build \
         rust-test rust-check ts-build ts-test ts-typecheck ts-install \
         wasm-clean rust-clean ts-clean ext-chrome ext-firefox libs
 
@@ -65,6 +65,13 @@ WASM_BINDGEN ?= $(shell command -v wasm-bindgen 2>/dev/null || echo $(HOME)/.car
 WASM_CARGO_HOME := $(or $(CARGO_HOME),$(HOME)/.cargo)
 WASM_RUSTUP_HOME := $(or $(RUSTUP_HOME),$(HOME)/.rustup)
 
+# Explicit candidate build input. Ordinary local builds keep WOW signing preparation absent.
+WASM_WOW_SPEND_PREPARATION ?= 0
+ifneq ($(filter $(WASM_WOW_SPEND_PREPARATION),0 1),$(WASM_WOW_SPEND_PREPARATION))
+$(error WASM_WOW_SPEND_PREPARATION must be 0 or 1)
+endif
+WALLET_WASM_FEATURE_FLAGS := $(if $(filter 1,$(WASM_WOW_SPEND_PREPARATION)),--features wallet-wow-spend-preparation,)
+
 wasm:
 	@# Reproducible wasm: --remap-path-prefix normalizes the build directory and the
 	@# cargo home out of the binary. rustc otherwise hashes absolute paths into symbol
@@ -73,7 +80,7 @@ wasm:
 	@# With this, any checkout on the same rustc produces byte-identical output, so
 	@# reviewers can content-match the wasm. Existing $$RUSTFLAGS are preserved.
 	RUSTFLAGS="--remap-path-prefix=$(CURDIR)=/smirk --remap-path-prefix=$(WASM_CARGO_HOME)=/cargo --remap-path-prefix=$(WASM_RUSTUP_HOME)=/rustup $${RUSTFLAGS:-}" \
-	  cargo build -p smirk-wasm --target wasm32-unknown-unknown --release
+	  cargo build -p smirk-wasm $(WALLET_WASM_FEATURE_FLAGS) --target wasm32-unknown-unknown --release
 	$(WASM_BINDGEN) --target no-modules \
 	  --out-dir crates/smirk-wasm/pkg \
 	  target/wasm32-unknown-unknown/release/smirk_wasm.wasm
@@ -90,7 +97,11 @@ wasm:
 # Produces CommonJS-compatible output that Node can load directly.
 # Lives in pkg-node/ alongside pkg/ — both are gitignored.
 wasm-node:
-	cargo build -p smirk-wasm --target wasm32-unknown-unknown --release
+	cargo build -p smirk-wasm $(WALLET_WASM_FEATURE_FLAGS) --target wasm32-unknown-unknown --release
+	$(MAKE) wasm-node-bindings
+
+# Reuse an already-built WASM module for Node qualification without rebuilding it.
+wasm-node-bindings:
 	$(WASM_BINDGEN) --target nodejs \
 	  --out-dir crates/smirk-wasm/pkg-node \
 	  target/wasm32-unknown-unknown/release/smirk_wasm.wasm
@@ -145,3 +156,16 @@ ext-chrome: wasm
 
 ext-firefox: wasm
 	node scripts/build-workspaces.mjs firefox
+
+# Explicit experimental artifact. The normal wallet bundle does not include it.
+.PHONY: wasm-basicswap
+BASICSWAP_TARGET := $(or $(CARGO_TARGET_DIR),target)
+wasm-basicswap:
+	cargo build --locked -p swap-core --features browser-interop --target wasm32-unknown-unknown --release
+	$(WASM_BINDGEN) --target web --out-dir "$(BASICSWAP_TARGET)/basicswap-browser" \
+	  "$(BASICSWAP_TARGET)/wasm32-unknown-unknown/release/swap_core.wasm"
+
+.PHONY: basicswap-worker
+basicswap-worker: wasm-basicswap
+	npx esbuild packages/core/src/swaps/basicswap/worker-entry.ts --bundle --format=esm --platform=browser \
+	  --outfile="$(BASICSWAP_TARGET)/basicswap-browser/worker.js"

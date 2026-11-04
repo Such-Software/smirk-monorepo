@@ -22,6 +22,8 @@
  * the network round-trip to register.
  */
 
+import { onboardingWalletBirthday, type OnboardingIntent } from '@smirk/core';
+
 import { jobs } from './';
 import type { JobBackend, JobState } from '../../background/jobs/types';
 
@@ -34,6 +36,8 @@ export interface BootstrapJobResult {
     username?: string;
     isNew: boolean;
     restoreState?: 'new' | 'existing';
+    restorePending?: boolean;
+    creationRequested?: true;
     xmrStartHeight?: number;
     wowStartHeight?: number;
   };
@@ -84,6 +88,9 @@ export async function runBootstrapInBackground(
     /** The backend this window will present the token to (its `api`). */
     backend: JobBackend;
     fingerprint: string;
+    onboardingIntent?: OnboardingIntent;
+    creationBirthday?: number;
+    requireExistingWallet?: boolean;
     keys: ReadonlyArray<{ asset: string; publicKey: string }>;
     signedTimestamp: number;
     signature: string;
@@ -99,7 +106,10 @@ export async function runBootstrapInBackground(
    */
   dedupSuffix?: string,
 ): Promise<BootstrapJobResult> {
-  const dedupKey = bootstrapDedupKey(input.backend.url, input.fingerprint, dedupSuffix);
+  onboardingWalletBirthday(input.onboardingIntent, input.creationBirthday, true);
+  const intentKey = input.onboardingIntent || input.requireExistingWallet
+    ? JSON.stringify({ intent: input.onboardingIntent ?? null, requireExisting: input.requireExistingWallet === true, ...(input.creationBirthday !== undefined ? { creationBirthday: input.creationBirthday } : {}) }) : undefined;
+  const dedupKey = bootstrapDedupKey(input.backend.url, input.fingerprint, intentKey ? `${intentKey}:${dedupSuffix ?? ''}` : dedupSuffix);
 
   // ---- 1. Look for a reusable existing job ----
   const existing = await jobs.list({
@@ -123,9 +133,12 @@ export async function runBootstrapInBackground(
       (a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0),
     )[0];
   if (reusableDone?.result) {
-    // Reuse authentication, but a completed job cannot create a later scan at tip.
+    // Authentication replay is not Create authority. Only this explicit request
+    // may resume its durable Create completion; ordinary reads strip the flag.
     const bootstrap = { ...reusableDone.result.bootstrap };
     if (bootstrap.restoreState === 'new') delete bootstrap.restoreState;
+    if (input.onboardingIntent?.kind === 'create') bootstrap.creationRequested = true;
+    else delete bootstrap.creationRequested;
     return mintedBy({ ...reusableDone.result, bootstrap }, input.backend);
   }
 

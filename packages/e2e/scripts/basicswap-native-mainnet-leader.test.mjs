@@ -1,0 +1,224 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding } from './basicswap-native-mainnet-leader.mjs';
+const digest = value => createHash('sha256').update(value).digest('hex');
+const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
+function syntheticCase() {
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'stock-budget-public-')); fs.chmodSync(directory, 0o700);
+  const location = path.join(directory, 'campaign');
+  const campaign = { campaignId: 'existing-public-campaign', reviewDigest: 'b'.repeat(64), network: 'mainnet', caps: { LTC: '10000000', WOW: '100000000000000' } };
+  const makeIntent = (asset, amount, fee, id, selected = caseId) => ({ intentId: id, caseId: selected, asset, amount, maxSourceFee: fee, sourceWalletScope: 'test-wallet-' + asset, backend: 'public-backend', targetIdentity: 'public-target' });
+  const older = [makeIntent('LTC','1400000','2000','historic-ltc',oldCase),makeIntent('WOW','1400000000000','2000000000','historic-wow',oldCase)];
+  const current = [makeIntent('LTC','101000','1000','current-ltc'),makeIntent('WOW','50000000000','1000000000','current-wow')];
+  let owner = MainnetCampaignBudget.create(location, campaign);
+  for (const row of older) owner.reserve(row);
+  owner.reserve(current[0]); const allocation = Buffer.from(JSON.stringify(owner.reserve(current[1])) + '\n');
+  const snapshot = owner.snapshot(); owner.close(); owner = MainnetCampaignBudget.open(location, campaign);
+  const checkpoint = JSON.parse(fs.readFileSync(path.join(location, 'checkpoint.json')));
+  const publicCase = { case32: caseId, campaign32: campaign.reviewDigest, allocationDigest32: digest(allocation), proposal: { amount_from: '101000', amount_to: '50000000000',time_valid:'3600' } };
+  const review = { budget_scope: { campaign, intents: current }, allocation: { sha256: publicCase.allocationDigest32 } };
+  return { directory, location, campaign, owner, allocation, checkpoint, publicCase, review, snapshot,
+    close() { owner.close(); fs.rmSync(directory, { recursive: true }); } };
+}
+function check(value) { return verifyStockBudgetBinding(value.review, value.publicCase, value.allocation, value.checkpoint, value.snapshot, value.owner.snapshot()); }
+
+test('null admission refuses before arguments, files or child activity', async () => {
+  const denied = new Error('Closed case admission');
+  const { SourceTextModule, createContext } = await import('node:vm');
+  const module = new SourceTextModule(`const ADMISSION = null; export ${main.toString()}`, {
+    context: createContext({ need(ok, cause) {
+      assert.equal(cause, 'case-admission-unavailable');
+      if (!ok) throw denied;
+    } }),
+  });
+  await module.link(() => { throw Error('Closed admission imported a dependency'); });
+  await module.evaluate();
+  const closedMain = module.namespace.main;
+  for (const args of [[], ['--review','/missing/public.json','--expect-review','c'.repeat(64)], ['--budget', 'forged']])
+    await assert.rejects(closedMain(args), error => error === denied);
+});
+test('real existing budget retains its exclusive owner without reserving again', () => {
+  const value = syntheticCase();
+  try {
+    const before = fs.readFileSync(path.join(value.location,'checkpoint.json'));
+    const result = check(value); assert.equal(result.financialAuthority,false); assert.equal(result.sendPermission,false);
+    assert.throws(() => MainnetCampaignBudget.open(value.location,value.campaign));
+    assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+    assert.equal(value.owner.snapshot().reservations.filter(row => row.intent.caseId === oldCase).length,2);
+  } finally { value.close(); }
+});
+test('complete original WOW bytes, both case intents, history and caps are independently compared', () => {
+  const value=syntheticCase();
+  try {
+    check(value);
+    for (const change of [
+      v => {v.publicCase.allocationDigest32='d'.repeat(64);},
+      v => {v.publicCase.campaign32='e'.repeat(64);},
+      v => {v.publicCase.case32='f'.repeat(64);},
+      v => {v.review.budget_scope.intents[0].maxSourceFee='1001';},
+      v => {v.checkpoint.reservations.pop();},
+      v => {v.snapshot.cumulativeReserved.WOW='1';},
+      v => {v.snapshot.sendPermission=true;},
+      v => {v.checkpoint.reservations[0].reportedTransactionId='9'.repeat(64);},
+    ]) {
+      const copy = { ...value, review: structuredClone(value.review), publicCase: structuredClone(value.publicCase),checkpoint: structuredClone(value.checkpoint),snapshot:structuredClone(value.snapshot) };
+      change(copy); assert.throws(() => check(copy));
+    }
+    const recoded={...value,allocation:Buffer.from(JSON.stringify(JSON.parse(value.allocation)))};
+    assert.throws(()=>check(recoded));
+  } finally {value.close();}
+});
+test('actual storage drift loses the real owner and cannot mint a second dispatch snapshot', () => {
+  const value=syntheticCase();
+  try {
+    fs.appendFileSync(path.join(value.location,'checkpoint.json'),' ');
+    assert.throws(()=>check(value));assert.throws(()=>value.owner.snapshot());
+  } finally {value.close();}
+});
+test('public comparator refuses accessor fields without invoking them', () => {
+  const value=syntheticCase();let touched=false;
+  try {
+    Object.defineProperty(value.review.budget_scope,'campaign',{get(){touched=true;throw new Error('not observed');}});
+    assert.throws(()=>check(value));assert.equal(touched,false);
+    assert.equal(stockOperatorCause(new Error('untrusted payload')),'underlying-cause-withheld');
+  } finally {value.close();}
+});
+
+// Actual private body with a real budget and an inert, joined child. No admission replacement.
+async function childModel(value, behavior) {
+  const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
+  assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
+  const sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
+  const reviewPath=path.join(value.directory,'review.json');const snapshotPath=path.join(value.directory,'snapshot.json');
+  fs.writeFileSync(snapshotPath,JSON.stringify({snapshot:value.snapshot}),{mode:0o600});
+  const ref=file=>({path:file,sha256:digest(fs.readFileSync(file))});
+  value.review.valid_until=Math.floor(Date.now()/1000)+3600;
+  value.review.campaign_checkpoint=ref(path.join(value.location,'checkpoint.json'));value.review.campaign_snapshot=ref(snapshotPath);
+  fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});
+  const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
+  const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough()];
+  const sent=[],signals=[];let stop;
+  child.stop=()=>{child.emit('close',0,null);};
+  const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
+  processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
+  const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console});
+  const childProcess={spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
+  const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
+  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+  await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
+  function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
+  function durableIntent(){
+    const folder=path.join(value.directory,'Library/Application Support','Smirk-stock-taker-'+caseId);fs.mkdirSync(folder,{recursive:true,mode:0o700});
+    const body={offer_id:'1'.repeat(56),addr_from:'public-local',amount_from:'0.00101000',amount_to:'0.50000000000',valid_for_seconds:600};
+    const stable=v=>v&&typeof v==='object'&&!Array.isArray(v)?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
+    const data={schema:1,case_id:caseId,review_sha256:binding.reviewDigest,operation:'take',path:'/json/bids/new',body,body_sha256:digest(stable(body)),state:'submission_may_occur'};
+    const file=path.join(folder,'take.intent.json');fs.writeFileSync(file,JSON.stringify(data),{mode:0o600});return digest(fs.readFileSync(file));
+  }
+  value.publicCase.offer={offerId28:'1'.repeat(56)};
+  child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
+  const task=module.namespace.runOwnedStockChild({python:'/unused/python',path:'/unused'},value.review,value.publicCase,binding,value.owner);
+  return {task,sent,signals,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
+}
+
+test('actual child body retains real budget through held terminal and dispatches only after durable intent',async()=>{
+  const value=syntheticCase();let release,seen;const boundary=new Promise(resolve=>{seen=resolve;});
+  try {
+    const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+      if(message.phase==='bound-go'){const intent=durableIntent();frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+      else {assert.equal(message.phase,'go');assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));frame({schema:1,phase:'result',offerId28:'1'.repeat(56),bidId28:'2'.repeat(56)});release=()=>child.stop();seen();}
+    });
+    let finished=false;model.task.finally(()=>{finished=true;});await boundary;await new Promise(resolve=>setImmediate(resolve));assert.equal(finished,false);
+    release();const result=await model.task;assert.equal(result.stockAcknowledgementOnly,true);assert.equal(result.financialAuthority,false);
+    assert.deepEqual(model.sent.map(value=>value.phase),['bound-go','go']);assert.deepEqual(model.signals,[0]);
+  }finally{value.close();}
+});
+test('actual storage drift at durable boundary revokes child without GO and retains accounting',async()=>{
+  const value=syntheticCase();
+  try {
+    const model=await childModel(value,({message,frame,durableIntent,binding})=>{
+      if(message.phase==='bound-go'){const intent=durableIntent();fs.appendFileSync(path.join(value.location,'checkpoint.json'),' ');frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+    });
+    await assert.rejects(model.task);assert.equal(model.sent.some(value=>value.phase==='go'),false);assert.ok(model.signals.includes('SIGTERM'));
+    assert.throws(()=>value.owner.snapshot());assert.equal(JSON.parse(fs.readFileSync(path.join(value.location,'checkpoint.json'))).reservations.length,value.checkpoint.reservations.length);
+  }finally{value.close();}
+});
+test('duplicate pre-POST frames permanently refuse with at most one dispatch and joined child',async()=>{
+  const value=syntheticCase();
+  try {
+    const model=await childModel(value,({message,frame,durableIntent,binding})=>{
+      if(message.phase==='bound-go'){const intent=durableIntent();const request={schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent};frame(request);frame(request);}
+    });await assert.rejects(model.task);assert.ok(model.sent.filter(value=>value.phase==='go').length<=1);assert.ok(model.signals.includes('SIGTERM'));
+    assert.equal(value.owner.snapshot().sendPermission,false);
+  }finally{value.close();}
+});
+
+test('undefined first child failure remains unknown despite a later known retirement refusal',async()=>{
+  const value=syntheticCase();
+  try {
+    const model=await childModel(value,({message,child})=>{if(message.phase==='bound-go'){child.groupVisible=true;child.emit('error',undefined);}});
+    await assert.rejects(model.task,error=>{const diagnostic=model.diagnostic(error);assert.equal(diagnostic.primaryCaught,true);assert.equal(diagnostic.cause,'underlying-cause-withheld');assert.equal(diagnostic.cleanupFailed,true);assert.equal(diagnostic.retirementKnown,false);return true;});
+  }finally{value.close();}
+});
+
+test('actual parent cancellation joins its child without GO or rearming',async()=>{
+ const value=syntheticCase();try{
+  const model=await childModel(value,({message,processModel})=>{if(message.phase==='bound-go')processModel.emit('SIGTERM');});
+  await assert.rejects(model.task,error=>{assert.equal(model.diagnostic(error).cause,'owner-canceled');return true;});
+  assert.equal(model.sent.some(value=>value.phase==='go'),false);assert.ok(model.signals.includes('SIGTERM'));
+ }finally{value.close();}
+});
+
+test('denied and unknown final group probes retain the actual budget owner',async()=>{
+ for(const outcome of ['EPERM','unknown']){const value=syntheticCase();try{
+  const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+   if(message.phase==='bound-go'){const intent=durableIntent();frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+   else {child.groupError=outcome==='EPERM'?Object.assign(new Error('public denied probe'),{code:'EPERM'}):undefined;frame({schema:1,phase:'result',offerId28:'1'.repeat(56),bidId28:'2'.repeat(56)});child.stop();}
+  });
+  let failure;await assert.rejects(model.task,error=>{failure=error;assert.equal(model.diagnostic(error).retirementKnown,false);return true;});
+  const cleanup=[];assert.equal(model.retireBudget(value.owner,true,failure,cleanup),true);assert.equal(model.holdsOwner(value.owner),true);
+  assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));assert.equal(value.owner.snapshot().sendPermission,false);
+ }finally{value.close();}}
+});
+test('genuine ESRCH permits actual owning budget retirement',async()=>{
+ const value=syntheticCase();try{
+  const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+   if(message.phase==='bound-go'){const intent=durableIntent();frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+   else{frame({schema:1,phase:'result',offerId28:'1'.repeat(56),bidId28:'2'.repeat(56)});child.stop();}
+  });await model.task;const cleanup=[];assert.equal(model.retireBudget(value.owner,false,undefined,cleanup),false);assert.deepEqual(cleanup,[]);
+  const replacement=MainnetCampaignBudget.open(value.location,value.campaign);replacement.close();
+ }finally{value.close();}
+});
+test('delivered child primary and cleanup bit survive actual Node wrapping and terminal join',async()=>{
+ const value=syntheticCase();try{
+  const model=await childModel(value,({message,frame,child})=>{if(message.phase==='bound-go'){frame({schema:1,phase:'failure',cause:'fixed_parent_revoked',cleanupFailed:true});queueMicrotask(()=>child.emit('close',2,null));}});
+  await assert.rejects(model.task,error=>{for(const current of [error,model.wrapRetirement(error)]){const diagnostic=model.diagnostic(current);assert.equal(diagnostic.cause,'fixed_parent_revoked');assert.equal(diagnostic.childCleanupFailed,true);assert.equal(diagnostic.cleanupFailed,true);}return true;});
+ }finally{value.close();}
+});
+
+test('last diagnostic channel close fault remains cleanup failure after earlier clean failure frame',async()=>{
+ const value=syntheticCase();try{
+  const model=await childModel(value,({message,frame,child})=>{if(message.phase==='bound-go'){frame({schema:1,phase:'failure',cause:'fixed_parent_revoked',cleanupFailed:false});queueMicrotask(()=>child.emit('close',2,null));}});
+  await assert.rejects(model.task,error=>{const diagnostic=model.diagnostic(model.wrapRetirement(error));assert.equal(diagnostic.cause,'fixed_parent_revoked');assert.equal(diagnostic.childCleanupFailed,true);assert.equal(diagnostic.cleanupFailed,true);return true;});
+ }finally{value.close();}
+});
+
+test('runtime check pins canonical interpreter bytes while retaining the reviewed venv path',async()=>{
+ const value=syntheticCase();
+ try {
+  const nodeImage=path.join(value.directory,'node-image'),pythonImage=path.join(value.directory,'python-image'),nodeAlias=path.join(value.directory,'node-alias'),pythonAlias=path.join(value.directory,'python-alias');
+  fs.writeFileSync(nodeImage,'public-node-fixture',{mode:0o600});fs.writeFileSync(pythonImage,'public-python-fixture',{mode:0o600});
+  fs.symlinkSync(nodeImage,nodeAlias);fs.symlinkSync(pythonImage,pythonAlias);
+  const model=await childModel(value,()=>{});
+  model.processModel.execPath=nodeAlias;
+  const selected={nodeSha256:digest('public-node-fixture'),python:pythonAlias,pythonSha256:digest('public-python-fixture')};
+  assert.doesNotThrow(()=>model.verifyRuntime(selected));
+  fs.writeFileSync(pythonImage,'changed-public-image');
+  assert.throws(()=>model.verifyRuntime(selected),error=>model.diagnostic(error).cause==='selected-interpreter-changed');
+  model.child.stop();await assert.rejects(model.task);
+ } finally {value.close();}
+});

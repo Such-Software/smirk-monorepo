@@ -11,12 +11,13 @@
  * back to the shell to open). No backend access.
  */
 
-import { useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { mustGetAsset } from '@smirk/assets';
 import { formatAmount, formatAmountWithAsset } from '../format';
 import { AssetIcon } from './AssetIcon';
 import { CopyableNpub } from './CopyableNpub';
 import { TxDetailSheet, buildTxDetail } from './TxDetailSheet';
+import { tipFundingPresentation } from './TipDetailSheet';
 
 /**
  * Single transaction row, agnostic of chain. The shell normalizes
@@ -123,6 +124,8 @@ export type AssetDetailTxRow =
       /** Funding confirmation progress, for the "Confirming N/M" sub-line. */
       fundingConfirmations?: number;
       confirmationsRequired?: number;
+      /** Explicit backend readiness, absent for unknown or local-only rows. */
+      isClaimable?: boolean;
       /** True iff a local IndexedDB tip-key backup exists for this
        *  tip, tagged with 🔐 so the user knows the recovery surface
        *  works even if the backend has lost the row. */
@@ -144,8 +147,8 @@ export type AssetDetailTxRow =
       timestamp: string;
       /** Server-side tip status. Drives the row's affordance:
        *   pending / pending_confirmation → progress strip (X/Y confs)
-       *   pending + confs ready          → primary "Claim" button
-       *   claiming                       → "Claiming…" pill (no action)
+       *   pending + verified claimable   → primary "Claim" button
+       *   claiming + known funding       → explicit retry action
        *   claimed                        → quiet info-only row
        *   clawed_back                    → quiet "reclaimed by sender" row
        */
@@ -154,6 +157,8 @@ export type AssetDetailTxRow =
        *  on pending tips. */
       fundingConfirmations?: number;
       confirmationsRequired?: number;
+      /** Explicit backend readiness, absent for unknown or local-only rows. */
+      isClaimable?: boolean;
       /** ISO time this wallet claimed it, when it has. */
       claimedAt?: string;
       /** ISO time the sender took it back before it was claimed. */
@@ -234,8 +239,8 @@ export interface AssetDetailScreenProps {
   onTipClawback?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
   /** Claim a received tip: sweeps the tip address into the user's
    *  wallet. Surfaced as the primary "Claim" button on tip-received
-   *  rows whose `fundingConfirmations >= confirmationsRequired`. */
-  onTipClaim?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
+   *  rows with verified claimability, or a funded claim already in progress. */
+  onTipClaim?: (tipId: string) => Promise<{ ok: boolean; error?: string; confirming?: boolean }>;
   /** Discard a draft sent tip: no funds moved, just cleans up the
    *  server-side draft row. Surfaced as "Discard draft" on tip-sent
    *  rows in draft status. */
@@ -283,7 +288,13 @@ export function AssetDetailScreen({
   resolveIcon,
 }: AssetDetailScreenProps) {
   const asset = mustGetAsset(assetId);
-  const [selected, setSelected] = useState<AssetDetailTxRow | null>(null);
+  const [selection, setSelection] = useState<{ asset: string; id: string } | null>(null);
+  const selected = selection?.asset === assetId
+    ? history.find((row) => activityRowId(row) === selection.id) ?? null
+    : null;
+  useEffect(() => {
+    if (selection && !selected) setSelection(null);
+  }, [selection, selected]);
 
   return (
     <div
@@ -454,13 +465,13 @@ export function AssetDetailScreen({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {history.map((row, i) => (
+            {history.map((row) => (
               <TxRow
-                key={i}
+                key={activityRowId(row)}
                 row={row}
                 assetId={assetId}
                 {...(hidden ? { hidden } : {})}
-                onClick={() => setSelected(row)}
+                onClick={() => setSelection({ asset: assetId, id: activityRowId(row) })}
                 {...(onTipClawback ? { onTipClawback } : {})}
                 {...(onTipDiscard ? { onTipDiscard } : {})}
                 {...(onTipClaim ? { onTipClaim } : {})}
@@ -472,11 +483,12 @@ export function AssetDetailScreen({
       </div>
       {selected && (
         <TxDetailSheet
+          key={activityRowId(selected)}
           model={buildTxDetail(selected, assetId, {
             explorerAvailable: hasExplorer ? hasExplorer(selected) : !!onOpenExplorer,
             ...(tipHeight !== undefined ? { tipHeight } : {}),
           })}
-          onClose={() => setSelected(null)}
+          onClose={() => setSelection(null)}
           {...(onOpenExplorer ? { onOpenExplorer: () => onOpenExplorer(selected) } : {})}
           {...(onOpenSwap
             ? { onOpenSwap: () => onOpenSwap(selected) }
@@ -488,6 +500,13 @@ export function AssetDetailScreen({
       )}
     </div>
   );
+}
+
+/** Pending sends and their chain row share an identity as confirmation advances. */
+function activityRowId(row: AssetDetailTxRow): string {
+  if (row.kind === 'tip-sent' || row.kind === 'tip-received') return `${row.kind}:${row.tipId}`;
+  if (row.kind === 'grin') return `grin:${row.slateId}`;
+  return `tx:${row.txid.toLowerCase()}`;
 }
 
 // ============================================================================
@@ -787,12 +806,21 @@ function TxRow({
   onClick?: () => void;
   onTipClawback?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
   onTipDiscard?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
-  onTipClaim?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
+  onTipClaim?: (tipId: string) => Promise<{ ok: boolean; error?: string; confirming?: boolean }>;
   onTipActionDone?: () => void;
 }) {
   const asset = mustGetAsset(assetId);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  const tipFunding = row.kind === 'tip-sent' || row.kind === 'tip-received'
+    ? tipFundingPresentation({
+        status: row.status ?? 'unknown',
+        fundingConfirmations: row.fundingConfirmations ?? Number.NaN,
+        confirmationsRequired: row.confirmationsRequired ?? Number.NaN,
+        ...(row.isClaimable !== undefined ? { isClaimable: row.isClaimable } : {}),
+      })
+    : undefined;
 
   // Derive incoming + per-kind subline via a single switch so TS can
   // narrow `row.kind` cleanly. An IIFE with early returns trips TS's
@@ -848,7 +876,7 @@ function TxRow({
       isTip = true;
       const platform = row.platform ? `${row.platform} ` : '';
       const recipientLabel = `${platform}to ${row.counterparty}`;
-      meta = `${tipStatusLabel(row.status)} · ${recipientLabel}`;
+      meta = `${tipStatusLabel(row.status, tipFunding)} · ${recipientLabel}`;
       break;
     }
     case 'tip-received': {
@@ -860,7 +888,7 @@ function TxRow({
       // can spend yet" read without having to know the chain's
       // confirmation policy.
       meta = row.status
-        ? `${tipStatusLabel(row.status)} · ${sender}`
+        ? `${tipStatusLabel(row.status, tipFunding)} · ${sender}`
         : sender;
       break;
     }
@@ -896,21 +924,10 @@ function TxRow({
     : 'var(--smirk-fg-muted)';
   const arrow = incoming ? '↙' : '↗';
 
-  // A received tip is "ready to claim" once funding has buried.
-  // Mirrors the InboxTab logic: caller decides whether to wire
-  // `onTipClaim`; we only render the button if it's wired AND the
-  // tip is in the right shape. Includes 'claiming' status because
-  // the backend's claim endpoint is idempotent for the same user:
-  // when a previous sweep attempt failed client-side (LWS 500,
-  // wallet locked, etc.) the tip stays in 'claiming' and the only
-  // recovery path is retry. tip-received rows with a `claimed`
-  // status fall through as quiet info rows.
-  const tipReadyToClaim =
-    row.kind === 'tip-received' &&
-    (row.status === 'pending' || row.status === 'claiming') &&
-    row.fundingConfirmations !== undefined &&
-    row.confirmationsRequired !== undefined &&
-    row.fundingConfirmations >= row.confirmationsRequired;
+  // New claims require explicit backend receipt verification. A previously
+  // started claim keeps its existing idempotent recovery action, labelled retry.
+  const retryingClaim = row.kind === 'tip-received' && row.status === 'claiming' && tipFunding?.thresholdReached === true;
+  const tipReadyToClaim = row.kind === 'tip-received' && (tipFunding?.readyToClaim === true || retryingClaim);
 
   // Inline action rows replace the chain-explorer click affordance:
   // tip-sent rows get Clawback / Discard, tip-received rows get Claim.
@@ -961,7 +978,8 @@ function TxRow({
     setMsg('Claiming…');
     const r = await onTipClaim(row.tipId);
     setBusy(false);
-    setMsg(r.ok ? '✓ Claimed' : `Error: ${r.error ?? 'unknown'}`);
+    // Successful submission is not proof that the chain or backend completed the claim.
+    setMsg(r.ok ? (r.confirming ? 'Claim sent, confirming' : 'Claim sent') : `Error: ${r.error ?? 'unknown'}`);
     if (r.ok && onTipActionDone) onTipActionDone();
   };
 
@@ -1080,36 +1098,12 @@ function TxRow({
               </>
             ) : null}
           </div>
-          {row.kind === 'tip-sent' &&
-            row.status === 'pending_confirmation' &&
-            row.confirmationsRequired !== undefined &&
-            row.fundingConfirmations !== undefined &&
-            row.confirmationsRequired > 0 && (
-              <div
-                style={{
-                  fontSize: 10,
-                  color: 'var(--smirk-fg-muted)',
-                  marginTop: 1,
-                }}
-              >
-                Confirming: {row.fundingConfirmations}/
-                {row.confirmationsRequired}
-              </div>
-            )}
-          {row.kind === 'tip-received' &&
-            (row.status === 'pending' || row.status === 'pending_confirmation') &&
-            row.confirmationsRequired !== undefined &&
-            row.fundingConfirmations !== undefined &&
-            row.fundingConfirmations < row.confirmationsRequired && (
-              <div
-                style={{
-                  fontSize: 10,
-                  color: 'var(--smirk-fg-muted)',
-                  marginTop: 1,
-                }}
-              >
-                Confirming: {row.fundingConfirmations}/
-                {row.confirmationsRequired}
+          {(row.kind === 'tip-sent' || row.kind === 'tip-received') &&
+            (row.status === 'pending' || row.status === 'pending_confirmation') && tipFunding && (
+              <div style={{ fontSize: 10, color: 'var(--smirk-fg-muted)', marginTop: 1 }}>
+                {!tipFunding.countsKnown ? 'Confirmation status unknown'
+                  : row.confirmationsRequired === 0 ? 'No confirmations required'
+                  : `${tipFunding.confirmed ? 'Confirmed' : 'Confirming'}: ${tipFunding.countText}`}
               </div>
             )}
         </div>
@@ -1176,7 +1170,7 @@ function TxRow({
                 fontWeight: 600,
               }}
             >
-              {busy ? 'Claiming…' : '🎁 Claim'}
+              {busy ? 'Claiming…' : retryingClaim ? 'Retry claim' : '🎁 Claim'}
             </button>
           )}
           {msg && (
@@ -1208,7 +1202,12 @@ const tipActionBtn = {
   fontFamily: 'inherit',
 };
 
-function tipStatusLabel(status: string): string {
+function tipStatusLabel(status: string, funding?: ReturnType<typeof tipFundingPresentation>): string {
+  if ((status === 'pending' || status === 'pending_confirmation') && funding) {
+    if (!funding.countsKnown) return 'confirmation unknown';
+    if (funding.readyToClaim) return 'awaiting claim';
+    return funding.verifying ? 'verifying tip status' : 'confirming';
+  }
   switch (status) {
     case 'draft':
       return 'draft';

@@ -338,7 +338,7 @@ fn parse_commitment_point(rct: &str) -> Result<Point, String> {
 ///
 /// This constructs the monero-oxide OutputWithDecoys by serializing
 /// OutputData and Decoys in the format expected by OutputWithDecoys::read().
-fn build_output_with_decoys(
+pub(crate) fn build_output_with_decoys(
     input: &TxInput,
     view_key: &[u8; 32],
     spend_scalar: &Scalar,
@@ -354,18 +354,22 @@ fn build_output_with_decoys(
     // Derive key_offset from view_key and tx_pub_key. For a subaddress output
     // (`subaddr_index` present and non-zero) this folds in the subaddress spend
     // secret `m`; for primary outputs it is the bare shared secret (unchanged).
-    let key_offset = derive_key_offset(
-        view_key,
-        &tx_pub_key,
-        output.index as usize,
-        output.subaddr_tuple(),
-    )
-    .map_err(|e| e.to_string())?;
+    let key_offset = Zeroizing::new(
+        derive_key_offset(
+            view_key,
+            &tx_pub_key,
+            output.index as usize,
+            output.subaddr_tuple(),
+        )
+        .map_err(|e| e.to_string())?,
+    );
 
     // Derive commitment mask. This is subaddress-independent (it only depends on
     // the shared secret), so it is NOT threaded with subaddr_index.
-    let mask = derive_commitment_mask(view_key, &tx_pub_key, output.index as usize)
-        .map_err(|e| e.to_string())?;
+    let mask = Zeroizing::new(
+        derive_commitment_mask(view_key, &tx_pub_key, output.index as usize)
+            .map_err(|e| e.to_string())?,
+    );
 
     // Defense-in-depth self-check: the recovered one-time private key
     // `x = spend_scalar + key_offset` must actually control this output, i.e.
@@ -376,9 +380,11 @@ fn build_output_with_decoys(
     // transaction is ever broadcast. We fail loudly here BEFORE building the
     // signable transaction so the error is legible.
     {
-        let one_time_priv = curve25519_dalek::Scalar::from((*spend_scalar).into())
-            + curve25519_dalek::Scalar::from(key_offset.into());
-        let recovered = curve25519_dalek::constants::ED25519_BASEPOINT_POINT * one_time_priv;
+        let one_time_priv = Zeroizing::new(
+            curve25519_dalek::Scalar::from((*spend_scalar).into())
+                + curve25519_dalek::Scalar::from((*key_offset).into()),
+        );
+        let recovered = curve25519_dalek::constants::ED25519_BASEPOINT_POINT * *one_time_priv;
         if recovered.compress().to_bytes() != output_key.compress().to_bytes() {
             return Err(
                 "Output one-time key mismatch: recovered key does not control the output \
@@ -408,12 +414,15 @@ fn build_output_with_decoys(
         None
     } else {
         Some(parse_commitment_point(&output.rct).map_err(|e| {
-            format!("Could not parse the on-chain commitment for output {}: {e}", output.index)
+            format!(
+                "Could not parse the on-chain commitment for output {}: {e}",
+                output.index
+            )
         })?)
     };
 
-    let ringct = Commitment::new(mask, output.amount);
-    let coinbase = Commitment::new(Scalar::ONE, output.amount);
+    let ringct = Zeroizing::new(Commitment::new(*mask, output.amount));
+    let coinbase = Zeroizing::new(Commitment::new(Scalar::ONE, output.amount));
     let commitment = match onchain_commitment {
         Some(onchain) => {
             if ringct.commit() == onchain {
@@ -478,20 +487,71 @@ fn build_output_with_decoys(
     let decoys = Decoys::new(offsets, signer_index as u8, ring)
         .ok_or("Could not build the ring for this input (the node returned overlapping decoys). Try again in a moment.")?;
 
-    // Serialize OutputData + Decoys in the format OutputWithDecoys::read expects
-    let mut serialized = Vec::with_capacity(256);
+    struct BoundedWriter<'a>(&'a mut [u8]);
+    impl std_shims::io::Write for BoundedWriter<'_> {
+        fn flush(&mut self) -> std_shims::io::Result<()> {
+            Ok(())
+        }
 
-    // OutputData: key (32) || key_offset (32) || commitment (mask:32 + amount:8)
-    serialized.extend_from_slice(&output_key.compress().to_bytes());
-    key_offset.write(&mut serialized).map_err(|e| format!("Write key_offset: {:?}", e))?;
-    commitment.write(&mut serialized).map_err(|e| format!("Write commitment: {:?}", e))?;
-
-    // Decoys
-    decoys.write(&mut serialized).map_err(|e| format!("Write decoys: {:?}", e))?;
-
-    // Read back as OutputWithDecoys
+        fn write(&mut self, bytes: &[u8]) -> std_shims::io::Result<usize> {
+            if bytes.len() > self.0.len() {
+                return Err(std_shims::io::Error::other("private input writer bound"));
+            }
+            let (target, remaining) = std::mem::take(&mut self.0).split_at_mut(bytes.len());
+            target.copy_from_slice(bytes);
+            self.0 = remaining;
+            Ok(bytes.len())
+        }
+    }
+    // Fixed slice writer cannot reallocate after key offsets or openings enter it.
+    fn varint_len(mut value: u64) -> usize {
+        let mut length = 1;
+        while value >= 128 {
+            value >>= 7;
+            length += 1;
+        }
+        length
+    }
+    let ring_len = decoys.len();
+    let size = 104usize
+        .checked_add(varint_len(
+            u64::try_from(ring_len).map_err(|_| "Ring length overflow")?,
+        ))
+        .and_then(|size| {
+            size.checked_add(
+                decoys
+                    .offsets()
+                    .iter()
+                    .map(|offset| varint_len(*offset))
+                    .sum::<usize>(),
+            )
+        })
+        .and_then(|size| size.checked_add(1))
+        .and_then(|size| {
+            ring_len
+                .checked_mul(64)
+                .and_then(|ring| size.checked_add(ring))
+        })
+        .ok_or("Input encoding length overflow")?;
+    let mut serialized = Zeroizing::new(vec![0u8; size]);
+    let mut writer = BoundedWriter(serialized.as_mut_slice());
+    // The first field is public; all subsequent secret fields use upstream write().
+    std_shims::io::Write::write_all(&mut writer, &output_key.compress().to_bytes())
+        .map_err(|e| format!("Write output key: {e:?}"))?;
+    key_offset
+        .write(&mut writer)
+        .map_err(|e| format!("Write key_offset: {e:?}"))?;
+    commitment
+        .write(&mut writer)
+        .map_err(|e| format!("Write commitment: {e:?}"))?;
+    decoys
+        .write(&mut writer)
+        .map_err(|e| format!("Write decoys: {e:?}"))?;
+    if !writer.0.is_empty() {
+        return Err("Input encoding length differs".to_string());
+    }
     OutputWithDecoys::read(&mut serialized.as_slice())
-        .map_err(|e| format!("Read OutputWithDecoys: {:?}", e))
+        .map_err(|e| format!("Read OutputWithDecoys: {e:?}"))
 }
 
 // ============================================================================
@@ -504,7 +564,7 @@ fn build_output_with_decoys(
 /// address prefixes a destination may carry) hangs off this, so an
 /// unrecognized `coin` string is an error rather than a silent default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Coin {
+pub(crate) enum Coin {
     Xmr,
     Wow,
 }
@@ -532,7 +592,7 @@ impl Coin {
 /// caller validates the destination against the asset before us, so this is
 /// the gate. It also refuses keys no wallet could hold; see
 /// [`check_recipient_keys`].
-fn parse_address(address: &str, network: Network, coin: Coin) -> Result<MoneroAddress, String> {
+pub(crate) fn parse_address(address: &str, network: Network, coin: Coin) -> Result<MoneroAddress, String> {
     let addr = parse_address_encoding(address, network, coin)?;
     check_recipient_keys(&addr)?;
     Ok(addr)

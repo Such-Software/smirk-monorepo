@@ -1,0 +1,75 @@
+/// <reference path="./protocol-owner-wasm.d.ts" />
+/// <reference path="./native-swap-product-config.d.ts" />
+import { configuration, loadProduct } from '@smirk/internal/native-swap-product-config';
+import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
+
+// Live bindings become available only after the verified product initializes.
+export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
+export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
+export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
+export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
+export let PlatformFollowerRecovery: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery | undefined;
+let pending: Promise<void> | undefined;
+const sha = async (value: Uint8Array): Promise<string> => Array.from(new Uint8Array(
+  await crypto.subtle.digest('SHA-256', new Uint8Array(value).buffer)), byte => byte.toString(16).padStart(2, '0')).join('');
+
+async function initializeProduct(): Promise<void> {
+  if (!configuration.enabled) throw new Error('Native swap product is disabled in this build.');
+  const url = new URL(configuration.wasmUrl, import.meta.url);
+  const current = new URL(globalThis.location.href);
+  if (url.protocol !== current.protocol || url.host !== current.host || url.username || url.password || url.search || url.hash)
+    throw new Error('Native swap artifact must use this application origin.');
+  const expected = configuration.metadata;
+  const abort = new AbortController(), started = performance.now();
+  let retired = false;
+  const check = () => { if (retired || performance.now() - started >= 10_000) throw new Error('Native swap artifact initialization expired.'); };
+  let rejectDeadline!: (error: Error) => void;
+  const deadline = new Promise<never>((_resolve, reject) => { rejectDeadline = reject; });
+  const timer = setTimeout(() => { retired = true; abort.abort(); rejectDeadline(new Error('Native swap artifact initialization expired.')); }, 10_000);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const work = (async () => {
+    const response = await fetch(url, { signal: abort.signal, redirect: 'error', credentials: 'omit', cache: 'no-store' });
+    check();
+    if (!response.ok || response.url !== url.href || !response.body)
+      throw new Error('Native swap artifact is unavailable.');
+    const length = response.headers.get('Content-Length');
+    if (length !== null && (!/^[1-9][0-9]*$/.test(length) || Number(length) !== expected.wasmBytes))
+      throw new Error('Native swap artifact length differs.');
+    reader = response.body.getReader();
+    const bytes = new Uint8Array(expected.wasmBytes); let size = 0;
+    while (true) {
+      const chunk = await reader.read(); check();
+      if (chunk.done) break;
+      if (chunk.value.byteLength > bytes.byteLength - size) throw new Error('Native swap artifact exceeds its admitted size.');
+      bytes.set(chunk.value, size); size += chunk.value.byteLength;
+    }
+    if (size !== expected.wasmBytes || await sha(bytes) !== expected.wasmSha256)
+      throw new Error('Native swap artifact digest differs.');
+    check(); const module = await WebAssembly.compile(bytes); check();
+    assertNativeProductExports(WebAssembly.Module.exports(module),expected.selector);
+    // Dynamic import cannot be cancelled; a late result must never initialize WASM or expose constructors.
+    const product = await loadProduct(); check();
+    const allowed = new Set(nativeProductModuleNames(expected.selector));
+    if (Object.keys(product).some(name => !allowed.has(name)) || typeof product.default !== 'function'
+        || typeof product.PlatformOwnedJournal !== 'function' || typeof product.PlatformHistoricalPrepared !== 'function'
+        || typeof product.PlatformLeaderSettlement !== 'function'
+        || (expected.selector===FOLLOWER_PRODUCT_SELECTOR||expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR) && typeof product.PlatformOwnedFollower!=='function'
+        || expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR && (typeof product.PlatformFollowerRecoveryIssued!=='function'||typeof product.PlatformFollowerRecovery!=='function')) throw new Error('Native swap bindings differ from the admitted ABI.');
+    await product.default({ module_or_path: module }); check();
+    PlatformOwnedJournal = product.PlatformOwnedJournal;
+    PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
+    PlatformLeaderSettlement = product.PlatformLeaderSettlement;
+    PlatformOwnedFollower = product.PlatformOwnedFollower;
+    PlatformFollowerRecovery = product.PlatformFollowerRecovery;
+  })();
+  try { await Promise.race([work, deadline]); } finally {
+    retired = true; clearTimeout(timer); abort.abort();
+    try { await reader?.cancel(); } finally { reader?.releaseLock(); }
+  }
+}
+/** No caller-selected URL, module, host, key or fallback artifact is accepted. */
+export default function initialize(): Promise<void> {
+  if (arguments.length !== 0) return Promise.reject(new Error('Native swap initializer accepts no arguments.'));
+  pending ??= initializeProduct();
+  return pending;
+}

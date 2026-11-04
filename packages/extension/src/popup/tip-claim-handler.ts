@@ -1,3 +1,5 @@
+import { assertDistinctWowSweepSource } from '@smirk/core/internal/wallet-authority';
+import { assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 /**
  * Receiver-side tip claim handler.
@@ -63,7 +65,7 @@ import {
   chainProviders,
   isTipEnvelope,
   parseTipEnvelope,
-  buildDecoyRings,
+  fetchDecoyRings,
   decodeGrinVoucher,
   type GrinVoucher,
   openSecp256k1,
@@ -84,7 +86,7 @@ import {
   grinRewindHashFromMnemonic,
   resolveGrinSpendable,
 } from './grin-flows';
-import { decryptTipKeyBackup, getTipKeyBackup } from './tip-key-backup';
+import { decryptTipKeyBackup, getTipKeyBackup, getTipKeyBackupAsset } from './tip-key-backup';
 import { wasmAgeSealer } from './tip-age-sealer';
 import { nip05HomeDomain } from './nip05';
 
@@ -138,6 +140,7 @@ export interface ClaimResult {
 export interface ClaimError {
   ok: false;
   error: string;
+  recovery?: 'missing-local-backup' | 'unreadable-local-backup';
 }
 export type ClaimOutcome = ClaimResult | ClaimError;
 
@@ -147,12 +150,24 @@ export type ClaimOutcome = ClaimResult | ClaimError;
  * surfacing the error (or refreshing the balance + inbox on success);
  * this function just runs the steps and reports the outcome.
  */
+function restoreClaimRefusal(wallet: UnlockedWallet, context: RestoreContext | undefined, asset: string): string | null {
+  if (!context) return null;
+  try {
+    if (context.fingerprint !== wallet.fingerprint) throw new Error('Restore context belongs to another wallet.');
+    assertRestoreAssetReady(context, api, asset);
+    return null;
+  } catch (error) { return error instanceof Error ? error.message : 'Restore admission is unavailable.'; }
+}
+
 export async function claimSocialTip(
   wallet: UnlockedWallet,
   userId: string,
   tipId: string,
   asset: ClaimAsset,
+  restoreContext?: RestoreContext,
 ): Promise<ClaimOutcome> {
+  const restoreRefusal = restoreClaimRefusal(wallet, restoreContext, asset);
+  if (restoreRefusal) return { ok: false, error: restoreRefusal };
   try {
     await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
   } catch (failure) {
@@ -197,7 +212,7 @@ export async function claimSocialTip(
         sweep = await sweepXmrWow(asset, decrypted, tip_address, wallet, tipId, reported_sweep_txid ?? undefined);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext);
         break;
     }
   } catch (e) {
@@ -365,39 +380,20 @@ function walletSecp256k1Key(asset: ClaimAsset, wallet: UnlockedWallet): Uint8Arr
 }
 
 /**
- * Sender-side clawback. Recovers an unclaimed tip's funds back into
- * the sender's wallet. Mirrors v0.2.4's handleClawbackSocialTip
- * (smirk-extension/src/background/social/clawback.ts).
+ * Decrypt the sender's local recovery backup and sweep into the sender's wallet.
+ * Backend clawback status is updated only after a successful sweep submission.
+ * The caller controls local backup cleanup.
  *
- * Critical bug context: v0.3 originally implemented clawback as a
- * pure backend status flip (`status='clawed_back'`) with NO on-chain
- * sweep. That left the on-chain funds orphaned at the tip address:
- * marked recovered server-side, actually unrecoverable. Mirrors the
- * v0.2.4 logic: decrypt the locally-stored key material with the
- * wallet's BTC key, sweep the tip's on-chain UTXOs / commitments
- * back into the sender's wallet, THEN mark the backend.
- *
- * Reuses the same per-asset sweepers as the recipient claim flow:
- * for BTC/LTC/XMR/WOW the on-chain action is identical (sweep tip
- * address → wallet), only the destination differs (here = sender,
- * for claim = recipient, but both come from `wallet`).
- *
- * For Grin the local backup contains the full voucher; the sweep
- * mints a fresh sender-owned output via the same WASM primitive the
- * recipient uses for a normal claim.
- *
- * Requires the local backup. Tips created on a different device or
- * a wiped install have no local backup → clawback returns an error
- * directing the user to re-import the original seed, since the tip
- * private key is what the backend's `clawback_social_tip` lacks.
- *
- * Note: caller must `removeTipKeyBackup(tipId)` on success, left
- * to the caller so the UI layer controls the local-state lifecycle.
+ * Missing records require the sending device's backup or, for a public tip,
+ * the original full share link through the claim flow. The wallet seed cannot
+ * recreate the independent random tip key. Storage-read failure is reported
+ * separately from an absent record.
  */
 export async function clawbackSocialTip(
   wallet: UnlockedWallet,
   userId: string,
   tipId: string,
+  restoreContext?: RestoreContext,
 ): Promise<ClaimOutcome> {
   try {
     await authorizeOperation('send', wallet, 'Recover this tip into your wallet');
@@ -406,14 +402,33 @@ export async function clawbackSocialTip(
   }
   // 1. Look up the local backup. Without it we can't sweep: the
   //    backend never stored the per-tip private key.
-  const backup = await getTipKeyBackup(tipId);
+  if (restoreContext) {
+    try {
+      const asset = await getTipKeyBackupAsset(tipId);
+      const refusal = restoreClaimRefusal(wallet, restoreContext, asset ?? 'btc');
+      if (refusal) return { ok: false, error: refusal };
+    } catch { return { ok: false, error: 'The stored tip asset could not be read for restore admission.' }; }
+  }
+  let backup: Awaited<ReturnType<typeof getTipKeyBackup>>;
+  try {
+    backup = await getTipKeyBackup(tipId, wallet.keys.btc.privateKey);
+  } catch {
+    return {
+      ok: false,
+      recovery: 'unreadable-local-backup',
+      error: 'Could not read tip recovery storage on this device. Try again without resetting your wallet.',
+    };
+  }
   if (!backup) {
     return {
       ok: false,
-      error:
-        'No local backup for this tip — can only clawback from the device where it was sent. Re-import the original seed on this device to enable.',
+      recovery: 'missing-local-backup',
+      error: 'This device has no recovery backup for this tip. Use the sending device. For a public tip, paste the original full tip link in Inbox. Reimporting the wallet seed will not restore a missing tip key.',
     };
   }
+
+  const restoreRefusal = restoreClaimRefusal(wallet, restoreContext, backup.asset);
+  if (restoreRefusal) return { ok: false, error: restoreRefusal };
 
   // 2. Decrypt the stored key material with the wallet's BTC key
   //    (symmetric: see `tip-key-backup.ts::deriveStorageKey`).
@@ -454,7 +469,7 @@ export async function clawbackSocialTip(
         );
         break;
       case 'grin':
-        sweep = await sweepGrin(keyMaterial, wallet, userId);
+        sweep = await sweepGrin(keyMaterial, wallet, userId, restoreContext);
         break;
     }
   } catch (e) {
@@ -509,6 +524,7 @@ export async function claimPublicTip(
   userId: string,
   tipId: string,
   fragmentKeyEncoded: string,
+  restoreContext?: RestoreContext,
 ): Promise<ClaimOutcome> {
   try {
     await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
@@ -519,6 +535,7 @@ export async function claimPublicTip(
   // exists, exposes asset + tip_address + ciphertext + claimability.
   const info = await api.getPublicSocialTip(tipId);
   if (info.status === 404 && isSmirkCashBackend()) {
+    if (restoreContext) return { ok: false, error: 'This import is admitted only on the selected server. Review legacy recovery separately before claiming an old-server tip.' };
     // Not on this server: it may be a tip made by a v0.2.x wallet, which only
     // the old Smirk server knows. Claim it there (already authorized above).
     const { claimLegacyTip } = await import('./legacy-tips');
@@ -528,6 +545,8 @@ export async function claimPublicTip(
     return { ok: false, error: info.error ?? 'Public tip not found' };
   }
   const t = info.data;
+  const restoreRefusal = restoreClaimRefusal(wallet, restoreContext, t.asset);
+  if (restoreRefusal) return { ok: false, error: restoreRefusal };
   if (
     t.funding_confirmations < t.confirmations_required ||
     !t.is_claimable
@@ -586,7 +605,7 @@ export async function claimPublicTip(
         sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext);
         break;
     }
   } catch (e) {
@@ -934,6 +953,10 @@ export async function sweepCryptonoteKeys(
   wallet: UnlockedWallet,
   opts: SweepOptions & { deactivateSource?: boolean } = {},
 ): Promise<SweepOutcome> {
+  if (asset === 'wow') {
+    try { assertDistinctWowSweepSource(wallet, tipSpendKey); }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'WOW sweep source validation failed.' }; }
+  }
   const recipientAddress = wallet.addresses[asset];
   if (!recipientAddress) {
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
@@ -1074,7 +1097,7 @@ export async function sweepCryptonoteKeys(
   if (total <= feeAtomic) {
     return {
       ok: false,
-      error: `Sweep impossible: total ${total} ≤ fee ${feeAtomic}`,
+      error: 'This balance is too small to cover the network fee. No funds were moved.',
     };
   }
   const sweepAmount = total - feeAtomic;
@@ -1095,36 +1118,14 @@ export async function sweepCryptonoteKeys(
     }
   }
 
-  // Decoy fetch: ring-size minus 1 per input, plus one input's worth of slack.
-  // The pool can contain duplicates or the output being spent, both unusable in
-  // a ring; see buildDecoyRings. Same handling as the send path.
+  // The sweep uses the same bounded collision recovery as a normal send.
   const ringSize = asset === 'wow' ? 22 : 16;
-  const decoysPerInput = ringSize - 1;
-  const decoysNeeded = decoysPerInput * spendable.length;
-  const decoysResp = await chainProviders
-    .lws(asset)
-    .getRandomOutputs(decoysPerInput * (spendable.length + 1));
-  if (decoysResp.error || !decoysResp.data) {
-    return {
-      ok: false,
-      error: decoysResp.error ?? 'Failed to fetch decoys',
-    };
-  }
-  const decoyPool = decoysResp.data.outputs;
-  if (decoyPool.length < decoysNeeded) {
-    return {
-      ok: false,
-      error: `LWS returned ${decoyPool.length} decoys, expected ${decoysNeeded}`,
-    };
-  }
-  const ringsResult = buildDecoyRings(
-    decoyPool,
+  const ringsResult = await fetchDecoyRings(
+    (count) => chainProviders.lws(asset).getRandomOutputs(count),
     spendable.map((o) => o.global_index),
-    decoysPerInput,
+    ringSize - 1,
   );
-  if (!ringsResult.ok) {
-    return { ok: false, error: ringsResult.error };
-  }
+  if (!ringsResult.ok) return { ok: false, error: ringsResult.error };
   const rings = ringsResult.rings;
 
   const inputs = spendable.map((out, i) => ({
@@ -1388,6 +1389,7 @@ async function sweepGrin(
   decryptedJson: Uint8Array,
   wallet: UnlockedWallet,
   userId: string,
+  restoreContext?: RestoreContext,
 ): Promise<ClaimOutcome> {
   // GRINVCH1, or the legacy untagged shape for anything still in flight.
   // decodeGrinVoucher validates every field it returns, so a voucher that gets
@@ -1426,6 +1428,7 @@ async function sweepGrin(
       mnemonic: grinKeySource(wallet),
       rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
       overlay,
+      restoreContext,
     });
   } catch (e) {
     return {

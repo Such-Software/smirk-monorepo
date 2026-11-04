@@ -2,8 +2,7 @@
  * Address derivation and validation for all supported chains.
  *
  * - **BTC/LTC**: P2WPKH (bech32, `bc1q…` / `ltc1q…`). We only derive
- *   P2WPKH, but a recipient may also be P2TR (bech32m, `bc1p…`), which
- *   the validators accept because the Rust builder can pay it.
+ *   P2WPKH. Recipients may also use P2TR, legacy P2PKH or P2SH.
  * - **XMR/WOW**: Cryptonote standard address (prefix + spend + view +
  *   4-byte Keccak checksum, encoded with Monero base58).
  * - **Grin**: slatepack address (ed25519 pubkey, bech32-encoded with
@@ -16,7 +15,7 @@
  * surface so `@smirk/core` is import-time WASM-free.
  */
 
-import { bech32, bech32m } from '@scure/base';
+import { bech32, bech32m, base58check } from '@scure/base';
 import { sha256 } from '@noble/hashes/sha256';
 import { ripemd160 } from '@noble/hashes/ripemd160';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -328,7 +327,7 @@ function isSupportedWitnessProgram(version: number, programLength: number): bool
 }
 
 /**
- * True iff `address` is a segwit address under `hrp` that the signer can pay.
+ * Serialized output bytes for an admitted SegWit recipient under `hrp`.
  *
  * Witness v0 is checksummed with bech32 and v1+ with bech32m (BIP350); the two
  * checksum constants are deliberately incompatible. We decode with bech32
@@ -338,31 +337,31 @@ function isSupportedWitnessProgram(version: number, programLength: number): bool
  * one): both decode cleanly under the wrong codec, and only the version check
  * catches them.
  */
-function isValidSegwitAddress(address: string, hrp: string): boolean {
-  if (!address.includes('1')) return false;
+function segwitRecipientOutputBytes(address: string, hrp: string): number | null {
+  if (!address.includes('1')) return null;
   const encoded = address as `${string}1${string}`;
 
   let words: number[];
   let isBech32m: boolean;
   try {
     const decoded = bech32.decode(encoded);
-    if (decoded.prefix !== hrp) return false;
+    if (decoded.prefix !== hrp) return null;
     words = decoded.words;
     isBech32m = false;
   } catch {
     try {
       const decoded = bech32m.decode(encoded);
-      if (decoded.prefix !== hrp) return false;
+      if (decoded.prefix !== hrp) return null;
       words = decoded.words;
       isBech32m = true;
     } catch {
-      return false;
+      return null;
     }
   }
 
-  if (words.length === 0) return false;
+  if (words.length === 0) return null;
   const version = words[0]!;
-  if (isBech32m ? version === 0 : version !== 0) return false;
+  if (isBech32m ? version === 0 : version !== 0) return null;
 
   let program: Uint8Array;
   try {
@@ -370,26 +369,39 @@ function isValidSegwitAddress(address: string, hrp: string): boolean {
     // reason to reject the address.
     program = (isBech32m ? bech32m : bech32).fromWords(words.slice(1));
   } catch {
-    return false;
+    return null;
   }
 
-  return isSupportedWitnessProgram(version, program.length);
+  return isSupportedWitnessProgram(version, program.length) ? 11 + program.length : null;
 }
 
-/**
- * True iff `address` is a `bc1…` segwit address the signer can pay:
- * P2WPKH (`bc1q…`) or P2TR (`bc1p…`).
- */
+const legacyUtxoCodec = base58check(sha256);
+/** Base58Check recipient with a 20-byte hash and the selected mainnet version. */
+function legacyRecipientOutputBytes(address: string, network: typeof NETWORKS.btc | typeof NETWORKS.ltc): number | null {
+  if (!address.length || address.length > 35) return null;
+  try {
+    const payload = legacyUtxoCodec.decode(address);
+    if (payload.length !== 21) return null;
+    return payload[0] === network.pubkeyHash ? 34 : payload[0] === network.scriptHash ? 32 : null;
+  } catch { return null; }
+}
+
+/** Serialized output bytes for an admitted mainnet recipient, including value and script length. */
+export function utxoRecipientOutputBytes(asset: 'btc' | 'ltc', address: string): number | null {
+  if (asset !== 'btc' && asset !== 'ltc') return null;
+  if (typeof address !== 'string' || !address.length || address.length > 90) return null;
+  return segwitRecipientOutputBytes(address, NETWORKS[asset].bech32)
+    ?? legacyRecipientOutputBytes(address, NETWORKS[asset]);
+}
+
+/** BTC mainnet recipient: P2WPKH, P2TR, P2PKH or P2SH. */
 export function isValidBtcAddress(address: string): boolean {
-  return isValidSegwitAddress(address, 'bc');
+  return utxoRecipientOutputBytes('btc', address) !== null;
 }
 
-/**
- * True iff `address` is a `ltc1…` segwit address the signer can pay:
- * P2WPKH (`ltc1q…`) or P2TR (`ltc1p…`).
- */
+/** LTC mainnet recipient: P2WPKH, P2TR, P2PKH or current-version P2SH. */
 export function isValidLtcAddress(address: string): boolean {
-  return isValidSegwitAddress(address, 'ltc');
+  return utxoRecipientOutputBytes('ltc', address) !== null;
 }
 
 /**

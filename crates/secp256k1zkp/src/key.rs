@@ -314,34 +314,31 @@ impl<'de> Deserialize<'de> for PublicKey {
                 debug_assert!(constants::UNCOMPRESSED_PUBLIC_KEY_SIZE >= constants::COMPRESSED_PUBLIC_KEY_SIZE);
 
                 let s = Secp256k1::with_caps(crate::ContextFlag::None);
-                unsafe {
-                    use std::mem;
-                    let mut ret: [u8; constants::UNCOMPRESSED_PUBLIC_KEY_SIZE] = mem::MaybeUninit::uninit().assume_init();
+                let mut ret = [0u8; constants::UNCOMPRESSED_PUBLIC_KEY_SIZE];
 
-                    let mut read_len = 0;
-                    while read_len < constants::UNCOMPRESSED_PUBLIC_KEY_SIZE {
-                        let read_ch = match a.next_element()? {
-                            Some(c) => c,
-                            None => break
-                        };
-                        ret[read_len] = read_ch;
-                        read_len += 1;
-                    }
-                    let one_after_last : Option<u8> = a.next_element()?;
-                    if one_after_last.is_some() {
-                        return Err(de::Error::invalid_length(read_len + 1, &self));
-                    }
+                let mut read_len = 0;
+                while read_len < constants::UNCOMPRESSED_PUBLIC_KEY_SIZE {
+                    let read_ch = match a.next_element()? {
+                        Some(c) => c,
+                        None => break
+                    };
+                    ret[read_len] = read_ch;
+                    read_len += 1;
+                }
+                let one_after_last : Option<u8> = a.next_element()?;
+                if one_after_last.is_some() {
+                    return Err(de::Error::invalid_length(read_len + 1, &self));
+                }
 
-                    match read_len {
-                        constants::UNCOMPRESSED_PUBLIC_KEY_SIZE | constants::COMPRESSED_PUBLIC_KEY_SIZE
-                            => PublicKey::from_slice(&s, &ret[..read_len]).map_err(
-                                |e| match e {
-                                        InvalidPublicKey => de::Error::invalid_value(de::Unexpected::Seq, &self),
-                                        _ => de::Error::custom(&e.to_string()),
-                                    }
-                                ),
-                        _ => Err(de::Error::invalid_length(read_len, &self)),
-                    }
+                match read_len {
+                    constants::UNCOMPRESSED_PUBLIC_KEY_SIZE | constants::COMPRESSED_PUBLIC_KEY_SIZE
+                        => PublicKey::from_slice(&s, &ret[..read_len]).map_err(
+                            |e| match e {
+                                    InvalidPublicKey => de::Error::invalid_value(de::Unexpected::Seq, &self),
+                                    _ => de::Error::custom(&e.to_string()),
+                                }
+                            ),
+                    _ => Err(de::Error::invalid_length(read_len, &self)),
                 }
             }
 
@@ -494,6 +491,35 @@ mod test {
 
         let s = Secp256k1::with_caps(ContextFlag::None);
         assert_eq!(pk.add_exp_assign(&s, &sk), Err(IncapableContext));
+    }
+
+    #[test]
+    fn cloned_secret_key_preserves_bytes_independently() {
+        let mut original = SecretKey([0x5a; constants::SECRET_KEY_SIZE]);
+        let cloned = original.clone();
+        assert_eq!(&cloned[..], &original[..]);
+        original.0.fill(0);
+        assert!(cloned[..].iter().all(|byte| *byte == 0x5a));
+    }
+
+    #[test]
+    fn fixed_array_deserialization_checks_bounds_and_element_types() {
+        fn check<T: serde::de::DeserializeOwned + AsRef<[u8]>>(len: usize) {
+            let bytes: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let value: T = crate::json::from_str(&crate::json::to_string(&bytes).unwrap()).unwrap();
+            assert_eq!(value.as_ref(), bytes.as_slice());
+            for bad_len in [0, len - 1, len + 1] {
+                let encoded = crate::json::to_string(&vec![0u8; bad_len]).unwrap();
+                assert!(crate::json::from_str::<T>(&encoded).is_err());
+            }
+            let mut invalid = crate::json::to_value(&bytes).unwrap();
+            invalid[0] = crate::json::Value::from(256);
+            assert!(crate::json::from_value::<T>(invalid).is_err());
+        }
+        check::<SecretKey>(constants::SECRET_KEY_SIZE);
+        check::<crate::Message>(constants::MESSAGE_SIZE);
+        check::<crate::ffi::PublicKey>(64);
+        check::<crate::ffi::RecoverableSignature>(65);
     }
 
     #[test]

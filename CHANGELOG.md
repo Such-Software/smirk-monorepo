@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-10-11 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-03 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -15,7 +15,24 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
+### Added
+
+- Older-address reminders: dismiss a reminder or snooze it until tomorrow for
+  each address. Findings remain in Settings with their Move action and a
+  Restore reminder button, including balances too small to cover a network fee.
+
 ### Fixed
+
+- Monero and Wownero sends and sweeps: replenish duplicate-heavy decoy samples
+  within a bounded number of requests, keeping every ring full and unique.
+  Large input selections no longer fail solely because the initial reserve
+  is exhausted by duplicate decoys. A balance below its sweep fee now says why
+  no funds can be moved.
+
+
+- Desktop: keep the wallet lock control inside the sidebar when the identity
+  and refresh controls fill its width, preventing overlap with swap status and
+  other page content.
 
 - Send on Bitcoin and Litecoin: when the network fee rate is slow or fails to
   load, Review and Compose retry a few times and then say why, with a Retry

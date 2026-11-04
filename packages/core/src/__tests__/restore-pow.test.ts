@@ -86,3 +86,9 @@ test('the nonce is bound to its parameters and does not transfer', async () => {
   const b = await solveRestorePow('grin', 'bbbb', 3_000_000, 8);
   assert.notEqual(a, b, 'different addresses should not share the first valid nonce');
 });
+
+test('WOW pricing uses its five-minute block target', () => {
+  const p = { pow_free_days: 90, pow_days_per_bit: 30, pow_max_bits: 24 };
+  assert.equal(requiredRestorePowBits('wow', 0, 90 * 288, p), 0);
+  assert.equal(requiredRestorePowBits('wow', 0, 120 * 288, p), 1);
+});

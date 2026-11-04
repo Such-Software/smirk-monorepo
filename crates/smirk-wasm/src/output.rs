@@ -13,6 +13,7 @@
 use monero_oxide::ed25519::{CompressedPoint, Point, Scalar};
 use monero_oxide::primitives::keccak256;
 use subtle::CtOption;
+use zeroize::Zeroizing;
 
 /// Helper to convert CtOption to Option
 fn ct_option_to_option<T>(ct: CtOption<T>) -> Option<T> {
@@ -34,8 +35,10 @@ pub fn derive_shared_secret(
     output_index: usize,
 ) -> Result<Scalar, &'static str> {
     // Parse view key as scalar
-    let view_dalek = ct_option_to_option(curve25519_dalek::Scalar::from_canonical_bytes(*view_key))
-        .ok_or("Invalid view key scalar")?;
+    let view_dalek = Zeroizing::new(
+        ct_option_to_option(curve25519_dalek::Scalar::from_canonical_bytes(*view_key))
+            .ok_or("Invalid view key scalar")?,
+    );
 
     // Parse tx_pub_key as point
     let tx_pub_point = CompressedPoint::from(*tx_pub_key)
@@ -43,30 +46,26 @@ pub fn derive_shared_secret(
         .ok_or("Invalid tx_pub_key point")?;
 
     // Compute 8 * view_key * tx_pub_key (cofactor multiplication)
-    let ecdh: Point = Point::from(
-        curve25519_dalek::EdwardsPoint::from(tx_pub_point.into())
-            .mul_by_cofactor()
-            * view_dalek,
-    );
+    let ecdh = Zeroizing::new(Point::from(
+        curve25519_dalek::EdwardsPoint::from(tx_pub_point.into()).mul_by_cofactor() * *view_dalek,
+    ));
 
-    // Serialize: compressed point || varint(output_index)
-    let mut derivation_data = ecdh.compress().to_bytes().to_vec();
-
-    // Append output_index as varint
+    // Fixed upper bound: compressed point plus at most ten u64 varint bytes.
+    let mut derivation_data = Zeroizing::new([0u8; 42]);
+    let compressed = Zeroizing::new(ecdh.compress().to_bytes());
+    derivation_data[..32].copy_from_slice(&*compressed);
+    let mut length = 32;
     let mut idx = output_index;
     loop {
         let byte = (idx & 0x7f) as u8;
         idx >>= 7;
+        derivation_data[length] = if idx == 0 { byte } else { byte | 0x80 };
+        length += 1;
         if idx == 0 {
-            derivation_data.push(byte);
             break;
-        } else {
-            derivation_data.push(byte | 0x80);
         }
     }
-
-    // Hash to get shared_key: Hs(derivation || output_index)
-    Ok(Scalar::hash(&derivation_data))
+    Ok(Scalar::hash(&derivation_data[..length]))
 }
 
 /// Derives the subaddress spend secret `m` for `(major, minor)`.
@@ -84,12 +83,12 @@ pub fn derive_shared_secret(
 /// `(0, 0)` is the primary account/index and is NOT a subaddress; callers pass
 /// `None`/`Some((0, 0))` for that case and never reach this function.
 pub fn subaddress_secret(view_key: &[u8; 32], major: u32, minor: u32) -> Scalar {
-    let mut data = Vec::with_capacity(8 + 32 + 4 + 4);
-    data.extend_from_slice(b"SubAddr\0");
-    data.extend_from_slice(view_key);
-    data.extend_from_slice(&major.to_le_bytes());
-    data.extend_from_slice(&minor.to_le_bytes());
-    Scalar::hash(&data)
+    let mut data = Zeroizing::new([0u8; 48]);
+    data[..8].copy_from_slice(b"SubAddr\0");
+    data[8..40].copy_from_slice(view_key);
+    data[40..44].copy_from_slice(&major.to_le_bytes());
+    data[44..48].copy_from_slice(&minor.to_le_bytes());
+    Scalar::hash(&data[..])
 }
 
 /// Derives the key offset for spending an output.
@@ -112,17 +111,19 @@ pub fn derive_key_offset(
     output_index: usize,
     subaddr_index: Option<(u32, u32)>,
 ) -> Result<Scalar, &'static str> {
-    let shared = derive_shared_secret(view_key, tx_pub_key, output_index)?;
+    let shared = Zeroizing::new(derive_shared_secret(view_key, tx_pub_key, output_index)?);
     match subaddr_index {
-        None | Some((0, 0)) => Ok(shared),
+        None | Some((0, 0)) => Ok(*shared),
         Some((major, minor)) => {
-            let m = subaddress_secret(view_key, major, minor);
+            let m = Zeroizing::new(subaddress_secret(view_key, major, minor));
             // monero-oxide `Scalar` does not implement `Add`; do the field
             // addition on the dalek scalars and re-wrap (identical pattern to
             // signing.rs's one-time-key math).
-            let sum = curve25519_dalek::Scalar::from(shared.into())
-                + curve25519_dalek::Scalar::from(m.into());
-            Ok(Scalar::from(sum))
+            let sum = Zeroizing::new(
+                curve25519_dalek::Scalar::from((*shared).into())
+                    + curve25519_dalek::Scalar::from((*m).into()),
+            );
+            Ok(Scalar::from(*sum))
         }
     }
 }
@@ -135,13 +136,12 @@ pub fn derive_commitment_mask(
     tx_pub_key: &[u8; 32],
     output_index: usize,
 ) -> Result<Scalar, &'static str> {
-    let shared_secret = derive_shared_secret(view_key, tx_pub_key, output_index)?;
-
-    // Compute Hs("commitment_mask" || shared_secret)
-    let mut mask_data = b"commitment_mask".to_vec();
-    mask_data.extend_from_slice(&<[u8; 32]>::from(shared_secret));
-
-    Ok(Scalar::hash(&mask_data))
+    let shared_secret = Zeroizing::new(derive_shared_secret(view_key, tx_pub_key, output_index)?);
+    let shared_bytes = Zeroizing::new(<[u8; 32]>::from(*shared_secret));
+    let mut mask_data = Zeroizing::new([0u8; b"commitment_mask".len() + 32]);
+    mask_data[..b"commitment_mask".len()].copy_from_slice(b"commitment_mask");
+    mask_data[b"commitment_mask".len()..].copy_from_slice(&*shared_bytes);
+    Ok(Scalar::hash(&mask_data[..]))
 }
 
 /// Derives the view tag for an output.

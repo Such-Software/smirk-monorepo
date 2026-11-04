@@ -10,7 +10,7 @@
 //! operations, but the wallet rarely runs hot paths; readability and
 //! WASM portability beat raw throughput.
 
-use k256::elliptic_curve::sec1::ToEncodedPoint;
+use k256::elliptic_curve::sec1::ToSec1Point;
 use k256::{NonZeroScalar, PublicKey, SecretKey};
 
 use rand_core::{OsRng, RngCore};
@@ -49,7 +49,7 @@ pub fn public_key_from_secret_key(secret_key: &[u8; 32]) -> Result<[u8; 33], Str
     let secret = SecretKey::from(scalar);
     let public = PublicKey::from_secret_scalar(&secret.to_nonzero_scalar());
 
-    let encoded = public.to_encoded_point(/* compress */ true);
+    let encoded = public.to_sec1_point(/* compress */ true);
     let bytes = encoded.as_bytes();
     if bytes.len() != 33 {
         return Err(format!("unexpected encoded pubkey length: {}", bytes.len()));
@@ -94,6 +94,9 @@ mod tests {
         let mut sk = [0u8; 32];
         hex::decode_to_slice(ZERO_ENTROPY_SECRET_KEY, &mut sk).unwrap();
         let pk = public_key_from_secret_key(&sk).unwrap();
-        assert!(pk[0] == 0x02 || pk[0] == 0x03, "compressed pubkey must start with 0x02 or 0x03");
+        assert!(
+            pk[0] == 0x02 || pk[0] == 0x03,
+            "compressed pubkey must start with 0x02 or 0x03"
+        );
     }
 }

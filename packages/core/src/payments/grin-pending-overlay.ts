@@ -1,9 +1,8 @@
 /**
- * GrinPendingOverlay: the MINIMAL client-only bridge between broadcasting a
- * Grin tx and the next `/wallet/grin/scan` that reflects it.
+ * GrinPendingOverlay: client input holds and pending output display between
+ * an interactive Grin exchange and the scan that reflects it.
  *
- * Grin has no custodial output store: balance + spendable UTXOs come from
- * `POST /wallet/grin/scan` (the source of truth each call). But scan only sees
+ * Balance and spendable outputs come from `POST /wallet/grin/scan`. Scan sees
  * the CONFIRMED UTXO set, so between a broadcast and the block that mines it we
  * need a tiny local overlay to:
  *
@@ -15,12 +14,13 @@
  *
  * It is NOT an output store and NOT authoritative balance/spent bookkeeping:
  * every value is re-derived from scan; the overlay only carries the
- * confirmation-gap delta. Entries clear SCAN-DRIVEN (proof the spend confirmed),
- * with a 7-day age-out backstop mirroring the relay TTL so a stuck/cancelled tx
- * can never wedge input selection.
+ * confirmation-gap delta. Settlement requires expected own outputs in the scan
+ * and the held inputs absent. Timers may remove output-only display entries;
+ * they never release input holds or establish settlement.
  *
  * It also owns `nextChildIndex`: the monotonic BIP32 change/receive counter.
- * With the server output store gone there is no `next_child_index` field; the
+ * The former server spend-tracking/index allocator is removed; grin-lws still
+ * retains scan state. There is no server `next_child_index` field, so the
  * client MUST own it. Reusing an index re-derives an IDENTICAL commitment, which
  * makes the second output unspendable and silently loses funds, so the counter
  * is money-critical and lives here alongside the pending entries it protects.
@@ -41,11 +41,11 @@ export interface GrinPendingEntry {
   /**
    * True once the tx was actually broadcast (send flow: {@link processGrinS2}).
    * Entries created as a BUILD-TIME reservation (startGrinSend) start falsy, so a
-   * pre-broadcast cancel may free their inputs; once broadcast, the inputs are
-   * genuinely spent in-flight and must NOT be freed by a cancel (double-spend).
+   * separately authorized local cancel may free their inputs. A false flag
+   * does not prove that a POST was never dispatched or accepted.
    */
   broadcast?: boolean;
-  /** Unix seconds: for the age-out backstop. */
+  /** Unix seconds: used only for stale output-only display cleanup. */
   broadcastAt: number;
 }
 
@@ -69,6 +69,8 @@ export interface GrinPendingStore {
    * state (unique per test) may omit it or supply a unique key to opt out.
    */
   key?: string;
+  /** Production hosts serialize complete read-modify-write operations across windows. */
+  withExclusive?<T>(operation: () => Promise<T>): Promise<T>;
 }
 
 /** A scan output, reduced to the only field the overlay reads. */
@@ -78,7 +80,7 @@ export interface CommitLike {
 
 export const EMPTY_GRIN_PENDING: GrinPending = { entries: {}, nextChildIndex: 0 };
 
-/** 7 days in seconds: mirrors the backend relay TTL. */
+/** Seven days in seconds for output-only display cleanup, never input release. */
 export const GRIN_PENDING_TTL_SECS = 7 * 24 * 60 * 60;
 
 function clone(p: GrinPending): GrinPending {
@@ -110,12 +112,14 @@ export function addPendingEntry(
   nowSecs: number,
 ): GrinPending {
   const next = clone(p);
+  const prior = next.entries[slateId];
+  const change = fields.change ?? prior?.change, incoming = fields.incoming ?? prior?.incoming;
   next.entries[slateId] = {
-    spentCommits: fields.spentCommits ? [...fields.spentCommits] : [],
-    ...(fields.change ? { change: { ...fields.change } } : {}),
-    ...(fields.incoming ? { incoming: { ...fields.incoming } } : {}),
-    ...(fields.broadcast ? { broadcast: true } : {}),
-    broadcastAt: nowSecs,
+    spentCommits: [...new Set([...(prior?.spentCommits ?? []), ...(fields.spentCommits ?? [])])],
+    ...(change ? { change: { ...change } } : {}),
+    ...(incoming ? { incoming: { ...incoming } } : {}),
+    ...(fields.broadcast || prior?.broadcast ? { broadcast: true } : {}),
+    broadcastAt: fields.broadcast && !prior?.broadcast ? nowSecs : prior?.broadcastAt ?? nowSecs,
   };
   return next;
 }
@@ -146,31 +150,45 @@ export function pendingChangeValue(p: GrinPending, scanOutputs: readonly CommitL
 }
 
 /**
- * Clear entries scan proves settled, plus a hard age-out backstop.
- *
- * An entry is fully settled when NONE of its spent inputs still appear in the
- * scan UTXO set (inputs mined/gone) AND every output it produced (change /
- * incoming) now DOES appear (confirmed). A receive entry (no spentCommits, no
- * change) settles the moment its `incoming` commit is scanned. The 7-day
- * backstop drops stragglers (stuck / cancelled-but-not-cleared) so a wedged
- * entry can never permanently exclude its inputs from selection.
+ * Reconcile output observations without treating absence or age as settlement.
+ * At least one expected own output must appear, every expected output must
+ * appear, and all held inputs must be absent. This is backend-relative output
+ * evidence, not independent kernel confirmation or an atomic scan snapshot.
  */
+function reconcilePendingDetailed(
+  p: GrinPending,
+  scanOutputs: readonly CommitLike[],
+  nowSecs: number,
+): { pending: GrinPending; settledSlateIds: string[] } {
+  const scanned = new Set(scanOutputs.map((o) => o.commit));
+  const pending = clone(p);
+  const settledSlateIds: string[] = [];
+  for (const [slateId, entry] of Object.entries(pending.entries)) {
+    const expectedOutputs = [
+      ...(entry.change ? [entry.change.commit] : []),
+      ...(entry.incoming ? [entry.incoming.commit] : []),
+    ];
+    const settled = expectedOutputs.length > 0
+      && expectedOutputs.every((commit) => scanned.has(commit))
+      && entry.spentCommits.every((commit) => !scanned.has(commit));
+    if (settled) {
+      delete pending.entries[slateId];
+      settledSlateIds.push(slateId);
+    } else if (entry.spentCommits.length === 0 && expectedOutputs.length > 0
+      && nowSecs - entry.broadcastAt > GRIN_PENDING_TTL_SECS) {
+      delete pending.entries[slateId];
+    }
+  }
+  return { pending, settledSlateIds };
+}
+
+/** Return the reconciled state; display expiry does not imply settlement. */
 export function reconcilePending(
   p: GrinPending,
   scanOutputs: readonly CommitLike[],
   nowSecs: number,
 ): GrinPending {
-  const scanned = new Set(scanOutputs.map((o) => o.commit));
-  const next = clone(p);
-  for (const [slateId, e] of Object.entries(next.entries)) {
-    const inputsGone = e.spentCommits.every((c) => !scanned.has(c));
-    const changeConfirmed = !e.change || scanned.has(e.change.commit);
-    const incomingConfirmed = !e.incoming || scanned.has(e.incoming.commit);
-    const settled = inputsGone && changeConfirmed && incomingConfirmed;
-    const aged = nowSecs - e.broadcastAt > GRIN_PENDING_TTL_SECS;
-    if (settled || aged) delete next.entries[slateId];
-  }
-  return next;
+  return reconcilePendingDetailed(p, scanOutputs, nowSecs).pending;
 }
 
 /** Advance the child-index counter by one. Returns the new state. */
@@ -238,7 +256,8 @@ export class GrinPendingOverlay {
     // queue.
     const prev =
       key !== undefined ? GLOBAL_OVERLAY_LOCKS.get(key) ?? Promise.resolve() : this.tail;
-    const result = prev.then(op, op);
+    const run = () => this.store.withExclusive ? this.store.withExclusive(op) : op();
+    const result = prev.then(run, run);
     const settled = result.then(
       () => undefined,
       () => undefined,
@@ -280,7 +299,7 @@ export class GrinPendingOverlay {
    * become selectable again). Fail-safe: an entry flagged `broadcast` is NEVER
    * removed here: its inputs are genuinely spent in-flight and freeing them would
    * let a later send re-select them and build a double-spend. A broadcast entry
-   * only ever retires scan-driven (reconcile) or via the 7-day backstop.
+   * retires only through affirmative scan settlement in this overlay.
    */
   async remove(slateId: string): Promise<void> {
     await this.enqueue(async () => {
@@ -297,10 +316,8 @@ export class GrinPendingOverlay {
   /**
    * The slate ids currently held pending. Read-only.
    *
-   * Callers diff this across a {@link reconcile} to learn which transfers the
-   * scan just settled. That is the only signal a RECEIVING wallet ever gets:
-   * the sender broadcasts, so the receiver has no other moment at which it
-   * learns the transfer completed.
+   * This is state inspection only. Use the IDs returned by {@link reconcile}
+   * for positive settlement; display-only entries can disappear through expiry.
    */
   async pendingSlateIds(): Promise<Set<string>> {
     return new Set(Object.keys((await this.store.load()).entries));
@@ -315,12 +332,13 @@ export class GrinPendingOverlay {
     return pendingChangeValue(await this.store.load(), scanOutputs);
   }
 
-  /** Reconcile against a fresh scan and persist. Call at the start of every fetch. */
-  async reconcile(scanOutputs: readonly CommitLike[]): Promise<void> {
-    await this.enqueue(async () => {
+  /** Persist reconciliation, then return only positively settled slate IDs. */
+  async reconcile(scanOutputs: readonly CommitLike[]): Promise<readonly string[]> {
+    return await this.enqueue(async () => {
       const p = await this.store.load();
-      const next = reconcilePending(p, scanOutputs, this.now());
-      await this.store.save(next);
+      const { pending, settledSlateIds } = reconcilePendingDetailed(p, scanOutputs, this.now());
+      await this.store.save(pending);
+      return settledSlateIds;
     });
   }
 

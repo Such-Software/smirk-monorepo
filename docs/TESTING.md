@@ -1,6 +1,6 @@
 # Testing strategy
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-27 · Applies to: Smirk client source
 
 Three layers, each catching a different class of bugs. Each layer requires
 the previous one to be green before it's worth running.
@@ -16,7 +16,7 @@ the previous one to be green before it's worth running.
                 Layer 2:  Cross-implementation interop
               ┌────────────────────────────────────────┐
               │  Our WASM ↔ grin-wallet via fixtures   │
-              │  Our WASM ↔ Grin testnet via broadcast │
+              │  Our WASM ↔ Grin reference validation  │
               └────────────────────────────────────────┘
                           ▲
                 Layer 1:  Unit tests + WASM smoke
@@ -51,7 +51,7 @@ test module per file:
 | `crates/btc-ext/` | BIP84/BIP86 derivation, PSBT build + sign + extract, fee estimation |
 | `crates/secp256k1zkp/` | covered via `cargo test`; mostly the C lib's own self-tests |
 | `crates/smirk-wasm/` | exposed Monero/Wownero/Grin functions, subaddress derivation and key-image guards, atomic-amount string deserialization, outgoing view-key freshness |
-| `crates/swap-core/` | placeholder |
+| `crates/swap-core/` | Disabled BasicSwap codec, connection messages, encrypted outbox and browser bindings; explicit feature checks in CI |
 
 **Conventions per module:**
 - Round-trip tests for every (encode, decode) pair
@@ -95,7 +95,7 @@ Runs via `make wasm-smoke` (which builds the Node-target bundle first).
 
 ## Layer 2: cross-implementation interop (per release candidate)
 
-**Status: active for Grin; planned for other chains.** The
+**Status: implemented Grin primitives and a fundless BasicSwap message subset.** The
 grin-ext crate runs `grin_wallet_libwallet` (a pinned rev of the
 jwinterm/grin-wallet fork, resolving to 5.4.0-alpha.1) and
 `grin_keychain` (declared 5.3.3, resolving to 5.4.0) as
@@ -149,6 +149,15 @@ circular, so the proofs come from grin's reference code.
 Dev-deps don't ship in the production WASM bundle: `grin_wallet_libwallet`
 is a `[dev-dependencies]` entry, used by `cargo test` only.
 
+### BasicSwap browser interoperability
+
+Required source CI runs the separate `npm run test:basicswap -w @smirk/e2e`
+suite in Chromium and Firefox. It covers storage, compiled Rust/WASM, the worker
+runtime and a pinned upstream Nostr transport process. It supplies L0-L2 message
+and recovery evidence, not wallet settlement qualification. The
+[E2E owner](../packages/e2e/README.md#basicswap-native-swaps-v032-qualification)
+defines invocation, implemented coverage and the additional v0.3.2 release cases.
+
 ### Upstream fixtures (committed, expand as bugs are found)
 
 We also commit real-world output from `grin-wallet` / Grim:
@@ -163,22 +172,22 @@ We also commit real-world output from `grin-wallet` / Grim:
 - BTC: a real PSBT from Sparrow / Bitcoin Core, verified to round-trip
 - XMR: a real signed tx from monero-wallet-cli, verified to parse
 
-### Grin testnet (planned, not yet built)
+### Grin mainnet qualification
 
-Slate construction is implemented. A future automated testnet lane still needs:
+Funded qualification uses dedicated wallets and an explicit transfer-and-fee
+budget. The fundless browser lanes and independent Grin reference tests run
+first. They do not establish a successful mainnet transfer.
 
-- A long-running Grin testnet node + grin-wallet instance, configured
-  with a known seed
-- A Smirk wallet built from this monorepo, configured with the same
-  seed (for cross-verify) or a separate seed
-- A test runner (probably `tests/grin-testnet/`) that:
-  - Sends Grin testnet from grin-wallet → Smirk, verifies receipt
-  - Sends Grin testnet from Smirk → grin-wallet, verifies broadcast
-    + confirmation
-  - Generates an encrypted slatepack on each side, verifies the other
-    side decrypts
-  - Runs once per release candidate, NOT on every commit (network
-    latency + node sync time make this too slow for CI)
+The release evidence must cover standard sends and invoices in both directions,
+with another Smirk wallet and an independent Grin wallet. Exercise Tor delivery
+and manual encrypted slatepack recovery, including an interrupted delivery,
+restart, exact reply reuse and final chain reconciliation. Record the selected
+backend and artifact for each case. Default and community backends require
+separate results; an absent peer or failed transport is incomplete evidence.
+
+The [Grin E2E procedures](../packages/e2e/README.md#grin-transfers) own the
+implemented fundless lanes and funded prerequisites. Preserve unresolved
+transactions and recovery records after a failed run.
 
 ### Manual fixture cross-check
 
@@ -201,8 +210,9 @@ Automated: `npm run e2e -w @smirk/e2e` builds the extension
 (`packages/e2e/scripts/build-extension.sh`) and runs the Playwright
 specs in `packages/e2e/tests/` against `BACKEND_URL`. Run the suite
 through the package scripts. The obsolete GitHub E2E workflows have been
-removed. The Gitea workflows do not currently run this suite, so a release needs an
-explicit recorded E2E run; unit CI does not supply that evidence. Keep the
+removed. Gitea runs the fundless BasicSwap source suite separately, but not this
+packaged-wallet suite. A release needs an explicit recorded E2E run; source CI
+does not supply package or settlement evidence. Keep the
 configured private reporter and skip guard. Reporter overrides, screenshots,
 traces and video capture are refused because wallet tests handle recovery
 phrases and passwords. The reporter records test status without page snapshots,
@@ -213,6 +223,32 @@ coin-detail Send shortcut, optional password settings, popup reopen and
 cross-window Lock against a disposable local backend. It generates its wallet
 at runtime and performs no funded send. Passing it does not establish live
 chain, packaged desktop or store acceptance.
+
+### Local swap control lifecycle
+
+After building the shared libraries with `make libs`, run
+`npm run typecheck:local-swaps -w @smirk/e2e` and
+`npm run test:local-swaps -w @smirk/e2e`. Required Linux source CI runs
+this lane with its already-installed Chromium. No backend, extension build,
+wallet, native profile or running BasicSwap process is needed.
+
+The lane mounts the actual `SwapTab`, `LocalSwapControl` and desktop
+`createLocalSwapHandlers` bridge. Only named native IPC responses are synthetic.
+It covers separate publication and acceptance consent, exact identifiers,
+uncertain outcomes, recovery-only reopen, wallet/backend changes, stale replies,
+and lock/unmount. An uncertain taker command without an acknowledged bid stays
+closed; its offer identifier is never used as a bid status identifier.
+Page-context HTTP and WebSocket attempts are denied before
+any page is created, with mandatory positive controls. Capture and retries stay
+disabled. Browser/OS DNS and other transports are outside this lane.
+These are component and bridge lifecycle checks, not evidence of native custody,
+engine persistence, packaged desktop execution or funded settlement. Existing
+cryptographic and transport browser suites remain separate.
+
+The optional peer observation shows a fixed public stage and its last local
+check time. New commands clear it, restart omits it, and failed refresh leaves
+only an explicitly last-known observation. Terminal stages do not establish
+chain finality, recovered amounts or complete settlement. No polling is added.
 
 The rest of this section is what stays hand-run.
 
@@ -233,8 +269,8 @@ For each of `BTC | LTC | XMR | WOW | GRIN`:
 - [ ] Sync slatepack send: copy-paste flow with grin-wallet GUI (Grim)
 - [ ] Async (encrypted) slatepack send to a known recipient address
 - [ ] Slatepack address shown in UI matches Grim for the same seed
-- [ ] (When live) Atomic swap with another Smirk wallet on testnet
-- [ ] (When live) Atomic swap with native BTC wallet on testnet
+- [ ] Grin atomic swaps require their own implemented protocol and funded
+      qualification; transfer tests do not qualify a swap pair.
 
 ### dApp connect flow
 
@@ -293,4 +329,12 @@ rather than the shell, so it needs the Node version CI pins (22).
 The unit gate runs the eight packages listed explicitly in
 `.gitea/workflows/ci.yml`; add new packages to that list. They are
 listed rather than filtered because npm has no workspace exclusion and
-`@smirk/e2e` needs a browser and a backend, so it belongs to Layer 3.
+the packaged-wallet `@smirk/e2e` tests need a browser and backend. The separately
+selected BasicSwap source suite uses loopback fixtures and runs in required CI.
+
+## Verification checklist
+
+- [ ] Run the checks appropriate to the changed layer and feature flags.
+- [ ] Separate source fixtures from package, service and chain evidence.
+- [ ] Record actual case execution, refusals and unavailable prerequisites.
+- [ ] Keep native swaps closed until the E2E owner's pair and recovery criteria pass.

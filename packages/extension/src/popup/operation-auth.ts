@@ -15,20 +15,23 @@ export async function readOperationPolicy(): Promise<OperationPolicy> {
   return parseOperationPolicy(await storage.get(OPERATION_POLICY_KEY));
 }
 
-async function confirmPassword(wallet: UnlockedWallet, operation: WalletOperation, description: string, force = false) {
+async function confirmPassword(wallet: UnlockedWallet, operation: WalletOperation, description: string, force = false, signal?: AbortSignal) {
   await authorizeOperationWith({
-    assertActive: assertOperationSession,
+    assertActive: captured => {
+      if (signal?.aborted) throw new Error('Swap authorization was canceled.');
+      assertOperationSession(captured);
+    },
     readPolicy: readOperationPolicy,
     verifyPassword: (password, captured) => walletKeystore.verifyPassword(password, captured),
     prompt: async (message, verify) => {
       const { promptOperationPassword } = await import('./operation-password-dialog');
-      return promptOperationPassword(message, verify);
+      return promptOperationPassword(message, verify, signal);
     },
   }, operation, wallet, description, force);
 }
 
-export function authorizeOperation(operation: WalletOperation, wallet: UnlockedWallet, description: string): Promise<void> {
-  return confirmPassword(wallet, operation, description);
+export function authorizeOperation(operation: WalletOperation, wallet: UnlockedWallet, description: string, signal?: AbortSignal): Promise<void> {
+  return confirmPassword(wallet, operation, description, false, signal);
 }
 
 /** Weakening an enabled confirmation policy also requires the wallet password. */
@@ -44,4 +47,9 @@ export async function writeOperationPolicy(
   await storage.set(OPERATION_POLICY_KEY, policy);
   assertOperationSession(wallet);
   return policy;
+}
+
+/** Fixed funded-swap admission always verifies current custody without extending it. */
+export function authorizeSwapSettlement(wallet: UnlockedWallet, description: string, signal: AbortSignal): Promise<void> {
+  return confirmPassword(wallet, 'send', description, true, signal);
 }

@@ -19,6 +19,7 @@ for (const scenario of ['no funds', 'canceled', 'lock during scan', 'lock during
     let broadcast = false;
     const original = chainProviders.utxo('ltc');
     chainProviders.setUtxo('ltc', {
+      asset: 'ltc',
       async listOutputs(address: string) {
         if (scenario === 'lock during scan') await keystore.lock();
         return { data: { asset: 'ltc', address, utxos: scenario === 'no funds' ? [] : [
@@ -32,7 +33,9 @@ for (const scenario of ['no funds', 'canceled', 'lock during scan', 'lock during
       },
     } as unknown as UtxoChainProvider);
     try {
+      const lease = await keystore.beginLtcSpend(wallet);
       const operation = sweepLegacyBtcLtc('ltc', wallet, storage, {
+        ltcSpend: lease,
         assertActive: () => keystore.assertUnlockedWallet(wallet),
         async authorize() {
           keystore.assertUnlockedWallet(wallet);
@@ -47,6 +50,7 @@ for (const scenario of ['no funds', 'canceled', 'lock during scan', 'lock during
       } else {
         await assert.rejects(operation);
       }
+      await lease.close();
       assert.equal(broadcast, scenario === 'authorized');
       assert.equal(prompted, !['no funds', 'lock during scan'].includes(scenario));
       assert.equal(Boolean(await storage.get('smirk_legacy_sweep_ltc')), scenario === 'authorized');
@@ -56,3 +60,10 @@ for (const scenario of ['no funds', 'canceled', 'lock during scan', 'lock during
     }
   });
 }
+
+ test('direct LTC migration cannot substitute or omit wallet custody', async () => {
+  const keystore = new WalletKeystore(new InMemoryStorage());
+  const wallet = await keystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') });
+  try { await assert.rejects(sweepLegacyBtcLtc('ltc', wallet, new InMemoryStorage(), { async authorize() {}, assertActive() {} })); }
+  finally { await keystore.lock(); }
+});

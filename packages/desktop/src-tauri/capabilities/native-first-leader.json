@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "native-first-leader",
+  "description": "Fixed bundled main webview only. Commands exist only in a separately admitted native first leader build.",
+  "webviews": ["main"],
+  "permissions": [
+    "native-first-leader:allow-begin-enrollment",
+    "native-first-leader:allow-check-enrollment",
+    "native-first-leader:allow-close-enrollment"
+  ]
+}

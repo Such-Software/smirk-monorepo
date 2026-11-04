@@ -70,6 +70,20 @@ pub struct BuildTransactionParams {
     pub aggregated_kernel_signature: [u8; 64],
 }
 
+fn commitment_order(features: u8, commitment: &[u8; 33]) -> [u8; 32] {
+    use blake2::{
+        digest::{Update, VariableOutput},
+        Blake2bVar,
+    };
+    let mut hash = Blake2bVar::new(32).expect("fixed commitment hash width");
+    hash.update(&[features]);
+    hash.update(commitment);
+    let mut result = [0; 32];
+    hash.finalize_variable(&mut result)
+        .expect("fixed commitment hash output");
+    result
+}
+
 /// Convert a finalized S3 slate + sender's local input/change data + the
 /// aggregated kernel signature into the binary wire format Grin daemons
 /// accept on their `/v2/foreign push_transaction` endpoint.
@@ -103,6 +117,9 @@ pub fn slate_to_transaction_bytes(params: &BuildTransactionParams) -> Result<Vec
         }
     }
     all_outputs.extend(params.sender_change_outputs.iter().cloned());
+    all_outputs.sort_by_key(|output| commitment_order(output.features, &output.commitment));
+    let mut sorted_inputs: Vec<&TxInput> = params.sender_inputs.iter().collect();
+    sorted_inputs.sort_by_key(|input| commitment_order(input.features, &input.commitment));
 
     // Compute kernel excess = sum of all participants' xs (the public
     // blind-excess pubkeys) reinterpreted in commitment-prefix encoding.
@@ -141,7 +158,7 @@ pub fn slate_to_transaction_bytes(params: &BuildTransactionParams) -> Result<Vec
     out.extend_from_slice(&1u64.to_be_bytes()); // single-kernel transaction
 
     // Inputs
-    for input in &params.sender_inputs {
+    for input in sorted_inputs {
         out.push(input.features);
         out.extend_from_slice(&input.commitment);
     }
@@ -252,35 +269,8 @@ pub fn slate_to_transaction_json(
     //
     // The hash function is Blake2b-256 (BLAKE2b output truncated to
     // 32 bytes, same primitive we use for sig_msg).
-    use blake2::digest::{Update, VariableOutput};
-    use blake2::Blake2bVar;
-    let hash_bytes = |bytes: &[u8]| -> [u8; 32] {
-        let mut h = Blake2bVar::new(32).expect("blake2b 32");
-        h.update(bytes);
-        let mut out = [0u8; 32];
-        h.finalize_variable(&mut out).expect("blake2b finalize");
-        out
-    };
-    let input_hash = |i: &TxInput| -> [u8; 32] {
-        let mut buf = Vec::with_capacity(34);
-        buf.push(i.features);
-        buf.extend_from_slice(&i.commitment);
-        hash_bytes(&buf)
-    };
-    // Output sorts by its OutputIdentifier hash (features + commit
-    // ONLY: proof is NOT hashed for the Ord impl; see grin_core
-    // transaction.rs line 2017 `impl Ord for Output { ... cmp via
-    // self.identifier }` and line 2160 `hashable_ord!(OutputIdentifier)`
-    // where OutputIdentifier::Writeable is just features + commit).
-    let output_hash = |o: &TxOutput| -> [u8; 32] {
-        let mut buf = Vec::with_capacity(34);
-        buf.push(o.features);
-        buf.extend_from_slice(&o.commitment);
-        hash_bytes(&buf)
-    };
-
     let mut sorted_inputs: Vec<&TxInput> = params.sender_inputs.iter().collect();
-    sorted_inputs.sort_by_key(|i| input_hash(i));
+    sorted_inputs.sort_by_key(|i| commitment_order(i.features, &i.commitment));
     let inputs_json: Vec<serde_json::Value> = sorted_inputs
         .iter()
         .map(|i| {
@@ -292,7 +282,7 @@ pub fn slate_to_transaction_json(
         .collect();
 
     let mut sorted_outputs: Vec<&TxOutput> = all_outputs.iter().collect();
-    sorted_outputs.sort_by_key(|o| output_hash(o));
+    sorted_outputs.sort_by_key(|o| commitment_order(o.features, &o.commitment));
     let outputs_json: Vec<serde_json::Value> = sorted_outputs
         .iter()
         .map(|o| {
@@ -322,37 +312,20 @@ pub fn slate_to_transaction_json(
         KernelFeatures::HeightLocked { fee, lock_height } => serde_json::json!({
             "HeightLocked": {"fee": fee, "lock_height": lock_height}
         }),
-        KernelFeatures::Nrd { fee, relative_height } => serde_json::json!({
+        KernelFeatures::Nrd {
+            fee,
+            relative_height,
+        } => serde_json::json!({
             "NoRecentDuplicate": {"fee": fee, "relative_height": relative_height}
         }),
     };
-    // CRITICAL: grin's `sig_serde::deserialize` (in grin_core/libtx/secp_ser.rs)
-    // calls `secp256k1zkp::Signature::from_compact`, which routes through
-    // `secp256k1_ecdsa_signature_parse_compact` + `_save`. Internally that
-    // parses the 64 BE input bytes as two scalars via `scalar_set_b32`, then
-    // `memcpy`s the scalar limbs back into `Signature::data`. On x86_64 the
-    // scalar limbs (`uint64_t d[4]`) are little-endian, so the memcpy result
-    // is the original 32-byte BE half **byte-reversed**.
-    //
-    // grin's aggsig verifier (`secp256k1_aggsig_verify_single`) then reads
-    // `sig.data[0..32]` directly as BE for the field element R.x and as BE
-    // for the scalar s, i.e., it expects the post-from_compact storage to
-    // already be in BE form. For grin-wallet's own kernels this works
-    // because they round-trip a sig through `serialize_compact` (which is
-    // the inverse of `from_compact`) before hex-encoding, and the two
-    // operations cancel out.
-    //
-    // We never run `serialize_compact`, so we pre-apply its byte-reversal
-    // here. After grin's `from_compact` undoes the reversal, sig.data
-    // contains the canonical BE (R.x || s) bytes that aggsig_verify_single
-    // expects. Empirically verified against `kernel.excess_sig.to_raw_data()`
-    // in `full_send_round_trip_validates_against_grin_wallet`.
-    let mut kernel_sig_for_json = [0u8; 64];
-    let sig = &params.aggregated_kernel_signature;
-    for i in 0..32 {
-        kernel_sig_for_json[i] = sig[31 - i];
-        kernel_sig_for_json[32 + i] = sig[63 - i];
-    }
+    // JSON uses the reference signature container conversion; binary stays raw.
+    let kernel_sig_for_json =
+        secp256k1zkp::Signature::from_raw_data(&params.aggregated_kernel_signature)
+            .map_err(|_| "invalid aggregate signature container")?
+            .serialize_compact(&secp256k1zkp::Secp256k1::with_caps(
+                secp256k1zkp::ContextFlag::None,
+            ));
     let kernel_obj = serde_json::json!({
         "features": features_json,
         "excess": hex::encode(kernel_excess),
@@ -399,6 +372,82 @@ pub fn pubkey_to_commitment(pubkey_compressed: &[u8; 33]) -> Result<[u8; 33], St
     let commit: Commitment = Commitment::from_pubkey(&secp, &pk)
         .map_err(|e| format!("Commitment::from_pubkey failed: {e}"))?;
     Ok(commit.0)
+}
+
+pub(crate) fn validate_offset(offset: &[u8; 32]) -> Result<(), String> {
+    if offset != &[0; 32] {
+        secp256k1zkp::SecretKey::from_slice(
+            &secp256k1zkp::Secp256k1::with_caps(secp256k1zkp::ContextFlag::None),
+            offset,
+        )
+        .map_err(|_| "invalid transaction offset")?;
+    }
+    Ok(())
+}
+
+/// Validate the complete public body before exposing a finalizer signature.
+/// Input existence and chain state remain the caller's independent responsibility.
+pub fn validate_slate_body(slate: &SlateV4) -> Result<(), String> {
+    use secp256k1zkp::{pedersen::Commitment, ContextFlag, Secp256k1, SecretKey};
+    use std::collections::BTreeSet;
+    let coms = slate
+        .coms
+        .as_ref()
+        .ok_or("complete transaction commitments are required")?;
+    if slate.sigs.len() != 2 || coms.is_empty() || coms.len() > 8192 {
+        return Err("complete transaction shape exceeds its bounds".into());
+    }
+    let secp = Secp256k1::with_caps(ContextFlag::Commit);
+    let mut seen = BTreeSet::new();
+    let mut positive = Vec::new();
+    let mut negative = Vec::new();
+    for entry in coms {
+        if !seen.insert(entry.c) {
+            return Err("duplicate transaction commitment".into());
+        }
+        match &entry.p {
+            Some(proof) => {
+                if entry.f != 0
+                    || proof.is_empty()
+                    || !crate::bulletproof::bullet_proof_verify(&entry.c, proof)?
+                {
+                    return Err("transaction output proof or features are invalid".into());
+                }
+                positive.push(Commitment(entry.c));
+            }
+            None => {
+                if entry.f > 1 {
+                    return Err("transaction input features are invalid".into());
+                }
+                negative.push(Commitment(entry.c));
+            }
+        }
+    }
+    if positive.is_empty() || negative.is_empty() {
+        return Err("complete inputs and outputs are required".into());
+    }
+    let fee = slate.fee & ((1u64 << 40) - 1);
+    if fee == 0 || slate.fee >> 44 != 0 || slate.feat == 1 {
+        return Err("interactive transaction fee or kernel policy is invalid".into());
+    }
+    positive.push(
+        secp.commit_value(fee)
+            .map_err(|_| "invalid transaction fee commitment")?,
+    );
+    let excess = point_add(&slate.sigs[0].xs, &slate.sigs[1].xs)?;
+    negative.push(Commitment(pubkey_to_commitment(&excess)?));
+    if slate.off != [0; 32] {
+        let offset =
+            SecretKey::from_slice(&secp, &slate.off).map_err(|_| "invalid transaction offset")?;
+        negative.push(
+            secp.commit(0, offset)
+                .map_err(|_| "invalid transaction offset commitment")?,
+        );
+    }
+    if !secp.verify_commit_sum(positive, negative) {
+        return Err("complete transaction commitment balance does not verify".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -521,13 +570,8 @@ mod tests {
         let change_blind = det(51);
         let change_value = 100u64;
         let change_commit = pedersen_commit(change_value, &change_blind).unwrap();
-        let change_proof = bullet_proof_create(
-            change_value,
-            &change_blind,
-            &det(52),
-            &det(53),
-        )
-        .unwrap();
+        let change_proof =
+            bullet_proof_create(change_value, &change_blind, &det(52), &det(53)).unwrap();
 
         let params = BuildTransactionParams {
             s3_slate: s3.slate.clone(),
@@ -558,7 +602,7 @@ mod tests {
         // Verify the input section starts right after the counts:
         // tx_bytes[56] = input features byte
         assert_eq!(tx_bytes[56], 0); // Plain
-        // tx_bytes[57..90] = input commitment (33 bytes)
+                                     // tx_bytes[57..90] = input commitment (33 bytes)
         assert_eq!(&tx_bytes[57..90], &sender_input_commit);
 
         // The kernel's signature is the last 64 bytes of the TX.
@@ -569,7 +613,11 @@ mod tests {
         //   32 (offset) + 24 (counts) + 34 (input) + 2*(34 + 8 + bp_size)
         //   + (1 + 8 for plain features) + 33 (excess) + 64 (sig)
         // Bullet proofs are ~676 bytes typically.
-        assert!(tx_bytes.len() > 1000, "expected substantial TX bytes, got {}", tx_bytes.len());
+        assert!(
+            tx_bytes.len() > 1000,
+            "expected substantial TX bytes, got {}",
+            tx_bytes.len()
+        );
 
         // Verify the JSON shape matches what grin_core::Transaction
         // serde would produce. Print + assert key fields so a curl at

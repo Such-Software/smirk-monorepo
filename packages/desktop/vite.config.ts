@@ -1,3 +1,4 @@
+import { nativeSwapProductPlugin } from '../extension/native-swap-product-plugin';
 import { defineConfig } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { resolve } from 'path';
@@ -295,7 +296,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [copyAssetsForDesktop()],
+  plugins: [nativeSwapProductPlugin(), copyAssetsForDesktop()],
   esbuild: {
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -304,8 +305,10 @@ export default defineConfig({
   // the popup's source entry so Vite picks it up via workspace
   // resolution.
   resolve: {
-    alias: {
-      '@smirk/extension/popup': resolve(__dirname, '../extension/src/popup/index.tsx'),
-    },
+    alias: [
+      { find: '@smirk/extension/popup', replacement: resolve(__dirname, '../extension/src/popup/index.tsx') },
+      { find: /^@smirk\/internal\/ready-backup-file-platform$/, replacement: resolve(__dirname, 'src/native-ready-backup-file-platform.ts') },
+      { find: /^@smirk\/internal\/native-first-leader-platform$/, replacement: resolve(__dirname, 'src/native-first-leader-platform.ts') },
+    ],
   },
 });

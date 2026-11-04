@@ -134,7 +134,7 @@ pub struct ParticipantDataV4 {
 
     /// Public partial signature, 64-byte compact form. None until the
     /// participant has signed.
-    #[serde(with = "option_hex_serde_64", default)]
+    #[serde(with = "option_aggsig_serde", default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<[u8; 64]>,
 }
@@ -248,7 +248,8 @@ mod string_or_u64 {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
         let raw = String::deserialize(d)?;
-        raw.parse().map_err(|_| de::Error::custom("invalid u64 string"))
+        raw.parse()
+            .map_err(|_| de::Error::custom("invalid u64 string"))
     }
 }
 
@@ -264,7 +265,10 @@ pub(crate) mod hex_serde {
         let raw = String::deserialize(d)?;
         let bytes = hex::decode(&raw).map_err(|e| de::Error::custom(format!("hex: {e}")))?;
         if bytes.len() != 32 {
-            return Err(de::Error::custom(format!("expected 32 bytes, got {}", bytes.len())));
+            return Err(de::Error::custom(format!(
+                "expected 32 bytes, got {}",
+                bytes.len()
+            )));
         }
         let mut out = [0u8; 32];
         out.copy_from_slice(&bytes);
@@ -287,7 +291,10 @@ pub(crate) mod hex_serde_33 {
         let raw = String::deserialize(d)?;
         let bytes = hex::decode(&raw).map_err(|e| de::Error::custom(format!("hex: {e}")))?;
         if bytes.len() != 33 {
-            return Err(de::Error::custom(format!("expected 33 bytes, got {}", bytes.len())));
+            return Err(de::Error::custom(format!(
+                "expected 33 bytes, got {}",
+                bytes.len()
+            )));
         }
         let mut out = [0u8; 33];
         out.copy_from_slice(&bytes);
@@ -312,7 +319,10 @@ mod option_hex_serde_64 {
             Some(s) => {
                 let bytes = hex::decode(&s).map_err(|e| de::Error::custom(format!("hex: {e}")))?;
                 if bytes.len() != 64 {
-                    return Err(de::Error::custom(format!("expected 64 bytes, got {}", bytes.len())));
+                    return Err(de::Error::custom(format!(
+                        "expected 64 bytes, got {}",
+                        bytes.len()
+                    )));
                 }
                 let mut out = [0u8; 64];
                 out.copy_from_slice(&bytes);
@@ -336,7 +346,9 @@ mod option_hex_serde_vec {
         let raw: Option<String> = Option::deserialize(d)?;
         match raw {
             None => Ok(None),
-            Some(s) => Ok(Some(hex::decode(&s).map_err(|e| de::Error::custom(format!("hex: {e}")))?)),
+            Some(s) => Ok(Some(
+                hex::decode(&s).map_err(|e| de::Error::custom(format!("hex: {e}")))?,
+            )),
         }
     }
 }
@@ -473,8 +485,14 @@ mod tests {
             feat_args: None,
         })
         .unwrap();
-        assert!(json.contains(r#""ver":"4:2""#), "expected '4:2' format, got: {json}");
-        assert!(json.contains(r#""sta":"S1""#), "expected sta:S1, got: {json}");
+        assert!(
+            json.contains(r#""ver":"4:2""#),
+            "expected '4:2' format, got: {json}"
+        );
+        assert!(
+            json.contains(r#""sta":"S1""#),
+            "expected sta:S1, got: {json}"
+        );
     }
 
     #[test]
@@ -499,7 +517,10 @@ mod tests {
         let mut slate = parse_slate_v4(FIXTURE_I2).unwrap();
         slate.fee = 12345;
         let json = serialize_slate_v4(&slate).unwrap();
-        assert!(json.contains(r#""fee":"12345""#), "expected fee as string, got: {json}");
+        assert!(
+            json.contains(r#""fee":"12345""#),
+            "expected fee as string, got: {json}"
+        );
     }
 
     #[test]
@@ -509,8 +530,50 @@ mod tests {
         slate.feat = 0;
         slate.ttl = 0;
         let json = serialize_slate_v4(&slate).unwrap();
-        assert!(!json.contains("\"amt\""), "amt should be omitted when 0: {json}");
-        assert!(!json.contains("\"feat\""), "feat should be omitted when 0: {json}");
-        assert!(!json.contains("\"ttl\""), "ttl should be omitted when 0: {json}");
+        assert!(
+            !json.contains("\"amt\""),
+            "amt should be omitted when 0: {json}"
+        );
+        assert!(
+            !json.contains("\"feat\""),
+            "feat should be omitted when 0: {json}"
+        );
+        assert!(
+            !json.contains("\"ttl\""),
+            "ttl should be omitted when 0: {json}"
+        );
+    }
+}
+
+/// Reference slate JSON uses compact ECDSA serialization of aggsig's raw
+/// signature container. Compact binary continues to carry raw bytes.
+mod option_aggsig_serde {
+    use secp256k1zkp::{ContextFlag, Secp256k1, Signature};
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(
+        value: &Option<[u8; 64]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            None => serializer.serialize_none(),
+            Some(raw) => {
+                let secp = Secp256k1::with_caps(ContextFlag::None);
+                let signature = Signature::from_raw_data(raw).map_err(serde::ser::Error::custom)?;
+                serializer.serialize_some(&hex::encode(signature.serialize_compact(&secp)))
+            }
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<[u8; 64]>, D::Error> {
+        Option::<String>::deserialize(deserializer)?
+            .map(|text| {
+                let bytes = hex::decode(text).map_err(serde::de::Error::custom)?;
+                let secp = Secp256k1::with_caps(ContextFlag::None);
+                Signature::from_compact(&secp, &bytes)
+                    .map(|signature| signature.to_raw_data())
+                    .map_err(serde::de::Error::custom)
+            })
+            .transpose()
     }
 }

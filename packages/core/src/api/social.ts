@@ -3,7 +3,7 @@
  */
 
 import type { AssetType } from '../types';
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 
 // ============================================================================
 // Types
@@ -192,10 +192,11 @@ export interface SocialMethods {
   lookupSocial(
     platform: string,
     username: string,
+    options?: BoundedReadOptions,
   ): Promise<ApiResponse<SocialLookupResponse>>;
 
   /** Look up a Smirk-registered username (no platform). */
-  lookupSmirkName(username: string): Promise<ApiResponse<SocialLookupResponse>>;
+  lookupSmirkName(username: string, options?: BoundedReadOptions): Promise<ApiResponse<SocialLookupResponse>>;
 
   /**
    * Reserve / update the current user's Smirk handle. Backend
@@ -248,6 +249,7 @@ export interface SocialMethods {
    */
   createSocialTip(
     request: CreateSocialTipRequest,
+    options?: BoundedReadOptions,
   ): Promise<ApiResponse<CreateSocialTipResponse>>;
 
   /**
@@ -263,6 +265,7 @@ export interface SocialMethods {
   attachSocialTipFunding(
     tipId: string,
     fundingTxid: string,
+    options?: BoundedReadOptions,
   ): Promise<ApiResponse<CreateSocialTipResponse>>;
 
   /**
@@ -338,7 +341,7 @@ export interface SocialMethods {
 
 export function createSocialMethods(client: ApiClient): SocialMethods {
   return {
-    async lookupSocial(platform, username) {
+    async lookupSocial(platform, username, options) {
       // Namespaced smirk-backend-core does NOT serve `/socials/*` (no third-party
       // platform account mapping), so a platform-scoped lookup is a guaranteed 404
       // there. Degrade cleanly to a clear error instead: the tip-send caller
@@ -347,14 +350,20 @@ export function createSocialMethods(client: ApiClient): SocialMethods {
       if (client.getWalletApiStyle() === 'namespaced') {
         return { error: 'Social platform lookups are not available on this backend.' };
       }
+      if (options) return client.request<SocialLookupResponse>(
+        `/socials/lookup?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}`,
+        { method: 'GET', boundedRead: options },
+      );
       return client.retryableRequest<SocialLookupResponse>(
         `/socials/lookup?platform=${encodeURIComponent(platform)}&username=${encodeURIComponent(username)}`,
         { method: 'GET' },
       );
     },
 
-    async lookupSmirkName(username) {
+    async lookupSmirkName(username, options) {
       const cleanUsername = username.startsWith('@') ? username.slice(1) : username;
+      if (options) return client.request<SocialLookupResponse>(`/users/by-username/${encodeURIComponent(cleanUsername)}`,
+        { method: 'GET', boundedRead: options });
       return client.retryableRequest<SocialLookupResponse>(
         `/users/by-username/${encodeURIComponent(cleanUsername)}`,
         { method: 'GET' },
@@ -397,7 +406,7 @@ export function createSocialMethods(client: ApiClient): SocialMethods {
       });
     },
 
-    async createSocialTip(req) {
+    async createSocialTip(req, options) {
       // POST, no retry. Could create duplicate tips for the legacy
       // single-call path. For the v0.3 draft path, the create POST is
       // idempotent at the wallet level (the sender's tip private key
@@ -406,11 +415,15 @@ export function createSocialMethods(client: ApiClient): SocialMethods {
       // a duplicate draft is wasted DB space, not a fund-loss risk.
       return client.request<CreateSocialTipResponse>('/tips/social', {
         method: 'POST',
+        ...(options ? { boundedRead: options } : {}),
         body: JSON.stringify(req),
       });
     },
 
-    async attachSocialTipFunding(tipId, fundingTxid) {
+    async attachSocialTipFunding(tipId, fundingTxid, options) {
+      if (options) return client.request<CreateSocialTipResponse>(`/tips/social/${tipId}/attach-funding`, {
+        method: 'POST', body: JSON.stringify({ funding_txid: fundingTxid }), boundedRead: options,
+      });
       // Retryable: backend dedupes on (tip_id, funding_txid); same
       // pair is a no-op. Retrying a flaky network is exactly what we
       // want here because the sender already broadcast on-chain and

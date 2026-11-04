@@ -1,7 +1,7 @@
 import { generateMnemonicPhrase } from '../hd';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WalletKeystore, hasCompleteSigningMaterial, restoreUnlockedFromCache } from '../keystore';
+import { WalletKeystore, WalletLockedError, hasCompleteSigningMaterial, restoreUnlockedFromCache } from '../keystore';
 import { InMemoryStorage } from '../state/platform';
 
 // Runtime-only wallet material; no recovery phrase is checked in.
@@ -87,6 +87,39 @@ test('operation password verification preserves the exact session and grace dead
   await assert.rejects(() => keystore.verifyPassword('wrong-test-password', wallet));
   assert.ok(keystore.getUnlocked() === wallet);
   assert.equal(wallet.sessionExpiresAtMs, expiry);
+});
+
+test('explicit lock during follower marker read prevents password unlock admission', async () => {
+  class GatedMarkerStorage extends InMemoryStorage {
+    gate: Promise<void> | null = null;
+    entered: (() => void) | undefined;
+    reads = 0;
+    override async readPresence(key: string) {
+      if (this.gate) { this.entered?.(); await this.gate; }
+      return super.readPresence(key);
+    }
+    override async get<T>(key: string): Promise<T | null> {
+      this.reads++;
+      return super.get<T>(key);
+    }
+  }
+  const storage = new GatedMarkerStorage();
+  const { keystore } = await fixture(storage);
+  await keystore.lock();
+  let release!: () => void;
+  const entered = new Promise<void>(resolve => { storage.entered = resolve; });
+  storage.gate = new Promise<void>(resolve => { release = resolve; });
+  const reads = storage.reads;
+  const rejected = assert.rejects(keystore.unlock(PASSWORD), WalletLockedError);
+  try {
+    await entered;
+    await keystore.lock();
+  } finally { release(); }
+  await rejected;
+  assert.equal(storage.reads, reads, 'revoked admission stops before reading encrypted wallet material');
+  assert.throws(() => keystore.getUnlocked());
+  storage.gate = null;
+  assert.equal((await keystore.getState()).kind, 'locked');
 });
 
 test('an operation approval cannot cross a lock and subsequent unlock', async () => {

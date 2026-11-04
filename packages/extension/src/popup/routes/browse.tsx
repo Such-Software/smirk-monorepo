@@ -1,5 +1,5 @@
 import { Fragment } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type WalletState } from '@smirk/core';
 import {
   BrowserShell,
@@ -80,30 +80,8 @@ export function BrowseTab({
 
   useEffect(() => queue.subscribe(setPending), [queue]);
 
-  // Hide the embedded WebviewWindow while an approval is pending.
-  // The embedded webview is a separate top-level OS window stacked
-  // over the wallet's frame slot; a React `position: fixed` modal
-  // would render in the wallet popup BENEATH that window, invisible
-  // to the user. `controller.hideFrame()` calls `embedded.hide()` on
-  // the Rust side; when the user resolves the approval, we nudge a
-  // resize event so `BrowserShell`'s `ResizeObserver` re-pushes the
-  // frame rect to Rust, which restores the embedded webview to its
-  // previous position via the apply_rect → show() path.
-  const hadPendingRef = useRef(false);
-  useEffect(() => {
-    if (pending) {
-      void controller.hideFrame();
-      hadPendingRef.current = true;
-    } else if (hadPendingRef.current) {
-      hadPendingRef.current = false;
-      // BrowserShell's `useFrameRect` listens for window resize and
-      // re-measures + re-pushes. Fire it once after the React tree
-      // settles so the resize handler reads the post-modal layout.
-      requestAnimationFrame(() => {
-        window.dispatchEvent(new Event('resize'));
-      });
-    }
-  }, [pending, controller]);
+  // BrowserShell suspends native placement while approval UI is visible.
+  // Resizes and page-load completion cannot raise the page over the wallet.
 
   useEffect(() => {
     // Desktop uses a LIVE provider that reads `walletStateRef`
@@ -237,7 +215,7 @@ export function BrowseTab({
           Loading browser…
         </div>
       ) : (
-        <BrowserShell controller={controller} slotContent={slotContent} />
+        <BrowserShell controller={controller} slotContent={slotContent} frameVisible={!pending} />
       )}
       {pending && (
         <div

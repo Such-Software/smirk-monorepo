@@ -1,11 +1,12 @@
 # Smirk documentation
 
-> Status: stable · Updated 2026-10-10 · Applies to: Smirk v0.3 client source
+> Status: stable · Updated 2026-10-17 · Applies to: Smirk v0.3 client source
 
 ## Build and release
 
 - [Build clients and collect source-bound candidates](BUILD.md)
 - [Run unit, interoperability and release integration checks](TESTING.md)
+- [BasicSwap browser suite and native-swap release qualification](../packages/e2e/README.md#basicswap-native-swaps-v032-qualification)
 - [Package and submit the extension](../packages/extension/RELEASE.md)
 - [Desktop release requirements](../packages/desktop/RELEASE.md)
 - [Store copy and disclosures](../packages/extension/store/LISTING.md)
@@ -16,6 +17,7 @@
 - [Integrate a dapp](DAPP_INTEGRATION.md) and [API package reference](../packages/dapp-api/README.md)
 - [Interaction and copy principles](UI_DESIGN.md)
 - [Proposed P2P swap interaction and recovery](P2P_SWAPS.md)
+- [Native swap settlement milestones and qualification](SWAP_SETTLEMENT.md)
 - [Accessibility requirements](ACCESSIBILITY.md)
 - [Privacy and light-wallet data boundaries](../PRIVACY.md)
 
@@ -40,7 +42,7 @@
 | Nostr identities, Feed, encrypted messages and app crypto | [Core package](../packages/core/README.md) and [dapp integration](DAPP_INTEGRATION.md) | core Nostr/messaging; extension routes |
 | Per-origin website permissions | [Dapp API](../packages/dapp-api/README.md) | shared handler and platform approval executors |
 | Provider swaps | [Swap package](../packages/swap/README.md) | Provider adapters and native desktop transport |
-| Proposed P2P swaps | [Interaction and recovery](P2P_SWAPS.md), [protocol scope](swap-core.md) | Disabled offline `swap-core` prototype; wallet integration pending |
+| Proposed P2P swaps | [Interaction and recovery](P2P_SWAPS.md), [protocol scope](swap-core.md) | Disabled `swap-core` and browser transport experiments; wallet settlement pending |
 | Themes and asset visibility | [UI principles](UI_DESIGN.md) | shared theme/asset registries |
 
 The backend runtime belongs to the separate `smirk-backend-core` repository.

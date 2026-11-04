@@ -2,7 +2,7 @@ use super::{hex_array, Error, Result, WireMessage, MAX_EVENT_BYTES, MAX_OFFER_SE
 use base64::{engine::general_purpose::STANDARD, Engine};
 use cbc::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
-use k256::{ecdsa, elliptic_curve::sec1::ToEncodedPoint, schnorr, PublicKey, SecretKey};
+use k256::{ecdsa, elliptic_curve::sec1::ToSec1Point, schnorr, PublicKey, SecretKey};
 use ripemd::Ripemd160;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
@@ -19,10 +19,29 @@ pub(super) struct Event {
     pub(super) sig: String,
 }
 
+// Private metadata shared by disjoint decoders, never formatted or serialized.
+pub(super) struct Authenticated<T> {
+    pub(super) metadata: EnvelopeMetadata,
+    pub(super) payload: T,
+}
+#[derive(Clone, Copy)]
+pub(super) struct EnvelopeMetadata {
+    #[allow(dead_code)] // Retained authenticated provenance for the closed follower feature.
+    pub(super) event_id: [u8; 32],
+    pub(super) id: [u8; 28],
+    pub(super) sent: u64,
+    pub(super) expires: u64,
+    pub(super) sender: [u8; 33],
+    pub(super) recipient: [u8; 33],
+    pub(super) route_signer: [u8; 32],
+}
+
 /// An authenticated payload, not evidence of funds or a safe swap protocol.
 /// The Nostr author and SMSG sender are independent identities.
 #[derive(Debug)]
 pub struct ReceivedMessage {
+    #[allow(dead_code)] // Retained authenticated provenance for the closed follower feature.
+    pub(crate) event_id: [u8; 32],
     pub(crate) id: [u8; 28],
     pub(crate) sent: u64,
     pub(crate) expires: u64,
@@ -68,7 +87,7 @@ pub(crate) fn recover(hash: &[u8; 32], signature: &[u8]) -> Result<[u8; 33]> {
         .map_err(|_| Error("invalid ECDSA signature"))?;
     let key = ecdsa::VerifyingKey::recover_from_prehash(hash, &sig, id)
         .map_err(|_| Error("sender signature recovery failed"))?;
-    key.to_encoded_point(true)
+    key.to_sec1_point(true)
         .as_bytes()
         .try_into()
         .map_err(|_| Error("invalid sender key"))
@@ -77,7 +96,7 @@ pub(crate) fn recover(hash: &[u8; 32], signature: &[u8]) -> Result<[u8; 33]> {
 pub(super) fn encryption_keys(public: &PublicKey, secret: &SecretKey) -> Zeroizing<[u8; 64]> {
     // libsecp256k1's ECDH default hashes the compressed shared point, including parity.
     let shared = (public.to_projective() * secret.to_nonzero_scalar().as_ref()).to_affine();
-    let encoded = Zeroizing::new(shared.to_encoded_point(true).as_bytes().to_vec());
+    let encoded = Zeroizing::new(shared.to_sec1_point(true).as_bytes().to_vec());
     let shared_hash = Zeroizing::new(<[u8; 32]>::from(Sha256::digest(encoded.as_slice())));
     Zeroizing::new(<[u8; 64]>::from(Sha512::digest(shared_hash.as_slice())))
 }
@@ -99,6 +118,87 @@ pub(super) fn event_digest(event: &Event) -> Result<[u8; 32]> {
 /// `recipient` is a dedicated messaging key. No wallet or social key is derived.
 /// No network, clock, persistent state or replay cache is accessed here.
 pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedMessage> {
+    let authenticated = receive_with(json, recipient, now, WireMessage::decode)?;
+    let metadata = authenticated.metadata;
+    Ok(ReceivedMessage {
+        event_id: metadata.event_id,
+        id: metadata.id,
+        sent: metadata.sent,
+        expires: metadata.expires,
+        sender: metadata.sender,
+        recipient: metadata.recipient,
+        route_signer: metadata.route_signer,
+        message: authenticated.payload,
+    })
+}
+
+pub(super) fn receive_with<T>(
+    json: &[u8],
+    recipient: &SecretKey,
+    now: u64,
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Authenticated<T>> {
+    let outer = checked_outer(json, now)?;
+    let data = &outer.data;
+    let ciphertext = &data[108..];
+    let ephemeral =
+        PublicKey::from_sec1_bytes(&data[39..72]).map_err(|_| Error("invalid ephemeral key"))?;
+    let keys = encryption_keys(&ephemeral, recipient);
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&keys[32..]).map_err(|_| Error("invalid MAC key"))?;
+    mac.update(&data[11..19]);
+    mac.update(&data[23..39]);
+    mac.update(ciphertext);
+    mac.verify_slice(&data[72..104])
+        .map_err(|_| Error("SMSG authentication failed"))?;
+    let mut buffer = Zeroizing::new(ciphertext.to_vec());
+    let plaintext = cbc::Decryptor::<aes::Aes256>::new_from_slices(&keys[..32], &data[23..39])
+        .map_err(|_| Error("invalid encryption parameters"))?
+        .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+        .map_err(|_| Error("invalid ciphertext padding"))?;
+    if plaintext.len() < 91 || plaintext[..2] != [249, 0] {
+        return Err(Error("unsupported or truncated SMSG payload format"));
+    }
+    let payload = &plaintext[91..];
+    let declared = u32::from_le_bytes(plaintext[87..91].try_into().expect("fixed payload header"));
+    if usize::try_from(declared).ok() != Some(payload.len()) {
+        return Err(Error("payload length mismatch"));
+    }
+    let sender = recover(&sha256d(payload), &plaintext[22..87])?;
+    if hash160(&sender).as_slice() != &plaintext[2..22] {
+        return Err(Error("sender key hash mismatch"));
+    }
+    Ok(Authenticated {
+        metadata: EnvelopeMetadata {
+            event_id: outer.event_id,
+            id: outer.id,
+            sent: outer.sent,
+            expires: outer.expires,
+            sender,
+            route_signer: outer.route_signer,
+            recipient: recipient
+                .public_key()
+                .to_sec1_point(true)
+                .as_bytes()
+                .try_into()
+                .expect("compressed key"),
+        },
+        payload: decode(payload)?,
+    })
+}
+
+/// Public outer/header metadata only; this does not authenticate decrypted payloads.
+pub(super) struct CheckedOuter {
+    pub(super) event_id: [u8; 32],
+    pub(super) id: [u8; 28],
+    pub(super) sent: u64,
+    pub(super) expires: u64,
+    #[cfg(feature = "basicswap-native-refund")]
+    pub(super) created_at: u64,
+    pub(super) route_signer: [u8; 32],
+    data: Vec<u8>,
+}
+pub(super) fn checked_outer(json: &[u8], now: u64) -> Result<CheckedOuter> {
     if json.len() > MAX_EVENT_BYTES {
         return Err(Error("event exceeds size limit"));
     }
@@ -138,7 +238,7 @@ pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedM
     }
     let route_signer = hex_array(&event.pubkey)?;
     let key =
-        schnorr::VerifyingKey::from_bytes(&route_signer).map_err(|_| Error("invalid event key"))?;
+        schnorr::VerifyingKey::from_bytes((&route_signer).into()).map_err(|_| Error("invalid event key"))?;
     let signature_bytes = hex_array::<64>(&event.sig)?;
     let signature = schnorr::Signature::try_from(signature_bytes.as_slice())
         .map_err(|_| Error("invalid event signature"))?;
@@ -173,48 +273,11 @@ pub fn receive(json: &[u8], recipient: &SecretKey, now: u64) -> Result<ReceivedM
     if usize::try_from(declared_len).ok() != Some(ciphertext.len()) || ciphertext.len() % 16 != 0 {
         return Err(Error("invalid ciphertext length"));
     }
-    let ephemeral =
-        PublicKey::from_sec1_bytes(&data[39..72]).map_err(|_| Error("invalid ephemeral key"))?;
-    let keys = encryption_keys(&ephemeral, recipient);
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(&keys[32..]).map_err(|_| Error("invalid MAC key"))?;
-    mac.update(&data[11..19]);
-    mac.update(&data[23..39]);
-    mac.update(ciphertext);
-    mac.verify_slice(&data[72..104])
-        .map_err(|_| Error("SMSG authentication failed"))?;
-    let mut buffer = Zeroizing::new(ciphertext.to_vec());
-    let plaintext = cbc::Decryptor::<aes::Aes256>::new_from_slices(&keys[..32], &data[23..39])
-        .map_err(|_| Error("invalid encryption parameters"))?
-        .decrypt_padded_mut::<Pkcs7>(&mut buffer)
-        .map_err(|_| Error("invalid ciphertext padding"))?;
-    if plaintext.len() < 91 || plaintext[..2] != [249, 0] {
-        return Err(Error("unsupported or truncated SMSG payload format"));
-    }
-    let payload = &plaintext[91..];
-    let declared = u32::from_le_bytes(plaintext[87..91].try_into().expect("fixed payload header"));
-    if usize::try_from(declared).ok() != Some(payload.len()) {
-        return Err(Error("payload length mismatch"));
-    }
-    let sender = recover(&sha256d(payload), &plaintext[22..87])?;
-    if hash160(&sender).as_slice() != &plaintext[2..22] {
-        return Err(Error("sender key hash mismatch"));
-    }
     let mut id = [0; 28];
     id[..8].copy_from_slice(&sent.to_be_bytes());
     id[8..].copy_from_slice(&Ripemd160::digest(&data[8..]));
-    Ok(ReceivedMessage {
-        id,
-        sent,
-        expires,
-        sender,
-        route_signer,
-        recipient: recipient
-            .public_key()
-            .to_encoded_point(true)
-            .as_bytes()
-            .try_into()
-            .expect("compressed key"),
-        message: WireMessage::decode(payload)?,
-    })
+    Ok(CheckedOuter { event_id: digest, id, sent, expires,
+        #[cfg(feature = "basicswap-native-refund")]
+        created_at: event.created_at,
+        route_signer, data })
 }

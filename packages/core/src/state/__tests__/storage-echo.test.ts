@@ -1,21 +1,11 @@
 /**
- * SessionStateStore over storage that behaves like chrome.storage.local.
- *
- * Probed in Chromium on 2026-10-11 from an extension page: a write is applied
- * in order and announced to every page, the writing page included, BEFORE the
- * write's promise settles; a read is answered in order with the writes; and a
- * read returns objects with their keys sorted. So a read issued from the
- * announcement of write N answers with N after write N+1 has been issued.
- *
- * The store used to adopt that answer as another window's change. In the
- * live v0.3.1 run (THORChain BTC to LTC, 2026-10-10) the Swap tab's "Open
- * Send" wrote the swap wizard's status step, the Send draft and the route
- * back to back; the stale echo of the first write came back into the cache
- * before the route was written on top of it, and Send opened on its coin
- * chooser with the deposit gone.
+ * Chrome-like writes announce before acknowledgement; reads retain the value
+ * they observed and sort object keys. The protected-write fixture is scoped
+ * per test, while the optional outer update lock remains disabled.
  */
 
 import { test } from 'node:test';
+import { protectedWriteLocks } from './protected-write-locks';
 import assert from 'node:assert/strict';
 import { SessionStateStore, canonicalJson, withoutWriteStamp, type SessionState } from '../session-state';
 import type { PlatformStorage } from '../platform';
@@ -97,9 +87,10 @@ test('the double reproduces the probed order: the announcement comes before the 
   assert.deepEqual(Object.keys((await storage.get<Record<string, number>>('k'))!), ['a', 'b']);
 });
 
-test('Open Send: the Send draft written between two other writes is still there afterwards', async () => {
+test('Open Send: the Send draft written between two other writes is still there afterwards', async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const store = new SessionStateStore(storage, 'k');
+  const store = new SessionStateStore(storage, 'k', null);
   const notified: SessionState[] = [];
   store.subscribe((s) => notified.push(s));
   await store.update((s) => {
@@ -132,9 +123,10 @@ test('Open Send: the Send draft written between two other writes is still there 
   store.destroy();
 });
 
-test('a run of updates leaves cache and storage equal, and every update applied', async () => {
+test('a run of updates leaves cache and storage equal, and every update applied', async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const store = new SessionStateStore(storage, 'k');
+  const store = new SessionStateStore(storage, 'k', null);
   for (let i = 0; i < 20; i++) {
     await store.update((s) => {
       s.scroll[`screen-${i}`] = i;
@@ -147,10 +139,11 @@ test('a run of updates leaves cache and storage equal, and every update applied'
   store.destroy();
 });
 
-test("another window's write is still adopted and shown", async () => {
+test("another window's write is still adopted and shown", async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const popup = new SessionStateStore(storage, 'k');
-  const popout = new SessionStateStore(storage, 'k');
+  const popup = new SessionStateStore(storage, 'k', null);
+  const popout = new SessionStateStore(storage, 'k', null);
   await popup.load();
   const notified: SessionState[] = [];
   popup.subscribe((s) => notified.push(s));
@@ -164,10 +157,11 @@ test("another window's write is still adopted and shown", async () => {
   popout.destroy();
 });
 
-test("another window's write read while this window's writes land does not replace the newer state", async () => {
+test("another window's write read while this window's writes land does not replace the newer state", async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const popup = new SessionStateStore(storage, 'k');
-  const popout = new SessionStateStore(storage, 'k');
+  const popup = new SessionStateStore(storage, 'k', null);
+  const popout = new SessionStateStore(storage, 'k', null);
   await popup.load();
   await popout.load();
   // The pop-out writes right behind the popup's first write; the popup's
@@ -196,15 +190,16 @@ test("another window's write read while this window's writes land does not repla
 // alone ignored it, kept the in-between value, and wrote that back on the next
 // update. Review of #47, 2026-10-11.
 
-test('auto-lock set back to "every time" in another window is adopted, though it equals an earlier write here', async () => {
+test('auto-lock set back to "every time" in another window is adopted, though it equals an earlier write here', async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const tab = new SessionStateStore(storage, 'k');
+  const tab = new SessionStateStore(storage, 'k', null);
   // The wallet tab opens Settings with auto-lock at "every time" (0).
   await tab.update((s) => {
     s.route = { current: 'settings' };
   });
   await settled();
-  const popout = new SessionStateStore(storage, 'k');
+  const popout = new SessionStateStore(storage, 'k', null);
   await popout.load();
   const shown: number[] = [];
   tab.subscribe((s) => shown.push(s.ui.autoLockMinutes));
@@ -234,16 +229,17 @@ test('auto-lock set back to "every time" in another window is adopted, though it
   popout.destroy();
 });
 
-test('a Send recipient and a balance mask put back in another window stay put back', async () => {
+test('a Send recipient and a balance mask put back in another window stay put back', async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const tab = new SessionStateStore(storage, 'k');
+  const tab = new SessionStateStore(storage, 'k', null);
   await tab.update((s) => {
     s.route = { current: 'home/send' };
     s.ui.balanceHidden = true;
     s.wizards.send = { step: 1, startedAt: 1, fields: { fromAssetId: 'btc', toAddress: 'addr-intended' } };
   });
   await settled();
-  const popout = new SessionStateStore(storage, 'k');
+  const popout = new SessionStateStore(storage, 'k', null);
   await popout.load();
 
   // The pop-out pastes another address and reveals balances, then undoes both.
@@ -272,14 +268,15 @@ test('a Send recipient and a balance mask put back in another window stay put ba
   popout.destroy();
 });
 
-test("an update that changes nothing does not write this window's state over another window's change", async () => {
+test("an update that changes nothing does not write this window's state over another window's change", async (t) => {
+  protectedWriteLocks(t);
   const storage = new ChromeLikeStorage();
-  const tab = new SessionStateStore(storage, 'k');
+  const tab = new SessionStateStore(storage, 'k', null);
   await tab.update((s) => {
     s.ui.autoLockMinutes = 60;
   });
   await settled();
-  const popout = new SessionStateStore(storage, 'k');
+  const popout = new SessionStateStore(storage, 'k', null);
   await popout.load();
 
   // The pop-out chooses "every time". The tab has been told but has not read
@@ -297,10 +294,11 @@ test("an update that changes nothing does not write this window's state over ano
   popout.destroy();
 });
 
-test("a stored state carrying this window's stamp but other content is adopted", async () => {
+test("a stored state carrying this window's stamp but other content is adopted", async (t) => {
+  protectedWriteLocks(t);
   // A harness that writes storage directly spreads what it read, stamp included.
   const storage = new ChromeLikeStorage();
-  const tab = new SessionStateStore(storage, 'k');
+  const tab = new SessionStateStore(storage, 'k', null);
   await tab.update((s) => {
     s.route = { current: 'settings' };
   });

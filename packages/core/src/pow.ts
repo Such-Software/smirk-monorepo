@@ -214,7 +214,7 @@ const RESTORE_POW_SEP = 0x1f;
 /** Target block rates, mirroring the backend's `blocks_per_day`. */
 const BLOCKS_PER_DAY: Record<string, number> = {
   xmr: 720, // ~120s
-  wow: 720, // ~120s
+  wow: 288, // ~300s
   grin: 1440, // ~60s
   btc: 144, // ~600s
   ltc: 576, // ~150s
@@ -222,6 +222,8 @@ const BLOCKS_PER_DAY: Record<string, number> = {
 
 /** Pricing knobs from `GET /capabilities` → `restore`. */
 export interface RestorePowPolicy {
+  planning?: { version: 1; deferred_import: true; date_selection: false };
+  policy?: 'existing-only' | 'create-only' | 'bounded' | 'unlimited';
   pow_free_days?: number | undefined;
   pow_days_per_bit?: number | undefined;
   pow_max_bits?: number | undefined;

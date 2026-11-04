@@ -1,0 +1,186 @@
+/** Selected-offer taker flow. Relay input never authorizes a protocol or funding transition. */
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
+import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
+import type { NativeMakerCachedFrame } from './native-maker-coordinator';
+import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
+import type { OwnedInitialActiveFollowerHandle, NativeFollowerFrame, NativeFollowerEconomicResult, NativeFollowerLtcRequest } from './protocol-owner';
+
+export type NativeFollowerPublication = 'connect' | 'bid' | 'msg3';
+export type NativeFollowerPhase = 'selected' | 'connect-prepared' | 'awaiting-ack' | 'ack-accepted' | 'bid-prepared'
+  | 'awaiting-accept' | 'msg3-prepared' | 'awaiting-msg4' | 'lock-retained' | 'recovery-ready'
+  | 'deposit-signed' | 'deposit-submitted' | 'deposit-unknown' | 'deposit-observed' | 'claim-ready'
+  | 'swipe-ready' | 'sweep-prepared' | 'sweep-signed' | 'claim-submitted' | 'recovery-submitted' | 'closed';
+export interface NativeFollowerIo {
+  readonly signal:AbortSignal; readonly relays:readonly string[]; readonly offerEventId:string;
+  assertCurrent():number;
+  publish(frames:readonly NativeMakerCachedFrame[]):Promise<readonly NativeMakerRelayDelivery[]>;
+  listen(receive:(wire:Uint8Array)=>void):NativeMakerRelayListener;
+  readLtc(request:NativeFollowerLtcRequest):Promise<string>;
+  subscribeForegroundSuspension(listener:()=>void):()=>void;
+  suspendForeground():Promise<void>;
+  resumeForeground():void;
+  close():Promise<void>;
+}
+export interface NativeFollowerView {
+  readonly phase:NativeFollowerPhase; readonly busy:boolean; readonly listening:boolean; readonly foregroundSuspended:boolean;
+  readonly acks:readonly Readonly<{digest32:string;validUntil:string}>[];
+  readonly accepts:readonly NativeFollowerInboxSummary[];
+  readonly messages:readonly Readonly<{digest32:string;stage:'lock'|'claim'}>[];
+  readonly deliveries:readonly Readonly<{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>[];
+  readonly backupFile:Readonly<{phase:string;platform:'browser'|'desktop'|null}>;
+  readonly backupVersion:'none'|'base'|'signed';
+  readonly signedDeposit:Readonly<{operation32:string;txid32:string|null;feeAtoms:string|null}>|null;
+  readonly depositOutcome:'none'|'submitted'|'unknown';
+  readonly economic:NativeFollowerEconomicResult|null;
+}
+export class NativeFollowerCoordinatorRefusal extends Error {
+  constructor(readonly cause:'owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement'){
+    super(`Native taker refused: ${cause}.`);
+  }
+}
+const refuse=(cause:ConstructorParameters<typeof NativeFollowerCoordinatorRefusal>[0]):never=>{throw new NativeFollowerCoordinatorRefusal(cause);};
+const hash=(wire:Uint8Array)=>bytesToHex(sha256(wire));
+const validDigest=(v:string)=>/^[0-9a-f]{64}$/.test(v);
+const future=(v:string,now:number)=>/^[1-9][0-9]{0,15}$/.test(v)&&Number.isSafeInteger(Number(v))&&Number(v)>now;
+
+export class NativeFollowerCoordinator {
+  readonly #owner:OwnedInitialActiveFollowerHandle; readonly #io:NativeFollowerIo; readonly #inbox:NativeFollowerInbox;
+  readonly #frames=new Map<NativeFollowerPublication,readonly NativeMakerCachedFrame[]>();
+  readonly #acks=new Map<string,{wire:Uint8Array;validUntil:string}>();
+  readonly #messages=new Map<string,{wire:Uint8Array;stage:'lock'|'claim'}>();
+  readonly #deliveries=new Map<string,{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>();
+  readonly #listeners=new Set<(view:NativeFollowerView)=>void>(); readonly #jobs=new Set<Promise<unknown>>();
+  readonly #retirements=new Set<Promise<void>>(); readonly #dispatched=new Set<string>();
+  readonly #queued:Uint8Array[]=[]; readonly #seen=new Set<string>();
+  #phase:NativeFollowerPhase='selected'; #busy=false; #receiving=false; #emitting=false; #suspended=false;
+  #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
+  #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
+  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null;
+  readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
+  constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
+    if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
+    this.#owner=owner;this.#io=io;this.#inbox=new NativeFollowerInbox(owner);if(validDigest(io.offerEventId))this.#seen.add(io.offerEventId);
+    this.#removeForeground=io.subscribeForegroundSuspension(()=>{void this.suspendForeground().catch(()=>{void this.close().catch(()=>{});});});
+    io.signal.addEventListener('abort',this.#abort,{once:true});if(io.signal.aborted)this.#abort();
+  }
+  #check():number {if(this.#closing||this.#io.signal.aborted)return refuse('closed');if(this.#suspended)return refuse('foreground');
+    const now=this.#io.assertCurrent();if(this.#closing||this.#io.signal.aborted||!Number.isSafeInteger(now)||now<0)return refuse('closed');return now;}
+  #require(...phases:NativeFollowerPhase[]):void{this.#check();if(!phases.includes(this.#phase))refuse('phase');}
+  #emit():void{if(this.#emitting)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation does not own outcomes. */}}finally{this.#emitting=false;}}
+  #track<T>(job:Promise<T>):Promise<T>{const retirement=job.then(()=>{},()=>{});this.#jobs.add(retirement);void retirement.then(()=>this.#jobs.delete(retirement));return job;}
+  #run(operation:()=>Promise<void>,producer=true):Promise<void>{
+    this.#check();if(this.#busy||this.#receiving||this.#emitting||this.#acquiring)return Promise.reject(new NativeFollowerCoordinatorRefusal('busy'));this.#busy=true;
+    const pending=Promise.resolve().then(()=>{this.#check();return operation();}).then(()=>{this.#check();}).catch(error=>{
+      if(producer)void this.close().catch(()=>{});throw error;
+    }).finally(()=>{this.#busy=false;this.#drain();this.#emit();}).then(()=>{this.#check();});
+    this.#track(pending);this.#emit();return pending;
+  }
+  view():NativeFollowerView{
+    let file:NativeFollowerView['backupFile']=Object.freeze({phase:this.#closing?'closed':'not-prepared',platform:null});
+    if(!this.#closing)try{const value=this.#owner.recoveryBackupFileView();if(!['preparing','save','reopen','verify','verified','closed','not-prepared'].includes(value.phase)||![null,'browser','desktop'].includes(value.platform))return refuse('operation');file=Object.freeze({...value});}catch{file=Object.freeze({phase:'unknown',platform:null});}
+    return Object.freeze({phase:this.#phase,busy:this.#busy,listening:Boolean(this.#listener),foregroundSuspended:this.#suspended,
+      acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
+      accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
+      deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
+      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic});
+  }
+  subscribe(listener:(view:NativeFollowerView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
+  #remember(stage:NativeFollowerPublication,frames:readonly NativeFollowerFrame[]):void{
+    if(this.#frames.has(stage)||frames.length!==(stage==='bid'?5:1))return refuse('phase');
+    const copies:NativeMakerCachedFrame[]=[];
+    try{for(const frame of frames){const now=this.#check();if(!(frame.wire instanceof Uint8Array)||!frame.wire.length||frame.wire.length>72*1024
+      ||!validDigest(frame.eventId)||!future(frame.expires,now)||!future(frame.validUntil,now))return refuse('bounds');
+      copies.push(Object.freeze({wire:new Uint8Array(frame.wire),eventId:frame.eventId,expires:Number(frame.expires),semanticDeadline:Number(frame.validUntil)}));}
+      this.#frames.set(stage,Object.freeze(copies));
+    }catch(error){for(const frame of copies)frame.wire.fill(0);throw error;}
+  }
+  prepareConnect():Promise<void>{this.#require('selected');return this.#run(async()=>{const frame=await this.#owner.prepareConnectOnce();try{this.#check();this.#remember('connect',[frame]);this.#phase='connect-prepared';}finally{frame.wire.fill(0);}});}
+  acceptAck(digest32:string):Promise<void>{this.#require('awaiting-ack');const selected=this.#acks.get(digest32)??refuse('candidate');
+    return this.#run(async()=>{const checked=this.#owner.inspectAck(selected.wire);if(checked.digest32!==digest32||!future(checked.validUntil,this.#check()))return refuse('candidate');await this.#owner.acceptAckOnce(selected.wire);this.#check();this.#phase='ack-accepted';});}
+  prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
+  verifyAccept(parentId28:string):void{this.#require('awaiting-accept');if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');this.#receiving=true;try{this.#inbox.verify(parentId28);this.#check();}finally{this.#receiving=false;this.#emit();}}
+  prepareMsg3(parentId28:string):Promise<void>{this.#require('awaiting-accept');return this.#run(async()=>{const bundle=this.#inbox.verifiedBundle(parentId28);try{const frame=await this.#owner.prepareRefundOnce(bundle.accept,bundle.splits);try{this.#check();this.#remember('msg3',[frame]);this.#phase='msg3-prepared';}finally{frame.wire.fill(0);}}finally{bundle.accept.fill(0);for(const frame of bundle.splits)frame.fill(0);}});}
+  publish(stage:NativeFollowerPublication):Promise<void>{
+    if(stage==='connect')this.#require('connect-prepared','awaiting-ack');else if(stage==='bid')this.#require('bid-prepared','awaiting-accept');else if(stage==='msg3')this.#require('msg3-prepared','awaiting-msg4');else return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    return this.#run(async()=>{const frames=this.#frames.get(stage)??refuse('phase');for(const frame of frames)if(this.#check()>=Math.min(frame.expires,frame.semanticDeadline))return refuse('bounds');
+      const delivered=await this.#io.publish(frames);this.#check();if(delivered.length!==frames.length||delivered.some((row,i)=>row.eventId!==frames[i]!.eventId||!['submitted','unknown'].includes(row.outcome)))return refuse('operation');
+      for(const row of delivered)this.#deliveries.set(row.eventId,{stage,eventId:row.eventId,outcome:row.outcome});
+      this.#phase=stage==='connect'?'awaiting-ack':stage==='bid'?'awaiting-accept':'awaiting-msg4';
+    },false);
+  }
+  listen():void{
+    this.#check();if(this.#busy||this.#listener||this.#receiving||this.#emitting||this.#acquiring)return refuse('busy');
+    if(!['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(this.#phase))return refuse('phase');
+    this.#acquiring=true;let finish!:()=>void;const acquisition=new Promise<void>(yes=>{finish=yes;});this.#track(acquisition);
+    let listener:NativeMakerRelayListener|undefined;
+    try{listener=this.#io.listen(wire=>this.#receive(wire));const owned=listener;this.#check();this.#listener=owned;
+      const retirement=owned.done.then(()=>owned.close(),()=>owned.close()).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.#emit();}).catch(()=>{this.#cleanupFailed=true;}).finally(finish);
+      this.#retirements.add(retirement);void retirement.finally(()=>this.#retirements.delete(retirement));this.#emit();
+    }catch(error){if(listener)void listener.close().then(finish,()=>{this.#cleanupFailed=true;finish();});else finish();throw error;}
+    finally{this.#acquiring=false;this.#drain();}
+  }
+  async stopListening():Promise<void>{const listener=this.#listener;if(listener)await listener.close();if(this.#listener===listener)this.#listener=undefined;this.#emit();}
+  #drain():void{while(!this.#busy&&!this.#closing&&!this.#suspended&&this.#queued.length){const wire=this.#queued.shift()!;this.#queuedBytes-=wire.length;try{this.#receive(wire);}finally{wire.fill(0);}}}
+  #receive(input:Uint8Array):void{
+    if(this.#closing||this.#suspended||this.#receiving||this.#emitting)return;
+    if(!(input instanceof Uint8Array)||!input.length||input.length>72*1024)return;
+    if(this.#busy||this.#acquiring){if(this.#queued.length<16&&this.#queuedBytes+input.length<=1024*1024){const wire=new Uint8Array(input);this.#queued.push(wire);this.#queuedBytes+=wire.length;}return;}
+    this.#receiving=true;let owned:Uint8Array|undefined,retained=false;
+    try{this.#check();const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(input));if(typeof event.id!=='string'||!validDigest(event.id)||this.#seen.has(event.id))return;
+      if(this.#phase==='awaiting-accept'){this.#inbox.receive(input);this.#check();this.#seen.add(event.id);return;}
+      owned=new Uint8Array(input);const digest32=hash(owned);
+      if(this.#phase==='awaiting-ack'){const ack=this.#owner.inspectAck(owned);this.#check();if(ack.digest32!==digest32||!future(ack.validUntil,this.#check())||hash(owned)!==digest32||this.#acks.has(digest32)||this.#acks.size>=4)return;
+        this.#acks.set(digest32,{wire:owned,validUntil:ack.validUntil});this.#seen.add(event.id);retained=true;
+      }else if(['awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(this.#phase)){
+        // Only the selected author's signed transport reaches here. Native MSG4/MSG5 verification occurs on explicit action.
+        if(this.#messages.has(digest32)||this.#messages.size>=8)return;
+        this.#messages.set(digest32,{wire:owned,stage:this.#phase==='awaiting-msg4'?'lock':'claim'});retained=true;
+      }
+    }catch{try{this.#check();}catch{void this.close().catch(()=>{});}}
+    finally{if(!retained)owned?.fill(0);this.#receiving=false;this.#emit();}
+  }
+  retainLock(digest32:string):Promise<void>{this.#require('awaiting-msg4');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='lock')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
+    return this.#run(async()=>{await this.#owner.retainLockSpend(selected.wire);this.#check();const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);const raw=await this.#io.readLtc(this.#owner.ltcLockEvidenceRequest());this.#check();await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();for(const value of this.#messages.values())value.wire.fill(0);this.#messages.clear();this.#phase='lock-retained';});}
+  prepareRecovery():Promise<void>{this.#require('lock-retained');return this.#run(async()=>{await this.#owner.prepareRecovery();this.#check();this.#phase='recovery-ready';});}
+  prepareFile():Promise<void>{this.#check();if(!['recovery-ready','deposit-signed','deposit-submitted','deposit-unknown','deposit-observed','claim-ready','swipe-ready','sweep-prepared','sweep-signed'].includes(this.#phase))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    return this.#run(async()=>{await this.#owner.prepareRecoveryBackupFile();this.#check();this.#backupVersion='none';});}
+  /** Preserve the browser gesture until the actual file owner has entered its platform method. */
+  fileGesture(action:'save'|'reopen'):Promise<void>{
+    this.#check();if(this.#busy||this.#emitting)return Promise.reject(new NativeFollowerCoordinatorRefusal('busy'));
+    if(this.#owner.recoveryBackupFileView().phase!==(action==='save'?'save':'reopen'))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    let resolve!:()=>void,reject!:(error:unknown)=>void;const work=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#busy=true;
+    const pending=work.then(()=>{this.#check();}).finally(()=>{this.#busy=false;this.#emit();}).then(()=>{this.#check();});this.#track(pending);
+    try{const actual=action==='save'?this.#owner.saveRecoveryBackupFile():this.#owner.reopenRecoveryBackupFile();void actual.then(resolve,reject);}catch(error){reject(error);}
+    this.#emit();return pending;
+  }
+  verifyFile():Promise<void>{this.#check();return this.#run(async()=>{await this.#owner.verifyRecoveryBackupFile();this.#check();if(this.#owner.recoveryBackupFileView().phase!=='verified')return refuse('operation');this.#backupVersion=this.#signedDeposit?'signed':'base';});}
+  prepareDeposit():Promise<void>{this.#require('recovery-ready');if(this.#backupVersion!=='base'||this.#owner.recoveryBackupFileView().phase!=='verified')return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    return this.#run(async()=>{const row=await this.#owner.prepareWowDeposit();this.#check();if(row.phase!=='Signed')return refuse('operation');this.#signedDeposit=Object.freeze({operation32:row.operation32,txid32:row.txid32??null,feeAtoms:row.feeAtoms??null});this.#backupVersion='none';this.#phase='deposit-signed';});}
+  broadcastDeposit():Promise<void>{this.#require('deposit-signed');if(this.#backupVersion!=='signed'||this.#owner.recoveryBackupFileView().phase!=='verified'||this.#dispatched.has('deposit'))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    return this.#run(async()=>{this.#dispatched.add('deposit');const result=await this.#owner.broadcastWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';});}
+  reconcileDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown');return this.#run(async()=>{const result=await this.#owner.reconcileWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';},false);}
+  observeDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.observeDeposit();this.#check();this.#phase='deposit-observed';});}
+  prepareClaim(digest32:string):Promise<void>{this.#require('deposit-observed');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='claim')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
+    return this.#run(async()=>{this.#economic=await this.#owner.prepareClaim(selected.wire);this.#check();this.#phase='claim-ready';});}
+  prepareSwipe():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSwipe();this.#check();this.#phase='swipe-ready';});}
+  prepareSweep():Promise<void>{this.#require('deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSweep();this.#check();this.#phase='sweep-prepared';});}
+  signSweep():Promise<void>{this.#require('sweep-prepared');return this.#run(async()=>{this.#economic=await this.#owner.signSweep();this.#check();this.#phase='sweep-signed';});}
+  dispatch(kind:'claim'|'swipe'|'wow-sweep'):Promise<void>{this.#require(kind==='claim'?'claim-ready':kind==='swipe'?'swipe-ready':'sweep-signed');if(this.#dispatched.has(kind))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
+    return this.#run(async()=>{this.#dispatched.add(kind);const result=kind==='claim'?await this.#owner.dispatchClaim():kind==='swipe'?await this.#owner.dispatchSwipe():await this.#owner.dispatchWowSweep();this.#check();if(!result.effect||result.effect.kind!==kind)return refuse('operation');this.#economic=result;this.#phase=kind==='claim'?'claim-submitted':'recovery-submitted';});}
+  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;
+    for(const wire of this.#queued)wire.fill(0);this.#queued.length=0;this.#queuedBytes=0;
+    const pending=Promise.allSettled([Promise.resolve().then(()=>this.#io.suspendForeground()),Promise.resolve().then(()=>this.stopListening()),...this.#jobs]).then(results=>{if(results.some(r=>r.status==='rejected'))return refuse('retirement');});
+    this.#suspension=pending;this.#emit();return pending;
+  }
+  async resumeForeground():Promise<void>{if(this.#closing)return refuse('closed');if(!this.#suspended)return refuse('phase');await this.#suspension;if(this.#busy||this.#jobs.size)return refuse('busy');this.#io.resumeForeground();this.#suspended=false;this.#suspension=undefined;this.#check();this.#emit();}
+  close():Promise<void>{if(this.#closing)return this.#closing;let resolve!:()=>void,reject!:(error:unknown)=>void;
+    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
+    this.#inbox.close();for(const frame of this.#queued)frame.fill(0);this.#queued.length=0;
+    for(const value of this.#acks.values())value.wire.fill(0);for(const value of this.#messages.values())value.wire.fill(0);for(const frames of this.#frames.values())for(const frame of frames)frame.wire.fill(0);
+    this.#acks.clear();this.#messages.clear();this.#frames.clear();this.#emit();
+    void Promise.allSettled([Promise.resolve().then(()=>this.#io.close()),Promise.resolve().then(()=>this.#owner.close()),...this.#jobs,...this.#retirements]).then(results=>{
+      this.#listeners.clear();if(this.#cleanupFailed||results.some(r=>r.status==='rejected'))reject(new NativeFollowerCoordinatorRefusal('retirement'));else resolve();
+    });return this.#closing;
+  }
+}

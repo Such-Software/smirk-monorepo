@@ -5,12 +5,20 @@
 
 /** A decrypted direct message ready for the UI. */
 export interface DirectMessage {
-  /** The inner (kind-14) rumor event id: stable per message. */
+  /** Content-addressed gift-wrap id, used for storage deduplication. */
   id: string;
   /** Sender's x-only pubkey hex (the rumor author; verified against the seal). */
   fromPubkeyHex: string;
   /** Sender's npub (bech32), for display. */
   fromNpub: string;
+  /** Recomputed kind-14 hash. Absent for malformed legacy rumors. */
+  rumorId?: string;
+  /** Direct parent kind-14 hash from the encrypted NIP-17 e tag. */
+  replyToId?: string;
+  /** Unverified name hint, encrypted inside the authenticated seal. */
+  senderNip05?: string;
+  /** The other participant for sender copies. */
+  recipientPubkeyHex?: string;
   /** Plaintext message body. */
   text: string;
   /** Unix seconds (rumor created_at). */

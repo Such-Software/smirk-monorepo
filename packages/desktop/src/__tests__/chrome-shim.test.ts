@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { installChromeShim } from '../chrome-shim';
+import { installChromeShim, readChromeStoreValues } from '../chrome-shim';
+import { ChromeLocalStorage } from '../../../core/src/state/platform';
 
 const here = dirname(fileURLToPath(import.meta.url));
 // Every directory the desktop bundle actually reaches, not just the two most
@@ -169,4 +170,88 @@ test('installing over a host-provided chrome global keeps the host keys', () => 
     (chromeGlobal['storage'] as { local?: unknown })?.local,
     'shim did not install over a host-provided chrome global',
   );
+});
+
+
+function presenceStore() {
+  const values = new Map<string, unknown>([['null', null], ['undefined', undefined], ['value', false], ['corrupt', { malformed: true }], ['__proto__', { stored: true }]]);
+  return {
+    async has(key: string) { return values.has(key); },
+    async get<T>(key: string): Promise<T | undefined> { return values.get(key) as T | undefined; },
+    async entries<T>(): Promise<Array<[string, T]>> { return [...values.entries()] as Array<[string, T]>; },
+  };
+}
+
+test('native keyed Chrome reads preserve null, undefined and malformed present values', async () => {
+  const store = presenceStore();
+  assert.deepEqual(await readChromeStoreValues(store, 'missing'), {});
+  for (const key of ['null', 'undefined', 'value', 'corrupt', '__proto__']) {
+    const result = await readChromeStoreValues(store, key);
+    assert.equal(Object.prototype.hasOwnProperty.call(result, key), true);
+    assert.deepEqual(result[key], await store.get(key));
+    assert.equal(Object.getPrototypeOf(result), Object.prototype);
+  }
+  const many = await readChromeStoreValues(store, ['missing', 'null', 'undefined']);
+  assert.equal(Object.prototype.hasOwnProperty.call(many, 'missing'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(many, 'null'), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(many, 'undefined'), true);
+});
+
+test('native Chrome object defaults apply only to absent keys', async () => {
+  const store = presenceStore();
+  const defaults = Object.fromEntries(['missing', 'null', 'undefined', 'value', 'corrupt', '__proto__'].map(key => [key, 'fallback']));
+  const result = await readChromeStoreValues(store, defaults);
+  assert.equal(result['missing'], 'fallback');
+  for (const key of ['null', 'undefined', 'value', 'corrupt', '__proto__']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(result, key), true);
+    assert.deepEqual(result[key], await store.get(key));
+  }
+  assert.equal(Object.getPrototypeOf(result), Object.prototype);
+  for (const keys of [null, undefined]) {
+    const all = await readChromeStoreValues(store, keys);
+    assert.equal(Object.prototype.hasOwnProperty.call(all, '__proto__'), true);
+    assert.equal(Object.prototype.hasOwnProperty.call(all, 'undefined'), true);
+    assert.equal(all['null'], null);
+  }
+});
+
+test('native Chrome presence and value read errors remain failures', async () => {
+  const failure = new Error('Synthetic native store failure');
+  const store = presenceStore();
+  await assert.rejects(readChromeStoreValues({ ...store, has: async () => { throw failure; } }, 'null'), error => error === failure);
+  await assert.rejects(readChromeStoreValues({ ...store, get: async () => { throw failure; } }, 'null'), error => error === failure);
+  await assert.rejects(readChromeStoreValues({ ...store, entries: async () => { throw failure; } }), error => error === failure);
+  for (const invalid of [undefined, null, 0, 'false']) {
+    await assert.rejects(readChromeStoreValues({ ...store, has: async () => invalid as unknown as boolean }, 'missing'));
+  }
+});
+
+
+test('desktop keyed reads preserve presence through the shared Chrome adapter', async () => {
+  const store = presenceStore();
+  const local = {
+    get: (keys: string | string[]) => readChromeStoreValues(store, keys),
+    async set() {},
+    async remove() {},
+  };
+  const storage = new ChromeLocalStorage({ storage: { local, onChanged: { addListener() {}, removeListener() {} } } });
+  assert.deepEqual(await storage.readPresence('missing'), { present: false });
+  for (const key of ['null', 'undefined', 'value', 'corrupt', '__proto__']) {
+    assert.deepEqual(await storage.readPresence(key), { present: true, value: await store.get(key) });
+  }
+  assert.equal(await storage.get('null'), null);
+  assert.equal(await storage.get('undefined'), null);
+});
+
+import { ChromeLocalStorage as CapturedLocalStorage } from '@smirk/core/internal/captured-storage';
+import { assertNativeFirstLeaderStorage } from '../chrome-shim';
+test('desktop enrollment admits only the actual captured shim area and stable event bus',()=>{
+  installChromeShim();
+  const host=(globalThis as {chrome?:unknown}).chrome as ConstructorParameters<typeof CapturedLocalStorage>[0];
+  const storage=new CapturedLocalStorage(host);
+  assert.doesNotThrow(()=>assertNativeFirstLeaderStorage(storage));
+  installChromeShim();assert.doesNotThrow(()=>assertNativeFirstLeaderStorage(storage));
+  assert.throws(()=>assertNativeFirstLeaderStorage(Object.assign(Object.create(CapturedLocalStorage.prototype),storage)));
+  assert.throws(()=>assertNativeFirstLeaderStorage(new CapturedLocalStorage({storage:{...host!.storage,local:{...host!.storage!.local!}}})));
+  assert.throws(()=>assertNativeFirstLeaderStorage(new CapturedLocalStorage({storage:{...host!.storage,onChanged:{...host!.storage!.onChanged!}}})));
 });

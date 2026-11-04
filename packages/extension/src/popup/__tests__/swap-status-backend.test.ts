@@ -8,9 +8,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { InMemoryStorage, SessionStateStore } from '@smirk/core';
 import type { SwapInFlight } from '@smirk/ui';
 
-import { fetchTrocadorSwapStatus, type SwapStatusDeps } from '../swap-status';
+import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT, type SwapStatusDeps } from '../swap-status';
 
 const A = 'http://127.0.0.1:18701/api/v1';
 const B = 'http://127.0.0.1:18702/api/v1';
@@ -63,4 +64,58 @@ test('the backend that recorded the trade is still consulted', async () => {
   assert.deepEqual(asked, [`${B}#${TRADE}`]);
   assert.equal(status.state.state, 'completed');
   assert.equal(status.depositAddress, 'deposit-fixture');
+});
+
+for (const replacement of ['dismissed', 'fresh-form', 'new-live-trade', 'removed'] as const) {
+  test(`late provider creation retains original recovery behind ${replacement}`, async () => {
+    const store = new SessionStateStore(new InMemoryStorage());
+    const id = 'swap-trocador';
+    const originalFields = { step: 1, quote: { tradeId: 'original-quote' }, toAddress: 'original-recipient', refundAddress: 'original-refund' };
+    await store.update(s => { s.route = { current: 'swap' }; s.wizards[id] = { step: 0, startedAt: 1, fields: originalFields }; });
+    let resolve!: (trade: SwapInFlight) => void;
+    let entered!: () => void;
+    const started = new Promise<void>(done => { entered = done; });
+    const response = new Promise<SwapInFlight>(done => { resolve = done; });
+    const pending = startRetainedTrocadorTrade(store, id, A, 1, () => { entered(); return response; });
+    await started;
+    const newerTrade = { id: 'new-live', state: { state: 'pending', reason: 'awaiting_confirmations' } };
+    await store.update(s => {
+      s.route = { current: 'home' };
+      if (replacement === 'removed') { delete s.wizards[id]; return; }
+      s.wizards[id] = { step: 0, startedAt: 2, fields: replacement === 'dismissed'
+        ? { ...originalFields, viewDismissed: true }
+        : { step: replacement === 'new-live-trade' ? 3 : 0, [SWAP_TRACKED_AT]: B,
+            ...(replacement === 'new-live-trade' ? { inFlight: newerTrade } : {}) } };
+    });
+    const trade: SwapInFlight = { id: 'late-original', fromAsset: 'ltc', toAsset: 'xmr', fromAmountAtomic: '100',
+      toAmountEstimateAtomic: '5', depositAddress: 'original-deposit', statusUrl: 'https://provider.example/private-original',
+      state: { state: 'pending', reason: 'awaiting_deposit' } };
+    resolve(trade); assert.deepEqual(await pending, trade);
+    const state = await store.load(), view = state.wizards[id]!;
+    assert.equal(state.route.current, 'home', 'provider completion cannot restore navigation');
+    if (replacement === 'new-live-trade') assert.deepEqual(view.fields.inFlight, newerTrade);
+    else assert.equal(view.fields.inFlight, undefined);
+    assert.equal(view.fields.step, replacement === 'dismissed' ? 1 : replacement === 'new-live-trade' ? 3 : 0);
+    const saved = (view.fields.retainedViews as Record<string, unknown>[]).find(v => (v.inFlight as SwapInFlight).id === trade.id)!;
+    assert.deepEqual(saved.inFlight, trade);
+    assert.equal(saved[SWAP_TRACKED_AT], A, 'late response retains its initiating backend, never backend B');
+    assert.equal(saved.toAddress, originalFields.toAddress); assert.equal(saved.refundAddress, originalFields.refundAddress);
+    assert.deepEqual(saved.quote, originalFields.quote);
+    store.destroy();
+  });
+}
+
+test('confirmation losing its initiating generation during load never starts a provider trade', async () => {
+  const store = new SessionStateStore(new InMemoryStorage());
+  await store.update(s => { s.wizards['swap-trocador'] = { step: 0, startedAt: 2, fields: { step: 0 } }; });
+  const originalLoad = store.load.bind(store);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  store.load = async () => { await delayed; return originalLoad(); };
+  let starts = 0;
+  const confirmation = startRetainedTrocadorTrade(store, 'swap-trocador', A, 1, async () => { starts++; throw new Error('must not start'); });
+  release();
+  await assert.rejects(confirmation, /no longer active/);
+  assert.equal(starts, 0);
+  store.destroy();
 });

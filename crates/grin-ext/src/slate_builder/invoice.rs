@@ -16,8 +16,8 @@
 use uuid::Uuid;
 
 use crate::bulletproof::{bullet_proof_create, pedersen_commit};
-use crate::keychain::SwitchCommitmentType;
 use crate::kernel::KernelFeatures;
+use crate::keychain::SwitchCommitmentType;
 use crate::recovery::create_recoverable_output;
 use crate::schnorr::{
     aggregate_partials, final_signature, partial_sign, partial_verify, point_add, verify,
@@ -27,10 +27,7 @@ use crate::slate::{
     CommitsV4, KernelFeaturesArgsV4, ParticipantDataV4, SlateStateV4, SlateV4, VersionCompatInfoV4,
 };
 
-use super::{
-    extract_sig_bytes, partial_to_slate_part, slate_part_to_partial, ReceiverContext,
-    SenderContext,
-};
+use super::{extract_sig_bytes, partial_to_slate_part, ReceiverContext, SenderContext};
 
 // ============================================================================
 // I1: receiver init (the invoice)
@@ -79,9 +76,13 @@ pub fn receiver_init_i1_with_id(
     params: &ReceiverInitI1Params,
     id: String,
 ) -> Result<ReceiverInitI1Output, String> {
+    crate::transaction::validate_offset(&params.kernel_offset)?;
     // Receiver's public excess + nonce.
-    let xs = public_key_from_secret_key(&params.receiver_output_blind)
-        .map_err(|e| format!("invalid receiver output blind: {e}"))?;
+    let xs = public_key_from_secret_key(&crate::blind::sub(
+        &params.receiver_output_blind,
+        &params.kernel_offset,
+    ))
+    .map_err(|e| format!("invalid receiver output blind: {e}"))?;
     let nonce = public_key_from_secret_key(&params.receiver_kernel_nonce)
         .map_err(|e| format!("invalid receiver kernel nonce: {e}"))?;
 
@@ -157,6 +158,8 @@ pub fn receiver_init_i1_with_id(
         kernel_nonce: params.receiver_kernel_nonce,
         commitment,
         rewind_nonce: rewind_nonce_used,
+        initial_offset: Some(params.kernel_offset),
+        original_slate: Some(slate.clone()),
     };
 
     Ok(ReceiverInitI1Output { slate, context })
@@ -232,7 +235,7 @@ pub fn sender_round_i2(params: &SenderRoundI2Params) -> Result<SenderRoundI2Outp
     sigs.push(ParticipantDataV4 {
         xs,
         nonce,
-        part: Some(partial_to_slate_part(&r_total, &partial_s)),
+        part: Some(partial_to_slate_part(&nonce, &partial_s)),
     });
 
     let mut i2 = params.i1_slate.clone();
@@ -247,6 +250,7 @@ pub fn sender_round_i2(params: &SenderRoundI2Params) -> Result<SenderRoundI2Outp
         sender_blind_excess: params.sender_blind_excess,
         kernel_nonce: params.sender_kernel_nonce,
         kernel_offset: i2.off,
+        original_slate: Some(params.i1_slate.clone()),
     };
 
     Ok(SenderRoundI2Output { slate: i2, context })
@@ -275,68 +279,14 @@ pub struct ReceiverFinalizeI3Output {
 pub fn receiver_finalize_i3(
     params: &ReceiverFinalizeI3Params,
 ) -> Result<ReceiverFinalizeI3Output, String> {
-    if params.i2_slate.sta != SlateStateV4::Invoice2 {
-        return Err(format!(
-            "receiver_finalize_i3 expects an I2 slate, got {:?}",
-            params.i2_slate.sta
-        ));
-    }
-    if params.i2_slate.sigs.len() != 2 {
-        return Err(format!(
-            "I2 slate must contain exactly 2 sigs entries (receiver + sender), got {}",
-            params.i2_slate.sigs.len()
-        ));
-    }
-    if params.i2_slate.id != params.receiver_context.slate_id {
-        return Err(format!(
-            "slate_id mismatch: slate has {:?}, context has {:?}",
-            params.i2_slate.id, params.receiver_context.slate_id
-        ));
-    }
-
-    let receiver_sig = &params.i2_slate.sigs[0];
-    let sender_sig = &params.i2_slate.sigs[1];
-
-    let sender_part_64 = sender_sig
-        .part
-        .ok_or_else(|| "I2 slate missing sender partial signature".to_string())?;
-    let sender_partial = slate_part_to_partial(&sender_part_64);
-    let sender_part_r_x: [u8; 32] = sender_part_64[..32]
-        .try_into()
-        .expect("64-byte slice has 32-byte prefix");
-
-    let kernel_features = KernelFeatures::from_slate_fields(
-        params.i2_slate.feat,
-        params.i2_slate.fee,
-        params.i2_slate.feat_args.as_ref().map(|a| a.lock_hgt),
-    )?;
-    let msg = kernel_features.sig_msg()?;
-
-    let p_total = point_add(&receiver_sig.xs, &sender_sig.xs)?;
-    let r_total = point_add(&receiver_sig.nonce, &sender_sig.nonce)?;
-
-    if sender_part_r_x != r_total[1..33] {
-        return Err(
-            "sender `part` R-component doesn't match computed R_total — slate tampered with"
-                .to_string(),
-        );
-    }
-
-    let ok = partial_verify(
-        &sender_partial,
-        &sender_sig.nonce,
-        &sender_sig.xs,
-        &r_total,
-        &p_total,
-        &msg,
-    )?;
-    if !ok {
-        return Err("sender partial signature does not verify".to_string());
-    }
-
+    let prepared = params.receiver_context.prepare(&params.i2_slate)?;
+    let r_total = prepared.r_total;
+    let p_total = prepared.p_total;
+    let msg = prepared.message;
+    let sender_partial = prepared.peer_partial;
     // Receiver's partial.
     let receiver_partial = partial_sign(
-        &params.receiver_context.output_blind,
+        &params.receiver_context.signing_excess()?,
         &params.receiver_context.kernel_nonce,
         &r_total,
         &p_total,
@@ -352,10 +302,13 @@ pub fn receiver_finalize_i3(
         );
     }
 
-    let mut sigs = params.i2_slate.sigs.clone();
-    sigs[0].part = Some(partial_to_slate_part(&r_total, &receiver_partial));
+    let mut sigs = prepared.slate.sigs.clone();
+    sigs[0].part = Some(partial_to_slate_part(
+        &prepared.slate.sigs[0].nonce,
+        &receiver_partial,
+    ));
 
-    let mut i3 = params.i2_slate.clone();
+    let mut i3 = prepared.slate;
     i3.sta = SlateStateV4::Invoice3;
     i3.sigs = sigs;
 

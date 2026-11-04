@@ -20,8 +20,18 @@
  * Document the difference at the call site if it matters.
  */
 
-/** Common storage interface every backend implements. */
+/** Presence is distinct from a stored null or malformed value. */
+export type StoragePresence = { readonly present: false } | { readonly present: true; readonly value: unknown };
+
+/**
+ * Common storage operations, without a cross-context freshness guarantee.
+ * The LTC ledger admits the fixed ChromeLocalStorage application host only.
+ * Its extension/Tauri API must serve shared reads and complete persistent writes;
+ * replacing that trusted same-realm host is outside the adapter boundary.
+ */
 export interface PlatformStorage {
+  /** Optional because older/custom adapters cannot prove own-property presence. */
+  readPresence?(key: string): Promise<StoragePresence>;
   /** Read a typed value; returns `null` if the key doesn't exist. */
   get<T>(key: string): Promise<T | null>;
 
@@ -50,11 +60,16 @@ export interface PlatformStorage {
 
 /**
  * In-memory storage. Survives nothing: useful for tests, fallback
- * when no other backend is available.
+ * when no other backend is available. The LTC ledger permits only coherent
+ * never-enrolled legacy use; this adapter cannot enroll or retain ledger authority.
  */
 export class InMemoryStorage implements PlatformStorage {
   private readonly map = new Map<string, unknown>();
   private readonly listeners = new Set<(key: string) => void>();
+
+  async readPresence(key: string): Promise<StoragePresence> {
+    return this.map.has(key) ? { present: true, value: this.map.get(key) } : { present: false };
+  }
 
   async get<T>(key: string): Promise<T | null> {
     return (this.map.get(key) as T | undefined) ?? null;
@@ -88,7 +103,7 @@ export class InMemoryStorage implements PlatformStorage {
  * `@types/chrome` into `@smirk/core`'s dependencies.
  */
 interface ChromeStorageArea {
-  get(keys: string | string[]): Promise<Record<string, unknown>>;
+  get(keys: string | string[] | null): Promise<Record<string, unknown>>;
   set(items: Record<string, unknown>): Promise<void>;
   remove(keys: string | string[]): Promise<void>;
 }
@@ -137,6 +152,16 @@ export class ChromeSessionStorage implements PlatformStorage {
     this.onChanged = chromeApi.storage.onChanged;
   }
 
+  async readPresence(key: string): Promise<StoragePresence> {
+    const result = await this.area.get(key);
+    if (!result || typeof result !== 'object' || Array.isArray(result)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(result))) {
+      throw new Error('Chrome storage returned an invalid presence result.');
+    }
+    return Object.prototype.hasOwnProperty.call(result, key)
+      ? { present: true, value: result[key] } : { present: false };
+  }
+
   async get<T>(key: string): Promise<T | null> {
     const result = await this.area.get(key);
     return (result[key] as T | undefined) ?? null;
@@ -167,6 +192,13 @@ export class ChromeSessionStorage implements PlatformStorage {
   }
 }
 
+const capturedLocalStorage = new WeakMap<object, {area:ChromeStorageArea;events:ChromeStorageOnChanged}>();
+/** Identity only: no storage values, setters, or authority escape. */
+export function capturedChromeLocalStorageMatches(storage:PlatformStorage,area:object,events:object):boolean {
+  const captured=capturedLocalStorage.get(storage);
+  return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&captured?.area===area&&captured.events===events;
+}
+
 /**
  * Backend backed by `chrome.storage.local`: survives browser close.
  * Right tier for user preferences (denomination, theme, spam mode,
@@ -187,6 +219,24 @@ export class ChromeLocalStorage implements PlatformStorage {
     }
     this.area = chromeApi.storage.local;
     this.onChanged = chromeApi.storage.onChanged;
+    capturedLocalStorage.set(this,{area:this.area,events:this.onChanged});
+  }
+
+  /** Fixed empty-target proof over this captured area. No keys or values escape. */
+  async assertEmpty(): Promise<void> {
+    const result = await this.area.get(null);
+    if (!result || typeof result !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(result))
+      || Reflect.ownKeys(result).length !== 0) throw new Error('Chrome local storage is unknown or occupied.');
+  }
+
+  async readPresence(key: string): Promise<StoragePresence> {
+    const result = await this.area.get(key);
+    if (!result || typeof result !== 'object' || Array.isArray(result)
+      || ![Object.prototype, null].includes(Object.getPrototypeOf(result))) {
+      throw new Error('Chrome storage returned an invalid presence result.');
+    }
+    return Object.prototype.hasOwnProperty.call(result, key)
+      ? { present: true, value: result[key] } : { present: false };
   }
 
   async get<T>(key: string): Promise<T | null> {
@@ -228,6 +278,10 @@ export class ChromeLocalStorage implements PlatformStorage {
  * localStorage), web testbeds, and as a fallback when chrome.storage
  * isn't available.
  *
+ * This adapter does not guarantee authoritative cross-context absence for the
+ * LTC enrollment latch or a fresh read after another context writes.
+ * The LTC ledger therefore refuses this adapter, including legacy fallback.
+ *
  * Cross-context notification works via the `storage` event: fires in
  * other tabs/windows of the same origin when localStorage changes.
  * (Doesn't fire in the same tab that wrote the value, which is fine
@@ -238,6 +292,13 @@ export class WebLocalStorage implements PlatformStorage {
     if (!storage) {
       throw new Error('WebLocalStorage: localStorage is unavailable in this context.');
     }
+  }
+
+  async readPresence(key: string): Promise<StoragePresence> {
+    const raw = this.storage.getItem(key);
+    if (raw === null) return { present: false };
+    try { return { present: true, value: JSON.parse(raw) }; }
+    catch { throw new Error('Persistent storage value has invalid JSON.'); }
   }
 
   async get<T>(key: string): Promise<T | null> {

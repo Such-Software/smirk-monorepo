@@ -4,7 +4,7 @@
  * The wallet is backend-agnostic: the default public instance, a self-hosted
  * smirk-backend-core, or another operator's. This one presentational component
  * is reused in two places:
- *   - onboarding (a subtle "run your own backend" opt-in before first bootstrap)
+ *   - onboarding (server choice before wallet creation or import)
  *   - Settings -> Backend (switch later)
  *
  * It stays platform-free: the caller injects `probe` (wraps core `connectBackend`,
@@ -12,7 +12,7 @@
  * config + re-points the api singleton + re-bootstraps auth). The component owns
  * only the URL input, the probe-result card, and the switch/privacy copy.
  */
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button } from './Button';
 
 /** Display-ready summary of a probed backend (mapped by the caller from the
@@ -32,9 +32,22 @@ export interface BackendProbeInfo {
   relay: boolean;
 }
 
+export interface BackendCurrent {
+  url: string;
+  instanceName?: string;
+  isDefault: boolean;
+  restorePolicy?: string;
+}
+
+/** Bundled directory metadata. Entries are not contacted until explicitly checked. */
+export interface CommunityServer {
+  name: string;
+  url: string;
+}
+
 export interface BackendPickerProps {
-  /** The currently-active backend (Settings passes this; onboarding omits it). */
-  current?: { url: string; instanceName?: string; isDefault: boolean };
+  /** The currently selected backend. */
+  current?: BackendCurrent;
   /** The built-in default backend URL, for the "reset to default" affordance. */
   defaultUrl?: string;
   /** Validate + probe a candidate URL. Never commits: pure read. */
@@ -47,6 +60,7 @@ export interface BackendPickerProps {
   onBack?: () => void;
   /** Copy framing. Defaults to `settings`. */
   context?: 'onboarding' | 'settings';
+  communityServers?: readonly CommunityServer[];
 }
 
 const muted = 'var(--smirk-fg-muted)';
@@ -59,36 +73,60 @@ export function BackendPicker({
   onResetDefault,
   onBack,
   context = 'settings',
+  communityServers = [],
 }: BackendPickerProps) {
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState<false | 'probe' | 'use' | 'reset'>(false);
   const [info, setInfo] = useState<BackendProbeInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [communityVisible, setCommunityVisible] = useState(false);
+  const [checkedInput, setCheckedInput] = useState<string | null>(null);
+  const probeGeneration = useRef(0);
+  useEffect(() => () => { probeGeneration.current++; }, []);
+
+  const editUrl = (next: string) => {
+    if (busy === 'use' || busy === 'reset') return;
+    probeGeneration.current++;
+    setUrl(next);
+    setInfo(null);
+    setCheckedInput(null);
+    setError(null);
+    setBusy(false);
+  };
+
   const runProbe = async () => {
     if (!url.trim() || busy) return;
+    const candidate = url;
+    const generation = ++probeGeneration.current;
     setBusy('probe');
     setError(null);
     setInfo(null);
+    setCheckedInput(null);
     try {
-      const r = await probe(url);
-      if (r.ok && r.info) setInfo(r.info);
-      else setError(r.error ?? 'Could not reach that backend.');
+      const r = await probe(candidate);
+      if (generation !== probeGeneration.current) return;
+      if (r.ok && r.info) {
+        setInfo(r.info);
+        setCheckedInput(candidate);
+      } else setError(r.error ?? 'Could not reach that server.');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not reach that backend.');
+      if (generation === probeGeneration.current) {
+        setError(e instanceof Error ? e.message : 'Could not reach that server.');
+      }
     } finally {
-      setBusy(false);
+      if (generation === probeGeneration.current) setBusy(false);
     }
   };
 
   const runUse = async () => {
-    if (!info || busy) return;
+    if (!info || busy || checkedInput !== url) return;
     setBusy('use');
     setError(null);
     try {
       await onUse(info);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to switch backend.');
+      setError(e instanceof Error ? e.message : 'Failed to select that server.');
       setBusy(false);
     }
   };
@@ -100,7 +138,7 @@ export function BackendPicker({
     try {
       await onResetDefault();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to reset backend.');
+      setError(e instanceof Error ? e.message : 'Failed to reset the server.');
       setBusy(false);
     }
   };
@@ -113,6 +151,7 @@ export function BackendPicker({
       {onBack && (
         <button
           onClick={onBack}
+          disabled={busy === 'use' || busy === 'reset'}
           style={{
             alignSelf: 'flex-start',
             background: 'transparent',
@@ -129,13 +168,11 @@ export function BackendPicker({
       )}
 
       <div>
-        <h2 style={{ fontSize: 16, margin: 0 }}>Backend</h2>
+        <h2 style={{ fontSize: 16, margin: 0 }}>Wallet server</h2>
         <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: '4px 0 0' }}>
-          Smirk talks to a backend for chain data and tipping. Your seed and funds
-          never leave this device.
-          {context === 'onboarding'
-            ? ' For max privacy, point it at a backend you run (or another operator you trust).'
-            : ''}
+          Use the default Smirk server, a community server, or one you run.
+          Your recovery phrase and spending keys stay on this device. Operators
+          can see your requests and the viewing information used for light-wallet scans.
         </p>
       </div>
 
@@ -150,7 +187,7 @@ export function BackendPicker({
           }}
         >
           <div style={{ fontSize: 11, color: muted }}>
-            Connected{current.isDefault ? ' (default)' : ''}
+            Selected server{current.isDefault ? ' (default)' : ''}
           </div>
           <div style={{ fontSize: 13, wordBreak: 'break-all', marginTop: 2 }}>
             {current.instanceName ? (
@@ -165,12 +202,61 @@ export function BackendPicker({
         </div>
       )}
 
+      {defaultUrl && (
+        <Button
+          variant="secondary"
+          testid="backend-choose-default"
+          disabled={busy === 'use' || busy === 'reset'}
+          onClick={() => editUrl(defaultUrl)}
+        >
+          Select default server
+        </Button>
+      )}
+
+      {communityServers.length > 0 && (
+        <section aria-label="Community servers">
+          <button
+            type="button"
+            data-testid="backend-community-toggle"
+            aria-expanded={communityVisible}
+            aria-controls="backend-community-list"
+            onClick={() => setCommunityVisible((visible) => !visible)}
+            style={{ background: 'transparent', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, font: 'inherit' }}
+          >
+            {communityVisible ? 'Hide community servers' : 'Show community servers'}
+          </button>
+          {communityVisible && (
+            <div id="backend-community-list" data-testid="backend-community-list" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+              <p style={{ fontSize: 12, color: muted, margin: 0 }}>
+                Supported assets and restore policies vary across community servers.
+                A server is contacted only when you press Check server.
+              </p>
+              {communityServers.map((server) => (
+                <button
+                  key={server.url}
+                  type="button"
+                  data-testid="backend-community-choice"
+                  disabled={busy === 'use' || busy === 'reset'}
+                  onClick={() => editUrl(server.url)}
+                  style={{ textAlign: 'left', padding: 10, border: '1px solid var(--smirk-border)', borderRadius: 8, background: 'var(--smirk-bg-sunken)', color: 'inherit', cursor: 'pointer' }}
+                >
+                  <strong>{server.name}</strong>
+                  <span style={{ display: 'block', fontSize: 11, marginTop: 3, overflowWrap: 'anywhere' }}>{server.url}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <span style={{ fontSize: 11, color: muted }}>
-          {context === 'onboarding' ? 'Backend URL' : 'Switch backend'}
-        </span>
+        <label htmlFor="backend-url" style={{ fontSize: 11, color: muted }}>
+          Your own or another Smirk server URL
+        </label>
         <input
+          id="backend-url"
           data-testid="backend-url-input"
+          disabled={busy === 'use' || busy === 'reset'}
           type="url"
           inputMode="url"
           autocomplete="off"
@@ -178,7 +264,7 @@ export function BackendPicker({
           spellcheck={false}
           value={url}
           placeholder="https://backend.example.com"
-          onInput={(e) => setUrl((e.target as HTMLInputElement).value)}
+          onInput={(e) => editUrl((e.target as HTMLInputElement).value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') void runProbe();
           }}
@@ -198,13 +284,14 @@ export function BackendPicker({
           disabled={!url.trim() || busy !== false}
           onClick={() => void runProbe()}
         >
-          {busy === 'probe' ? 'Connecting…' : 'Connect'}
+          {busy === 'probe' ? 'Checking…' : 'Check server'}
         </Button>
       </div>
 
       {error && (
         <div
           data-testid="backend-error"
+          role="alert"
           style={{
             background: 'var(--smirk-bg-sunken)',
             color: 'var(--smirk-negative)',
@@ -231,14 +318,14 @@ export function BackendPicker({
           }}
         >
           <div style={{ fontSize: 14, fontWeight: 600 }}>
-            {info.instanceName ?? 'Smirk backend'}
+            {info.instanceName ?? 'Server capabilities'}
           </div>
           <div style={{ fontSize: 11.5, color: muted, wordBreak: 'break-all' }}>
             {info.url}
           </div>
           <div style={{ fontSize: 12.5, marginTop: 2 }}>
             <span style={{ color: muted }}>Chains: </span>
-            {info.chains.length ? info.chains.join(', ').toUpperCase() : 'none'}
+            {info.chains.length ? info.chains.join(', ').toUpperCase() : 'none advertised'}
           </div>
           {info.restorePolicy && (
             <div style={{ fontSize: 12.5 }}>
@@ -246,6 +333,7 @@ export function BackendPicker({
               {restoreLabel(info.restorePolicy)}
             </div>
           )}
+          <RestorePolicyNotice policy={info.restorePolicy} />
           <div style={{ fontSize: 12.5 }}>
             <span style={{ color: muted }}>Messaging relay: </span>
             {info.relay ? 'yes' : 'no'}
@@ -260,19 +348,19 @@ export function BackendPicker({
                 margin: '6px 0 2px',
               }}
             >
-              Switching signs you out and reconnects here. Your @handle and history
-              live on each backend separately, so a fresh backend starts clean.
-              Seed and funds stay on this device.
+              Switching signs you out. Accounts, handles and scan history are
+              separate per server. A new server may require registration and scanning.
+              Your on-chain funds remain controlled by your spending keys.
             </p>
           )}
 
           <Button
             variant="primary"
             testid="backend-use-btn"
-            disabled={busy !== false}
+            disabled={busy !== false || checkedInput !== url}
             onClick={() => void runUse()}
           >
-            {busy === 'use' ? 'Switching…' : 'Use this backend'}
+            {busy === 'use' ? 'Selecting…' : 'Use this server'}
           </Button>
         </div>
       )}
@@ -294,7 +382,7 @@ export function BackendPicker({
             textDecoration: 'underline',
           }}
         >
-          {busy === 'reset' ? 'Resetting…' : 'Reset to the default Smirk backend'}
+          {busy === 'reset' ? 'Resetting…' : 'Reset to the default Smirk server'}
         </button>
       )}
     </div>
@@ -312,4 +400,16 @@ function restoreLabel(policy: string): string {
     default:
       return policy;
   }
+}
+
+
+export function RestorePolicyNotice({ policy }: { policy: string | undefined }) {
+  if (policy !== 'create-only') return null;
+  return (
+    <p data-testid="backend-restore-warning" style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: '4px 0' }}>
+      This server does not scan older wallets on first registration.
+      An account already registered here may reconnect. Choose a server
+      with historical scanning to import older funds for the first time.
+    </p>
+  );
 }

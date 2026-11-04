@@ -10,9 +10,9 @@
  *
  * The heavy lifting (seal + ephemeral wrap + NIP-44 v2) is nostr-tools' `nip59`;
  * this module only maps our identity/wire types and layers the payment schema on
- * top. `wrapEvent` uses `Date.now()`/`Math.random()` for the decoy timestamps +
- * ephemeral key: fine in the wallet runtime; round-trips are deterministic in
- * outcome even though the wrapper bytes differ each call.
+ * top. Each wrap uses a fresh cryptographic key; `Math.random()` affects only
+ * cover timestamps. Tests compare authenticated content because the outer
+ * wrapper bytes are randomized.
  */
 
 import { createRumor, createSeal, wrapEvent } from 'nostr-tools/nip59';
@@ -40,7 +40,7 @@ const SEAL_KIND = 13;
 export function unwrapRumorSecurely(
   wrap: { pubkey: string; content: string; id?: string },
   recipientSk: Uint8Array,
-): { pubkey: string; content: string; created_at: number; id?: string } | null {
+): { pubkey: string; content: string; created_at: number; id?: string; kind: number; tags?: string[][] } | null {
   try {
     // Layer 1: gift-wrap (1059) → seal, via the wrap's ephemeral key.
     const seal = JSON.parse(nip44Decrypt(wrap.content, getConversationKey(recipientSk, wrap.pubkey)));

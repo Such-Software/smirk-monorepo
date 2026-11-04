@@ -12,7 +12,7 @@
  * no consumers yet; they wrap existing data (the shared heights map; the utxo fee
  * endpoint) and declare each chain's fee model.
  */
-import type { ApiResponse } from '../api/client';
+import type { ApiResponse, BoundedReadOptions } from '../api/client';
 import type { SmirkApi } from '../api';
 import type {
   ChainAsset,
@@ -61,7 +61,7 @@ const GRIN_CAPS: ChainCapabilities = {
   requiresRegistration: false,
   hasDecoys: false,
   hasRecoveryScan: true,
-  // No server-side output store on v3; the client owns output state via scan.
+  // No legacy custodial lock/spend API. The LWS retains view and scan state.
   serverSideOutputStore: false,
 };
 
@@ -77,28 +77,47 @@ function mapData<A, B>(r: ApiResponse<A>, f: (a: A) => B): ApiResponse<B> {
 async function heightFromBackend(
   api: SmirkApi,
   asset: ChainAsset,
+  readOptions?: BoundedReadOptions,
 ): Promise<ApiResponse<{ height: number | null }>> {
-  return mapData(await api.getBlockchainHeights(), (h) => ({ height: h[asset] ?? null }));
+  return mapData(await (readOptions === undefined ? api.getBlockchainHeights() : api.getBlockchainHeights(readOptions)), (h) => ({ height: h[asset] ?? null }));
+}
+
+/** SDK-owned client identity for controlled sends. This is an in-process
+ * routing binding, not independent evidence about the remote service.
+ * WeakMap registration and a private field exclude structurally similar/custom
+ * providers and prevent replacement of the delegated client after admission.
+ */
+export interface SmirkBackendBinding {
+  readonly client: SmirkApi;
+  readonly asset: UtxoAsset | LwsAsset | 'grin';
+}
+const backendBindings = new WeakMap<object, Readonly<SmirkBackendBinding>>();
+export function smirkBackendBinding(provider: object): Readonly<SmirkBackendBinding> | undefined {
+  return backendBindings.get(provider);
 }
 
 export class SmirkUtxoProvider implements UtxoChainProvider {
   readonly capabilities = UTXO_CAPS;
+  readonly #api: SmirkApi;
   constructor(
     readonly asset: UtxoAsset,
-    private readonly api: SmirkApi,
-  ) {}
+    api: SmirkApi,
+  ) {
+    this.#api = api;
+    backendBindings.set(this, Object.freeze({ client: api, asset }));
+  }
 
   getBalance(address: string) {
-    return this.api.getUtxoBalance(this.asset, address);
+    return this.#api.getUtxoBalance(this.asset, address);
   }
-  listOutputs(address: string) {
-    return this.api.getUtxos(this.asset, address);
+  listOutputs(address: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.getUtxos(this.asset, address) : this.#api.getUtxos(this.asset, address, readOptions);
   }
   broadcast(txHex: string) {
-    return this.api.broadcastTx(this.asset, txHex);
+    return this.#api.broadcastTx(this.asset, txHex);
   }
-  getHistory(address: string) {
-    return this.api.getHistory(this.asset, address);
+  getHistory(address: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.getHistory(this.asset, address) : this.#api.getHistory(this.asset, address, readOptions);
   }
 
   // Multi-address delegators. Each forwards to the api's `*_multi` method
@@ -108,7 +127,7 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
   async getBalanceMulti(addresses: string[]) {
     const asset = this.asset;
     return mapData(
-      await this.api.getUtxoBalanceMulti(asset, addresses),
+      await this.#api.getUtxoBalanceMulti(asset, addresses),
       (d): UtxoBalance => ({
         asset: d.asset,
         // No single canonical address in aggregate mode; expose the empty
@@ -123,7 +142,7 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
   async listOutputsMulti(refs: UtxoAddressRef[]) {
     const asset = this.asset;
     return mapData(
-      await this.api.getUtxosMulti(asset, refs),
+      await this.#api.getUtxosMulti(asset, refs),
       (d): UtxoListing => ({
         asset: d.asset,
         address: '',
@@ -143,16 +162,16 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
   async getHistoryMulti(addresses: string[]) {
     const asset = this.asset;
     return mapData(
-      await this.api.getHistoryMulti(asset, addresses),
+      await this.#api.getHistoryMulti(asset, addresses),
       (d): UtxoHistory => ({ asset: d.asset, address: '', transactions: d.transactions }),
     );
   }
-  getHeight() {
-    return heightFromBackend(this.api, this.asset);
+  getHeight(readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? heightFromBackend(this.#api, this.asset) : heightFromBackend(this.#api, this.asset, readOptions);
   }
   async estimateFee(): Promise<ApiResponse<FeeEstimate>> {
     return mapData(
-      await this.api.estimateFee(this.asset),
+      await this.#api.estimateFee(this.asset),
       (d): FeeEstimate => ({ model: 'rate-estimate', fast: d.fast, normal: d.normal, slow: d.slow }),
     );
   }
@@ -160,25 +179,35 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
 
 export class SmirkLwsProvider implements LwsChainProvider {
   readonly capabilities = LWS_CAPS;
+  readonly #api: SmirkApi;
   constructor(
     readonly asset: LwsAsset,
-    private readonly api: SmirkApi,
-  ) {}
+    api: SmirkApi,
+  ) {
+    this.#api = api;
+    backendBindings.set(this, Object.freeze({ client: api, asset }));
+  }
 
   getBalance(address: string, viewKey: string) {
-    return this.api.getLwsBalance(this.asset, address, viewKey);
+    return this.#api.getLwsBalance(this.asset, address, viewKey);
   }
-  listOutputs(address: string, viewKey: string) {
-    return this.api.getUnspentOuts(this.asset, address, viewKey);
+  listOutputs(address: string, viewKey: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.getUnspentOuts(this.asset, address, viewKey)
+      : this.#api.getUnspentOuts(this.asset, address, viewKey, readOptions);
   }
-  broadcast(txHex: string) {
-    return this.api.submitLwsTx(this.asset, txHex);
+  broadcast(txHex: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.submitLwsTx(this.asset, txHex)
+      : this.#api.submitLwsTx(this.asset, txHex, readOptions);
   }
   getHistory(address: string, viewKey: string) {
-    return this.api.getLwsHistory(this.asset, address, viewKey);
+    return this.#api.getLwsHistory(this.asset, address, viewKey);
   }
-  getRandomOutputs(count: number) {
-    return this.api.getRandomOuts(this.asset, count);
+  getRandomOutputs(count: number, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.getRandomOuts(this.asset, count)
+      : this.#api.getRandomOuts(this.asset, count, readOptions);
   }
   registerAccount(
     userId: string,
@@ -194,7 +223,7 @@ export class SmirkLwsProvider implements LwsChainProvider {
     // inspecting arguments. A solved restore nonce is likewise appended only
     // when one exists, so an unpriced backend sees the request it saw before.
     if (restorePowNonce !== undefined) {
-      return this.api.registerLws(
+      return this.#api.registerLws(
         userId,
         this.asset,
         address,
@@ -205,11 +234,11 @@ export class SmirkLwsProvider implements LwsChainProvider {
       );
     }
     return subaddrCount === undefined
-      ? this.api.registerLws(userId, this.asset, address, viewKey, startHeight)
-      : this.api.registerLws(userId, this.asset, address, viewKey, startHeight, subaddrCount);
+      ? this.#api.registerLws(userId, this.asset, address, viewKey, startHeight)
+      : this.#api.registerLws(userId, this.asset, address, viewKey, startHeight, subaddrCount);
   }
   deactivateAccount(address: string) {
-    return this.api.deactivateLws(this.asset, address);
+    return this.#api.deactivateLws(this.asset, address);
   }
   // Only reached under the ENABLE_SUBADDRESS_RECEIVE client flag; the backend
   // route is itself gated (and 404s when the backend feature is off), which the
@@ -221,12 +250,12 @@ export class SmirkLwsProvider implements LwsChainProvider {
     maxMinor: number,
   ): Promise<ApiResponse<LwsProvisionResult>> {
     return mapData(
-      await this.api.provisionSubaddrs(userId, this.asset, address, viewKey, maxMinor),
+      await this.#api.provisionSubaddrs(userId, this.asset, address, viewKey, maxMinor),
       (d): LwsProvisionResult => ({ provisionedMinorMax: d.provisioned_minor_max }),
     );
   }
   getHeight() {
-    return heightFromBackend(this.api, this.asset);
+    return heightFromBackend(this.#api, this.asset);
   }
   // The ring-CT fee comes from per_byte_fee/fee_mask on listOutputs; estimateFee
   // just declares the model so callers know to read it there.
@@ -238,20 +267,25 @@ export class SmirkLwsProvider implements LwsChainProvider {
 export class SmirkGrinProvider implements GrinChainProvider {
   readonly asset = 'grin' as const;
   readonly capabilities = GRIN_CAPS;
-  constructor(private readonly api: SmirkApi) {}
+  readonly #api: SmirkApi;
+  constructor(api: SmirkApi) {
+    this.#api = api;
+    backendBindings.set(this, Object.freeze({ client: api, asset: 'grin' }));
+  }
 
   scan(params: {
     rewindHash: string;
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
-  }) {
-    return this.api.scanGrin(params);
+    restoreMode?: 'resume' | 'height' | undefined;
+  }, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.scanGrin(params) : this.#api.scanGrin(params, readOptions);
   }
-  broadcast(params: { tx: object }) {
-    return this.api.broadcastGrinTransaction(params);
+  broadcast(params: { tx: object }, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined ? this.#api.broadcastGrinTransaction(params) : this.#api.broadcastGrinTransaction(params, readOptions);
   }
-  getHeight() {
-    return heightFromBackend(this.api, 'grin');
+  getHeight(readOptions?: BoundedReadOptions) {
+    return heightFromBackend(this.#api, 'grin', readOptions);
   }
   // Grin fee is a deterministic formula computed client-side from tx weight.
   async estimateFee(): Promise<ApiResponse<FeeEstimate>> {

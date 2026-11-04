@@ -7,6 +7,8 @@ let promptOpen = false;
 export function promptOperationPassword(
   description: string,
   verify: (password: string) => Promise<void>,
+  signal?: AbortSignal,
+  retryOnFailure = true,
 ): Promise<void> {
   if (promptOpen) return Promise.reject(new Error('Another password confirmation is open. Finish it first.'));
   promptOpen = true;
@@ -15,16 +17,20 @@ export function promptOperationPassword(
   document.body.appendChild(host);
   return new Promise((resolve, reject) => {
     let closed = false;
-    const finish = (confirmed: boolean) => {
+    const finish = (confirmed: boolean, cause?: unknown, hasCause = false) => {
       if (closed) return;
       closed = true;
       render(null, host);
       host.remove();
       promptOpen = false;
+      signal?.removeEventListener('abort', abort);
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
       if (confirmed) resolve();
-      else reject(new Error('Password confirmation canceled.'));
+      else reject(hasCause ? cause : new Error('Password confirmation canceled.'));
     };
+    const abort = () => finish(false);
+    signal?.addEventListener('abort', abort, {once:true});
+    if (signal?.aborted) { finish(false); return; }
     function Dialog() {
       const [password, setPassword] = useState('');
       const [busy, setBusy] = useState(false);
@@ -44,6 +50,7 @@ export function promptOperationPassword(
         } catch (failure) {
           if (!closed) {
             setPassword('');
+            if (!retryOnFailure) { finish(false, failure, true); return; }
             setError(failure instanceof Error ? failure.message : 'Password confirmation failed.');
             setBusy(false);
             input.current?.focus();

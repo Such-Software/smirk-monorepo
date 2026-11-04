@@ -399,7 +399,16 @@ function SidebarNav({
         }}
       >
         <BrandMark label={label} {...(iconUrl ? { iconUrl } : {})} size={20} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 4,
+            minWidth: 0,
+            maxWidth: '100%',
+          }}
+        >
           {extra}
           <ShellActions
             {...(onOpenInTab ? { onOpenInTab } : {})}

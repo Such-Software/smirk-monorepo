@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, truncate, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { admit, allowedRequest, artifacts } from './basicswap-protocol-vault-bridge.mjs';
+import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
+
+const canary = 'PRIVATE_CANARY';
+const safe = error => { assert.ok(error instanceof Error); assert.ok(!error.message.includes(canary)); return true; };
+async function directory(work) {
+  const path = await mkdtemp(join(tmpdir(), 'smirk-bridge-runner-'));
+  try { await work(path); } finally { await rm(path, { recursive: true, force: true }); }
+}
+
+test('runner admits both engines only with one explicit artifact path and no overrides', () => {
+  assert.deepEqual(admit(['--pkg', '/public/fixture'], {}), { pkg: '/public/fixture', browsers: ['chromium', 'firefox'] });
+  for (const args of [[], ['--pkg', 'relative'], ['--headed', canary], ['--pkg', '/public/fixture', '--browsers', 'chromium']]) {
+    assert.throws(() => admit(args, {}), safe);
+  }
+  for (const key of ['PWDEBUG', 'DEBUG', 'NODE_OPTIONS', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'PLAYWRIGHT_FIREFOX_EXECUTABLE_PATH']) {
+    assert.throws(() => admit(['--pkg', '/public/fixture'], { [key]: canary }), safe);
+  }
+});
+
+test('fixture permits only exact loopback module and WASM routes', () => {
+  const origin = 'http://127.0.0.1:12345';
+  for (const path of ['/', '/fixture.js', '/swap_core_bg.wasm']) assert.equal(allowedRequest(origin + path, origin), true);
+  for (const url of [origin + '/other', origin + '/fixture.js?x=1', origin + '/#x',
+    'http://example.invalid/fixture.js', 'http://user:secret@127.0.0.1:12345/', 'file:///private/file']) {
+    assert.equal(allowedRequest(url, origin), false);
+  }
+});
+
+test('artifact admission refuses missing, linked, oversized and invalid bytes before browser startup', async () => {
+  await directory(async path => {
+    await assert.rejects(artifacts(path), /unavailable/);
+    await writeFile(join(path, 'real.js'), 'export default 1;');
+    await symlink('real.js', join(path, 'swap_core.js'));
+    await assert.rejects(artifacts(path), /unavailable/);
+    await rm(join(path, 'swap_core.js')); await writeFile(join(path, 'swap_core.js'), 'x');
+    await truncate(join(path, 'swap_core.js'), 4 * 1024 * 1024 + 1);
+    await assert.rejects(artifacts(path), /size or kind/);
+    await writeFile(join(path, 'swap_core.js'), 'export default 1;');
+    await writeFile(join(path, 'swap_core_bg.wasm'), 'not wasm');
+    await assert.rejects(artifacts(path), /WASM artifact is invalid/);
+    await writeFile(join(path, 'swap_core_bg.wasm'), new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    await assert.rejects(artifacts(path), /fixture exports are absent/);
+  });
+});
+
+test('actual runner CLI refuses unknown arguments without echo or browser launch', () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./basicswap-protocol-vault-bridge.mjs', import.meta.url)), '--unknown', canary],
+    { encoding: 'utf8', timeout: 5000, env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+  assert.equal(result.status, 1); assert.equal(result.stdout, '');
+  assert.match(result.stderr, /requires exactly one absolute --pkg path/); assert.ok(!result.stderr.includes(canary));
+});
+
+test('the reused profile cleanup deadline refuses an actually unresolved close', async () => {
+  let closed = false;
+  await assert.rejects(withProfile({ async launchPersistentContext() {
+    return { setDefaultTimeout() {}, close() { closed = true; return new Promise(() => {}); } };
+  } }, async () => true, 20), /cleanup unknown: deadline exceeded/);
+  assert.equal(closed, true);
+  await assert.rejects(bounded(new Promise(() => {}), 'owned runner deadline', 10), /deadline exceeded/);
+});

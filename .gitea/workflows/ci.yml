@@ -65,6 +65,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check WASM fixture dependency locks
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_cargo_fixture_lock_parity.py
+          python3 scripts/check-cargo-fixture-lock-parity.py --workspace-lock Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-otves-arithmetic/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-dleag-primitives/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-protocol-vault-async/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-native-follower/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-own-offer/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-native-leader/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-native-refund/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-native-leader-recovery/Cargo.lock \
+            --fixture-lock crates/swap-core/tests/wasm-native-lock-spend/Cargo.lock
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Admit shipping crypto graph inputs and refusal guards
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p test_shipping_crypto_closure.py
+          python3 scripts/check-shipping-crypto-closure.py --inputs-only
+
+      - name: Check package transaction lock
+        run: node --test scripts/__tests__/ci-apt-lock.test.mjs
+
+      - name: Install clang for public-input verifier WASM
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+          '
+
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
         # this job's temporary CARGO_HOME; see the script for the host-mode cost.
@@ -85,6 +123,25 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+
+      # Fetch immutable public package data first. The closure observer itself is
+      # locked/offline and refuses incomplete caches instead of using the network.
+      - name: Fetch locked shipping and fixture dependency metadata
+        timeout-minutes: 10
+        run: |
+          cargo +1.97.1 fetch --locked
+          cargo +1.97.1 fetch --locked --manifest-path packages/desktop/src-tauri/Cargo.toml
+          for manifest in crates/swap-core/tests/wasm-*/Cargo.toml; do
+            cargo +1.97.1 fetch --locked --manifest-path "$manifest"
+          done
+
+      - name: Check exact shipping crypto dependency closures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/check-shipping-crypto-closure.py
+
+      - name: Funded leader feature boundaries (fundless)
+        run: node scripts/basicswap-funded-leader-wasm.mjs --check-features
 
       - name: cargo check
         run: cargo check --workspace --all-targets
@@ -116,8 +173,16 @@ jobs:
       - name: cargo clippy (enforced)
         run: |
           cargo clippy --all-targets --no-deps \
-            -p smirk-wasm -p btc-ext -p swap-core \
+            -p smirk-wasm -p btc-ext -p swap-core -p basicswap-desktop-engine \
             -- -D warnings
+
+      - name: Test default-off P2WSH recipient outputs (fundless)
+        run: |
+          cargo test --locked -p btc-ext --lib
+          cargo test --locked -p btc-ext --features swap-p2wsh-recipient --lib
+          cargo clippy --locked -p btc-ext --features swap-p2wsh-recipient --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p btc-ext --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo clippy --locked -p btc-ext --features swap-p2wsh-recipient --target wasm32-unknown-unknown --no-deps -- -D warnings
 
       # ADVISORY: grin-ext carries 13 findings (doc formatting, two very-complex
       # types, a dead method, and three cast truncations that are worth a real
@@ -133,12 +198,190 @@ jobs:
         continue-on-error: true
         run: cargo clippy --all-targets --no-deps -p grin-ext
 
+      - name: Test disabled local BasicSwap command controller (fundless)
+        run: |
+          cargo test --locked -p basicswap-desktop-engine --features engine-control
+          cargo clippy --locked -p basicswap-desktop-engine --features engine-control --all-targets --no-deps -- -D warnings
+
       - name: Test experimental BasicSwap codec (offline)
         run: |
           cargo test --locked -p swap-core --features basicswap-interop --all-targets
           cargo clippy --locked -p swap-core --features basicswap-interop --all-targets --no-deps -- -D warnings
           cargo check --locked -p swap-core --features basicswap-interop --target wasm32-unknown-unknown
           cargo build --locked -p swap-core --features basicswap-interop --example basicswap_fixture
+
+      - name: Test disabled negotiation codec and unverified assembly (fundless)
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-negotiation --all-targets
+          cargo test --locked -p swap-core --features basicswap-negotiation --doc
+          cargo clippy --locked -p swap-core --features basicswap-negotiation --all-targets --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features basicswap-negotiation --target wasm32-unknown-unknown
+          cargo clippy --locked -p swap-core --features basicswap-negotiation --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-negotiation --example basicswap_negotiation_fixture
+
+      - name: Test disabled public-input BasicSwap verifiers (fundless)
+        run: |
+          python3 scripts/generate-basicswap-verifier-guards.py --check
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-proof-verification --all-targets
+          cargo test --locked -p swap-core --features basicswap-proof-verification --doc
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-proof-verification --example basicswap_verification_fixture
+          cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-proof-verification/Cargo.toml
+          node scripts/basicswap-verification-wasm-smoke.mjs crates/swap-core/tests/wasm-proof-verification/target/wasm32-unknown-unknown/release/basicswap_verification_wasm_smoke.wasm
+          python3 scripts/check-basicswap-verifier-symbols.py 'target/debug/build/swap-core-*/out/libsmirk_basicswap_verifier.a' 'crates/swap-core/tests/wasm-proof-verification/target/wasm32-unknown-unknown/release/build/swap-core-*/out/libsmirk_basicswap_verifier.a'
+
+      - name: Test experimental Litecoin public graph (offline)
+        run: |
+          cargo test --locked -p swap-core --features basicswap-ltc-graph --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-ltc-graph --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-ltc-graph --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo check --locked -p swap-core --no-default-features
+          cargo build --locked -p swap-core --features basicswap-ltc-graph --example basicswap_ltc_graph
+
+      - name: Test disabled effect journal (fundless, no dispatch authority)
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-settlement-state --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-settlement-state --all-targets --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features basicswap-settlement-state --target wasm32-unknown-unknown
+          cargo clippy --locked -p swap-core --features basicswap-settlement-state --target wasm32-unknown-unknown --no-deps -- -D warnings
+
+      - name: Combined settlement prerequisites (fundless)
+        run: |
+          cargo test --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --all-targets
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-proof-verification,basicswap-ltc-graph,basicswap-settlement-state --target wasm32-unknown-unknown --no-deps -- -D warnings
+
+      - name: Offline follower refund capsule (fundless, secret producers closed)
+        run: |
+          ulimit -c 0
+          cargo test --locked -p swap-core --features basicswap-secret-capsule --all-targets
+          cargo test --locked -p swap-core --features basicswap-secret-capsule --doc
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule --target wasm32-unknown-unknown --no-deps -- -D warnings
+
+      - name: Closed protocol vault and B2 statements (fundless)
+        run: |
+          ulimit -c 0
+          cargo check --locked -p swap-core --no-default-features
+          cargo test --locked -p swap-core --features basicswap-protocol-vault --lib
+          cargo test --locked -p swap-core --features basicswap-protocol-vault --doc
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault --target wasm32-unknown-unknown --no-deps -- -D warnings
+
+      - name: Closed async protocol vault scheduler and synthetic WASM (fundless)
+        run: |
+          ulimit -c 0
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault-async-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-protocol-vault-async-fixtures --target wasm32-unknown-unknown --no-deps -- -D warnings
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-protocol-vault-async/Cargo.toml
+          node scripts/basicswap-protocol-vault-async-wasm.mjs crates/swap-core/tests/wasm-protocol-vault-async/target/wasm32-unknown-unknown/release/basicswap_protocol_vault_async_wasm_fixture.wasm
+
+      - name: Closed B2 arithmetic and synthetic WASM (fundless)
+        run: |
+          ulimit -c 0
+          cargo test --locked -p swap-core --features basicswap-otves-arithmetic --lib arithmetic
+          cargo clippy --locked -p swap-core --features basicswap-otves-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-otves-arithmetic --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked -p swap-core --features basicswap-otves-fixtures --example basicswap_otves_synthetic
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-otves-arithmetic/Cargo.toml
+          node scripts/basicswap-otves-arithmetic-wasm.mjs crates/swap-core/tests/wasm-otves-arithmetic/target/wasm32-unknown-unknown/release/basicswap_otves_arithmetic_wasm_fixture.wasm target/debug/examples/basicswap_otves_synthetic
+
+      - name: DLEAG phase-one primitives (closed public fixtures)
+        run: |
+          cargo test --locked -p swap-core --features basicswap-dleag-primitives --lib dleag
+          cargo clippy --locked -p swap-core --features basicswap-dleag-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-dleag-primitives --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --features basicswap-dleag-fixtures --example basicswap_dleag_mapping
+          RUSTFLAGS="-C link-arg=--max-memory=16777216" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-dleag-primitives/Cargo.toml
+          node scripts/basicswap-dleag-mapping-wasm.mjs crates/swap-core/tests/wasm-dleag-primitives/target/wasm32-unknown-unknown/release/basicswap_dleag_primitives_wasm_fixture.wasm target/release/examples/basicswap_dleag_mapping
+
+      - name: DLEAG synthetic arithmetic (default closed)
+        run: |
+          ulimit -c 0
+          python3 -c 'import subprocess; targets=[[],["--features","browser-interop"]]; outputs=[subprocess.check_output(["cargo","tree","--locked","-p","swap-core","-e","features"]+t,text=True) for t in targets]; assert all("curve25519-dalek v4.1.3" not in x and "basicswap-dleag-arithmetic" not in x and "basicswap-dleag-proof-fixtures" not in x and "basicswap-native-follower" not in x and "basicswap-native-follower-fixtures" not in x and "basicswap-own-offer" not in x and "basicswap-own-offer-fixtures" not in x and "basicswap-native-leader" not in x and "basicswap-native-leader-fixtures" not in x and "basicswap-native-refund" not in x and "basicswap-native-refund-fixtures" not in x and "basicswap-native-leader-recovery" not in x and "basicswap-native-leader-recovery-fixtures" not in x and "basicswap-native-lock-spend" not in x and "basicswap-native-lock-spend-fixtures" not in x and "browser-protocol-store" not in x and "browser-protocol-store-fixtures" not in x and "basicswap-fenced-outbox" not in x and "browser-protocol-owner" not in x and "browser-protocol-owner-fixtures" not in x for x in outputs)'
+          cargo test --locked --release -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower,basicswap-own-offer,basicswap-native-leader,basicswap-native-refund,basicswap-native-leader-recovery,basicswap-native-lock-spend --lib
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-fixtures,basicswap-dleag-proof-fixtures,basicswap-settlement-state,basicswap-native-follower-fixtures,basicswap-own-offer-fixtures,basicswap-native-leader-fixtures,basicswap-native-refund-fixtures,basicswap-native-leader-recovery-fixtures,basicswap-native-lock-spend-fixtures --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --features basicswap-secret-capsule,basicswap-otves-arithmetic,basicswap-dleag-arithmetic,basicswap-settlement-state,basicswap-native-follower,basicswap-own-offer,basicswap-native-leader,basicswap-native-refund,basicswap-native-leader-recovery,basicswap-native-lock-spend --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --features basicswap-dleag-proof-fixtures --example basicswap_dleag_synthetic
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-dleag-arithmetic/Cargo.toml
+          node scripts/basicswap-dleag-arithmetic-wasm.mjs crates/swap-core/tests/wasm-dleag-arithmetic/target/wasm32-unknown-unknown/release/basicswap_dleag_arithmetic_wasm_fixture.wasm target/release/examples/basicswap_dleag_synthetic
+
+      - name: Closed native follower custody flow
+        run: |
+          ulimit -c 0
+          cargo build --locked --release -p swap-core --features basicswap-native-follower-fixtures --example basicswap_native_follower
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-follower/Cargo.toml
+          node scripts/basicswap-native-follower-wasm.mjs crates/swap-core/tests/wasm-native-follower/target/wasm32-unknown-unknown/release/basicswap_native_follower_wasm_fixture.wasm target/release/examples/basicswap_native_follower
+
+      - name: Closed own-offer responder custody handshake
+        run: |
+          ulimit -c 0
+          cargo build --locked --release -p swap-core --features basicswap-own-offer-fixtures --example basicswap_own_offer
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-own-offer/Cargo.toml
+          node scripts/basicswap-own-offer-wasm.mjs crates/swap-core/tests/wasm-own-offer/target/wasm32-unknown-unknown/release/basicswap_own_offer_wasm_fixture.wasm target/release/examples/basicswap_own_offer
+
+      - name: Closed native leader pre-Accept custody
+        run: |
+          ulimit -c 0
+          cargo build --locked --release -p swap-core --features basicswap-native-leader-fixtures --example basicswap_native_leader
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-leader/Cargo.toml
+          node scripts/basicswap-native-leader-wasm.mjs crates/swap-core/tests/wasm-native-leader/target/wasm32-unknown-unknown/release/basicswap_native_leader_wasm_fixture.wasm target/release/examples/basicswap_native_leader
+      - name: Closed native follower MSG3 custody
+        run: |
+          cargo build --locked --release -p swap-core --features basicswap-native-refund-fixtures --example basicswap_native_refund
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-refund/Cargo.toml
+          node scripts/basicswap-native-refund-wasm.mjs crates/swap-core/tests/wasm-native-refund/target/wasm32-unknown-unknown/release/basicswap_native_refund_wasm_fixture.wasm target/release/examples/basicswap_native_refund
+
+      - name: Closed same-leader recovery custody
+        run: |
+          cargo build --locked --release -p swap-core --features basicswap-native-leader-recovery-fixtures --example basicswap_native_leader_recovery
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-leader-recovery/Cargo.toml
+          node scripts/basicswap-native-leader-recovery-wasm.mjs crates/swap-core/tests/wasm-native-leader-recovery/target/wasm32-unknown-unknown/release/basicswap_native_leader_recovery_wasm_fixture.wasm target/release/examples/basicswap_native_leader_recovery
+
+      - name: BasicSwap private lock-spend preparation native and WASM
+        run: |
+          cargo build --locked --release -p swap-core --features basicswap-native-lock-spend-fixtures --example basicswap_native_lock_spend
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          RUSTFLAGS="-C link-arg=--max-memory=33554432" cargo build --locked --release --target wasm32-unknown-unknown --manifest-path crates/swap-core/tests/wasm-native-lock-spend/Cargo.toml
+          node scripts/basicswap-native-lock-spend-wasm.mjs crates/swap-core/tests/wasm-native-lock-spend/target/wasm32-unknown-unknown/release/basicswap_native_lock_spend_wasm_fixture.wasm target/release/examples/basicswap_native_lock_spend
+
+      - name: Closed funded leader engine and fixed recovery (fundless)
+        run: |
+          ulimit -c 0
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib funded_tests::
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_candidate
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib native_follower_message
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-funded-leader --lib wow_
+          cargo +1.97.1 test --locked --release -p swap-core --no-default-features --features basicswap-owned-follower-fixtures --lib owned_follower
+          cargo +1.97.1 test --offline --locked --release -p swap-core --lib --no-default-features --features basicswap-owned-follower-fixtures,basicswap-funded-leader,basicswap-owned-follower-recovery basicswap::protocol_vault_async::fixture::owned_follower:: -- --test-threads=1
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader,basicswap-owned-follower --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader,basicswap-owned-follower-recovery --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower-recovery --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
+          node scripts/basicswap-funded-leader-wasm.mjs --codec-vector
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
 
       - name: BasicSwap reference compatibility (fundless)
         env:
@@ -150,6 +393,54 @@ jobs:
           "$RUNNER_TEMP/basicswap-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/basicswap_reference.py \
             --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_fixture
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/negotiation_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_negotiation_fixture
+          python3 scripts/setup-basicswap-verification-reference.py \
+            --python "$RUNNER_TEMP/basicswap-fixtures/bin/python" \
+            --directory "$RUNNER_TEMP/basicswap-verification-reference"
+          OT_LIBRARY_SHA=$("$RUNNER_TEMP/basicswap-fixtures/bin/python" -c 'import hashlib,pathlib,coincurve._libsecp256k1 as m; print(hashlib.sha256(pathlib.Path(m.__file__).read_bytes()).hexdigest())')
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/otves_arithmetic_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --crypto-directory "$RUNNER_TEMP/basicswap-verification-reference" --binary target/debug/examples/basicswap_otves_synthetic --native-sha256 "$OT_LIBRARY_SHA"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/dleag_arithmetic_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --crypto-directory "$RUNNER_TEMP/basicswap-verification-reference" --binary target/release/examples/basicswap_dleag_synthetic --native-sha256 "$OT_LIBRARY_SHA"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/native_leader_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --binary target/release/examples/basicswap_native_leader
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/native_refund_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --binary target/release/examples/basicswap_native_refund
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/native_leader_recovery_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --binary target/release/examples/basicswap_native_leader_recovery
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/native_lock_spend_reference.py --reference "$RUNNER_TEMP/basicswap-reference" --binary target/release/examples/basicswap_native_lock_spend --native-sha256 "$OT_LIBRARY_SHA"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/proof_verification_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" \
+            --coincurve-archive "$RUNNER_TEMP/basicswap-verification-reference/basicswap_v0.4.zip" \
+            --binary target/debug/examples/basicswap_verification_fixture
+          ulimit -c 0
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/secret_capsule_reference.py "$RUNNER_TEMP/basicswap-reference" --check-imports
+          SMIRK_CAPSULE_REFERENCE_PYTHON="$RUNNER_TEMP/basicswap-fixtures/bin/python" \
+            SMIRK_CAPSULE_REFERENCE="$RUNNER_TEMP/basicswap-reference" \
+            cargo test --locked -p swap-core --features basicswap-secret-capsule --lib \
+            actual_stock_handler_accepts_capsule_msg3_and_rejects_changed_signature -- --ignored
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/generate-basicswap-verifier-fixtures.py --check
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_profile_backup.py --require-crypto
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" packages/e2e/fixtures/basicswap-ltc-reconciliation-reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_completed_case.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_completed_history.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_case_history.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_expired_unbid_case.py
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_wallet_inventory.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_stock_taker.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_offer_inventory.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_quiet_inventory.py \
+            --reference "$RUNNER_TEMP/basicswap-reference"
+
+      - name: Actual BasicSwap LTCInterface public graph differential (fundless)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/basicswap_ltc_reference.py \
+            --reference "$RUNNER_TEMP/basicswap-reference" --binary target/debug/examples/basicswap_ltc_graph
 
   typescript:
     # Isolated toolchain homes, one per job. These runners execute several jobs
@@ -166,8 +457,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Node 22, not 20: @smirk/extension's test script is
+      # `node --test 'src/**/*.test.ts'`, and glob expansion by node --test needs
+      # 22. On 20 it reports "Could not find ..." and fails the job, which is also
+      # what a contributor on node 20 would hit locally.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Native maker runner admission guards (fundless, no dependencies)
+        run: node --test packages/e2e/scripts/basicswap-native-maker-session.test.mjs packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs
+
+      - name: Continuation peer boundary guards (fundless, no dependencies)
+        run: node --test packages/e2e/scripts/basicswap-continuation-peer-worker.test.mjs
+
+      - name: BasicSwap E2E suite guards (fundless)
+        run: npm run test:basicswap-suite-guards -w @smirk/e2e
+
+      - name: Check package transaction lock
+        run: node --test scripts/__tests__/ci-apt-lock.test.mjs
+
       - name: Install clang (wasm C target)
-        run: sudo apt-get update && sudo apt-get install -y clang
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang
+          '
 
       - name: Install rustup without editing shell profiles
         # The action below would install rustup with profile edits that point at
@@ -199,20 +515,28 @@ jobs:
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
           cargo install -f wasm-bindgen-cli --version "${WB_VERSION}"
 
-      # Node 22, not 20: @smirk/extension's test script is
-      # `node --test 'src/**/*.test.ts'`, and glob expansion by node --test needs
-      # 22. On 20 it reports "Could not find ..." and fails the job, which is also
-      # what a contributor on node 20 would hit locally.
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
+      - name: Native startup privacy guards (fundless)
+        run: npm run test:native-startup-privacy-guards -w @smirk/e2e
       - name: Build WASM (browser target)
         run: make wasm
 
+      - name: Generate Node WASM bindings for observer integration tests
+        run: make wasm-node-bindings
+
+      - name: Build experimental BasicSwap WASM
+        run: |
+          cargo check --locked -p swap-core --no-default-features
+          cargo clippy --locked -p swap-core --features browser-interop --target wasm32-unknown-unknown --no-deps -- -D warnings
+          make wasm-basicswap
+
       - name: Install TS deps
         run: npm install
+
+      - name: Native maker installed dependency guards (fundless)
+        run: node --test packages/e2e/scripts/basicswap-native-maker-session-dependencies.test.mjs
+
+      - name: Native follower fixture guards (fundless)
+        run: node --test packages/e2e/scripts/basicswap-native-follower-wallet.test.mjs
 
       # Topological order matters: `tsc -p` emits, so each consumer needs its
       # dependencies' dist/ already populated. `make libs` derives the order from
@@ -223,7 +547,9 @@ jobs:
           npm run build -w @smirk/extension
 
       - name: Typecheck workspace
-        run: npm run typecheck --workspaces --if-present
+        run: |
+          npm run typecheck --workspaces --if-present
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/native-follower-wallet.ts
 
       # Explicitly the UNIT suites. `--workspaces --if-present` also picks up
       # @smirk/e2e, whose `test` script is `playwright test`: it needs a browser,
@@ -233,6 +559,9 @@ jobs:
       #
       # Listed rather than filtered because npm has no workspace exclusion, and a
       # silent skip is worse than a missing entry: add new packages here.
+      - name: Grin wallet WASM ceremonies (fundless)
+        run: node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
+
       - name: Test workspace (unit)
         run: |
           for pkg in @smirk/assets @smirk/core @such-software/smirk-dapp-api \
@@ -241,7 +570,18 @@ jobs:
             echo "── $pkg ──"
             npm test -w "$pkg"
           done
-          node --test scripts/__tests__/*.test.mjs
+          node --import tsx --test --test-timeout=120000 scripts/__tests__/*.test.mjs
+
+      - name: Native swap recovery and budget unit tests
+        timeout-minutes: 5
+        run: |
+          node --import tsx --test --test-timeout=120000 \
+            packages/e2e/scripts/basicswap-native-ready-backup.test.mjs \
+            packages/e2e/scripts/basicswap-first-entry-file-projection.test.mjs \
+            packages/e2e/scripts/basicswap-native-first-leader.test.mjs \
+            packages/e2e/scripts/basicswap-native-linux-identity.test.mjs
+          node --experimental-vm-modules --test --test-timeout=120000 \
+            packages/e2e/scripts/basicswap-native-mainnet-leader.test.mjs
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the
@@ -252,9 +592,235 @@ jobs:
       # enforces them. test:e-swaps-guards is part of this suite.
       - name: E2E lane guards (all live areas)
         run: |
-          sudo apt-get install -y ffmpeg
-          npx playwright install --with-deps chromium
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
+            npx playwright install-deps chromium firefox
+          '
+          npx playwright install chromium firefox
           npm run test:live-v031-guards -w @smirk/e2e
+
+      - name: Grin initiator persistence (fundless browsers)
+        run: E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
+
+      - name: Grin extension controller ceremonies (fundless browser)
+        run: |
+          npx tsc -p packages/e2e/tsconfig.grin.json
+          E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-ceremony.config.ts
+
+      - name: Wallet LTC spend ledger (synthetic activation, fundless browsers)
+        run: |
+          cat > "$RUNNER_TEMP/ltc-spend-ledger.config.mjs" <<EOF
+          export default {testDir:"$PWD/packages/e2e/tests",testMatch:"utxo-spend-ledger.spec.ts",outputDir:"$RUNNER_TEMP/ltc-ledger-results",timeout:90000,workers:1,retries:0,reporter:[["$PWD/packages/e2e/private-reporter.ts"],["$PWD/packages/e2e/skip-guard-reporter.ts"]],quiet:true,preserveOutput:"never",use:{headless:true,trace:"off",screenshot:"off",video:"off"},projects:[{name:"chromium",use:{browserName:"chromium"}},{name:"firefox",use:{browserName:"firefox"}}]};
+          EOF
+          E2E_MIN_EXECUTED='selected' LTC_LEDGER_FIXTURE_EVIDENCE_DIR="$RUNNER_TEMP/ltc-ledger-fixture" npx playwright test --config "$RUNNER_TEMP/ltc-spend-ledger.config.mjs"
+          # Exercise cross-window change reservations in Firefox; every repetition must pass.
+          E2E_MIN_EXECUTED='selected' LTC_LEDGER_FIXTURE_EVIDENCE_DIR="$RUNNER_TEMP/ltc-ledger-fixture" npx playwright test --config "$RUNNER_TEMP/ltc-spend-ledger.config.mjs" --project firefox --grep "fresh indices are monotonic" --repeat-each=12
+
+      - name: Native swap control lifecycle (fundless Chromium)
+        run: |
+          npm run typecheck:local-swaps -w @smirk/e2e
+          npm run test:local-swaps -w @smirk/e2e
+
+      - name: Protocol ciphertext storage (fundless Chromium and Firefox)
+        run: |
+          node --test packages/e2e/scripts/basicswap-protocol-storage.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-protocol-storage.ts packages/e2e/fixtures/basicswap-protocol-storage-worker.ts
+          npm run test:basicswap-protocol-storage -w @smirk/e2e
+
+      - name: Rust protocol vault browser bridge (synthetic Chromium and Firefox)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          node --input-type=module -e 'import fs from "node:fs"; const m = await WebAssembly.compile(fs.readFileSync("target/basicswap-browser/swap_core_bg.wasm")); if (WebAssembly.Module.exports(m).some(e => /protocol_bridge|protocolvaultbridgefixture/.test(e.name))) throw new Error("Closed browser build exposes bridge fixture");'
+          node --test packages/e2e/scripts/basicswap-protocol-vault-bridge.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-protocol-vault-bridge.ts
+          cargo test --locked -p swap-core --features browser-protocol-store-fixtures --lib protocol_vault_async
+          cargo clippy --locked -p swap-core --features browser-protocol-store-fixtures --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features browser-protocol-store-fixtures,basicswap-native-follower,basicswap-native-leader,basicswap-own-offer,basicswap-native-refund,basicswap-native-leader-recovery,basicswap-native-lock-spend --target wasm32-unknown-unknown
+          cargo build --locked --release -p swap-core --features browser-protocol-store-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-protocol-vault-bridge target/wasm32-unknown-unknown/release/swap_core.wasm
+          npm run test:basicswap-protocol-vault-bridge -w @smirk/e2e -- --pkg "$PWD/target/basicswap-protocol-vault-bridge"
+
+      - name: Native platform owned journal (disposable wallet, headless Linux)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          node --input-type=module -e 'import fs from "node:fs"; const m = await WebAssembly.compile(fs.readFileSync("target/basicswap-browser/swap_core_bg.wasm")); if (WebAssembly.Module.exports(m).some(e => /platformownedjournal|protocol_owner_/.test(e.name))) throw new Error("Closed browser build exposes owner");'
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts
+          cargo test --locked -p swap-core --features basicswap-fenced-outbox --lib owner_tests
+          cargo clippy --locked -p swap-core --features browser-protocol-owner-fixtures --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo check --locked -p swap-core --features browser-protocol-owner-fixtures,basicswap-native-follower,basicswap-native-leader,basicswap-native-refund,basicswap-native-leader-recovery,basicswap-native-lock-spend --target wasm32-unknown-unknown
+          cargo build --locked --release -p swap-core --features browser-protocol-owner-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-protocol-owner target/wasm32-unknown-unknown/release/swap_core.wasm
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-protocol-owner" --wallet-pkg "$PWD/crates/smirk-wasm/pkg"
+
+      - name: Approval layout (fundless Chromium and Firefox)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
+
+      - name: Prepare pinned BasicSwap browser reference
+        run: |
+          python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
+          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-browser-reference"
+          python3 -m venv "$RUNNER_TEMP/basicswap-browser-fixtures"
+          "$RUNNER_TEMP/basicswap-browser-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
+          python3 -m venv "$RUNNER_TEMP/basicswap-owned-messaging-fixtures"
+          "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
+          python3 scripts/setup-basicswap-verification-reference.py --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --directory "$RUNNER_TEMP/basicswap-owned-messaging-verification-reference"
+
+      - name: Disabled wallet-owned messaging bridge (fundless)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          cargo test --locked -p swap-core --no-default-features --features basicswap-owned-messaging --lib owned_messaging
+          cargo clippy --locked -p swap-core --no-default-features --features basicswap-owned-messaging --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
+          node --input-type=module -e 'import {execFileSync} from "node:child_process"; for(const features of [null,"browser-interop","browser-protocol-owner","browser-protocol-owner-fixtures","browser-owned-messaging","browser-owned-messaging-fixtures"]){const args=["metadata","--locked","--format-version=1","--manifest-path","crates/swap-core/Cargo.toml"];if(features)args.push("--no-default-features","--features",features);const m=JSON.parse(execFileSync("cargo",args,{encoding:"utf8",maxBuffer:16*1024*1024}));const p=m.packages.find(p=>p.name==="swap-core");const n=m.resolve.nodes.find(n=>n.id===p.id);for(const forbidden of ["basicswap-owned-leader-recovery","browser-owned-leader-recovery","browser-owned-leader-recovery-fixtures","basicswap-owned-leader-continuation","browser-owned-leader-continuation","browser-owned-leader-continuation-fixtures","basicswap-owned-leader-preparation","browser-owned-leader-preparation","browser-owned-leader-preparation-fixtures",...(features?.includes("owned-messaging")?[]:["basicswap-owned-messaging","browser-owned-messaging","browser-owned-messaging-fixtures"])])if(n.features.includes(forbidden))throw new Error("Existing feature closure enables a new owned bridge");}'
+          cargo test --locked --release -p swap-core --no-default-features --features basicswap-owned-messaging --lib --no-run --message-format=json > "$RUNNER_TEMP/owned-messaging-native-build.jsonl"
+          OWNED_MESSAGING_NATIVE=$(node --input-type=module -e 'import fs from "node:fs";const rows=fs.readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean).map(v=>JSON.parse(v));const row=rows.find(v=>v.reason==="compiler-artifact"&&v.target?.name==="swap_core"&&v.profile?.test&&v.executable);if(!row)throw new Error("Owned messaging test artifact absent");console.log(row.executable);' "$RUNNER_TEMP/owned-messaging-native-build.jsonl")
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-messaging-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-messaging target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-messaging" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --owned-messaging --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --reference "$RUNNER_TEMP/basicswap-browser-reference" --native-test-binary "$OWNED_MESSAGING_NATIVE"
+
+      - name: Disabled wallet-owned leader preparation (fundless)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          cargo test --locked --release -p swap-core --no-default-features --features basicswap-owned-leader-preparation --lib owned_leader_preparation
+          cargo clippy --locked -p swap-core --no-default-features --features basicswap-owned-leader-preparation --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p swap-core --no-default-features --features browser-owned-leader-preparation-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-preparation --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-leader-product target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --input-type=module -e 'import fs from "node:fs";const m=await WebAssembly.compile(fs.readFileSync("target/basicswap-owned-leader-product/swap_core_bg.wasm"));if(WebAssembly.Module.exports(m).some(v=>v.name.startsWith("owned_leader_")||v.name.startsWith("owned_messaging_")||v.name==="protocol_owner_hkdf_fixture"||v.name==="protocol_owner_transfer_checks"))throw new Error("Product selector exposes fixture helpers");'
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-preparation-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-leader-preparation target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts packages/e2e/fixtures/authoritative-chrome-storage.ts
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-leader-preparation" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --leader-preparation
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-leader-preparation" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --trade-lifetime
+
+      - name: Disabled original-owner Created to Prepared (fundless)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          cargo check --locked -p swap-core --no-default-features --features basicswap-native-leader
+          cargo test --locked --release -p swap-core --no-default-features --features browser-owned-leader-continuation-fixtures --lib owned_continuation
+          cargo clippy --locked -p swap-core --no-default-features --features browser-owned-leader-continuation-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-continuation --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-continuation-product target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --input-type=module -e 'import fs from "node:fs";const m=await WebAssembly.compile(fs.readFileSync("target/basicswap-owned-continuation-product/swap_core_bg.wasm"));if(WebAssembly.Module.exports(m).some(v=>v.name.startsWith("owned_leader_")||v.name.startsWith("owned_messaging_")||v.name==="protocol_owner_hkdf_fixture"||v.name==="protocol_owner_transfer_checks"))throw new Error("Continuation product selector exposes fixture helpers");'
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-continuation-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-owned-continuation target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/basicswap-protocol-owner.ts
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-owned-continuation" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --leader-continuation --python "$RUNNER_TEMP/basicswap-owned-messaging-fixtures/bin/python" --reference "$RUNNER_TEMP/basicswap-browser-reference"
+
+      - name: Historical Prepared recovery (synthetic custody, fundless browsers)
+        run: |
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          node --test packages/e2e/scripts/basicswap-protocol-owner.test.mjs
+          node --input-type=module -e 'import {execFileSync} from "node:child_process";for(const features of ["browser-owned-leader-preparation","browser-owned-leader-preparation-fixtures","browser-owned-leader-continuation","browser-owned-leader-continuation-fixtures"]){const m=JSON.parse(execFileSync("cargo",["metadata","--locked","--format-version=1","--manifest-path","crates/swap-core/Cargo.toml","--no-default-features","--features",features],{encoding:"utf8",maxBuffer:16*1024*1024}));const p=m.packages.find(p=>p.name==="swap-core"),n=m.resolve.nodes.find(n=>n.id===p.id);if(n.features.some(f=>["basicswap-owned-leader-recovery","browser-owned-leader-recovery","browser-owned-leader-recovery-fixtures"].includes(f)))throw new Error("Prior leader selector enables historical recovery");}'
+          cargo test --locked --release -p swap-core --no-default-features --features browser-owned-leader-recovery-fixtures --lib owned_continuation_same_original_owner_and_peer_reach_prepared_without_reconstruction
+          cargo clippy --locked -p swap-core --no-default-features --features browser-owned-leader-recovery-fixtures --target wasm32-unknown-unknown --all-targets --no-deps -- -D warnings
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-recovery --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-historical-product target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --input-type=module -e 'import fs from "node:fs";const m=await WebAssembly.compile(fs.readFileSync("target/basicswap-historical-product/swap_core_bg.wasm"));if(WebAssembly.Module.exports(m).some(v=>v.name.startsWith("owned_leader_")||v.name.startsWith("owned_messaging_")||v.name==="protocol_owner_hkdf_fixture"||v.name==="protocol_owner_transfer_checks"))throw new Error("Historical product selector exposes fixture helpers");'
+          cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-recovery-fixtures --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir target/basicswap-historical-fixture target/wasm32-unknown-unknown/release/swap_core.wasm
+          node --input-type=module -e 'const root=process.cwd();const {artifacts,bundle}=await import("file://"+root+"/packages/e2e/scripts/basicswap-protocol-owner.mjs");const pkg=root+"/target/basicswap-historical-fixture",wallet=root+"/crates/smirk-wasm/pkg";process.chdir(root+"/packages/e2e");await bundle(pkg,wallet,await artifacts(pkg,wallet),{recovery:true,continuation:true,leaderPreparation:true});'
+          # One Chromium case waits for the genuine original cutoff. Other restarts test immediate fault boundaries.
+          node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-historical-fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --prepared-recovery
+
+      - name: Native settlement controller (fundless Chromium and Firefox)
+        timeout-minutes: 20
+        run: |
+          ulimit -c 0
+          node --test packages/e2e/scripts/basicswap-native-settlement-wallet.test.mjs
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          NATIVE_PRODUCT_DIR="$RUNNER_TEMP/native-swap-product"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --out "$NATIVE_PRODUCT_DIR" --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$PWD/target" --prior-product "$PWD/target/basicswap-historical-product/swap_core_bg.wasm"
+          read -r NATIVE_PRODUCT_ADMISSION_SHA256 < "$NATIVE_PRODUCT_DIR/admission.sha256"
+          node --import tsx packages/extension/scripts/check-native-swap-product.ts \
+            --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256" \
+            --fixture "$NATIVE_PRODUCT_DIR/fixture" --out "$RUNNER_TEMP/native-swap-product-loader"
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-chromium" --browser chromium --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256"
+          node packages/e2e/scripts/basicswap-native-settlement-wallet.mjs --pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-settlement-firefox" --browser firefox --admission "$NATIVE_PRODUCT_DIR/admission.json" --expect-admission "$NATIVE_PRODUCT_ADMISSION_SHA256"
+
+      - name: Explicit maker and follower F1 product admission (fundless)
+        timeout-minutes: 10
+        run: |
+          ulimit -c 0
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          NATIVE_F1_DIR="$RUNNER_TEMP/native-swap-follower-product"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile maker-taker-f1 --out "$NATIVE_F1_DIR" --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$PWD/target" --prior-product "$PWD/target/basicswap-historical-product/swap_core_bg.wasm"
+          read -r NATIVE_F1_ADMISSION_SHA256 < "$NATIVE_F1_DIR/admission.sha256"
+          node --import tsx packages/extension/scripts/check-native-swap-product.ts \
+            --admission "$NATIVE_F1_DIR/admission.json" --expect-admission "$NATIVE_F1_ADMISSION_SHA256" \
+            --fixture "$NATIVE_F1_DIR/fixture" --out "$RUNNER_TEMP/native-swap-follower-loader"
+
+      - name: Explicit follower recovery product admission (fundless)
+        timeout-minutes: 10
+        run: |
+          ulimit -c 0
+          export CC_wasm32_unknown_unknown=clang
+          AR_wasm32_unknown_unknown="$(command -v llvm-ar)" || { echo 'Required LLVM archiver llvm-ar is unavailable' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown
+          NATIVE_RECOVERY_DIR="$RUNNER_TEMP/native-swap-follower-recovery-product"
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile follower-recovery --out "$NATIVE_RECOVERY_DIR" --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$PWD/target" --prior-product "$PWD/target/basicswap-historical-product/swap_core_bg.wasm"
+          read -r NATIVE_RECOVERY_ADMISSION_SHA256 < "$NATIVE_RECOVERY_DIR/admission.sha256"
+          node --import tsx packages/extension/scripts/check-native-swap-product.ts \
+            --admission "$NATIVE_RECOVERY_DIR/admission.json" --expect-admission "$NATIVE_RECOVERY_ADMISSION_SHA256" \
+            --fixture "$NATIVE_RECOVERY_DIR/fixture" --out "$RUNNER_TEMP/native-swap-follower-recovery-loader"
+
+      - name: Native maker original-session I/O (fundless Chromium and Firefox)
+        timeout-minutes: 10
+        run: |
+          ulimit -c 0
+          NATIVE_PRODUCT_DIR="$RUNNER_TEMP/native-swap-product"
+          node packages/e2e/scripts/basicswap-native-maker-session.mjs --pkg "$NATIVE_PRODUCT_DIR/product" --peer-pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-maker-chromium" --browser chromium
+          node packages/e2e/scripts/basicswap-native-maker-session.mjs --pkg "$NATIVE_PRODUCT_DIR/product" --peer-pkg "$NATIVE_PRODUCT_DIR/fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --out "$RUNNER_TEMP/native-maker-firefox" --browser firefox
+
+      - name: BasicSwap browser E2E suite (fundless)
+        run: |
+          npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/basicswap-runtime.ts
+          npm run test:basicswap -w @smirk/e2e -- \
+            --pkg "$PWD/target/basicswap-browser" \
+            --python "$RUNNER_TEMP/basicswap-browser-fixtures/bin/python" \
+            --reference "$RUNNER_TEMP/basicswap-browser-reference"
+
+      - name: Onboarding and restore policy (fundless Chromium)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts onboarding-server.spec.ts import-restore.spec.ts --project=chromium
+
+      - name: Startup privacy (offline Chromium)
+        run: |
+          npm run build:chrome -w @smirk/extension
+          npm run typecheck:startup-privacy -w @smirk/e2e
+          npm run test:startup-privacy -w @smirk/e2e
+
+      - name: Messaging replies and identity (fundless Chromium)
+        run: npx playwright test -c packages/e2e/playwright.layout.config.ts messages.spec.ts --project=chromium
+
+      - name: Desktop sidebar layout (fundless)
+        run: npm run test:layout -w @smirk/e2e -- --project chromium --grep 'desktop sidebar'
 
   openapi-drift:
     name: API client is current

@@ -1,8 +1,9 @@
+import type { BoundedReadOptions } from '../api/client';
 /**
  * Nostr MessagingProvider: the default adapter.
  *
  * NIP-17 private DMs over NIP-59 gift-wrap. Sending uses nostr-tools' vetted
- * `nip17` (kind-14 rumor, kind-13 seal, kind-1059 gift-wrap), which keeps the
+ * `nip59` (kind-14 rumor, kind-13 seal, kind-1059 gift-wrap), which keeps the
  * wire format compatible with other wallets and Goblin. Receiving does NOT use
  * nostr-tools' `unwrapEvent`: it goes through {@link unwrapDmSecurely}, which
  * verifies the seal signature and binds the seal author to the rumor author,
@@ -11,16 +12,17 @@
  */
 
 import { SimplePool } from 'nostr-tools/pool';
-import { wrapEvent } from 'nostr-tools/nip17';
 import { createRumor, createSeal } from 'nostr-tools/nip59';
 import { wrapSealWithPow } from '../nostr/pow-wrap';
-import { finalizeEvent } from 'nostr-tools/pure';
+import { finalizeEvent, getEventHash, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
 
 import type { NostrIdentity } from '../nostr';
 import { unwrapRumorSecurely } from '../nostr/giftwrap';
 import type { MessagingProvider } from './provider';
 import type { DirectMessage, DmSubscription, GiftWrapEvent } from './types';
+import { assertOutgoingChatText, boundedDmCiphertext } from './chat-policy';
+import { normalizeDmNip05 } from './nip05-hint';
 
 /** NIP-59 gift-wrap. */
 const GIFT_WRAP_KIND = 1059;
@@ -44,11 +46,29 @@ export function wrapToDirectMessage(
   wrap: { id?: string; pubkey: string; content: string },
   recipientSk: Uint8Array,
 ): DirectMessage | null {
+  if (!boundedDmCiphertext(wrap.content)) return null;
   const rumor = unwrapDmSecurely(wrap, recipientSk);
   if (!rumor) return null;
+  const tags = Array.isArray(rumor.tags) && rumor.tags.every(
+    (tag) => Array.isArray(tag) && tag.every((v) => typeof v === 'string'),
+  ) ? rumor.tags : [];
+  const hexId = /^[0-9a-f]{64}$/;
+  let rumorId: string | undefined;
+  try {
+    const computed = getEventHash({ ...rumor, tags });
+    if (computed === rumor.id) rumorId = computed;
+  } catch { /* Legacy malformed rumors remain readable, but cannot be referenced. */ }
+  const parents = tags.filter((t) => t[0] === 'e');
+  const replyToId = parents.length === 1 && hexId.test(parents[0]?.[1] ?? '') ? parents[0]![1] : undefined;
+  const nameHints = tags.filter((t) => t[0] === 'nip05');
+  const senderNip05 = nameHints.length === 1 ? normalizeDmNip05(nameHints[0]?.[1]) : undefined;
+  const recipients = tags.filter((t) => t[0] === 'p' && hexId.test(t[1] ?? ''));
+  const self = getPublicKey(recipientSk);
+  // This UI supports two-party chats. Do not reply to a group as if it were a DM.
+  if (recipients.length !== 1 || (rumor.pubkey !== self && recipients[0]?.[1] !== self)) return null;
   const nowSec = Math.floor(Date.now() / 1000);
-  // The rumor `id`/`created_at` are UNSIGNED (inside the encrypted layer): the
-  // authenticated seal only binds the AUTHOR, not these fields. So an
+  // The rumor is unsigned, with its bytes authenticated by the enclosing seal. The
+  // authenticated seal covers the content, but the sender chooses these fields. An
   // authenticated-but-malicious sender can pick a `created_at` far in the future
   // (pin-to-top) or a colliding `id` (dedup-suppress another message). Key off
   // the content-addressed, pool-verified gift-wrap `id` instead, and clamp a
@@ -62,6 +82,10 @@ export function wrapToDirectMessage(
     id: wrap.id ?? rumor.id ?? '',
     fromPubkeyHex: rumor.pubkey,
     fromNpub: npubEncode(rumor.pubkey),
+    ...(rumorId ? { rumorId } : {}),
+    ...(rumorId && replyToId ? { replyToId } : {}),
+    ...(senderNip05 ? { senderNip05 } : {}),
+    recipientPubkeyHex: recipients[0]![1]!,
     text: rumor.content,
     createdAt: Math.min(rawCreated, nowSec + 300),
   };
@@ -72,7 +96,7 @@ const wrapWithPow = wrapSealWithPow;
 
 export class NostrMessagingProvider implements MessagingProvider {
   readonly kind = 'nostr';
-  private pool = new SimplePool();
+  constructor(private pool: Pick<SimplePool, 'publish' | 'querySync' | 'subscribeMany' | 'close'> & Partial<Pick<SimplePool, 'ensureRelay'>> = new SimplePool()) {}
   /** Relays we've touched, so `close()` can release them. */
   private relaysSeen = new Set<string>();
 
@@ -106,33 +130,86 @@ export class NostrMessagingProvider implements MessagingProvider {
     );
   }
 
-  async sendDm({
-    identity,
-    recipientPubkeyHex,
-    text,
-    relays,
-    powBits,
-  }: {
-    identity: NostrIdentity;
-    recipientPubkeyHex: string;
-    text: string;
-    relays: string[];
-    powBits?: number;
-  }): Promise<void> {
-    const difficulty = powBits ?? 0;
-    let giftWrap;
-    if (difficulty > 0) {
-      const rumor = createRumor({ kind: 14, content: text, tags: [['p', recipientPubkeyHex]] }, identity.privateKey);
-      const seal = createSeal(rumor, identity.privateKey, recipientPubkeyHex);
-      giftWrap = wrapWithPow(seal, recipientPubkeyHex, difficulty);
-    } else {
-      giftWrap = wrapEvent(identity.privateKey, { publicKey: recipientPubkeyHex }, text);
-    }
+  async sendDm({ identity, recipientPubkeyHex, text, relays, powBits, replyToId,
+    senderNip05, senderRelays, senderPowBits, assertSession }: Parameters<MessagingProvider['sendDm']>[0]
+  ): Promise<{ senderCopyStored: boolean }> {
+    assertOutgoingChatText(text);
+    assertSession?.();
+    if (replyToId && !/^[0-9a-f]{64}$/.test(replyToId)) throw new Error('Invalid reply reference');
+    const tags = [['p', recipientPubkeyHex]];
+    if (replyToId) tags.push(['e', replyToId]);
+    const name = normalizeDmNip05(senderNip05);
+    if (senderNip05 && !name) throw new Error('Invalid sender name');
+    if (name) tags.push(['nip05', name]);
+    const rumor = createRumor({ kind: 14, content: text, tags }, identity.privateKey);
+    const seal = createSeal(rumor, identity.privateKey, recipientPubkeyHex);
+    const giftWrap = wrapWithPow(seal, recipientPubkeyHex, powBits ?? 0);
+    // An acknowledgement must come from a recipient relay. A home-relay copy
+    // cannot turn a rejected foreign delivery into success.
     await this.publish(relays, giftWrap);
+    if (recipientPubkeyHex === identity.pubkeyHex) return { senderCopyStored: true };
+    if (!senderRelays?.length) return { senderCopyStored: false };
+    try {
+      assertSession?.();
+      const selfSeal = createSeal(rumor, identity.privateKey, identity.pubkeyHex);
+      await this.publish(senderRelays, wrapWithPow(selfSeal, identity.pubkeyHex, senderPowBits ?? 0));
+      return { senderCopyStored: true };
+    } catch {
+      // Delivery already succeeded. Report the missing history copy without
+      // inviting a retry of a message the recipient may already have read.
+      return { senderCopyStored: false };
+    }
   }
 
-  async publishWrap({ wrap, relays }: { wrap: GiftWrapEvent; relays: string[] }): Promise<void> {
-    await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1]);
+  async querySenderNip05({ pubkeyHex, relays }: { pubkeyHex: string; relays: string[] }): Promise<string | undefined> {
+    relays.forEach((r) => this.relaysSeen.add(r));
+    const events = await this.pool.querySync(relays, { kinds: [0], authors: [pubkeyHex], limit: 5 });
+    const latest = events.filter((e) => e.kind === 0 && e.pubkey === pubkeyHex && verifyEvent(e))
+      .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0];
+    if (!latest || latest.content.length > 65536) return undefined;
+    try { return normalizeDmNip05(JSON.parse(latest.content)?.nip05); } catch { return undefined; }
+  }
+
+  async publishWrap({ wrap, relays, options }: { wrap: GiftWrapEvent; relays: string[]; options?: BoundedReadOptions }): Promise<void> {
+    if (!options) { await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1]); return; }
+    if (!this.pool.ensureRelay || !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > 10_000)
+      throw new Error('Scoped relay publishing is unavailable');
+    const ensureRelay = this.pool.ensureRelay.bind(this.pool);
+    const attempts = [...new Set(relays)].map(async url => {
+      const cancellation = new AbortController();
+      const abort = () => cancellation.abort();
+      const timer = setTimeout(abort, options.timeoutMs);
+      options.signal.addEventListener('abort', abort, { once: true });
+      const current = () => {
+        options.assertCurrent?.();
+        if (options.signal.aborted || cancellation.signal.aborted) throw new Error('Slatepack publish cancelled or timed out');
+      };
+      let retire!: () => void;
+      const retired = new Promise<never>((_resolve, reject) => {
+        retire = () => reject(new Error('Slatepack publish cancelled or timed out'));
+        cancellation.signal.addEventListener('abort', retire, { once: true });
+      });
+      try {
+        current(); this.relaysSeen.add(url);
+        // The installed pool forwards abort into connection establishment. A late
+        // connection completion is checked again before publishing any envelope.
+        const relay = await Promise.race([ensureRelay(url, { connectionTimeout: options.timeoutMs, abort: cancellation.signal }), retired]);
+        current();
+        if (!relay.connected) throw new Error('Relay is not connected');
+        // Once dispatched, delivery may be uncertain. Retiring this wait does
+        // not retract an envelope already handed to the connected socket.
+        await Promise.race([relay.publish(wrap as unknown as Parameters<SimplePool['publish']>[1]), retired]);
+        current();
+      } finally {
+        clearTimeout(timer);
+        options.signal.removeEventListener('abort', abort);
+        cancellation.signal.removeEventListener('abort', retire);
+      }
+    });
+    const results = await Promise.allSettled(attempts);
+    options.assertCurrent?.();
+    if (options.signal.aborted || !results.some(result => result.status === 'fulfilled'))
+      throw new Error('Scoped relay publication was not acknowledged');
   }
 
   subscribeDms({

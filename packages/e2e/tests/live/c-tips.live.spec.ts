@@ -129,7 +129,7 @@ async function createLinkTip(lane: TipLane, plan: Omit<LinkPlan, 'claimer'>): Pr
   // BTC and LTC claim at zero confirmations; the rest wait for the gate.
   if (CONFIRMING_ASSETS.includes(plan.asset)) expect(state.confirmationsRequired).toBeGreaterThan(0);
   await openSentTips(lane, w);
-  await expectSentRow(lane, w, tip, state.status);
+  await expectSentRow(lane, w, tip, state);
   await expectSentDetail(lane, w, tip, pendingPhase(state));
 }
 
@@ -263,7 +263,7 @@ test('overview: Sent tips shows every tip of this run in a final state', async (
       // Claimed or reclaimed, nothing left pending: the run left no funds behind.
       expect(SETTLED_STATUSES.has(state.status), `${record.key} is settled`).toBe(true);
       await sentCard(w, tip).scrollIntoViewIfNeeded();
-      await expectSentRow(tipLane, w, tip, state.status);
+      await expectSentRow(tipLane, w, tip, state);
     }
   }
 });

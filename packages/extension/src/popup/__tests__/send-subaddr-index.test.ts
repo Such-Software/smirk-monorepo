@@ -16,35 +16,34 @@
  */
 
 import './_chrome-stub';
-import { test, beforeEach, mock } from 'node:test';
+import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { chainProviders, type UnlockedWallet } from '@smirk/core';
+import { chainProviders, generateMnemonicPhrase, type UnlockedWallet } from '@smirk/core';
 import { monero as wasmMonero } from '@smirk/wasm';
 
 import { send } from '../send-handler';
 import { walletKeystore } from '../singletons';
+import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
 
-// This suite isolates ring construction; session authorization has its own tests.
-beforeEach(() => { mock.method(walletKeystore, 'assertUnlockedWallet', () => {}); });
+// Storage and lock adapters prove terminal absence only in this synthetic fixture.
+beforeEach(async (t) => {
+  await walletKeystore.destroy();
+  await prepareSyntheticWowSpendFixture(t);
+  calls = stubWasm();
+});
+afterEach(async () => { await walletKeystore.destroy(); mock.restoreAll(); });
 
 type AnyFn = (...args: unknown[]) => unknown;
 
 const PRIMARY_WOW = 'Wo-primary-wow-address';
 const TO_ADDRESS = 'Wo-recipient-address';
 
-function makeWallet(): UnlockedWallet {
-  const cn = {
-    privateSpendKey: new Uint8Array(32).fill(3),
-    privateViewKey: new Uint8Array(32).fill(7),
-    publicSpendKey: new Uint8Array(32).fill(5),
-    publicViewKey: new Uint8Array(32).fill(9),
-  };
-  return {
-    fingerprint: 'fp-send',
-    keys: { xmr: cn, wow: cn },
-    addresses: { wow: PRIMARY_WOW, xmr: '4primary-xmr' },
-  } as unknown as UnlockedWallet;
+async function makeWallet(): Promise<UnlockedWallet> {
+  const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1_000 });
+  wallet.addresses.wow = PRIMARY_WOW;
+  wallet.addresses.xmr = '4primary-xmr';
+  return wallet;
 }
 
 interface StubOutput {
@@ -118,30 +117,14 @@ function stubWasm(): WasmCalls {
 
 function stubLws(outputs: StubOutput[]): void {
   const decoysNeeded = 22 * outputs.length;
-  chainProviders.setLws('wow', {
-    asset: 'wow',
-    capabilities: {
-      model: 'ringct',
-      feeModel: 'param-derived',
-      requiresViewKey: true,
-      requiresRegistration: true,
-      hasDecoys: true,
-      hasRecoveryScan: false,
-      serverSideOutputStore: false,
-    },
-    async getBalance() {
-      throw new Error('not used');
-    },
-    async listOutputs() {
+  const provider = chainProviders.lws('wow');
+  mock.method(provider, 'listOutputs', async () => {
       return { data: { outputs, per_byte_fee: 10, fee_mask: 10000 }, status: 200 };
-    },
-    async broadcast() {
+    });
+  mock.method(provider, 'broadcast', async () => {
       return { data: { success: true, status: 'ok' }, status: 200 };
-    },
-    async getHistory() {
-      throw new Error('not used');
-    },
-    async getRandomOutputs() {
+    });
+  mock.method(provider, 'getRandomOutputs', async () => {
       return {
         data: {
           outputs: Array.from({ length: decoysNeeded }, (_v, i) => ({
@@ -152,19 +135,6 @@ function stubLws(outputs: StubOutput[]): void {
         },
         status: 200,
       };
-    },
-    async registerAccount() {
-      return { data: { success: true, message: 'ok' }, status: 200 };
-    },
-    async deactivateAccount() {
-      return { data: { success: true, message: 'ok' }, status: 200 };
-    },
-    async getHeight() {
-      return { data: { height: 1 }, status: 200 };
-    },
-    async estimateFee() {
-      return { data: { model: 'param-derived' as const }, status: 200 };
-    },
   });
 }
 
@@ -179,13 +149,9 @@ const sendWow = (wallet: UnlockedWallet, amountAtomic: bigint, sweep = false) =>
 
 let calls: WasmCalls;
 
-beforeEach(() => {
-  calls = stubWasm();
-});
-
 test('primary-only outputs: no subaddr index anywhere (byte-identical to the pre-subaddress path)', async () => {
   stubLws([out({ index: 0 }), out({ index: 1 })]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
 
   for (const c of calls.keyImage) {
@@ -200,7 +166,7 @@ test('primary-only outputs: no subaddr index anywhere (byte-identical to the pre
 
 test('an explicit (0,0) is collapsed to primary, not passed through', async () => {
   stubLws([out({ index: 0, subaddr_index: { major: 0, minor: 0 } })]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
 
   assert.equal(calls.keyImage[0]?.subaddrMajor, undefined);
@@ -211,7 +177,7 @@ test('an explicit (0,0) is collapsed to primary, not passed through', async () =
 
 test('a subaddress output threads its index into BOTH the key image and the signing params', async () => {
   stubLws([out({ index: 0, subaddr_index: { major: 0, minor: 7 } })]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
 
   assert.deepEqual(
@@ -230,7 +196,7 @@ test('a mixed selection keeps each input on its OWN index (no cross-contaminatio
     out({ index: 1, amount: '8000000000000', subaddr_index: { major: 0, minor: 3 } }),
     out({ index: 2, amount: '7000000000000', subaddr_index: { major: 0, minor: 11 } }),
   ]);
-  const r = await sendWow(makeWallet(), 0n, true);
+  const r = await sendWow(await makeWallet(), 0n, true);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
 
   // Key images are computed over the raw LWS listing, in listing order.
@@ -253,7 +219,7 @@ test('a mixed selection keeps each input on its OWN index (no cross-contaminatio
 
 test('a non-zero MAJOR index is threaded too (accounts, not just minors)', async () => {
   stubLws([out({ index: 0, subaddr_index: { major: 2, minor: 5 } })]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.deepEqual(calls.keyImage.map((c) => [c.subaddrMajor, c.subaddrMinor]), [[2, 5]]);
   const params = calls.signedParams[0] as { inputs: Array<{ output: Record<string, unknown> }> };
@@ -264,7 +230,7 @@ test('a malformed index falls back to primary rather than signing with garbage',
   stubLws([
     out({ index: 0, subaddr_index: { major: -1, minor: 4 } as { major: number; minor: number } }),
   ]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
   assert.equal(calls.keyImage[0]?.subaddrMajor, undefined);
   const params = calls.signedParams[0] as { inputs: Array<{ output: Record<string, unknown> }> };
@@ -281,7 +247,7 @@ test('the LWS spent-key-image filter still works for a subaddress output', async
     out({ index: 0, subaddr_index: { major: 0, minor: 7 }, spend_key_images: [spentKi] }),
     out({ index: 1, amount: '9000000000000' }),
   ]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
 
   const params = calls.signedParams[0] as { inputs: Array<{ output: Record<string, unknown> }> };
@@ -294,8 +260,49 @@ test('the LWS spent-key-image filter still works for a subaddress output', async
 
 test('change still goes to the PRIMARY address even when spending a subaddress output', async () => {
   stubLws([out({ index: 0, subaddr_index: { major: 0, minor: 9 } })]);
-  const r = await sendWow(makeWallet(), 1_000_000_000n);
+  const r = await sendWow(await makeWallet(), 1_000_000_000n);
   assert.equal(r.ok, true, r.ok ? '' : r.error);
   const params = calls.signedParams[0] as { change_address: string };
   assert.equal(params.change_address, PRIMARY_WOW);
+});
+
+for (const sweep of [true, false]) {
+  test(`${sweep ? 'Send Max' : '35 WOW send'} replenishes duplicate decoys in a 39.66 WOW wallet`, async () => {
+    const outputs = Array.from({ length: 30 }, (_, index) => out({ index, amount: '132200000000' }));
+    stubLws(outputs);
+    const requests: number[] = [];
+    mock.method(chainProviders.lws('wow'), 'getRandomOutputs', async (count: number) => {
+      requests.push(count);
+      return { data: { outputs: Array.from({ length: count }, (_, i) => ({ global_index: requests.length === 1 ? 9000 + i % 400 : 9400 + i, public_key: `decoy${requests.length}-${i}`, rct: 'rct' })) }, status: 200 };
+    });
+    const result = await sendWow(await makeWallet(), sweep ? 0n : 3500000000000n, sweep);
+    assert.equal(result.ok, true, result.ok ? '' : result.error);
+    assert.ok(requests.length > 1);
+    assert.ok(requests.every(count => count === requests[0]));
+    if (sweep) assert.equal(requests[0], 651);
+    assert.equal(calls.signedParams.length, 1);
+    const params = calls.signedParams[0] as { inputs: Array<{ output: { global_index: number }; decoys: Array<{ global_index: number }> }> };
+    assert.ok(params.inputs.length > 1);
+    if (sweep) assert.equal(params.inputs.length, outputs.length);
+    const used = new Set<number>();
+    for (const input of params.inputs) {
+      assert.equal(input.decoys.length, 21);
+      for (const member of input.decoys) {
+        assert.ok(!used.has(member.global_index));
+        assert.ok(!outputs.some(o => o.global_index === member.global_index));
+        used.add(member.global_index);
+      }
+    }
+  });
+}
+
+test('a permanently deficient WOW pool never reaches signing or broadcast', async () => {
+  stubLws([out({ index: 0 })]);
+  mock.method(chainProviders.lws('wow'), 'getRandomOutputs', async () => ({ data: { outputs: [{ global_index: 9000, public_key: 'decoy', rct: 'rct' }] } }));
+  let broadcasts = 0;
+  mock.method(chainProviders.lws('wow'), 'broadcast', async () => { broadcasts++; return { data: { success: true } }; });
+  const result = await sendWow(await makeWallet(), 0n, true);
+  assert.equal(result.ok, false);
+  assert.equal(calls.signedParams.length, 0);
+  assert.equal(broadcasts, 0);
 });

@@ -21,7 +21,7 @@ import { formatAmount } from '../format';
 import { AssetIcon } from './AssetIcon';
 import { Button } from './Button';
 import { copyText } from '../clipboard';
-import { TipDetailSheet } from './TipDetailSheet';
+import { TipDetailSheet, tipFundingPresentation } from './TipDetailSheet';
 
 export interface SentTipRow {
   id: string;
@@ -34,6 +34,8 @@ export interface SentTipRow {
   createdAt: string;
   fundingConfirmations: number;
   confirmationsRequired: number;
+  /** Explicit backend readiness; absent for local-only or unknown tips. */
+  isClaimable?: boolean;
   /** True iff the row has a local IndexedDB tip-key backup. Lets the
    *  UI tag rows that survive even if the backend loses them. */
   hasLocalBackup?: boolean;
@@ -136,6 +138,7 @@ export function SentTipsScreen({
           Sent Tips
         </div>
         <button
+          aria-label="Refresh sent tips"
           onClick={() => void onRefresh()}
           disabled={loading}
           style={{
@@ -248,6 +251,7 @@ function TipCard({
   const expiry = row.expiresAt ? Date.parse(row.expiresAt) : NaN;
   const pastExpiry = Number.isFinite(expiry) && expiry < Date.now();
 
+  const funding = tipFundingPresentation(row);
   const { label, color } = statusBadge(row);
 
   // Clawback-eligible: any state where funds may be on-chain but not
@@ -370,9 +374,9 @@ function TipCard({
         </span>
       </div>
 
-      {row.status === 'pending_confirmation' && row.confirmationsRequired > 0 && !open && (
+      {(row.status === 'pending_confirmation' || row.status === 'pending') && !open && (
         <div style={{ fontSize: 10, color: 'var(--smirk-fg-muted)' }}>
-          Confirming on chain: {row.fundingConfirmations}/{row.confirmationsRequired}
+          Funding confirmations: {funding.countText}
         </div>
       )}
 
@@ -390,6 +394,7 @@ function TipCard({
             status: row.status,
             fundingConfirmations: row.fundingConfirmations,
             confirmationsRequired: row.confirmationsRequired,
+            ...(row.isClaimable !== undefined ? { isClaimable: row.isClaimable } : {}),
           }}
           {...(actions ? { actions } : {})}
           onClose={onToggle}
@@ -480,9 +485,11 @@ function statusBadge(row: SentTipRow): { label: string; color: string } {
         ? { label: 'Cancelled (recoverable)', color: 'var(--smirk-negative, #ff6b6b)' }
         : { label: 'Cancelled', color: 'var(--smirk-fg-muted)' };
     case 'pending_confirmation':
-      return { label: 'Confirming', color: 'var(--smirk-accent)' };
-    case 'pending':
-      return { label: 'Pending claim', color: 'var(--smirk-accent)' };
+    case 'pending': {
+      const funding = tipFundingPresentation(row);
+      const label = funding.readyToClaim ? 'Pending claim' : funding.verifying ? 'Verifying tip' : funding.countsKnown ? 'Confirming' : 'Confirmation unknown';
+      return { label, color: 'var(--smirk-accent)' };
+    }
     case 'claiming':
       return { label: 'Claiming', color: 'var(--smirk-accent)' };
     case 'claimed':

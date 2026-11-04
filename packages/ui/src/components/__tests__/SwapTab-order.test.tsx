@@ -8,7 +8,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { h } from 'preact';
+import { h, render as renderDom } from 'preact';
+import { installMiniDom, miniDocument, byTestId, click } from './mini-dom';
 import { render } from 'preact-render-to-string';
 import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core';
 
@@ -143,4 +144,18 @@ test('the rendered tab omits a provider the wallet server turned off', () => {
   assert.match(html, /data-testid="swap-provider-thorchain"/);
   assert.doesNotMatch(html, /data-testid="swap-provider-nonlogs"/);
   assert.doesNotMatch(html, />Paused</);
+});
+
+test('native entry is distinct from the optional local-engine adapter and does not claim taker or funding readiness',()=>{
+ const native = swapProviderCards(undefined, undefined, false, true);assert.equal(native.find(row=>row.id==='p2p_nostr')?.name,'Peer-to-peer');assert.ok(!native.some(row=>row.id==='native_atomic'));
+ const both = swapProviderCards(undefined, undefined, true, true);assert.equal(both.find(row=>row.id==='native_atomic')?.name,'Local swap engine');assert.match(both.find(row=>row.id==='native_atomic')!.statusNote!,/does not establish native/);
+});
+test('peer entry requires an explicit click, coalesces duplicate clicks and retires detached callbacks',async()=>{
+ const restore=installMiniDom(),root=miniDocument.createElement('div'),store=new SessionStateStore(new InMemoryStorage()),router=new RouteController(store);
+ let calls=0,finish!:()=>void;const pending=new Promise<void>(resolve=>{finish=resolve;});
+ try{
+  renderDom(h(StateProvider,{store,router,children:h(SwapTab,{fromAssets:[],toAssets:[],resolveBalance:()=>null,parseAmount:()=>null,onTrocadorQuote:noop,onTrocadorConfirm:noop,onOpenSend:()=>{},onOpenPeerToPeer:()=>{calls++;return pending;}})}),root as unknown as Element);
+  assert.equal(calls,0);const entry=byTestId(root,'swap-provider-p2p_nostr')!;assert.ok(entry);click(entry);click(entry);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(calls,1);
+  finish();await new Promise(resolve=>setTimeout(resolve,0));renderDom(null,root as unknown as Element);click(entry);await new Promise(resolve=>setTimeout(resolve,0));assert.equal(calls,1);
+ }finally{renderDom(null,root as unknown as Element);store.destroy();restore();}
 });

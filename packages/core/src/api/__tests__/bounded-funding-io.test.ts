@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ApiClient, type BoundedReadOptions } from '../client';
+import { createWalletUtxoMethods } from '../wallet-utxo';
+import { WalletKeystore } from '../../keystore';
+import { InMemoryStorage } from '../../state/platform';
+import { generateMnemonicPhrase } from '../../hd';
+
+const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
+async function withFetch(body: () => Promise<void>, fetcher: typeof fetch) {
+  const previous = globalThis.fetch; globalThis.fetch = fetcher;
+  try { await body(); } finally { globalThis.fetch = previous; }
+}
+
+test('bounded funding POST reports timeout but retains terminal ownership through actual body cancellation', async () => {
+  const cancellation = deferred(), caller = new AbortController(); let terminal!: Promise<void>, retired = false, posts = 0;
+  let signal: AbortSignal | null | undefined;
+  await withFetch(async () => {
+    const api = createWalletUtxoMethods(new ApiClient('https://backend.example.invalid/api/v1'));
+    const response = await api.broadcastTx('ltc', '00', { signal: caller.signal, timeoutMs: 15, maxResponseBytes: 4096,
+      trackTerminal: value => { terminal = value; void value.then(() => { retired = true; }); } });
+    assert.equal(response.code, 'BOUNDED_TIMEOUT'); assert.equal(posts, 1); assert.equal(signal?.aborted, true);
+    await turn(); assert.equal(retired, false, 'timeout is not actual request retirement');
+    cancellation.resolve(); await terminal; assert.equal(retired, true); assert.equal(posts, 1);
+  }, async (_url, init) => {
+    posts++; signal = init?.signal;
+    assert.equal(init?.method, 'POST'); assert.equal('boundedRead' in init!, false);
+    return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); },
+      cancel() { return cancellation.promise; } }));
+  });
+});
+
+test('a late funding response remains cleanup-only and cannot retire before its body stops', async () => {
+  const cancellation = deferred(), caller = new AbortController(); let deliver!: (response: Response) => void;
+  let terminal!: Promise<void>, retired = false, posts = 0;
+  await withFetch(async () => {
+    const client = new ApiClient('https://backend.example.invalid');
+    const pending = client.request('/funding', { method: 'POST', body: '{}', boundedRead: { signal: caller.signal,
+      timeoutMs: 1000, maxResponseBytes: 4096, trackTerminal: value => { terminal = value; void value.then(() => { retired = true; }); } } });
+    caller.abort(); assert.equal((await pending).code, 'BOUNDED_ABORTED'); await turn(); assert.equal(retired, false);
+    deliver(new Response(new ReadableStream({ cancel() { return cancellation.promise; } })));
+    await turn(); assert.equal(retired, false);
+    cancellation.resolve(); await terminal; assert.equal(retired, true); assert.equal(posts, 1);
+  }, async () => { posts++; return new Promise<Response>(resolve => { deliver = resolve; }); });
+});
+
+test('real wallet lock aborts a funding body and keeps terminal cleanup separately observable', async () => {
+  const owner = new WalletKeystore(new InMemoryStorage());
+  const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1000 });
+  const cancellation = deferred(), started = deferred(); let terminal!: Promise<void>, retired = false, posts = 0;
+  try {
+    await withFetch(async () => {
+      const options: BoundedReadOptions = { signal: owner.captureSessionSignal(wallet), timeoutMs: 1000,
+        maxResponseBytes: 4096, assertCurrent: () => owner.assertUnlockedWallet(wallet),
+        trackTerminal: value => { terminal = value; void value.then(() => { retired = true; }); } };
+      const pending = createWalletUtxoMethods(new ApiClient('https://backend.example.invalid')).broadcastTx('ltc', '00', options);
+      await started.promise; owner.lock();
+      const response = await pending;
+      assert.ok(response.code === 'BOUNDED_ABORTED' || response.code === 'BOUNDED_AUTHORITY_CHANGED');
+      await turn(); assert.equal(retired, false); assert.equal(posts, 1);
+      cancellation.resolve(); await terminal; assert.equal(retired, true); assert.equal(posts, 1);
+    }, async () => { posts++; return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('{')); started.resolve(); }, cancel() { return cancellation.promise; } })); });
+  } finally { cancellation.resolve(); owner.lock(); }
+});
+
+test('bounded funding refuses a real HTTP redirect without sending the wire to another destination', async () => {
+  const { createServer } = await import('node:http');
+  let originalPosts=0,redirectedPosts=0,terminal!:Promise<void>;
+  let targetUrl='';
+  const target=createServer((_request,response)=>{redirectedPosts++;response.writeHead(200,{'content-type':'application/json'});response.end('{}');});
+  const source=createServer((_request,response)=>{originalPosts++;response.writeHead(307,{location:targetUrl});response.end();});
+  const listen=(server:ReturnType<typeof createServer>)=>new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  const close=(server:ReturnType<typeof createServer>)=>new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});
+  try{
+    await listen(target);const targetAddress=target.address();assert.ok(targetAddress&&typeof targetAddress==='object');targetUrl=`http://127.0.0.1:${targetAddress.port}/redirected`;
+    await listen(source);const sourceAddress=source.address();assert.ok(sourceAddress&&typeof sourceAddress==='object');
+    const client=new ApiClient(`http://127.0.0.1:${sourceAddress.port}`);client.setWalletApiStyle('namespaced');
+    const response=await createWalletUtxoMethods(client).broadcastTx('ltc','00',{signal:new AbortController().signal,timeoutMs:1000,maxResponseBytes:4096,
+      trackTerminal:value=>{terminal=value;}});
+    await terminal;assert.equal(response.data,undefined);assert.ok(response.error);assert.equal(originalPosts,1);assert.equal(redirectedPosts,0);
+  }finally{await Promise.all([close(source),close(target)]);}
+});

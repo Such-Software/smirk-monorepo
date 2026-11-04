@@ -4,9 +4,8 @@
  * semver. Lockstep across the workspace: root + the `packages/*` that
  * ship (the private tooling packages and the independently versioned
  * `@such-software/smirk-dapp-api` are deliberately out) + BOTH
- * extension manifests, `manifest.json` (Chrome) and
- * `manifest.firefox.json` (AMO), which are the files the stores
- * actually read and which `npm version` ignores.
+ * extension manifests and the Tauri bundle configuration. These are
+ * the versions the stores and native installers read.
  *
  * Usage:
  *   node scripts/bump-version.mjs 0.3.0          # write
@@ -37,6 +36,7 @@ const NPM_TARGETS = [
   'package.json',
   'packages/assets/package.json',
   'packages/core/package.json',
+  'packages/desktop/package.json',
   'packages/extension/package.json',
   'packages/swap/package.json',
   'packages/ui/package.json',
@@ -45,6 +45,7 @@ const NPM_TARGETS = [
 const MANIFEST_TARGETS = [
   'packages/extension/manifest.json',
   'packages/extension/manifest.firefox.json',
+  'packages/desktop/src-tauri/tauri.conf.json',
 ];
 
 // Rust crates intentionally skipped: they're never published. If

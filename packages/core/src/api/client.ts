@@ -42,6 +42,17 @@ export interface ApiResponse<T> {
   code?: string;
 }
 
+/** Explicit response limits with caller cancellation. No automatic retry is added. */
+export interface BoundedReadOptions {
+  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+  /** Captured operation authority, checked before dispatch and after each await. */
+  readonly assertCurrent?: () => void;
+  /** Registers actual fetch/body retirement; callers retain authority locks until it settles. */
+  readonly trackTerminal?: (terminal: Promise<void>) => void;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 500;
@@ -69,6 +80,8 @@ export type WalletApiStyle = 'flat' | 'namespaced';
 
 export class ApiClient {
   protected baseUrl: string;
+  private backendGeneration = 0;
+  private readonly backendListeners = new Set<() => void>();
   protected walletApiStyle: WalletApiStyle = 'flat';
 
   constructor(baseUrl: string = DEFAULT_API_BASE) {
@@ -80,11 +93,18 @@ export class ApiClient {
    *  the production default and can target staging, local, or a self-hosted
    *  backend. */
   setBaseUrl(baseUrl: string): void {
+    if (baseUrl === this.baseUrl) return;
+    // Revoke old-route authentication before any observer can use the new route.
+    setGlobalToken(null); setRejectedToken(null);
     this.baseUrl = baseUrl;
+    this.backendGeneration++;
+    this.notifyBackendChanges();
   }
 
   /** The configured backend base URL. Callers that must build an absolute URL
    *  (e.g. the NIP-98 `u` tag) read it here. */
+  getBackendGeneration(): number { return this.backendGeneration; }
+
   getBaseUrl(): string {
     return this.baseUrl;
   }
@@ -92,11 +112,32 @@ export class ApiClient {
   /** Select the wallet UTXO route dialect (see {@link WalletApiStyle}). Set
    *  once at startup when targeting a smirk-backend-core instance. */
   setWalletApiStyle(style: WalletApiStyle): void {
+    if (style === this.walletApiStyle) return;
+    setGlobalToken(null); setRejectedToken(null);
     this.walletApiStyle = style;
+    this.backendGeneration++;
+    this.notifyBackendChanges();
   }
 
   getWalletApiStyle(): WalletApiStyle {
     return this.walletApiStyle;
+  }
+
+  /** Synchronous readonly routing notification. Subscribers read the current tuple. */
+  subscribeBackendChanges(listener: () => void): () => void {
+    if (typeof listener !== 'function') throw new TypeError('Backend observer must be a function.');
+    this.backendListeners.add(listener);
+    return () => { this.backendListeners.delete(listener); };
+  }
+
+  private notifyBackendChanges(): void {
+    const failures: unknown[] = [];
+    for (const listener of [...this.backendListeners]) {
+      if (!this.backendListeners.has(listener)) continue;
+      try { listener(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures,
+      'Backend configuration changed, but observation failed. The change was not rolled back.');
   }
 
   /** Install the session token (or clear it with `null`). A new token is
@@ -131,8 +172,12 @@ export class ApiClient {
 
   async request<T>(
     endpoint: string,
-    options: RequestInit & { timeoutMs?: number } = {},
+    options: RequestInit & { timeoutMs?: number; boundedRead?: BoundedReadOptions } = {},
   ): Promise<ApiResponse<T>> {
+    if (options.boundedRead !== undefined) {
+      const { boundedRead, timeoutMs: _timeoutMs, ...requestOptions } = options;
+      return this.boundedRequest<T>(endpoint, requestOptions, boundedRead);
+    }
     const accessToken = getGlobalToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -227,6 +272,110 @@ export class ApiClient {
             : err.message
           : 'Network error';
       return { error: message };
+    }
+  }
+
+  /** Opt-in read transport. The timer includes headers, body streaming and parsing. */
+  private async boundedRequest<T>(endpoint: string, options: RequestInit, read: BoundedReadOptions): Promise<ApiResponse<T>> {
+    if (!Number.isSafeInteger(read.maxResponseBytes) || read.maxResponseBytes < 1 ||
+        !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > 10_000) {
+      return { error: 'Invalid bounded read limits', code: 'BOUNDED_INVALID_OPTIONS' };
+    }
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let responseBody: ReadableStream<Uint8Array> | null | undefined;
+    let failure = 'BOUNDED_ABORTED';
+    let rejectAbort!: (reason: Error) => void;
+    const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+    // Keep the rejection handled even when cancellation precedes the first await.
+    void aborted.catch(() => {});
+    let retire!: () => void;
+    const terminal = new Promise<void>(resolve => { retire = resolve; });
+    const cleanup = new Set<Promise<unknown>>();
+    let finishing = false, cancellation: Promise<unknown> | undefined;
+    const retired = () => { if (finishing && cleanup.size === 0) retire(); };
+    const own = (job: Promise<unknown>) => {
+      cleanup.add(job);
+      void job.then(() => { cleanup.delete(job); retired(); }, () => { cleanup.delete(job); retired(); });
+    };
+    const cancelReader = () => {
+      if (cancellation) return;
+      try {
+        if (reader) cancellation = reader.cancel();
+        else if (responseBody) cancellation = responseBody.cancel();
+        if (cancellation) own(cancellation);
+      } catch { /* The caller's AbortController remains the transport cancellation authority. */ }
+    };
+    const onInternalAbort = () => { cancelReader(); rejectAbort(new Error(failure)); };
+    const onCallerAbort = () => { failure = 'BOUNDED_ABORTED'; controller.abort(); };
+    controller.signal.addEventListener('abort', onInternalAbort, { once: true });
+    read.signal.addEventListener('abort', onCallerAbort, { once: true });
+    const timeoutId = setTimeout(() => { failure = 'BOUNDED_TIMEOUT'; controller.abort(); }, read.timeoutMs);
+    const accessToken = getGlobalToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as Record<string, string>) };
+    if (accessToken && !headers['Authorization']) headers['Authorization'] = `Bearer ${accessToken}`;
+    const check = () => {
+      try { read.assertCurrent?.(); }
+      catch { failure = 'BOUNDED_AUTHORITY_CHANGED'; controller.abort(); }
+      if (performance.now() - startedAt >= read.timeoutMs) { failure = 'BOUNDED_TIMEOUT'; controller.abort(); }
+      if (controller.signal.aborted) throw new Error(failure);
+    };
+    try {
+      read.trackTerminal?.(terminal);
+      if (read.signal.aborted) onCallerAbort();
+      check();
+      const pending = fetch(`${this.baseUrl}${endpoint}`, { ...options, headers, signal: controller.signal });
+      // A fetch implementation may settle after cancellation. Its body is cleanup only.
+      own(pending.then((response) => {
+        if (controller.signal.aborted && response.body) {
+          try { own(response.body.cancel()); } catch { /* An already closed body has no reader to retain. */ }
+        }
+      }, () => {}));
+      const response = await Promise.race([pending, aborted]);
+      responseBody = response.body;
+      check();
+      if (response.status === 401 && accessToken !== null && headers['Authorization'] === `Bearer ${accessToken}` &&
+          (options.method ?? 'GET').toUpperCase() === 'GET') setRejectedToken(accessToken);
+      if (!response.body) return { error: 'Bounded response body unavailable', code: 'BOUNDED_BODY_UNAVAILABLE' };
+      reader = response.body.getReader();
+      const advertised = response.headers.get('content-length');
+      if (advertised !== null && (!/^\d+$/.test(advertised) || !Number.isSafeInteger(Number(advertised)) || Number(advertised) > read.maxResponseBytes)) {
+        return { error: 'Bounded response exceeds byte limit', code: 'BOUNDED_BODY_LIMIT' };
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const chunk = await Promise.race([reader.read(), aborted]);
+        check();
+        if (chunk.done) break;
+        if (!(chunk.value instanceof Uint8Array) || chunk.value.byteLength > read.maxResponseBytes - size) {
+          return { error: 'Bounded response exceeds byte limit', code: 'BOUNDED_BODY_LIMIT' };
+        }
+        size += chunk.value.byteLength;
+        // Empty chunks carry no bytes and must not grow the retained chunk array.
+        if (chunk.value.byteLength > 0) chunks.push(chunk.value.slice());
+      }
+      check();
+      // Error bodies obey the same byte limit, but their contents never escape.
+      if (!response.ok) return { error: 'Bounded read HTTP failure', code: 'BOUNDED_HTTP_ERROR', status: response.status };
+      const bytes = new Uint8Array(size);
+      let cursor = 0;
+      for (const chunk of chunks) { bytes.set(chunk, cursor); cursor += chunk.byteLength; }
+      const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T;
+      check();
+      return { data, status: response.status };
+    } catch {
+      return { error: 'Bounded read failed', code: controller.signal.aborted ? failure : 'BOUNDED_TRANSPORT_OR_JSON' };
+    } finally {
+      clearTimeout(timeoutId);
+      read.signal.removeEventListener('abort', onCallerAbort);
+      controller.signal.removeEventListener('abort', onInternalAbort);
+      cancelReader();
+      finishing = true; retired();
+      const release = () => { try { reader?.releaseLock(); } catch { /* A pending reader remains owned by its cancellation job. */ } };
+      if (read.trackTerminal) void terminal.then(release);
+      else release();
     }
   }
 

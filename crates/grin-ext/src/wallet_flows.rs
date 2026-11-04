@@ -14,22 +14,20 @@
 //! `grin_wallet_libwallet`'s parser.
 
 use crate::bulletproof::pedersen_commit;
-use crate::keychain::{derive_blind, SwitchCommitmentType};
 use crate::kernel::KernelFeatures;
+use crate::keychain::{derive_blind, SwitchCommitmentType};
 use crate::recovery::create_recoverable_output;
 use crate::schnorr::point_add;
-use crate::slate::{
-    add_input_commitment, add_output_commitment, SlateStateV4, SlateV4,
-};
+use crate::slate::{add_input_commitment, add_output_commitment, SlateStateV4, SlateV4};
 use crate::slate_builder::{
-    receiver_finalize_i3, receiver_init_i1, receiver_round_s2, sender_finalize_s3,
-    sender_init_s1, sender_round_i2, ReceiverContext, ReceiverFinalizeI3Params,
-    ReceiverInitI1Params, ReceiverRoundParams, SenderContext, SenderFinalizeParams,
-    SenderInitParams, SenderRoundI2Params,
+    receiver_finalize_i3, receiver_init_i1, receiver_round_s2, sender_finalize_s3, sender_init_s1,
+    sender_round_i2, ReceiverContext, ReceiverFinalizeI3Params, ReceiverInitI1Params,
+    ReceiverRoundParams, SenderContext, SenderFinalizeParams, SenderInitParams,
+    SenderRoundI2Params,
 };
 use crate::transaction::{
     pubkey_to_commitment, slate_to_transaction_bytes, slate_to_transaction_json,
-    BuildTransactionParams, TxInput, TxOutput,
+    BuildTransactionParams, TxInput,
 };
 
 /// A single unspent output the wallet is about to spend.
@@ -145,9 +143,7 @@ pub struct CreateSendTxOutput {
 /// 5. Append input commitments to the slate's `coms` list. Append the
 ///    change output (commitment + bulletproof) if there is one.
 /// 6. Return the slate + the sender context (retain for finalize).
-pub fn create_send_transaction(
-    params: &CreateSendTxParams,
-) -> Result<CreateSendTxOutput, String> {
+pub fn create_send_transaction(params: &CreateSendTxParams) -> Result<CreateSendTxOutput, String> {
     if params.inputs.is_empty() {
         return Err("create_send_transaction: no inputs provided".into());
     }
@@ -172,9 +168,10 @@ pub fn create_send_transaction(
     }
 
     let inputs_total: u64 = params.inputs.iter().map(|i| i.amount).sum();
-    let target = params.amount.checked_add(params.fee).ok_or_else(|| {
-        "amount + fee overflows u64 — refuse to construct this slate".to_string()
-    })?;
+    let target = params
+        .amount
+        .checked_add(params.fee)
+        .ok_or_else(|| "amount + fee overflows u64 — refuse to construct this slate".to_string())?;
     if inputs_total < target {
         return Err(format!(
             "insufficient inputs: have {inputs_total} nanogrin, need {target} nanogrin (amount + fee)"
@@ -243,9 +240,11 @@ pub fn create_send_transaction(
         add_output_commitment(&mut slate, change.commitment, change.proof.clone(), false);
     }
 
+    let mut context = init_out.context;
+    context.original_slate = Some(slate.clone());
     Ok(CreateSendTxOutput {
         slate,
-        context: init_out.context,
+        context,
         change_output,
         input_derivations,
     })
@@ -360,18 +359,12 @@ pub fn sign_incoming_send_slate(
     //    to sigs[1] by receiver_round_s2. Converted to commit form
     //    (08/09) so receiver's history shows the same kernel id that
     //    grincoin.org indexes and that sender's broadcast surfaces.
-    let kernel_excess_pubkey = point_add(
-        &s2_slate.sigs[0].xs,
-        &s2_slate.sigs[1].xs,
-    )?;
+    let kernel_excess_pubkey = point_add(&s2_slate.sigs[0].xs, &s2_slate.sigs[1].xs)?;
     let kernel_excess = pubkey_to_commitment(&kernel_excess_pubkey)?;
 
     // 5. Pull the receiver's output (we know it's the LAST entry in
     //    coms because receiver_round_s2 just pushed it).
-    let coms = s2_slate
-        .coms
-        .as_ref()
-        .ok_or("S2 slate is missing coms")?;
+    let coms = s2_slate.coms.as_ref().ok_or("S2 slate is missing coms")?;
     let last = coms
         .last()
         .ok_or("S2 slate has empty coms after receiver_round_s2")?;
@@ -444,12 +437,11 @@ pub struct FinalizeSendOutput {
 /// 3. Lift the sender's `UnspentOutput` list and optional change into
 ///    `TxInput` / `TxOutput` shapes for `slate_to_transaction_bytes`.
 /// 4. Build the transaction binary.
-pub fn finalize_send_slate(
-    params: &FinalizeSendParams,
-) -> Result<FinalizeSendOutput, String> {
+pub fn finalize_send_slate(params: &FinalizeSendParams) -> Result<FinalizeSendOutput, String> {
+    let prepared = prepare_finalize_send(params)?;
     // 1. Sender's S2 → S3 transition.
     let final_out = sender_finalize_s3(&SenderFinalizeParams {
-        s2_slate: params.s2_slate.clone(),
+        s2_slate: prepared,
         sender_context: params.sender_context.clone(),
     })?;
     let s3_slate = final_out.slate;
@@ -502,34 +494,10 @@ pub fn finalize_send_slate(
     let mut s3_outputs_only = s3_slate.clone();
     s3_outputs_only.coms = Some(outputs_only_coms);
 
-    let sender_change_outputs: Vec<TxOutput> = match &params.change_output {
-        Some(ch) => {
-            // Filter the change output out of the slate's coms too:
-            // the transaction-builder appends sender_change_outputs to
-            // the outputs derived from the slate, so passing change
-            // here AND keeping it in slate.coms would double-count.
-            // We KEEP it in slate.coms (since receiver_round_s2 added
-            // it there) and pass an EMPTY sender_change_outputs to
-            // avoid the double.
-            //
-            // Wait: the receiver_round_s2 only appends the RECEIVER's
-            // output to coms. The sender's change is what
-            // create_send_transaction added via add_output_commitment.
-            // Both are in slate.coms after our flow.
-            //
-            // Simplest correct path: slate.coms contains every output
-            // (receiver + change), inputs come from sender_inputs, and
-            // sender_change_outputs is empty.
-            let _ = ch; // suppress unused warning; change is in slate.coms
-            Vec::new()
-        }
-        None => Vec::new(),
-    };
-
     let build_params = BuildTransactionParams {
         s3_slate: s3_outputs_only,
         sender_inputs,
-        sender_change_outputs,
+        sender_change_outputs: Vec::new(),
         aggregated_kernel_signature: final_signature,
     };
     let tx_bytes = slate_to_transaction_bytes(&build_params)?;
@@ -611,9 +579,7 @@ pub fn create_invoice(params: &CreateInvoiceParams) -> Result<CreateInvoiceOutpu
         output_path: Some(params.output_path),
     };
     let init_out = match &params.slate_id {
-        Some(id) => {
-            crate::slate_builder::receiver_init_i1_with_id(&init_params, id.clone())?
-        }
+        Some(id) => crate::slate_builder::receiver_init_i1_with_id(&init_params, id.clone())?,
         None => receiver_init_i1(&init_params)?,
     };
 
@@ -659,6 +625,8 @@ pub struct SignInvoiceParams {
     /// 4-level BIP32 path for sender's change output, if any.
     pub change_path: [u32; 4],
     pub sender_kernel_nonce: [u8; 32],
+    /// Independent payer offset, sampled once and retained with all producer inputs.
+    pub sender_kernel_offset: [u8; 32],
     /// BP nonces for change output.
     pub bp_rewind_nonce: [u8; 32],
     pub bp_private_nonce: [u8; 32],
@@ -702,9 +670,12 @@ pub fn sign_invoice(params: &SignInvoiceParams) -> Result<SignInvoiceOutput, Str
         return Err("sign_invoice: no inputs provided".into());
     }
 
+    crate::transaction::validate_offset(&params.sender_kernel_offset)?;
     let amount = params.i1_slate.amt;
-    let fee = params.i1_slate.fee;
-    let target = amount.checked_add(fee).ok_or("amount + fee overflows u64")?;
+    let fee = quote_invoice_fee(&params.i1_slate, &params.inputs)?;
+    let target = amount
+        .checked_add(fee)
+        .ok_or("amount + fee overflows u64")?;
 
     // Derive input blinds + verify commitments. Same try-fallback
     // wrapper as create_send_transaction: covers v3 → legacy ext-key
@@ -721,7 +692,10 @@ pub fn sign_invoice(params: &SignInvoiceParams) -> Result<SignInvoiceOutput, Str
         input_derivations.push(label.to_string());
     }
 
-    let inputs_total: u64 = params.inputs.iter().map(|i| i.amount).sum();
+    let inputs_total = params.inputs.iter().try_fold(0u64, |sum, input| {
+        sum.checked_add(input.amount)
+            .ok_or("invoice input total overflow")
+    })?;
     if inputs_total < target {
         return Err(format!(
             "insufficient inputs: have {inputs_total} nanogrin, need {target} (amount + fee)"
@@ -761,16 +735,37 @@ pub fn sign_invoice(params: &SignInvoiceParams) -> Result<SignInvoiceOutput, Str
     };
 
     // Sender's blind excess scalar.
-    let kernel_offset = params.i1_slate.off;
-    let sender_blind_excess = crate::blind::sender_blind_excess(
-        &input_blinds,
-        &sender_output_blinds,
-        &kernel_offset,
-    );
+    let kernel_offset = params.sender_kernel_offset;
+    let sender_blind_excess =
+        crate::blind::sender_blind_excess(&input_blinds, &sender_output_blinds, &kernel_offset);
 
+    let mut initial = params.i1_slate.clone();
+    initial.fee = fee;
+    initial.off = crate::blind::add(&initial.off, &kernel_offset);
+    let mut body = initial.clone();
+    if body.sigs.len() != 1 || body.sigs[0].part.is_some() {
+        return Err("invoice initial participant is invalid".into());
+    }
+    body.sigs.push(crate::slate::ParticipantDataV4 {
+        xs: crate::secp256k1::public_key_from_secret_key(&sender_blind_excess)?,
+        nonce: crate::secp256k1::public_key_from_secret_key(&params.sender_kernel_nonce)?,
+        part: None,
+    });
+    for input in &params.inputs {
+        add_input_commitment(&mut body, input.commitment, input.is_coinbase);
+    }
+    if let Some(change) = &change_output {
+        add_output_commitment(&mut body, change.commitment, change.proof.clone(), false);
+    }
+    // Compact I1 deliberately withholds the receiver output. Validate a complete
+    // body only when it was supplied; the receiver must restore and validate
+    // its original output before its final signature.
+    if params.i1_slate.coms.is_some() {
+        crate::transaction::validate_slate_body(&body)?;
+    }
     // I1 → I2: sender appends participant data with their partial sig.
     let round_out = sender_round_i2(&SenderRoundI2Params {
-        i1_slate: params.i1_slate.clone(),
+        i1_slate: initial,
         sender_blind_excess,
         sender_kernel_nonce: params.sender_kernel_nonce,
     })?;
@@ -781,7 +776,12 @@ pub fn sign_invoice(params: &SignInvoiceParams) -> Result<SignInvoiceOutput, Str
         add_input_commitment(&mut i2_slate, input.commitment, input.is_coinbase);
     }
     if let Some(change) = &change_output {
-        add_output_commitment(&mut i2_slate, change.commitment, change.proof.clone(), false);
+        add_output_commitment(
+            &mut i2_slate,
+            change.commitment,
+            change.proof.clone(),
+            false,
+        );
     }
 
     Ok(SignInvoiceOutput {
@@ -821,11 +821,10 @@ pub struct FinalizeInvoiceOutput {
 /// partial signature, contribute the receiver's partial, aggregate
 /// into the final kernel signature, and emit the broadcastable
 /// transaction bytes.
-pub fn finalize_invoice(
-    params: &FinalizeInvoiceParams,
-) -> Result<FinalizeInvoiceOutput, String> {
+pub fn finalize_invoice(params: &FinalizeInvoiceParams) -> Result<FinalizeInvoiceOutput, String> {
+    let prepared = prepare_finalize_invoice(params)?;
     let final_out = receiver_finalize_i3(&ReceiverFinalizeI3Params {
-        i2_slate: params.i2_slate.clone(),
+        i2_slate: prepared,
         receiver_context: params.receiver_context.clone(),
     })?;
     let i3_slate = final_out.slate;
@@ -916,7 +915,13 @@ pub(crate) fn derive_input_blind_with_fallback(
     v3_ext_key: &[u8; 64],
     legacy_ext_key: Option<&[u8; 64]>,
     input: &UnspentOutput,
-) -> Result<(/* blind */ [u8; 32], /* derivation_label */ &'static str), String> {
+) -> Result<
+    (
+        /* blind */ [u8; 32],
+        /* derivation_label */ &'static str,
+    ),
+    String,
+> {
     // (label, ext_key, switch, path_slice).
     // path_slice is borrowed from input.path so we don't need to allocate
     // intermediate Vecs.
@@ -930,12 +935,27 @@ pub(crate) fn derive_input_blind_with_fallback(
 
     let mut candidates: Vec<(&'static str, &[u8; 64], SwitchCommitmentType, &[u32])> =
         Vec::with_capacity(8);
-    candidates.push(("v3+Regular+d4", v3_ext_key, SwitchCommitmentType::Regular, depth4_path));
+    candidates.push((
+        "v3+Regular+d4",
+        v3_ext_key,
+        SwitchCommitmentType::Regular,
+        depth4_path,
+    ));
     if let Some(legacy) = legacy_ext_key {
-        candidates.push(("legacy+Regular+d4", legacy, SwitchCommitmentType::Regular, depth4_path));
+        candidates.push((
+            "legacy+Regular+d4",
+            legacy,
+            SwitchCommitmentType::Regular,
+            depth4_path,
+        ));
     }
     if allow_depth3 {
-        candidates.push(("v3+Regular+d3", v3_ext_key, SwitchCommitmentType::Regular, depth3_path));
+        candidates.push((
+            "v3+Regular+d3",
+            v3_ext_key,
+            SwitchCommitmentType::Regular,
+            depth3_path,
+        ));
         if let Some(legacy) = legacy_ext_key {
             candidates.push((
                 "legacy+Regular+d3",
@@ -945,12 +965,27 @@ pub(crate) fn derive_input_blind_with_fallback(
             ));
         }
     }
-    candidates.push(("v3+None+d4", v3_ext_key, SwitchCommitmentType::None, depth4_path));
+    candidates.push((
+        "v3+None+d4",
+        v3_ext_key,
+        SwitchCommitmentType::None,
+        depth4_path,
+    ));
     if let Some(legacy) = legacy_ext_key {
-        candidates.push(("legacy+None+d4", legacy, SwitchCommitmentType::None, depth4_path));
+        candidates.push((
+            "legacy+None+d4",
+            legacy,
+            SwitchCommitmentType::None,
+            depth4_path,
+        ));
     }
     if allow_depth3 {
-        candidates.push(("v3+None+d3", v3_ext_key, SwitchCommitmentType::None, depth3_path));
+        candidates.push((
+            "v3+None+d3",
+            v3_ext_key,
+            SwitchCommitmentType::None,
+            depth3_path,
+        ));
         if let Some(legacy) = legacy_ext_key {
             candidates.push((
                 "legacy+None+d3",
@@ -1000,6 +1035,194 @@ pub(crate) fn derive_input_blind_with_fallback(
     ))
 }
 
+/// Prove a supplied public output belongs to the existing wallet derivation candidates.
+/// Returns no blinding factor or signing material.
+pub fn verify_output(
+    v3_ext_key: &[u8; 64],
+    legacy_ext_key: Option<&[u8; 64]>,
+    input: &UnspentOutput,
+) -> bool {
+    derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, input).is_ok()
+}
+
+/// Prove retained legacy material belongs to this wallet, without signing.
+/// Ownership does not prove the original nonce was never used.
+pub fn verify_legacy_session(
+    v3_ext_key: &[u8; 64],
+    legacy_ext_key: Option<&[u8; 64]>,
+    original: &SlateV4,
+    context_json: &str,
+    inputs: &[UnspentOutput],
+    own_output: Option<&ChangeOutputInfo>,
+) -> Result<bool, String> {
+    if original.ver.version != 4
+        || original.num_parts != 2
+        || original.sigs.len() != 1
+        || original.sigs[0].part.is_some()
+        || original.amt == 0
+        || inputs.len() > 4096
+    {
+        return Ok(false);
+    }
+    crate::transaction::validate_offset(&original.off)?;
+    let output_blind = if let Some(output) = own_output {
+        let public = UnspentOutput {
+            path: output.path,
+            amount: output.amount,
+            commitment: output.commitment,
+            is_coinbase: false,
+        };
+        let Ok((blind, _)) = derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, &public)
+        else {
+            return Ok(false);
+        };
+        if !crate::bulletproof::bullet_proof_verify(&output.commitment, &output.proof)? {
+            return Ok(false);
+        }
+        Some(blind)
+    } else {
+        None
+    };
+    let (id, amount, excess, nonce) = match original.sta {
+        SlateStateV4::Standard1 => {
+            let context: SenderContext = serde_json::from_str(context_json)
+                .map_err(|_| "invalid retained sender context")?;
+            if inputs.is_empty()
+                || context.kernel_offset != original.off
+                || context.fee != original.fee
+                || context.kernel_features
+                    != KernelFeatures::from_slate_fields(
+                        original.feat,
+                        original.fee,
+                        original.feat_args.as_ref().map(|args| args.lock_hgt),
+                    )?
+            {
+                return Ok(false);
+            }
+            let mut input_blinds = Vec::new();
+            let mut commitments = std::collections::BTreeSet::new();
+            let mut total = 0u64;
+            for input in inputs {
+                if !commitments.insert(input.commitment) {
+                    return Ok(false);
+                }
+                total = total
+                    .checked_add(input.amount)
+                    .ok_or("retained input total overflow")?;
+                let Ok((blind, _)) =
+                    derive_input_blind_with_fallback(v3_ext_key, legacy_ext_key, input)
+                else {
+                    return Ok(false);
+                };
+                input_blinds.push(blind);
+            }
+            let target = context
+                .amount
+                .checked_add(context.fee)
+                .ok_or("retained amount and fee overflow")?;
+            let Some(change) = total.checked_sub(target) else {
+                return Ok(false);
+            };
+            if own_output.map_or(change != 0, |output| output.amount != change || change == 0) {
+                return Ok(false);
+            }
+            if context
+                .original_slate
+                .as_ref()
+                .is_some_and(|retained| retained != original)
+            {
+                return Ok(false);
+            }
+            if let Some(coms) = &original.coms {
+                let mut expected: Vec<_> = inputs
+                    .iter()
+                    .map(|input| crate::slate::CommitsV4 {
+                        f: u8::from(input.is_coinbase),
+                        c: input.commitment,
+                        p: None,
+                    })
+                    .collect();
+                if let Some(output) = own_output {
+                    expected.push(crate::slate::CommitsV4 {
+                        f: 0,
+                        c: output.commitment,
+                        p: Some(output.proof.clone()),
+                    });
+                }
+                if coms.len() != expected.len()
+                    || coms.iter().any(|entry| !expected.contains(entry))
+                {
+                    return Ok(false);
+                }
+            }
+            let output_blinds: Vec<_> = output_blind.into_iter().collect();
+            if crate::blind::sender_blind_excess(
+                &input_blinds,
+                &output_blinds,
+                &context.kernel_offset,
+            ) != context.sender_blind_excess
+            {
+                return Ok(false);
+            }
+            (
+                context.slate_id,
+                context.amount,
+                context.sender_blind_excess,
+                context.kernel_nonce,
+            )
+        }
+        SlateStateV4::Invoice1 => {
+            let context: ReceiverContext = serde_json::from_str(context_json)
+                .map_err(|_| "invalid retained receiver context")?;
+            let Some(output) = own_output else {
+                return Ok(false);
+            };
+            if context
+                .original_slate
+                .as_ref()
+                .is_some_and(|retained| retained != original)
+            {
+                return Ok(false);
+            }
+            if !inputs.is_empty()
+                || output.commitment != context.commitment
+                || output.amount != context.amount
+                || output_blind != Some(context.output_blind)
+                || context
+                    .initial_offset
+                    .is_some_and(|offset| offset != original.off)
+            {
+                return Ok(false);
+            }
+            let Some(coms) = original.coms.as_ref() else {
+                return Ok(false);
+            };
+            if coms.len() != 1
+                || coms[0].f != 0
+                || coms[0].c != output.commitment
+                || coms[0].p.as_ref() != Some(&output.proof)
+            {
+                return Ok(false);
+            }
+            let excess = crate::blind::sub(
+                &context.output_blind,
+                &context.initial_offset.unwrap_or([0; 32]),
+            );
+            (
+                context.slate_id,
+                context.amount,
+                excess,
+                context.kernel_nonce,
+            )
+        }
+        _ => return Ok(false),
+    };
+    Ok(id == original.id
+        && amount == original.amt
+        && crate::secp256k1::public_key_from_secret_key(&excess)? == original.sigs[0].xs
+        && crate::secp256k1::public_key_from_secret_key(&nonce)? == original.sigs[0].nonce)
+}
+
 /// Recover the BIP32 path of one of our own on-chain outputs from its
 /// commitment + value alone, so a stateless scan-based wallet can spend it.
 ///
@@ -1039,4 +1262,192 @@ pub fn identify_output(
         }
     }
     None
+}
+fn merge_original_commitments(
+    slate: &mut SlateV4,
+    expected: Vec<crate::slate::CommitsV4>,
+    inputs: &[UnspentOutput],
+) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut input_set = BTreeSet::new();
+    for input in inputs {
+        if !input_set.insert((input.commitment, input.is_coinbase)) {
+            return Err("duplicate retained input".into());
+        }
+    }
+    if inputs.is_empty() || inputs.len() > 4096 {
+        return Err("retained input count is invalid".into());
+    }
+    let mut entries = BTreeMap::new();
+    for entry in slate.coms.take().unwrap_or_default() {
+        if entry.p.is_none() && !input_set.contains(&(entry.c, entry.f == 1)) {
+            return Err("response contains an unapproved input".into());
+        }
+        if entries.insert(entry.c, entry).is_some() {
+            return Err("response duplicates a transaction commitment".into());
+        }
+    }
+    for entry in expected {
+        if let Some(current) = entries.get(&entry.c) {
+            if current != &entry {
+                return Err("response changed an original commitment or proof".into());
+            }
+        } else {
+            entries.insert(entry.c, entry);
+        }
+    }
+    for input in inputs {
+        let expected = crate::slate::CommitsV4 {
+            f: u8::from(input.is_coinbase),
+            c: input.commitment,
+            p: None,
+        };
+        if let Some(current) = entries.get(&expected.c) {
+            if current != &expected {
+                return Err("retained input conflicts with an output or feature".into());
+            }
+        } else {
+            entries.insert(expected.c, expected);
+        }
+    }
+    slate.coms = Some(entries.into_values().collect());
+    Ok(())
+}
+
+/// Normalize and verify the response and complete body, without signing our part.
+pub fn prepare_finalize_send(params: &FinalizeSendParams) -> Result<SlateV4, String> {
+    let mut slate = params.sender_context.prepare(&params.s2_slate)?.slate;
+    let mut expected = Vec::new();
+    if let Some(change) = &params.change_output {
+        expected.push(crate::slate::CommitsV4 {
+            f: 0,
+            c: change.commitment,
+            p: Some(change.proof.clone()),
+        });
+    }
+    if let Some(initial) = &params.sender_context.original_slate {
+        if let Some(entries) = &initial.coms {
+            if params.sender_inputs.iter().any(|input| {
+                !entries.iter().any(|entry| {
+                    entry.c == input.commitment
+                        && entry.p.is_none()
+                        && entry.f == u8::from(input.is_coinbase)
+                })
+            }) || expected.iter().any(|entry| !entries.contains(entry))
+            {
+                return Err(
+                    "retained send inputs or change are absent from original transcript".into(),
+                );
+            }
+        }
+        for entry in initial.coms.iter().flatten() {
+            let own_input = params.sender_inputs.iter().any(|input| {
+                entry.c == input.commitment
+                    && entry.f == u8::from(input.is_coinbase)
+                    && entry.p.is_none()
+            });
+            if !own_input && !expected.contains(entry) {
+                return Err(
+                    "retained send outputs or inputs differ from original transcript".into(),
+                );
+            }
+        }
+    }
+    merge_original_commitments(&mut slate, expected, &params.sender_inputs)?;
+    crate::transaction::validate_slate_body(&slate)?;
+    Ok(slate)
+}
+
+/// Normalize and verify one unambiguous invoice response, without signing our part.
+pub fn prepare_finalize_invoice(params: &FinalizeInvoiceParams) -> Result<SlateV4, String> {
+    let mut slate = params.receiver_context.prepare(&params.i2_slate)?.slate;
+    let initial = params
+        .receiver_context
+        .original_slate
+        .as_ref()
+        .ok_or("saved original invoice is required")?;
+    let outputs = initial
+        .coms
+        .as_ref()
+        .ok_or("saved invoice output proof is required")?;
+    if outputs.len() != 1
+        || outputs[0].c != params.receiver_context.commitment
+        || outputs[0].f != 0
+        || outputs[0].p.is_none()
+    {
+        return Err("saved invoice output differs from retained receiver context".into());
+    }
+    merge_original_commitments(&mut slate, outputs.clone(), &params.sender_inputs)?;
+    crate::transaction::validate_offset(&slate.off)?;
+    crate::transaction::validate_offset(&initial.off)?;
+    let mut offsets = vec![slate.off];
+    if params.receiver_context.initial_offset.is_none() && initial.off != [0; 32] {
+        let adjusted = crate::blind::sub(&slate.off, &initial.off);
+        if !offsets.contains(&adjusted) {
+            offsets.push(adjusted);
+        }
+    }
+    let mut valid = None;
+    for offset in offsets {
+        slate.off = offset;
+        if crate::transaction::validate_slate_body(&slate).is_ok() {
+            if valid.is_some() {
+                return Err("legacy invoice offset interpretation is ambiguous".into());
+            }
+            valid = Some(slate.clone());
+        }
+    }
+    valid.ok_or("invoice body or legacy offset balance does not verify".into())
+}
+
+/// Checked fee for the actual selected input and change-output shape.
+pub fn quote_invoice_fee(i1: &SlateV4, inputs: &[UnspentOutput]) -> Result<u64, String> {
+    if i1.sta != SlateStateV4::Invoice1 || i1.amt == 0 || inputs.is_empty() || inputs.len() > 4096 {
+        return Err("invoice fee quote requires an invoice and selected inputs".into());
+    }
+    crate::transaction::validate_offset(&i1.off)?;
+    let mut seen = std::collections::BTreeSet::new();
+    if inputs
+        .iter()
+        .any(|input| input.amount == 0 || !seen.insert(input.commitment))
+    {
+        return Err("invoice inputs contain a zero amount or duplicate commitment".into());
+    }
+    let total = inputs.iter().try_fold(0u64, |sum, input| {
+        sum.checked_add(input.amount)
+            .ok_or("invoice input total overflow")
+    })?;
+    let weight_fee = |outputs: u64| -> Result<u64, String> {
+        u64::try_from(inputs.len())
+            .ok()
+            .and_then(|count| {
+                outputs
+                    .checked_mul(21)
+                    .and_then(|weight| count.checked_add(weight))
+            })
+            .and_then(|weight| weight.checked_add(3))
+            .and_then(|weight| weight.checked_mul(500_000))
+            .ok_or("invoice fee overflow".into())
+    };
+    let available = total
+        .checked_sub(i1.amt)
+        .ok_or("insufficient invoice inputs")?;
+    if i1.fee != 0 {
+        let fee = i1.fee;
+        if fee >> 40 != 0
+            || fee > available
+            || fee < weight_fee(if available > fee { 2 } else { 1 })?
+        {
+            return Err("declared invoice fee does not fund the selected transaction shape".into());
+        }
+        return Ok(fee);
+    }
+    let with_change = weight_fee(2)?;
+    if available > with_change {
+        Ok(with_change)
+    } else if available >= weight_fee(1)? {
+        Ok(available)
+    } else {
+        Err("insufficient invoice inputs for the minimum fee".into())
+    }
 }

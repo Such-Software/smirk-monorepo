@@ -10,6 +10,7 @@ import {
 } from '@smirk/core';
 import { BackendPicker, type BackendProbeInfo } from '@smirk/ui';
 import { storage } from '../singletons';
+import { COMMUNITY_SERVERS } from '../server-directory';
 import { DEFAULT_BACKEND } from '../../backend-boot';
 import { rememberBackendAccount } from '../../backend-accounts';
 
@@ -120,6 +121,7 @@ export function BackendRoute({
         context="settings"
         {...(current ? { current } : {})}
         defaultUrl={DEFAULT_BACKEND.url}
+        communityServers={COMMUNITY_SERVERS}
         probe={probeBackend}
         onUse={onUse}
         onResetDefault={onResetDefault}

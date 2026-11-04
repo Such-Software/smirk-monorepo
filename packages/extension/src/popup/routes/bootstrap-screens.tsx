@@ -1,14 +1,5 @@
-/**
- * Placeholder rendered while the background `bootstrap-auth` job is
- * still running. Shows the animated doge so the wait reads as
- * intentional ("we're proving you're probably human") rather than
- * a hang. The actual work (PoW + register) happens in the
- * offscreen runner; this view just listens for the result.
- *
- * If the popup closes while this is showing, the SW continues the
- * bootstrap; the *next* popup mount finds the result in
- * `chrome.storage.session` via the bootstrap-auth job's dedup key.
- */
+/** Initial sign-in status. Pending authentication may continue in the worker;
+ * retained restore choices are rechecked when the wallet reopens. */
 export function BootstrappingPlaceholder({
   dogeImageUrl,
 }: {
@@ -49,9 +40,8 @@ export function BootstrappingPlaceholder({
           lineHeight: 1.4,
         }}
       >
-        Signing you in &mdash; this can take a few seconds. Safe to
-        click away; the work continues in the background and resumes
-        when you reopen the wallet.
+        Signing in and verifying scan admission. You can close this window;
+        retained setup choices resume when you reopen it.
       </div>
       <style>{`
         @keyframes smirk-bootstrap-bounce {
@@ -63,23 +53,13 @@ export function BootstrappingPlaceholder({
   );
 }
 
-/** Shown when auth bootstrap FAILS (rather than masking it behind the endless
- *  "Setting up wallet…" placeholder).
- *
- *  Two different failures land here and they need different exits. Most are
- *  transient, a backend that did not answer, and retrying is right. One is
- *  structural: a warm restore leaves the wallet usable while dropping the
- *  mnemonic from the session cache, and npub-native sign-in cannot proceed
- *  without it. Retrying that re-runs the identical failing path forever, and
- *  since this screen replaces the whole UI, the unlock that would fix it is
- *  unreachable. Reported from real use on 2026-08-23: the only way out was
- *  quitting the browser, which drops chrome.storage.session and forces a real
- *  unlock. So when the caller can offer that unlock, lead with it. */
+/** Sign-in or restore failure with explicit retry, server and recovery actions. */
 export function BootstrapErrorScreen({
   message,
   onRetry,
   onUnlock,
   onSwitchBackend,
+  onReviewRestore,
 }: {
   message: string;
   onRetry: () => void;
@@ -94,6 +74,8 @@ export function BootstrapErrorScreen({
    *  apply, which leaves reinstalling the wallet as the only exit: the one
    *  action that risks the seed. */
   onSwitchBackend?: (() => void) | undefined;
+  /** Explicitly review retained or missing scan choices without replacing the wallet. */
+  onReviewRestore?: (() => void) | undefined;
 }) {
   return (
     <div
@@ -114,7 +96,7 @@ export function BootstrapErrorScreen({
       <div style={{ fontSize: 12, opacity: 0.7, maxWidth: 300, lineHeight: 1.45 }}>
         {message}
       </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 6 }}>
         {onUnlock && (
           <button
             type="button"
@@ -151,6 +133,11 @@ export function BootstrapErrorScreen({
         >
           Try again
         </button>
+        {onReviewRestore && <button type="button" data-testid="bootstrap-error-restore" onClick={onReviewRestore}
+          style={{ padding: '8px 18px', fontSize: 13, cursor: 'pointer', borderRadius: 8,
+            border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-sunken)', color: 'inherit' }}>
+          Review restore choices
+        </button>}
         {onSwitchBackend && (
           <button
             type="button"

@@ -17,6 +17,7 @@
  * testable without a live relay.
  */
 
+import type { BoundedReadOptions } from '../api/client';
 import type { GrinMethods } from '../api/grin';
 import type { NostrIdentity } from '../nostr/identity';
 import type { NostrWireEvent, NostrFilter } from '../nostr/client';
@@ -63,12 +64,54 @@ export interface InboundSlatepack {
  * address the reply, IGNORED by the backend channel (which routes by slate_id +
  * bearer token).
  */
+export type SlatepackChannelBinding = Readonly<
+  { kind: 'backend'; client: GrinMethods; userId: string } | { kind: 'nostr'; publicSenderKey: string }
+>;
+const channelBindings = new WeakMap<object, SlatepackChannelBinding>();
+/** Constructor-owned metadata only, never a caller-supplied capability flag. */
+export function slatepackChannelBinding(channel: object): SlatepackChannelBinding | undefined {
+  return channelBindings.get(channel);
+}
+function assertChannelCurrent(options?: BoundedReadOptions): void {
+  if (options?.signal.aborted) throw new Error('Slatepack operation cancelled');
+  options?.assertCurrent?.();
+}
+
+/** Retire scoped waits on cancellation; late relay completions cannot advance the actor. */
+function awaitChannel<T>(options: BoundedReadOptions | undefined, deadline: number, start: () => Promise<T>): Promise<T> {
+  assertChannelCurrent(options);
+  if (!options) return start();
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) return Promise.reject(new Error('Slatepack operation timed out'));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: unknown, value?: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', abort);
+      if (error !== undefined) { reject(error); return; }
+      try {
+        assertChannelCurrent(options);
+        if (performance.now() >= deadline) throw new Error('Slatepack operation timed out');
+        resolve(value as T);
+      } catch (cause) { reject(cause); }
+    };
+    const abort = () => finish(new Error('Slatepack operation cancelled'));
+    const timer = setTimeout(() => finish(new Error('Slatepack operation timed out')), remaining);
+    options.signal.addEventListener('abort', abort, { once: true });
+    if (options.signal.aborted) { abort(); return; }
+    try { start().then(value => finish(undefined, value), cause => finish(cause)); }
+    catch (cause) { finish(cause); }
+  });
+}
+
 export interface SlatepackChannel {
   readonly kind: ChannelKind;
-  deliver(msg: OutboundSlatepack): Promise<{ id: string }>;
+  deliver(msg: OutboundSlatepack, options?: BoundedReadOptions): Promise<{ id: string }>;
   inbox(): Promise<InboundSlatepack[]>;
-  respond(slateId: string, responseSlatepack: string, counterpartyRef?: string): Promise<void>;
-  cancel(slateId: string, counterpartyRef?: string): Promise<void>;
+  respond(slateId: string, responseSlatepack: string, counterpartyRef?: string, options?: BoundedReadOptions): Promise<void>;
+  cancel(slateId: string, counterpartyRef?: string, options?: BoundedReadOptions): Promise<void>;
   /**
    * Notify the counterparty that the exchange is settled (the sender broadcast
    * the final tx). Called after a SUCCESSFUL broadcast so the exchange retires
@@ -86,7 +129,7 @@ export interface SlatepackChannel {
    * tx_hash (400); pass the real value so the row finalizes. The Nostr channel
    * ignores it (its finalize gift-wrap carries no tx hash).
    */
-  settle(slateId: string, counterpartyRef?: string, txHash?: string): Promise<void>;
+  settle(slateId: string, counterpartyRef?: string, txHash?: string, options?: BoundedReadOptions): Promise<void>;
 }
 
 // ── Backend relay transport ─────────────────────────────────────────────────
@@ -95,25 +138,31 @@ export interface SlatepackChannel {
 export class BackendRelayChannel implements SlatepackChannel {
   readonly kind = 'backend' as const;
 
-  constructor(private readonly deps: { grin: GrinMethods; userId: string }) {}
+  readonly #deps: { grin: GrinMethods; userId: string };
+  constructor(deps: { grin: GrinMethods; userId: string }) {
+    this.#deps = Object.freeze({ ...deps });
+    channelBindings.set(this, Object.freeze({ kind: 'backend', client: deps.grin, userId: deps.userId }));
+  }
 
-  async deliver(msg: OutboundSlatepack): Promise<{ id: string }> {
+  async deliver(msg: OutboundSlatepack, options?: BoundedReadOptions): Promise<{ id: string }> {
+    assertChannelCurrent(options);
     if (!msg.recipientUserId) {
       throw new Error('backend relay requires a recipientUserId');
     }
-    const res = await this.deps.grin.createGrinRelay({
-      senderUserId: this.deps.userId,
+    const res = await this.#deps.grin.createGrinRelay({
+      senderUserId: this.#deps.userId,
       slatepack: msg.slatepack,
       slateId: msg.slateId,
       amount: msg.amountNanogrin,
       recipientUserId: msg.recipientUserId,
-    });
+    }, options);
+    assertChannelCurrent(options);
     if (res.error || !res.data) throw new Error(res.error ?? 'relay create failed');
     return { id: res.data.id };
   }
 
   async inbox(): Promise<InboundSlatepack[]> {
-    const res = await this.deps.grin.getGrinPendingSlatepacks(this.deps.userId);
+    const res = await this.#deps.grin.getGrinPendingSlatepacks(this.#deps.userId);
     if (res.error || !res.data) return [];
     const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000) || 0;
     const map = (
@@ -136,36 +185,41 @@ export class BackendRelayChannel implements SlatepackChannel {
     ];
   }
 
-  async respond(slateId: string, responseSlatepack: string): Promise<void> {
-    const res = await this.deps.grin.signGrinSlatepack({
+  async respond(slateId: string, responseSlatepack: string, _counterpartyRef?: string, options?: BoundedReadOptions): Promise<void> {
+    assertChannelCurrent(options);
+    const res = await this.#deps.grin.signGrinSlatepack({
       relayId: slateId,
-      userId: this.deps.userId,
+      userId: this.#deps.userId,
       signedSlatepack: responseSlatepack,
-    });
+    }, options);
+    assertChannelCurrent(options);
     if (res.error) throw new Error(res.error);
   }
 
-  async cancel(slateId: string): Promise<void> {
-    const res = await this.deps.grin.cancelGrinSlatepack({
+  async cancel(slateId: string, _counterpartyRef?: string, options?: BoundedReadOptions): Promise<void> {
+    assertChannelCurrent(options);
+    const res = await this.#deps.grin.cancelGrinSlatepack({
       relayId: slateId,
-      userId: this.deps.userId,
-    });
+      userId: this.#deps.userId,
+    }, options);
+    assertChannelCurrent(options);
     if (res.error) throw new Error(res.error);
   }
 
   /** Flip the relay row to finalized after the sender broadcast. Best-effort:
    *  a relay finalize failure must never undo the on-chain broadcast. */
-  async settle(slateId: string, _counterpartyRef?: string, txHash?: string): Promise<void> {
-    await this.deps.grin
+  async settle(slateId: string, _counterpartyRef?: string, txHash?: string, options?: BoundedReadOptions): Promise<void> {
+    assertChannelCurrent(options);
+    await this.#deps.grin
       .finalizeGrinSlatepack({
         relayId: slateId,
-        userId: this.deps.userId,
+        userId: this.#deps.userId,
         // relay/finalize records a tx reference and REJECTS an empty tx_hash (400).
         // Prefer the real broadcast reference (finalized kernel excess hex); fall
         // back to the slate_id (a non-empty UUID) so the row still finalizes when a
         // caller has no hash to hand.
         finalizedSlatepack: txHash && txHash.length > 0 ? txHash : slateId,
-      })
+      }, options)
       .catch(() => undefined);
   }
 }
@@ -176,10 +230,10 @@ export class BackendRelayChannel implements SlatepackChannel {
 export interface NostrChannelIO {
   /** The active identity: signs seals, and is the `p`-tag we read our inbox by. */
   identity: NostrIdentity;
-  publish(relays: string[], event: NostrWireEvent): Promise<void>;
+  publish(relays: string[], event: NostrWireEvent, options?: BoundedReadOptions): Promise<void>;
   query(relays: string[], filters: NostrFilter[]): Promise<NostrWireEvent[]>;
   /** Relays to publish to for a recipient (their NIP-17 list ∪ the backend relay). */
-  outboundRelays(recipientPubkeyHex: string): Promise<string[]>;
+  outboundRelays(recipientPubkeyHex: string, options?: BoundedReadOptions): Promise<string[]>;
   /** Relays to read our own inbox from (the backend relay ∪ our NIP-17 list). */
   inboxRelays(): Promise<string[]>;
   /**
@@ -187,7 +241,7 @@ export interface NostrChannelIO {
    * ephemeral, so the relay treats it as an unknown author; ours advertises the
    * bits it requires as `messaging.inbound_pow_bits`. Optional: absent means 0.
    */
-  powBits?(): Promise<number>;
+  powBits?(options?: BoundedReadOptions): Promise<number>;
 }
 
 function grinPayload(
@@ -207,9 +261,14 @@ function grinPayload(
 export class NostrGiftwrapChannel implements SlatepackChannel {
   readonly kind = 'nostr' as const;
 
-  constructor(private readonly io: NostrChannelIO) {}
+  readonly #io: NostrChannelIO;
+  constructor(io: NostrChannelIO) {
+    this.#io = io;
+    channelBindings.set(this, Object.freeze({ kind: 'nostr', publicSenderKey: io.identity.pubkeyHex }));
+  }
 
-  async deliver(msg: OutboundSlatepack): Promise<{ id: string }> {
+  async deliver(msg: OutboundSlatepack, options?: BoundedReadOptions): Promise<{ id: string }> {
+    assertChannelCurrent(options);
     if (!msg.recipientPubkeyHex) {
       throw new Error('nostr channel requires a recipientPubkeyHex');
     }
@@ -218,14 +277,14 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
       amount: msg.amountNanogrin,
       ...(msg.memo ? { memo: msg.memo } : {}),
     });
-    await this.publishTo(msg.recipientPubkeyHex, payload);
+    await this.publishTo(msg.recipientPubkeyHex, payload, options);
     return { id: msg.slateId };
   }
 
   async inbox(): Promise<InboundSlatepack[]> {
-    const relays = await this.io.inboxRelays();
-    const wraps = await this.io.query(relays, [
-      { kinds: [GIFT_WRAP_KIND], '#p': [this.io.identity.pubkeyHex] },
+    const relays = await this.#io.inboxRelays();
+    const wraps = await this.#io.query(relays, [
+      { kinds: [GIFT_WRAP_KIND], '#p': [this.#io.identity.pubkeyHex] },
     ]);
 
     // Reconstruct per-slateId state: keep the newest role we've seen. Rumor
@@ -235,7 +294,7 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
     for (const wrap of wraps) {
       let opened;
       try {
-        opened = unwrapPayment(this.io.identity, wrap);
+        opened = unwrapPayment(this.#io.identity, wrap);
       } catch {
         continue; // not for us, or not a payment
       }
@@ -273,19 +332,19 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
     return out;
   }
 
-  async respond(slateId: string, responseSlatepack: string, counterpartyRef?: string): Promise<void> {
+  async respond(slateId: string, responseSlatepack: string, counterpartyRef?: string, options?: BoundedReadOptions): Promise<void> {
     if (!counterpartyRef) throw new Error('nostr respond requires the counterparty pubkey');
-    await this.publishTo(counterpartyRef, grinPayload('response', slateId, { slatepack: responseSlatepack }));
+    await this.publishTo(counterpartyRef, grinPayload('response', slateId, { slatepack: responseSlatepack }), options);
   }
 
-  async cancel(slateId: string, counterpartyRef?: string): Promise<void> {
+  async cancel(slateId: string, counterpartyRef?: string, options?: BoundedReadOptions): Promise<void> {
     if (!counterpartyRef) throw new Error('nostr cancel requires the counterparty pubkey');
-    await this.publishTo(counterpartyRef, grinPayload('cancel', slateId));
+    await this.publishTo(counterpartyRef, grinPayload('cancel', slateId), options);
   }
 
   /** Push a settlement notice closing an exchange (S3 broadcast). */
-  async finalizeNotice(slateId: string, counterpartyRef: string): Promise<void> {
-    await this.publishTo(counterpartyRef, grinPayload('finalize', slateId));
+  async finalizeNotice(slateId: string, counterpartyRef: string, options?: BoundedReadOptions): Promise<void> {
+    await this.publishTo(counterpartyRef, grinPayload('finalize', slateId), options);
   }
 
   /** Settlement notice after a successful broadcast: the wire-level S3 that was
@@ -299,11 +358,12 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
    *  would keep reconstructing that slateId as `to-finalize` forever. The
    *  self-addressed `finalize` (newest role wins) retires it on the sender side
    *  too; the whole exchange stays wire-driven, no local terminal state. */
-  async settle(slateId: string, counterpartyRef?: string): Promise<void> {
+  async settle(slateId: string, counterpartyRef?: string, _txHash?: string, options?: BoundedReadOptions): Promise<void> {
+    assertChannelCurrent(options);
     if (!counterpartyRef) return;
-    await this.finalizeNotice(slateId, counterpartyRef);
+    await this.finalizeNotice(slateId, counterpartyRef, options);
     // Retire the exchange in our OWN inbox by self-addressing the finalize.
-    await this.finalizeNotice(slateId, this.io.identity.pubkeyHex);
+    await this.finalizeNotice(slateId, this.#io.identity.pubkeyHex, options);
   }
 
   /** Send a tip to an npub over the same rail. Not part of the slatepack
@@ -315,10 +375,38 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
   private async publishTo(
     recipientPubkeyHex: string,
     payload: GrinSlatepackPayload | TipPayload,
+    options?: BoundedReadOptions,
   ): Promise<void> {
-    const wrap = wrapPayment(this.io.identity, recipientPubkeyHex, payload, (await this.io.powBits?.()) ?? 0);
-    const relays = await this.io.outboundRelays(recipientPubkeyHex);
-    await this.io.publish(relays, wrap);
+    const current = () => {
+      assertChannelCurrent(options);
+      const binding = channelBindings.get(this);
+      if (binding?.kind !== 'nostr' || binding.publicSenderKey !== this.#io.identity.pubkeyHex)
+        throw new Error('Slatepack sender identity changed');
+    };
+    current();
+    if (options && (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > 10_000))
+      throw new Error('Invalid Slatepack operation timeout');
+    const deadline = performance.now() + (options?.timeoutMs ?? 0);
+    const cancellation = new AbortController();
+    const abort = () => cancellation.abort();
+    const timer = options ? setTimeout(abort, options.timeoutMs) : undefined;
+    options?.signal.addEventListener('abort', abort, { once: true });
+    const scoped = options ? { ...options, signal: cancellation.signal } : undefined;
+    try {
+      if (options?.signal.aborted) abort();
+      const bits = await awaitChannel(scoped, deadline, async () => (await this.#io.powBits?.(scoped)) ?? 0);
+      current();
+      const relays = await awaitChannel(scoped, deadline, () => this.#io.outboundRelays(recipientPubkeyHex, scoped));
+      current();
+      const wrap = wrapPayment(this.#io.identity, recipientPubkeyHex, payload, bits);
+      current();
+      await awaitChannel(scoped, deadline, () => this.#io.publish(relays, wrap, scoped));
+      current();
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      options?.signal.removeEventListener('abort', abort);
+      cancellation.abort();
+    }
   }
 }
 

@@ -36,8 +36,8 @@ export type DecoyRingResult<T> =
  * Partition `pool` into one ring of `decoysPerInput` members per real input.
  *
  * `realGlobalIndices[i]` is the index of the output input `i` actually spends;
- * it is excluded from that input's ring. Returns an error rather than a short
- * ring: a ring below the protocol's size is a worse outcome than a failed send,
+ * all selected real outputs are excluded from every ring. Returns an error
+ * rather than a short ring: a ring below the protocol's size is a worse outcome than a failed send,
  * because it is permanently visible on chain.
  */
 export function buildDecoyRings<T extends RingMemberLike>(
@@ -47,6 +47,7 @@ export function buildDecoyRings<T extends RingMemberLike>(
 ): DecoyRingResult<T> {
   const rings: T[][] = [];
   const consumed = new Set<number>();
+  const realOutputs = new Set(realGlobalIndices);
   let cursor = 0;
 
   for (const realIndex of realGlobalIndices) {
@@ -58,7 +59,7 @@ export function buildDecoyRings<T extends RingMemberLike>(
       cursor += 1;
       if (candidate === undefined) continue;
       const gi = candidate.global_index;
-      if (used.has(gi) || consumed.has(gi)) continue;
+      if (realOutputs.has(gi) || used.has(gi) || consumed.has(gi)) continue;
       used.add(gi);
       consumed.add(gi);
       ring.push(candidate);
@@ -76,4 +77,32 @@ export function buildDecoyRings<T extends RingMemberLike>(
   }
 
   return { ok: true, rings };
+}
+
+/**
+ * Replenish a collision-heavy pool with at most three independent requests.
+ * Each request has the same size, independent of which indices collided. Never
+ * send real output indices to the provider, relax uniqueness, or shorten rings.
+ */
+export async function fetchDecoyRings<T extends RingMemberLike>(
+  fetchPool: (count: number) => Promise<{ data?: { outputs: T[] } | null; error?: string | null }>,
+  realGlobalIndices: readonly number[],
+  decoysPerInput: number,
+): Promise<DecoyRingResult<T>> {
+  if (realGlobalIndices.length === 0) return { ok: true, rings: [] };
+  const count = decoysPerInput * (realGlobalIndices.length + 1);
+  const pool = new Map<number, T>();
+  let result: DecoyRingResult<T> = { ok: false, error: 'Could not fetch enough distinct decoys. Try again in a moment.' };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await fetchPool(count);
+    if (response.error || !response.data) {
+      return { ok: false, error: response.error ?? 'Failed to fetch decoys' };
+    }
+    for (const row of response.data.outputs) {
+      if (!pool.has(row.global_index)) pool.set(row.global_index, row);
+    }
+    result = buildDecoyRings([...pool.values()], realGlobalIndices, decoysPerInput);
+    if (result.ok) return result;
+  }
+  return result;
 }

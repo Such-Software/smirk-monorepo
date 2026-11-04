@@ -68,12 +68,14 @@ export * from './address';
 
 // BTC/LTC relay-fee floor (shared by every broadcast path)
 export * from './fees';
+export { estimateP2wpkhVsize } from './payments/utxo-size';
 
 // HD wallet derivation
 export * from './hd';
 
 // BTC/LTC HD gap-limit address book (Lane 5, gated behind ENABLE_BTCLTC_FRESH_ADDRS)
-export * from './utxo-addressbook';
+export { GAP_LIMIT, ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT, btcLtcFreshAddrsEnabled, GapLimitError, UtxoAddressBook, bip84MasterPath, utxoAddressAt, buildUtxoScanRefs, parseBip84MasterPath, recordUtxoActivity } from './utxo-addressbook';
+export type { UtxoAddressBookState, UtxoBookAsset } from './utxo-addressbook';
 
 // Wallet keystore: encrypted-at-rest seed + unlock state machine
 export * from './keystore';
@@ -81,6 +83,7 @@ export * from './keystore';
 // Bootstrap flows: auth + balances (combines keystore with the API client)
 export * from './wallet-flow';
 export * from './restore-state';
+export * from './restore-plan';
 export * from './nostr-identity-conflict';
 
 // Anti-abuse client-side helpers (ALTCHA proof-of-work for wallet creation)
@@ -96,3 +99,13 @@ export * from './state';
 
 // Shared types
 export * from './types';
+
+// Bounded wallet LTC spend interface. Installation policy and constructors stay internal.
+export { createLtcSpendPlan, validateSignedLtcPlan, assertLtcSpendLease, LtcLedgerRefusal } from './payments/utxo-spend-ledger';
+export type { LtcSpendPlan, LtcSpendLease, LtcSpendOperation } from './payments/utxo-spend-ledger';
+
+// UI receives locators and public exchange summaries, never sealed record payloads.
+export type { GrinSessionRef, GrinSessionSummary } from './payments/grin-session';
+
+export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
+export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';

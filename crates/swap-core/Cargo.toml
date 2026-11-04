@@ -12,31 +12,191 @@ crate-type = ["lib", "cdylib"]
 
 [features]
 default = []
+basicswap-ltc-graph = ["basicswap-interop", "dep:bitcoin"]
 basicswap-interop = [
   "dep:aes", "dep:base64", "dep:bs58", "dep:cbc", "dep:hex", "dep:hmac",
-  "dep:k256", "dep:ripemd", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zeroize",
+  "dep:chacha20poly1305", "dep:k256", "dep:rand_core", "dep:ripemd", "dep:serde", "dep:serde_json", "dep:sha2", "dep:zeroize",
 ]
 
+# Volatile secret-bearing codec; no settlement authority.
+basicswap-negotiation = ["basicswap-interop"]
+
+# Public-input verification only, disabled by default.
+basicswap-proof-verification = ["basicswap-negotiation", "dep:cc"]
+
+# Offline volatile follower signature policy only; secret proof/adaptor production is closed.
+basicswap-secret-capsule = ["basicswap-proof-verification", "basicswap-ltc-graph"]
+
+# Inert dedicated-key storage contract and B2 public binding, no signing or funding.
+basicswap-protocol-vault = ["basicswap-proof-verification", "basicswap-ltc-graph"]
+# Non-release deterministic scheduler, no application storage or producer API.
+basicswap-protocol-vault-async-fixtures = ["basicswap-protocol-vault"]
+
+# Closed arithmetic only; no application entrypoint or vault secret access.
+basicswap-otves-arithmetic = ["basicswap-protocol-vault", "dep:rfc6979"]
+# Non-release synthetic fixture entrypoint, never an app feature selector.
+basicswap-otves-fixtures = ["basicswap-otves-arithmetic"]
+
+# Private phase-one encodings/mappings only, no DLEAG producer or custody.
+basicswap-dleag-primitives = ["basicswap-interop", "dep:curve25519-dalek"]
+# Fixed public-input mapping benchmark only, never an application selector.
+basicswap-dleag-fixtures = ["basicswap-dleag-primitives"]
+# Private synthetic arithmetic only, no custody or authenticated input constructor.
+basicswap-dleag-arithmetic = ["basicswap-dleag-primitives", "basicswap-proof-verification"]
+basicswap-dleag-proof-fixtures = ["basicswap-dleag-arithmetic"]
+
+# Private ordinary follower custody; no application selector or publication.
+basicswap-native-follower = ["basicswap-protocol-vault", "basicswap-dleag-arithmetic"]
+basicswap-native-follower-fixtures = ["basicswap-native-follower"]
+# Own-offer/responder messaging custody only, never leader protocol production.
+basicswap-own-offer = ["basicswap-protocol-vault"]
+basicswap-own-offer-fixtures = ["basicswap-own-offer"]
+# Closed ordinary leader custody; no application or network selector.
+basicswap-native-leader = ["basicswap-own-offer", "basicswap-dleag-arithmetic", "dep:rfc6979"]
+basicswap-native-leader-fixtures = ["basicswap-native-leader", "basicswap-native-follower-fixtures"]
+# Closed same-owner follower MSG3; no application activation.
+basicswap-native-refund = ["basicswap-native-follower", "basicswap-otves-arithmetic", "dep:rfc6979"]
+basicswap-native-leader-recovery = ["basicswap-native-leader", "basicswap-native-refund"]
+basicswap-native-lock-spend = ["basicswap-native-leader-recovery"]
+basicswap-native-lock-spend-fixtures = ["basicswap-native-lock-spend", "basicswap-native-leader-recovery-fixtures"]
+basicswap-native-leader-recovery-fixtures = ["basicswap-native-leader-recovery", "basicswap-native-refund-fixtures"]
+basicswap-native-refund-fixtures = ["basicswap-native-refund", "basicswap-native-leader-fixtures"]
+
+basicswap-settlement-state = ["basicswap-interop"]
+
+browser-interop = ["basicswap-interop", "rand_core/getrandom", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:getrandom", "dep:rand_core", "dep:futures"]
+# Private same-realm storage bridge; no application or real-wallet constructor.
+browser-protocol-store = ["browser-interop", "basicswap-protocol-vault"]
+browser-protocol-store-fixtures = ["browser-protocol-store", "basicswap-protocol-vault-async-fixtures"]
+# Closed foreground journal constructor, without delivery or protocol producers.
+basicswap-fenced-outbox = ["basicswap-own-offer"]
+# Fixed original ordinary requester, without funding or authoring reopen.
+basicswap-owned-follower = ["basicswap-fenced-outbox", "basicswap-native-refund", "dep:monero-base58"]
+basicswap-owned-follower-recovery = ["basicswap-owned-follower", "dep:monero-wallet", "dep:rand_chacha"]
+basicswap-owned-follower-fixtures = ["basicswap-owned-follower", "basicswap-native-refund-fixtures"]
+browser-owned-follower = ["browser-protocol-store", "basicswap-owned-follower"]
+# Fixed recovery bridge only; existing follower selectors do not enable it.
+browser-owned-follower-recovery = ["browser-owned-follower", "basicswap-owned-follower-recovery"]
+browser-owned-follower-fixtures = ["browser-owned-follower", "browser-protocol-store-fixtures", "basicswap-owned-follower-fixtures"]
+browser-protocol-owner = ["browser-protocol-store", "basicswap-fenced-outbox"]
+browser-protocol-owner-fixtures = ["browser-protocol-owner"]
+# Closed same-owner offer and responder continuation, without transport or actors.
+basicswap-owned-messaging = ["basicswap-fenced-outbox", "basicswap-native-leader"]
+browser-owned-messaging = ["browser-protocol-owner", "basicswap-owned-messaging"]
+browser-owned-messaging-fixtures = ["browser-owned-messaging", "browser-protocol-owner-fixtures", "basicswap-protocol-vault-async-fixtures"]
+
+# Closed same-owner V3 preparation and public preview, without funding or relay.
+basicswap-owned-leader-preparation = ["basicswap-owned-messaging"]
+browser-owned-leader-preparation = ["browser-owned-messaging", "basicswap-owned-leader-preparation"]
+browser-owned-leader-preparation-fixtures = ["browser-owned-leader-preparation", "browser-owned-messaging-fixtures", "basicswap-native-leader-fixtures"]
+# Same original live owner only. Recovery reopen and funding remain unavailable.
+basicswap-owned-leader-continuation = ["basicswap-owned-leader-preparation", "basicswap-native-leader-recovery"]
+browser-owned-leader-continuation = ["browser-owned-leader-preparation", "basicswap-owned-leader-continuation"]
+browser-owned-leader-continuation-fixtures = ["browser-owned-leader-continuation", "browser-owned-leader-preparation-fixtures", "basicswap-native-leader-recovery-fixtures"]
+# Historical Prepared observation never enables an authoring reopen.
+basicswap-owned-leader-recovery = ["basicswap-owned-leader-continuation"]
+browser-owned-leader-recovery = ["browser-owned-leader-continuation", "basicswap-owned-leader-recovery"]
+browser-owned-leader-recovery-fixtures = ["browser-owned-leader-recovery", "browser-owned-leader-continuation-fixtures"]
+
+# Fixed first leader settlement cell. No default or old selector enables it.
+basicswap-funded-leader = ["basicswap-owned-leader-recovery", "basicswap-native-lock-spend", "dep:monero-wallet", "dep:monero-base58", "dep:rand_chacha"]
+browser-funded-leader = ["browser-owned-leader-recovery", "basicswap-funded-leader"]
+browser-funded-leader-fixtures = ["browser-funded-leader", "browser-owned-leader-recovery-fixtures", "basicswap-native-lock-spend-fixtures"]
+
 [dependencies]
+wasm-bindgen = { version = "=0.2.121", optional = true }
+wasm-bindgen-futures = { version = "=0.4.71", optional = true }
+js-sys = { version = "=0.3.98", optional = true }
+getrandom = { version = "0.2", optional = true, features = ["js"] }
+rand_core = { version = "0.6", optional = true, default-features = false }
+futures = { version = "0.3", optional = true, default-features = false, features = ["std", "async-await"] }
+
+monero-wallet = { package = "wownero-wallet", path = "../monero-oxide/monero-oxide/wallet", optional = true, default-features = false }
+monero-base58 = { package = "wownero-base58", path = "../monero-oxide/monero-oxide/wallet/base58", optional = true, default-features = false }
+rand_chacha = { version = "0.3", optional = true, default-features = false }
+
+bitcoin = { version = "0.32", optional = true, default-features = false, features = ["std"] }
 aes = { version = "0.8", optional = true, features = ["zeroize"] }
 base64 = { version = "0.22", optional = true }
 bs58 = { version = "0.5", optional = true, features = ["check"] }
 cbc = { version = "0.1", optional = true, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "0.10.1", optional = true, default-features = false, features = ["alloc"] }
 hex = { version = "0.4", optional = true }
 hmac = { version = "0.12", optional = true }
-k256 = { version = "0.13", optional = true, default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "schnorr", "alloc"] }
+k256 = { version = "0.14.0", optional = true, default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "schnorr", "alloc"] }
+rfc6979 = { version = "=0.4.0", optional = true }
+curve25519-dalek = { version = "=4.1.3", optional = true, default-features = false, features = ["alloc", "zeroize"] }
 ripemd = { version = "0.1", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
-zeroize = { version = "1.8", optional = true, features = ["alloc"] }
+zeroize = { version = "1.8", optional = true, features = ["alloc", "serde"] }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+serde_json = { version = "1", optional = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3.27"
+grin_secp256k1zkp = { path = "../secp256k1zkp" }
 
 [dev-dependencies]
+futures = "0.3"
+rand_core = { version = "0.6", features = ["getrandom"] }
 rand_chacha = "0.3"
 
 [[example]]
 name = "basicswap_fixture"
 required-features = ["basicswap-interop"]
 
+[[example]]
+name = "basicswap_negotiation_fixture"
+required-features = ["basicswap-negotiation"]
+
+[[example]]
+name = "basicswap_verification_fixture"
+required-features = ["basicswap-proof-verification"]
+
 [lints]
 workspace = true
+
+[[example]]
+name = "basicswap_ltc_graph"
+required-features = ["basicswap-ltc-graph"]
+
+[[example]]
+name = "basicswap_otves_synthetic"
+required-features = ["basicswap-otves-fixtures"]
+
+[[example]]
+name = "basicswap_dleag_mapping"
+required-features = ["basicswap-dleag-fixtures"]
+
+[[example]]
+name = "basicswap_dleag_synthetic"
+required-features = ["basicswap-dleag-proof-fixtures"]
+
+[[example]]
+name = "basicswap_native_follower"
+required-features = ["basicswap-native-follower-fixtures"]
+
+[[example]]
+name = "basicswap_own_offer"
+required-features = ["basicswap-own-offer-fixtures"]
+
+[[example]]
+name = "basicswap_native_leader"
+required-features = ["basicswap-native-leader-fixtures"]
+
+[[example]]
+name = "basicswap_native_refund"
+required-features = ["basicswap-native-refund-fixtures"]
+
+[[example]]
+name = "basicswap_native_leader_recovery"
+required-features = ["basicswap-native-leader-recovery-fixtures"]
+
+[[example]]
+name = "basicswap_native_lock_spend"
+required-features = ["basicswap-native-lock-spend-fixtures"]

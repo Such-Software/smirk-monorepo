@@ -1,6 +1,6 @@
 {
   "name": "@smirk/core",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Smirk wallet core: HD derivation, API client, address codecs and shared state for extension and desktop clients.",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./internal/wallet-authority": {
+      "types": "./dist/internal/wallet-authority.d.ts",
+      "import": "./dist/internal/wallet-authority.js"
+    },
+    "./internal/captured-storage": {
+      "types": "./dist/state/platform.d.ts",
+      "import": "./dist/state/platform.js"
     }
   },
   "files": [

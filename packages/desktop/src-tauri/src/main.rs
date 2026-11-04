@@ -8,6 +8,7 @@
 )]
 
 mod browser_plugin;
+use smirk_desktop::local_swap;
 
 // No native menu bar. The wallet is a small focused tool; the items a
 // menu would carry (Close Window, clipboard, Fullscreen, Minimize,
@@ -18,6 +19,23 @@ mod browser_plugin;
 // wallet-specific action that needs a menu should emit
 // `smirk:menu:<action>` to the webview.
 fn main() {
+    let context = smirk_desktop::application::context();
+    #[cfg(feature = "native-first-leader")]
+    let native_first_leader = match smirk_desktop::native_first_leader::prepare(&context) {
+        Ok(prepared) => prepared,
+        Err(cause) => {
+            eprintln!("Desktop startup refused: {cause}");
+            std::process::exit(1);
+        }
+    };
+    #[cfg(not(feature = "native-first-leader"))]
+    let qualification = match smirk_desktop::application::before_gui(context.config()) {
+        Ok(qualification) => qualification,
+        Err(cause) => {
+            eprintln!("Desktop startup refused: {cause}");
+            std::process::exit(1);
+        }
+    };
     // Linux/WebKitGTK: the DMA-BUF renderer + accelerated compositor
     // both lose their backing surface when a child WebviewWindow's
     // parent X11 window resizes, leaving the child rendering pure
@@ -34,7 +52,7 @@ fn main() {
             std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
         }
     }
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         // Native HTTP. The swap provider (api.trocador.app) sends no CORS header
@@ -42,12 +60,29 @@ fn main() {
         // user sees "Load failed" on Get quote. The extension never hit this: it
         // holds <all_urls> host permissions and bypasses CORS entirely. Requests
         // routed through this plugin leave the webview and are not subject to it.
-        .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_updater::Builder::default().build())
+        .plugin(tauri_plugin_http::init());
+    #[cfg(not(feature = "native-first-leader"))]
+    if !qualification {
+        builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
+    }
+    #[cfg(feature = "native-first-leader")]
+    {
+        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(native_first_leader));
+    }
+    #[cfg(feature = "native-ready-backup-file")]
+    {
+        #[cfg(any(unix, windows))]
+        {
+            builder = builder.plugin(tauri_plugin_dialog::init());
+        }
+        builder = builder.plugin(smirk_desktop::native_ready_backup::plugin());
+    }
+    builder
         // Embedded-browser plugin state. Commands registered in the
         // invoke_handler below. See browser_plugin.rs file header for
         // architecture + implementation checklist.
         .manage(browser_plugin::BrowserPluginState::default())
+        .manage(local_swap::LocalSwapState::default())
         .setup(|app| {
             // Wire main-window Move + Resize + Focus events to
             // reposition the active embedded-browser tab's child
@@ -69,7 +104,11 @@ fn main() {
             browser_plugin::smirk_browser_set_frame_rect,
             browser_plugin::smirk_browser_hide_frame,
             browser_plugin::smirk_browser_respond_page_request,
+            local_swap::smirk_local_swap_available,
+            local_swap::smirk_local_swap_open,
+            local_swap::smirk_local_swap_command,
+            local_swap::smirk_local_swap_refresh,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running smirk-desktop");
 }

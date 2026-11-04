@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { api, WalletLockedError, type WalletState } from '@smirk/core';
 import {
   applyTheme,
@@ -31,6 +31,16 @@ interface ApprovalAppProps {
 }
 
 export function ApprovalApp({ approvalId }: ApprovalAppProps) {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.getAttribute('data-surface');
+    root.setAttribute('data-surface', 'approval');
+    return () => {
+      if (root.getAttribute('data-surface') !== 'approval') return;
+      if (previous === null) root.removeAttribute('data-surface');
+      else root.setAttribute('data-surface', previous);
+    };
+  }, []);
   const [walletState, setWalletState] = useState<WalletState | null>(null);
   const [pending, setPending] = useState<PendingApproval | null>(null);
   const [missing, setMissing] = useState(false);

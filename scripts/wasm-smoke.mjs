@@ -208,46 +208,49 @@ check('grin_slatepack_encrypt + decrypt', () => {
 // ----------------------------------------------------------------------------
 // Grin: adaptor signatures (atomic-swap building block)
 // ----------------------------------------------------------------------------
-check('grin adaptor sig 2-party round-trip', () => {
-  const skA = '01'.padEnd(64, '0');
-  const skB = '02'.padEnd(64, '0');
-  const nA = '03'.padEnd(64, '0');
-  const nB = '04'.padEnd(64, '0');
-  const t = '05'.padEnd(64, '0');
-  const pA = mod.grin_secp256k1_public_key(skA);
-  const pB = mod.grin_secp256k1_public_key(skB);
-  const rA = mod.grin_secp256k1_public_key(nA);
-  const rB = mod.grin_secp256k1_public_key(nB);
-  const T = mod.grin_secp256k1_public_key(t);
-  const pTotal = mod.grin_point_add(pA, pB);
-  const rTotalNoT = mod.grin_point_add(rA, rB);
+// Fixed vectors cover both effective nonce QR-Y signs in the Rust tests.
+const adaptorScalar = (seed) => seed.toString(16).padStart(2, '0')
+  + '00'.repeat(30) + ((seed + 1) & 255).toString(16).padStart(2, '0');
+for (const [secretSeed, branch] of [[99, 'non-QR'], [103, 'QR']]) {
+  check(`grin adaptor sig 2-party round-trip (${branch})`, () => {
+    const skA = adaptorScalar(11);
+    const skB = adaptorScalar(22);
+    const nA = adaptorScalar(101);
+    const nB = adaptorScalar(102);
+    const t = adaptorScalar(secretSeed);
+    const pA = mod.grin_secp256k1_public_key(skA);
+    const pB = mod.grin_secp256k1_public_key(skB);
+    const rA = mod.grin_secp256k1_public_key(nA);
+    const rB = mod.grin_secp256k1_public_key(nB);
+    const T = mod.grin_secp256k1_public_key(t);
+    const pTotal = mod.grin_point_add(pA, pB);
+    const rTotalNoT = mod.grin_point_add(rA, rB);
+    const sBprime = mod.grin_adaptor_partial_sign(skB, nB, rTotalNoT, pTotal, T, TEST_MSG);
+    if (!mod.grin_adaptor_partial_verify(sBprime, rB, pB, rTotalNoT, pTotal, T, TEST_MSG)) {
+      throw new Error('adaptor presignature verification failed');
+    }
+    const sA = mod.grin_adaptor_partial_sign(skA, nA, rTotalNoT, pTotal, T, TEST_MSG);
+    const sBcomp = mod.grin_adaptor_complete(sBprime, t, rTotalNoT, T);
+    const sAgg = mod.grin_schnorr_aggregate_partials(sA + sBcomp);
+    const rTotalEff = mod.grin_point_add(rTotalNoT, T);
+    const sig = mod.grin_schnorr_final_signature(rTotalEff, sAgg);
+    if (!mod.grin_schnorr_verify(sig, TEST_MSG, pTotal)) {
+      throw new Error('completed adaptor signature failed final verification');
+    }
+    const presignature = mod.grin_schnorr_aggregate_partials(sA + sBprime);
+    const recoveredT = mod.grin_adaptor_extract_secret(sig.slice(64), presignature, rTotalNoT, T);
+    if (recoveredT !== t) throw new Error('adaptor secret recovery mismatch');
 
-  // Bob's adaptor partial.
-  const sBprime = mod.grin_adaptor_partial_sign(skB, nB, rTotalNoT, pTotal, T, TEST_MSG);
-  // Alice verifies it.
-  if (!mod.grin_adaptor_partial_verify(sBprime, rB, pB, rTotalNoT, pTotal, T, TEST_MSG)) {
-    throw new Error("Alice rejected Bob's adaptor partial");
-  }
-  // Alice's normal partial (using same effective challenge).
-  const sA = mod.grin_adaptor_partial_sign(skA, nA, rTotalNoT, pTotal, T, TEST_MSG);
-
-  // Bob "spends the other chain": t becomes known.
-  const sBcomp = mod.grin_adaptor_complete(sBprime, t);
-  // Aggregate.
-  const sAgg = mod.grin_schnorr_aggregate_partials(sA + sBcomp);
-  // Final sig with R = R_total_no_t + T.
-  const rTotalEff = mod.grin_point_add(rTotalNoT, T);
-  const sig = mod.grin_schnorr_final_signature(rTotalEff, sAgg);
-  if (!mod.grin_schnorr_verify(sig, TEST_MSG, pTotal)) {
-    throw new Error('aggregated adaptor signature failed final Schnorr verify');
-  }
-
-  // Watcher (anyone holding sB' who sees sBcomp on chain) extracts t.
-  const recoveredT = mod.grin_adaptor_extract_secret(sBcomp, sBprime);
-  if (recoveredT !== t) {
-    throw new Error(`extract_adaptor_secret didn't recover t: got ${recoveredT}, want ${t}`);
-  }
-});
+    const mustReject = (operation) => {
+      let rejected = false;
+      try { operation(); } catch { rejected = true; }
+      if (!rejected) throw new Error('invalid adaptor input was accepted');
+    };
+    mustReject(() => mod.grin_adaptor_complete(sBprime, adaptorScalar(8), rTotalNoT, T));
+    mustReject(() => mod.grin_adaptor_complete(sBprime, t, '', T));
+    mustReject(() => mod.grin_adaptor_extract_secret(sig.slice(64), presignature, rTotalNoT, pA));
+  });
+}
 
 // ----------------------------------------------------------------------------
 // Grin: blind arithmetic + sender slate init

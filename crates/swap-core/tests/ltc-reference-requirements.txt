@@ -1,0 +1,5 @@
+# Actual pinned LTCInterface imports require BasicSwap's crypto fork.
+# The URL fragment binds the source archive to upstream requirements.txt.
+coincurve @ https://github.com/basicswap/coincurve/archive/refs/tags/basicswap_v0.4.zip#sha256=5a96faeeaf202c69ec8c1807086d5139541048dddf8b7f19a144ea9100a2f0be
+pycryptodome==3.23.0
+PySocks==1.7.1

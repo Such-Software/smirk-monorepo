@@ -11,7 +11,7 @@
  * Chains diverge too hard for one signature, so there is a provider interface per
  * model (utxo / ring-CT lws / mimblewimble). Each shares a small base.
  */
-import type { ApiResponse } from '../api/client';
+import type { ApiResponse, BoundedReadOptions } from '../api/client';
 import type {
   FeeEstimate,
   FeeModel,
@@ -56,9 +56,8 @@ export interface ChainCapabilities {
   hasDecoys: boolean;
   /** grin: seed-only recovery via view-key rewind scan (`scan`). */
   hasRecoveryScan: boolean;
-  /** grin (legacy): whether outputs live in a server-side store with a
-   *  lock/spend lifecycle. Always false on v3: the client owns output state
-   *  and reads it from `scan` each call. */
+  /** Legacy custodial output lock/spend API support. False for v3 Grin;
+   *  grin-lws view credentials and output-index retention are independent. */
   serverSideOutputStore: boolean;
 }
 
@@ -67,7 +66,7 @@ export interface BaseChainProvider {
   readonly asset: ChainAsset;
   readonly capabilities: ChainCapabilities;
   /** Per-chain tip height. */
-  getHeight(): Promise<ApiResponse<{ height: number | null }>>;
+  getHeight(readOptions?: BoundedReadOptions): Promise<ApiResponse<{ height: number | null }>>;
   /** Fee estimate in the chain's fee model; never "unsupported". */
   estimateFee(): Promise<ApiResponse<FeeEstimate>>;
 }
@@ -76,9 +75,9 @@ export interface BaseChainProvider {
 export interface UtxoChainProvider extends BaseChainProvider {
   readonly asset: UtxoAsset;
   getBalance(address: string): Promise<ApiResponse<UtxoBalance>>;
-  listOutputs(address: string): Promise<ApiResponse<UtxoListing>>;
+  listOutputs(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoListing>>;
   broadcast(txHex: string): Promise<ApiResponse<UtxoBroadcastResult>>;
-  getHistory(address: string): Promise<ApiResponse<UtxoHistory>>;
+  getHistory(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoHistory>>;
 
   // --- Multi-address (BIP84 gap-limit fresh addresses; gated OFF by default) ---
   // These target the backend's FEATURE_UTXO_MULTI_ADDRESS routes, which 404
@@ -102,13 +101,13 @@ export interface UtxoChainProvider extends BaseChainProvider {
 export interface LwsChainProvider extends BaseChainProvider {
   readonly asset: LwsAsset;
   getBalance(address: string, viewKey: string): Promise<ApiResponse<LwsBalance>>;
-  listOutputs(address: string, viewKey: string): Promise<ApiResponse<LwsUnspent>>;
+  listOutputs(address: string, viewKey: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsUnspent>>;
   // Only the signed tx is sent. The recipient address + amount are deliberately
   // NOT transmitted: the LWS needs just the raw tx to broadcast, and sending them
   // would hand the operator a sender<->recipient<->amount link on every send.
-  broadcast(txHex: string): Promise<ApiResponse<LwsSubmitResult>>;
+  broadcast(txHex: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsSubmitResult>>;
   getHistory(address: string, viewKey: string): Promise<ApiResponse<LwsHistory>>;
-  getRandomOutputs(count: number): Promise<ApiResponse<LwsRandomOuts>>;
+  getRandomOutputs(count: number, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsRandomOuts>>;
   registerAccount(
     userId: string,
     address: string,
@@ -160,15 +159,16 @@ export interface GrinChainProvider extends BaseChainProvider {
   /**
    * Rewind the UTXO set with the wallet's view-only `rewindHash` and return its
    * currently-unspent outputs. Source of truth for balance + spendable inputs;
-   * stores nothing server-side. `scan` IS recovery (rewinds the whole set).
+   * the lightweight wallet service persists scan state.
    */
   scan(params: {
     rewindHash: string;
     startHeight?: number | undefined;
     restorePowNonce?: number | undefined;
-  }): Promise<ApiResponse<GrinScanResult>>;
+    restoreMode?: 'resume' | 'height' | undefined;
+  }, readOptions?: BoundedReadOptions): Promise<ApiResponse<GrinScanResult>>;
   /** Relay a finalized tx to the node. Backend reads only `{ tx }`. */
-  broadcast(params: { tx: object }): Promise<ApiResponse<GrinBroadcastResult>>;
+  broadcast(params: { tx: object }, readOptions?: BoundedReadOptions): Promise<ApiResponse<GrinBroadcastResult>>;
 }
 
 export type AnyChainProvider = UtxoChainProvider | LwsChainProvider | GrinChainProvider;

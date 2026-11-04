@@ -1,0 +1,78 @@
+/** Public preferences and local lifetime comparisons. These records confer no authority. */
+import { emptyNativeSwapDraft, type NativeSwapDraft, type NativeSwapIntent } from './native-swap-intent';
+
+export interface NativeSwapDraftScope {
+ readonly fingerprint: string;
+ readonly backendUrl: string;
+ readonly apiStyle: NativeSwapIntent['apiStyle'];
+ readonly apiEpoch: number;
+}
+export interface NativeSwapDraftState {
+ readonly scope: NativeSwapDraftScope | null;
+ readonly revision: number;
+ readonly draft: NativeSwapDraft;
+}
+export type NativeSwapDraftPatch =
+ | { readonly field: Exclude<keyof NativeSwapDraft, 'relays' | 'lockSeconds'>; readonly value: string }
+ | { readonly field: 'relays'; readonly value: readonly string[] };
+export interface NativeSwapContextOwner {
+ readonly wallet: object | null;
+ readonly generation: number;
+ readonly fingerprint: string | null;
+ readonly backendUrl: string;
+ readonly apiStyle: NativeSwapIntent['apiStyle'];
+ readonly apiEpoch: number;
+ readonly resolved: boolean;
+}
+export function sameNativeDraftScope(a: NativeSwapDraftScope | null, b: NativeSwapDraftScope | null): boolean {
+ return a === b || Boolean(a && b && a.fingerprint === b.fingerprint && a.backendUrl === b.backendUrl && a.apiStyle === b.apiStyle && a.apiEpoch === b.apiEpoch);
+}
+export function sameNativeContextOwner(a: NativeSwapContextOwner, b: NativeSwapContextOwner): boolean {
+ return a.wallet === b.wallet && a.generation === b.generation && a.fingerprint === b.fingerprint && a.backendUrl === b.backendUrl
+  && a.apiStyle === b.apiStyle && a.apiEpoch === b.apiEpoch && a.resolved === b.resolved;
+}
+function copyScope(scope: NativeSwapDraftScope | null): NativeSwapDraftScope | null {
+ if (scope === null) return null;
+ if (typeof scope.fingerprint !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(scope.fingerprint)
+  || typeof scope.backendUrl !== 'string' || scope.backendUrl.length === 0 || scope.backendUrl.length > 2048
+  || !['flat', 'namespaced'].includes(scope.apiStyle) || !Number.isSafeInteger(scope.apiEpoch) || scope.apiEpoch < 0) throw Error('Public draft scope is unavailable.');
+ return Object.freeze({ fingerprint: scope.fingerprint, backendUrl: scope.backendUrl, apiStyle: scope.apiStyle, apiEpoch: scope.apiEpoch });
+}
+const textFields = ['sendLtc', 'receiveWow', 'offerSeconds', 'lockSeconds', 'feeLtc', 'feeWow'] as const;
+function copyPartialDraft(draft: NativeSwapDraft): NativeSwapDraft {
+ const fields = Object.getOwnPropertyDescriptors(draft);
+ if (Reflect.ownKeys(draft).length !== textFields.length + 1 || !fields.relays || !('value' in fields.relays)) throw Error('Public draft fields are invalid.');
+ for (const key of textFields) if (!fields[key] || !('value' in fields[key]!) || typeof fields[key]!.value !== 'string' || fields[key]!.value.length > 32) throw Error('Public draft text is too large.');
+ const relays = fields.relays.value as unknown;
+ if (!Array.isArray(relays) || relays.length > 3) throw Error('Public relay choices are too large.');
+ const copied: string[] = [];
+ for (let i = 0; i < relays.length; i++) {
+  const field = Object.getOwnPropertyDescriptor(relays, String(i));
+  if (!field || !('value' in field) || typeof field.value !== 'string' || field.value.length > 2048) throw Error('Public relay text is too large.');
+  copied.push(field.value);
+ }
+ return Object.freeze({ sendLtc: fields.sendLtc!.value as string, receiveWow: fields.receiveWow!.value as string, offerSeconds: fields.offerSeconds!.value as string,
+  lockSeconds: fields.lockSeconds!.value as string, feeLtc: fields.feeLtc!.value as string, feeWow: fields.feeWow!.value as string, relays: Object.freeze(copied) });
+}
+function nextRevision(state: NativeSwapDraftState): number {
+ if (!Number.isSafeInteger(state.revision) || state.revision < 0 || state.revision >= Number.MAX_SAFE_INTEGER) throw Error('Public draft revision is exhausted.');
+ return state.revision + 1;
+}
+export function initialNativeDraftState(scope: NativeSwapDraftScope | null = null): NativeSwapDraftState {
+ return Object.freeze({ scope: copyScope(scope), revision: 0, draft: emptyNativeSwapDraft() });
+}
+export function reconcileNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope | null): NativeSwapDraftState {
+ return sameNativeDraftScope(state.scope, scope) ? state : Object.freeze({ scope: copyScope(scope), revision: nextRevision(state), draft: emptyNativeSwapDraft() });
+}
+export function patchNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope, patch: NativeSwapDraftPatch): NativeSwapDraftState {
+ if (!['sendLtc', 'receiveWow', 'offerSeconds', 'feeLtc', 'feeWow', 'relays'].includes(patch.field)) throw Error('Public draft field is unavailable.');
+ const current = reconcileNativeDraftState(state, scope);
+ return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft({ ...current.draft, [patch.field]: patch.value }) });
+}
+export function replaceNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope, draft: NativeSwapDraft): NativeSwapDraftState {
+ const current = reconcileNativeDraftState(state, scope);
+ return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft(draft) });
+}
+export function nativeDraftSnapshotCurrent(state: NativeSwapDraftState, snapshot: NativeSwapDraftState, scope: NativeSwapDraftScope): boolean {
+ return state.revision === snapshot.revision && sameNativeDraftScope(state.scope, snapshot.scope) && sameNativeDraftScope(snapshot.scope, scope);
+}

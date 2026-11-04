@@ -1,0 +1,65 @@
+import { Button } from './Button';
+
+export interface NativeSwapRecoverySummary {
+  readonly id: string;
+  readonly phase: 'Pending' | 'Ready';
+  readonly backendIdentity32: string;
+  readonly unsignedLockTxid: string;
+  readonly fundingValidUntil: string;
+}
+export type NativeSwapRecoveryResult =
+  | Readonly<{ state: 'not-loaded' | 'loading' }>
+  | Readonly<{ state: 'ready'; summaries: readonly NativeSwapRecoverySummary[] }>
+  | Readonly<{ state: 'unknown'; reason: 'unavailable' | 'conflict' | 'corrupt' | 'locked' }>;
+export interface NativeSwapRecoveryProps {
+  readonly result: NativeSwapRecoveryResult;
+  readonly currentBackendIdentity32: string | null;
+  readonly canOpen?: boolean;
+  readonly openingReason?: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
+  readonly onRefresh: () => void;
+  readonly onOpen: (id: string) => void;
+}
+const hash = (value: string) => /^[0-9a-f]{64}$/.test(value) && /[1-9a-f]/.test(value);
+const valid = (row: NativeSwapRecoverySummary) => hash(row.id) && hash(row.backendIdentity32) && hash(row.unsignedLockTxid)
+  && (row.phase === 'Pending' || row.phase === 'Ready') && /^[1-9][0-9]{0,19}$/.test(row.fundingValidUntil)
+  && BigInt(row.fundingValidUntil) <= 0xffff_ffff_ffff_ffffn;
+const unavailable = {
+  locked: 'Unlock the wallet to inspect its recovery records.',
+  unavailable: 'Recovery records are unavailable. Their presence and status are unknown.',
+  conflict: 'Another local operation is using these records. Refresh after it finishes.',
+  corrupt: 'Recovery records could not be authenticated. Keep the wallet data available for recovery.',
+};
+/** Controlled presentation only. Loading and opening require explicit user actions. */
+export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen }: NativeSwapRecoveryProps) {
+  const rows = result.state === 'ready' ? result.summaries : null;
+  const malformed = rows !== null && (rows.some(row => !valid(row)) || new Set(rows.map(row => row.id)).size !== rows.length);
+  return <section data-testid="native-swap-recovery" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <h2>Native swap recovery</h2>
+    <p>These are wallet-local recovery records. A ready record does not prove that a swap was funded or completed.</p>
+    {result.state === 'not-loaded' && <p role="status">Load this wallet's recovery records.</p>}
+    {result.state === 'loading' && <p role="status">Reading local recovery records…</p>}
+    {result.state === 'unknown' && <p role="alert">{unavailable[result.reason]}</p>}
+    {!openingAvailable && <p role="status">{{ unavailable: 'Opening recovery records is unavailable in this build or current context.', 'full-unlock': 'A normal full wallet unlock is required before opening a recovery record.', 'persistent-window': 'Open a persistent wallet surface before opening a recovery record.', 'active-session': 'The current swap session must remain separate from opening another recovery record.' }[openingReason]}</p>}
+    {malformed && <p role="alert">Recovery summaries are invalid. Their status is unknown.</p>}
+    {rows && !malformed && (rows.length === 0 ? <p role="status">No recovery records were found in the authenticated wallet catalog.</p>
+      : <ul>{rows.map(row => {
+        const sameBackend = hash(currentBackendIdentity32 ?? '') && currentBackendIdentity32 === row.backendIdentity32;
+        const canOpen = openingAvailable && row.phase === 'Ready' && sameBackend;
+        return <li key={row.id} data-testid={`native-recovery-${row.id}`}>
+          <dl>
+            <dt>Recovery record</dt><dd>{row.id}</dd>
+            <dt>Local state</dt><dd>{row.phase === 'Ready' ? 'Recovery record available' : 'Preparation incomplete'}</dd>
+            <dt>Unsigned LTC lock transaction</dt><dd>{row.unsignedLockTxid}</dd>
+            <dt>Backend identity</dt><dd>{row.backendIdentity32}</dd>
+            <dt>Initial funding deadline (Unix seconds)</dt><dd>{row.fundingValidUntil}</dd>
+          </dl>
+          {row.phase === 'Pending' && <p>This preparation cannot be opened as a ready recovery record.</p>}
+          {!sameBackend && <p>Cannot resume with the chosen backend. Select the original backend before opening this record.</p>}
+          <Button testid={`native-recovery-open-${row.id}`} disabled={!canOpen} onClick={() => { if (canOpen) onOpen(row.id); }}>Open recovery record</Button>
+        </li>;
+      })}</ul>)}
+    <Button testid="native-recovery-refresh" variant="secondary" disabled={result.state === 'loading'} onClick={() => { if (result.state !== 'loading') onRefresh(); }}>
+      {result.state === 'not-loaded' ? 'Load recovery records' : 'Refresh recovery records'}
+    </Button>
+  </section>;
+}

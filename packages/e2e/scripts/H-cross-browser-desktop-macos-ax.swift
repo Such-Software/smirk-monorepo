@@ -296,6 +296,30 @@ case "type":
     value = String(repeating: " ", count: value.count)
     emit(["ok": true])
 
+case "public-url-is", "select-public-url":
+    // Public loopback URL predicates and selection never return field values.
+    guard args.count >= 3, let expected = URLComponents(string: args[2]),
+          ["http", "https"].contains(expected.scheme ?? ""),
+          ["127.0.0.1", "localhost", "[::1]", "::1"].contains(expected.host ?? ""),
+          expected.port != nil, expected.user == nil, expected.password == nil,
+          expected.query == nil, expected.fragment == nil else { fail("public loopback URL required") }
+    let (application, pid) = app(args[1])
+    guard let window = mainWindow(application),
+          let field = walk(window).first(where: { isTextField($0) && !isSecure($0) }) else { emit(["match": false, "ok": false]); exit(0) }
+    let value = text(field.element, kAXValueAttribute)
+    if command == "public-url-is" {
+        emit(["match": value == args[2]])
+    } else {
+        activate(pid)
+        guard let publicValue = URLComponents(string: value),
+              ["http", "https"].contains(publicValue.scheme ?? ""),
+              publicValue.user == nil, publicValue.password == nil,
+              publicValue.query == nil, publicValue.fragment == nil else { emit(["ok": false]); exit(0) }
+        var range = CFRange(location: 0, length: value.utf16.count)
+        let selected = AXValueCreate(.cfRange, &range)!
+        emit(["ok": AXUIElementSetAttributeValue(field.element, kAXSelectedTextRangeAttribute as CFString, selected) == .success])
+    }
+
 case "key":
     // key <pid> <escape|return|tab>
     guard args.count >= 3 else { fail("usage: key <pid> <name>") }

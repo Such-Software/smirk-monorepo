@@ -117,3 +117,93 @@ test('registry returns per-chain providers and supports server-options swaps', (
   reg.setUtxo('btc', custom);
   assert.equal(reg.utxo('btc'), custom);
 });
+
+test('bounded UTXO reads forward options only when explicitly supplied', async () => {
+  const { api, calls } = mockApi();
+  const provider = new SmirkUtxoProvider('ltc', api);
+  const options = { signal: new AbortController().signal, timeoutMs: 1000, maxResponseBytes: 4096 };
+  await provider.listOutputs('public-address', options);
+  await provider.getHistory('public-address', options);
+  await provider.getHeight(options);
+  assert.deepEqual(calls, [
+    { method: 'getUtxos', args: ['ltc', 'public-address', options] },
+    { method: 'getHistory', args: ['ltc', 'public-address', options] },
+    { method: 'getBlockchainHeights', args: [options] },
+  ]);
+});
+
+test('SDK registry epochs are independent, identity-based, and retain A to B to A changes', async () => {
+  const { utxoProviderGeneration } = await import('../registry');
+  const { api } = mockApi();
+  const registry = createChainProviders(api);
+  const original = registry.utxo('ltc');
+  const start = utxoProviderGeneration(registry, 'ltc')!;
+  registry.setUtxo('ltc', original);
+  assert.equal(utxoProviderGeneration(registry, 'ltc'), start);
+  registry.setUtxo('ltc', new SmirkUtxoProvider('ltc', api));
+  assert.ok(utxoProviderGeneration(registry, 'ltc')! > start);
+  const changed = utxoProviderGeneration(registry, 'ltc')!;
+  registry.setUtxo('ltc', original);
+  assert.ok(utxoProviderGeneration(registry, 'ltc')! > changed);
+  assert.equal(utxoProviderGeneration(registry, 'btc'), 0);
+  assert.equal(utxoProviderGeneration({ ...registry }, 'ltc'), undefined);
+});
+
+test('registry generations stay outside chain and core barrels while prior exports remain', async () => {
+  const ts = (await import('typescript')).default;
+  const { fileURLToPath } = await import('node:url');
+  const { resolve } = await import('node:path');
+  const coreRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const repositoryRoot = resolve(coreRoot, '../..');
+  const source = (path: string) => resolve(coreRoot, 'src', path);
+  const configPath = resolve(coreRoot, 'tsconfig.json');
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  assert.equal(config.error, undefined);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, coreRoot);
+  const program = ts.createProgram([source('index.ts'), source('chain/index.ts'), source('chain/registry.ts')], {
+    ...parsed.options, noEmit: true, baseUrl: repositoryRoot,
+    paths: {
+      '@smirk/assets': [resolve(repositoryRoot, 'packages/assets/src/index.ts')],
+      '@smirk/core': [source('index.ts')],
+      '@smirk/wasm': [resolve(repositoryRoot, 'packages/wasm/src/index.ts')],
+    },
+  });
+  const checker = program.getTypeChecker();
+  const exported = (path: string) => {
+    const file = program.getSourceFile(source(path)); assert.ok(file);
+    const symbol = checker.getSymbolAtLocation(file); assert.ok(symbol);
+    return new Set(checker.getExportsOfModule(symbol).map(value => value.name));
+  };
+  const registry = exported('chain/registry.ts');
+  const chain = exported('chain/index.ts');
+  const core = exported('index.ts');
+  for (const prior of ['createChainProviders', 'chainProviders', 'ChainProviderRegistry']) {
+    assert.ok(registry.has(prior)); assert.ok(chain.has(prior)); assert.ok(core.has(prior));
+  }
+  assert.ok(registry.has('utxoProviderGeneration'));
+  for (const barrel of [chain, core]) {
+    assert.equal(barrel.has('utxoProviderGeneration'), false);
+    assert.equal(barrel.has('observeLtcLock'), false);
+  }
+});
+
+
+test('bounded LWS delegation appends original read scope only when present', async () => {
+  const { api, calls } = mockApi();
+  const provider = new SmirkLwsProvider('wow', api);
+  const options = { signal: new AbortController().signal, timeoutMs: 1000, maxResponseBytes: 4096 };
+  await provider.listOutputs('synthetic-address', 'synthetic-view');
+  await provider.getRandomOutputs(21);
+  await provider.broadcast('deadbeef');
+  await provider.listOutputs('synthetic-address', 'synthetic-view', options);
+  await provider.getRandomOutputs(21, options);
+  await provider.broadcast('deadbeef', options);
+  assert.deepEqual(calls, [
+    { method: 'getUnspentOuts', args: ['wow', 'synthetic-address', 'synthetic-view'] },
+    { method: 'getRandomOuts', args: ['wow', 21] },
+    { method: 'submitLwsTx', args: ['wow', 'deadbeef'] },
+    { method: 'getUnspentOuts', args: ['wow', 'synthetic-address', 'synthetic-view', options] },
+    { method: 'getRandomOuts', args: ['wow', 21, options] },
+    { method: 'submitLwsTx', args: ['wow', 'deadbeef', options] },
+  ]);
+});

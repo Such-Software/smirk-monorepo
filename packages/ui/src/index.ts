@@ -173,7 +173,7 @@ export type {
 export { MigrationWizard } from './components/MigrationWizard';
 export type { MigrationWizardProps } from './components/MigrationWizard';
 export { BackendPicker } from './components/BackendPicker';
-export type { BackendPickerProps, BackendProbeInfo } from './components/BackendPicker';
+export type { BackendPickerProps, BackendProbeInfo, BackendCurrent, CommunityServer } from './components/BackendPicker';
 export { IdentityPicker, IdentityAvatar, shortNpubDisplay } from './components/IdentityPicker';
 export type { PickerIdentity, IdentitySource } from './components/IdentityPicker';
 
@@ -190,7 +190,7 @@ export type {
 } from './components/ApprovalScreen';
 
 export { TipMaker, looksLikeTipRecipient } from './components/TipMaker';
-export { TipDetailSheet, tipTimeline } from './components/TipDetailSheet';
+export { TipDetailSheet, tipTimeline, tipFundingPresentation } from './components/TipDetailSheet';
 export type { TipDetail, TipDetailSheetProps, TimelineStep, TimelineState } from './components/TipDetailSheet';
 export type {
   TipMakerProps,
@@ -275,3 +275,16 @@ export type {
   RevealKeysPanelProps,
   RevealKeysPanelWallet,
 } from './components/RevealKeysPanel';
+
+export { LocalSwapControl, localSwapCanSubmit } from './components/LocalSwapControl';
+export type { LocalSwapHandlers, LocalSwapView, LocalSwapOperation, LocalSwapBinding } from './components/LocalSwapControl';
+
+export { ImportRestore, ImportRestoreSummary } from './components/ImportRestore';
+export type { ImportRestorePolicy } from './components/ImportRestore';
+
+export {NativeSwapMaker} from './components/NativeSwapMaker';
+export type {NativeSwapMakerProps,NativeSwapMakerView,NativeSwapMakerPhase,NativeSwapMakerCandidate,NativeSwapMakerBid,NativeSwapMakerActions,NativeSwapAvailability,NativeSwapNotice} from './components/NativeSwapMaker';
+export {NativeSwapSettlement} from './components/NativeSwapSettlement';
+export type {NativeSwapBackupFileView,NativeSwapSettlementProps,NativeSwapSettlementMetadata,NativeSwapSettlementResult,NativeSwapSettlementRequest,NativeSwapSettlementActionName,NativeSwapSettlementReason,NativeSwapEffectKind,NativeSwapEffectState} from './components/NativeSwapSettlement';
+export {NativeSwapRecovery} from './components/NativeSwapRecovery';
+export type {NativeSwapRecoveryProps,NativeSwapRecoveryResult,NativeSwapRecoverySummary} from './components/NativeSwapRecovery';

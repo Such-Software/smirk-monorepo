@@ -28,8 +28,13 @@ export const router = new RouteController(store);
  * keys from the optional grace-period cache until its original deadline. A
  * background-worker restart does not change an open window's unlock state.
  */
-export const walletKeystore = new WalletKeystore(new ChromeLocalStorage());
+export const walletKeystore = new WalletKeystore(storage);
 
 /** Ephemeral `chrome.storage.session` cache (cleared on browser close): the
  *  balance snapshots and complete scoped-key grace-period caches live here. */
 export const sessionStorage = new ChromeSessionStorage();
+
+/** Fixed custodian composition; callers cannot substitute a per-send sink. */
+export const ltcSpendLedger = Object.freeze({
+  begin: (wallet: Parameters<WalletKeystore['beginLtcSpend']>[0]) => walletKeystore.beginLtcSpend(wallet),
+});

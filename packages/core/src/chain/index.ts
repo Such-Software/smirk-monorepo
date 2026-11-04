@@ -5,4 +5,5 @@
 export * from './types';
 export * from './provider';
 export * from './smirk-backend';
-export * from './registry';
+export { createChainProviders, chainProviders } from './registry';
+export type { ChainProviderRegistry } from './registry';

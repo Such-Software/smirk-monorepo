@@ -30,6 +30,24 @@ export interface ChainProviderRegistry {
   setGrin(provider: GrinChainProvider): void;
 }
 
+const grinGenerations = new WeakMap<object, number>();
+/** Routing epoch includes replacement and A-B-A changes. */
+export function grinProviderGeneration(registry: ChainProviderRegistry): number | undefined {
+  return grinGenerations.get(registry);
+}
+
+const lwsGenerations = new WeakMap<object, Record<LwsAsset, number>>();
+/** Includes replacement and A-B-A changes for fixed settlement routing. */
+export function lwsProviderGeneration(registry: ChainProviderRegistry, asset: LwsAsset): number | undefined {
+  return lwsGenerations.get(registry)?.[asset];
+}
+
+const utxoGenerations = new WeakMap<object, Record<UtxoAsset, number>>();
+/** SDK routing epoch only. Unknown registry objects have no admitted generation. */
+export function utxoProviderGeneration(registry: ChainProviderRegistry, asset: UtxoAsset): number | undefined {
+  return utxoGenerations.get(registry)?.[asset];
+}
+
 export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
   const utxo: Record<UtxoAsset, UtxoChainProvider> = {
     btc: new SmirkUtxoProvider('btc', client),
@@ -41,20 +59,38 @@ export function createChainProviders(client: SmirkApi): ChainProviderRegistry {
   };
   let grin: GrinChainProvider = new SmirkGrinProvider(client);
 
-  return {
+  const generations: Record<UtxoAsset, number> = { btc: 0, ltc: 0 };
+  const lwsEpochs: Record<LwsAsset, number> = { xmr: 0, wow: 0 };
+  const registry: ChainProviderRegistry = {
     utxo: (asset) => utxo[asset],
     lws: (asset) => lws[asset],
     grin: () => grin,
     setUtxo: (asset, provider) => {
+      if (utxo[asset] === provider) return;
+      const next = generations[asset] + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('UTXO provider generation exhausted');
+      generations[asset] = next;
       utxo[asset] = provider;
     },
     setLws: (asset, provider) => {
+      if (lws[asset] === provider) return;
+      const next = lwsEpochs[asset] + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('LWS provider generation exhausted');
+      lwsEpochs[asset] = next;
       lws[asset] = provider;
     },
     setGrin: (provider) => {
+      if (grin === provider) return;
+      const next = (grinGenerations.get(registry) ?? 0) + 1;
+      if (!Number.isSafeInteger(next)) throw new Error('Grin provider generation exhausted');
+      grinGenerations.set(registry, next);
       grin = provider;
     },
   };
+  utxoGenerations.set(registry, generations);
+  lwsGenerations.set(registry, lwsEpochs);
+  grinGenerations.set(registry, 0);
+  return registry;
 }
 
 /** Default registry over the shared backend singleton. */

@@ -33,6 +33,8 @@
  * kind starts here.
  */
 
+import type { OnboardingIntent } from '@smirk/core';
+
 import type { WalletApiStyle } from '@smirk/core';
 
 export interface JobKindMap {
@@ -62,6 +64,9 @@ export interface JobKindMap {
        */
       backend: JobBackend;
       fingerprint: string;
+      onboardingIntent?: OnboardingIntent;
+      creationBirthday?: number;
+      requireExistingWallet?: boolean;
       keys: ReadonlyArray<{ asset: string; publicKey: string }>;
       signedTimestamp: number;
       signature: string;
@@ -82,6 +87,8 @@ export interface JobKindMap {
         username?: string;
         isNew: boolean;
         restoreState?: 'new' | 'existing';
+        restorePending?: boolean;
+        creationRequested?: true;
         xmrStartHeight?: number;
         wowStartHeight?: number;
       };

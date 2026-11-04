@@ -22,7 +22,6 @@
 type size_t = usize;
 use std::cmp::min;
 use std::fmt;
-use std::mem;
 use std::ptr;
 use std::u64;
 
@@ -163,18 +162,19 @@ impl<'di> de::Visitor<'di> for Visitor {
 	where
 		V: de::SeqAccess<'di>,
 	{
-		unsafe {
-			let mut ret: [u8; constants::MAX_PROOF_SIZE] = mem::MaybeUninit::uninit().assume_init();
-			let mut i = 0;
-			while let Some(val) = v.next_element()? {
-				ret[i] = val;
-				i += 1;
+		let mut ret = [0u8; constants::MAX_PROOF_SIZE];
+		let mut i = 0;
+		while let Some(val) = v.next_element()? {
+			if i == ret.len() {
+				return Err(de::Error::invalid_length(i + 1, &self));
 			}
-			Ok(RangeProof {
-				proof: ret,
-				plen: i,
-			})
+			ret[i] = val;
+			i += 1;
 		}
+		Ok(RangeProof {
+			proof: ret,
+			plen: i,
+		})
 	}
 }
 
@@ -524,7 +524,7 @@ impl Secp256k1 {
 		let mut neg = map_vec!(negative, |n| n.as_ptr());
 		let mut all = map_vec!(positive, |p| p.as_ptr());
 		all.append(&mut neg);
-		let mut ret: [u8; 32] = unsafe { mem::MaybeUninit::uninit().assume_init() };
+		let mut ret = [0u8; 32];
 		unsafe {
 			assert_eq!(
 				ffi::secp256k1_pedersen_blind_sum(
@@ -546,7 +546,7 @@ impl Secp256k1 {
 		if self.caps != ContextFlag::Commit {
 			return Err(Error::IncapableContext);
 		}
-		let mut ret: [u8; 32] = unsafe { mem::MaybeUninit::uninit().assume_init() };
+		let mut ret = [0u8; 32];
 		unsafe {
 			assert_eq!(
 				ffi::secp256k1_blind_switch(
@@ -677,8 +677,8 @@ impl Secp256k1 {
 		nonce: SecretKey,
 	) -> ProofInfo {
 		let mut value: u64 = 0;
-		let mut blind: [u8; 32] = unsafe { mem::MaybeUninit::uninit().assume_init() };
-		let mut message: [u8; constants::PROOF_MSG_SIZE] = unsafe { mem::MaybeUninit::uninit().assume_init() };
+		let mut blind = [0u8; 32];
+		let mut message = [0u8; constants::PROOF_MSG_SIZE];
 		let mut mlen: usize = constants::PROOF_MSG_SIZE;
 		let mut min: u64 = 0;
 		let mut max: u64 = 0;
@@ -1159,6 +1159,30 @@ mod tests {
 	use rand::{thread_rng, Rng};
 
 	use crate::pedersen::tests::chrono::prelude::*;
+
+	#[test]
+	fn proof_deserialization_initializes_unused_storage() {
+		for len in [0, 1, constants::MAX_PROOF_SIZE] {
+			let bytes = vec![0x5au8; len];
+			let encoded = crate::json::to_string(&bytes).unwrap();
+			let proof: RangeProof = crate::json::from_str(&encoded).unwrap();
+			assert_eq!(proof.plen, len);
+			assert_eq!(&proof.proof[..len], bytes.as_slice());
+			assert!(proof.proof[len..].iter().all(|byte| *byte == 0));
+			assert_eq!(crate::json::to_string(&proof).unwrap(), encoded);
+		}
+	}
+
+	#[test]
+	fn proof_deserialization_rejects_overflow_without_panicking() {
+		let encoded = crate::json::to_string(&vec![0u8; constants::MAX_PROOF_SIZE + 1]).unwrap();
+		let result = std::panic::catch_unwind(|| crate::json::from_str::<RangeProof>(&encoded));
+		let error = result.expect("overlong proof must return a deserialize error").unwrap_err();
+		assert!(error.is_data());
+		for malformed in ["[0,256]", "[0,-1]", "[0,true]", "[0,"] {
+			assert!(crate::json::from_str::<RangeProof>(malformed).is_err());
+		}
+	}
 
 	#[test]
 	fn commit_parse_ser() {

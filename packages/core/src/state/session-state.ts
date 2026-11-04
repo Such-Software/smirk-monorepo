@@ -23,7 +23,9 @@
  * shape in place.
  */
 
-import { PlatformStorage } from './platform';
+import { PlatformStorage, InMemoryStorage } from './platform';
+import { GrinSessionStore } from '../payments/grin-session-store';
+import type { GrinSessionRef } from '../payments/grin-session';
 import type { PendingOutgoingTx } from './pending-outgoing';
 
 // ============================================================================
@@ -379,6 +381,47 @@ type Mutator = (state: SessionState) => void | SessionState | Promise<void | Ses
  * whole result: one window's state, never pieces of two, and when two windows
  * write within the same few milliseconds one change can be lost.
  */
+const GRIN_PRIVATE_FIELDS = new Set([
+  'grinSenderContextJson', 'grinSenderInputsJson', 'grinChangeOutputJson', 'receiverContextJson',
+  'senderContextJson', 'senderInputsJson', 'changeOutputJson', 'sender_context_json',
+  'receiver_context_json', 'sender_inputs_json', 'change_output_json',
+]);
+const protectedMemoryLocks = new Map<string, Promise<unknown>>();
+function protectedGrinFields(state: SessionState): string {
+  const records: [string, string, unknown][] = [];
+  for (const [id, wizard] of Object.entries(state.wizards))
+    for (const key of Object.keys(wizard.fields).sort())
+      if (GRIN_PRIVATE_FIELDS.has(key)) records.push([id, key, wizard.fields[key]]);
+  return canonicalJson(records.sort((a, b) => `${a[0]}:${a[1]}`.localeCompare(`${b[0]}:${b[1]}`)));
+}
+
+function publicSessionState(state: SessionState): SessionState {
+  if (protectedGrinFields(state) === '[]') return state;
+  const view = structuredClone(state);
+  for (const wizard of Object.values(view.wizards)) {
+    let legacy = false;
+    for (const key of GRIN_PRIVATE_FIELDS) if (Object.hasOwn(wizard.fields, key)) {
+      delete wizard.fields[key]; legacy = true;
+    }
+    if (legacy) wizard.fields.grinLegacyPending = true;
+  }
+  return view;
+}
+function preserveProtectedGrin(fresh: SessionState, requested: SessionState): SessionState {
+  const next = structuredClone(requested);
+  for (const [id, wizard] of Object.entries(requested.wizards)) for (const key of GRIN_PRIVATE_FIELDS) {
+    if (Object.hasOwn(wizard.fields, key)
+      && canonicalJson(wizard.fields[key]) !== canonicalJson(fresh.wizards[id]?.fields[key]))
+      throw new Error('Protected Grin fields cannot be introduced or changed.');
+  }
+  for (const [id, wizard] of Object.entries(fresh.wizards)) for (const key of GRIN_PRIVATE_FIELDS) {
+    if (!Object.hasOwn(wizard.fields, key)) continue;
+    if (!next.wizards[id]) throw new Error('The protected Grin wizard requires verified migration.');
+    next.wizards[id]!.fields[key] = wizard.fields[key];
+  }
+  return next;
+}
+
 export class SessionStateStore {
   private cached: SessionState | null = null;
   private readonly listeners = new Set<(state: SessionState) => void>();
@@ -477,7 +520,7 @@ export class SessionStateStore {
         }
         const next = fromStored(raw);
         this.cached = next;
-        for (const l of this.listeners) l(next);
+        for (const l of this.listeners) l(publicSessionState(next));
       })
       .catch((e) => {
         // A failed cross-context sync must not become an unhandled rejection;
@@ -505,10 +548,10 @@ export class SessionStateStore {
    * launch-time write that way.
    */
   async load(): Promise<SessionState> {
-    if (this.cached) return this.cached;
+    if (this.cached) return publicSessionState(this.cached);
     const raw = await this.storage.get<unknown>(this.key);
     this.cached ??= fromStored(raw);
-    return this.cached;
+    return publicSessionState(this.cached);
   }
 
   /**
@@ -518,6 +561,71 @@ export class SessionStateStore {
    * (see {@link ownWrites}); the cache and every listener get it without one.
    */
   async save(state: SessionState): Promise<void> {
+    await this.protectedWrite(async () => {
+      const fresh = fromStored(await this.storage.get<unknown>(this.key));
+      const preserved = preserveProtectedGrin(fresh, state);
+      if (protectedGrinFields(fresh) !== protectedGrinFields(preserved))
+        throw new Error('Protected Grin exchange state requires verified wallet migration.');
+      await this.writeState(preserved);
+    });
+  }
+
+  /** Private migration input for the wallet controller, never a UI snapshot. */
+  async readLegacyGrinForMigration(id: string): Promise<WizardState | null> {
+    const raw = await this.storage.get<unknown>(this.key);
+    if (raw === null) return null;
+    const wizard = fromStored(raw).wizards[id];
+    return wizard ? structuredClone(wizard) : null;
+  }
+
+  /** Replace only an unchanged legacy wizard after its exact material is sealed. */
+  async replaceLegacyGrinWizard(id: string, expected: WizardState, exchanges: GrinSessionStore, ref: GrinSessionRef): Promise<void> {
+    if (!(exchanges instanceof GrinSessionStore) || !(globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks)
+      throw new Error('Verified Grin migration requires the actual sealed store and Web Locks.');
+    const preimage = canonicalJson(expected);
+    await this.protectedWrite(async () => {
+      const raw = await this.storage.get<unknown>(this.key);
+      if (raw === null) throw new Error('The original Grin wizard is unavailable.');
+      const fresh = fromStored(raw), current = fresh.wizards[id];
+      if (!current || canonicalJson(current) !== preimage) throw new Error('The original Grin wizard changed.');
+      const sealed = await exchanges.read(ref);
+      if (sealed.phase !== 'legacy_preserved' || sealed.role !== 'initiator') throw new Error('The legacy exchange is not preserved.');
+      const fields = current.fields;
+      const context = fields.grinSenderContextJson ?? fields.receiverContextJson;
+      const armor = fields.grinArmoredOutgoing ?? fields.armoredOutgoing;
+      if (sealed.original.contextJson !== context || sealed.original.armored !== armor
+        || (fields.grinSenderInputsJson !== undefined && sealed.original.inputsJson !== fields.grinSenderInputsJson)
+        || (fields.grinChangeOutputJson !== undefined && sealed.original.ownOutputJson !== (fields.grinChangeOutputJson || 'null')))
+        throw new Error('The sealed exchange differs from the original wizard.');
+      const publicFields = { ...fields };
+      for (const key of GRIN_PRIVATE_FIELDS) delete publicFields[key];
+      publicFields[id === 'send' ? 'grinSessionRef' : 'sessionRef'] = { ...ref };
+      delete publicFields.grinLegacyPending;
+      publicFields.grinLegacyPreserved = true;
+      const replacement = { ...current, fields: publicFields };
+      const next = { ...fresh, wizards: { ...fresh.wizards, [id]: replacement } };
+      await this.writeState(next);
+      const readback = fromStored(await this.storage.get<unknown>(this.key));
+      if (canonicalJson(readback.wizards[id]) !== canonicalJson(replacement))
+        throw new Error('Legacy Grin storage outcome is unknown; the sealed original is preserved.');
+    });
+  }
+
+  private async protectedWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const name = `smirk:session-state:protected:${this.key}`;
+    const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
+    if (locks) return await locks.request(name, { mode: 'exclusive' }, operation);
+    // Exact in-memory storage has one coherent process. Financial legacy fields
+    // still cannot be introduced, changed or deleted through this path.
+    if (Object.getPrototypeOf(this.storage) !== InMemoryStorage.prototype)
+      throw new Error('Protected session state requires Web Locks.');
+    const prior = protectedMemoryLocks.get(name) ?? Promise.resolve();
+    const pending = prior.then(operation, operation);
+    protectedMemoryLocks.set(name, pending.catch(() => undefined));
+    return await pending;
+  }
+
+  private async writeState(state: SessionState): Promise<void> {
     const clean = withoutWriteStamp(state) as SessionState;
     this.writeSeq += 1;
     const stored = { ...clean, [WRITE_STAMP_FIELD]: `${this.writerId}:${this.writeSeq}` };
@@ -535,7 +643,7 @@ export class SessionStateStore {
         this.syncFromStorage();
       }
     }
-    for (const l of this.listeners) l(clean);
+    for (const l of this.listeners) l(publicSessionState(clean));
   }
 
   /**
@@ -577,10 +685,11 @@ export class SessionStateStore {
 
   /** Run `mutator` on a copy of `current` and write the result, unless it changed nothing. */
   private async apply(current: SessionState, mutator: Mutator): Promise<SessionState> {
-    const draft: SessionState = JSON.parse(JSON.stringify(current));
+    const publicCurrent = publicSessionState(current);
+    const draft: SessionState = JSON.parse(JSON.stringify(publicCurrent));
     const result = await mutator(draft);
     const next = (result === undefined ? draft : result) as SessionState;
-    if (canonicalJson(next) === canonicalJson(current)) return next;
+    if (canonicalJson(next) === canonicalJson(publicCurrent)) return next;
     await this.save(next);
     return next;
   }

@@ -17,7 +17,6 @@ import {
   RouteController,
   SessionStateStore,
   routeIsFinished,
-  settleForLaunch,
   type SessionState,
   type WizardState,
 } from '@smirk/core';
@@ -29,7 +28,7 @@ import {
   type SwapInFlight,
 } from '@smirk/ui';
 
-import { FINISHED_FLOW_RULES, markResultShown } from '../launch-restore';
+import { FINISHED_FLOW_RULES, settlePopupForLaunch, markResultShown } from '../launch-restore';
 
 type Closed = (store: SessionStateStore, router: RouteController) => Promise<void>;
 
@@ -40,7 +39,7 @@ async function relaunch(close: Closed): Promise<SessionState> {
   await close(before, new RouteController(before));
   before.destroy();
   const after = new SessionStateStore(storage);
-  await settleForLaunch(after, FINISHED_FLOW_RULES);
+  await settlePopupForLaunch(after);
   const opened = await after.load();
   after.destroy();
   return opened;
@@ -115,14 +114,14 @@ test('closed on a swap awaiting its deposit, the swap resumes', async () => {
   assert.deepEqual(opened.wizards[THORCHAIN_WIZARD_ID], waiting);
 });
 
-test('closed on a failed swap, it stays reachable with its trade id', async () => {
+test('legacy failed swap opens Home while its unresolved recovery remains reachable', async () => {
   const failed = swap({ state: 'failed', reason: 'Quote expired or provider could not complete in time.' }, 'trocador');
   const opened = await relaunch(async (store, router) => {
     await router.navigate('swap');
     await put(store, TROCADOR_WIZARD_ID, failed);
   });
-  assert.equal(opened.route.current, 'swap');
-  assert.deepEqual(opened.wizards[TROCADOR_WIZARD_ID], failed);
+  assert.equal(opened.route.current, 'home');
+  assert.deepEqual(opened.wizards[TROCADOR_WIZARD_ID], { ...failed, fields: { ...failed.fields, viewDismissed: true } });
 });
 
 test('closed on a settled swap, the wallet reopens on Home', async () => {
@@ -218,3 +217,15 @@ test('a result that cannot be marked never fails the operation that produced it'
     console.warn = warn;
   }
 });
+
+for (const outcome of [{ state: 'failed', reason: 'expired' }, { state: 'pending', reason: 'awaiting_confirmations' }] as const) {
+  test(`dismissed ${outcome.reason} opens Home with recovery preserved`, async () => {
+    const retained = swap(outcome);
+    retained.fields.viewDismissed = true;
+    const opened = await relaunch(async (store, router) => {
+      await router.navigate('swap'); await put(store, TROCADOR_WIZARD_ID, retained);
+    });
+    assert.equal(opened.route.current, 'home');
+    assert.deepEqual(opened.wizards[TROCADOR_WIZARD_ID], retained);
+  });
+}

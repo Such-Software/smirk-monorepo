@@ -1,3 +1,4 @@
+import { assertLtcSpendLease, createLtcSpendPlan, type LtcSpendLease, type LtcSpendOperation } from './payments/utxo-spend-ledger';
 /**
  * v0.2 -> v0.3 wallet migration (FUND-CRITICAL).
  *
@@ -214,6 +215,8 @@ export interface LegacySweepResult {
  *   on browser close and would defeat the cross-restart double-broadcast guard.
  */
 export interface LegacySweepAuthorization {
+  /** Genuine wallet-owned profile lease, mandatory for LTC. */
+  readonly ltcSpend?: LtcSpendLease;
   /** Confirm this specific transfer after a spendable legacy balance is known. */
   authorize(): Promise<void>;
   /** Refuse a locked, expired or replaced wallet before signing or broadcasting. */
@@ -226,7 +229,10 @@ export async function sweepLegacyBtcLtc(
   storage: PlatformStorage,
   authorization: LegacySweepAuthorization,
 ): Promise<LegacySweepResult> {
-  authorization.assertActive();
+  const ltcSpend = asset === 'ltc' ? assertLtcSpendLease(authorization.ltcSpend, wallet) : undefined;
+  const provider = ltcSpend?.provider ?? chainProviders.utxo(asset);
+  const current = () => { authorization.assertActive(); ltcSpend?.assertCurrent(); };
+  current();
   // 1. Re-entry guard: a durable txid record means this already broadcast.
   //    Never rebuild/rebroadcast (broadcast is a non-retryable POST).
   const prior = await storage.get<{ txid: string }>(legacySweepKey(asset));
@@ -253,11 +259,13 @@ export async function sweepLegacyBtcLtc(
     // 5. Scan UTXOs AT the legacy address. Confirmed-only: a one-shot fund move
     //    must not chase an unconfirmed (reorg/RBF-able) legacy deposit; the
     //    convergent design sweeps it on a later unlock once it confirms.
-    const utxosResp = await chainProviders.utxo(asset).listOutputs(legacy.address);
+    const utxosResp = await provider.listOutputs(legacy.address);
     if (utxosResp.error || !utxosResp.data) {
       return { status: 'skipped', reason: utxosResp.error ?? 'utxo fetch failed' };
     }
-    const utxos = utxosResp.data.utxos.filter((u) => u.height > 0);
+    current();
+    const held = ltcSpend?.excludedInputs() ?? new Set<string>();
+    const utxos = utxosResp.data.utxos.filter((u) => u.height > 0 && !held.has(`${u.txid}:${u.vout}`));
     if (utxos.length === 0) {
       return { status: 'skipped', reason: 'no confirmed legacy funds' };
     }
@@ -265,7 +273,7 @@ export async function sweepLegacyBtcLtc(
     // 6. Fee rate, clamped to the relay floor. applyRelayFloor is MANDATORY: an
     //    at-floor Electrum estimate (1.0 sat/vB) broadcasts as "rejected by
     //    network rules" and Smirk has no own BTC/LTC node to fall back on.
-    const feeRates = await chainProviders.utxo(asset).estimateFee();
+    const feeRates = await provider.estimateFee();
     const tiers =
       feeRates.data?.model === 'rate-estimate' ? feeRates.data : undefined;
     const feeRate = resolveFeeRateOrFallback(tiers?.normal);
@@ -295,13 +303,21 @@ export async function sweepLegacyBtcLtc(
     }
 
     await authorization.authorize();
-    authorization.assertActive();
+    current();
 
     // 9. Build the 1-output P2WPKH sweep with the raw m/44' key.
     const pubKey = secp256k1.getPublicKey(legacy.privateKey, true);
     const network = asset === 'btc' ? NETWORK : LTC_NETWORK;
     const payment = p2wpkh(pubKey, network);
 
+    let operation: LtcSpendOperation | undefined;
+    if (ltcSpend?.mode === 'ledger') {
+      operation = await ltcSpend.reserve(createLtcSpendPlan({
+        inputs: utxos.map(input => ({ ...input, ownerAddress: legacy.address, sequence: 0xffffffff })),
+        destination: recipientAddress, amount: sweepSat, fee: feeSat, feeRate,
+      }));
+      current();
+    }
     const tx = new Transaction();
     for (const utxo of utxos) {
       tx.addInput({
@@ -318,8 +334,10 @@ export async function sweepLegacyBtcLtc(
     // 10. Broadcast, then PERSIST-FIRST: record the txid durably BEFORE returning
     //     success so any crash-retry hits the step-1 guard. On broadcast failure
     //     leave NO record, so a later unlock retries cleanly.
-    authorization.assertActive();
-    const broadcast = await chainProviders.utxo(asset).broadcast(txHex);
+    current();
+    const broadcast = operation ? await operation.submit(txHex).then(result => result.ok
+      ? { data: { txid: result.txid }, error: undefined }
+      : { data: undefined, error: result.error }) : await provider.broadcast(txHex);
     if (broadcast.error || !broadcast.data) {
       return {
         status: 'skipped',

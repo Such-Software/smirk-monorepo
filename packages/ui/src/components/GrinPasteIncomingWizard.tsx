@@ -1,3 +1,4 @@
+import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 /**
  * GrinPasteIncomingWizard: receiver-side flow for an inbound S1 slate.
  *
@@ -41,6 +42,8 @@ export function grinPasteIncomingDone(state: WizardState): boolean {
 export interface GrinPasteIncomingFields extends Record<string, unknown> {
   /** S1 slatepack from the sender. Set by the popup before navigation
    *  (Inbox tap) or by the user pasting into the textarea. */
+  sessionRef?: GrinSessionRef;
+  quoteId?: string;
   armoredIncoming?: string;
   /** Backend relay id when the S1 came from a `pending_to_sign` Inbox
    *  row. When set, the wizard posts S2 back via the relay's sign
@@ -57,6 +60,7 @@ export interface GrinPasteIncomingFields extends Record<string, unknown> {
 
 export interface GrinPasteIncomingSignResult {
   ok: true;
+  sessionRef: GrinSessionRef;
   slate_id: string;
   s2_armored: string;
   amount_atomic: string;
@@ -68,11 +72,12 @@ export type GrinPasteIncomingSignOutcome =
 export interface GrinPasteIncomingWizardProps {
   /** Always "grin" today; future MW chains might reuse the wizard. */
   assetId: string;
-  /** Sign the S1: derive a fresh receive output, build S2, record the
-   *  incoming-tx + output on the backend, optionally POST the S2 back
-   *  through the relay. */
+  onResume?: (ref: GrinSessionRef) => Promise<GrinSessionSummary>;
+  /** Seal the prepared receive transcript, build and cache the exact S2,
+   *  then optionally deliver that cached reply through its saved channel. */
   onSign: (args: {
     s1Armored: string;
+    sessionRef?: GrinSessionRef;
     relayId?: string;
   }) => Promise<GrinPasteIncomingSignOutcome>;
   /** Clipboard read for the paste step's auto-fill button. */
@@ -86,11 +91,28 @@ export function GrinPasteIncomingWizard(props: GrinPasteIncomingWizardProps) {
   const wizard = useWizard<GrinPasteIncomingFields>(WIZARD_ID, {});
   const fields = wizard.fields;
 
+  const [loaded, setLoaded] = useState(false);
+  const [resumeError, setResumeError] = useState('');
+  useEffect(() => {
+    let live = true;
+    if (!fields.sessionRef) { setLoaded(true); return; }
+    setLoaded(false);
+    void (async () => {
+      if (!props.onResume) throw new Error();
+      const saved = await props.onResume(fields.sessionRef!);
+      if (!live) return;
+      if (saved.phase === 'reply_committed') await wizard.patchFields({ armoredOutgoing: saved.armored });
+
+      if (live) setLoaded(true);
+    })().catch(() => { if (live) setResumeError('Saved Grin state is preserved but could not be opened.'); });
+    return () => { live = false; };
+  }, [fields.sessionRef?.namespace, fields.sessionRef?.slateId]);
   useEffect(() => {
     if (!wizard.active) void wizard.start();
   }, [wizard]);
 
-  if (!wizard.active) {
+  if (resumeError) return <p data-testid="grin-status">{resumeError}</p>;
+  if (!wizard.active || (fields.sessionRef && !loaded)) {
     return <FullPage>Loading…</FullPage>;
   }
 
@@ -151,10 +173,12 @@ export function GrinPasteIncomingWizard(props: GrinPasteIncomingWizardProps) {
           onSign={async () => {
             const result = await props.onSign({
               s1Armored: fields.armoredIncoming!,
+              ...(fields.sessionRef ? { sessionRef: fields.sessionRef } : {}),
               ...(fields.relayId ? { relayId: fields.relayId } : {}),
             });
             if (result.ok) {
               await wizard.patchFields({
+                sessionRef: result.sessionRef,
                 armoredOutgoing: result.s2_armored,
                 slateId: result.slate_id,
                 amountAtomic: result.amount_atomic,
@@ -228,7 +252,7 @@ function Paste({
         you back a response — give it to the sender to finalize.
       </div>
 
-      <textarea
+      <textarea data-testid="grin-incoming"
         value={text}
         onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
         placeholder="BEGINSLATEPACK.&#10;…&#10;ENDSLATEPACK."
@@ -369,12 +393,12 @@ function SignAndReply({
         <div
           style={{
             fontSize: 11,
-            color: 'var(--smirk-positive)',
+            color: 'var(--smirk-fg-muted)',
             marginTop: 6,
           }}
         >
-          Reply posted to the Smirk relay — sender will see it in their
-          "To finalize" inbox.
+          Automatic delivery is not confirmed here. Copy this exact reply
+          to the counterparty if they have not received it.
         </div>
       )}
 

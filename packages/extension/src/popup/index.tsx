@@ -1,3 +1,6 @@
+/// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
+import { GrinSessionController } from './grin-session-controller';
+import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -28,7 +31,7 @@
 
 import { grinKeySource, grinSlatepackSecret } from './session-signing';
 import { render } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   LEGACY_WALLET_KEY,
   SESSION_CACHE_KEY,
@@ -71,12 +74,24 @@ import {
   requireNostrKeySource,
   type UnlockedWallet,
   type WalletState,
+  clampAutoLockMinutes,
   writeBackendConfig,
+  readBackendConfig,
+  loadAndApplyBackend,
   applyBackendConfig,
   planRegistration,
   computeSeedFingerprint,
   deriveAllKeys,
-  type WalletApiStyle,
+  buildKeysList,
+  preflightImport,
+  assertRestoreAssetReady,
+  revokeRestoreContext,
+  type ImportIntent,
+  planImportRestore,
+  admitImportRestore,
+  admitCreatedWalletScans,
+  type OnboardingIntent,
+  type RestoreContext,
   // Capabilities: memoized session cache + opt-in feature gates. Everything is
   // opt-in: a minimal backend may advertise no prices/tips/grin/feed, so we
   // gate reads + hide surfaces instead of firing calls that 404.
@@ -93,9 +108,7 @@ import {
   verifyNpubTipKey,
   legacyCheckRecordKey,
   legacyFindingNeedsAttention,
-  type LegacyCheckRecord,
   type BackendCapabilities,
-  settleForLaunch,
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
@@ -121,11 +134,28 @@ import {
 import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { storage, store, router, walletKeystore, sessionStorage } from './singletons';
-import { FINISHED_FLOW_RULES, markResultShown } from './launch-restore';
+import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
+import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
+import { readSessionOnboarding, SessionOnboardingError, type SessionOnboarding } from './session-onboarding';
+import { settlePopupForLaunch, markResultShown } from './launch-restore';
 import { readBalanceSnapshot, writeBalanceSnapshot, clearBalanceSnapshot } from './balance-snapshot';
 import { bootBackendSelection, DEFAULT_BACKEND } from '../backend-boot';
+import { COMMUNITY_SERVERS } from './server-directory';
+import {
+  currentOnboardingBackend,
+  resolveOnboardingBackend,
+  onboardingSelectionFailure,
+  selectOnboardingBackend,
+  readOnboardingCapabilities,
+  onboardingRestorePolicy,
+  onboardingImportPolicy,
+  createOnboardingWorkGuard,
+  assertOnboardingWorkScope,
+  retainOnboardingInvoice,
+} from './onboarding-backend';
 import {
   AppShell,
+  Button,
   ClaimableTipsBanner,
   ReadyToShareTipsBanner,
   GrinPasteIncomingWizard,
@@ -152,6 +182,9 @@ import {
   type InboxItem,
   type InboxTipItem,
   type OnboardingRegistration,
+  type BackendCurrent,
+  ImportRestore,
+  type ImportRestorePolicy,
   copyText,
 } from '@smirk/ui';
 import { listAssets, mustGetAsset } from '@smirk/assets';
@@ -164,17 +197,11 @@ import { canHostOnboarding, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
 import { openOrCreateOnboardingWallet } from './onboarding-keystore';
 import {
-  startGrinSend,
-  processGrinS2,
-  cancelGrinSend,
-  startGrinInvoice,
-  signGrinInvoice,
-  processGrinI2,
-  signIncomingGrinSlate,
   inspectSlatepack,
+  prepareGrinInvoiceWizard,
+  grinRecoveryTarget,
   canonicalGrinSlatepackAddress,
   calcGrinFee,
-  makeGrinResolver,
   resolveGrinSpendable,
   grinRewindHashFromMnemonic,
   grinOverlay,
@@ -209,12 +236,14 @@ import {
 } from './session-cache';
 import { maybeAutoLegacyCheck, readLegacyCheck } from './legacy-funds';
 import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from './legacy-after-sign-in';
+import { legacyReminderKey, legacyReminderCount, readLegacyReminders } from './legacy-funds-reminders';
 import { LegacyFundsBanner } from './routes/legacy-funds';
 import { lockWalletContexts, subscribeWalletLock } from './session-lock';
 import { readBootstrapCache, writeBootstrapCache, clearBootstrapCache } from './bootstrap-cache';
 import {
   advanceBackendGeneration,
   backendScope,
+  type BackendScope,
   followBackendSelection,
   onBackendMovedElsewhere,
 } from './backend-generation';
@@ -232,6 +261,11 @@ import { clearPendingPremium } from './premium-pending';
 import { ApprovalApp } from './routes/approval';
 import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
+import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
+import { NativeSwapSession } from './native-swap-session';
+import { readNativeSwapSourcePolicy } from './native-swap-policy';
+import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
 import { RefreshIconButton, ScanProgressBanner } from './routes/misc';
@@ -242,27 +276,10 @@ import { BrowseTab } from './routes/browse';
 /** Wizard slots that hold a Grin slate ceremony in flight. Each one
  *  persists across popup-close; left untouched forever they'd leak
  *  state for slates the backend already dropped. */
-const GRIN_WIZARD_IDS = ['send', 'grin-request', 'grin-paste-incoming'] as const;
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
-/**
- * Drop Grin wizard slots whose `startedAt` is more than 7 days old.
- * Matches the backend relay's row TTL: once `grin_slatepacks.expires_at`
- * fires server-side, the local wizard has no counterparty left to
- * resume against. Runs once on popup mount; visual age indicators on
- * Inbox rows (1h "Stale", 24h "Expiring") are independent and never
- * drop anything.
- */
+/** Retained exchanges require an explicit phase-checked action, never an age sweep. */
 async function sweepStaleGrinWizards(): Promise<void> {
-  const cutoff = Date.now() - SEVEN_DAYS_MS;
-  await store.update((s) => {
-    for (const id of GRIN_WIZARD_IDS) {
-      const w = s.wizards[id];
-      if (w && w.startedAt < cutoff) {
-        delete s.wizards[id];
-      }
-    }
-  });
+  // Expiration does not authorize deleting retained signing state or exchanges.
 }
 
 /**
@@ -505,8 +522,7 @@ async function fetchGrinInbox(
   return { items, loading: false, error: null };
 }
 
-// The client-only Grin pending overlay (v3 is non-custodial: no server output
-// store) is the shared `grinOverlay` singleton exported from ./grin-flows, so
+// The client Grin input-hold and index overlay is the shared `grinOverlay` singleton exported from ./grin-flows, so
 // this popup, the tip/claim handler, and the inbox actions all mutate ONE
 // instance over the single chrome.storage slot. Imported above.
 
@@ -713,6 +729,362 @@ function App() {
   // True once the user has pressed Create or Import. Gates the /capabilities
   // read so a cold launch touches no network. See `onBegin` on OnboardingWizard.
   const [onboardingBegun, setOnboardingBegun] = useState(false);
+  const restoreContextRef = useRef<RestoreContext | null>(null);
+  const pendingRestoreContextRef = useRef<RestoreContext | null>(null);
+  const sessionStartEpoch = useRef(0);
+  const clearRestoreContext = () => {
+    if (restoreContextRef.current) revokeRestoreContext(restoreContextRef.current);
+    if (pendingRestoreContextRef.current) revokeRestoreContext(pendingRestoreContextRef.current);
+    restoreContextRef.current = null;
+    pendingRestoreContextRef.current = null;
+  };
+  const paymentIntentRef = useRef<OnboardingIntent>({ kind: 'create' });
+  const sessionWorkCurrent = (wallet: UnlockedWallet) => {
+    const scope = backendScope(api);
+    const context = restoreContextRef.current;
+    const epoch = sessionStartEpoch.current;
+    return () => scope.current() && sessionStartEpoch.current === epoch
+      && walletStateRef.current?.kind === 'unlocked'
+      && walletStateRef.current.wallet === wallet && restoreContextRef.current === context;
+  };
+  const [restoreReview, setRestoreReview] = useState<ImportIntent | null>(null);
+  const [restoreReviewPolicy, setRestoreReviewPolicy] = useState<ImportRestorePolicy | undefined>(undefined);
+  const [restoreReviewError, setRestoreReviewError] = useState<string | null>(null);
+  const [restoreReviewBusy, setRestoreReviewBusy] = useState(false);
+
+  const prepareOnboarding = async (mnemonic: string, intent: OnboardingIntent): Promise<PendingCreate | null> => {
+    const scope = backendScope(api);
+    const fingerprint = computeSeedFingerprint(mnemonic);
+    if (intent.kind === 'create') {
+      const pending = await writePendingCreate(storage, scope.url, fingerprint);
+      assertOnboardingWorkScope(scope);
+      return pending;
+    }
+    const keys = deriveAllKeys(mnemonic, '', 3);
+    await preflightImport(api, { fingerprint, keys: buildKeysList({ keys }) }, intent);
+    assertOnboardingWorkScope(scope);
+    await writePendingImport(storage, scope.url, fingerprint, intent);
+    assertOnboardingWorkScope(scope);
+    return null;
+  };
+
+  const completeImport = async (
+    wallet: UnlockedWallet, bootstrap: BootstrapAuthResult,
+    intent: OnboardingIntent, scope: BackendScope,
+  ) => {
+    if (intent.kind !== 'import') {
+      clearRestoreContext();
+      const pending = await readPendingCreate(storage, scope.url, wallet.fingerprint);
+      assertOnboardingWorkScope(scope);
+      if (!pending) throw new Error('The retained wallet creation record is missing. Review setup before retrying.');
+      const grinRewindHash = await computeGrinRewindHash(wallet);
+      assertOnboardingWorkScope(scope);
+      await admitCreatedWalletScans(api, wallet, bootstrap, grinRewindHash ?? undefined, {
+        ...(pending.startHeights ? { startHeights: pending.startHeights } : {}),
+        assertCurrent: () => assertOnboardingWorkScope(scope),
+        retainStartHeight: async (asset, height) => {
+          assertOnboardingWorkScope(scope);
+          await retainPendingCreateOrigin(storage, scope.url, wallet.fingerprint, asset, height);
+          assertOnboardingWorkScope(scope);
+        },
+      });
+      assertOnboardingWorkScope(scope);
+      await clearPendingCreate(storage, scope.url, wallet.fingerprint);
+      assertOnboardingWorkScope(scope);
+      return;
+    }
+    assertOnboardingWorkScope(scope);
+    const grinRewindHash = await computeGrinRewindHash(wallet);
+    assertOnboardingWorkScope(scope);
+    const context = await planImportRestore(api, wallet, intent, { ...(grinRewindHash ? { grinRewindHash } : {}) });
+    try {
+      assertOnboardingWorkScope(scope);
+      pendingRestoreContextRef.current = context;
+      await admitImportRestore(api, wallet, bootstrap, context, grinRewindHash);
+      assertOnboardingWorkScope(scope);
+      await markPendingImportAdmitted(storage, scope.url, wallet.fingerprint);
+      assertOnboardingWorkScope(scope);
+      restoreContextRef.current = context;
+    } catch (error) { revokeRestoreContext(context); throw error; }
+    finally { if (pendingRestoreContextRef.current === context) pendingRestoreContextRef.current = null; }
+  };
+  const [onboardingCapabilities, setOnboardingCapabilities] = useState<BackendCapabilities | undefined>(undefined);
+  const [onboardingBackend, setOnboardingBackend] = useState<BackendCurrent | undefined>(undefined);
+  const [backendSelectionResolved, setBackendSelectionResolved] = useState(false);
+  // The app owns the original native manager, independently of mounted routes.
+  const nativeManagerRef = useRef<NativeSwapSession | null>(null);
+  const nativeRetirement = useRef<Promise<void> | null>(null);
+  const retireNativeManager = (manager: NativeSwapSession): Promise<void> => {
+    const prior = nativeRetirement.current;
+    let closing: Promise<void>; try { closing = manager.close(); } catch (error) { closing = Promise.reject(error); }
+    const terminal = Promise.all([prior, closing]).then(() => {});
+    nativeRetirement.current = terminal; void terminal.catch(() => {}); return terminal;
+  };
+  const [nativeManager, setNativeManager] = useState<NativeSwapSession | null>(null);
+  const [nativeDraftState, setNativeDraftState] = useState(initialNativeDraftState);
+  const nativeDraftRef = useRef(nativeDraftState);
+  const writeNativeDraft = (next: NativeSwapDraftState) => { nativeDraftRef.current = next; setNativeDraftState(next); };
+  const nativeManagerOwner = useRef<NativeSwapContextOwner | null>(null);
+  const nativeUnlockOwner = useRef<NativeSwapContextOwner | null>(null);
+  const nativeResolvedRef = useRef(backendSelectionResolved); nativeResolvedRef.current = backendSelectionResolved;
+  const [nativeRouting, setNativeRouting] = useState(() => ({ backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() }));
+  const nativeScopeNow = (): NativeSwapDraftScope | null => {
+    const state = walletStateRef.current;
+    return nativeResolvedRef.current && state && state.kind !== 'empty' ? { fingerprint: state.keystore.fingerprint, backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() } : null;
+  };
+  // Public identity is not custody. Locked context reads never call getUnlocked().
+  const nativeOwnerNow = (): NativeSwapContextOwner => {
+    const state = walletStateRef.current;
+    return { wallet: state?.kind === 'unlocked' ? state.wallet : null, generation: walletKeystore.captureSessionGeneration(), fingerprint: state && state.kind !== 'empty' ? state.keystore.fingerprint : null,
+      backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration(), resolved: nativeResolvedRef.current };
+  };
+  const nativeTransferOrigin = useRef<{ id: string; snapshot: NativeSwapDraftState } | null>(null);
+  const nativeUnlockEpoch = useRef(0), nativeTransferRead = useRef(false);
+  const nativeUnlockAbort = useRef<AbortController | null>(null), nativeAppAlive = useRef(true);
+  const nativeUnlockIntent = useRef<string | null>(null);
+  const cancelNativeUnlock = () => {
+    nativeUnlockEpoch.current++;
+    const pending = nativeUnlockAbort.current, intent = nativeUnlockIntent.current; nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; pending?.abort();
+    if (pending && intent && new URL(window.location.href).searchParams.get('nativeIntent') === intent) {
+      nativeTransferRead.current = true;
+      const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
+    }
+  };
+  useLayoutEffect(() => {
+    nativeAppAlive.current = true;
+    const hidden = () => { if (document.visibilityState !== 'visible') cancelNativeUnlock(); };
+    window.addEventListener('blur', cancelNativeUnlock); document.addEventListener('visibilitychange', hidden);
+    return () => { nativeAppAlive.current = false; cancelNativeUnlock(); window.removeEventListener('blur', cancelNativeUnlock); document.removeEventListener('visibilitychange', hidden); };
+  }, []);
+  const nativeWallet = walletState?.kind === 'unlocked' ? walletState.wallet : null;
+  const detachNativeManager = (manager: NativeSwapSession, owner: NativeSwapContextOwner) => {
+    if (nativeManagerRef.current !== manager || !nativeManagerOwner.current || !sameNativeContextOwner(nativeManagerOwner.current, owner)) return;
+    nativeManagerRef.current = null; nativeManagerOwner.current = null; setNativeManager(null);
+    void retireNativeManager(manager).catch(() => {});
+  };
+  const reconcileNativeContext = () => {
+    const scope = nativeScopeNow(), next = reconcileNativeDraftState(nativeDraftRef.current, scope);
+    if (next !== nativeDraftRef.current) writeNativeDraft(next);
+    const current = nativeOwnerNow(), pending = nativeUnlockOwner.current;
+    if (pending && !sameNativeContextOwner(pending, current)) cancelNativeUnlock();
+    const held = nativeManagerRef.current, owner = nativeManagerOwner.current;
+    if (held && owner && !sameNativeContextOwner(owner, current)) detachNativeManager(held, owner);
+    const id = new URL(window.location.href).searchParams.get('nativeIntent');
+    if (id && scope && !nativeTransferOrigin.current) nativeTransferOrigin.current = { id, snapshot: nativeDraftRef.current };
+  };
+  useLayoutEffect(() => {
+    const changed = () => {
+      reconcileNativeContext();
+      setNativeRouting({ backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), apiEpoch: api.getBackendGeneration() });
+    };
+    const unsubscribe = api.subscribeBackendChanges(changed);
+    changed(); // Subscribe before capture, including changes during setup.
+    return unsubscribe;
+  }, []);
+  useLayoutEffect(() => {
+    reconcileNativeContext();
+    const owner = nativeOwnerNow();
+    return () => {
+      if (nativeUnlockOwner.current && sameNativeContextOwner(nativeUnlockOwner.current, owner)) cancelNativeUnlock();
+      const held = nativeManagerRef.current;
+      if (held) detachNativeManager(held, owner);
+    };
+  }, [nativeWallet, backendSelectionResolved, nativeRouting]);
+  useLayoutEffect(() => () => {
+    const held = nativeManagerRef.current, owner = nativeManagerOwner.current;
+    if (held && owner) detachNativeManager(held, owner);
+  }, []);
+  const renderedNativeScope = nativeScopeNow();
+  const nativeDraft = sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope) ? nativeDraftState.draft : initialNativeDraftState().draft;
+  const patchNativeDraft = (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => {
+    reconcileNativeContext();
+    const current = nativeScopeNow();
+    if (!scope || !current || !sameNativeDraftScope(scope, current)) return;
+    writeNativeDraft(patchNativeDraftState(nativeDraftRef.current, current, patch));
+  };
+  const captureNativeDraft = () => {
+    reconcileNativeContext();
+    const scope = nativeScopeNow();
+    if (!scope || !sameNativeDraftScope(renderedNativeScope, scope)) throw Error('The public draft context changed. Review the current fields.');
+    return { scope, snapshot: nativeDraftRef.current };
+  };
+  const assertNativeDraft = (captured: ReturnType<typeof captureNativeDraft>) => {
+    const scope = nativeScopeNow();
+    if (!scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, captured.snapshot, scope)) throw Error('The public draft changed while this action was pending. Review it again.');
+  };
+  const nativeCurrentWallet = () => {
+    const state = walletStateRef.current;
+    if (!backendSelectionResolved || state?.kind !== 'unlocked' || walletKeystore.getUnlocked() !== state.wallet) throw new Error('Unlock this wallet and resolve the selected backend before continuing.');
+    walletKeystore.assertUnlockedWallet(state.wallet); return state.wallet;
+  };
+  const ensureNativeManager = async () => {
+    if (nativeUnlockAbort.current) throw new Error('Finish or cancel the pending native wallet unlock before opening a session.');
+    const wallet = nativeCurrentWallet(), owner = nativeOwnerNow(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    const existing = nativeManagerRef.current;
+    if (existing && nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !existing.view().closed) return existing;
+    if (existing) await retireNativeManager(existing);
+    if (nativeRetirement.current) await nativeRetirement.current;
+    if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The wallet or backend changed. Reopen the native swap view.');
+    if (nativeUnlockAbort.current) throw new Error('A native wallet unlock started while session acquisition was pending.');
+    const acquired = nativeManagerRef.current;
+    if (acquired && acquired !== existing) {
+      if (nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !acquired.view().closed) return acquired;
+      throw new Error('A replacement native session closed while acquisition was pending. Review the current state.');
+    }
+    const manager = new NativeSwapSession(wallet); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
+  };
+  const openNativeView = async () => { await ensureNativeManager(); await router.navigate('swap/native/my-offers'); };
+  const unlockNativeWallet = async (password: string) => {
+    const origin = walletStateRef.current;
+    if (!backendSelectionResolved || !origin || origin.kind === 'empty') throw new Error('Resolve this wallet and saved backend before the native full unlock.');
+    const originGeneration = walletKeystore.captureSessionGeneration();
+    let originActual: UnlockedWallet | null = null; try { originActual = walletKeystore.getUnlocked(); } catch { /* Locked absence is checked by the genuine admission too. */ }
+    if (origin.kind === 'unlocked' ? originActual !== origin.wallet : originActual !== null) throw new Error('The actual wallet changed before native full unlock.');
+    cancelNativeUnlock();
+    const controller = new AbortController(), intentAtStart = new URL(window.location.href).searchParams.get('nativeIntent');
+    const originOwner = nativeOwnerNow();
+    nativeUnlockAbort.current = controller; nativeUnlockIntent.current = intentAtStart; nativeUnlockOwner.current = originOwner;
+    const token = ++nativeUnlockEpoch.current, selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    const check = () => {
+      // The genuine permit checks cold cached-null custody and resources before
+      // installation. getUnlocked() revokes those resources on locked absence.
+      let sameCustody = true;
+      if (originActual !== null) {
+        try { sameCustody = walletKeystore.getUnlocked() === originActual; } catch { sameCustody = false; }
+      }
+      if (!sameCustody || walletKeystore.captureSessionGeneration() !== originGeneration || !nativeAppAlive.current || controller.signal.aborted || token !== nativeUnlockEpoch.current || walletStateRef.current !== origin || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The native full unlock was canceled or its original context changed.');
+    };
+    try {
+      check();
+      // Capture actual original custody/resources before any asynchronous wait.
+      const admission = walletKeystore.captureNativeUnlockAdmission(controller.signal);
+      const previous = nativeManagerRef.current; if (previous) await retireNativeManager(previous);
+      if (nativeRetirement.current) await nativeRetirement.current; check();
+      const minutes = clampAutoLockMinutes((await store.load()).ui.autoLockMinutes ?? 0); check();
+      const originalExpiry = origin.kind === 'unlocked' ? origin.wallet.sessionExpiresAtMs : undefined;
+      const configuredExpiry = minutes === 0 ? undefined : Date.now() + minutes * 60000;
+      const capturedExpiry = Math.min(originalExpiry ?? Infinity, configuredExpiry ?? Infinity);
+      check();
+      const unlocked = await walletKeystore.unlockForNative(password, admission);
+      // Success has committed custody. From here there is no async cache or state
+      // read, and no lock/rollback of a later legitimate session.
+      const generation = walletKeystore.captureSessionGeneration();
+      let actual: UnlockedWallet | undefined; try { actual = walletKeystore.getUnlocked(); } catch { /* Already revoked. */ }
+      if (actual !== unlocked || unlocked.fingerprint !== origin.keystore.fingerprint || walletKeystore.captureSessionGeneration() !== generation) throw new Error('A newer wallet session owns the completed unlock.');
+      if (Number.isFinite(capturedExpiry)) unlocked.sessionExpiresAtMs = Math.min(unlocked.sessionExpiresAtMs ?? Infinity, capturedExpiry);
+      const continuation = nativeAppAlive.current && walletStateRef.current === origin && !controller.signal.aborted && token === nativeUnlockEpoch.current && selected.current() && api.getBackendGeneration() === epoch && api.getWalletApiStyle() === style;
+      const ownsPresentation = nativeAppAlive.current && walletStateRef.current === origin && token === nativeUnlockEpoch.current;
+      if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; }
+      if (nativeAppAlive.current && walletStateRef.current === origin && walletKeystore.captureSessionGeneration() === generation) {
+        const adopted: WalletState = { kind: 'unlocked', keystore: origin.keystore, wallet: unlocked };
+        walletStateRef.current = adopted; setWalletState(adopted);
+        const retiring = nativeManagerRef.current; if (retiring) detachNativeManager(retiring, originOwner);
+      }
+      if (!continuation) {
+        if (ownsPresentation && new URL(window.location.href).searchParams.get('nativeIntent') === intentAtStart) {
+          nativeTransferRead.current = true;
+          const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
+          const scope = nativeScopeNow(); if (scope) writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, initialNativeDraftState().draft));
+        }
+        throw new Error('Wallet unlock completed; the native continuation was canceled. Review the current wallet before choosing another action.');
+      }
+    } finally { if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; } controller.abort(); }
+  };
+  const readNativeBackendChoice = async () => {
+    const saved = await readBackendConfig(storage);
+    if (saved) {
+      if (saved.url !== api.getBaseUrl() || saved.apiStyle !== api.getWalletApiStyle() || !Number.isSafeInteger(saved.chosenAt) || saved.chosenAt < 0) throw new Error('The saved backend selection is unresolved or changed.');
+      return saved.chosenAt;
+    }
+    if (api.getBaseUrl() !== DEFAULT_BACKEND.url || api.getWalletApiStyle() !== DEFAULT_BACKEND.apiStyle) throw new Error('The selected backend has no matching saved choice.');
+    return null;
+  };
+  const openNativePersistent = async () => {
+    if (!ACTION_POPUP) return;
+    const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    if (nativeManagerRef.current?.view().maker) throw new Error('An original native actor cannot be transferred to another surface.');
+    const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
+    const chosenAt = await readNativeBackendChoice(); assertNativeDraft(captured);
+    if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
+    const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
+      backendChosenAt: chosenAt, expiresAtMs, action: 'draft', savedId: null, draft }, Date.now());
+    const id = crypto.randomUUID();
+    await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); assertNativeDraft(captured);
+    if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The wallet or backend changed before opening the persistent surface.'); }
+    // Native entry transfers public preferences only, never the scoped signing handoff.
+    const confirmedChoice = await readNativeBackendChoice(); assertNativeDraft(captured);
+    if (confirmedChoice !== chosenAt || nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The saved backend changed before opening the public draft.'); }
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?ctx=tab&nativeIntent=${id}`) });
+    assertNativeDraft(captured);
+    if (nativeCurrentWallet() !== wallet || !selected.current()) throw Error('The source context changed while opening the persistent surface. Review the target independently.');
+    window.close();
+  };
+  useEffect(() => {
+    if (!nativeWallet || !backendSelectionResolved || nativeTransferRead.current) return;
+    const id = new URL(window.location.href).searchParams.get('nativeIntent');
+    if (!id) return; nativeTransferRead.current = true;
+    if (!/^[0-9a-f-]{36}$/.test(id)) return;
+    const baseline = nativeTransferOrigin.current;
+    if (!baseline || baseline.id !== id) return;
+    const captured = { scope: baseline.snapshot.scope, snapshot: baseline.snapshot };
+    const targetScope = captured.scope; if (!targetScope) return;
+    const currentDraft = () => { const scope = nativeScopeNow(); return Boolean(scope && nativeDraftSnapshotCurrent(nativeDraftRef.current, captured.snapshot, scope)); };
+    let canceled = false; const selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    void (async () => {
+      const text = await readNativeSwapHandoff(sessionStorage, id);
+      if (canceled || !currentDraft() || !text || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      const chosenAt = await readNativeBackendChoice();
+      if (canceled || !currentDraft() || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      const intent = readNativeSwapIntent(text, { fingerprint: nativeWallet.fingerprint, backendUrl: selected.url, apiStyle: style, backendChosenAt: chosenAt }, Date.now());
+      const confirmedChoice = await readNativeBackendChoice();
+      if (canceled || !currentDraft() || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
+      const adopted = replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft);
+      writeNativeDraft(adopted); await router.navigate('swap/native/my-offers');
+      const scope = nativeScopeNow();
+      if (canceled || !scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, adopted, scope) || nativeCurrentWallet() !== nativeWallet || !selected.current()) return;
+      if (new URL(window.location.href).searchParams.get('nativeIntent') !== id) return;
+      const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
+    })().catch(() => { /* A public transfer refusal never opens an actor or adopts custody. */ });
+    return () => { canceled = true; };
+  }, [nativeWallet, backendSelectionResolved]);
+
+  const [backendSelectionError, setBackendSelectionError] = useState<string | undefined>(undefined);
+  const [selectionRetryNonce, setSelectionRetryNonce] = useState(0);
+  const [onboardingSelectionLocked, setOnboardingSelectionLocked] = useState(false);
+  const onboardingWork = useRef(createOnboardingWorkGuard(api, () => walletKeystore.getState()));
+  const beginOnboardingWork = (): BackendScope => {
+    const selected = onboardingWork.current.begin();
+    const epoch = sessionStartEpoch.current;
+    return { url: selected.url, current: () => selected.current() && epoch === sessionStartEpoch.current };
+  };
+  const onboardingSelectionBusy = useRef(false);
+  useEffect(() => {
+    let stale = false;
+    setBackendSelectionResolved(false);
+    setBackendSelectionError(undefined);
+    const applied = selectionRetryNonce === 0
+      ? backendSelectionApplied
+      : (async () => {
+          if (walletStateRef.current?.kind === 'empty') {
+            await onboardingWork.current.select(async () => { await loadAndApplyBackend(storage, DEFAULT_BACKEND); });
+          } else {
+            // An unresolved selection has not admitted a session. Retry only
+            // local configuration reads before allowing any network work.
+            if (session) throw new Error('A session already exists. Reopen Smirk to verify the saved server.');
+            await loadAndApplyBackend(storage, DEFAULT_BACKEND);
+          }
+        })();
+    void resolveOnboardingBackend(applied, api, DEFAULT_BACKEND, () => readBackendConfig(storage)).then(
+      (current) => {
+        if (stale) return;
+        setOnboardingBackend(current);
+        setBackendSelectionResolved(true);
+      },
+      (error: unknown) => { if (!stale) setBackendSelectionError(onboardingSelectionFailure(error)); },
+    );
+    return () => { stale = true; };
+  }, [selectionRetryNonce]);
+
   // Username pending a Nostr-identity link with the user's CONSENT (never auto).
   // Set when an unlocked account has a handle but no linked npub; a top banner asks
   // before publishing the username->npub mapping. Null = no prompt.
@@ -752,7 +1124,8 @@ function App() {
     // Fail-closed is unaffected: the wizard still blocks on `regResolved` before
     // committing a keystore, so a gated backend cannot be bypassed. Only the
     // START of the read moved, not the gate.
-    if (!onboardingBegun) return;
+    if (!onboardingBegun || !backendSelectionResolved) return;
+    const scope = backendScope(api);
     let stale = false;
     setRegResolved(false);
     const load = async () => {
@@ -760,10 +1133,11 @@ function App() {
       // free path: an unresolved read must leave `regResolved` false so the wizard
       // fails closed instead of committing a keystore we can't register on a
       // gated backend. A non-2xx (r.error) is a failed attempt, not "open".
-      for (let attempt = 0; attempt < 4 && !stale; attempt++) {
+      for (let attempt = 0; attempt < 4 && !stale && scope.current(); attempt++) {
         try {
-          const r = await api.getCapabilities();
-          if (stale) return;
+          const read = await readOnboardingCapabilities(scope, () => api.getCapabilities(), () => !stale);
+          if (read.stale) return;
+          const r = read.response;
           if (!r.error && r.data) {
             const plan = planRegistration(r.data.registration);
             setRegPlan({
@@ -772,6 +1146,8 @@ function App() {
               ...(plan.price ? { price: plan.price } : {}),
             });
             setRegResolved(true);
+            setOnboardingCapabilities(r.data);
+            setOnboardingBackend((current) => onboardingRestorePolicy(current, scope, r.data?.restore?.policy));
             return;
           }
         } catch {
@@ -788,7 +1164,7 @@ function App() {
     return () => {
       stale = true;
     };
-  }, [walletState?.kind, needsMigration, onboardingBegun, capsRetryNonce]);
+  }, [walletState?.kind, needsMigration, onboardingBegun, capsRetryNonce, backendSelectionResolved, onboardingBackend?.url]);
 
   // Shared post-register onboarding wiring: warm the bootstrap cache and surface
   // any identity this wallet already owns. Used by both the free/invite
@@ -796,21 +1172,28 @@ function App() {
   const finishOnboardRegister = async (
     wallet: UnlockedWallet,
     onboardBootstrap: Awaited<ReturnType<typeof bootstrapAuthInExtension>>,
+    scope: BackendScope,
+    intent: OnboardingIntent = { kind: 'create' },
   ) => {
+    assertOnboardingWorkScope(scope);
+    await completeImport(wallet, onboardBootstrap, intent, scope);
+    assertOnboardingWorkScope(scope);
     const token = api.getAccessToken();
     if (token) {
       await writeBootstrapCache({
         fingerprint: wallet.fingerprint,
-        backendUrl: api.getBaseUrl(),
+        backendUrl: scope.url,
         accessToken: token,
         bootstrap: onboardBootstrap,
       });
     }
+    assertOnboardingWorkScope(scope);
     try {
       const [nameRes, socialsRes] = await Promise.all([
         api.getMySmirkUsername(),
         api.getMyLinkedSocials(),
       ]);
+      assertOnboardingWorkScope(scope);
       const smirkName =
         !nameRes.error && typeof nameRes.data === 'string' && nameRes.data.length > 0
           ? nameRes.data
@@ -836,6 +1219,7 @@ function App() {
     } catch (e) {
       console.warn('[smirk] identity lookup failed during onboarding', e);
     }
+    assertOnboardingWorkScope(scope);
   };
 
   const [grinInbox, setGrinInbox] = useState<{
@@ -868,7 +1252,7 @@ function App() {
   // (gates read null as permissive, preserving legacy behavior).
   const [caps, setCaps] = useState<BackendCapabilities | null>(null);
   useEffect(() => {
-    if (walletState?.kind !== 'unlocked') return undefined;
+    if (walletState?.kind !== 'unlocked' || !backendSelectionResolved || !session?.bootstrap?.userId) return undefined;
     let cancelled = false;
     // Also configures the relay set for every surface, unless this window
     // moved to another backend while the read was in flight: applying it then
@@ -883,7 +1267,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [walletState?.kind, session?.bootstrap?.userId]);
+  }, [walletState?.kind, session?.bootstrap?.userId, backendSelectionResolved]);
 
   // Refresh from the keystore. Called on mount and after every state
   // transition (create / unlock / lock / destroy) so the gate re-renders.
@@ -891,6 +1275,10 @@ function App() {
   const refresh = async () => {
     await tryRestoreSessionCache();
     const ks = await walletKeystore.getState();
+    if (ks.kind === 'locked' && walletStateRef.current?.kind !== 'locked') {
+      sessionStartEpoch.current++;
+      clearRestoreContext();
+    }
     setWalletState(ks);
     // Legacy-wallet detection only matters while there's no v0.3 keystore.
     setNeedsMigration(
@@ -904,13 +1292,35 @@ function App() {
    * Balances and prices fire in parallel after auth completes.
    */
   const startSession = async (wallet: UnlockedWallet) => {
-    // Not before the stored backend selection is applied at boot.
-    await backendSelectionApplied;
+    if (!backendSelectionResolved) return;
+    const startEpoch = ++sessionStartEpoch.current;
+    setSession({ bootstrap: { userId: '', isNew: false }, balances: null, prices: null, error: null,
+      refreshing: true, refreshedAt: null, lastRefreshFailed: false });
+    clearRestoreContext();
     // This session belongs to the backend the window is on now. A switch, here
     // or in another window, starts a new session; this one must then stop
     // rather than write the old backend's token, cache, snapshot or error over
     // it. Checked after every await below.
-    const scope = backendScope(api);
+    const initialScope = backendScope(api);
+    let local: SessionOnboarding;
+    try {
+      local = await readSessionOnboarding(storage, api, DEFAULT_BACKEND, wallet.fingerprint);
+    } catch (error) {
+      if (!initialScope.current() || startEpoch !== sessionStartEpoch.current) return;
+      if (error instanceof SessionOnboardingError && error.kind === 'selection') {
+        setSession(null);
+        setBackendSelectionResolved(false);
+        setBackendSelectionError(error.message);
+      } else {
+        setSession({ bootstrap: { userId: '', isNew: false }, balances: null, prices: null,
+          error: error instanceof SessionOnboardingError ? error.message : 'Could not verify saved setup choices. Review restore choices or retry local storage.',
+          refreshing: false, refreshedAt: null, lastRefreshFailed: true });
+      }
+      return;
+    }
+    const { scope: pinned, pendingImport, pendingCreate } = local;
+    const scope: BackendScope = { url: pinned.url, current: () => pinned.current() && startEpoch === sessionStartEpoch.current };
+    if (!scope.current()) return;
     // Hydrate from the balance snapshot BEFORE awaiting anything so
     // the user sees their last-known numbers within a paint. The
     // refresh path below replaces these with fresh values when the
@@ -918,7 +1328,7 @@ function App() {
     // header spinner spin so users know the numbers are being
     // re-fetched. Bootstrap-less placeholder so the existing render
     // path doesn't blow up; the real bootstrap lands in the try below.
-    const snap = await readBalanceSnapshot(wallet.fingerprint, scope.url);
+    const snap = pendingImport || pendingCreate ? null : await readBalanceSnapshot(wallet.fingerprint, scope.url);
     if (!scope.current()) return;
     if (snap) {
       setSession({
@@ -939,7 +1349,10 @@ function App() {
       // extension reload / browser restart). Open in the refreshing state so the
       // headline shows the loading glyph "…" rather than a blank "—" that reads as
       // broken while the first fetch runs.
-      setSession((prev) => prev ?? ({ refreshing: true } as WalletSession));
+      setSession((prev) => pendingImport || pendingCreate
+        ? { bootstrap: { userId: '', isNew: false }, balances: null, prices: null, error: null,
+            refreshing: true, refreshedAt: null, lastRefreshFailed: false }
+        : prev ?? ({ refreshing: true } as WalletSession));
     }
     try {
       // Prices are unauthenticated; kick them off in parallel with
@@ -970,7 +1383,7 @@ function App() {
       let bootstrap: BootstrapAuthResult;
       // Only a sign-in cached for THIS backend: a token is valid only where it
       // was minted.
-      const warm = await readBootstrapCache(wallet.fingerprint, scope.url);
+      const warm = pendingImport || pendingCreate ? null : await readBootstrapCache(wallet.fingerprint, scope.url);
       if (!scope.current()) return;
       if (warm) {
         api.setAccessToken(warm.accessToken);
@@ -983,7 +1396,13 @@ function App() {
         // reuse of recently-completed jobs from a prior popup mount.
         // It installs its token only while the window is still on the backend
         // it signed in at.
-        bootstrap = await bootstrapAuthInExtension(api, wallet);
+        bootstrap = await bootstrapAuthInExtension(api, wallet, undefined,
+          pendingImport ? { onboardingIntent: pendingImport.intent }
+            : pendingCreate ? { onboardingIntent: pendingCreate.intent, creationBirthday: pendingCreate.createdAt }
+            : { requireExistingWallet: true });
+        if (!scope.current()) return;
+        if (pendingImport) await completeImport(wallet, bootstrap, pendingImport.intent, scope);
+        else if (pendingCreate) await completeImport(wallet, bootstrap, pendingCreate.intent, scope);
         if (!scope.current()) return;
         const tok = api.getAccessToken();
         if (tok) {
@@ -1001,7 +1420,7 @@ function App() {
       // per wallet look, read-only, for funds at the older addresses earlier
       // Smirk versions used for this phrase. Not at unlock: there is no token
       // until here. Fire-and-forget; a find shows up on Home and in Settings.
-      startLegacyWorkAfterSignIn(wallet);
+      if (!pendingImport) startLegacyWorkAfterSignIn(wallet);
       // Progressive render: as each per-asset balance resolves, patch
       // it into session.balances immediately. UI updates one row at a
       // time, so BTC/LTC/Grin landing in 1-2s don't wait for an
@@ -1016,6 +1435,7 @@ function App() {
       if (!scope.current()) return;
       const balances = await fetchAllBalances(wallet, bootstrap, {
         verifyKeyImage,
+        ...(restoreContextRef.current ? { restoreContext: restoreContextRef.current } : {}),
         // Prices the grin rescan; without it a priced operator rejects the scan
         // and the grin balance never renders. Passing `api` too, because `caps`
         // is state that has not necessarily arrived by the first fetch: core
@@ -1120,6 +1540,14 @@ function App() {
     const scope = backendScope(api);
     setSession((prev) => (prev ? { ...prev, refreshing: true } : prev));
     try {
+      const pendingImport = await readPendingImport(storage, scope.url, wallet.fingerprint);
+      if (!scope.current()) return;
+      const pendingCreate = await readPendingCreate(storage, scope.url, wallet.fingerprint);
+      if (!scope.current()) return;
+      if (pendingCreate || (pendingImport && !restoreContextRef.current)) {
+        await startSession(wallet);
+        return;
+      }
       // Same progressive-render pattern as startSession. Prices are
       // unauth so they fly in parallel; per-asset balances patch the
       // UI as each chain resolves rather than blocking on the
@@ -1145,6 +1573,7 @@ function App() {
       );
       const balances = await fetchAllBalances(wallet, bootstrap, {
         verifyKeyImage,
+        ...(restoreContextRef.current ? { restoreContext: restoreContextRef.current } : {}),
         // Prices the grin rescan; without it a priced operator rejects the scan
         // and the grin balance never renders. Passing `api` too, because `caps`
         // is state that has not necessarily arrived by the first fetch: core
@@ -1249,7 +1678,7 @@ function App() {
     // receipt, a settled swap, a tip or claim result); drafts and operations
     // still in flight resume. Issued before refresh(), whose unlock is what
     // first renders a routed screen. See launch-restore.ts.
-    const launchSettled = settleForLaunch(store, FINISHED_FLOW_RULES).catch((e) => {
+    const launchSettled = settlePopupForLaunch(store).catch((e) => {
       console.warn('[popup] could not settle finished flows at launch:', e);
     });
     const unsubscribe = subscribeWalletLock(walletKeystore, sessionStorage, refresh);
@@ -1312,8 +1741,11 @@ function App() {
     if (!api.getAccessToken()) return;
     const encKeys = walletState.wallet.keys.enc;
     if (!encKeys) return;
+    const current = sessionWorkCurrent(walletState.wallet);
     void (async () => {
       for (const asset of ['xmr', 'wow'] as const) {
+        if (!current()) return;
+        if (restoreContextRef.current?.skippedAssets.includes(asset)) continue;
         const subkey = encKeys[asset];
         if (!subkey) continue;
         try {
@@ -1323,6 +1755,7 @@ function App() {
             undefined,
             'enc',
           );
+          if (!current()) return;
           if (res.error) {
             console.warn(`[smirk-popup] register ${asset} enc key rejected:`, res.error);
           }
@@ -1360,12 +1793,15 @@ function App() {
     // bootstrap flag.
     if (!session?.bootstrap?.userId) return;
     if (!api.getAccessToken()) return;
+    if (restoreContextRef.current?.skippedAssets.includes('grin')) return;
     const mnemonic = grinKeySource(walletState.wallet);
+    const current = sessionWorkCurrent(walletState.wallet);
     void (async () => {
       await ensureWasmInit();
+      if (!current()) return;
       // Opt-in: skip Grin key registration entirely when the backend advertises
       // no Grin relay (permissive on unknown/legacy caps).
-      if (!capAllowsGrin(await loadCapabilities(api))) return;
+      if (!capAllowsGrin(await loadCapabilities(api)) || !current()) return;
       try {
         // Register the CANONICAL bech32 slatepack address under the grin key so
         // username→address discovery AND the address→npub/user lookup
@@ -1378,6 +1814,7 @@ function App() {
         // spendable inputs are recovered on every fetch. No output store to seed.
         const canonical = canonicalGrinSlatepackAddress(mnemonic);
         const res = await api.registerKey('grin', canonical);
+        if (!current()) return;
         if (res.error && res.status !== 404) {
           console.warn('[smirk-popup] register canonical grin key rejected:', res.error);
         }
@@ -1475,8 +1912,10 @@ function App() {
     // Backend's Grin endpoints key by user UUID, NOT the local seed
     // fingerprint. bootstrap.userId is the only acceptable identifier.
     const userId = session.bootstrap.userId;
+    const current = sessionWorkCurrent(walletState.wallet);
     let alive = true;
     const tick = async () => {
+      if (!alive || !current()) return;
       setGrinInbox((s) => ({ ...s, loading: true }));
       // Fetch Grin slatepacks + received tips in parallel: both go
       // to the same Inbox surface so a single 30s tick refreshes
@@ -1490,12 +1929,14 @@ function App() {
       // any asset, hidden or not, need to surface in the Inbox so
       // the user can claim them.
       const sess = await store.load();
+      if (!alive || !current()) return;
       // Opt-in gating (memoized caps): skip the Grin relay round-trip when the
       // backend runs no Grin relay OR the user hid Grin; skip the tip poll when
       // the backend advertises no social tips. This is the main recurring-404
       // source on a minimal backend.
       const caps = await loadCapabilities(api);
-      const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin');
+      if (!alive || !current()) return;
+      const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin') || restoreContextRef.current?.skippedAssets.includes('grin') === true;
       const grinOff = grinHidden || !capAllowsGrin(caps);
       const tipsOff = !capHasTips(caps);
       const [nextGrin, nextTips] = await Promise.all([
@@ -1509,7 +1950,7 @@ function App() {
               error: e instanceof Error ? e.message : 'Tip fetch failed',
             })),
       ]);
-      if (!alive) return;
+      if (!alive || !current()) return;
       setGrinInbox(nextGrin);
       setTipInbox(nextTips);
     };
@@ -1613,7 +2054,7 @@ function App() {
   // bootstrap auth + fetch balances. This covers both the
   // password-unlock path and the fresh-create path.
   useEffect(() => {
-    if (walletState?.kind === 'unlocked' && !session) {
+    if (walletState?.kind === 'unlocked' && !session && backendSelectionResolved && !restoreReview) {
       void startSession(walletState.wallet);
     }
     // Drop the session when the wallet leaves the unlocked state.
@@ -1621,7 +2062,7 @@ function App() {
       api.setAccessToken(null);
       setSession(null);
     }
-  }, [walletState, session]);
+  }, [walletState, session, backendSelectionResolved, restoreReview]);
 
   // Mirror the unlocked wallet's public material into a shared
   // `chrome.storage.local` cache so the background SW can answer
@@ -1742,6 +2183,8 @@ function App() {
 
   if (walletState.kind === 'empty') {
     return (
+      <>
+      <p style={{padding:'0 12px'}}><PortableFollowerRecoveryLink/></p>
       <OnboardingWizard
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
@@ -1755,7 +2198,7 @@ function App() {
                 void openOnboardingTab().then(() => window.close());
               }
         }
-        onBegin={() => setOnboardingBegun(true)}
+        onBegin={() => { if (backendSelectionResolved && !onboardingSelectionBusy.current) setOnboardingBegun(true); }}
         generateMnemonic={generateMnemonicPhrase}
         isValidMnemonic={isValidMnemonic}
         dogeMiningImageUrl={chrome.runtime.getURL('doge-mining.webp')}
@@ -1764,23 +2207,63 @@ function App() {
           // Pre-wallet: no session/JWT yet, so just persist the choice + re-point
           // this context. The subsequent create/import bootstraps against it.
           onUse: async (info) => {
-            const apiStyle = info.apiStyle as WalletApiStyle;
-            await writeBackendConfig(storage, {
-              url: info.url,
-              apiStyle,
-              chosenAt: Date.now(),
-            });
-            applyBackendConfig({ url: info.url, apiStyle });
+            if (!backendSelectionResolved || onboardingSelectionBusy.current) {
+              throw new Error('Wait for the saved server selection to be verified.');
+            }
+            onboardingSelectionBusy.current = true;
+            let selected = false;
+            setBackendSelectionResolved(false);
+            try {
+              await onboardingWork.current.select(() => selectOnboardingBackend(info, {
+                write: (config) => writeBackendConfig(storage, config),
+                apply: applyBackendConfig,
+                now: Date.now,
+                invalidatePolicy: () => {
+                  advanceBackendGeneration();
+                  setRegPlan(null);
+                  setOnboardingCapabilities(undefined);
+                  setRegResolved(false);
+                  setOnboardingBegun(false);
+                  setCapsRetryNonce((nonce) => nonce + 1);
+                },
+              }));
+              selected = true;
+            } finally {
+              setOnboardingBackend((current) => currentOnboardingBackend(api, DEFAULT_BACKEND.url, selected ? info : current));
+              onboardingSelectionBusy.current = false;
+              setBackendSelectionResolved(true);
+            }
           },
+          ...(onboardingBackend ? { current: onboardingBackend } : {}),
+          selectionResolved: backendSelectionResolved,
+          selectionLocked: onboardingSelectionLocked,
+          ...(backendSelectionError ? { selectionError: backendSelectionError } : {}),
+          onRetrySelection: () => {
+            if (onboardingSelectionLocked || onboardingSelectionBusy.current) return;
+            advanceBackendGeneration();
+            setRegPlan(null);
+            setOnboardingCapabilities(undefined);
+            setRegResolved(false);
+            setOnboardingBegun(false);
+            setBackendSelectionResolved(false);
+            setSelectionRetryNonce((nonce) => nonce + 1);
+          },
+          communityServers: COMMUNITY_SERVERS,
           defaultUrl: DEFAULT_BACKEND.url,
         }}
         {...(regPlan ? { registration: regPlan } : {})}
+        {...(onboardingCapabilities ? { restorePolicy: onboardingImportPolicy(onboardingCapabilities) } : {})}
         registrationResolved={regResolved}
         onRetryRegistration={() => setCapsRetryNonce((n) => n + 1)}
         payment={{
           // Create the wallet (once) + mint an invoice bound to its BTC key.
           // The SAME wallet + invoice are read back by `poll`.
-          begin: async (mnemonic, password) => {
+          begin: async (mnemonic, password, _inviteCode, intent = { kind: 'create' }) => {
+            if (!backendSelectionResolved) throw new Error('Verify the saved server selection before continuing.');
+            const pendingCreate = await prepareOnboarding(mnemonic, intent);
+            paymentIntentRef.current = intent;
+            const scope = beginOnboardingWork();
+            setOnboardingSelectionLocked(true);
             // Reuse only if it is the SAME seed. The ref survives a PaymentStep
             // remount, which is what it is for, but it also survived the user
             // going back and generating or importing a different phrase. Reusing
@@ -1808,10 +2291,13 @@ function App() {
                   mnemonic,
                   password,
                 );
+            assertOnboardingWorkScope(scope);
             paymentPasswordRef.current = password;
             paymentWalletRef.current = wallet;
             const minutes = (await store.load()).ui.autoLockMinutes ?? 0;
+            assertOnboardingWorkScope(scope);
             await writeSessionCache(wallet, minutes);
+            assertOnboardingWorkScope(scope);
             // Reuse an invoice already minted this session (a PaymentStep remount
             // must not mint a second one and strand the first: F8). The refs
             // persist across the remount; on a full popup close the wizard isn't
@@ -1821,14 +2307,18 @@ function App() {
             }
             const btcPub = bytesToHex(wallet.keys.btc.publicKey);
             // The invoice is redeemable only at the backend that mints it.
-            const mintedAt = api.getBaseUrl();
+            const mintedAt = scope.url;
             const inv = await api.createPaymentInvoice(btcPub);
+            if (inv.data) {
+              await retainOnboardingInvoice(scope, () => setPendingRegistrationInvoice(wallet.fingerprint, mintedAt, inv.data!.invoiceId));
+            }
+            assertOnboardingWorkScope(scope);
             if (inv.error || !inv.data) {
               // Already registered on this backend (a re-import): no payment
               // needed: the gate is bypassed server-side. Register directly.
               if (/already registered/i.test(inv.error ?? '')) {
-                const b = await bootstrapAuthInExtension(api, wallet);
-                await finishOnboardRegister(wallet, b);
+                const b = await bootstrapAuthInExtension(api, wallet, undefined, { onboardingIntent: paymentIntentRef.current, ...(pendingCreate ? { creationBirthday: pendingCreate.createdAt } : {}) });
+                await finishOnboardRegister(wallet, b, scope, paymentIntentRef.current);
                 return { alreadyRegistered: true as const };
               }
               throw new Error(inv.error ?? 'Could not create a payment invoice.');
@@ -1840,32 +2330,32 @@ function App() {
               currency: inv.data.currency,
             };
             paymentInvoiceDetailsRef.current = details;
-            // Persist durably so a popup closed mid-payment resumes on the next
-            // unlock (the fee is never stranded).
-            await setPendingRegistrationInvoice(
-              wallet.fingerprint,
-              mintedAt,
-              inv.data.invoiceId,
-            );
             return details;
           },
           // One register attempt with a FRESH signature. `pending` => keep
           // polling; `done` => registered (backend consumed the settled invoice).
           poll: async (attempt, inviteCode) => {
+            if (!backendSelectionResolved) throw new Error('Verify the saved server selection before continuing.');
+            const scope = beginOnboardingWork();
             const wallet = paymentWalletRef.current;
             const invoiceId = paymentInvoiceRef.current;
             if (!wallet || !invoiceId) {
               throw new Error('Payment session lost. Please restart onboarding.');
             }
             try {
+              const pendingCreate = paymentIntentRef.current.kind === 'create'
+                ? await readPendingCreate(storage, scope.url, wallet.fingerprint) : null;
+              assertOnboardingWorkScope(scope);
+              if (paymentIntentRef.current.kind === 'create' && !pendingCreate) throw new Error('The retained wallet creation record is missing. Review setup before retrying.');
               const onboardBootstrap = await bootstrapAuthInExtension(api, wallet, {
                 paymentInvoiceId: invoiceId,
                 ...(inviteCode ? { inviteCode } : {}),
                 pollAttempt: attempt,
-              });
-              await finishOnboardRegister(wallet, onboardBootstrap);
+              }, { onboardingIntent: paymentIntentRef.current, ...(pendingCreate ? { creationBirthday: pendingCreate.createdAt } : {}) });
+              await finishOnboardRegister(wallet, onboardBootstrap, scope, paymentIntentRef.current);
               return 'done';
             } catch (e) {
+              assertOnboardingWorkScope(scope);
               if (e instanceof Error && e.message === PAYMENT_PENDING_SENTINEL) {
                 return 'pending';
               }
@@ -1878,6 +2368,7 @@ function App() {
           // the backend whether it's already registered here. Lets the wizard
           // skip the gate for a re-import (server bypasses gates for returning
           // wallets anyway). Any failure => treat as new (the gate applies).
+          const scope = backendScope(api);
           try {
             const keys = deriveAllKeys(mnemonic, '', 3);
             const r = await api.checkRestore({
@@ -1890,12 +2381,17 @@ function App() {
                 { asset: 'grin', publicKey: bytesToHex(keys.grin.publicKey) },
               ],
             });
-            return !!r.data?.exists;
+            assertOnboardingWorkScope(scope);
+            return r.data?.exists === true && r.data.keysValid === true;
           } catch {
             return false;
           }
         }}
-        onComplete={async (mnemonic, password, gate) => {
+        onComplete={async (mnemonic, password, gate, intent = { kind: 'create' }) => {
+          if (!backendSelectionResolved) throw new Error('Verify the saved server selection before continuing.');
+          const pendingCreate = await prepareOnboarding(mnemonic, intent);
+          const scope = beginOnboardingWork();
+          setOnboardingSelectionLocked(true);
           // Resume, re-seal, or refuse: never recreate blindly. createWallet is a
           // DURABLE write and everything after it is network (PoW, then
           // register), so a failure there leaves a keystore behind and the retry
@@ -1907,10 +2403,13 @@ function App() {
             mnemonic,
             password,
           );
+          assertOnboardingWorkScope(scope);
           // Respect the user's stored auto-lock preference. For a brand-new
           // wallet this is normally `0` (immediate), so no session cache.
           const minutes = (await store.load()).ui.autoLockMinutes ?? 0;
+          assertOnboardingWorkScope(scope);
           await writeSessionCache(wallet, minutes);
+          assertOnboardingWorkScope(scope);
           // Bootstrap NOW (with any invite-gate credential) so the wizard's setup
           // step has a valid JWT for handle-reservation, and warm the bootstrap
           // cache so the unlocked-shell startSession effect skips a re-bootstrap.
@@ -1918,11 +2417,12 @@ function App() {
             api,
             wallet,
             gate,
+            { onboardingIntent: intent, ...(pendingCreate ? { creationBirthday: pendingCreate.createdAt } : {}) },
           );
-          await finishOnboardRegister(wallet, onboardBootstrap);
+          await finishOnboardRegister(wallet, onboardBootstrap, scope, intent);
           // An imported phrase may have funds at addresses earlier Smirk
           // versions used. Read-only, once per wallet; see legacy-funds.ts.
-          void maybeAutoLegacyCheck(wallet);
+          if (intent.kind === 'create') void maybeAutoLegacyCheck(wallet);
         }}
         reserveSmirkName={async (handle) => {
           // Double-import guard: handles are PER-INSTANCE, so ask THIS backend
@@ -1945,23 +2445,26 @@ function App() {
         {...(existingIdentity ? { existingIdentity } : {})}
         onFullyDone={refresh}
       />
+      </>
     );
   }
 
   if (walletState.kind === 'locked') {
     return (
+      <>
+      <p style={{padding:'0 12px'}}><PortableFollowerRecoveryLink/></p>
       <LockScreen
         iconUrl={chrome.runtime.getURL('icons/icon-128.png')}
         onUnlock={async (password) => {
+          if (new URL(window.location.href).searchParams.has('nativeIntent')) { await unlockNativeWallet(password); return; }
           const wallet = await walletKeystore.unlock(password);
           const minutes = (await store.load()).ui.autoLockMinutes ?? 0;
           await writeSessionCache(wallet, minutes);
-          // The legacy m/44' sweep convergence and the automatic older-address
-          // check start in startSession once sign-in completes: both read
-          // authenticated routes, and lock has dropped the token.
+          // Ordinary no-intent unlock keeps its existing cache and adoption path.
           await refresh();
         }}
       />
+      </>
     );
   }
 
@@ -1982,6 +2485,8 @@ function App() {
 
   // walletState.kind === 'unlocked'
   const lockHandler = async () => {
+    sessionStartEpoch.current++;
+    clearRestoreContext();
     try {
       try {
         await lockWalletContexts(walletKeystore, sessionStorage);
@@ -2027,7 +2532,15 @@ function App() {
       if (timer) clearTimeout(timer);
       unsubscribe();
     };
-  }, [walletState.kind]);
+  }, [walletState.kind, walletState.kind === 'unlocked' ? walletState.wallet : null]);
+
+  if (!backendSelectionResolved) {
+    return <div style={{ padding: 16 }}>
+      <p role={backendSelectionError ? 'alert' : 'status'}>{backendSelectionError ?? 'Verifying the saved server selection on this device…'}</p>
+      <p>No network requests have been started.</p>
+      {backendSelectionError && <Button onClick={() => setSelectionRetryNonce(value => value + 1)}>Retry local selection check</Button>}
+    </div>;
+  }
 
   const handleRefresh = () =>
     // `session` is briefly an empty `{}` cast between the bootstrap kick-off
@@ -2038,7 +2551,7 @@ function App() {
     // "Cannot read properties of undefined (reading 'userId')".
     session?.bootstrap?.userId
       ? refreshBalances(walletState.wallet, session.bootstrap)
-      : Promise.resolve();
+      : startSession(walletState.wallet);
   const refreshGrinInbox = async () => {
     if (walletState.kind !== 'unlocked') return;
     const userId = session?.bootstrap?.userId;
@@ -2047,7 +2560,7 @@ function App() {
     // Match the 30s poll loop: when Grin is hidden, skip the
     // slatepack relay round-trip but still refresh tips.
     const sess = await store.load();
-    const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin');
+    const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin') || restoreContextRef.current?.skippedAssets.includes('grin') === true;
     const [nextGrin, nextTips] = await Promise.all([
       grinHidden
         ? Promise.resolve({ items: [], loading: false, error: null })
@@ -2069,9 +2582,10 @@ function App() {
     if (!userId) throw new Error('No active session — wallet not bootstrapped');
     // A gift-wrapped tip carries its claim key and claims exactly like a link
     // tip. A legacy targeted tip decrypts with the wallet's BTC key instead.
+    if (restoreContextRef.current) assertRestoreAssetReady(restoreContextRef.current, api, item.assetId);
     const outcome = item.claimKey
-      ? await claimPublicTip(walletState.wallet, userId, item.tipId, item.claimKey)
-      : await claimSocialTip(walletState.wallet, userId, item.tipId, item.assetId);
+      ? await claimPublicTip(walletState.wallet, userId, item.tipId, item.claimKey, restoreContextRef.current ?? undefined)
+      : await claimSocialTip(walletState.wallet, userId, item.tipId, item.assetId, restoreContextRef.current ?? undefined);
     if (!outcome.ok) throw new Error(outcome.error);
     if (outcome.confirming) {
       // A claim sent earlier, proven now: the funds are already here and the
@@ -2104,6 +2618,7 @@ function App() {
     if (session?.bootstrap) {
       void refreshBalances(walletState.wallet, session.bootstrap);
     }
+    return { confirming: outcome.confirming === true };
   };
 
   /**
@@ -2115,6 +2630,8 @@ function App() {
    * DM watch armed and the dapp bridge's backend URL pointing at it.
    */
   const dropBackendSession = async () => {
+    clearRestoreContext();
+    setRestoreReview(null);
     // A session still starting against the previous backend stops here: its
     // sign-in, cache write and balance fetch would otherwise land on top of the
     // session the new backend is about to get.
@@ -2146,6 +2663,82 @@ function App() {
     setSession(null);
     await refresh();
   };
+
+  const openRestoreReview = async () => {
+    setRestoreReviewError(null);
+    if (!backendSelectionResolved) {
+      setSession(previous => previous ? { ...previous, error: 'Verify the saved server selection before reviewing restore choices.' } : previous);
+      return;
+    }
+    const scope = backendScope(api);
+    try {
+      let retained: PendingImport | null = null;
+      try { retained = await readPendingImport(storage, scope.url, walletState.wallet.fingerprint); }
+      catch { setRestoreReviewError('Saved restore choices could not be read. Continuing explicitly replaces them with the choices below.'); }
+      assertOnboardingWorkScope(scope);
+      try {
+        if (await readPendingCreate(storage, scope.url, walletState.wallet.fingerprint)) {
+          setRestoreReviewError('Continuing replaces unfinished Create setup with the restore choices below.');
+        }
+      } catch { setRestoreReviewError('Saved Create setup could not be read. Continuing explicitly replaces it with the restore choices below.'); }
+      assertOnboardingWorkScope(scope);
+      setRestoreReview(retained?.intent ?? { kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'resume' } } });
+      setRestoreReviewPolicy(undefined);
+      const result = await api.getCapabilities();
+      assertOnboardingWorkScope(scope);
+      if (result.error || !result.data) throw new Error('Could not read this server’s restore policy. Retry the review.');
+      setRestoreReviewPolicy(onboardingImportPolicy(result.data));
+    } catch (error) {
+      if (scope.current()) setRestoreReviewError(error instanceof Error ? error.message : 'Could not open restore review.');
+    }
+  };
+  if (restoreReview) {
+    return <div style={{ padding: 16, overflowY: 'auto', maxHeight: '100vh', boxSizing: 'border-box' }}>
+      <p style={{ fontSize: 12, overflowWrap: 'anywhere' }}>Selected server: {api.getBaseUrl()}</p>
+      {restoreReviewError && <p role="alert">{restoreReviewError}</p>}
+      {restoreReviewBusy ? <p role="status">Checking and retaining restore choices…</p> : <ImportRestore
+        policy={restoreReviewPolicy} initial={restoreReview}
+        onRetryPolicy={() => { void openRestoreReview(); }}
+        onBack={() => { setSession(null); setRestoreReview(null); }}
+        onContinue={intent => {
+          if (intent.kind !== 'import') return;
+          const reviewEpoch = ++sessionStartEpoch.current;
+          clearRestoreContext();
+          const selected = backendScope(api);
+          const scope: BackendScope = { url: selected.url, current: () => selected.current() && reviewEpoch === sessionStartEpoch.current };
+          setRestoreReviewBusy(true);
+          setRestoreReviewError(null);
+          void (async () => {
+            try {
+              await preflightImport(api, { fingerprint: walletState.wallet.fingerprint, keys: buildKeysList(walletState.wallet) }, intent);
+              assertOnboardingWorkScope(scope);
+              let hasCreate = true;
+              try { hasCreate = (await readPendingCreate(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
+              catch { /* Explicit review can replace malformed public setup metadata. */ }
+              assertOnboardingWorkScope(scope);
+              if (hasCreate) await replacePendingCreateWithImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
+              else {
+                let hasRetained = true;
+                try { hasRetained = (await readPendingImport(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
+                catch { /* The reviewed replacement validates and reads back its new record. */ }
+                assertOnboardingWorkScope(scope);
+                if (hasRetained) await replacePendingImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
+                else await writePendingImport(storage, scope.url, walletState.wallet.fingerprint, intent);
+              }
+              assertOnboardingWorkScope(scope);
+              clearRestoreContext();
+              setSession(null);
+              assertOnboardingWorkScope(scope);
+              await startSession(walletState.wallet);
+              if (selected.current()) setRestoreReview(null);
+            } catch (error) {
+              if (scope.current()) setRestoreReviewError(error instanceof Error ? error.message : 'Restore review failed.');
+            } finally { if (selected.current()) setRestoreReviewBusy(false); }
+          })();
+        }}
+      />}
+    </div>;
+  }
 
   // Render a "Setting up wallet…" placeholder only while we have
   // NOTHING to show: no balance snapshot, no live data. If a
@@ -2188,6 +2781,7 @@ function App() {
           message={session.error}
           onRetry={() => setSession(null)}
           onSwitchBackend={() => setBootstrapBackendEscape(true)}
+          onReviewRestore={() => { void openRestoreReview(); }}
           onUnlock={
             needsMnemonic
               ? () => {
@@ -2227,7 +2821,7 @@ function App() {
         tabBadges={{ inbox: grinInbox.items.length + inboxTips.filter((t) => !t.confirming).length }}
         headerActions={
           session && !session.error ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' }}>
               <HeaderIdentitySwitcher wallet={walletState.wallet} />
               <RefreshIconButton
                 busy={session.refreshing}
@@ -2243,6 +2837,8 @@ function App() {
               wallet={walletState.wallet}
               session={session}
               caps={caps}
+              restoreContext={restoreContextRef.current}
+              onReviewRestore={() => { void openRestoreReview(); }}
               tips={inboxTips}
               onRefresh={handleRefresh}
               nostrLinkPrompt={nostrLinkPrompt}
@@ -2251,7 +2847,7 @@ function App() {
               smirkHandle={smirkHandle}
               onTipClaim={async (tipId, assetId) => {
                 try {
-                  await onClaimTipHandler({
+                  const outcome = await onClaimTipHandler({
                     tipId,
                     assetId,
                     // Fields below aren't read by the handler; supply
@@ -2262,7 +2858,7 @@ function App() {
                     confirmationsRequired: 0,
                     createdAt: new Date().toISOString(),
                   });
-                  return { ok: true };
+                  return { ok: true, confirming: outcome.confirming };
                 } catch (e) {
                   return {
                     ok: false,
@@ -2272,15 +2868,59 @@ function App() {
               }}
             />
           ),
-          swap: <SwapRouter wallet={walletState.wallet} session={session} />,
+          swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current} onOpenPeerToPeer={openNativeView}
+            nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapSourcePolicy().historicalRecovery === 'available',
+              recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, draftScope: renderedNativeScope, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
+              availability: ACTION_POPUP ? { state: 'needs-persistent-window' } : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? { state: 'needs-full-unlock' }
+                : { state: readNativeSwapSourcePolicy().makerAuthoring === 'available' ? 'ready' : 'unavailable' },
+              onDraftPatch: patchNativeDraft, onInitialize: async () => {
+                const wallet = nativeCurrentWallet(), owner = nativeOwnerNow();
+                if (ACTION_POPUP || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64) throw new Error('Open a persistent surface and unlock this wallet fully before initializing.');
+                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), proposal = readNativeSwapSourcePolicy().takerAuthoring==='available'?nativeSwapRecoveryProposal(draft,Date.now(),wallet.sessionExpiresAtMs):nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
+                assertNativeDraft(captured);
+                if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
+                await manager.initializeMaker(proposal, draft.relays);
+              }, onInitializeFirst:async()=>{
+                const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
+                if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)throw Error('Open a persistent surface and unlock this wallet fully before initializing.');
+                const manager=await ensureNativeManager();
+                if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
+                if(FIRST_ORIGINAL_LEADER_SURFACE==='desktop')await manager.initializeFirstDesktopMaker();else await manager.initializeFirstMaker();
+              }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
+              takerAuthoringAvailable:readNativeSwapSourcePolicy().takerAuthoring==='available',
+              onScanOffers:async(relays,signal)=>{
+                signal.throwIfAborted();
+                if(readNativeSwapSourcePolicy().takerAuthoring!=='available')throw Error('Taker discovery is unavailable in this build.');
+                const captured=captureNativeDraft(),wallet=nativeCurrentWallet(),owner=nativeOwnerNow();
+                const selected=nativeSwapDraft({...captured.snapshot.draft,relays}).relays;
+                if(JSON.stringify(selected)!==JSON.stringify(nativeSwapDraft(captured.snapshot.draft).relays))throw Error('The selected relay list changed. Review it again.');
+                assertNativeDraft(captured);const originalRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(originalRoute.current!=='swap/native/browse')throw Error('The offer browsing view changed.');
+                const manager=await ensureNativeManager();signal.throwIfAborted();assertNativeDraft(captured);
+                const currentRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(currentRoute.current!==originalRoute.current)throw Error('The offer browsing view changed.');
+                if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow()))throw Error('The wallet changed before relay discovery.');
+                await manager.scanOffers(selected,signal);
+              },
+              followerRecoveryAvailable:readNativeSwapSourcePolicy().followerRecovery==='available',
+              onOpenFollowerRecovery:async(file,signal)=>{
+                signal.throwIfAborted();const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
+                const current=()=>{signal.throwIfAborted();if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before recovery opened.');};
+                const originalRoute=await router.get();current();if(originalRoute.current!=='swap/native/saved')throw Error('The saved swap view changed.');
+                const manager=await ensureNativeManager();current();const route=await router.get();current();if(route.current!==originalRoute.current)throw Error('The saved swap view changed.');
+                await manager.openFollowerRecoveryFile(file,signal);
+              },
+              onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },
+            }} />,
           inbox: (
             <InboxRouter
               wallet={walletState.wallet}
               userId={session?.bootstrap?.userId ?? ''}
               inbox={grinInbox}
+              restoreContext={restoreContextRef.current}
               tips={inboxTips}
               onRefresh={refreshGrinInbox}
-              onClaimTip={onClaimTipHandler}
+              onClaimTip={async (item) => { await onClaimTipHandler(item); }}
             />
           ),
           // Feed is opt-in: present only when the backend advertises an operator
@@ -2300,6 +2940,8 @@ function App() {
               // the stripped cache back over it.
               onUnlocked={() => void refresh()}
               onForgetComplete={async () => {
+                sessionStartEpoch.current++;
+                clearRestoreContext();
                 await lockWalletContexts(walletKeystore, sessionStorage);
                 await clearSessionCache();
                 await clearBootstrapCache();
@@ -2316,6 +2958,9 @@ function App() {
                 await clearGrinJournal(forgotten);
                 await clearSendJournal(forgotten);
                 await clearPendingPremium(forgotten);
+                await clearPendingImport(storage, api.getBaseUrl(), forgotten);
+                await clearPendingCreate(storage, api.getBaseUrl(), forgotten);
+                clearRestoreContext();
                 await clearGrinOverlay();
                 await walletKeystore.destroy();
                 // Drop the v0.2 blob too, or a migrated user is trapped forever.
@@ -2362,6 +3007,8 @@ function HomeRouter({
   wallet,
   session,
   caps,
+  restoreContext,
+  onReviewRestore,
   tips,
   onRefresh,
   onLock,
@@ -2373,6 +3020,8 @@ function HomeRouter({
 }: {
   wallet: UnlockedWallet;
   session: WalletSession | null;
+  restoreContext: RestoreContext | null;
+  onReviewRestore: () => void;
   /** Handle awaiting a consented Nostr-identity link, or null. Owned by App. */
   nostrLinkPrompt: string | null;
   confirmNostrLink: () => Promise<void>;
@@ -2394,7 +3043,7 @@ function HomeRouter({
   onTipClaim?: (
     tipId: string,
     assetId: InboxTipItem['assetId'],
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; error?: string; confirming?: boolean }>;
   /** Backend capabilities: gates the fiat headline (prices) + Tip action (tips).
    *  Null reads permissive (legacy/loading), so nothing hides by accident. */
   caps: BackendCapabilities | null;
@@ -2415,6 +3064,25 @@ function HomeRouter({
   // Passing it as the user_id route param yields "Invalid user_id"
   // from the backend's UUID parse.
   const grinUserId = session?.bootstrap?.userId ?? '';
+  const assertGrinSession = () => {
+    assertOperationSession(wallet);
+    if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
+  };
+
+  const getGrinController = () => GrinSessionController.open({ keystore: walletKeystore, wallet });
+
+
+  const skippedAsset = (asset: string) => !!restoreContext
+    && ['xmr', 'wow', 'grin'].includes(asset)
+    && (restoreContext.skippedAssets.includes(asset as 'xmr' | 'wow' | 'grin') || !restoreContext.assets[asset as 'xmr' | 'wow' | 'grin']);
+  const guardedAsset = /^(?:home\/(?:asset|tip)|home\/(?:send|receive)\/asset)\/(xmr|wow|grin)$/.exec(route.current)?.[1]
+    ?? (/^home\/(?:send|receive)\/grin(?:-|\/|$)/.test(route.current)
+      || ['home/inbox/paste', 'home/inbox/pay-invoice'].includes(route.current) ? 'grin' : undefined);
+  if (guardedAsset && skippedAsset(guardedAsset)) return <div data-testid="restore-unavailable-asset" style={{ padding: 16 }}>
+    <h2>Not restored</h2><p>This asset has no admitted scan history on the selected server.</p>
+    <Button onClick={onReviewRestore}>Review restore choices</Button>
+    <Button variant="secondary" onClick={() => { void navigate('home'); }}>Back</Button>
+  </div>;
 
   // route.current is e.g. "home", "home/send", "home/receive", "home/asset/btc"
   if (route.current === 'home/send' || route.current.startsWith('home/send/asset/')) {
@@ -2432,7 +3100,7 @@ function HomeRouter({
         // anything the user explicitly hid or the registry never
         // intended to be sendable.
         assetIds={visibleAssetIds(sessionState, listAssets(), caps)
-          .filter((a) => a.sendable)
+          .filter((a) => a.sendable && !skippedAsset(a.id))
           .map((a) => a.id)}
         validateAddress={validateSendRecipient}
         parseAmount={parseAmount}
@@ -2463,6 +3131,7 @@ function HomeRouter({
           return { fast: r.data.fast, normal: r.data.normal, slow: r.data.slow };
         }}
         resolveSendFeeEstimate={async (assetId, options) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
           // Grin: fee = weight × DEFAULT_ACCEPT_FEE_BASE where weight
           // depends on real input count. To produce an honest estimate
           // we replay the same greedy largest-first selection the send
@@ -2481,6 +3150,7 @@ function HomeRouter({
                 mnemonic: grinKeySource(wallet),
                 rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
                 overlay: grinOverlay,
+                ...(restoreContext ? { restoreContext } : {}),
               });
             } catch {
               return null;
@@ -2534,6 +3204,7 @@ function HomeRouter({
           return BigInt(parsed.data);
         }}
         onSubmit={async (fields) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, fields.fromAssetId);
           // Build the exclude-set from existing pendingOutgoing
           // entries for this asset so the handler doesn't pick an
           // input we just spent before LWS/Electrum has reflected it.
@@ -2703,6 +3374,7 @@ function HomeRouter({
           return result;
         }}
         onGrinBuildSlate={async ({ amountAtomic, toAddress }) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           // Resolve mnemonic + wallet's slatepack address.
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
@@ -2766,104 +3438,48 @@ function HomeRouter({
             // back to account 0. That has to surface as {ok:false} like any other
             // send failure instead of rejecting this handler's promise.
             await authorizeOperation('send', wallet, 'Start this Grin transfer');
-            assertOperationSession(wallet);
+            assertGrinSession();
             const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet));
             const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-            const result = await startGrinSend({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              senderSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
+            const result = await (await getGrinController()).startSend({
               ...(recipientPubkeyHex ? { recipientPubkeyHex } : {}),
               ...(recipientUserId ? { recipientUserId } : {}),
-              // Encrypt to the grin address for the non-Nostr paths (backend relay
-              // + manual); the Nostr path armors plain (gift-wrap secures it).
               ...(recipientPubkeyHex ? {} : { recipientSlatepackAddress: toAddress }),
-              channels,
-              amount: Number(amountAtomic),
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-              }),
-              // Reserve the selected inputs + change index at build time.
-              overlay: grinOverlay,
+              channels, amount: Number(amountAtomic), ...(restoreContext ? { restoreContext } : {}),
             });
             return {
               ok: true,
-              slate_id: result.slate_id,
-              armored: result.armored,
-              sender_context_json: result.sender_context_json,
-              sender_inputs_json: JSON.stringify(result.sender_inputs),
-              ...(result.change_output
-                ? { change_output_json: JSON.stringify(result.change_output) }
-                : {}),
-              ...(result.relay_id ? { relay_id: result.relay_id } : {}),
+              slate_id: result.sessionRef.slateId, armored: result.armored, sessionRef: result.sessionRef, phase: result.phase,
               fee_atomic: result.fee,
             };
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onGrinFinalize={async ({ s2, senderContextJson, senderInputsJson, changeOutputJson, relayId }) => {
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            return { ok: false, error: 'Wallet not unlocked' };
-          }
-          await ensureWasmInit();
-          try {
-            // Inside the try: see the note on onGrinSend. A non-default active
-            // identity whose secret will not decrypt now throws here.
-            await authorizeOperation('send', wallet, 'Finalize and send this Grin transfer');
-            assertOperationSession(wallet);
-            const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet));
-            const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-            const result = await processGrinS2({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              s2,
-              sender_context_json: senderContextJson,
-              sender_inputs: JSON.parse(senderInputsJson),
-              ...(changeOutputJson ? { change_output: JSON.parse(changeOutputJson) } : {}),
-              ...(relayId ? { relay_id: relayId } : {}),
-              channels,
-              overlay: grinOverlay,
-            });
-            return {
-              ok: true,
-              slate_id: result.slate_id,
-              kernel_excess_hex: result.kernel_excess_hex,
-            };
-          } catch (e) {
-            return { ok: false, error: e instanceof Error ? e.message : String(e) };
-          }
+        onGrinContinue={async (ref) => {
+          try { await authorizeOperation('send', wallet, 'Finalize the retained Grin response');
+            const result = await (await getGrinController()).finalizeStored(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
         }}
-        onGrinCancel={async ({ slateId, relayId }) => {
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            // Still free the reserved inputs locally even if we can't build the
-            // channel to notify the counterparty.
-            await grinOverlay.remove(slateId).catch(() => undefined);
-            return;
-          }
-          await ensureWasmInit();
-          const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet)).catch(() => null);
-          if (!identity) {
-            // The active identity's secret will not decrypt, so we cannot build a
-            // channel to tell the counterparty. Free the reserved inputs locally
-            // anyway, exactly as the locked-wallet branch above does: leaving them
-            // reserved would strand that balance with nothing to release it.
-            await grinOverlay.remove(slateId).catch(() => undefined);
-            return;
-          }
-          const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
-          await cancelGrinSend({
-            slate_id: slateId,
-            ...(relayId ? { relay_id: relayId } : {}),
-            channels,
-            overlay: grinOverlay,
-            beforeCancel: async () => {
-              await authorizeOperation('sign', wallet, 'Notify the recipient that this Grin send was canceled');
-              assertOperationSession(wallet);
-            },
-          }).catch(() => undefined);
+        onGrinRetry={async (ref) => {
+          try { await authorizeOperation('send', wallet, 'Retry this exact Grin transaction');
+            const result = await (await getGrinController()).retryExact(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin retry refused' }; }
+        }}
+        onGrinMigrate={async () => (await getGrinController()).migrateLegacyWizard({ sessionStore: store, wizardId: 'send' })}
+        onGrinResume={async (ref) => (await getGrinController()).resume(ref)}
+        onGrinFinalize={async ({ s2, sessionRef }) => {
+          try {
+            await ensureWasmInit(); await authorizeOperation('send', wallet, 'Finalize and submit this Grin transfer');
+            assertGrinSession();
+            const result = await (await getGrinController()).finalize({ sessionRef, response: s2 });
+            return { ok: true, slate_id: sessionRef.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
+        }}
+        onGrinCancel={async ({ sessionRef }) => {
+          assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
         onExit={() => void navigate('home')}
         resolveIcon={resolveIcon}
@@ -2887,7 +3503,7 @@ function HomeRouter({
         // SendWizard for the rationale on capability + visibility
         // double-gating.
         assetIds={visibleAssetIds(sessionState, listAssets(), caps)
-          .filter((a) => a.receivable)
+          .filter((a) => a.receivable && !skippedAsset(a.id))
           .map((a) => a.id)}
         // PURE READ. This closure is re-created every render, so ShowAddress's
         // address effect re-fires every render; `resolveAddressForAsset` never
@@ -2896,7 +3512,10 @@ function HomeRouter({
         // The backend URL scopes the issuance counter: a ceiling one instance's
         // LWS granted says nothing about another's, so switching backends must
         // not reuse it.
-        resolveAddress={(assetId) => resolveAddressForAsset(wallet, assetId, api.getBaseUrl())}
+        resolveAddress={(assetId) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
+          return resolveAddressForAsset(wallet, assetId, api.getBaseUrl());
+        }}
         // Only XMR/WOW have subaddresses, and only with the flag on. Flag off
         // (the default) means the button never renders and the screen behaves
         // exactly as it does today.
@@ -2912,6 +3531,7 @@ function HomeRouter({
           !!session?.bootstrap?.userId
         }
         onNewAddress={(assetId) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
           if (assetId !== 'xmr' && assetId !== 'wow') {
             return Promise.reject(new Error(`No fresh-address support for ${assetId}`));
           }
@@ -2960,9 +3580,18 @@ function HomeRouter({
   // Pulls per-chain history + sparkline; renders BalanceCard + sparkline
   // + action row + activity list. Per-chain shape adapters live in
   // `loadAssetHistory` below.
+  if (route.current === 'home/grin-exchanges') {
+    return <GrinExchangeRecovery key={wallet.fingerprint} open={getGrinController} onBack={() => { void navigate('home/asset/grin'); }} onOpen={async saved => {
+      const target = grinRecoveryTarget(saved);
+      await store.update(state => { state.wizards[target.id] = target.wizard; });
+      await navigate(target.route);
+    }} />;
+  }
+
   if (route.current.startsWith('home/asset/')) {
     const drilldownAssetId = route.current.substring('home/asset/'.length);
-    return (
+    return (<>
+      {drilldownAssetId === 'grin' && <Button data-testid="grin-saved-exchanges" onClick={() => { void navigate('home/grin-exchanges'); }}>Saved Slatepack exchanges</Button>}
       <AssetDetailRoute
         assetId={drilldownAssetId}
         wallet={wallet}
@@ -2978,40 +3607,43 @@ function HomeRouter({
         {...(onTipClaim ? { onTipClaim } : {})}
         resolveIcon={resolveIcon}
       />
-    );
+    </>);
   }
 
   if (route.current === 'home/receive/grin-request') {
     return (
       <GrinRequestWizard
         assetId="grin"
+        onContinue={async (ref) => {
+          try { await authorizeOperation('sign', wallet, 'Finalize the retained Grin response');
+            const result = await (await getGrinController()).finalizeStored(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
+        }}
+        onRetry={async (ref) => {
+          try { await authorizeOperation('sign', wallet, 'Retry this exact Grin transaction');
+            const result = await (await getGrinController()).retryExact(ref);
+            return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin retry refused' }; }
+        }}
+        onMigrate={async () => (await getGrinController()).migrateLegacyWizard({ sessionStore: store, wizardId: 'grin-request' })}
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         parseAmount={parseAmount}
         onBuild={async ({ amountAtomic, feeAtomic }) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
           try {
             await authorizeOperation('sign', wallet, 'Sign this Grin payment request');
-            assertOperationSession(wallet);
-            const result = await startGrinInvoice({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              receiverSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              amount: Number(amountAtomic),
-              fee: Number(feeAtomic),
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-              }),
-              overlay: grinOverlay,
-            });
+            assertGrinSession();
+            const result = await (await getGrinController()).startInvoice({ amount: Number(amountAtomic), fee: Number(feeAtomic), ...(restoreContext ? { restoreContext } : {}) });
             return {
               ok: true,
-              slate_id: result.slate_id,
+              slate_id: result.sessionRef.slateId,
               armored: result.armored,
-              receiver_context_json: result.receiver_context_json,
+              sessionRef: result.sessionRef, phase: result.phase,
               amount: result.amount,
               fee: result.fee,
             };
@@ -3019,38 +3651,23 @@ function HomeRouter({
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onFinalize={async ({ i2, receiverContextJson }) => {
+        onFinalize={async ({ i2, sessionRef }) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
           try {
             await authorizeOperation('sign', wallet, 'Finalize this Grin payment request');
-            assertOperationSession(wallet);
-            const result = await processGrinI2({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              i2,
-              receiver_context_json: receiverContextJson,
-              overlay: grinOverlay,
-            });
-            return {
-              ok: true,
-              slate_id: result.slate_id,
-              kernel_excess_hex: result.kernel_excess_hex,
-            };
+            assertGrinSession();
+            const result = await (await getGrinController()).finalize({ sessionRef, response: i2 });
+            return { ok: true, slate_id: sessionRef.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
           } catch (e) {
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onCancel={async ({ slateId }) => {
-          if (!slateId) return;
-          // v3 has no server tx record to mark cancelled. startGrinInvoice records
-          // NO pending-incoming entry (it doesn't inflate the pending balance), so
-          // there's normally nothing to drop; the reserved receive-output index is
-          // intentionally never released (reuse would risk a duplicate commitment).
-          // remove() stays as a harmless no-op / safety net for any later entry.
-          await grinOverlay.remove(slateId).catch(() => undefined);
+        onCancel={async ({ sessionRef }) => {
+          if (sessionRef) await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
         onExit={() => void navigate('home/receive')}
       />
@@ -3061,28 +3678,20 @@ function HomeRouter({
     return (
       <GrinPasteIncomingWizard
         assetId="grin"
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         onReadClipboard={async () => navigator.clipboard.readText()}
         onCopy={(text) => void copyText(text).catch(() => undefined)}
-        onSign={async ({ s1Armored, relayId }) => {
+        onSign={async ({ s1Armored, relayId, sessionRef }) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
           try {
             await authorizeOperation('sign', wallet, 'Sign this incoming Grin transfer');
-            assertOperationSession(wallet);
-            const signed = await signIncomingGrinSlate({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              receiverSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              s1Armored,
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-              }),
-              overlay: grinOverlay,
-            });
+            assertGrinSession();
+            const controller = await getGrinController();
+            const signed = sessionRef ? await controller.answerRetainedSend(sessionRef) : await controller.answerSend({ armored: s1Armored, ...(relayId ? { relayId, localUserId: grinUserId } : {}), ...(restoreContext ? { restoreContext } : {}) });
             // When the S1 came from a Smirk relay row (Inbox tap), post
             // the S2 back via the relay's `sign` endpoint so the
             // sender's queue advances and the row moves from
@@ -3091,7 +3700,7 @@ function HomeRouter({
             // from the clipboard copy instead.
             // Relay back the S2 so the sender's `pending_to_finalize`
             // counter ticks immediately. If this fails the receiver is
-            // still in a valid state: their S2 is in `signed.s2_armored`
+            // still in a valid state: their S2 is in `signed.armored`
             // and they can hand it to the sender out-of-band. Surface
             // the failure so the UI can render a "copy manually" hint
             // instead of silently lying about success.
@@ -3099,25 +3708,22 @@ function HomeRouter({
             // item (relayId packs the counterparty) is answered with a gift-wrap
             // response; a backend item hits the relay's `sign` endpoint. Either
             // way the receiver is still valid on failure: their S2 is in
-            // `signed.s2_armored` for manual hand-off.
+            // `signed.armored` for manual hand-off.
             let relayDeliveryFailed = false;
             if (relayId) {
               const relayRes = await respondToInboxItem({
-                relayId,
-                s2Armored: signed.s2_armored,
-                userId: grinUserId,
-                mnemonic: requireNostrKeySource(wallet),
-                assertSession: () => assertOperationSession(wallet),
+                controller, sessionRef: signed.sessionRef,
               });
               if (relayRes.error) {
-                console.warn('[smirk-popup] S2 delivery failed:', relayRes.error);
+                console.warn('[smirk-popup] Cached S2 delivery failed');
                 relayDeliveryFailed = true;
               }
             }
             return {
               ok: true,
-              slate_id: signed.slate_id,
-              s2_armored: signed.s2_armored,
+              slate_id: signed.sessionRef.slateId,
+              s2_armored: signed.armored,
+              sessionRef: signed.sessionRef,
               amount_atomic: String(signed.amount),
               relay_delivery_failed: relayDeliveryFailed,
             };
@@ -3139,6 +3745,7 @@ function HomeRouter({
       <InboxPasteRouter
         onReadClipboard={async () => navigator.clipboard.readText()}
         onDispatch={async (armored) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
           }
@@ -3187,20 +3794,12 @@ function HomeRouter({
               return { ok: true };
             }
             case 'I1': {
-              await store.update((s) => {
-                s.wizards['grin-pay-invoice'] = {
-                  step: 1, // skip Paste, go to Confirm
-                  startedAt: Date.now(),
-                  fields: {
-                    armoredIncoming: armored,
-                    inspectedAmount: inspected.amount,
-                    inspectedFee: inspected.fee,
-                    inspectedSlateId: inspected.id,
-                  },
-                };
-              });
-              void navigate('home/inbox/pay-invoice');
-              return { ok: true };
+              try {
+                const wizard = await prepareGrinInvoiceWizard(await getGrinController(), armored, restoreContext ?? undefined);
+                await store.update(state => { state.wizards['grin-pay-invoice'] = wizard; });
+                await navigate('home/inbox/pay-invoice');
+                return { ok: true };
+              } catch { return { ok: false, error: 'The invoice quote could not be retained. Its original Slatepack was preserved.' }; }
             }
             case 'S2': {
               // Pre-fill the SendWizard's S2 textarea + clipboard fallback.
@@ -3270,6 +3869,7 @@ function HomeRouter({
             userId,
             parsed.tipId,
             parsed.fragmentKey,
+            restoreContext ?? undefined,
           );
           if (!outcome.ok) return { ok: false, error: outcome.error };
           const claimedAssetId = outcome.assetId;
@@ -3308,70 +3908,46 @@ function HomeRouter({
     return (
       <GrinPayInvoiceWizard
         assetId="grin"
+        onCancelPrepared={async (ref) => { await (await getGrinController()).cancelBeforeExposure(ref); }}
+        onResume={async (ref) => (await getGrinController()).resume(ref)}
         onReadClipboard={async () => navigator.clipboard.readText()}
         onCopy={(text) => void copyText(text).catch(() => undefined)}
-        onInspect={(i1Armored) => {
-          if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
-            return { ok: false, error: 'Wallet not unlocked' };
-          }
+        onInspect={async (i1Armored, relayId) => {
           try {
-            const secretKeyHex = grinSlatepackSecret(grinKeySource(wallet));
-            const i = inspectSlatepack(i1Armored, secretKeyHex);
-            return {
-              ok: true,
-              sta: i.sta,
-              amount: i.amount,
-              fee: i.fee,
-              slate_id: i.id,
-            };
-          } catch (e) {
-            return { ok: false, error: e instanceof Error ? e.message : String(e) };
-          }
+            await ensureWasmInit(); assertGrinSession();
+            const quote = await (await getGrinController()).quoteInvoice({ armored: i1Armored, ...(relayId ? { relayId, localUserId: grinUserId } : {}), ...(restoreContext ? { restoreContext } : {}) });
+            return { ok: true, sta: 'I1', amount: quote.amount, fee: quote.fee, slate_id: quote.sessionRef.slateId,
+              sessionRef: quote.sessionRef, quoteId: quote.quoteId };
+          } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin quote refused' }; }
         }}
-        onSign={async ({ i1Armored, relayId }) => {
+        onSign={async ({ sessionRef, quoteId, approvedFee, relayId }) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
           try {
             await authorizeOperation('send', wallet, 'Sign and pay this Grin invoice');
-            assertOperationSession(wallet);
-            const signed = await signGrinInvoice({
-              assertSession: () => assertOperationSession(wallet),
-              mnemonic: grinKeySource(wallet),
-              payerSlatepackAddress: canonicalGrinSlatepackAddress(grinKeySource(wallet)),
-              i1Armored,
-              resolver: makeGrinResolver({
-                mnemonic: grinKeySource(wallet),
-                rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
-                overlay: grinOverlay,
-              }),
-              overlay: grinOverlay,
-            });
+            assertGrinSession();
+            const controller = await getGrinController();
+            const signed = await controller.answerInvoice({ sessionRef, quoteId, approvedFee });
             // See `signGrinSlatepack` rationale at the receiver-S2
             // handler above: receiver is in a valid state regardless,
             // surface a flag for the UI to render a fallback hint.
             let relayDeliveryFailed = false;
             if (relayId) {
               const relayRes = await respondToInboxItem({
-                relayId,
-                s2Armored: signed.armored,
-                userId: grinUserId,
-                mnemonic: requireNostrKeySource(wallet),
-                assertSession: () => assertOperationSession(wallet),
+                controller, sessionRef: signed.sessionRef,
               });
               if (relayRes.error) {
-                console.warn('[smirk-popup] I2 delivery failed:', relayRes.error);
+                console.warn('[smirk-popup] Cached I2 delivery failed');
                 relayDeliveryFailed = true;
               }
             }
             return {
               ok: true,
-              slate_id: signed.slate_id,
-              i2_armored: signed.armored,
-              amount_atomic: String(
-                JSON.parse(signed.slate_json).amt ?? 0,
-              ),
+              slate_id: signed.sessionRef.slateId, sessionRef: signed.sessionRef,
+              i2_armored: signed.armored, amount_atomic: String(signed.amount),
               relay_delivery_failed: relayDeliveryFailed,
             };
           } catch (e) {
@@ -3399,7 +3975,7 @@ function HomeRouter({
         // and the user's hide-list. See SendWizard for the
         // capability + visibility double-gating pattern.
         assetIds={visibleAssetIds(sessionState, listAssets(), caps)
-          .filter((a) => a.socialTipping)
+          .filter((a) => a.socialTipping && !skippedAsset(a.id))
           .map((a) => a.id)}
         {...(tipPrefilledAsset ? { prefilledAssetId: tipPrefilledAsset } : {})}
         // All 5 assets wired: BTC/LTC fresh-keypair, XMR/WOW
@@ -3427,6 +4003,7 @@ function HomeRouter({
           return formatUsd((Number(amountAtomic) / 10 ** decimals) * price);
         }}
         onSubmit={async (fields) => {
+          if (restoreContext) assertRestoreAssetReady(restoreContext, api, fields.assetId);
           await ensureWasmInit();
           // Grin voucher tips are scan-based (non-custodial): thread the view-only
           // rewind hash + the client pending overlay so createGrinTip can select
@@ -3439,6 +4016,7 @@ function HomeRouter({
             senderUserId: grinUserId,
             fields,
             grinPending: grinOverlay,
+            ...(restoreContext ? { restoreContext } : {}),
             ...(grinRewindHash ? { grinRewindHash } : {}),
             // Gift-wrap the claim key from the ACTIVE identity, so a burner or
             // imported identity sends as itself, and its own history copy lands
@@ -3491,15 +4069,27 @@ function HomeRouter({
   // reading it on mount.
   const [legacyFundsCount, setLegacyFundsCount] = useState(0);
   useEffect(() => {
-    const slot = legacyCheckRecordKey(wallet.fingerprint);
-    const apply = (r: LegacyCheckRecord | null | undefined) =>
-      setLegacyFundsCount((r?.findings ?? []).filter(legacyFindingNeedsAttention).length);
-    void readLegacyCheck(wallet.fingerprint).then(apply);
+    const slots = [legacyCheckRecordKey(wallet.fingerprint), legacyReminderKey(wallet.fingerprint)];
+    let active = true;
+    let revision = 0;
+    const apply = async () => {
+      const request = ++revision;
+      try {
+        const [record, reminders] = await Promise.all([readLegacyCheck(wallet.fingerprint), readLegacyReminders(wallet.fingerprint)]);
+        if (active && request === revision) setLegacyFundsCount(legacyReminderCount(record?.findings ?? [], reminders));
+      } catch {
+        // An unreadable preference must not silently hide findings.
+        const record = await readLegacyCheck(wallet.fingerprint);
+        if (active && request === revision) setLegacyFundsCount((record?.findings ?? []).filter(legacyFindingNeedsAttention).length);
+      }
+    };
+    void apply();
     const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && slot in changes) apply(changes[slot]?.newValue as LegacyCheckRecord | undefined);
+      if (area === 'local' && slots.some(slot => slot in changes)) void apply();
     };
     chrome.storage.onChanged.addListener(onChanged);
-    return () => chrome.storage.onChanged.removeListener(onChanged);
+    const timer = setInterval(() => void apply(), 60000);
+    return () => { active = false; clearInterval(timer); chrome.storage.onChanged.removeListener(onChanged); };
   }, [wallet.fingerprint]);
 
   // Sent public tips whose funding has buried past the per-asset
@@ -3652,6 +4242,7 @@ function HomeRouter({
         return {
           assetId: a.id,
           balanceAtomic: displayedConfirmed,
+          ...(skippedAsset(a.id) ? { unavailableLabel: 'Not restored' } : {}),
           ...(b && b.pending > 0n ? { pendingAtomic: b.pending } : {}),
           ...(displayedLocked > 0n ? { lockedAtomic: displayedLocked } : {}),
           ...(sendingAmount > 0n ? { sendingAtomic: sendingAmount } : {}),
@@ -3895,7 +4486,46 @@ if (root) {
   const approvalId = parseApprovalId();
   if (approvalId) {
     render(<ApprovalApp approvalId={approvalId} />, root);
+  } else if (isPortableFollowerRecoveryRoute(window.location.href)) {
+    render(<PortableFollowerRecoveryEntry backendReady={backendSelectionApplied} />, root);
   } else {
     render(<BackendScopedApp />, root);
   }
+}
+
+function GrinExchangeRecovery(props: {
+  open: () => Promise<GrinSessionController>;
+  onOpen: (saved: import('@smirk/core').GrinSessionSummary) => Promise<void>;
+  onBack: () => void;
+}) {
+  const [rows, setRows] = useState<import('@smirk/core').GrinSessionSummary[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = async (more = false) => {
+    setBusy(true); setError('');
+    let controller: GrinSessionController | undefined;
+    try {
+      controller = await props.open();
+      const page = await controller.listSummaries(20, more ? rows.at(-1)?.sessionRef : undefined);
+      setRows(previous => more ? [...previous, ...page] : page);
+    } catch { setError('Saved exchanges could not be read. Their records were preserved.'); }
+    finally { await controller?.close(); setBusy(false); }
+  };
+  useEffect(() => { void load(); }, []);
+  return <div data-testid="grin-recovery" style={{ padding: 12 }}>
+    <Button variant="secondary" onClick={props.onBack}>Back</Button>
+    <h2>Saved Grin exchanges</h2>
+    <p>Submission is not confirmation. Uncertain signed exchanges keep their input holds.</p>
+    {rows.map(saved => <div key={saved.sessionRef.slateId} style={{ marginBottom: 8 }}>
+      <div>{saved.role} {saved.flow}: {saved.phase.replaceAll('_', ' ')}</div>
+      <Button data-testid="grin-open-exchange" disabled={busy || saved.phase === 'cancelled'} onClick={async () => {
+        setBusy(true); let controller: GrinSessionController | undefined;
+        try { controller = await props.open(); await props.onOpen(await controller.resume(saved.sessionRef)); }
+        catch { setError('This exchange cannot continue in the current wallet session. Its record was preserved.'); }
+        finally { await controller?.close(); setBusy(false); }
+      }}>Open exchange</Button>
+    </div>)}
+    {error && <p data-testid="grin-status">{error}</p>}
+    <Button data-testid="grin-more-exchanges" disabled={busy} onClick={() => { void load(true); }}>Load more</Button>
+  </div>;
 }

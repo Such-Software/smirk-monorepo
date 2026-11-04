@@ -20,6 +20,7 @@
 /** The part of the api client a pin reads and writes. */
 export interface PinnableClient {
   getBaseUrl(): string;
+  getBackendGeneration?(): number;
   setAccessToken(token: string | null): void;
 }
 
@@ -64,9 +65,10 @@ export interface PinnedBackend {
  */
 export function pinBackend(client: PinnableClient): PinnedBackend {
   const url = client.getBaseUrl();
+  const generation = client.getBackendGeneration?.();
   const assertCurrent = (): void => {
     const now = client.getBaseUrl();
-    if (now !== url) throw new BackendChangedError(url, now);
+    if (now !== url || client.getBackendGeneration?.() !== generation) throw new BackendChangedError(url, now);
   };
   return {
     url,

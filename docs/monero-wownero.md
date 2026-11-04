@@ -1,6 +1,6 @@
 # Monero + Wownero
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-19 · Applies to: Smirk client source
 
 Smirk supports both Monero (XMR) and Wownero (WOW) through a single Rust + WASM stack.
 
@@ -35,11 +35,34 @@ its start height is missing or invalid, the asset reports unknown scan coverage
 with the underlying cause. Authentication and other assets remain available.
 The client does not substitute the current chain tip or request a blanket rescan.
 
-A missing saved height can also describe a coin that was never activated. This
-client does not infer that meaning or offer a manual restore-height control.
-Recovering an absent historical account therefore still requires a reviewed
-backend recovery procedure with an evidenced start height. This guard prevents a
-new incomplete scan; it does not prove that an existing scan captured every deposit.
+The import flow displays the selected operator’s per-asset restore policy before
+registration or payment. A server advertising restore planning version 1 permits
+explicit heights where its policy allows them. Saved history is the default;
+block 0 is an explicit choice. Public limits are checked before wallet creation
+or a registration invoice, then authenticated admission rechecks policy and scan
+identity. A read-only plan is not scan acknowledgment. A Grin backfill may continue after
+registration only when an authenticated follow-up plan confirms its durable
+acknowledged origin; the balance remains pending until scan completion.
+
+New-wallet Create intent also persists before keystore or authentication work.
+Retries retain the original birthday. Planning-capable servers retain initial
+scan origins before upstream mutation; legacy servers use the client’s retained
+per-asset origins. Ordinary login caches cannot replay Create authority.
+
+Import choices persist per wallet and backend before authentication. Restart
+repeats planning and requires actual scanner acknowledgment; it never replaces a
+chosen origin with the current tip. The recovery view can explicitly revise
+retained choices. Skipping an asset disables its scan, send, receive, history and
+tip operations until a later restore review. Skipped history is unavailable,
+not a verified zero balance. Imported sessions do not trigger automatic legacy
+address scans.
+
+Legacy servers support only verified existing CryptoNote accounts through this
+flow. An unknown account stops before registration or payment. Grin requires
+verified planning or an explicit skip. Calendar-date selection is unavailable
+without server date-to-height resolution; the client neither estimates a height
+nor queries another service. Restore planning is disabled by default in the
+backend and this source change does not activate production services.
 
 ## Wownero differences from Monero
 

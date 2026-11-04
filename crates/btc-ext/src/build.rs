@@ -193,7 +193,10 @@ pub fn build_psbt(params: &BuildParams<'_>) -> Result<String, BuildError> {
 
     // Dust-check change. The recipient amount is the user's
     // responsibility: if they ask to send dust we let them.
-    if params.change_address.is_some() && params.change_sat > 0 && params.change_sat < DUST_LIMIT_P2WPKH {
+    if params.change_address.is_some()
+        && params.change_sat > 0
+        && params.change_sat < DUST_LIMIT_P2WPKH
+    {
         return Err(BuildError::DustChange);
     }
 
@@ -207,7 +210,7 @@ pub fn build_psbt(params: &BuildParams<'_>) -> Result<String, BuildError> {
     // `ltc` / `tltc` addresses would fail to parse. `decode_recipient_script`
     // handles both chains uniformly (decodes bech32 directly, checks HRP
     // against the selected network, constructs the script_pubkey for
-    // P2WPKH or P2TR recipients).
+    // legacy P2PKH/P2SH or enabled witness recipients).
     let recipient_script = decode_recipient_script(params.recipient_address, params.network)
         .map_err(|_| BuildError::InvalidRecipient)?;
     let change_script = match params.change_address {
@@ -263,8 +266,7 @@ pub fn build_psbt(params: &BuildParams<'_>) -> Result<String, BuildError> {
     };
 
     // ---- Wrap as PSBT, populate per-input fields ----
-    let mut psbt = Psbt::from_unsigned_tx(unsigned_tx)
-        .map_err(|_| BuildError::DerivationFailed)?;
+    let mut psbt = Psbt::from_unsigned_tx(unsigned_tx).map_err(|_| BuildError::DerivationFailed)?;
     let master_fingerprint = params.master_xpriv.fingerprint(&secp);
 
     for (idx, input_meta) in params.inputs.iter().enumerate() {
@@ -339,8 +341,7 @@ mod tests {
 
     #[test]
     fn build_psbt_single_input_single_output_no_change() {
-        let master =
-            mnemonic_to_xpriv(ABANDON_MNEMONIC, "", Network::BtcMainnet).expect("xprv");
+        let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", Network::BtcMainnet).expect("xprv");
 
         // Fake UTXO: txid = 32 bytes of 0x11, vout 0, value 1 BTC.
         let inputs = vec![UnsignedInput {
@@ -571,7 +572,10 @@ mod tests {
             op_return_data: None,
         })
         .unwrap_err();
-        assert!(matches!(err, BuildError::InputScriptMismatch { input_index: 0 }));
+        assert!(matches!(
+            err,
+            BuildError::InputScriptMismatch { input_index: 0 }
+        ));
     }
 
     #[test]
@@ -616,8 +620,15 @@ mod tests {
             bitcoin::consensus::encode::deserialize(&tx_bytes).expect("decode tx");
         assert_eq!(tx.input.len(), 1);
         let witness = &tx.input[0].witness;
-        assert_eq!(witness.len(), 2, "P2WPKH witness should have 2 items (sig, pubkey)");
-        assert!(!witness.iter().any(<[u8]>::is_empty), "witness items must be non-empty");
+        assert_eq!(
+            witness.len(),
+            2,
+            "P2WPKH witness should have 2 items (sig, pubkey)"
+        );
+        assert!(
+            !witness.iter().any(<[u8]>::is_empty),
+            "witness items must be non-empty"
+        );
     }
 
     fn memo_inputs() -> Vec<UnsignedInput> {
@@ -680,8 +691,7 @@ mod tests {
     fn op_return_memo_without_change_follows_the_recipient() {
         let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", Network::BtcMainnet).unwrap();
         let inputs = memo_inputs();
-        let psbt_b64 =
-            build_psbt(&memo_params(&inputs, &master, false, Some(b"=:l:x"))).unwrap();
+        let psbt_b64 = build_psbt(&memo_params(&inputs, &master, false, Some(b"=:l:x"))).unwrap();
         let psbt = Psbt::from_str(&psbt_b64).unwrap();
         assert_eq!(psbt.unsigned_tx.output.len(), 2);
         assert!(psbt.unsigned_tx.output[1].script_pubkey.is_op_return());
@@ -699,5 +709,215 @@ mod tests {
         }
         let at_limit = vec![b'a'; MAX_OP_RETURN_BYTES];
         assert!(build_psbt(&memo_params(&inputs, &master, false, Some(&at_limit))).is_ok());
+    }
+
+    #[test]
+    fn p2wsh_recipient_builder_policy_and_signed_template() {
+        use crate::address::{derive_address, AddressKind};
+        use crate::bip32::derive_xpriv;
+        for network in [Network::BtcMainnet, Network::LtcMainnet] {
+            let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", network).unwrap();
+            let input_path = format!("m/84'/{}'/0'/0/0", network.bip44_coin_type());
+            let owner = derive_address(
+                &derive_xpriv(&master, &input_path).unwrap(),
+                AddressKind::P2wpkh,
+                network,
+            )
+            .unwrap();
+            let change_path = format!("m/84'/{}'/0'/1/0", network.bip44_coin_type());
+            let change = derive_address(
+                &derive_xpriv(&master, &change_path).unwrap(),
+                AddressKind::P2wpkh,
+                network,
+            )
+            .unwrap();
+            let recipient = bech32::segwit::encode_v0(
+                bech32::Hrp::parse(network.bech32_hrp()).unwrap(),
+                &[0x42; 32],
+            )
+            .unwrap();
+            let inputs: Vec<_> = [0x22, 0x11]
+                .into_iter()
+                .map(|byte| UnsignedInput {
+                    txid: hex::encode([byte; 32]),
+                    vout: 1,
+                    value_sat: 500_000,
+                    master_path: input_path.clone(),
+                    owner_address: Some(owner.clone()),
+                })
+                .collect();
+            let params = BuildParams {
+                network,
+                inputs: &inputs,
+                recipient_address: &recipient,
+                recipient_sat: 600_000,
+                change_address: Some(&change),
+                change_sat: 399_000,
+                master_xpriv: &master,
+                op_return_data: None,
+            };
+            let result = build_psbt(&params);
+            #[cfg(not(feature = "swap-p2wsh-recipient"))]
+            assert!(matches!(result, Err(BuildError::InvalidRecipient)));
+            #[cfg(feature = "swap-p2wsh-recipient")]
+            {
+                use crate::psbt::sign_psbt;
+                use bitcoin::hashes::Hash;
+                let unsigned = result.unwrap();
+                let psbt = Psbt::from_str(&unsigned).unwrap();
+                let expected = Transaction {
+                    version: Version::TWO,
+                    lock_time: LockTime::ZERO,
+                    input: inputs
+                        .iter()
+                        .map(|input| TxIn {
+                            previous_output: OutPoint::new(
+                                Txid::from_str(&input.txid).unwrap(),
+                                input.vout,
+                            ),
+                            script_sig: ScriptBuf::new(),
+                            sequence: Sequence(0xfffffffd),
+                            witness: Witness::new(),
+                        })
+                        .collect(),
+                    output: vec![
+                        TxOut {
+                            value: Amount::from_sat(600_000),
+                            script_pubkey: ScriptBuf::new_p2wsh(
+                                &bitcoin::WScriptHash::from_byte_array([0x42; 32]),
+                            ),
+                        },
+                        TxOut {
+                            value: Amount::from_sat(399_000),
+                            script_pubkey: decode_recipient_script(&change, network).unwrap(),
+                        },
+                    ],
+                };
+                assert!(psbt.unsigned_tx == expected);
+                let (signed, report) = sign_psbt(&unsigned, &master).unwrap();
+                assert_eq!(report.inputs_signed, inputs.len());
+                assert_eq!(report.inputs_total, inputs.len());
+                assert!(Psbt::from_str(&signed).unwrap().unsigned_tx == expected);
+                let bytes = hex::decode(extract_tx(&signed).unwrap()).unwrap();
+                let mut transaction: Transaction = bitcoin::consensus::deserialize(&bytes).unwrap();
+                assert!(transaction.compute_txid() == expected.compute_txid());
+                assert!(transaction.output == expected.output);
+                assert!(transaction
+                    .input
+                    .iter()
+                    .all(|input| !input.witness.is_empty()
+                        && input.witness.iter().all(|part| !part.is_empty())));
+                for input in &mut transaction.input {
+                    input.witness.clear();
+                }
+                assert!(
+                    bitcoin::consensus::serialize(&transaction)
+                        == bitcoin::consensus::serialize(&expected)
+                );
+                // Output decoding cannot establish ownership of a P2WSH input.
+                let mut wrong_owner = inputs.clone();
+                wrong_owner[0].owner_address = Some(recipient.clone());
+                assert!(matches!(
+                    build_psbt(&BuildParams {
+                        inputs: &wrong_owner,
+                        ..params
+                    }),
+                    Err(BuildError::InputScriptMismatch { input_index: 0 })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_recipient_signed_outputs_preserve_value_fee_and_valid_witness() {
+        use crate::psbt::sign_psbt;
+        use bitcoin::hashes::Hash;
+        for network in [Network::BtcMainnet, Network::LtcMainnet] {
+            let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", network).unwrap();
+            let path = if network.is_litecoin() {
+                "m/84'/2'/0'/0/0"
+            } else {
+                "m/84'/0'/0'/0/0"
+            };
+            let child = crate::bip32::derive_xpriv(&master, path).unwrap();
+            let owner = crate::address::derive_address(
+                &child,
+                crate::address::AddressKind::P2wpkh,
+                network,
+            )
+            .unwrap();
+            let owner_script = decode_recipient_script(&owner, network).unwrap();
+            let inputs = vec![UnsignedInput {
+                txid: "00".repeat(32),
+                vout: 0,
+                value_sat: 100_000,
+                master_path: path.to_owned(),
+                owner_address: None,
+            }];
+            for version in [network.p2pkh_version(), network.p2sh_version()] {
+                let recipient = bs58::encode([vec![version], vec![0x42; 20]].concat())
+                    .with_check()
+                    .into_string();
+                let expected_script = decode_recipient_script(&recipient, network).unwrap();
+                for (sweep, memo) in [
+                    (false, None),
+                    (true, None),
+                    (false, Some("=:LTC:public-fixture")),
+                ] {
+                    let memo_bytes = memo.map_or(0, |text| 11 + text.len());
+                    let outputs =
+                        9 + expected_script.len() + if sweep { 0 } else { 31 } + memo_bytes;
+                    let rate = 7_u64;
+                    let vsize = (4 * (10 + 41 + outputs) + 111).div_ceil(4);
+                    let fee = vsize as u64 * rate;
+                    let recipient_sat = if sweep { 100_000 - fee } else { 50_000 };
+                    let change_sat = if sweep {
+                        0
+                    } else {
+                        100_000 - recipient_sat - fee
+                    };
+                    let unsigned = build_psbt(&BuildParams {
+                        network,
+                        inputs: &inputs,
+                        recipient_address: &recipient,
+                        recipient_sat,
+                        change_address: if sweep { None } else { Some(&owner) },
+                        change_sat,
+                        master_xpriv: &master,
+                        op_return_data: memo.map(str::as_bytes),
+                    })
+                    .unwrap();
+                    let (signed, report) = sign_psbt(&unsigned, &master).unwrap();
+                    assert_eq!(report.inputs_signed, 1);
+                    let raw = hex::decode(extract_tx(&signed).unwrap()).unwrap();
+                    let tx: bitcoin::Transaction = bitcoin::consensus::deserialize(&raw).unwrap();
+                    assert_eq!(tx.output[0].script_pubkey, expected_script);
+                    assert_eq!(tx.output[0].value.to_sat(), recipient_sat);
+                    assert_eq!(
+                        100_000 - tx.output.iter().map(|out| out.value.to_sat()).sum::<u64>(),
+                        fee
+                    );
+                    assert!(fee >= tx.vsize() as u64 * rate);
+                    let signature =
+                        bitcoin::ecdsa::Signature::from_slice(&tx.input[0].witness[0]).unwrap();
+                    let public = bitcoin::PublicKey::from_slice(&tx.input[0].witness[1]).unwrap();
+                    let sighash = bitcoin::sighash::SighashCache::new(&tx)
+                        .p2wpkh_signature_hash(
+                            0,
+                            &owner_script,
+                            bitcoin::Amount::from_sat(100_000),
+                            signature.sighash_type,
+                        )
+                        .unwrap();
+                    Secp256k1::verification_only()
+                        .verify_ecdsa(
+                            &bitcoin::secp256k1::Message::from_digest(sighash.to_byte_array()),
+                            &signature.signature,
+                            &public.inner,
+                        )
+                        .unwrap();
+                }
+            }
+        }
     }
 }

@@ -1,10 +1,16 @@
 /**
- * Side-effect test shim: install a minimal in-memory `chrome.storage.local` on
+ * Side-effect test shim: install in-memory Chrome storage and Web Locks on
  * globalThis so importing extension modules that eagerly construct the
  * `@smirk/core` `ChromeLocalStorage` singleton (via `singletons.ts`) doesn't throw
  * at module-load time under `node --test`. Import this FIRST (before any module
  * that transitively pulls `singletons.ts`).
  */
+import { after } from 'node:test';
+import { installFixtureWebLocks } from './web-locks';
+
+const webLocks = installFixtureWebLocks();
+after(() => webLocks.restore());
+
 type Listener = (...args: unknown[]) => void;
 
 function memArea() {

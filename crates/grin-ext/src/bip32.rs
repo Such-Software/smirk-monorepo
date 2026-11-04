@@ -40,7 +40,10 @@ pub fn derive_child(
         let public = k256::PublicKey::from_secret_scalar(&secret.to_nonzero_scalar());
         let compressed = public.to_sec1_bytes();
         if compressed.len() != 33 {
-            return Err(format!("unexpected compressed pubkey length: {}", compressed.len()));
+            return Err(format!(
+                "unexpected compressed pubkey length: {}",
+                compressed.len()
+            ));
         }
         data[..33].copy_from_slice(&compressed);
     } else {
@@ -49,7 +52,8 @@ pub fn derive_child(
     }
     data[33..37].copy_from_slice(&index.to_be_bytes());
 
-    let mut mac = HmacSha512::new_from_slice(parent_chain_code).map_err(|e| format!("hmac init: {e}"))?;
+    let mut mac =
+        HmacSha512::new_from_slice(parent_chain_code).map_err(|e| format!("hmac init: {e}"))?;
     mac.update(&data);
     let i = mac.finalize().into_bytes();
 
@@ -58,7 +62,7 @@ pub fn derive_child(
 
     // child_secret = (parent_secret + Il) mod n
     let parent_scalar = scalar_from_bytes(parent_secret).ok_or("invalid parent scalar")?;
-    let il_scalar = scalar_from_bytes(il_bytes).ok_or("Il >= curve order or zero")?;
+    let il_scalar = scalar_from_bytes(il_bytes).ok_or("Il >= curve order")?;
     let child_scalar = parent_scalar + il_scalar;
 
     // Per BIP32: if Il >= n or child_secret is zero, the derivation fails; caller
@@ -95,17 +99,11 @@ pub fn derive_path(extended_private_key: &[u8; 64], path: &[u32]) -> Result<[u8;
 }
 
 /// Convert raw 32 bytes to a secp256k1 scalar, returning `None` if the bytes
-/// would produce an invalid (zero or >= curve order) scalar.
+/// are noncanonical (>= curve order). Zero is a valid additive Il intermediate;
+/// the caller separately refuses a zero derived child.
 fn scalar_from_bytes(bytes: &[u8; 32]) -> Option<Scalar> {
-    use k256::elliptic_curve::scalar::FromUintUnchecked;
-    let scalar = Scalar::from_uint_unchecked(k256::U256::from_be_slice(bytes));
-    // Check it's < curve order. k256::Scalar internally reduces, so we explicitly
-    // re-encode and compare.
-    if &scalar.to_bytes()[..] == bytes {
-        Some(scalar)
-    } else {
-        None
-    }
+    use k256::elliptic_curve::PrimeField;
+    Option::<Scalar>::from(Scalar::from_repr((*bytes).into()))
 }
 
 // Suppress unused import warning when GroupEncoding isn't used directly.
@@ -123,6 +121,34 @@ pub fn _projective_identity() -> impl GroupEncoding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scalar_parser_preserves_zero_and_rejects_noncanonical_inputs() {
+        let zero = [0u8; 32];
+        assert!(scalar_from_bytes(&zero).is_some());
+        assert!(derive_child(&zero, &[1u8; 32], 0).is_err());
+        assert!(SecretKey::from_slice(&zero).is_err());
+        for value in [
+            "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+            "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364142",
+            "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        ] {
+            let input: [u8; 32] = hex::decode(value).unwrap().try_into().unwrap();
+            assert!(scalar_from_bytes(&input).is_none());
+            assert!(derive_child(&input, &[1u8; 32], HARDENED_OFFSET).is_err());
+        }
+        for value in [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0000000000000000000000000000000000000000000000000000000000000001",
+            "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140",
+        ] {
+            let input: [u8; 32] = hex::decode(value).unwrap().try_into().unwrap();
+            assert_eq!(
+                scalar_from_bytes(&input).unwrap().to_bytes().as_slice(),
+                input
+            );
+        }
+    }
 
     /// BIP32 standard test vector 1, m/0' (hardened) from
     /// <https://github.com/bitcoin/bips/blob/master/bip-0032.mediawiki#test-vector-1>.

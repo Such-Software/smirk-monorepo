@@ -21,7 +21,7 @@ sha2 = { version = "0.10", default-features = false }
 # secp256k1 — pure-Rust implementation. Used for Schnorr signing on inputs/
 # outputs/kernels and for deriving public keys from secret keys.
 # Pure Rust (no FFI) so it compiles cleanly to wasm32 with no extra setup.
-k256 = { version = "0.13", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "expose-field"] }
+k256 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdsa"] }
 
 # BLAKE2b — used in slatepack address derivation (hashes the secp256k1
 # child key bytes before they become an ed25519 secret key) and in
@@ -96,6 +96,10 @@ grin_keychain = "5.3.3"
 # exactly where consensus rejects (kernel sig vs sum vs bulletproof
 # vs feature shape). Same version libwallet uses.
 grin_core = "5.3.3"
+# Match the pinned peer wallet's type source for actual round production.
+grin_core_reference = { package = "grin_core", git = "https://github.com/mimblewimble/grin", rev = "cf2ed3f3becd62b5e754ec964fd90e332b9a021f" }
+grin_keychain_reference = { package = "grin_keychain", git = "https://github.com/mimblewimble/grin", rev = "cf2ed3f3becd62b5e754ec964fd90e332b9a021f" }
+grin_util_reference = { package = "grin_util", git = "https://github.com/mimblewimble/grin", rev = "cf2ed3f3becd62b5e754ec964fd90e332b9a021f" }
 hmac = { version = "0.12", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 

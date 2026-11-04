@@ -8,6 +8,7 @@
  *   theme=<id>     apply a built-in theme (default: default)
  *   layout=<mode>  AppShell layout prop: auto (default), popup or wide;
  *                  popup also stamps data-surface="popup" as the extension does
+ *   surface=desktop  group identity and refresh as in the desktop wallet
  *
  * The header gets the same controls the extension passes (identity chip,
  * open-in-tab, pop-out, lock), and Home starts with a balance card carrying
@@ -17,6 +18,8 @@ import { h, render } from 'preact';
 import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core';
 import { StateProvider } from '../../ui/src/state/hooks';
 import { AppShell } from '../../ui/src/components/shell/AppShell';
+import { IdentityPicker } from '../../ui/src/components/IdentityPicker';
+import { RefreshIconButton } from '../../extension/src/popup/routes/misc';
 import { applyTheme, getTheme } from '../../ui/src/themes';
 import { defaultTheme } from '../../ui/src/themes/default';
 
@@ -28,6 +31,8 @@ declare global {
 
 const params = new URLSearchParams(location.search);
 applyTheme(getTheme(params.get('theme') ?? 'default') ?? defaultTheme);
+const desktop = params.get('surface') === 'desktop';
+const longIdentity = params.get('identity') === 'long';
 const layoutParam = params.get('layout');
 const layout = layoutParam === 'popup' || layoutParam === 'wide' ? layoutParam : 'auto';
 // Mirror the extension: an action popup stamps its surface before rendering.
@@ -48,7 +53,10 @@ const storage = new InMemoryStorage();
 const store = new SessionStateStore(storage);
 const router = new RouteController(store);
 
-const body = (label: string) => h('div', { 'data-testid': `route-${label}` }, label);
+const body = (label: string) => h('div', {
+  'data-testid': `route-${label}`,
+  style: desktop ? { minHeight: 1600 } : {},
+}, label);
 
 const home = h(
   'div',
@@ -65,6 +73,26 @@ const home = h(
   ),
 );
 
+const identityButton = h(
+  'button',
+  {
+    type: 'button',
+    'aria-label': 'Switch identity',
+    onClick: clicked('identity'),
+    style: {
+      padding: '4px 10px',
+      borderRadius: 999,
+      border: '1px solid #8b5cf6',
+      background: '#2a1f3d',
+      color: '#f5f5f5',
+      fontFamily: 'monospace',
+      fontSize: 12,
+      whiteSpace: 'nowrap',
+    },
+  },
+  'npub1hvx9j…sec7 ▾',
+);
+
 render(
   h(
     StateProvider,
@@ -79,29 +107,27 @@ render(
         settings: body('settings'),
         browse: body('browse'),
       },
-      onOpenInTab: clicked('tab'),
+      ...(desktop ? {} : { onOpenInTab: clicked('tab') }),
       onPopOut: clicked('popout'),
       onLock: clicked('lock'),
       brand,
-      headerActions: h(
-        'button',
-        {
-          type: 'button',
-          'aria-label': 'Switch identity',
-          onClick: clicked('identity'),
-          style: {
-            padding: '4px 10px',
-            borderRadius: 999,
-            border: '1px solid #8b5cf6',
-            background: '#2a1f3d',
-            color: '#f5f5f5',
-            fontFamily: 'monospace',
-            fontSize: 12,
-            whiteSpace: 'nowrap',
-          },
-        },
-        'npub1hvx9j…sec7 ▾',
-      ),
+      headerActions: desktop
+        ? h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' } },
+            h(IdentityPicker, {
+              identities: [{
+                pubkeyHex: '11'.repeat(32),
+                npub: `npub1${'q'.repeat(58)}`,
+                ...(longIdentity ? { handle: `${'w'.repeat(32)}@example.org` } : {}),
+              }],
+              selectedPubkey: '11'.repeat(32),
+              onSelect: clicked('identity'),
+              onManage: clicked('manage'),
+              label: 'Active identity',
+              compact: true,
+              testid: 'header-identity-switcher',
+            }),
+            h(RefreshIconButton, { onClick: clicked('refresh'), busy: false }))
+        : identityButton,
     }),
   ),
   document.getElementById('root')!,

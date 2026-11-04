@@ -1,6 +1,6 @@
 # `grin-ext` validation strategy
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-10-23 · Applies to: Smirk client source
 
 This crate implements the Grin slate / slatepack / kernel ceremony from
 scratch (not a fork). The unit tests in `src/**/tests` verify internal
@@ -18,8 +18,8 @@ commitments. A real mainnet broadcast would have failed.)
 
 ## Strategy
 
-Cross-validate every load-bearing primitive against the **official
-`grin_wallet_libwallet`** reference implementation. The reference is a
+Cross-validate every load-bearing primitive against the pinned
+`grin_wallet_libwallet` reference implementation. The reference is a
 pinned public git dev-dependency (see `Cargo.toml::dev-dependencies`),
 so the workspace resolves from a clean clone with no sibling checkout
 required.
@@ -35,7 +35,25 @@ For each primitive we own:
    (e.g. `slate.calc_excess(&secp)` to compute the kernel excess
    commitment), cross-check it against our crate's derivation.
 
-Tests live in `tests/grin_wallet_compat.rs`. They're behind the default
+Primitive checks live in `tests/grin_wallet_compat.rs`.
+`tests/compact_slate_peer.rs` also runs the pinned wallet producer in both
+roles for standard and invoice ceremonies. It exercises actual compact
+S2/I2, zero-fee I1 quoting, JSON/binary/armored exchange, and independent
+complete mainnet transaction validation. Synthetic inputs and ephemeral
+keys stay in memory; no chain or wallet service is contacted.
+
+The nonzero-offset regressions retain the original receiver context and
+output. Legacy invoices require the trusted saved original I1. Only the
+returned offset or that offset minus the original I1 offset is considered,
+and exactly one complete-balance-valid interpretation may proceed.
+Validation-only preparation checks the peer partial and complete restored
+body before producing our partial. Compact initiator messages deliberately
+withhold their own outputs, so responder checks cannot claim complete-body
+balance until the initiator restores those outputs at finalization.
+
+The reference wallet comes from the exact `jwinterm/grin-wallet` revision
+in Cargo.toml. Dev-only aliases select its exact Grin source revision so
+transaction validation and peer production use the same reference types. They're behind the default
 dev-profile compile but excluded from release wasm builds: the dep is
 listed under `[dev-dependencies]`, not `[dependencies]`.
 
@@ -57,10 +75,12 @@ listed under `[dev-dependencies]`, not `[dependencies]`.
 - **Network-relay / mempool propagation bugs**: those need a real
   mainnet round-trip; see `docs/SEND_FLOW.md`, "Testing strategy: small
   mainnet amounts, no testnets".
-- **Subtle nonce-reuse bugs**: we test with deterministic nonces
-  to get reproducible fixtures; the production code uses fresh OS
-  randomness. The "fresh nonce per slate" invariant is verified by
-  inspection.
+- **Application nonce lifecycle**: these crypto tests do not prove sealed
+  context custody, atomic response consumption, cached signed-byte reuse,
+  or submission-timeout handling. Those require the application session
+  store and its separate integration checks.
+- **Installed Grim or funded transactions**: pinned source interoperability
+  is not evidence from an installed peer or a mainnet broadcast.
 
 ## How to add a new validation test
 

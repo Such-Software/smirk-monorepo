@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "types": [
+      "node",
+      "chrome"
+    ],
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact"
+  },
+  "include": [
+    "playwright.grin-ceremony.config.ts",
+    "fixtures/grin-ceremony.ts",
+    "tests/grin-ceremony.spec.ts"
+  ]
+}

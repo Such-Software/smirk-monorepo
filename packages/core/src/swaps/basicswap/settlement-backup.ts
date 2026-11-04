@@ -1,0 +1,321 @@
+/** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
+import { canonicalJson } from '../../state/session-state';
+import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
+import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryNamespace,
+  nativeRecoveryEnvelopeDigest, validateRecoveryEnvelope, type NativeRecoveryEnvelope,
+  type NativeRecoveryCatalogCodec } from './protocol-recovery';
+import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
+  settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
+import { ltcLedgerNamespace, validateLtcLedgerEnvelope, assertNativeBackupReservation,
+  type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
+import type { WalletLtcLedgerCodec } from '../../keystore';
+
+const encoder = new TextEncoder();
+const MAGIC = new Uint8Array([83, 77, 75, 82, 66, 75, 80, 1]);
+export const NATIVE_SETTLEMENT_BACKUP_PURPOSE = 'native-maker-settlement-backup-v1';
+export const NATIVE_SETTLEMENT_BACKUP_ALGORITHM = 'BasicSwap/LTC-WOW/leader-settlement/v1';
+const hash = (bytes: Uint8Array): string => bytesToHex(sha256(bytes));
+export class NativeSettlementBackupRefusal extends Error {
+  constructor(readonly cause: string) { super(`Native settlement backup refused: ${cause}.`); }
+}
+export function backupFail(cause: string): never { throw new NativeSettlementBackupRefusal(cause); }
+function object(input: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(input))) return backupFail('schema');
+  const props = Object.getOwnPropertyDescriptors(input);
+  if (Reflect.ownKeys(input).length !== keys.length || keys.some(key => !props[key] || !('value' in props[key]!))) return backupFail('schema');
+  return Object.fromEntries(keys.map(key => [key, props[key]!.value]));
+}
+function digest(input: unknown): string {
+  if (typeof input !== 'string' || !/^[0-9a-f]{64}$/.test(input)) return backupFail('digest');
+  return input;
+}
+function integer(input: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER): number {
+  if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < minimum || input > maximum) return backupFail('integer');
+  return input;
+}
+function u64(input: unknown): string {
+  if (typeof input !== 'string' || !/^[1-9][0-9]{0,19}$/.test(input) || BigInt(input) > (1n << 64n) - 1n) return backupFail('u64');
+  return input;
+}
+function text(input: unknown, maximum: number): string {
+  if (typeof input !== 'string' || !input.length || input.length > maximum || encoder.encode(input).length > maximum) return backupFail('bounds');
+  return input;
+}
+function ciphertext(input: unknown, maximum: number): string {
+  if (typeof input !== 'string' || input.length < 80 || input.length > maximum * 2 || input.length % 2 !== 0 || !/^[0-9a-f]+$/.test(input)) return backupFail('ciphertext');
+  return input;
+}
+/** Reject accessors/cycles and account aggregate data before canonical encoding or copies. */
+function prewalk(input: unknown): void {
+  const seen = new Set<object>(); let units = 0, nodes = 0;
+  const visit = (value: unknown, depth: number) => {
+    if (++nodes > 8192 || depth > 16) return backupFail('capacity');
+    if (typeof value === 'string') { units += value.length; }
+    else if (typeof value === 'number') { if (!Number.isFinite(value)) return backupFail('schema'); units += 24; }
+    else if (value === null || typeof value === 'boolean') units += 5;
+    else if (value && typeof value === 'object') {
+      if (seen.has(value)) return backupFail('schema'); seen.add(value);
+      const props = Object.getOwnPropertyDescriptors(value);
+      if (Array.isArray(value)) {
+        if (value.length > 256 || Reflect.ownKeys(value).length !== value.length + 1) return backupFail('capacity');
+        for (let n = 0; n < value.length; n++) {
+          const prop = props[n]; if (!prop || !('value' in prop)) return backupFail('schema'); visit(prop.value, depth + 1);
+        }
+      } else {
+        if (![Object.prototype, null].includes(Object.getPrototypeOf(value)) || Reflect.ownKeys(value).length > 32) return backupFail('schema');
+        for (const key of Reflect.ownKeys(value)) {
+          if (typeof key !== 'string' || !props[key] || !('value' in props[key]!)) return backupFail('schema');
+          units += key.length + 4; visit(props[key]!.value, depth + 1);
+        }
+      }
+      seen.delete(value);
+    } else return backupFail('schema');
+    if (units > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+  };
+  visit(input, 0);
+}
+export type BackupCipherEnvelope = Readonly<{ schema: 1; kind: string; namespace: string; genesis: string;
+  id: string; revision: number; ciphertextHex: string }>;
+export type BackupLedgerEnvelope = Readonly<{ schema: 1; namespace: string; genesis: string; revision: number; fence: string; ciphertextHex: string }>;
+export interface NativeSettlementBackupComponents {
+  readonly ltc: Readonly<{ namespace32: string; ledger: BackupLedgerEnvelope;
+    latch: Readonly<{ present: true; value: Readonly<{ schema: 1; fingerprint: string; namespace: string; genesis: string; state: 'Enrolled' }>; digest32: string }>;
+    addressBook: Readonly<{ present: true; value: Readonly<{ version: 1; usedReceiveHigh: number; receiveHigh: number; changeNext: number; changeUsedHigh: number }>; digest32: string }> }>;
+  readonly catalog: Readonly<{ namespace32: string; anchor: BackupCipherEnvelope; index: BackupCipherEnvelope; locators: readonly BackupCipherEnvelope[] }>;
+  readonly settlement: Readonly<{ namespace32: string; anchor: BackupCipherEnvelope; index: BackupCipherEnvelope; cases: readonly BackupCipherEnvelope[] }>;
+  readonly child: Readonly<{ namespace32: string;
+    fence: Readonly<{ present: true; value: Readonly<{ version: 1; token32: string; state: 'released' }> }>;
+    record: Readonly<{ present: true; ciphertextHex: string; digest32: string }> }>;
+}
+export interface NativeSettlementBackupMetadata {
+  readonly schema: 1; readonly tag: 'leader-settlement'; readonly session32: string; readonly graphDigest32: string;
+  readonly preparationDigest32: string; readonly capsuleDigest32: string; readonly checkpointDigest32: string;
+  readonly checkpointRevision: string; readonly unsignedLockTxid: string; readonly fundingReady: false;
+  readonly fundingObserved: boolean; readonly watchAcknowledged: boolean;
+  readonly messageExpiresAt: Readonly<{ msg4: string; msg5: string }>;
+  readonly fundingValidUntil: string; readonly wowWatchAddress: string; readonly wowRestoreOrigin: string;
+  readonly effects: readonly Readonly<{ kind: string; digest32: string; attempts: number; state: string }>[];
+}
+export interface NativeSettlementBackupBundle {
+  readonly schema: 1; readonly kind: 'ready-maker-backup'; readonly fingerprint: string;
+  readonly selected: Readonly<{ caseId: string; descriptorJson: string; descriptorDigest32: string; locatorId: string; protocolNamespace32: string }>;
+  readonly source: Readonly<{ sourceCommit40: string; nativeInputsDigest32: string; productWasmDigest32: string;
+    productGlueDigest32: string; walletWasmDigest32: string; algorithmId: typeof NATIVE_SETTLEMENT_BACKUP_ALGORITHM }>;
+  readonly nativeMetadata: NativeSettlementBackupMetadata;
+  readonly components: NativeSettlementBackupComponents;
+}
+export function backupMetadata(input: unknown): NativeSettlementBackupMetadata {
+  const value = object(input, ['schema', 'tag', 'session32', 'graphDigest32', 'preparationDigest32', 'capsuleDigest32',
+    'checkpointDigest32', 'checkpointRevision', 'unsignedLockTxid', 'fundingReady', 'fundingObserved', 'watchAcknowledged',
+    'messageExpiresAt', 'fundingValidUntil', 'wowWatchAddress', 'wowRestoreOrigin', 'effects']);
+  if (value.schema !== 1 || value.tag !== 'leader-settlement' || value.fundingReady !== false
+    || typeof value.fundingObserved !== 'boolean' || typeof value.watchAcknowledged !== 'boolean') return backupFail('metadata');
+  const expiry = object(value.messageExpiresAt, ['msg4', 'msg5']);
+  if (!Array.isArray(value.effects) || value.effects.length < 4 || value.effects.length > 5) return backupFail('effects');
+  const seen = new Set<string>();
+  const effects = value.effects.map(input => {
+    const row = object(input, ['kind', 'digest32', 'attempts', 'state']);
+    if (typeof row.kind !== 'string' || !['msg4', 'msg5', 'refund', 'refund-spend', 'wow-sweep'].includes(row.kind) || seen.has(row.kind)
+      || typeof row.state !== 'string' || !['prepared', 'intent', 'submitted', 'unknown', 'confirmed'].includes(row.state)) return backupFail('effects');
+    seen.add(row.kind); return Object.freeze({ kind: row.kind, digest32: digest(row.digest32), attempts: integer(row.attempts, 0, 0xffff_ffff), state: row.state });
+  });
+  if (['msg4', 'msg5', 'refund', 'refund-spend'].some(kind => !seen.has(kind))) return backupFail('effects');
+  const address = text(value.wowWatchAddress, 256); if (!/^[A-Za-z0-9]+$/.test(address)) return backupFail('metadata');
+  return Object.freeze({ schema: 1, tag: 'leader-settlement', session32: digest(value.session32), graphDigest32: digest(value.graphDigest32),
+    preparationDigest32: digest(value.preparationDigest32), capsuleDigest32: digest(value.capsuleDigest32), checkpointDigest32: digest(value.checkpointDigest32),
+    checkpointRevision: u64(value.checkpointRevision), unsignedLockTxid: digest(value.unsignedLockTxid), fundingReady: false,
+    fundingObserved: value.fundingObserved, watchAcknowledged: value.watchAcknowledged,
+    messageExpiresAt: Object.freeze({ msg4: u64(expiry.msg4), msg5: u64(expiry.msg5) }), fundingValidUntil: u64(value.fundingValidUntil),
+    wowWatchAddress: address, wowRestoreOrigin: u64(value.wowRestoreOrigin), effects: Object.freeze(effects) });
+}
+function cipherEnvelope(input: unknown, namespace: string, kinds: readonly string[], maximum: number): BackupCipherEnvelope {
+  const value = object(input, ['schema', 'kind', 'namespace', 'genesis', 'id', 'revision', 'ciphertextHex']);
+  if (value.schema !== 1 || value.namespace !== namespace || typeof value.kind !== 'string' || !kinds.includes(value.kind)) return backupFail('envelope');
+  const id = value.kind === 'anchor' || value.kind === 'index' ? value.kind : digest(value.id);
+  if (value.id !== id) return backupFail('envelope');
+  return Object.freeze({ schema: 1, kind: value.kind, namespace, genesis: digest(value.genesis), id,
+    revision: integer(value.revision, 1), ciphertextHex: ciphertext(value.ciphertextHex, maximum) });
+}
+function rows(input: unknown, namespace: string, kind: string, maximum: number): readonly BackupCipherEnvelope[] {
+  if (!Array.isArray(input) || input.length > 256) return backupFail('capacity');
+  let previous = '';
+  return Object.freeze(input.map(raw => { const row = cipherEnvelope(raw, namespace, [kind], maximum);
+    if (row.id <= previous) return backupFail('key_order'); previous = row.id; return row; }));
+}
+export function backupComponents(input: unknown, fingerprint: string): NativeSettlementBackupComponents {
+  prewalk(input);
+  const all = object(input, ['ltc', 'catalog', 'settlement', 'child']);
+  const ltc = object(all.ltc, ['namespace32', 'ledger', 'latch', 'addressBook']), ns = ltcLedgerNamespace(fingerprint);
+  if (ltc.namespace32 !== ns) return backupFail('wallet_identity');
+  const rawLedger = object(ltc.ledger, ['schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex']);
+  if (rawLedger.schema !== 1 || rawLedger.namespace !== ns) return backupFail('ledger');
+  const ledger: BackupLedgerEnvelope = Object.freeze({ schema: 1, namespace: ns, genesis: digest(rawLedger.genesis), revision: integer(rawLedger.revision, 0),
+    fence: digest(rawLedger.fence), ciphertextHex: ciphertext(rawLedger.ciphertextHex, 4 * 1024 * 1024 + 40) });
+  const marker = object(ltc.latch, ['present', 'value', 'digest32']), latch = object(marker.value, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
+  if (marker.present !== true || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== ns
+    || latch.genesis !== ledger.genesis || latch.state !== 'Enrolled' || hash(encoder.encode(canonicalJson(latch))) !== marker.digest32) return backupFail('latch');
+  const rawBook = object(ltc.addressBook, ['present', 'value', 'digest32']);
+  const book = object(rawBook.value, ['version', 'usedReceiveHigh', 'receiveHigh', 'changeNext', 'changeUsedHigh']);
+  const usedReceiveHigh = integer(book.usedReceiveHigh, -1, 0x7fff_ffff), receiveHigh = integer(book.receiveHigh, 0, 0x7fff_ffff);
+  const changeNext = integer(book.changeNext, 0, 0x7fff_ffff), changeUsedHigh = integer(book.changeUsedHigh, -1, 0x7fff_fffe);
+  if (rawBook.present !== true || book.version !== 1 || receiveHigh < usedReceiveHigh || changeNext < changeUsedHigh + 1
+    || hash(encoder.encode(canonicalJson(book))) !== rawBook.digest32) return backupFail('address_book');
+  const catalog = object(all.catalog, ['namespace32', 'anchor', 'index', 'locators']), cns = nativeRecoveryNamespace(fingerprint);
+  const settlement = object(all.settlement, ['namespace32', 'anchor', 'index', 'cases']), sns = settlementNamespace(fingerprint);
+  if (catalog.namespace32 !== cns || settlement.namespace32 !== sns) return backupFail('wallet_identity');
+  const child = object(all.child, ['namespace32', 'fence', 'record']), fence = object(child.fence, ['present', 'value']);
+  const fv = object(fence.value, ['version', 'token32', 'state']), record = object(child.record, ['present', 'ciphertextHex', 'digest32']);
+  const wire = ciphertext(record.ciphertextHex, 2 * 1024 * 1024);
+  if (fence.present !== true || record.present !== true || fv.version !== 1 || fv.state !== 'released' || !/[1-9a-f]/.test(digest(fv.token32))
+    || hash(hexToBytes(wire)) !== record.digest32) return backupFail('released_child');
+  return Object.freeze({ ltc: Object.freeze({ namespace32: ns, ledger,
+    latch: Object.freeze({ present: true, value: Object.freeze(latch) as NativeSettlementBackupComponents['ltc']['latch']['value'], digest32: digest(marker.digest32) }),
+    addressBook: Object.freeze({ present: true, value: Object.freeze({ version: 1, usedReceiveHigh, receiveHigh, changeNext, changeUsedHigh }), digest32: digest(rawBook.digest32) }) }),
+    catalog: Object.freeze({ namespace32: cns, anchor: cipherEnvelope(catalog.anchor, cns, ['anchor'], 128 * 1024 + 40),
+      index: cipherEnvelope(catalog.index, cns, ['index'], 128 * 1024 + 40), locators: rows(catalog.locators, cns, 'locator', 256 * 1024 + 40) }),
+    settlement: Object.freeze({ namespace32: sns, anchor: cipherEnvelope(settlement.anchor, sns, ['anchor'], MAX_SETTLEMENT_RECORD + 40),
+      index: cipherEnvelope(settlement.index, sns, ['index'], MAX_SETTLEMENT_RECORD + 40), cases: rows(settlement.cases, sns, 'case', MAX_SETTLEMENT_RECORD + 40) }),
+    child: Object.freeze({ namespace32: digest(child.namespace32), fence: Object.freeze({ present: true, value: Object.freeze({ version: 1, token32: digest(fv.token32), state: 'released' }) }),
+      record: Object.freeze({ present: true, ciphertextHex: wire, digest32: digest(record.digest32) }) }) });
+}
+/** Both complete component identities must agree, including ciphertext and lease fences. No rollback claim. */
+export function assertBackupComponentsUnchanged(first: NativeSettlementBackupComponents, second: NativeSettlementBackupComponents, fingerprint: string): void {
+  const a = backupComponents(first, fingerprint), b = backupComponents(second, fingerprint);
+  if (canonicalJson(a) !== canonicalJson(b)) return backupFail('changed_between_passes');
+}
+export function validateNativeSettlementBackupBundle(input: unknown): NativeSettlementBackupBundle {
+  prewalk(input);
+  const value = object(input, ['schema', 'kind', 'fingerprint', 'selected', 'source', 'nativeMetadata', 'components']);
+  if (value.schema !== 1 || value.kind !== 'ready-maker-backup') return backupFail('schema');
+  const fingerprint = digest(value.fingerprint), selected = object(value.selected, ['caseId', 'descriptorJson', 'descriptorDigest32', 'locatorId', 'protocolNamespace32']);
+  const descriptorJson = text(selected.descriptorJson, 384 * 1024), descriptor = validateSettlementDescriptor(descriptorJson);
+  const recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const original = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string };
+  const expectedWalletScope = hash(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(fingerprint), new Uint8Array([1])));
+  if (recovery.session.walletScope32 !== expectedWalletScope || descriptor.backendIdentity32 !== original.backendIdentity32
+    || descriptor.session32 !== recovery.session32 || descriptor.graphDigest32 !== recovery.graphDigest32
+    || descriptor.reservationOperation32 !== recovery.reservation.operationId || descriptor.planDigest32 !== recovery.reservation.planDigest
+    || descriptor.authorityHistory32 !== recovery.reservation.authorityHistory) return backupFail('association');
+
+  const source = object(value.source, ['sourceCommit40', 'nativeInputsDigest32', 'productWasmDigest32', 'productGlueDigest32', 'walletWasmDigest32', 'algorithmId']);
+  if (typeof source.sourceCommit40 !== 'string' || !/^[0-9a-f]{40}$/.test(source.sourceCommit40) || source.algorithmId !== NATIVE_SETTLEMENT_BACKUP_ALGORITHM)
+    return backupFail('source');
+  const metadata = backupMetadata(value.nativeMetadata), components = backupComponents(value.components, fingerprint);
+  const caseId = settlementCaseId(components.settlement.namespace32, descriptorJson);
+  if (selected.caseId !== caseId || selected.descriptorDigest32 !== hash(encoder.encode(descriptorJson))
+    || selected.locatorId !== descriptor.readyLocatorId || selected.locatorId !== nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)
+    || selected.protocolNamespace32 !== recovery.protocolNamespace32 || components.child.namespace32 !== recovery.protocolNamespace32
+    || metadata.session32 !== descriptor.session32 || metadata.graphDigest32 !== descriptor.graphDigest32
+    || metadata.unsignedLockTxid !== descriptor.unsignedLockTxid || metadata.fundingValidUntil !== JSON.parse(descriptor.policyJson).fundingValidUntil
+    || metadata.wowRestoreOrigin !== JSON.parse(descriptor.policyJson).wowRestoreOrigin
+    || components.catalog.locators.length !== 1 || components.catalog.locators[0]!.id !== selected.locatorId
+    || components.settlement.cases.length !== 1 || components.settlement.cases[0]!.id !== caseId) return backupFail('association');
+  return Object.freeze({ schema: 1, kind: 'ready-maker-backup', fingerprint, selected: Object.freeze({ caseId, descriptorJson,
+    descriptorDigest32: digest(selected.descriptorDigest32), locatorId: digest(selected.locatorId), protocolNamespace32: recovery.protocolNamespace32 }),
+    source: Object.freeze({ sourceCommit40: source.sourceCommit40, nativeInputsDigest32: digest(source.nativeInputsDigest32),
+      productWasmDigest32: digest(source.productWasmDigest32), productGlueDigest32: digest(source.productGlueDigest32),
+      walletWasmDigest32: digest(source.walletWasmDigest32), algorithmId: NATIVE_SETTLEMENT_BACKUP_ALGORITHM }), nativeMetadata: metadata, components });
+}
+export function serializeBackupEnvelope(value: NativeRecoveryEnvelope | SettlementEnvelope): BackupCipherEnvelope {
+  return Object.freeze({ schema: 1, kind: value.kind, namespace: value.namespace, genesis: value.genesis,
+    id: value.id, revision: value.revision, ciphertextHex: bytesToHex(value.ciphertext) });
+}
+function recoveryEnvelope(value: BackupCipherEnvelope): NativeRecoveryEnvelope {
+  const { ciphertextHex, ...header } = value; return validateRecoveryEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, value.namespace);
+}
+function settlementEnvelope(value: BackupCipherEnvelope): SettlementEnvelope {
+  const { ciphertextHex, ...header } = value; return validateSettlementEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, value.namespace);
+}
+/** Fixed codec consumers authenticate ciphertext; this still does not validate native effects or mint a backup admission. */
+export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBundle, ledgerCodec: WalletLtcLedgerCodec,
+  catalogCodec: NativeRecoveryCatalogCodec, settlementCodec: SettlementCodec): void {
+  const c = bundle.components, descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
+  const ledgerValue = c.ltc.ledger, { ciphertextHex, ...ledgerHeader } = ledgerValue;
+  const ledger: WalletLtcLedgerEnvelope = validateLtcLedgerEnvelope({ ...ledgerHeader, ciphertext: hexToBytes(ciphertextHex) }, c.ltc.namespace32);
+  const state = ledgerCodec.open(ledger);
+  assertNativeBackupReservation(state, descriptor);
+  const ca = catalogCodec.open(recoveryEnvelope(c.catalog.anchor)), ci = catalogCodec.open(recoveryEnvelope(c.catalog.index));
+  if (ca.kind !== 'anchor' || ci.kind !== 'index' || ca.fingerprint !== bundle.fingerprint || ca.genesis !== ci.genesis
+    || ci.entries.length !== c.catalog.locators.length) return backupFail('catalog_index');
+  for (let n = 0; n < c.catalog.locators.length; n++) {
+    const envelope = recoveryEnvelope(c.catalog.locators[n]!), locator = catalogCodec.open(envelope), entry = ci.entries[n]!;
+    if (locator.kind !== 'locator' || locator.phase !== 'Ready' || !locator.prepared || locator.genesis !== ca.genesis
+      || locator.id !== entry.id || locator.revision !== entry.revision || locator.descriptorDigest32 !== entry.descriptorDigest32
+      || nativeRecoveryEnvelopeDigest(envelope) !== entry.envelopeDigest32 || locator.descriptor !== descriptor.recoveryDescriptorJson
+      || locator.prepared.checkpointDigest32 !== descriptor.sourceV5Digest32 || locator.prepared.preparedDigest32 !== descriptor.readyPreparedDigest32
+      || hash(encoder.encode(JSON.stringify(locator.prepared))) !== descriptor.readyAcknowledgementDigest32) return backupFail('catalog_association');
+  }
+  const sa = settlementCodec.open(settlementEnvelope(c.settlement.anchor)), si = settlementCodec.open(settlementEnvelope(c.settlement.index));
+  if (sa.kind !== 'anchor' || si.kind !== 'index' || sa.fingerprint !== bundle.fingerprint || sa.genesis !== si.genesis
+    || si.entries.length !== c.settlement.cases.length) return backupFail('settlement_index');
+  for (let n = 0; n < c.settlement.cases.length; n++) {
+    const envelope = settlementEnvelope(c.settlement.cases[n]!), value = settlementCodec.open(envelope), entry = si.entries[n]!;
+    if (value.kind !== 'case' || value.phase !== 'Ready' || !value.capsule || value.genesis !== sa.genesis
+      || value.id !== entry.id || envelope.ciphertext.length !== entry.byteLength || settlementEnvelopeDigest(envelope) !== entry.envelopeDigest32
+      || value.descriptor !== bundle.selected.descriptorJson || value.capsule.digest32 !== bundle.nativeMetadata.checkpointDigest32)
+      return backupFail('settlement_association');
+  }
+  // Core binds opaque child bytes to the retained original V6 readback. Later historical opening validates
+  // capsule/effects; it does not independently authenticate the unused released child.
+}
+export interface NativeSettlementBackupHeader {
+  readonly schema: 1; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_SETTLEMENT_BACKUP_PURPOSE;
+  readonly network: 'mainnet'; readonly direction: 'ltc-for-wow'; readonly role: 'leader'; readonly fingerprint: string;
+  readonly encryptedKeystoreJson: string; readonly encryptedKeystoreDigest32: string; readonly ciphertextBytes: number;
+}
+export function backupEncryptedKeystore(input: unknown): string {
+  const value = object(input, ['version', 'encryptedMnemonic', 'salt', 'iterations', 'fingerprint', 'createdAt']);
+  if (value.version !== 1 || typeof value.encryptedMnemonic !== 'string' || value.encryptedMnemonic.length < 80
+    || value.encryptedMnemonic.length > 4096 || !/^(?:[0-9a-f]{2})+$/.test(value.encryptedMnemonic)
+    || typeof value.salt !== 'string' || !/^[0-9a-f]{32}$/.test(value.salt)) return backupFail('encrypted_keystore');
+  integer(value.iterations, 1, 0xffff_ffff); integer(value.createdAt); digest(value.fingerprint);
+  return canonicalJson(value);
+}
+export function backupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number): NativeSettlementBackupHeader {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text(encryptedKeystoreJson, 8192)); } catch { return backupFail('encrypted_keystore'); }
+  if (backupEncryptedKeystore(parsed) !== encryptedKeystoreJson || (parsed as { fingerprint: unknown }).fingerprint !== fingerprint)
+    return backupFail('encrypted_keystore');
+  return Object.freeze({ schema: 1, kdfVersion: 1, purpose: NATIVE_SETTLEMENT_BACKUP_PURPOSE, network: 'mainnet', direction: 'ltc-for-wow', role: 'leader',
+    fingerprint: digest(fingerprint), encryptedKeystoreJson, encryptedKeystoreDigest32: hash(encoder.encode(encryptedKeystoreJson)),
+    ciphertextBytes: integer(ciphertextBytes, 40, MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) });
+}
+export function backupAad(header: NativeSettlementBackupHeader): Uint8Array {
+  return encoder.encode(canonicalJson(header));
+}
+export function encodeNativeBackup(header: NativeSettlementBackupHeader, ciphertext: Uint8Array): Uint8Array {
+  const aad = backupAad(header), size = MAGIC.length + 4 + aad.length + ciphertext.length;
+  if (ciphertext.length !== header.ciphertextBytes || size > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+  const length = new Uint8Array(4); new DataView(length.buffer).setUint32(0, aad.length, false);
+  return concatBytes(MAGIC, length, aad, ciphertext);
+}
+export function decodeNativeBackup(input: unknown): Readonly<{ header: NativeSettlementBackupHeader; ciphertext: Uint8Array }> {
+  if (!(input instanceof Uint8Array) || input.byteLength < MAGIC.length + 4 + 40 || input.byteLength > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)
+    return backupFail('capacity');
+  const bytes = new Uint8Array(input);
+  if (!MAGIC.every((byte, n) => byte === bytes[n])) return backupFail('encoding');
+  const length = new DataView(bytes.buffer, bytes.byteOffset + MAGIC.length, 4).getUint32(0, false), start = MAGIC.length + 4;
+  if (length < 1 || length > 12 * 1024 || start + length + 40 > bytes.length) return backupFail('encoding');
+  let raw: unknown, headerText: string;
+  try { headerText = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, start + length)); raw = JSON.parse(headerText); }
+  catch { return backupFail('encoding'); }
+  const value = object(raw, ['schema', 'kdfVersion', 'purpose', 'network', 'direction', 'role', 'fingerprint', 'encryptedKeystoreJson', 'encryptedKeystoreDigest32', 'ciphertextBytes']);
+  const header = backupHeader(digest(value.fingerprint), text(value.encryptedKeystoreJson, 8192), integer(value.ciphertextBytes, 40));
+  if (headerText !== canonicalJson(header) || header.ciphertextBytes !== bytes.length - start - length) return backupFail('header');
+  return Object.freeze({ header, ciphertext: bytes.slice(start + length) });
+}
+export function encodeBackupBody(input: unknown): Uint8Array {
+  const bundle = validateNativeSettlementBackupBundle(input), text = canonicalJson(bundle);
+  if (text.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+  const bytes = encoder.encode(text); if (bytes.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity'); return bytes;
+}
+export function decodeBackupBody(input: Uint8Array): NativeSettlementBackupBundle {
+  if (input.length > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
+  let value: unknown, text: string;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(input); value = JSON.parse(text); }
+  catch { return backupFail('encoding'); }
+  const bundle = validateNativeSettlementBackupBundle(value);
+  if (canonicalJson(bundle) !== text) return backupFail('encoding'); return bundle;
+}

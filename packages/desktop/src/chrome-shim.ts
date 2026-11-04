@@ -47,6 +47,7 @@
  *    button does nothing in desktop (single-window app).
  */
 
+import { capturedChromeLocalStorageMatches, type PlatformStorage } from '@smirk/core/internal/captured-storage';
 import { load, Store } from '@tauri-apps/plugin-store';
 
 const STORE_FILENAME = 'smirk-storage.json';
@@ -94,6 +95,15 @@ type ChromeOnChangedListener = (
 
 const onChangedListeners = new Set<ChromeOnChangedListener>();
 
+const stableOnChanged = Object.freeze({
+  addListener(listener:ChromeOnChangedListener) {onChangedListeners.add(listener);},
+  removeListener(listener:ChromeOnChangedListener) {onChangedListeners.delete(listener);},
+});
+/** Only the shim's actual captured local area and event bus are admitted. */
+export function assertNativeFirstLeaderStorage(storage:PlatformStorage):void {
+  if(!capturedChromeLocalStorageMatches(storage,localApi,stableOnChanged))throw new Error('Desktop enrollment requires the actual persistent storage adapter.');
+}
+
 function emitChange(
   area: 'local' | 'session',
   changes: Record<string, ChromeStorageChange>,
@@ -111,37 +121,26 @@ function emitChange(
 // chrome.storage.local: backed by Tauri's filesystem store.
 // ============================================================================
 
+/** Chrome get semantics preserve a present null instead of substituting a default. */
+export async function readChromeStoreValues(
+  store: Pick<Store, 'has' | 'get' | 'entries'>,
+  keys?: string | string[] | Record<string, unknown> | null,
+): Promise<Record<string, unknown>> {
+  if (keys === null || keys === undefined) return Object.fromEntries(await store.entries());
+  const entries: [string, unknown][] = [];
+  const names = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+  for (const key of names) {
+    const present = await store.has(key);
+    if (typeof present !== 'boolean') throw new Error('Persistent storage presence is invalid.');
+    if (present) entries.push([key, await store.get(key)]);
+    else if (typeof keys === 'object' && !Array.isArray(keys)) entries.push([key, keys[key]]);
+  }
+  return Object.fromEntries(entries);
+}
+
 const localApi = {
-  async get<T extends string | string[] | Record<string, unknown> | null | undefined>(
-    keys?: T,
-  ): Promise<Record<string, unknown>> {
-    const store = await getStore();
-    const out: Record<string, unknown> = {};
-    if (keys === null || keys === undefined) {
-      // Return everything.
-      const entries = await store.entries();
-      for (const [k, v] of entries) out[k] = v;
-      return out;
-    }
-    if (typeof keys === 'string') {
-      const v = await store.get(keys);
-      if (v !== undefined && v !== null) out[keys] = v;
-      return out;
-    }
-    if (Array.isArray(keys)) {
-      for (const k of keys) {
-        const v = await store.get(k);
-        if (v !== undefined && v !== null) out[k] = v;
-      }
-      return out;
-    }
-    // Object form: default values per key. chrome returns the stored
-    // value if present, otherwise the default.
-    for (const k of Object.keys(keys)) {
-      const v = await store.get(k);
-      out[k] = v !== undefined && v !== null ? v : (keys as Record<string, unknown>)[k];
-    }
-    return out;
+  async get<T extends string | string[] | Record<string, unknown> | null | undefined>(keys?: T): Promise<Record<string, unknown>> {
+    return readChromeStoreValues(await getStore(), keys);
   },
 
   async set(items: Record<string, unknown>): Promise<void> {
@@ -302,14 +301,7 @@ export function installChromeShim(): void {
     storage: {
       local: localApi,
       session: sessionApi,
-      onChanged: {
-        addListener(listener: ChromeOnChangedListener) {
-          onChangedListeners.add(listener);
-        },
-        removeListener(listener: ChromeOnChangedListener) {
-          onChangedListeners.delete(listener);
-        },
-      },
+      onChanged: stableOnChanged,
     },
     windows: {
       async create(_options: unknown): Promise<void> {
