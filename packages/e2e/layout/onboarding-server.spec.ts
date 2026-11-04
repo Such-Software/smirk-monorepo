@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
-import { build } from 'esbuild';
+import { build, type Metafile } from 'esbuild';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -7,6 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const outDir = join(here, '..', 'test-results', 'onboarding-server-harness');
 const pageFile = join(outDir, 'index.html');
+const root = join(here, '../../..');
+let bundleGraph: Metafile;
 const DEFAULT = 'https://api.smirk.cash/api/v1';
 const COMMUNITY = 'https://api.moon.vote/api/v1';
 const caps = {
@@ -16,13 +19,24 @@ const caps = {
 
 test.beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
-  await build({
+  const bundle = await build({
     entryPoints: [join(here, 'onboarding-server-harness.tsx')], bundle: true,
     format: 'iife', platform: 'browser', target: 'es2020', jsx: 'automatic', jsxImportSource: 'preact',
-    outfile: join(outDir, 'harness.js'), logLevel: 'silent',
+    outfile: join(outDir, 'harness.js'), logLevel: 'silent', metafile: true,
+    plugins: [closedPrivateNativeModule(root)],
   });
+  bundleGraph = bundle.metafile!;
   writeFileSync(join(outDir, 'popup.css'), readFileSync(join(here, '../../extension/src/popup/styles.css')));
   writeFileSync(pageFile, '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="popup.css"></head><body><div id="root" style="height:100%;overflow:auto"></div><script src="harness.js"></script></body></html>');
+});
+
+test('onboarding bundle keeps native product admission closed without unresolved private imports', () => {
+  const inputs = Object.keys(bundleGraph.inputs);
+  expect(inputs.some(path => path.endsWith('/native-swap-product-loader.ts'))).toBe(true);
+  expect(inputs.some(path => path.endsWith(':native-product-disabled'))).toBe(true);
+  expect(inputs.some(path => path.endsWith('/core/dist/index.js'))).toBe(true);
+  for (const output of Object.values(bundleGraph.outputs))
+    expect(output.imports.filter(entry => entry.path.startsWith('@smirk/internal/'))).toEqual([]);
 });
 
 async function open(page: Page, query = '') {

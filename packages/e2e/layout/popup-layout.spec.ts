@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -32,7 +33,7 @@ const HEADER_CONTROLS = ['Switch identity', 'Open in a browser tab', 'Open in it
 
 test.beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
-  await build({
+  const bundle = await build({
     entryPoints: [join(here, 'harness.tsx')],
     bundle: true,
     // A classic script: browsers refuse module scripts from file:// (origin null).
@@ -43,7 +44,14 @@ test.beforeAll(async () => {
     jsxImportSource: 'preact',
     outfile: join(outDir, 'harness.js'),
     logLevel: 'silent',
+    metafile: true,
+    plugins: [closedPrivateNativeModule(join(here, '../../..'))],
   });
+  const inputs = Object.keys(bundle.metafile!.inputs);
+  expect(inputs.some(path => path.endsWith('/native-swap-product-loader.ts'))).toBe(true);
+  expect(inputs.some(path => path.endsWith(':native-product-disabled'))).toBe(true);
+  for (const output of Object.values(bundle.metafile!.outputs))
+    expect(output.imports.filter(entry => entry.path.startsWith('@smirk/internal/'))).toEqual([]);
   const css = readFileSync(join(here, '..', '..', 'extension', 'src', 'popup', 'styles.css'), 'utf8');
   writeFileSync(join(outDir, 'popup.css'), css);
   writeFileSync(
