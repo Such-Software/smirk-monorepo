@@ -555,9 +555,11 @@ test('paying premium from the wallet keeps a Send draft when the replace is decl
   assert.deepEqual((await declined.store.load()).wizards[SEND_WIZARD_ID], LTC_DRAFT);
 
   const grin = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, GRIN_EXCHANGE, 'feed');
+  const grinWrites = grin.storage.history.length;
   const refused = await openPremiumPaymentInSend(grin.store, PREMIUM_BTC, () => true);
   await settle();
   assert.equal(refused.opened, false);
   assert.ok(refused.refusal, 'a refused handoff says why');
-  assert.deepEqual((await grin.store.load()).wizards[SEND_WIZARD_ID], GRIN_EXCHANGE);
+  await assertRetainedGrinExchange(grin.storage, await grin.store.load());
+  assert.equal(grin.storage.history.length, grinWrites, 'a refused premium handoff writes nothing');
 });
