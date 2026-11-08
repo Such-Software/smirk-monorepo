@@ -1,3 +1,4 @@
+import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
 import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
@@ -8,7 +9,7 @@ import type { FirstOriginalLeaderAdmission } from '../../internal/first-original
 import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
-import { assertLtcBackupInventoryUnfunded, claimLtcFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
+import { historicalSettlementFunding, assertLtcBackupInventoryUnfunded, claimLtcFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM, type NativeSettlementBackupBundle, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
@@ -26,7 +27,7 @@ import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant }
 import { SettlementStore } from './settlement-store';
 import { SettlementRuntime } from './settlement-runtime';
 import { readSettlementLtcEvidence as transportLtc, registerSettlementWowWatch as transportWatch,
-  readSettlementWowEvidence as transportWow, sampleSettlementWowRingIndices, dispatchSettlementWire, broadcastSettlementLtc, broadcastSettlementWow,
+  readSettlementWowEvidence as transportWow, readSettlementWowSweepEvidence as transportWowSweep, sampleSettlementWowRingIndices, settlementWowEvidenceFailure, dispatchSettlementWire, broadcastSettlementLtc, broadcastSettlementWow,
   type SettlementTransportScope, type LtcEvidenceRequest, type SettlementDispatchKind,
 } from './settlement-transport';
 import { MAX_SETTLEMENT_CAPSULE, settlementDigest, settlementHash, settlementObject, validateSettlementDescriptor, validateSettlementPolicy, type SettlementDescriptor } from './settlement-record';
@@ -1016,6 +1017,11 @@ export async function observeSettlementLtc(host: NativeSettlementHost, grant: Se
   const response = await transportLtc(scope, request as LtcEvidenceRequest); scope.assertCurrent();
   if (response.error || !response.data) throw refused();
   const text=JSON.stringify(response.data),consent=settlementGrant(host,grant,['register-wow-watch','fund-lock','publish-msg4','release-msg5','observe-claim','prepare-wow-sweep','publish-refund','publish-refund-spend']);
+  if(consent.action==='release-msg5'&&historicalRecipientHosts.has(consent.state)){
+    const captured=request as LtcEvidenceRequest;
+    if(captured.lock_txid!==consent.state.descriptor.unsignedLockTxid)throw refused();
+    historicalClaimRequests.set(consent.state,Object.freeze({request:Object.freeze({...captured}),source32:response.data.source_id}));
+  }
   if(consent.action==='register-wow-watch'||consent.action==='fund-lock'){
     const state=consent.state;state.ltcPreflightDigest32=settlementDigest(new TextEncoder().encode(text));
     state.ltcPreflightCurrent=freshSettlementReceipt(state,30n);
@@ -1023,20 +1029,27 @@ export async function observeSettlementLtc(host: NativeSettlementHost, grant: Se
   }
   return text;
 }
+// The native bridge flattens storage errors. Retain the caught transport category privately for its owning action.
+const settlementWowDiagnostics = new WeakMap<NativeSettlementHost, WowEvidenceDiagnostic>();
+export function clearSettlementWowDiagnostic(host: NativeSettlementHost): void {
+  if (!settlementHosts.has(host)) throw refused(); settlementWowDiagnostics.delete(host);
+}
+export function takeSettlementWowDiagnostic(host: NativeSettlementHost): WowEvidenceDiagnostic | undefined {
+  const value = settlementWowDiagnostics.get(host); settlementWowDiagnostics.delete(host); return value;
+}
 /** Ring sampling uses the selected operator's existing weighted sampler only before durable native preparation. */
 export async function readSettlementWowEvidence(host: NativeSettlementHost, grant: SettlementActionGrant,
   transaction: string, realIndex: string | null, priorHeight: string | null): Promise<string> {
   settlementHash(transaction);
   const scope = settlementTransport(host, grant, realIndex === null ? ['observe-wow', 'release-msg5'] : ['prepare-wow-sweep']);
-  let ring: number[] | undefined;
   if(priorHeight!==null&&(typeof priorHeight!=='string'||!/^[1-9][0-9]{0,15}$/.test(priorHeight)||!Number.isSafeInteger(Number(priorHeight))))throw refused();
-  if (realIndex !== null) {
-    if (typeof realIndex !== 'string' || !/^(0|[1-9][0-9]{0,15})$/.test(realIndex) || !Number.isSafeInteger(Number(realIndex))) throw refused();
-    const sampled = await sampleSettlementWowRingIndices(scope, Number(realIndex)); scope.assertCurrent();
-    if (sampled.error || !sampled.data) throw refused(); ring = sampled.data.ring_indices;
+  const request={ transaction, ...(priorHeight===null?{}:{prior_tip_height:Number(priorHeight)}) };
+  if(realIndex!==null&&(typeof realIndex!=='string'||!/^(0|[1-9][0-9]{0,15})$/.test(realIndex)||!Number.isSafeInteger(Number(realIndex))))throw refused();
+  const response=realIndex===null?await transportWow(scope,request):await transportWowSweep(scope,request,Number(realIndex));scope.assertCurrent();
+  if (response.error || !response.data) {
+    settlementWowDiagnostics.set(host, settlementWowEvidenceFailure(response) ?? 'wow-evidence-schema'); throw refused();
   }
-  const response = await transportWow(scope, { transaction, ...(priorHeight===null?{}:{prior_tip_height:Number(priorHeight)}), ...(ring ? { ring_indices: ring } : {}) }); scope.assertCurrent();
-  if (response.error || !response.data) throw refused(); return JSON.stringify(response.data);
+  return JSON.stringify(response.data);
 }
 export async function dispatchSettlementEffect(host: NativeSettlementHost, grant: SettlementActionGrant, kind: string,
   wire: Uint8Array, localId: string) {
@@ -1046,7 +1059,156 @@ export async function dispatchSettlementEffect(host: NativeSettlementHost, grant
   const state = settlementOwner(host), selected = kind as SettlementDispatchKind;
   const scope = settlementTransport(host, grant, [actions[selected]]);
   await refreshSettlementTransportNative(scope);scope.assertCurrent();
-  return dispatchSettlementWire(scope, selected, wire, localId, state.relayUrls);
+  const signed=selected==='wow-sweep'&&historicalRecipientHosts.has(state)?Object.freeze({transaction32:settlementHash(localId),wireDigest32:settlementDigest(wire)}):undefined;
+  if(signed){const previous=historicalSweepAttempts.get(state)??historicalSweepDispatches.get(state);
+    if(previous&&(previous.transaction32!==signed.transaction32||previous.wireDigest32!==signed.wireDigest32))throw refused();
+    historicalSweepAttempts.set(state,signed);}
+  const result=await dispatchSettlementWire(scope, selected, wire, localId, state.relayUrls);scope.assertCurrent();
+  if(signed&&result.outcome==='submitted')historicalSweepDispatches.set(state,signed);
+  return result;
+}
+
+const historicalSweepDispatches=new WeakMap<SettlementHostState,Readonly<{transaction32:string;wireDigest32:string}>>();
+/** An opaque recipient-proof association, never initial funding or retry authority. */
+export interface NativeHistoricalRecipientBinding { readonly type:'native-historical-recipient' }
+interface HistoricalRecipientFacts {
+  readonly state:SettlementHostState;readonly funding:ReturnType<typeof historicalSettlementFunding>;
+  readonly principalAtoms:string;readonly destination:string;readonly maxFeeAtoms:string;
+  readonly descriptorDigest32:string;readonly openedCheckpointDigest32:string;
+  readonly claimRequest:(()=>Readonly<{metadata:string;request:string}>)|undefined;
+  readonly sweepIdentity:(()=>Readonly<{metadata:string;identity:string}>)|undefined;
+}
+const historicalRecipients=new WeakMap<NativeHistoricalRecipientBinding,HistoricalRecipientFacts>();
+const historicalRecipientHosts=new WeakMap<SettlementHostState,NativeHistoricalRecipientBinding>();
+const historicalClaimRequests=new WeakMap<SettlementHostState,Readonly<{request:Readonly<LtcEvidenceRequest>;source32:string}>>();
+const historicalSweepAttempts=new WeakMap<SettlementHostState,Readonly<{transaction32:string;wireDigest32:string}>>();
+function historicalRecipientMetadata(state:SettlementHostState,text:string) {
+  if(typeof text!=='string'||text.length>64*1024)throw refused();
+  const metadata=backupMetadata(JSON.parse(text));
+  if(!metadata.fundingObserved||!metadata.watchAcknowledged||metadata.session32!==state.descriptor.session32
+    ||metadata.graphDigest32!==state.descriptor.graphDigest32||metadata.unsignedLockTxid!==state.descriptor.unsignedLockTxid
+    ||metadata.checkpointDigest32!==state.readback||state.readback!==state.committed
+    ||metadata.checkpointRevision!==String(state.revision))throw refused();
+  return metadata;
+}
+/** Internal trusted-owner boundary, not an independent attestation of caller-supplied callbacks.
+ * The extension owner captures its genuine native actor after authenticated opening.
+ * Core verifies durable envelope, descriptor and funding bindings; it cannot authenticate JS code.
+ * This observation binding never grants signing, funding, retry or reservation-release authority.
+ */
+export async function bindHistoricalLeaderRecipient(host:NativeSettlementHost,nativeMetadata:string,claimRequest?:()=>Readonly<{metadata:string;request:string}>,sweepIdentity?:()=>Readonly<{metadata:string;identity:string}>):Promise<NativeHistoricalRecipientBinding> {
+  const state=settlementOwner(host);
+  if(state.original||historicalRecipientHosts.has(state))throw refused();
+  const metadata=historicalRecipientMetadata(state,nativeMetadata),descriptor=state.descriptor;
+  const checkpoint=state.readback,revision=state.revision;
+  const current=()=>{if(settlementOwner(host)!==state||state.readback!==checkpoint||state.committed!==checkpoint||state.revision!==revision)throw refused();};
+  const policy=validateSettlementPolicy(descriptor.policyJson),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const context=JSON.parse(recovery.publicContextJson),numbers=context?.maker?.numbers;
+  if(!Array.isArray(numbers)||numbers.length!==10||numbers.some(v=>!Number.isSafeInteger(v)||v<0)
+    ||numbers[1]!==3||numbers[2]!==9||numbers[3]<=0||numbers[4]<=0||policy.wowDestination!==state.wallet.addresses.wow)throw refused();
+  let snapshot:LtcBackupSnapshotSession|undefined,primary:unknown,failed=false,result:HistoricalRecipientFacts|undefined;
+  try{
+    snapshot=await WalletKeystore.ltcSpendGateFor(state.wallet).openBackupSnapshot(state.wallet);current();
+    const funding=historicalSettlementFunding(await snapshot.read(),descriptor);current();
+    if(funding.capsuleDigest32!==metadata.capsuleDigest32||funding.amountAtoms!==String(numbers[3]))throw refused();
+    const record=await state.store.readCase(state.id);current();
+    if(record.descriptor!==state.descriptorJson||record.phase!=='Ready'||record.revision!==revision||record.capsule?.digest32!==checkpoint)throw refused();
+    const again=historicalSettlementFunding(await snapshot.read(),descriptor);current();
+    if(canonicalJson(again)!==canonicalJson(funding))throw refused();
+    result=Object.freeze({state,funding,principalAtoms:String(numbers[4]),destination:policy.wowDestination,maxFeeAtoms:policy.wowMaxFee,
+      descriptorDigest32:settlementDigest(new TextEncoder().encode(state.descriptorJson)),openedCheckpointDigest32:checkpoint!,claimRequest,sweepIdentity});
+  }catch(error){failed=true;primary=error;}
+  try{await snapshot?.close();}catch(cleanup){throw new AggregateError([...(failed?[primary]:[]),cleanup],'Historical recipient snapshot retirement failed.');}
+  if(failed)throw primary;current();
+  const binding:NativeHistoricalRecipientBinding=Object.freeze({type:'native-historical-recipient'});
+  historicalRecipients.set(binding,result!);historicalRecipientHosts.set(state,binding);return binding;
+}
+/** Read-only identity of a genuine funded historical opening, before any continuation effect. */
+export function observeHistoricalLeaderFunding(binding:NativeHistoricalRecipientBinding,nativeMetadata:string) {
+ const saved=binding&&typeof binding==='object'?historicalRecipients.get(binding):undefined;if(!saved)throw refused();
+ const {state,funding}=saved;settlementOwnerFromState(state);
+ if(historicalRecipientHosts.get(state)!==binding||state.original)throw refused();
+ const metadata=historicalRecipientMetadata(state,nativeMetadata),recovery=validateRecoveryDescriptor(state.descriptor.recoveryDescriptorJson);
+ if(metadata.capsuleDigest32!==funding.capsuleDigest32)throw refused();
+ return Object.freeze({schema:1 as const,kind:'historical-native-funded-session' as const,settlementCaseId32:state.id,
+  descriptorDigest32:saved.descriptorDigest32,openedCheckpointDigest32:saved.openedCheckpointDigest32,checkpointDigest32:state.readback!,
+  session32:state.descriptor.session32,graphDigest32:state.descriptor.graphDigest32,sourceV5Digest32:state.descriptor.sourceV5Digest32,
+  backendIdentity32:state.descriptor.backendIdentity32,offerId28:recovery.session.offerId28,ownerDescriptorJson:recovery.ownerDescriptorJson,
+  ...funding,principalAtoms:saved.principalAtoms,maxFeeAtoms:saved.maxFeeAtoms,canFund:false as const,financialAuthority:false as const});
+}
+
+/** Read-only selected-source readiness. It never substitutes for native claim verification or grants preparation. */
+export async function observeHistoricalLeaderClaim(binding:NativeHistoricalRecipientBinding,nativeMetadata:string) {
+  const saved=binding&&typeof binding==='object'?historicalRecipients.get(binding):undefined;if(!saved)throw refused();
+  const {state,funding}=saved;settlementOwnerFromState(state);
+  if(historicalRecipientHosts.get(state)!==binding||state.original)throw refused();
+  const metadata=historicalRecipientMetadata(state,nativeMetadata);
+  if(metadata.capsuleDigest32!==funding.capsuleDigest32||!metadata.effects.some(e=>e.kind==='msg5'&&['submitted','confirmed'].includes(e.state)&&e.attempts>0))throw refused();
+  const checkpoint=state.readback,revision=state.revision,captured=historicalClaimRequests.get(state);
+  const current=()=>{settlementOwnerFromState(state);if(state.readback!==checkpoint||state.committed!==checkpoint||state.revision!==revision||historicalClaimRequests.get(state)!==captured)throw refused();};
+  let request=captured?.request;
+  const result=(status:'ready'|'waiting'|'unknown',cause:string,confirmations=0)=>Object.freeze({schema:1 as const,kind:'historical-native-ltc-claim-readiness' as const,status,cause,
+    session32:state.descriptor.session32,fundingTxid32:funding.fundingTxid32,claimTxid32:request?.claim_txid??null,confirmations,
+    nativeVerificationRequired:true as const,canFund:false as const,financialAuthority:false as const});
+  if(saved.claimRequest){
+    const native=saved.claimRequest();current();
+    historicalRecipientMetadata(state,native.metadata);
+    if(typeof native.request!=='string'||native.request.length>4096)throw refused();
+    const parsed=JSON.parse(native.request) as LtcEvidenceRequest;
+    if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||parsed.lock_txid!==funding.fundingTxid32)throw refused();
+    if(captured&&['lock_txid','lock_script_pubkey','refund_txid','refund_script_pubkey','claim_txid'].some(key=>parsed[key as keyof LtcEvidenceRequest]!==captured.request[key as keyof LtcEvidenceRequest]))throw refused();
+    request=Object.freeze({...parsed});
+  }
+  if(!request)return result('unknown','request-unavailable');
+  const scope:SettlementTransportScope={client:state.runtime.client,signal:state.runtime.signal,assertCurrent:current,trackTerminal:terminal=>state.runtime.trackTerminal(terminal)};
+  const response=await transportLtc(scope,request);current();
+  const record=await state.store.readCase(state.id);current();
+  if(record.phase!=='Ready'||record.descriptor!==state.descriptorJson||record.revision!==revision||record.capsule?.digest32!==checkpoint)throw refused();
+  if(response.error||!response.data)return result('unknown','evidence-unavailable');
+  const evidence=response.data;if(captured&&evidence.source_id!==captured.source32)throw refused();
+  if(!captured)historicalClaimRequests.set(state,Object.freeze({request,source32:evidence.source_id}));
+  const claim=evidence.claim;if(!claim)return result('waiting','claim-unobserved');
+  if(claim.transaction!==request.claim_txid||Transaction.fromRaw(hexToBytes(claim.raw),{allowUnknownInputs:true,allowUnknownOutputs:true}).id!==request.claim_txid)throw refused();
+  if(!claim.inclusion)return result('waiting','claim-unmined');
+  const height=BigInt(claim.inclusion.height),tip=BigInt(evidence.tip.height);
+  if(height<=0n||tip<height)return result('unknown','inclusion-unknown');
+  const count=tip-height+1n,confirmations=Number(count>BigInt(Number.MAX_SAFE_INTEGER)?BigInt(Number.MAX_SAFE_INTEGER):count);
+  return confirmations>=6?result('ready','claim-observed',confirmations):result('waiting','claim-confirmations',confirmations);
+}
+
+/** Rechecks the current authenticated capsule and returns only the native-dispatched signed sweep identity. */
+export async function observeHistoricalLeaderSweep(binding:NativeHistoricalRecipientBinding,nativeMetadata:string) {
+  const saved=binding&&typeof binding==='object'?historicalRecipients.get(binding):undefined;if(!saved)throw refused();
+  const {state,funding}=saved;settlementOwnerFromState(state);
+  if(historicalRecipientHosts.get(state)!==binding||state.original)throw refused();
+  const metadata=historicalRecipientMetadata(state,nativeMetadata),dispatched=historicalSweepDispatches.get(state);
+  const effect=metadata.effects.find(effect=>effect.kind==='wow-sweep');
+  if(metadata.capsuleDigest32!==funding.capsuleDigest32||!effect||!['submitted','confirmed'].includes(effect.state)||effect.attempts<=0)throw refused();
+  let signed=dispatched;
+  if(saved.sweepIdentity){
+    const native=saved.sweepIdentity();settlementOwnerFromState(state);
+    if(native.metadata!==nativeMetadata||typeof native.identity!=='string'||native.identity.length>4096)throw refused();
+    const retained=JSON.parse(native.identity);
+    if(!retained||retained.schema!==1||retained.kind!=='retained-wow-sweep'
+      ||retained.session32!==metadata.session32||retained.graphDigest32!==metadata.graphDigest32
+      ||retained.capsuleDigest32!==metadata.capsuleDigest32||retained.checkpointDigest32!==metadata.checkpointDigest32
+      ||retained.checkpointRevision!==metadata.checkpointRevision||retained.state!==effect.state||retained.attempts!==effect.attempts
+      ||retained.wireDigest32!==effect.digest32||typeof retained.transaction32!=='string'||!/^[0-9a-f]{64}$/.test(retained.transaction32)
+      ||/^0{64}$/.test(retained.transaction32))throw refused();
+    signed=Object.freeze({transaction32:retained.transaction32 as string,wireDigest32:retained.wireDigest32 as string});
+    if(dispatched&&(dispatched.transaction32!==signed.transaction32||dispatched.wireDigest32!==signed.wireDigest32))throw refused();
+  }
+  if(!signed||signed.wireDigest32!==effect.digest32)throw refused();
+  const checkpoint=state.readback,revision=state.revision;
+  const record=await state.store.readCase(state.id);settlementOwnerFromState(state);
+  if(state.readback!==checkpoint||state.committed!==checkpoint||state.revision!==revision||record.phase!=='Ready'||record.descriptor!==state.descriptorJson
+    ||record.revision!==revision||record.capsule?.digest32!==checkpoint)throw refused();
+  return Object.freeze({schema:1 as const,kind:'historical-native-wow-sweep' as const,settlementCaseId32:state.id,
+    descriptorDigest32:saved.descriptorDigest32,openedCheckpointDigest32:saved.openedCheckpointDigest32,
+    checkpointDigest32:checkpoint!,session32:state.descriptor.session32,graphDigest32:state.descriptor.graphDigest32,
+    sourceV5Digest32:state.descriptor.sourceV5Digest32,backendIdentity32:state.descriptor.backendIdentity32,
+    ...funding,...signed,destination:saved.destination,principalAtoms:saved.principalAtoms,maxFeeAtoms:saved.maxFeeAtoms,
+    canFund:false as const,financialAuthority:false as const});
 }
 
 /** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */

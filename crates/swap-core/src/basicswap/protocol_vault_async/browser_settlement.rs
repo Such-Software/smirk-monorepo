@@ -484,6 +484,26 @@ impl Actor {
         self.key.borrow_mut().take();
         self.funding_binding.borrow_mut().take();
     }
+    fn ltc_evidence_request(&self) -> native::Result<String> {
+        self.store.check_live()?;
+        if self.closed.get() || self.abort.borrow().is_some() {
+            return Err(native::Failure::Busy);
+        }
+        let request = self.record.borrow().as_ref()
+            .ok_or(native::Failure::NotInitialized)?.ltc_request()?;
+        self.store.check_live()?;
+        Ok(request)
+    }
+    fn retained_wow_sweep(&self) -> native::Result<String> {
+        self.store.check_live()?;
+        if self.closed.get() || self.abort.borrow().is_some() {
+            return Err(native::Failure::Busy);
+        }
+        let identity = self.record.borrow().as_ref()
+            .ok_or(native::Failure::NotInitialized)?.retained_sweep_identity(self.checkpoint.get())?;
+        self.store.check_live()?;
+        Ok(identity)
+    }
     fn metadata(&self) -> native::Result<String> {
         self.store.check_live()?;
         if self.closed.get() || self.abort.borrow().is_some() {
@@ -507,6 +527,16 @@ pub struct PlatformLeaderSettlement {
 impl PlatformLeaderSettlement {
     pub fn metadata(&self) -> std::result::Result<String, JsValue> {
         self.inner.metadata().map_err(leader_failure)
+    }
+    /// Read-only public chain request from the currently authenticated retained capsule.
+    #[wasm_bindgen(js_name=ltcEvidenceRequest)]
+    pub fn ltc_evidence_request(&self) -> std::result::Result<String, JsValue> {
+        self.inner.ltc_evidence_request().map_err(leader_failure)
+    }
+    /// Authenticated submitted transaction identity; never signed bytes or retry authority.
+    #[wasm_bindgen(js_name=retainedWowSweep)]
+    pub fn retained_wow_sweep(&self) -> std::result::Result<String, JsValue> {
+        self.inner.retained_wow_sweep().map_err(leader_failure)
     }
     #[cfg(feature = "browser-funded-leader-fixtures")]
     #[wasm_bindgen(js_name=fixtureWowEvidence)]

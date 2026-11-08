@@ -87,3 +87,20 @@ test('listener failures reject before qualification instead of emitting an unhan
  try{await listenSettlementLoopback(retained);const listen=failed.listen.bind(failed);failed.listen=()=>listen(retained.address().port,'127.0.0.1');await assert.rejects(listenSettlementLoopback(failed),error=>error.code==='EADDRINUSE');assert.throws(()=>settlementQualificationOrigin(failed));assert.equal(retained.listening,true);}
  finally{await new Promise(resolve=>retained.close(resolve));}
 });
+
+test('cold continuation effect guard spans asynchronous observations and restores IDB methods on refusal',async()=>{
+ const {createRequire}=await import('node:module'),ts=createRequire(import.meta.url)('typescript');
+ const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='withoutContinuationEffects');assert.ok(node);
+ const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ class Store {put(){}add(){}delete(){}clear(){}}
+ const original=Object.getOwnPropertyDescriptors(Store.prototype),store=new Store();
+ const guard=new Function('IDBObjectStore','walletSigns','check',compiled+';return withoutContinuationEffects;')(Store,0,(value,cause)=>{if(!value)throw Error(cause)});
+ assert.equal(await guard(async()=>{await Promise.resolve();return 'observed';}),'observed');
+ for(const method of ['put','add','delete','clear']){
+  await assert.rejects(guard(async()=>{await Promise.resolve();store[method]();}),/cold_funded_readonly_effect/);
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Store.prototype),original);
+ }
+ const primary=Error('inert read failure');await assert.rejects(guard(async()=>{await Promise.resolve();throw primary;}),error=>error===primary);
+ assert.deepEqual(Object.getOwnPropertyDescriptors(Store.prototype),original);
+});

@@ -76,6 +76,8 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     assertFundingWindow():string;
     previewExactFundingRetry():string;
     metadata():string;
+    ltcEvidenceRequest():string;
+    retainedWowSweep():string;
     previewAction(action:string,input32?:string):string;
     takeFundingBinding():object;
     registerWowWatch(capability:object):Promise<string>;

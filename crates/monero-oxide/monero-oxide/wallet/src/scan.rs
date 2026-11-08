@@ -11,6 +11,7 @@ use curve25519_dalek::constants::ED25519_BASEPOINT_POINT as ED25519_BASEPOINT_TA
 use monero_oxide::{
   ed25519::{Scalar, CompressedPoint, Point, Commitment},
   transaction::{Timelock, Pruned, Transaction},
+  ringct::RctType,
 };
 use monero_interface::ScannableBlock;
 use crate::{
@@ -219,8 +220,13 @@ impl InternalScanner {
             ))?,
           };
 
-          // Rebuild the commitment to verify it
-          if Some(&commitment.commit().compress()) != proofs.base.commitments.get(o) {
+          // Wownero type 8 serializes outPk as C/8. Other types retain full commitments.
+          let Some(mut actual) = proofs.base.commitments.get(o).copied() else { continue };
+          if proofs.rct_type == RctType::WowneroClsagBulletproofPlus {
+            let Some(point) = actual.decompress() else { continue };
+            actual = Point::from(point.into().mul_by_cofactor()).compress();
+          }
+          if commitment.commit().compress() != actual {
             continue;
           }
         }

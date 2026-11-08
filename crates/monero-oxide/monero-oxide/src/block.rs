@@ -234,3 +234,97 @@ impl Block {
       .ok_or_else(|| io::Error::other("block failed sanity checks"))
   }
 }
+
+/// A Wownero block, with the signed header introduced at hard fork 18.
+///
+/// Keep this explicit: Monero version numbers do not select Wownero serialization.
+/// The selected node authenticates the canonical chain; parsing does not verify PoW
+/// or the miner signature's consensus validity.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WowneroBlock {
+  /// Fields shared with Monero, including the miner transaction and transaction IDs.
+  pub block: Block,
+  /// Miner signature and little-endian vote, present exactly from hard fork 18.
+  pub miner_signature: Option<([u8; 64], u16)>,
+}
+
+impl WowneroBlock {
+  /// Construct a block with an explicit chain-specific header extension.
+  pub fn new(block: Block, miner_signature: Option<([u8; 64], u16)>) -> Option<Self> {
+    if (block.header.hardfork_version >= 18) != miner_signature.is_some() {
+      return None;
+    }
+    Some(Self { block, miner_signature })
+  }
+
+  fn write_header<W: Write>(&self, w: &mut W) -> io::Result<()> {
+    if (self.block.header.hardfork_version >= 18) != self.miner_signature.is_some() {
+      return Err(io::Error::other("Wownero header extension does not match hard fork"));
+    }
+    self.block.header.write(w)?;
+    if let Some((signature, vote)) = &self.miner_signature {
+      w.write_all(signature)?;
+      w.write_all(&vote.to_le_bytes())?;
+    }
+    Ok(())
+  }
+
+  /// Write the complete canonical Wownero block.
+  pub fn write<W: Write>(&self, w: &mut W) -> io::Result<()> {
+    self.write_header(w)?;
+    self.block.miner_transaction.write(w)?;
+    VarInt::write(&self.block.transactions.len(), w)?;
+    for transaction in &self.block.transactions {
+      w.write_all(transaction)?;
+    }
+    Ok(())
+  }
+
+  /// Serialize the complete block. Invalid manually modified headers are rejected.
+  pub fn serialize(&self) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    self.write(&mut bytes)?;
+    Ok(bytes)
+  }
+
+  /// Compute the canonical block ID, including the miner signature and vote.
+  ///
+  /// Wownero 5518c764c64cd187ad78b80b541e70b556ccbf22:
+  /// cryptonote_basic.h block_header and cryptonote_format_utils.cpp
+  /// get_block_hashing_blob/calculate_block_hash. The signature preimage which
+  /// zeros the signature is a different operation. Monero's historic block-ID
+  /// exception does not apply to Wownero.
+  pub fn hash(&self) -> io::Result<[u8; 32]> {
+    let mut hashable = vec![];
+    self.write_header(&mut hashable)?;
+    let mut transactions = Vec::with_capacity(self.block.transactions.len() + 1);
+    transactions.push(self.block.miner_transaction.hash());
+    transactions.extend_from_slice(&self.block.transactions);
+    hashable.extend_from_slice(&merkle_root(transactions).expect("miner transaction is present"));
+    VarInt::write(&(1 + self.block.transactions.len()), &mut hashable)?;
+    let mut bytes = vec![];
+    VarInt::write(&hashable.len(), &mut bytes)?;
+    bytes.extend_from_slice(&hashable);
+    Ok(keccak256(bytes))
+  }
+
+  /// Read Wownero's header and block body without applying Monero's header layout.
+  pub fn read<R: Read>(r: &mut R) -> io::Result<Self> {
+    let header = BlockHeader::read(r)?;
+    let miner_signature = if header.hardfork_version >= 18 {
+      Some((read_bytes(r)?, u16::from_le_bytes(read_bytes(r)?)))
+    } else {
+      None
+    };
+    let miner_transaction = Transaction::read(r)?;
+    let count: usize = VarInt::read(r)?;
+    if count >= Block::MAX_TRANSACTIONS {
+      return Err(io::Error::other("amount of transactions exceeds limit"));
+    }
+    let transactions = (0..count).map(|_| read_bytes(r)).collect::<Result<_, _>>()?;
+    let block = Block::new(header, miner_transaction, transactions)
+      .ok_or_else(|| io::Error::other("block failed sanity checks"))?;
+    Self::new(block, miner_signature)
+      .ok_or_else(|| io::Error::other("Wownero header extension does not match hard fork"))
+  }
+}

@@ -593,7 +593,10 @@ impl From<wow_deposit_evidence::EvidenceError> for Failure {
             E::Binding => "WOW evidence binding differs",
             E::Ownership => "WOW output ownership differs",
             E::Amount => "WOW output amount differs",
-            E::Immature => "WOW output immature",
+            E::DepositConfirmations => "WOW deposit confirmations insufficient",
+            E::RingLocked => "WOW ring output locked",
+            E::RingYoung => "WOW ring output confirmations insufficient",
+            E::RingDuplicateKeys => "WOW ring output keys duplicate",
             E::Reorg => "WOW source reorg",
             E::Unknown => "WOW evidence unknown",
         }))

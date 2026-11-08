@@ -71,7 +71,7 @@ async function approved<T>(work:Promise<T>,password:string,control='protocol-sta
  await Promise.race([button(control),failure]);await Promise.race([approvePassword(password),failure]);return work;
 }
 async function control(body:unknown):Promise<void>{const response=await fetch('/fixture/control',{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'}});check(response.ok,'fixture_control_refused');}
-async function stats():Promise<{fundingPosts:number;refundPosts:number;watchPosts:number;capabilitiesReads:number;ltcReads:number;relayConnections:number;eventsCount:number;wireDigests:string[]}>{const response=await fetch('/fixture/stats');check(response.ok,'fixture_stats_refused');return response.json();}
+async function stats():Promise<{fundingPosts:number;refundPosts:number;wowPosts:number;wowReads:number;ringReads:number;watchPosts:number;capabilitiesReads:number;ltcReads:number;relayConnections:number;eventsCount:number;wireDigests:string[]}>{const response=await fetch('/fixture/stats');check(response.ok,'fixture_stats_refused');return response.json();}
 async function initializeFixture(){memoryChrome();const {Transaction}=await import('@scure/btc-signer');const sign=Transaction.prototype.signIdx;Transaction.prototype.signIdx=function(...args:Parameters<typeof sign>){walletSigns++;return sign.apply(this,args);};const response=await fetch('/smirk_wasm_bg.wasm',{cache:'no-store'});check(response.ok,'wallet_artifact');await initializeWithArtifactDigest(await response.arrayBuffer());const native=await import('@smirk/internal/protocol-owner-wasm') as Awaited<typeof import('@smirk/internal/protocol-owner-wasm')>&{
  owned_messaging_discovery():string;
  owned_leader_funded_peer_claim(msg4:Uint8Array,msg5:Uint8Array,now:bigint):Uint8Array;
@@ -309,4 +309,69 @@ export async function reopen(input:{password:string;expected:PublicCase;relay:st
  }
  phase='complete';return properties;
  }finally{await handle?.close().catch(()=>{});await walletKeystore.lock();}
+}
+
+/** Observe a genuine cold funded owner without allowing any persistent or signing effect. */
+async function withoutContinuationEffects<T>(work:()=>Promise<T>):Promise<T>{
+ const prototype=IDBObjectStore.prototype,descriptors=['put','add','delete','clear'].map(name=>{
+   const descriptor=Object.getOwnPropertyDescriptor(prototype,name);check(descriptor&&typeof descriptor.value==='function','cold_funded_idb_instrumentation');return{name,descriptor:descriptor!};
+ });
+ let writes=0;const signed=walletSigns;
+ try{
+   for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,{...descriptor,value:function(this:IDBObjectStore,...args:unknown[]){writes++;return Reflect.apply(descriptor.value,this,args);}});
+   return await work();
+ }finally{
+   for(const{name,descriptor}of descriptors)Object.defineProperty(prototype,name,descriptor);
+   check(writes===0&&walletSigns===signed,'cold_funded_readonly_effect');
+ }
+}
+/** Third process: no original actor, no in-memory native dispatch identity, no stale Ready restore. */
+export async function verifySubmittedContinuation(input:{password:string;expected:PublicCase;relay:string}):Promise<string[]>{
+ check(input.expected.mode==='complete-sweep','cold_funded_case_mode');
+ await initializeFixture();const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
+ const owner=await import('../../extension/src/popup/protocol-owner'),{SettlementStore}=await import('../../core/src/swaps/basicswap/settlement-store');
+ const {readBackendConfig,applyBackendConfig}=await import('../../core/src/api/backend-config');
+ const saved=await readBackendConfig(storage);check(saved,'saved_backend_missing');applyBackendConfig(saved!);
+ phase='cold_funded_unlock';const wallet=await walletKeystore.unlock(input.password);
+ const snapshot=async()=>{const codec=await walletKeystore.captureSettlementCodec(wallet),store=new SettlementStore(wallet,codec);try{return JSON.stringify(await store.readCase(input.expected.id));}finally{await store.close();}};
+ let handle:Awaited<ReturnType<typeof owner.openNativeFundedSettlement>>|undefined;
+ try{
+   const before=await snapshot(),networkBefore=await stats();
+   phase='cold_funded_open';handle=await approved(owner.openNativeFundedSettlement(input.expected.id,[input.relay]),input.password,'settlement-approve');
+   const current=handle,metadata=current.metadata(),parsed=JSON.parse(metadata);
+   check(parsed.session32===input.expected.session32&&parsed.graphDigest32===input.expected.graphDigest32&&parsed.capsuleDigest32===input.expected.capsuleDigest32,'cold_funded_case_changed');
+   const effect=parsed.effects.find((value:{kind:string})=>value.kind==='wow-sweep');
+   check(effect&&effect.state==='submitted'&&effect.attempts>0,'cold_funded_sweep_not_submitted');
+   check(await snapshot()===before,'cold_funded_open_changed_store');
+   phase='cold_funded_readonly';
+   await withoutContinuationEffects(async()=>{
+     const funding=owner.observeOwnedHistoricalLeaderFunding(current);
+     check(funding.canFund===false&&funding.financialAuthority===false&&funding.settlementCaseId32===input.expected.id&&funding.session32===parsed.session32&&funding.graphDigest32===parsed.graphDigest32,'cold_funded_identity');
+     check(funding.openedCheckpointDigest32===parsed.checkpointDigest32&&funding.checkpointDigest32===parsed.checkpointDigest32&&funding.capsuleDigest32===parsed.capsuleDigest32,'cold_funded_checkpoint');
+     for(let repeat=0;repeat<2;repeat++){
+       const claim=await owner.observeOwnedHistoricalLeaderClaim(current);
+       check(claim.status==='ready'&&claim.confirmations>=6&&claim.canFund===false&&claim.financialAuthority===false&&claim.nativeVerificationRequired===true,'cold_funded_claim_readiness');
+       check(claim.fundingTxid32===funding.fundingTxid32&&claim.session32===funding.session32,'cold_funded_claim_binding');
+       const sweep=await owner.observeOwnedHistoricalLeaderSweep(current);
+       check(sweep.kind==='historical-native-wow-sweep'&&sweep.canFund===false&&sweep.financialAuthority===false&&sweep.settlementCaseId32===input.expected.id,'cold_funded_sweep_binding');
+       check(sweep.wireDigest32===effect.digest32&&sweep.wireDigest32===networkBefore.wireDigests.at(-1)&&/^[0-9a-f]{64}$/.test(sweep.transaction32)&&!/^0+$/.test(sweep.transaction32),'cold_funded_sweep_wire');
+       check(sweep.openedCheckpointDigest32===funding.openedCheckpointDigest32&&sweep.checkpointDigest32===funding.checkpointDigest32&&sweep.capsuleDigest32===funding.capsuleDigest32,'cold_funded_sweep_checkpoint');
+       check(current.metadata()===metadata&&await snapshot()===before,'cold_funded_readonly_changed_store');
+     }
+     for(const action of [()=>current.fundLock(),()=>current.retryFundingIntent()]){
+       let denied=false;try{await action();}catch(error){denied=error instanceof owner.ProtocolOwnerRefusal&&error.cause==='capability';}
+       check(denied,'cold_funded_funding_authority');
+     }
+   });
+   const networkAfter=await stats();
+   for(const name of ['fundingPosts','refundPosts','wowPosts','wowReads','ringReads','watchPosts','relayConnections','eventsCount'] as const)check(networkAfter[name]===networkBefore[name],'cold_funded_network_effect');
+   check(JSON.stringify(networkAfter.wireDigests)===JSON.stringify(networkBefore.wireDigests)&&networkAfter.ltcReads===networkBefore.ltcReads+2&&walletSigns===0,'cold_funded_unexpected_io');
+   check(!document.querySelector('[data-testid="settlement-approve"]')&&!document.querySelector('[data-testid="operation-password"]'),'cold_funded_unexpected_prompt');
+   const closes=nativeCloses,frees=nativeFrees;phase='cold_funded_close';await current.close();handle=undefined;
+   check(nativeCloses===closes+1&&nativeFrees===frees+1&&await snapshot()===before,'cold_funded_retirement');
+   await walletKeystore.lock();phase='complete';
+   return ['third browser process authenticates the submitted native sweep and exact original funded ledger through the genuine funded-only opener',
+     'actual cold native claim request and retained sweep identity match the saved capsule, checkpoint and submitted wire without MSG5 retry, signing, sampling or broadcast',
+     'repeated read-only observations and refused initial funding/retry leave the authenticated store and effect attempts unchanged, followed by normal native retirement'];
+ }finally{await handle?.close();await walletKeystore.lock();}
 }
