@@ -61,3 +61,24 @@ test('public ordinary maker refuses null, invalid and stale admission before pro
   assert.deepEqual(touched,failure==='none'?['prompt','enrollment','entropy','publication']:[]);
  }
 });
+
+async function watchTransitionModel(original=true){
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='registerOrdinarySettlement')!;
+ const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const initial={session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),unsignedLockTxid:'33'.repeat(32),capsuleDigest32:'44'.repeat(32),checkpointDigest32:'55'.repeat(32),checkpointRevision:'1',watchAcknowledged:false,fundingObserved:false};
+ let metadata={...initial},state='ReservedUnsigned',proof=true,between:undefined|(()=>void);const ownerMap=new WeakMap(),session={},source={check(){}},makers=new WeakMap([[session,source]]),handle={metadata:()=>JSON.stringify(metadata)},native={metadata:()=>JSON.stringify(metadata)};
+ const invoke=new Function('ordinaryMakerOwners','currentHistoricalLeaderSupport','captureOrdinarySource','nativeSwapSettlementView','readLeaderSettlementFundingPhase','canonicalJson','fail','ordinarySettlementOwners',code+';return registerOrdinarySettlement;')(
+  makers,()=>({}),async()=>source,JSON.parse,async()=>{if(!proof)throw Error('Unqualified checkpoint');between?.();return{state,capsuleDigest32:state==='ReservedUnsigned'?null:metadata.capsuleDigest32};},JSON.stringify,()=>{throw Error('closed');},ownerMap);
+ await invoke(handle,native,{},session,original);const owner=ownerMap.get(handle);
+ return {owner,initial,get metadata(){return metadata;},transition(){metadata={...metadata,watchAcknowledged:true,capsuleDigest32:'66'.repeat(32),checkpointDigest32:'77'.repeat(32),checkpointRevision:'2'};},patch(value:object){metadata={...metadata,...value};},setState(value:string){state=value;},denyProof(){proof=false;},during(value:()=>void){between=value;}};
+}
+test('only an original unsigned first watch can bind its genuinely read-back successor capsule once',async()=>{
+ const f=await watchTransitionModel();f.transition();assert.throws(()=>f.owner.current());await f.owner.refresh(true);assert.equal(f.owner.current().capsuleDigest32,f.metadata.capsuleDigest32);
+ await f.owner.refresh();f.patch({capsuleDigest32:'88'.repeat(32),checkpointDigest32:'99'.repeat(32),checkpointRevision:'3'});await assert.rejects(f.owner.refresh(true));assert.throws(()=>f.owner.current());
+});
+test('first watch cannot adopt foreign, funded, historical, unknown-write or unproved unsigned metadata',async()=>{
+ const mutations=[(f:any)=>f.patch({session32:'aa'.repeat(32)}),(f:any)=>f.patch({graphDigest32:'aa'.repeat(32)}),(f:any)=>f.patch({unsignedLockTxid:'aa'.repeat(32)}),(f:any)=>f.patch({fundingObserved:true}),(f:any)=>f.patch({watchAcknowledged:false}),(f:any)=>f.patch({checkpointRevision:'1'}),(f:any)=>f.patch({checkpointDigest32:f.initial.checkpointDigest32}),(f:any)=>f.setState('Unknown'),(f:any)=>f.denyProof(),(f:any)=>f.during(()=>f.patch({checkpointRevision:'3'}))];
+ for(const mutate of mutations){const f=await watchTransitionModel();f.transition();mutate(f);await assert.rejects(f.owner.refresh(true));assert.throws(()=>f.owner.current());}
+ const cold=await watchTransitionModel(false);cold.transition();await assert.rejects(cold.owner.refresh(true));assert.throws(()=>cold.owner.current());
+});

@@ -672,7 +672,7 @@ interface OrdinarySettlementOwner {
   readonly original:boolean; readonly source:OrdinarySourceOwner;
   phase:OrdinaryFundingPhase|undefined;busy:boolean;
   current():ReturnType<typeof nativeSwapSettlementView>;
-  refresh():Promise<void>;
+  refresh(initialWatchCompleted?:boolean):Promise<void>;
 }
 const ordinarySettlementOwners=new WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>();
 function ordinaryBrowserSurface(policy:OrdinaryLeaderSupport):void {
@@ -718,6 +718,7 @@ export async function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHan
     if(!ordinaryLeaderPresentation(undefined,handle).settlementActions.includes(action))return fail('capability');
     if('retry'in request){const kind=request.action==='publish-recovery'?request.kind:request.action==='publish-msg4'?'msg4':'msg5';
       const effect=owner.current().effects.find(value=>value.kind===kind);if(!effect||request.retry!==(effect.attempts>0)||effect.attempts>0&&!['intent','unknown'].includes(effect.state))return fail('capability');}
+    const initialWatch=request.action==='register-wow-watch'&&owner.original&&owner.phase==='ReservedUnsigned'&&!owner.current().watchAcknowledged;
     let ok=true;
     switch(request.action){
       case 'register-wow-watch':await handle.registerWowWatch();break;
@@ -729,19 +730,31 @@ export async function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHan
       case 'prepare-wow-sweep':await handle.prepareWowSweep();break;
       case 'publish-recovery':await handle.publishRecovery(request.kind,request.retry);break;
     }
-    owner.phase=undefined;await owner.refresh();return ok;
+    owner.phase=undefined;await owner.refresh(initialWatch);return ok;
   }catch(error){owner.phase=undefined;throw error;}finally{owner.busy=false;}
 }
 async function registerOrdinarySettlement(handle:OwnedSettlementHandle,native:NativeSettlement,host:NativeSettlementHost,session:Session,original:boolean):Promise<void>{
   const source=original?ordinaryMakerOwners.get(session):currentHistoricalLeaderSupport()?await captureOrdinarySource(session.wallet,null):undefined;
   if(!source)return;
   const initial=nativeSwapSettlementView(native.metadata());
-  const owner:OrdinarySettlementOwner={original,source,phase:undefined,busy:false,current(){
+  let capsuleDigest32=initial.capsuleDigest32,watchAcknowledged=initial.watchAcknowledged;
+  let checkpointDigest32=initial.checkpointDigest32,checkpointRevision=initial.checkpointRevision;
+  const read=(initialWatchCompleted=false)=>{
     source.check(false);const value=nativeSwapSettlementView(handle.metadata());
-    if(value.session32!==initial.session32||value.graphDigest32!==initial.graphDigest32||value.capsuleDigest32!==initial.capsuleDigest32||value.unsignedLockTxid!==initial.unsignedLockTxid)return fail('storage');return value;
-  },async refresh(){const before=owner.current(),facts=await readLeaderSettlementFundingPhase(host,native.metadata()),after=owner.current();
-    if(canonicalJson(before)!==canonicalJson(after))return fail('storage');
-    owner.phase=facts.state;
+    if(value.session32!==initial.session32||value.graphDigest32!==initial.graphDigest32||value.unsignedLockTxid!==initial.unsignedLockTxid)return fail('storage');
+    if(initialWatchCompleted){
+      // Native digest gains its immutable origin watch receipt exactly once, before any funding intent.
+      if(!original||watchAcknowledged||!value.watchAcknowledged||value.fundingObserved||value.capsuleDigest32===capsuleDigest32
+        ||value.checkpointDigest32===checkpointDigest32||BigInt(value.checkpointRevision)<=BigInt(checkpointRevision))return fail('storage');
+    }else if(value.capsuleDigest32!==capsuleDigest32)return fail('storage');
+    return value;
+  };
+  const owner:OrdinarySettlementOwner={original,source,phase:undefined,busy:false,current(){return read();},async refresh(initialWatchCompleted=false){
+    const before=read(initialWatchCompleted),facts=await readLeaderSettlementFundingPhase(host,native.metadata()),after=read(initialWatchCompleted);
+    if(canonicalJson(before)!==canonicalJson(after)||(initialWatchCompleted&&(facts.state!=='ReservedUnsigned'||facts.capsuleDigest32!==null)))return fail('storage');
+    // The Core inspection has checked the unchanged descriptor, unsigned ledger and exact stored checkpoint.
+    capsuleDigest32=after.capsuleDigest32;watchAcknowledged=after.watchAcknowledged;
+    checkpointDigest32=after.checkpointDigest32;checkpointRevision=after.checkpointRevision;owner.phase=facts.state;
   }};
   await owner.refresh();ordinarySettlementOwners.set(handle,owner);
 }
