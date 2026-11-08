@@ -13,7 +13,7 @@ import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBacku
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { FIRST_ENTRY_FILE_SOURCE, projectFirstEntryFileFlow } from './basicswap-first-entry-file-projection.mjs';
 import { projectOrdinaryLeaderInitializers, ordinaryLeaderFixtureSelection, projectLegacyReadyMakerEntrance, assertReadyBackupCombinedProduct } from './basicswap-ordinary-leader-projection.mjs';
-import { validateExports } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
+import { validateExports, FundedGuardRefusal } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -434,10 +434,10 @@ export async function prepareReadyBackup(options) {
   const { NATIVE_SETTLEMENT_BACKUP_ALGORITHM: recoveryAlgorithm } = await tsImport(pathToFileURL(join(ROOT, 'packages/core/dist/swaps/basicswap/settlement-backup.js')).href, import.meta.url);
   const common = await import('./basicswap-protocol-owner.mjs');
   const native = readNativeProductAdmission(options.admission, options.admissionSha);
-  assertReadyBackupCombinedProduct(native.metadata.selector);
+  const peerMode=assertReadyBackupCombinedProduct(native.metadata.selector);
   for (const directory of [options.peerPkg, options.walletPkg]) need(await realpath(directory) === directory && (await lstat(directory)).isDirectory() && !(await lstat(directory)).isSymbolicLink(), 'artifact-directory');
   const peerJs = await boundedFile(join(options.peerPkg, 'swap_core.js'), 512 * 1024), peerWasm = await boundedFile(join(options.peerPkg, 'swap_core_bg.wasm'), 16 * 1024 * 1024);
-  validateExports('f1-fixture', WebAssembly.Module.exports(new WebAssembly.Module(peerWasm)).map(row => row.name));
+  validateExports(peerMode, WebAssembly.Module.exports(new WebAssembly.Module(peerWasm)).map(row => row.name));
   const admission = JSON.parse(await boundedFile(options.admission, 128 * 1024)), qualificationBytes = await boundedFile(admission.qualification.path, 256 * 1024); need(hash(qualificationBytes) === admission.qualification.sha256, 'peer-qualification');
   const qualification = JSON.parse(qualificationBytes); const peerRow = qualification.artifacts?.find(row => row.mode === 'fixture');
   need(peerRow && [ ['swap_core.js', peerJs], ['swap_core_bg.wasm', peerWasm] ].every(([name, bytes]) => peerRow.files?.some(file => file.path === join(options.peerPkg, name) && file.sha256 === hash(bytes) && file.bytes === bytes.length)), 'peer-role-pins');
@@ -505,8 +505,14 @@ export async function prepareReadyBackup(options) {
       files: [...files].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: hash(bytes) })), scope: options.signedIntent?'Synthetic original leader signed-intent qualification only; actual MV3 Chrome local storage and retained profile. Physical process proof is external, no financial release.':'Synthetic crypto/export test only; IDB-backed E2E local adapter, no privileged Chrome storage, restore or funding qualification.' } });
   preparations.add(value); preparationOptions.set(value,options); await writeFile(join(options.out, 'preparation.json'), JSON.stringify(value.metadata, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return value;
 }
+const exportGuardCauses=new Map([
+  ['Unknown artifact mode','artifact-mode'],['WASM export metadata is malformed','export-metadata'],
+  ['Funded API differs from the selected boundary','funded-exports'],['Fixture API differs from the selected boundary','fixture-exports'],
+  ['Follower API differs from the selected boundary','follower-exports'],['Recovery API differs from the selected boundary','recovery-exports'],
+  ['Artifact exposes an unadmitted funded entry','unadmitted-funded-export'],['Product exposes a legacy fixture constructor','product-fixture-export'],
+]);
 function cause(error) {
-  try { const projection=error&&typeof error==='object'?savedFileFailureProjections.get(error):undefined;if(projection)return projection.projection; if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  try { const projection=error&&typeof error==='object'?savedFileFailureProjections.get(error):undefined;if(projection)return projection.projection; if (error instanceof Refusal) return { kind: 'source-guard', cause: error.cause }; if(error instanceof FundedGuardRefusal){const value=Object.getOwnPropertyDescriptor(error,'message')?.value;return {kind:'native-export-guard',cause:exportGuardCauses.get(value)??'export-guard-unknown'};} const code = error && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
     return { kind: 'unknown', cause: typeof code === 'string' && errno.has(code) ? code : 'underlying-payload-withheld' }; } catch { return { kind: 'unknown', cause: 'unreadable-diagnostic' }; }
 }
 async function runPrepared(options, prepared, recovery) {

@@ -374,8 +374,10 @@ async function savedFileOwners(bindings = {}) {
   const source = ts.createSourceFile('owner.mjs', await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
   const names=['createFirstLeaderSavedFileInteraction','prepareFirstLeaderSavedFilePage','createReadySavedFileInteraction','normalizeReadySavedFile','inspectReadySavedFile','savedFileFailure','cause'];
   const refusal=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Refusal');assert.ok(refusal);
-  const bodies=refusal.getText(source)+'\n'+names.map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.ok(node);return node.getText(source).replace(/^export\s+/,'');}).join('\n');
-  const defaults={prepareReadyBackupSavedFilePage:async()=>{},prepareReadyQualificationPage:async()=>{},savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
+  const exportCauses=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='exportGuardCauses'));assert.ok(exportCauses);
+  const bodies=refusal.getText(source)+'\n'+exportCauses.getText(source)+'\n'+names.map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.ok(node);return node.getText(source).replace(/^export\s+/,'');}).join('\n');
+  const {FundedGuardRefusal}=await import('../../../scripts/basicswap-funded-leader-wasm.mjs');
+  const defaults={FundedGuardRefusal,prepareReadyBackupSavedFilePage:async()=>{},prepareReadyQualificationPage:async()=>{},savedFileFailureProjections:new WeakMap(),errno:new Set(),need:(value,cause)=>{if(!value)throw Object.assign(new Error('Inert guard'),{cause});},join,hash,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024};
   const values={...defaults,...bindings};return new Function(...Object.keys(values),bodies+'\nreturn {createFirstLeaderSavedFileInteraction,prepareFirstLeaderSavedFilePage,createReadySavedFileInteraction,normalizeReadySavedFile,inspectReadySavedFile,savedFileFailure,cause};')(...Object.values(values));
 }
 function savedSummary(){return {schema:1,kind:'synthetic-ready-backup-saved-file',state:'authenticated-prefunding-saved-file',platform:'browser',metadataDigest32:hash('metadata'),descriptorDigest32:hash('descriptor'),...expected,

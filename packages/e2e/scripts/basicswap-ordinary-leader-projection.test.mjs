@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {projectOrdinaryLeaderInitializers,ordinaryLeaderFixtureSelection,projectLegacyReadyMakerEntrance,assertReadyBackupCombinedProduct} from './basicswap-ordinary-leader-projection.mjs';
-import {admitReadyBackup} from './basicswap-native-ready-backup.mjs';
+import {admitReadyBackup,readyBackupFailureDiagnostic} from './basicswap-native-ready-backup.mjs';
 const path=new URL('../../core/src/internal/native-ordinary-leader-admission.ts',import.meta.url);
 const native={buildSourceCommit:'1'.repeat(40),sourceManifestSha256:'2'.repeat(64),wasmSha256:'3'.repeat(64),moduleSha256:'4'.repeat(64)};
 const policy=ordinaryLeaderFixtureSelection(native,'5'.repeat(64),'/private/tmp/owned/extension','BasicSwap/LTC-WOW/leader-settlement/v1');
@@ -38,4 +38,13 @@ test('legacy positive creator projection leaves the real source closed and forwa
 test('both governed combined products qualify, foreign and incomplete products refuse',()=>{
  for(const selector of ['browser-funded-leader,browser-owned-follower','browser-funded-leader,browser-owned-follower-recovery'])assert.doesNotThrow(()=>assertReadyBackupCombinedProduct(selector));
  for(const selector of [null,'browser-funded-leader','browser-owned-follower-recovery','browser-funded-leader,browser-owned-follower-recovery,foreign'])assert.throws(()=>assertReadyBackupCombinedProduct(selector));
+});
+
+test('governed native selector chooses its exact export boundary and known refusal stays sanitized',async()=>{
+ assert.equal(assertReadyBackupCombinedProduct('browser-funded-leader,browser-owned-follower'),'f1-fixture');
+ assert.equal(assertReadyBackupCombinedProduct('browser-funded-leader,browser-owned-follower-recovery'),'recovery-fixture');
+ const {FundedGuardRefusal}=await import('../../../scripts/basicswap-funded-leader-wasm.mjs');
+ assert.deepEqual(readyBackupFailureDiagnostic(new FundedGuardRefusal('Recovery API differs from the selected boundary')),[{stage:'primary',kind:'native-export-guard',cause:'recovery-exports'}]);
+ const secret='unrelated private payload';assert(!JSON.stringify(readyBackupFailureDiagnostic(new FundedGuardRefusal(secret))).includes(secret));
+ assert(!JSON.stringify(readyBackupFailureDiagnostic(new Error('Recovery API differs from the selected boundary'))).includes('recovery-exports'));
 });

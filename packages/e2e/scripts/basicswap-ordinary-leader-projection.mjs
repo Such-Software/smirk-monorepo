@@ -34,5 +34,7 @@ export function projectLegacyReadyMakerEntrance(source,path){
   return {source:projected,originalSha256:hash(source),projectedSha256:hash(projected),scope:'Legacy fixed loopback synthetic creator only; production admission remains closed.'};
 }
 export function assertReadyBackupCombinedProduct(selector){
-  if(!['browser-funded-leader,browser-owned-follower','browser-funded-leader,browser-owned-follower-recovery'].includes(selector))throw new Error('Ready backup requires an admitted combined leader and follower product.');
+  if(selector==='browser-funded-leader,browser-owned-follower')return 'f1-fixture';
+  if(selector==='browser-funded-leader,browser-owned-follower-recovery')return 'recovery-fixture';
+  throw new Error('Ready backup requires an admitted combined leader and follower product.');
 }
