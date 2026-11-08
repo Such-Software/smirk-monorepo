@@ -135,7 +135,7 @@ async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): numbe
   visit(owner); assert.equal(hooks.length, 1, 'one source-owned provenance hook must be found');
   // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
   const diagnostic = `import {createHash} from 'node:crypto';
-    const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40)}};
+    const ordinaryProductIdentity=metadata=>JSON.stringify(metadata);const ORDINARY_PRODUCT_DEFINE='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:JSON.stringify({schema:1,scope:'inert-build-metadata-only'})}};
     let checked=0;const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     function need(value,cause){if(!value)throw new Error(cause);}
@@ -327,12 +327,15 @@ test('fixed config hook alone binds identical Core and readonly client identitie
     // Function body transpilation retains the same source-owned methods without importing a native product.
     const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
     const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
-    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT',
+    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity',
       'let admitted,clientSource,command,resolvedConfiguration;const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
-    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product');
+    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify);
     assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
     const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
     assert.equal(selected.define[key],JSON.stringify(expected));
+    const artifactKey='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';assert.equal(selected.define[artifactKey],JSON.stringify({buildSourceCommit:'b'.repeat(40)}));
+    assert.throws(()=>actual.config({define:{[artifactKey]:'{}'}},{command:'build'}));
+    const changedArtifact={command:'build',define:{...selected.define,[artifactKey]:'{}'}};assert.throws(()=>actual.configResolved(changedArtifact));
     const resolved = {command:'build',define:{...selected.define}};actual.configResolved(resolved);
     resolved.define[key]=JSON.stringify('e'.repeat(40));assert.throws(()=>actual.load('config'));
     actual.configResolved({command:'build',define:selected.define});

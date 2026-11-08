@@ -40,3 +40,13 @@ test('normal source policy remains closed without startup I/O or caller activati
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('new trade presentation is closed with only enrollment, while historical recovery remains available',async()=>{
+  const ts=await import('typescript'),{readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('../native-swap-policy.ts',import.meta.url),'utf8'),tree=ts.default.createSourceFile('policy.ts',source,ts.default.ScriptTarget.Latest,true);
+  const declaration=tree.statements.find(node=>ts.default.isFunctionDeclaration(node)&&node.name?.text==='readNativeSwapSourcePolicy');assert(declaration);
+  const code=ts.default.transpileModule(declaration.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.default.ScriptTarget.ES2022}}).outputText;
+  let initial:unknown=null;const read=new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','INITIAL_ACTIVE_FOLLOWER_ENABLED',code+';return readNativeSwapSourcePolicy;')({enabled:true,metadata:{selector:'leader'}},true,true,()=>{if(initial==='invalid')throw Error('closed');return initial;},()=>({}), 'follower',false);
+  for(const value of [null,'invalid']){initial=value;const result=read();assert.equal(result.makerAuthoring,'unavailable');assert.equal(result.settlementPreparation,'unavailable');assert.equal(result.historicalRecovery,'available');assert.equal(result.funding,'unavailable');}
+  initial={};assert.equal(read().makerAuthoring,'available');assert.deepEqual(read().settlementActions,[]);
+});

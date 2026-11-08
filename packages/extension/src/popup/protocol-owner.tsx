@@ -1,10 +1,14 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
-import { bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
+import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
+import { nativeSwapSettlementView } from './native-swap-settlement-view';
+import { makerSettlementRequest } from './native-maker-settlement-policy';
+import type { NativeSwapSettlementRequest,NativeSwapSettlementActionName } from '@smirk/ui';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
   captureFollowerRecoveryAction, executeFollowerRecoveryAction,
@@ -656,6 +660,91 @@ interface FirstMakerCase {
   readonly enrollment:FirstNativeLeaderEnrollment;readonly policy:Readonly<FirstOriginalLeaderAdmission>;
   readonly source:Awaited<ReturnType<typeof settlementBackupArtifact>>;parent?:ProtocolBridgeHost;descriptor?:JournalDescriptor;
 }
+interface OrdinarySourceOwner {
+  readonly initial:Readonly<OrdinaryLeaderAdmission>|null;readonly proposal?:OwnedJournalProposal;
+  readonly support:Readonly<OrdinaryLeaderSupport>;
+  readonly source:Awaited<ReturnType<typeof settlementBackupArtifact>>;
+  check(initial:boolean):void;
+}
+const ordinaryMakerOwners=new WeakMap<Session,OrdinarySourceOwner>();
+const ordinaryMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
+interface OrdinarySettlementOwner {
+  readonly original:boolean; readonly source:OrdinarySourceOwner;
+  phase:OrdinaryFundingPhase|undefined;busy:boolean;
+  current():ReturnType<typeof nativeSwapSettlementView>;
+  refresh():Promise<void>;
+}
+const ordinarySettlementOwners=new WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>();
+function ordinaryBrowserSurface(policy:OrdinaryLeaderSupport):void {
+  const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
+  if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||location.protocol!=='chrome-extension:'
+    ||location.hostname!==policy.extensionId||runtime?.id!==policy.extensionId||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3
+    ||typeof window==='undefined'||window.top!==window)return fail('artifact');
+  foreground();
+}
+async function captureOrdinarySource(wallet:UnlockedWallet,initial:Readonly<OrdinaryLeaderAdmission>|null,proposal?:OwnedJournalProposal):Promise<OrdinarySourceOwner>{
+  const support=currentHistoricalLeaderSupport();if(!support)return fail('capability');
+  const source=await settlementBackupArtifact(),backend=backendScope(api),dialect=api.getWalletApiStyle(),signal=walletKeystore.captureSessionSignal(wallet);
+  const supportIdentity=canonicalJson(support),initialIdentity=initial?canonicalJson(initial):null;
+  const check=(funding:boolean)=>{
+    walletKeystore.assertUnlockedWallet(wallet);if(signal.aborted||!backend.current()||api.getWalletApiStyle()!==dialect)return fail('wallet');
+    const selected=currentHistoricalLeaderSupport();if(!selected||canonicalJson(selected)!==supportIdentity)return fail('capability');
+    ordinaryBrowserSurface(selected);source.assertCurrent();if(!ordinaryLeaderArtifactMatches(selected,source.value))return fail('artifact');
+    if(funding){const selectedInitial=currentOrdinaryLeaderAdmission();if(!initial||!selectedInitial||canonicalJson(selectedInitial)!==initialIdentity)return fail('capability');
+      ordinaryBrowserSurface(selectedInitial);if(!ordinaryLeaderArtifactMatches(selectedInitial,source.value))return fail('artifact');}
+  };
+  check(initial!==null);return Object.freeze({initial,support,source,check,...(proposal?{proposal:Object.freeze({...proposal})}:{})});
+}
+/** Display and execution use the same private registration. Copied handles cannot enter it. */
+export function ordinaryLeaderPresentation(maker:NativeMakerCoordinator|undefined,handle?:OwnedSettlementHandle):Readonly<{settlementPreparation:'available'|'unavailable';settlementActions:readonly NativeSwapSettlementActionName[]}>{
+  if(handle){const owner=ordinarySettlementOwners.get(handle);if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
+    owner.source.check(owner.original&&owner.phase==='ReservedUnsigned');const metadata=owner.current();
+    return Object.freeze({settlementPreparation:'available' as const,settlementActions:owner.phase===undefined?Object.freeze([]):ordinaryLeaderActionProjection(metadata,owner.phase,owner.original,handle.readyBackupFileView().phase==='verified')});}
+  const session=maker?ordinaryMakerSessions.get(maker):undefined,owner=session?ordinaryMakerOwners.get(session):undefined;
+  if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
+  session!.checkOwner();owner.check(true);return Object.freeze({settlementPreparation:'available' as const,settlementActions:Object.freeze([])});
+}
+export async function refreshOrdinaryLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{
+  const owner=ordinarySettlementOwners.get(handle);if(!owner)return;if(owner.busy)return fail('busy');owner.busy=true;
+  try{owner.phase=undefined;await owner.refresh();}finally{owner.busy=false;}
+}
+/** Normal manager dispatch only. This is not an attestation of arbitrary same-bundle JavaScript. */
+export async function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{
+  const owner=ordinarySettlementOwners.get(handle);if(!owner||owner.busy)return fail('capability');
+  const request=makerSettlementRequest(input),action=request.action==='publish-recovery'?`publish-recovery:${request.kind}` as const:request.action;
+  owner.busy=true;
+  try{
+    owner.phase=undefined;await owner.refresh();owner.source.check(action==='fund-lock');owner.current();
+    if(!ordinaryLeaderPresentation(undefined,handle).settlementActions.includes(action))return fail('capability');
+    if('retry'in request){const kind=request.action==='publish-recovery'?request.kind:request.action==='publish-msg4'?'msg4':'msg5';
+      const effect=owner.current().effects.find(value=>value.kind===kind);if(!effect||request.retry!==(effect.attempts>0)||effect.attempts>0&&!['intent','unknown'].includes(effect.state))return fail('capability');}
+    let ok=true;
+    switch(request.action){
+      case 'register-wow-watch':await handle.registerWowWatch();break;
+      case 'fund-lock':ok=(await handle.fundLock()).ok;break;
+      case 'retry-funding-intent':ok=(await handle.retryFundingIntent()).ok;break;
+      case 'observe-wow':await handle.observeWowDeposit(request.transaction32);break;
+      case 'publish-msg4':await handle.publishMsg4(request.retry);break;
+      case 'release-msg5':await handle.releaseMsg5(request.retry);break;
+      case 'prepare-wow-sweep':await handle.prepareWowSweep();break;
+      case 'publish-recovery':await handle.publishRecovery(request.kind,request.retry);break;
+    }
+    owner.phase=undefined;await owner.refresh();return ok;
+  }catch(error){owner.phase=undefined;throw error;}finally{owner.busy=false;}
+}
+async function registerOrdinarySettlement(handle:OwnedSettlementHandle,native:NativeSettlement,host:NativeSettlementHost,session:Session,original:boolean):Promise<void>{
+  const source=original?ordinaryMakerOwners.get(session):currentHistoricalLeaderSupport()?await captureOrdinarySource(session.wallet,null):undefined;
+  if(!source)return;
+  const initial=nativeSwapSettlementView(native.metadata());
+  const owner:OrdinarySettlementOwner={original,source,phase:undefined,busy:false,current(){
+    source.check(false);const value=nativeSwapSettlementView(handle.metadata());
+    if(value.session32!==initial.session32||value.graphDigest32!==initial.graphDigest32||value.capsuleDigest32!==initial.capsuleDigest32||value.unsignedLockTxid!==initial.unsignedLockTxid)return fail('storage');return value;
+  },async refresh(){const before=owner.current(),facts=await readLeaderSettlementFundingPhase(host,native.metadata()),after=owner.current();
+    if(canonicalJson(before)!==canonicalJson(after))return fail('storage');
+    owner.phase=facts.state;
+  }};
+  await owner.refresh();ordinarySettlementOwners.set(handle,owner);
+}
 const firstMakerCases=new WeakMap<Session,FirstMakerCase>();
 const firstMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
 export interface FirstNativeLeaderMakerTerms {
@@ -827,7 +916,15 @@ async function confirmFirstMakerPassword(s:Session,policy:Readonly<FirstOriginal
   return enrollment!;
 }
 export async function createNativeMaker(input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal?:AbortSignal):Promise<NativeMakerCoordinator>{
-  return createNativeMakerOwned(input,relayUrls,discoveryRecipient,cancelSignal);
+  // Presentation is not authority: refuse before terms prompts, enrollment or journal creation.
+  const initial=currentOrdinaryLeaderAdmission(),historical=currentHistoricalLeaderSupport();
+  if(!initial||!historical||!LTC_SPEND_LEDGER_INSTALLATION_ENABLED||!WOW_SPEND_LEDGER_INSTALLATION_ENABLED)return fail('capability');
+  ordinaryBrowserSurface(initial);ordinaryBrowserSurface(historical);
+  const wallet=walletKeystore.getUnlocked();if(!wallet)return fail('wallet');
+  const source=await captureOrdinarySource(wallet,initial);source.check(true);
+  const p=proposal(input);assertOrdinaryLeaderTerms(initial,p);
+  if(cancelSignal?.aborted)return fail('canceled');
+  return createNativeMakerOwned(p,relayUrls,discoveryRecipient,cancelSignal);
 }
 export async function createSyntheticLeaderQualificationMaker(creation:SyntheticLeaderCreation,input:unknown,relayUrls:readonly string[],discoveryRecipient:string,cancelSignal:AbortSignal):Promise<NativeMakerCoordinator>{
   const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
@@ -885,6 +982,7 @@ async function createNativeMakerOwned(input:unknown,relayUrls:readonly string[],
     configureMakerPolicy(s,relays);
     coordinator=new NativeMakerCoordinator(owner,makerIo(s,cache,relays),discoveryRecipient);
     if(firstCase){assertFirstMakerCase(s);firstMakerSessions.set(coordinator,s);}
+    else if(ordinaryMakerOwners.has(s))ordinaryMakerSessions.set(coordinator,s);
   },cancelSignal,firstCase);
   if(cancelSignal?.aborted){await coordinator?.close();return fail('canceled');}
   if(firstCase&&(!coordinator||!firstMakerSessions.has(coordinator)))return fail('capability');
@@ -909,6 +1007,9 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
   try {
     if(cancelSignal?.aborted){s.dispose();return fail('canceled');}
     const ordinaryEnrollment=trade&&!firstCase&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
+    const ordinaryPolicy=ordinaryEnrollment?currentOrdinaryLeaderAdmission():null;
+    if(ordinaryPolicy)assertOrdinaryLeaderTerms(ordinaryPolicy,p);
+    const ordinarySource=ordinaryPolicy?await captureOrdinarySource(s.wallet,ordinaryPolicy,p):undefined;
     await confirmTerms(p,s,ordinaryEnrollment);s.check();
     if(firstCase){
       assertFirstMakerConstraints(firstCase,p,api.getBaseUrl(),api.getWalletApiStyle(),firstCase.relayUrls,s.wallet.fingerprint,s.deadline);
@@ -922,6 +1023,7 @@ async function createJournal(input:unknown,trade:boolean,maker?:(owner:OwnedJour
       try{await authorizeOperation('send',s.wallet,ordinaryEnrollment?'Set up protected Litecoin and WOW spending records and initialize this offer.':'Initialize a local journal for the confirmed offer terms.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
       if(ordinaryEnrollment){
         await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();});
+        if(ordinarySource){ordinarySource.check(true);ordinaryMakerOwners.set(s,ordinarySource);s.checkOwner();}
       }
     }
     if(s.trade)s.beginStage('initialize',bytesToHex(sha256(encoder.encode(JSON.stringify(p)))));
@@ -1243,19 +1345,20 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         try{
           foreground();s.checkOwner();const policy=validateSettlementPolicy(policyJson);
           if(policy.wowDestination!==s.wallet.addresses.wow)return fail('arguments');
+          const ordinary=ordinaryMakerOwners.get(s);if(ordinary){ordinary.check(true);if(!ordinary.initial||BigInt(policy.wowMaxFee)>BigInt(ordinary.initial.limits.wowSweepFeeAtoms))return fail('capability');}
           if(cache){const state=makerPolicyState(s);assertMakerAccept(s);
             if(relayUrls!==state.relays||policy.wowRestoreOrigin!==String(state.origin!.tip))return fail('capability');}
           const relays=settlementRelaySelection(relayUrls);
           const preview=settlementPreparationPreview(actor.previewFundedLeader!(policyJson));
           const foregroundScope=s.foregroundEpoch.capture();
           await confirmSettlementPreparation(s,policyJson,relays);foregroundScope.assertCurrent();s.checkOwner();
-          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',foregroundScope.signal);foregroundScope.assertCurrent();s.checkOwner();
+          await authorizeSwapSettlement(s.wallet,'Prepare this swap and its recovery data. Funding requires a separate approval.',foregroundScope.signal);foregroundScope.assertCurrent();s.checkOwner();ordinary?.check(true);
           await checkFirstMakerCase(s);foregroundScope.assertCurrent();s.checkOwner();s.settlementRelays=relays;s.beginStage('prepare-funded-leader',preview.stageBinding32);
           capability=Object.freeze({type:'foreground-leader-settlement-preparation'});
           settlementPreparations.set(capability,{session:s,policyJson,preview});
           await checkFirstMakerCase(s);acquired=await actor.prepareFundedLeader!(capability);await checkFirstMakerCase(s);s.assertStage('prepare-funded-leader',preview.stageBinding32);
           const host=s.settlementHost??fail('capability');
-          await checkFirstMakerCase(s);s.assertStage('prepare-funded-leader',preview.stageBinding32);wrapped=ownedSettlement(acquired,host,s);
+          await checkFirstMakerCase(s);s.assertStage('prepare-funded-leader',preview.stageBinding32);wrapped=ownedSettlement(acquired,host,s);await registerOrdinarySettlement(wrapped,acquired,host,s,true);
           s.assertStage('prepare-funded-leader',preview.stageBinding32);
           if(s.assertStage('prepare-funded-leader',preview.stageBinding32)>=Number(uint(policy.fundingValidUntil)))return fail('clock');
           s.settlementTransferred=true;acquired=undefined;return wrapped;
@@ -1434,6 +1537,7 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
     assertCurrent:()=>{original.check();if(!original.trade)lease.assertCurrent();},
   },original.trade?{
     wallet:original.wallet,lease,
+    ...(ordinaryMakerOwners.get(original)?.proposal?{ordinaryInitialTerms:{proposal:ordinaryMakerOwners.get(original)!.proposal!,approvalId32:state.descriptor.approvalID32}}:{}),
     ...(original.settlementStore?{settlementStore:original.settlementStore,
       captureSettlementRelays:()=>original.settlementRelays??fail('capability'),
       onSettlementOpened:(host:NativeSettlementHost)=>{if(original.settlementHost)return fail('capability');if(original.syntheticLeaderCreation)claimSyntheticLeaderQualificationHost(host,original.syntheticLeaderCreation);const first=firstMakerCases.get(original);if(first){assertFirstMakerCase(original);claimFirstNativeLeaderHost(host,first.enrollment);}original.settlementHost=host;},
@@ -2008,6 +2112,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
             ['Claim message expires',new Date(Number(metadata.messageExpiresAt.msg5)*1000).toISOString()],
             ['Monitored swap address',metadata.wowWatchAddress],['Backend',api.getBaseUrl()]]);beforeStage();
         await authorizeSwapSettlement(original.wallet,qualification?'Check saved-file continuity without signing or sending.':'Fund the approved LTC/WOW swap.',original.foregroundEpoch.capture().signal);beforeStage();
+        if(!qualification&&ordinaryMakerOwners.has(original))ordinaryMakerOwners.get(original)!.check(true);
         original.beginStage('fund-lock',metadata.capsuleDigest32);original.consumeStage('fund-lock',metadata.capsuleDigest32);
         const scope=original.foregroundEpoch.capture();
         action={host,file,verified,capsule32:metadata.capsuleDigest32,metadata:readyBackupMetadata(native.metadata()),assertContext:()=>{
@@ -2092,7 +2197,12 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return own(()=>run(action[kind],cap=>native.dispatchPreparedRecovery(cap,kind,retry)));
     },
     fundLock:()=>own(async()=>{
-      if(original.makerPolicy&&!original.syntheticLeaderCreation){if(firstMakerCases.has(original))assertFirstMakerCase(original);else assertMakerInitialFundingAdmission();}
+      if(original.makerPolicy&&!original.syntheticLeaderCreation){if(firstMakerCases.has(original))assertFirstMakerCase(original);else{
+        const owner=ordinarySettlementOwners.get(handle);if(!owner?.original||!owner.source.initial)return assertMakerInitialFundingAdmission();
+        owner.source.check(true);await owner.refresh();if(owner.phase!=='ReservedUnsigned')return fail('capability');
+        const funding=previewLeaderFunding(host),limits=owner.source.initial.limits;
+        if(BigInt(funding.amountAtoms)>BigInt(limits.ltcPrincipalAtoms)||BigInt(funding.feeAtoms)>BigInt(limits.ltcFundingFeeAtoms))return fail('capability');
+      }}
       return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);}),()=>fail('capability'));
     }),
     retryFundingIntent:()=>own(async()=>{
@@ -2281,6 +2391,7 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
     }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);}
     const recipient=fundedRecipient?await bindHistoricalLeaderRecipient(host,native.metadata(),()=>({metadata:native!.metadata(),request:native!.ltcEvidenceRequest()}),()=>({metadata:native!.metadata(),identity:native!.retainedWowSweep()})):undefined;session.checkOwner();
     handle=ownedSettlement(native,host,session,false,cancelSignal,recipient);
+    if(!fundedRecipient)await registerOrdinarySettlement(handle,native,host,session,false);
     if(cancelSignal?.aborted){await handle.close();return fail('canceled');}
     detach();session.dispose();return handle;
   }catch(error){

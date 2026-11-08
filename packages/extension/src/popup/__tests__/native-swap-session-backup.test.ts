@@ -33,7 +33,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
  const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
- const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
+ const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
  class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});

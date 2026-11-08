@@ -13,7 +13,7 @@ import {Transaction} from '@scure/btc-signer';
 async function model(){
  const f=await fixture(),source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const ast=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=['historicalClaimRequests','observeHistoricalLeaderClaim','observeSettlementLtc','historicalRecipients','historicalRecipientHosts','historicalSweepAttempts','historicalSweepDispatches','historicalRecipientMetadata','bindHistoricalLeaderRecipient','observeHistoricalLeaderSweep','observeHistoricalLeaderFunding','dispatchSettlementEffect'];
+ const names=['readLeaderSettlementFundingPhase','historicalClaimRequests','observeHistoricalLeaderClaim','observeSettlementLtc','historicalRecipients','historicalRecipientHosts','historicalSweepAttempts','historicalSweepDispatches','historicalRecipientMetadata','bindHistoricalLeaderRecipient','observeHistoricalLeaderSweep','observeHistoricalLeaderFunding','dispatchSettlementEffect'];
  const parts=ast.statements.filter(n=>ts.isFunctionDeclaration(n)?!!n.name&&names.includes(n.name.text):ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&names.includes(d.name.text))).map(n=>n.getText(ast).replace(/^export /,''));
  const js=ts.transpileModule(parts.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const descriptor=JSON.parse(f.bundle.selected.descriptorJson),recovery=JSON.parse(descriptor.recoveryDescriptorJson);
@@ -26,15 +26,15 @@ async function model(){
  capsuleDigest32:metadata.capsuleDigest32,fundingTxid32:descriptor.unsignedLockTxid,fundingWireDigest32:'ad'.repeat(32),fundingState:'Submitted',amountAtoms:'1000'};
  const record={phase:'Ready',descriptor:descriptorJson,revision:Number(metadata.checkpointRevision),capsule:{digest32:metadata.checkpointDigest32}};
  const state={wallet:f.wallet,id:f.caseId,descriptor,descriptorJson,readback:metadata.checkpointDigest32,committed:metadata.checkpointDigest32,revision:record.revision,
- relayUrls:[],runtime:{client:{},signal:new AbortController().signal,trackTerminal(){}},store:{async readCase(){return record;}}};const host={},grant={};
+ relayUrls:[],runtime:{observe(){current();},client:{},signal:new AbortController().signal,trackTerminal(){}},store:{async readCase(){return record;}}};const host={},grant={};
  const current=(s=state)=>{if(s!==state||!live)throw Error('refused');};
  const owner=(h:unknown)=>{if(h!==host)throw Error('refused');current();return state;};
  const keyStore={ltcSpendGateFor(wallet:unknown){assert.equal(wallet,f.wallet);return{async openBackupSnapshot(){return{async read(){reads++;return inventory;},async close(){closes++;}};}};}};
  const readFunding=(i:unknown)=>{assert.equal(i,inventory);return {...funding,...(mutateSecond&&reads===2?{fundingWireDigest32:'ef'.repeat(32)}:{})};};
  const scope=(h:unknown,g:unknown)=>{owner(h);if(g!==grant)throw Error('refused');return{assertCurrent:current};};
  const readsLtc:unknown[]=[];let ltcResponse:any={data:{source_id:'ac'.repeat(32),tip:{height:'100'},claim:null}};
- const api=new Function('settlementOwner','settlementOwnerFromState','refused','backupMetadata','validateSettlementPolicy','validateRecoveryDescriptor','WalletKeystore','historicalSettlementFunding','canonicalJson','settlementDigest','settlementHash','settlementTransport','firstNativeLeaderHosts','dispatchSettlementWire','transportLtc','fundingWatchCall','settlementGrant','Transaction','hexToBytes','refreshSettlementTransportNative',js+';return {bindHistoricalLeaderRecipient,observeHistoricalLeaderSweep,observeHistoricalLeaderFunding,observeHistoricalLeaderClaim,observeSettlementLtc,dispatchSettlementEffect};')(
- owner,current,()=>Error('refused'),backupMetadata,validateSettlementPolicy,validateRecoveryDescriptor,keyStore,readFunding,canonicalJson,settlementDigest,settlementHash,scope,new WeakMap(),async()=>{posts++;return{schema:1,kind:'wow-sweep',localId:'aa'.repeat(32),outcome};},async(sc:any,r:unknown)=>{sc.assertCurrent();readsLtc.push(r);return ltcResponse;},()=>{},(h:unknown,g:unknown)=>{scope(h,g);return{state,action:'release-msg5'};},Transaction,hexToBytes,async(sc:any)=>sc.assertCurrent());
+ const api=new Function('leaderSettlementFundingPhase','settlementOwner','settlementOwnerFromState','refused','backupMetadata','validateSettlementPolicy','validateRecoveryDescriptor','WalletKeystore','historicalSettlementFunding','canonicalJson','settlementDigest','settlementHash','settlementTransport','firstNativeLeaderHosts','dispatchSettlementWire','transportLtc','fundingWatchCall','settlementGrant','Transaction','hexToBytes','refreshSettlementTransportNative',js+';return {readLeaderSettlementFundingPhase,bindHistoricalLeaderRecipient,observeHistoricalLeaderSweep,observeHistoricalLeaderFunding,observeHistoricalLeaderClaim,observeSettlementLtc,dispatchSettlementEffect};')(
+ (i:unknown)=>{const f=readFunding(i);return {state:f.fundingState,capsuleDigest32:f.capsuleDigest32};},owner,current,()=>Error('refused'),backupMetadata,validateSettlementPolicy,validateRecoveryDescriptor,keyStore,readFunding,canonicalJson,settlementDigest,settlementHash,scope,new WeakMap(),async()=>{posts++;return{schema:1,kind:'wow-sweep',localId:'aa'.repeat(32),outcome};},async(sc:any,r:unknown)=>{sc.assertCurrent();readsLtc.push(r);return ltcResponse;},()=>{},(h:unknown,g:unknown)=>{scope(h,g);return{state,action:'release-msg5'};},Transaction,hexToBytes,async(sc:any)=>sc.assertCurrent());
  return{...f,api,host,grant,state,metadata,record,funding,readsLtc,setLtc:(v:unknown)=>{ltcResponse=v;},get reads(){return reads;},get closes(){return closes;},get posts(){return posts;},unknown(){outcome='unknown';},submitted(){outcome='submitted';},changeSecond(){mutateSecond=true;},revoke(){live=false;}};
 }
 test('historical recipient binds exact retained funded session and only actual native sweep wire',async()=>{
@@ -148,4 +148,16 @@ test('cold submitted sweep authenticates retained public identity without dispat
   f.record.capsule.digest32='ef'.repeat(32);await assert.rejects(f.api.observeHistoricalLeaderSweep(binding,text));
   assert.equal(f.posts,0);
  }finally{f.close();}
+});
+
+test('ordinary phase collector binds native checkpoint and authenticates ledger twice without changing stored state',async()=>{
+ const f=await model();try{
+  const before=JSON.stringify({record:f.record,funding:f.funding});
+  const phase=await f.api.readLeaderSettlementFundingPhase(f.host,JSON.stringify(f.metadata));assert.equal(phase.state,'Submitted');assert.equal(f.closes,1);assert.equal(f.reads,2);assert.equal(f.posts,0);
+  assert.equal(JSON.stringify({record:f.record,funding:f.funding}),before);
+  await assert.rejects(f.api.readLeaderSettlementFundingPhase({...f.host},JSON.stringify(f.metadata)));
+  await assert.rejects(f.api.readLeaderSettlementFundingPhase(f.host,JSON.stringify({...f.metadata,checkpointRevision:'999'})));
+  await assert.rejects(f.api.readLeaderSettlementFundingPhase(f.host,JSON.stringify({...f.metadata,capsuleDigest32:'ab'.repeat(32)})));
+  f.revoke();await assert.rejects(f.api.readLeaderSettlementFundingPhase(f.host,JSON.stringify(f.metadata)));
+ }finally{f.wallet.seed?.fill(0);}
 });

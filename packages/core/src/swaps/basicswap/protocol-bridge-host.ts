@@ -1,4 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import {walletWasmArtifactDigest} from '@smirk/wasm';
+import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
 import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
@@ -9,7 +11,7 @@ import type { FirstOriginalLeaderAdmission } from '../../internal/first-original
 import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
-import { historicalSettlementFunding, assertLtcBackupInventoryUnfunded, claimLtcFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
+import { leaderSettlementFundingPhase, historicalSettlementFunding, assertLtcBackupInventoryUnfunded, claimLtcFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT_BACKUP_ALGORITHM, type NativeSettlementBackupBundle, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
@@ -100,6 +102,7 @@ interface State {
 }
 /** Only the fixed original controller supplies these immutable selection facts. */
 export interface CreatedLeaderTerms {
+  readonly ordinaryInitialTerms?:Readonly<{proposal:OrdinaryLeaderProposal;approvalId32:string}>;
   readonly wallet: UnlockedWallet;
   readonly lease: LtcSpendLease;
   readonly inputs: readonly LtcPlanInput[];
@@ -367,7 +370,9 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
     }
     state.leader = { parent, approval: maker, plan: template, ...(trade ? { trade: Object.freeze({ ...trade,
       inputs: Object.freeze(trade.inputs.map(input => Object.freeze({ ...input }))),
-      change: trade.change ? Object.freeze({ ...trade.change }) : null }) } : {}) };
+      change: trade.change ? Object.freeze({ ...trade.change }) : null,
+      ...(trade.ordinaryInitialTerms?{ordinaryInitialTerms:Object.freeze({proposal:ordinaryLeaderProposal(trade.ordinaryInitialTerms.proposal),approvalId32:settlementHash(trade.ordinaryInitialTerms.approvalId32)})}:{}) }) } : {}) };
+    if(state.leader.trade?.ordinaryInitialTerms)captureOrdinaryLeaderWitness(state);
     parent.supervisor.checkLive(parent.grant);
     if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
     return child;
@@ -598,6 +603,49 @@ interface FirstNativeLeaderOriginal {
   readonly enrollment:FirstNativeLeaderEnrollment;readonly wallet:UnlockedWallet;readonly parent:State;
   readonly policy:Readonly<FirstOriginalLeaderAdmission>;readonly descriptor:Readonly<Record<string,unknown>>;
   readonly source:NativeSettlementBackupBundle['source'];continuity?:FundingContinuityState;
+}
+interface OrdinaryLeaderWitness {
+  readonly policy:Readonly<OrdinaryLeaderAdmission>;readonly proposal:OrdinaryLeaderProposal;readonly approvalId32:string;
+  readonly parent:State;readonly wallet:UnlockedWallet;readonly source:NativeSettlementBackupBundle['source'];continuity?:FundingContinuityState;
+}
+const ordinaryLeaderWitnesses=new WeakMap<State,OrdinaryLeaderWitness>();
+const ordinaryBuiltProduct=(import.meta as ImportMeta&{readonly __SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__?:unknown}).__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__;
+function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>):NativeSettlementBackupBundle['source']{
+  const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
+  const wallet=walletWasmArtifactDigest();
+  if(wallet.state!=='ready')throw refused();
+  const source=Object.freeze({...tuple,walletWasmDigest32:wallet.digest32,algorithmId:NATIVE_SETTLEMENT_BACKUP_ALGORITHM}) as unknown as NativeSettlementBackupBundle['source'];
+  if(!ordinaryLeaderArtifactMatches(policy,source))throw refused();
+  const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
+  if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId
+    ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
+  return source;
+}
+/** Called only while creating a genuine ledger-backed native child; data cannot create a witness. */
+function captureOrdinaryLeaderWitness(state:State):void{
+  const policy=currentOrdinaryLeaderAdmission(),terms=state.leader?.trade,selection=terms?.ordinaryInitialTerms;
+  if(!policy||!terms||!selection||!state.leader||ordinaryLeaderWitnesses.has(state))throw refused();
+  const source=ordinaryLoadedSource(policy);assertOrdinaryLeaderTerms(policy,selection.proposal);assertLtcSpendLease(terms.lease,terms.wallet);
+  const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(terms.wallet.fingerprint),new Uint8Array([1]))));
+  if(bytesToHex(state.leader.approval)!==nativeLeaderApprovalCommitment(scope,selection.approvalId32,selection.proposal)
+    ||state.leader.parent.deadline!==BigInt(selection.proposal.deadline)||terms.amountAtoms!==selection.proposal.amount_from)throw refused();
+  ordinaryLeaderWitnesses.set(state,{policy,proposal:selection.proposal,approvalId32:selection.approvalId32,parent:state.leader.parent,wallet:terms.wallet,source});
+}
+function assertOrdinaryInitialRelease(saved:FundingContinuityState,witness:OrdinaryLeaderWitness):void{
+  const policy=currentOrdinaryLeaderAdmission(),original=saved.state.original,terms=original?.leader?.trade,plan=original?.createdPlan;
+  if(!policy||canonicalJson(policy)!==canonicalJson(witness.policy)||!original||ordinaryLeaderWitnesses.get(original)!==witness
+    ||!terms||terms.wallet!==witness.wallet||saved.state.wallet!==witness.wallet||original.leader?.parent!==witness.parent||!plan
+    ||!saved.facts.file.flow||readyBackupFilePlatform(saved.facts.file.flow)!=='browser'
+    ||canonicalJson(saved.facts.stamp.source)!==canonicalJson(witness.source)||witness.continuity&&witness.continuity!==saved)throw refused();
+  if(canonicalJson(ordinaryLoadedSource(policy))!==canonicalJson(witness.source))throw refused();assertOrdinaryLeaderTerms(policy,witness.proposal);
+  const descriptor=JSON.parse(validateRecoveryDescriptor(saved.state.descriptor.recoveryDescriptorJson).ownerDescriptorJson) as Record<string,unknown>;
+  const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(witness.wallet.fingerprint),new Uint8Array([1]))));
+  if(descriptor.network!=='mainnet'||descriptor.role!=='leader'||descriptor.direction!=='ltc-for-wow'||descriptor.codec!=='owned-offer-v2'
+    ||descriptor.walletScope32!==scope||descriptor.storeNamespace32!==bytesToHex(witness.parent.namespace)||descriptor.approvalID32!==witness.approvalId32
+    ||descriptor.approvalCommitment32!==nativeLeaderApprovalCommitment(scope,witness.approvalId32,witness.proposal)
+    ||descriptor.backendIdentity32!==saved.state.descriptor.backendIdentity32||plan.amountAtoms!==witness.proposal.amount_from
+    ||BigInt(plan.feeAtoms)>BigInt(policy.limits.ltcFundingFeeAtoms)||BigInt(validateSettlementPolicy(saved.state.descriptor.policyJson).wowMaxFee)>BigInt(policy.limits.wowSweepFeeAtoms))throw refused();
+  witness.continuity=saved;
 }
 const firstNativeLeaderOriginals=new WeakMap<State,FirstNativeLeaderOriginal>();
 const firstNativeLeaderHosts=new WeakMap<SettlementHostState,FirstNativeLeaderOriginal>();
@@ -1296,6 +1344,26 @@ export function consumeExactFundingRetry(binding:NativeExactFundingRetryBinding,
     association,unsignedLockTxid:ack.unsignedLockTxid,capsuleDigest32:ack.capsuleDigest32,assertCurrent,
     refreshNative:async()=>{assertCurrent();await checkFirstSettlementState(state);assertCurrent();}});
 }
+/** Read-only, owned ledger and current capsule association for ordinary recovery presentation. */
+export async function readLeaderSettlementFundingPhase(host:NativeSettlementHost,nativeMetadata:string) {
+  if(typeof nativeMetadata!=='string'||nativeMetadata.length>64*1024)throw refused();
+  const state=settlementOwner(host),descriptor=state.descriptor,metadata=backupMetadata(JSON.parse(nativeMetadata));
+  if(metadata.session32!==descriptor.session32||metadata.graphDigest32!==descriptor.graphDigest32||metadata.unsignedLockTxid!==descriptor.unsignedLockTxid
+    ||metadata.checkpointDigest32!==state.readback||metadata.checkpointRevision!==String(state.revision))throw refused();
+  const revision=state.revision,checkpoint=state.readback;
+  const current=()=>{if(settlementOwner(host)!==state||state.revision!==revision||state.readback!==checkpoint||state.committed!==checkpoint)throw refused();state.runtime.observe();};
+  let snapshot:LtcBackupSnapshotSession|undefined,primary:unknown,caught=false,result:ReturnType<typeof leaderSettlementFundingPhase>|undefined;
+  try{
+    current();snapshot=await WalletKeystore.ltcSpendGateFor(state.wallet).openBackupSnapshot(state.wallet);current();
+    result=leaderSettlementFundingPhase(await snapshot.read(),descriptor);current();
+    if(result.capsuleDigest32!==null&&result.capsuleDigest32!==metadata.capsuleDigest32)throw refused();
+    const record=await state.store.readCase(state.id);current();
+    if(record.phase!=='Ready'||record.descriptor!==state.descriptorJson||record.revision!==revision||record.capsule?.digest32!==checkpoint)throw refused();
+    const again=leaderSettlementFundingPhase(await snapshot.read(),descriptor);current();if(canonicalJson(again)!==canonicalJson(result))throw refused();
+  }catch(error){caught=true;primary=error;}
+  try{await snapshot?.close();}catch(error){throw new AggregateError([...(caught?[primary]:[]),error],'Ordinary settlement inspection retirement refused.');}
+  if(caught)throw primary;current();return result!;
+}
 export function settlementFundingIdentity(host:NativeSettlementHost):Readonly<{unsignedLockTxid:string}> {
   return Object.freeze({unsignedLockTxid:settlementOwner(host).descriptor.unsignedLockTxid});
 }
@@ -1728,6 +1796,8 @@ function assertInitialFundingRelease(saved:FundingContinuityState):void {
     qualified.continuity=saved;return;
   }
 
+  const ordinary=saved.state.original?ordinaryLeaderWitnesses.get(saved.state.original):undefined;
+  if(ordinary){if(firstNativeLeaderHosts.has(saved.state))throw refused();assertOrdinaryInitialRelease(saved,ordinary);return;}
   const real=firstNativeLeaderHosts.get(saved.state);
   if(real){
     const original=saved.state.original;
