@@ -51,8 +51,8 @@ test('public ordinary maker refuses null, invalid and stale admission before pro
  const code=ts.transpileModule(declaration.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  for(const failure of ['initial-null','historical-null','invalid-selector','surface','artifact','stale-backend','terms','none']){
   const touched:string[]=[];
-  const api=new Function('currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ordinaryBrowserSurface','walletKeystore','captureOrdinarySource','proposal','assertOrdinaryLeaderTerms','fail','createNativeMakerOwned',code+';return createNativeMaker;')(
-   ()=>{if(failure==='invalid-selector')throw Error('invalid');return failure==='initial-null'?null:{};},()=>failure==='historical-null'?null:{},true,true,
+  const api=new Function('currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ordinaryLeaderSurface','walletKeystore','captureOrdinarySource','proposal','assertOrdinaryLeaderTerms','fail','createNativeMakerOwned',code+';return createNativeMaker;')(
+   ()=>{if(failure==='invalid-selector')throw Error('invalid');return failure==='initial-null'?null:{surface:'persistent-browser-mv3'};},()=>failure==='historical-null'?null:{surface:'persistent-browser-mv3'},true,true,
    ()=>{if(failure==='surface')throw Error('surface');},{getUnlocked:()=>({})},
    async()=>{if(failure==='artifact')throw Error('artifact');return{check(){if(failure==='stale-backend')throw Error('changed');}};},
    (input:unknown)=>input,()=>{if(failure==='terms')throw Error('terms');},()=>{throw Error('closed');},

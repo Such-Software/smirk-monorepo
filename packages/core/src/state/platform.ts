@@ -192,11 +192,20 @@ export class ChromeSessionStorage implements PlatformStorage {
   }
 }
 
-const capturedLocalStorage = new WeakMap<object, {area:ChromeStorageArea;events:ChromeStorageOnChanged}>();
-/** Identity only: no storage values, setters, or authority escape. */
+type CapturedMethods=readonly Readonly<{name:string;value:unknown}>[];
+const capturedMethods=(target:object,names:readonly string[]):CapturedMethods=>names.map(name=>Object.freeze({name,value:Object.getOwnPropertyDescriptor(target,name)?.value}));
+const methodsMatch=(target:object,methods:CapturedMethods):boolean=>methods.every(({name,value})=>typeof value==='function'&&Object.getOwnPropertyDescriptor(target,name)?.value===value);
+const localStorageMethods=['assertEmpty','readPresence','get','set','remove','subscribe'] as const;
+const capturedLocalStorage = new WeakMap<object, {area:ChromeStorageArea;events:ChromeStorageOnChanged;areaMethods:CapturedMethods;eventMethods:CapturedMethods;methods:CapturedMethods}>();
+/** Live adapter identity only: no storage values, setters, or spending authority escape. */
 export function capturedChromeLocalStorageMatches(storage:PlatformStorage,area:object,events:object):boolean {
-  const captured=capturedLocalStorage.get(storage);
-  return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&captured?.area===area&&captured.events===events;
+  const captured=capturedLocalStorage.get(storage);if(!captured)return false;
+  try{
+    return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&captured.area===area&&captured.events===events
+      &&Object.getOwnPropertyDescriptor(storage,'area')?.value===captured.area&&Object.getOwnPropertyDescriptor(storage,'onChanged')?.value===captured.events
+      &&Object.getOwnPropertyDescriptor(storage,'areaName')?.value==='local'&&!localStorageMethods.some(name=>Object.hasOwn(storage,name))
+      &&methodsMatch(ChromeLocalStorage.prototype,captured.methods)&&methodsMatch(captured.area,captured.areaMethods)&&methodsMatch(captured.events,captured.eventMethods);
+  }catch{return false;}
 }
 
 /**
@@ -219,7 +228,11 @@ export class ChromeLocalStorage implements PlatformStorage {
     }
     this.area = chromeApi.storage.local;
     this.onChanged = chromeApi.storage.onChanged;
-    capturedLocalStorage.set(this,{area:this.area,events:this.onChanged});
+    capturedLocalStorage.set(this,{area:this.area,events:this.onChanged,
+      areaMethods:capturedMethods(this.area,['get','set','remove']),eventMethods:capturedMethods(this.onChanged,['addListener','removeListener']),
+      methods:originalLocalStorageMethods});
+    // These fields were already readonly in TypeScript; retain that contract in emitted JavaScript.
+    for(const name of ['area','onChanged','areaName'])Object.defineProperty(this,name,{writable:false,configurable:false});
   }
 
   /** Fixed empty-target proof over this captured area. No keys or values escape. */
@@ -268,6 +281,9 @@ export class ChromeLocalStorage implements PlatformStorage {
     };
   }
 }
+
+// Capture module-defined implementations once, before any adapter can adopt substituted methods.
+const originalLocalStorageMethods=capturedMethods(ChromeLocalStorage.prototype,localStorageMethods);
 
 // ============================================================================
 // Web localStorage backend

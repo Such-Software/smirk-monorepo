@@ -5,7 +5,8 @@ import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../.
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
-import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
+import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
+import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
 import { makerSettlementRequest } from './native-maker-settlement-policy';
 import type { NativeSwapSettlementRequest,NativeSwapSettlementActionName } from '@smirk/ui';
@@ -675,7 +676,8 @@ interface OrdinarySettlementOwner {
   refresh(initialWatchCompleted?:boolean):Promise<void>;
 }
 const ordinarySettlementOwners=new WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>();
-function ordinaryBrowserSurface(policy:OrdinaryLeaderSupport):void {
+function ordinaryLeaderSurface(policy:OrdinaryLeaderSupport):void {
+  if(policy.surface==='native-desktop'){const wallet=walletKeystore.getUnlocked();if(!wallet)return fail('wallet');WalletKeystore.assertOrdinaryDesktopContext(wallet,policy,storage);foreground();return;}
   const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
   if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||location.protocol!=='chrome-extension:'
     ||location.hostname!==policy.extensionId||runtime?.id!==policy.extensionId||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3
@@ -684,14 +686,15 @@ function ordinaryBrowserSurface(policy:OrdinaryLeaderSupport):void {
 }
 async function captureOrdinarySource(wallet:UnlockedWallet,initial:Readonly<OrdinaryLeaderAdmission>|null,proposal?:OwnedJournalProposal):Promise<OrdinarySourceOwner>{
   const support=currentHistoricalLeaderSupport();if(!support)return fail('capability');
+  if(support.surface==='native-desktop')await walletKeystore.prepareOrdinaryDesktopContext(wallet);
   const source=await settlementBackupArtifact(),backend=backendScope(api),dialect=api.getWalletApiStyle(),signal=walletKeystore.captureSessionSignal(wallet);
   const supportIdentity=canonicalJson(support),initialIdentity=initial?canonicalJson(initial):null;
   const check=(funding:boolean)=>{
     walletKeystore.assertUnlockedWallet(wallet);if(signal.aborted||!backend.current()||api.getWalletApiStyle()!==dialect)return fail('wallet');
     const selected=currentHistoricalLeaderSupport();if(!selected||canonicalJson(selected)!==supportIdentity)return fail('capability');
-    ordinaryBrowserSurface(selected);source.assertCurrent();if(!ordinaryLeaderArtifactMatches(selected,source.value))return fail('artifact');
+    ordinaryLeaderSurface(selected);source.assertCurrent();if(!ordinaryLeaderArtifactMatches(selected,source.value))return fail('artifact');
     if(funding){const selectedInitial=currentOrdinaryLeaderAdmission();if(!initial||!selectedInitial||canonicalJson(selectedInitial)!==initialIdentity)return fail('capability');
-      ordinaryBrowserSurface(selectedInitial);if(!ordinaryLeaderArtifactMatches(selectedInitial,source.value))return fail('artifact');}
+      ordinaryLeaderSurface(selectedInitial);if(!ordinaryLeaderArtifactMatches(selectedInitial,source.value))return fail('artifact');}
   };
   check(initial!==null);return Object.freeze({initial,support,source,check,...(proposal?{proposal:Object.freeze({...proposal})}:{})});
 }
@@ -932,7 +935,7 @@ export async function createNativeMaker(input:unknown,relayUrls:readonly string[
   // Presentation is not authority: refuse before terms prompts, enrollment or journal creation.
   const initial=currentOrdinaryLeaderAdmission(),historical=currentHistoricalLeaderSupport();
   if(!initial||!historical||!LTC_SPEND_LEDGER_INSTALLATION_ENABLED||!WOW_SPEND_LEDGER_INSTALLATION_ENABLED)return fail('capability');
-  ordinaryBrowserSurface(initial);ordinaryBrowserSurface(historical);
+  if(initial.surface==='persistent-browser-mv3')ordinaryLeaderSurface(initial);if(historical.surface==='persistent-browser-mv3')ordinaryLeaderSurface(historical);
   const wallet=walletKeystore.getUnlocked();if(!wallet)return fail('wallet');
   const source=await captureOrdinarySource(wallet,initial);source.check(true);
   const p=proposal(input);assertOrdinaryLeaderTerms(initial,p);
@@ -1550,7 +1553,7 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
     assertCurrent:()=>{original.check();if(!original.trade)lease.assertCurrent();},
   },original.trade?{
     wallet:original.wallet,lease,
-    ...(ordinaryMakerOwners.get(original)?.proposal?{ordinaryInitialTerms:{proposal:ordinaryMakerOwners.get(original)!.proposal!,approvalId32:state.descriptor.approvalID32}}:{}),
+    ...(ordinaryMakerOwners.get(original)?.proposal?{ordinaryInitialTerms:{proposal:ordinaryMakerOwners.get(original)!.proposal!,approvalId32:state.descriptor.approvalID32,surface:ORDINARY_LEADER_BUILD_SURFACE}}:{}),
     ...(original.settlementStore?{settlementStore:original.settlementStore,
       captureSettlementRelays:()=>original.settlementRelays??fail('capability'),
       onSettlementOpened:(host:NativeSettlementHost)=>{if(original.settlementHost)return fail('capability');if(original.syntheticLeaderCreation)claimSyntheticLeaderQualificationHost(host,original.syntheticLeaderCreation);const first=firstMakerCases.get(original);if(first){assertFirstMakerCase(original);claimFirstNativeLeaderHost(host,first.enrollment);}original.settlementHost=host;},

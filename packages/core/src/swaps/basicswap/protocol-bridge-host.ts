@@ -102,7 +102,7 @@ interface State {
 }
 /** Only the fixed original controller supplies these immutable selection facts. */
 export interface CreatedLeaderTerms {
-  readonly ordinaryInitialTerms?:Readonly<{proposal:OrdinaryLeaderProposal;approvalId32:string}>;
+  readonly ordinaryInitialTerms?:Readonly<{proposal:OrdinaryLeaderProposal;approvalId32:string;surface?:'browser'|'desktop'}>;
   readonly wallet: UnlockedWallet;
   readonly lease: LtcSpendLease;
   readonly inputs: readonly LtcPlanInput[];
@@ -371,7 +371,7 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
     state.leader = { parent, approval: maker, plan: template, ...(trade ? { trade: Object.freeze({ ...trade,
       inputs: Object.freeze(trade.inputs.map(input => Object.freeze({ ...input }))),
       change: trade.change ? Object.freeze({ ...trade.change }) : null,
-      ...(trade.ordinaryInitialTerms?{ordinaryInitialTerms:Object.freeze({proposal:ordinaryLeaderProposal(trade.ordinaryInitialTerms.proposal),approvalId32:settlementHash(trade.ordinaryInitialTerms.approvalId32)})}:{}) }) } : {}) };
+      ...(trade.ordinaryInitialTerms?{ordinaryInitialTerms:Object.freeze({proposal:ordinaryLeaderProposal(trade.ordinaryInitialTerms.proposal),approvalId32:settlementHash(trade.ordinaryInitialTerms.approvalId32),surface:trade.ordinaryInitialTerms.surface??'browser'})}:{}) }) } : {}) };
     if(state.leader.trade?.ordinaryInitialTerms)captureOrdinaryLeaderWitness(state);
     parent.supervisor.checkLive(parent.grant);
     if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
@@ -610,12 +610,13 @@ interface OrdinaryLeaderWitness {
 }
 const ordinaryLeaderWitnesses=new WeakMap<State,OrdinaryLeaderWitness>();
 const ordinaryBuiltProduct=(import.meta as ImportMeta&{readonly __SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__?:unknown}).__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__;
-function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>):NativeSettlementBackupBundle['source']{
+function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>,wallet?:UnlockedWallet):NativeSettlementBackupBundle['source']{
   const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
-  const wallet=walletWasmArtifactDigest();
-  if(wallet.state!=='ready')throw refused();
-  const source=Object.freeze({...tuple,walletWasmDigest32:wallet.digest32,algorithmId:NATIVE_SETTLEMENT_BACKUP_ALGORITHM}) as unknown as NativeSettlementBackupBundle['source'];
+  const walletArtifact=walletWasmArtifactDigest();
+  if(walletArtifact.state!=='ready')throw refused();
+  const source=Object.freeze({...tuple,walletWasmDigest32:walletArtifact.digest32,algorithmId:NATIVE_SETTLEMENT_BACKUP_ALGORITHM}) as unknown as NativeSettlementBackupBundle['source'];
   if(!ordinaryLeaderArtifactMatches(policy,source))throw refused();
+  if(policy.surface==='native-desktop'){if(!wallet)throw refused();WalletKeystore.assertOrdinaryDesktopContext(wallet,policy);return source;}
   const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
   if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId
     ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
@@ -623,21 +624,21 @@ function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>):NativeSe
 }
 /** Called only while creating a genuine ledger-backed native child; data cannot create a witness. */
 function captureOrdinaryLeaderWitness(state:State):void{
-  const policy=currentOrdinaryLeaderAdmission(),terms=state.leader?.trade,selection=terms?.ordinaryInitialTerms;
+  const terms=state.leader?.trade,selection=terms?.ordinaryInitialTerms,policy=currentOrdinaryLeaderAdmission(selection?.surface??'browser');
   if(!policy||!terms||!selection||!state.leader||ordinaryLeaderWitnesses.has(state))throw refused();
-  const source=ordinaryLoadedSource(policy);assertOrdinaryLeaderTerms(policy,selection.proposal);assertLtcSpendLease(terms.lease,terms.wallet);
+  const source=ordinaryLoadedSource(policy,terms.wallet);assertOrdinaryLeaderTerms(policy,selection.proposal);assertLtcSpendLease(terms.lease,terms.wallet);
   const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(terms.wallet.fingerprint),new Uint8Array([1]))));
   if(bytesToHex(state.leader.approval)!==nativeLeaderApprovalCommitment(scope,selection.approvalId32,selection.proposal)
     ||state.leader.parent.deadline!==BigInt(selection.proposal.deadline)||terms.amountAtoms!==selection.proposal.amount_from)throw refused();
   ordinaryLeaderWitnesses.set(state,{policy,proposal:selection.proposal,approvalId32:selection.approvalId32,parent:state.leader.parent,wallet:terms.wallet,source});
 }
 function assertOrdinaryInitialRelease(saved:FundingContinuityState,witness:OrdinaryLeaderWitness):void{
-  const policy=currentOrdinaryLeaderAdmission(),original=saved.state.original,terms=original?.leader?.trade,plan=original?.createdPlan;
+  const policy=currentOrdinaryLeaderAdmission(witness.policy.surface==='native-desktop'?'desktop':'browser'),original=saved.state.original,terms=original?.leader?.trade,plan=original?.createdPlan;
   if(!policy||canonicalJson(policy)!==canonicalJson(witness.policy)||!original||ordinaryLeaderWitnesses.get(original)!==witness
     ||!terms||terms.wallet!==witness.wallet||saved.state.wallet!==witness.wallet||original.leader?.parent!==witness.parent||!plan
-    ||!saved.facts.file.flow||readyBackupFilePlatform(saved.facts.file.flow)!=='browser'
+    ||!saved.facts.file.flow||readyBackupFilePlatform(saved.facts.file.flow)!==(witness.policy.surface==='native-desktop'?'desktop':'browser')
     ||canonicalJson(saved.facts.stamp.source)!==canonicalJson(witness.source)||witness.continuity&&witness.continuity!==saved)throw refused();
-  if(canonicalJson(ordinaryLoadedSource(policy))!==canonicalJson(witness.source))throw refused();assertOrdinaryLeaderTerms(policy,witness.proposal);
+  if(canonicalJson(ordinaryLoadedSource(policy,witness.wallet))!==canonicalJson(witness.source))throw refused();assertOrdinaryLeaderTerms(policy,witness.proposal);
   const descriptor=JSON.parse(validateRecoveryDescriptor(saved.state.descriptor.recoveryDescriptorJson).ownerDescriptorJson) as Record<string,unknown>;
   const scope=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(witness.wallet.fingerprint),new Uint8Array([1]))));
   if(descriptor.network!=='mainnet'||descriptor.role!=='leader'||descriptor.direction!=='ltc-for-wow'||descriptor.codec!=='owned-offer-v2'

@@ -26,6 +26,8 @@ import {
 } from '@smirk/dapp-browser';
 
 import { installChromeShim } from './chrome-shim';
+import {currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from '../../core/dist/internal/native-ordinary-leader-admission.js';
+import {initializeOrdinaryLeaderPlatform} from './native-ordinary-leader-platform';
 import { installDesktopLocalSwaps } from './local-swaps';
 import { installDesktopHttp } from './native-http';
 import { showStartupError, type StartupStage } from './startup-error';
@@ -95,6 +97,8 @@ async function boot(): Promise<void> {
     stage = 'browser services';
     await installBrowserController();
     await installDesktopLocalSwaps();
+    // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
+    try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
     stage = 'wallet interface';
     await import('@smirk/extension/popup');
   } catch {

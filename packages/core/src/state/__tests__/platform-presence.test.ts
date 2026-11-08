@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../platform';
+import { capturedChromeLocalStorageMatches, ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../platform';
 
 function chromeStorage() {
   const values = new Map<string, unknown>();
@@ -100,4 +100,46 @@ test('Chrome local empty-target proof reads only the captured area and returns n
  let requests=0;const failure=new Error('Synthetic captured-area refusal');
  const bad=new ChromeLocalStorage({storage:{local:{...captured.area,async get(keys){assert.equal(keys,null);requests++;throw failure;}},onChanged:captured.api.storage.onChanged}});
  await assert.rejects(bad.assertEmpty(),error=>error===failure);assert.equal(requests,1);
+});
+
+
+test('captured local custody keeps its actual area and event source immutable',async()=>{
+  const original=chromeStorage(),foreign=chromeStorage(),storage=new ChromeLocalStorage(original.api);
+  assert.equal(capturedChromeLocalStorageMatches(storage,original.area,original.api.storage.onChanged),true);
+  for(const [field,value] of [['area',foreign.area],['onChanged',foreign.api.storage.onChanged],['areaName','session']] as const){
+    assert.equal(Reflect.set(storage,field,value),false);
+    assert.throws(()=>Object.defineProperty(storage,field,{value}));
+  }
+  await storage.set('synthetic-owner',true);
+  assert.equal((await original.area.get('synthetic-owner'))['synthetic-owner'],true);
+  assert.equal(Object.hasOwn(await foreign.area.get('synthetic-owner'),'synthetic-owner'),false);
+  assert.equal(capturedChromeLocalStorageMatches(storage,foreign.area,foreign.api.storage.onChanged),false);
+  assert.equal(capturedChromeLocalStorageMatches(Object.create(ChromeLocalStorage.prototype),original.area,original.api.storage.onChanged),false);
+});
+
+test('captured local custody refuses replaced methods or instance shadows without calling getters',()=>{
+  const original=chromeStorage(),storage=new ChromeLocalStorage(original.api),events=original.api.storage.onChanged;
+  const get=original.area.get;original.area.get=async()=>({});
+  assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),false);original.area.get=get;
+  const add=events.addListener;events.addListener=()=>{};
+  assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),false);events.addListener=add;
+  let invoked=0;Object.defineProperty(storage,'get',{configurable:true,get(){invoked++;throw Error('Synthetic getter must stay unread');}});
+  assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),false);assert.equal(invoked,0);Reflect.deleteProperty(storage,'get');
+  const prototype=Object.getOwnPropertyDescriptor(ChromeLocalStorage.prototype,'get')!;
+  try{Object.defineProperty(ChromeLocalStorage.prototype,'get',{...prototype,value:async()=>null});assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),false);}
+  finally{Object.defineProperty(ChromeLocalStorage.prototype,'get',prototype);}
+  assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),true);
+});
+
+
+test('captured local custody refuses prototype substitution before adapter construction',()=>{
+  const original=chromeStorage(),events=original.api.storage.onChanged;
+  const prototype=Object.getOwnPropertyDescriptor(ChromeLocalStorage.prototype,'get')!;
+  let storage:ChromeLocalStorage;
+  try{
+    Object.defineProperty(ChromeLocalStorage.prototype,'get',{...prototype,value:async()=>null});
+    storage=new ChromeLocalStorage(original.api);
+    assert.equal(capturedChromeLocalStorageMatches(storage,original.area,events),false);
+  }finally{Object.defineProperty(ChromeLocalStorage.prototype,'get',prototype);}
+  assert.equal(capturedChromeLocalStorageMatches(storage!,original.area,events),true);
 });

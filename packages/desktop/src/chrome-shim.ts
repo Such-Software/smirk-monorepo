@@ -138,7 +138,7 @@ export async function readChromeStoreValues(
   return Object.fromEntries(entries);
 }
 
-const localApi = {
+const localApi = Object.freeze({
   async get<T extends string | string[] | Record<string, unknown> | null | undefined>(keys?: T): Promise<Record<string, unknown>> {
     return readChromeStoreValues(await getStore(), keys);
   },
@@ -176,7 +176,7 @@ const localApi = {
     await store.save();
     emitChange('local', changes);
   },
-};
+});
 
 // ============================================================================
 // chrome.storage.session: backed by in-memory Map.

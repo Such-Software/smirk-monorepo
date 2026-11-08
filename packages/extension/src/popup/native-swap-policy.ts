@@ -1,6 +1,6 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration } from '@smirk/internal/native-swap-product-config';
-import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport } from './native-ordinary-leader-admission';
+import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport } from './native-ordinary-leader-source';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';

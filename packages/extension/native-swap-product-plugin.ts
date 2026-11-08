@@ -221,6 +221,7 @@ export function nativeSwapProductPlugin(): Plugin {
     async resolveId(id, importer) {
       // App aliases run first; custom source-owned builders default to the fixed browser leaf.
       if (id === '@smirk/internal/native-first-leader-platform') return resolve(ROOT, 'packages/extension/src/popup/native-first-leader-platform.ts');
+      if (id === '@smirk/internal/native-ordinary-leader-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ordinary-leader-platform.ts');
       if (id === '@smirk/internal/ready-backup-file-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ready-backup-file-platform.ts');
       if (id === '@smirk/internal/protocol-owner-wasm') return resolve(ROOT, 'packages/extension/src/popup/native-swap-product-loader.ts');
       if (id === '@smirk/internal/ready-backup-continuity-qualification') return '\0ready-backup-continuity-qualification';
