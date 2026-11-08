@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, truncate, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, truncate, symlink, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -1378,10 +1378,22 @@ test('actual recovery catch retains original phase deadline when metadata evalua
  }
 });
 
-test('every admitted historical, settlement and follower host import is throw-only in the counterparty worker',async()=>{
+test('owning Rust host imports resolve with generated named-import aliases and every binding remains throw-only',async()=>{
  const f=await privatePeerSource();try{
   const {PUBLIC_PEER_HOST_IMPORTS}=await import('./basicswap-owned-peer-worker.mjs');
-  const source=Object.entries(PUBLIC_PEER_HOST_IMPORTS).map(([path,names])=>'import {'+names.join(',')+'} from '+JSON.stringify(path)+';').join('\n')+'export const denied=['+Object.values(PUBLIC_PEER_HOST_IMPORTS).flat().join(',')+'];export default async()=>{};';
+  const directory=new URL('../../../crates/swap-core/src/basicswap/protocol_vault_async/',import.meta.url),imports=new Map();
+  for(const file of await readdir(directory))if(file.endsWith('.rs')){
+   const rust=await readFile(new URL(file,directory),'utf8');
+   for(const block of rust.matchAll(/#\[wasm_bindgen\(raw_module\s*=\s*"([^"]+)"\)\]\s*extern\s+"C"\s*\{([^}]+)\}/g)){
+    const names=imports.get(block[1])??new Set();for(const field of block[2].matchAll(/js_name\s*=\s*([A-Za-z_][A-Za-z_0-9]*)/g))names.add(field[1]);imports.set(block[1],names);
+   }
+  }
+  for(const path of Object.keys(PUBLIC_PEER_HOST_IMPORTS))assert.ok(imports.get(path)?.size,'actual owning extern declarations must be covered');
+  const aliases=[];const source=[...imports].map(([path,names])=>{
+   assert.ok(Object.hasOwn(PUBLIC_PEER_HOST_IMPORTS,path),'unknown host module remains closed');
+   const fields=[...names].sort().map(name=>{assert.ok(PUBLIC_PEER_HOST_IMPORTS[path].includes(name),`uncovered owning import ${path}:${name}`);const alias='binding'+aliases.length;aliases.push(alias);return name+' as '+alias;});
+   return 'import {'+fields.join(',')+'} from '+JSON.stringify(path)+';';
+  }).join('\n')+'export const denied=['+aliases.join(',')+'];export default async()=>{};';
   const wasm=new Uint8Array([0,97,115,109,1,0,0,0]),admitted={js:Buffer.from(source),wasm,manifest:{javascript:{sha256:peerHash(source)},wasm:{sha256:peerHash(wasm)}}};
   const capture=await f.api.__module(admitted),old=Object.getOwnPropertyDescriptor(globalThis,'__smirkPublicPeerForbiddenImport');let calls=0;
   Object.defineProperty(globalThis,'__smirkPublicPeerForbiddenImport',{configurable:true,value(){calls++;throw Error('Denied synthetic peer host');}});
