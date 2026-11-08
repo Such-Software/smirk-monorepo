@@ -366,6 +366,15 @@ function createReadyBackupHandoff(page, context, origin, prepared) {
 const routes = new Map([['/', 'GET'], ['/fixture/events', 'GET'], ['/fixture/listener', 'GET'], ['/fixture/stats', 'GET'], ['/fixture/incoming', 'POST'],
   ['/api/v1/capabilities', 'GET'], ['/api/v1/wallet/heights', 'GET'], ['/api/v1/wallet/utxo/utxos', 'POST'], ['/api/v1/wallet/utxo/balance', 'POST'], ['/api/v1/wallet/utxo/fee', 'POST'],
   ['/api/v1/wallet/lws/unspent_outs', 'POST'], ['/api/v1/wallet/lws/wow_watch', 'POST'], ['/api/v1/wallet/utxo/ltc_evidence', 'POST']]);
+/** Fixed negative labels only, never retain URLs, queries, headers or bodies. */
+export function readyBackupDeniedRequestKind(value,origin){
+  try{const url=new URL(value),base=new URL(origin);
+    if(url.origin===base.origin&&url.pathname.startsWith('/unselected/'))return 'revoked-test-backend';
+    if(url.protocol==='chrome-extension:')return 'unlisted-extension-resource';
+    if(url.origin===base.origin&&url.pathname==='/favicon.ico')return 'favicon';
+    return url.origin===base.origin?'unlisted-loopback-route':'foreign-origin';
+  }catch{return 'malformed-url';}
+}
 export function allowedReadyBackupRequest(value, origin, files = new Set(), method = 'GET') {
   try { const base = new URL(origin), url = new URL(value); return base.protocol === 'http:' && base.hostname === '127.0.0.1' && !base.username && !base.password && url.origin === base.origin
     && !url.username && !url.password && !url.search && !url.hash && (routes.get(url.pathname) === method || method === 'GET' && files.has(url.pathname)); } catch { return false; }
@@ -592,11 +601,11 @@ async function runPrepared(options, prepared, recovery) {
     }), receipt => { browserReceipt = receipt; });
     if(options.signedIntent){
       postsignRetry=await withPersistentLeaderPhase(chromium,options,prepared,'retry',async(context,_directory,signal)=>{
-        let denied=0;await context.route('**/*',route=>{const url=route.request().url();if((url.startsWith(persistentLeaderSignals.get(signal).entry.replace(/[^/]+$/,''))&&prepared.files.has(new URL(url).pathname))||allowedReadyBackupRequest(url,origin,new Set(prepared.files.keys()),route.request().method())||(url===origin+'/api/v1/wallet/utxo/broadcast'&&route.request().method()==='POST'))return route.continue();denied++;return route.abort();});
+        let denied=0;const deniedKinds=new Set();await context.route('**/*',route=>{const url=route.request().url();if((url.startsWith(persistentLeaderSignals.get(signal).entry.replace(/[^/]+$/,''))&&prepared.files.has(new URL(url).pathname))||allowedReadyBackupRequest(url,origin,new Set(prepared.files.keys()),route.request().method())||(url===origin+'/api/v1/wallet/utxo/broadcast'&&route.request().method()==='POST'))return route.continue();denied++;deniedKinds.add(readyBackupDeniedRequestKind(url,origin));return route.abort();});
         await context.routeWebSocket(url=>url.href!==origin.replace('http:','ws:')+'/relay',route=>{denied++;route.close();});const page=await context.newPage();await page.goto(persistentLeaderSignals.get(signal).entry);await prepareReadyQualificationPage(page,signal);await page.bringToFront();
         const evaluation=page.evaluate(async input=>{const fixture=await import(input.ordinary?'/cold/backup-fixture.js':'/backup-fixture.js');const value={password:input.password,expected:input.expected};return input.ordinary?fixture.retryOrdinaryLeaderQualification(value):fixture.retryNativeLeaderPostsignQualification(value);},{ordinary:!!options.ordinaryLeader,password:privatePassword.toString('hex'),expected:result});evaluations.add(evaluation);void evaluation.then(()=>evaluations.delete(evaluation),()=>evaluations.delete(evaluation));let raw;try{raw=await deadline(evaluation,420000);}catch(error){
           try{const observed=page.evaluate(async ordinary=>(await import(ordinary?'/cold/backup-fixture.js':'/backup-fixture.js')).diagnostic(),!!options.ordinaryLeader);evaluations.add(observed);void observed.then(()=>evaluations.delete(observed),()=>evaluations.delete(observed));const detail=validateReadyBackupDiagnostic(await deadline(observed,1000));lastPhase=detail.phase;fixtureCause=detail.cause;fixtureCauseDigest32=detail.causeDigest32;}catch{}throw error;
-        }need(denied===0,'signed-intent-network');return validateLeaderRetrySummary(raw,result);
+        }need(denied===0,'signed-intent-network-'+[...deniedKinds].sort().join('-'));return validateLeaderRetrySummary(raw,result);
       },receipt=>{browserReceipt=receipt;});need(state.fundingPosts===2,'signed-intent-post-count');
     }
     if(options.savedFile)need(JSON.stringify(await inspectReadySavedFile(join(options.out,'saved-recovery.smkr')))===JSON.stringify(savedFileReceipt?.file),'saved-file-changed-after-cleanup');

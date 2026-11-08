@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {projectOrdinaryLeaderInitializers,ordinaryLeaderFixtureSelection,projectLegacyReadyMakerEntrance,assertReadyBackupCombinedProduct} from './basicswap-ordinary-leader-projection.mjs';
-import {admitReadyBackup,readyBackupFailureDiagnostic} from './basicswap-native-ready-backup.mjs';
+import {admitReadyBackup,readyBackupFailureDiagnostic,readyBackupDeniedRequestKind,allowedReadyBackupRequest} from './basicswap-native-ready-backup.mjs';
 const path=new URL('../../core/src/internal/native-ordinary-leader-admission.ts',import.meta.url);
 const native={buildSourceCommit:'1'.repeat(40),sourceManifestSha256:'2'.repeat(64),wasmSha256:'3'.repeat(64),moduleSha256:'4'.repeat(64)};
 const policy=ordinaryLeaderFixtureSelection(native,'5'.repeat(64),'/private/tmp/owned/extension','BasicSwap/LTC-WOW/leader-settlement/v1');
@@ -47,4 +47,11 @@ test('governed native selector chooses its exact export boundary and known refus
  assert.deepEqual(readyBackupFailureDiagnostic(new FundedGuardRefusal('Recovery API differs from the selected boundary')),[{stage:'primary',kind:'native-export-guard',cause:'recovery-exports'}]);
  const secret='unrelated private payload';assert(!JSON.stringify(readyBackupFailureDiagnostic(new FundedGuardRefusal(secret))).includes(secret));
  assert(!JSON.stringify(readyBackupFailureDiagnostic(new Error('Recovery API differs from the selected boundary'))).includes('recovery-exports'));
+});
+
+test('denied request classification preserves refusal and excludes URL values',()=>{
+ const origin='http://127.0.0.1:39571',url=origin+'/unselected/wallet/heights?private-test-value';
+ assert.equal(readyBackupDeniedRequestKind(url,origin),'revoked-test-backend');assert.equal(allowedReadyBackupRequest(url,origin,new Set(),'GET'),false);
+ assert.equal(readyBackupDeniedRequestKind('https://private.example.invalid/path?private-test-value',origin),'foreign-origin');
+ assert.equal(readyBackupDeniedRequestKind('not a url',origin),'malformed-url');
 });
