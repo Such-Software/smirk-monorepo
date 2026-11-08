@@ -183,7 +183,7 @@ test('runtime popup modules load after the fixture platform has been installed',
 test('the fixed economic workload admits actual recovery and exact public-deposit fixture exports',async()=>{
  const {admitEconomicExports,ECONOMIC_CASES}=await import('./basicswap-native-follower-wallet.mjs');
  assert.ok(ECONOMIC_CASES.includes('follower-economic-live'));assert.ok(ECONOMIC_CASES.includes('follower-economic-cold'));assert.ok(Object.isFrozen(ECONOMIC_CASES));
- const product=['platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim','platformfollowerrecovery_dispatchPreparedRecovery'];
+ const product=['platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim','platformfollowerrecovery_dispatchPreparedRecovery'];
  const fixture=['platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_releaseCachedMsg5','platformleadersettlement_observeClaimAndPrepareWowSweep','platformleadersettlement_dispatchPreparedRecovery'];
  assert.doesNotThrow(()=>admitEconomicExports(product,fixture));for(const name of product)assert.throws(()=>admitEconomicExports(product.filter(value=>value!==name),fixture));for(const name of fixture)assert.throws(()=>admitEconomicExports(product,fixture.filter(value=>value!==name)));
 });

@@ -32,6 +32,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     static restore(capability:unknown):Promise<PlatformFollowerRecovery>;
     previewAction(action:string,frame?:Uint8Array):string;
     ltcRequest():string;
+    observeClaimCredit(raw:string):string;
     observeDeposit(capability:unknown):Promise<string>;
     prepareClaim(capability:unknown,frame:Uint8Array):Promise<string>;
     prepareSwipe(capability:unknown):Promise<string>;

@@ -361,3 +361,9 @@ test('stale copy clicks and late clipboard completion cannot claim or copy a cha
   }finally{restoreClipboard();render(null,root as unknown as Element);await router.navigate('swap/native/my-offers');}
  }
 });
+
+test('follower completion presents verified receipt without a stale pending warning',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'completed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'signed',signedDeposit:null,depositOutcome:'submitted',economic:{effect:{kind:'claim',localId:hash(30),outcome:'submitted'}},claimCredit:{state:'verified',transaction32:hash(30),receivedAtoms:'100000000',feeAtoms:'100',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
+ assert.match(root.textContent,/Litecoin received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
+});

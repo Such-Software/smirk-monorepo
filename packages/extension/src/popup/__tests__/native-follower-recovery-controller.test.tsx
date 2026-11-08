@@ -45,6 +45,7 @@ async function fixture(){
    async reopenPortableFollowerRecovery(_password:string,_archive:Uint8Array,actualScope:any){calls.push('historical-reopen');portableScope=actualScope;return historical;}},
   async promptOperationPassword(_label:string,verify:(password:string)=>Promise<void>){calls.push('historical-password');await portablePasswordGate?.promise;if(portableCanceled)throw Error('Password canceled');await verify(portablePassword);},
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
+  async observeFollowerClaimCredit(actualHost:any){assert.equal(actualHost,host);calls.push('observe-claim-credit');const action=scope.action();action.assertCurrent();await executing?.promise;action.assertCurrent();if(executionFailure)throw Error('Synthetic observation failure');return {state:'verified',transaction32:hash(22),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false};},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
   async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw Error('Synthetic native refusal');
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
@@ -116,4 +117,17 @@ test('historical action clock starts at password submission while the owner rema
  f.advanceClock(45000);gate.resolve();await pending;
  const action=f.getAction();assert(action);assert(action.deadline-f.now()>29000&&action.deadline-f.now()<=30000);
  assert.equal(controller.view().phase,'swipe-ready');await controller.close();
+});
+
+test('same-profile cold recovery checks a retained claim without signing or publishing',async()=>{
+ const f=await fixture(),controller=await f.open();await controller.observeClaimCredit();
+ assert.equal(controller.view().phase,'completed');assert.equal(controller.view().claimCredit?.state,'verified');
+ assert(f.calls.includes('observe-claim-credit'));assert(!f.calls.includes('authorize'));assert(!f.calls.some(call=>call.startsWith('execute-')));
+ await controller.suspendForeground();assert.equal(controller.view().claimCredit,null);assert.equal(controller.view().phase,'broadcast');await controller.close();
+});
+
+test('cold claim observation suppresses late results and retires on failure',async()=>{
+ const f=await fixture(),controller=await f.open(),gate=f.holdExecute(),pending=controller.observeClaimCredit();await flush();
+ const closing=controller.close();gate.resolve();await assert.rejects(pending);await closing;assert.equal(controller.view().claimCredit,null);assert(f.calls.includes('native-close'));
+ const g=await fixture(),other=await g.open();g.failExecution();await assert.rejects(other.observeClaimCredit());assert.equal(other.view().closed,true);assert(g.calls.includes('native-close'));
 });

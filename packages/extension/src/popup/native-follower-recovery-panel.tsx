@@ -1,6 +1,7 @@
 /** Recovery presentation carries public metadata and explicit choices only. */
 import {useState} from 'preact/hooks';
 import {Button} from '@smirk/ui';
+import {atomicToText} from './format';
 import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 export interface NativeFollowerRecoveryPanelProps {
@@ -8,7 +9,7 @@ export interface NativeFollowerRecoveryPanelProps {
  readonly ready?:boolean;
  readonly available:boolean;readonly busy:boolean;readonly activeSession:boolean;readonly view:NativeFollowerRecoveryView|null;
  readonly relays:readonly string[];readonly onOpen:(file:File)=>void;readonly onAction:(action:FollowerEconomicAction,digest32?:string)=>void;
- readonly onMessage:(text:string)=>void;readonly onScan:()=>void;readonly onResume:()=>void;readonly onClose:()=>void;
+ readonly onClaimCredit?:()=>void;readonly onMessage:(text:string)=>void;readonly onScan:()=>void;readonly onResume:()=>void;readonly onClose:()=>void;
 }
 export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
  const [text,setText]=useState('');const view=props.view;
@@ -45,6 +46,11 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
     {action('sign-sweep','Review and sign retained WOW recovery')}
     {action('dispatch-wow-sweep','Review and broadcast retained WOW recovery')}
    </details>
+   {props.onClaimCredit&&<div><Button testid="native-saved-claim-credit" disabled={!live} onClick={()=>{if(live)props.onClaimCredit?.();}}>Check received Litecoin</Button>
+    {view.claimCredit?.state==='unknown'&&<p role="status">Litecoin receipt is unknown.</p>}
+    {view.claimCredit?.state==='waiting'&&<p role="status">Waiting for Litecoin confirmation: {view.claimCredit.confirmations} of {view.claimCredit.minimumConfirmations}.</p>}
+    {view.claimCredit?.state==='verified'&&<p role="status">Received {atomicToText(view.claimCredit.receivedAtoms,'ltc')} LTC; fee {atomicToText(view.claimCredit.feeAtoms,'ltc')} LTC. {view.claimCredit.confirmations} confirmations reported by the selected backend.</p>}
+    <p>Confirmation data comes from the selected backend.</p></div>}
    {view.effect&&<p role="status">{view.effect.kind}: {view.effect.outcome}. Transaction {view.effect.localId}. Submission is not confirmation. An unknown response does not authorize a replacement transaction.</p>}
    <Button testid="native-saved-close" variant="secondary" disabled={props.entryMode!=='portable'&&(props.busy||view.busy)} onClick={()=>{if(props.entryMode==='portable'||!props.busy&&!view.busy)props.onClose();}}>{props.entryMode==='portable'?'Cancel and close recovery':'Close recovery session'}</Button>
   </>}

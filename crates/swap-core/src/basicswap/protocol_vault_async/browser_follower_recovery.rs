@@ -1109,6 +1109,11 @@ impl PlatformFollowerRecovery {
     pub fn ltc_request(&self) -> std::result::Result<String, JsValue> {
         public_json(&self.control.read(NativeRecovery::ltc_request)?)
     }
+    #[wasm_bindgen(js_name=observeClaimCredit)]
+    pub fn observe_claim_credit(&self, raw: &str) -> std::result::Result<String, JsValue> {
+        if raw.len() > 2 * 1024 * 1024 { return Err(failure(Failure::Encoding)); }
+        public_json(&self.control.read(|owner| owner.observe_claim_credit(raw.as_bytes()))?)
+    }
     #[wasm_bindgen(js_name=previewAction)]
     pub fn preview_action(
         &self,

@@ -19,7 +19,7 @@ const RECOVERY=['platformownedfollower_recoveryPreparation','platformownedfollow
   '__wbg_platformfollowerrecoveryissued_free','platformfollowerrecoveryissued_locator','platformfollowerrecoveryissued_create',
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
-  'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
+  'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close'];

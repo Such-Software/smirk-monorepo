@@ -17,7 +17,7 @@ const labels:Record<string,string>={selected:'Offer selected','connect-prepared'
  'recovery-ready':'Recovery checkpoint ready','deposit-signed':'WOW deposit signed','deposit-submitted':'WOW deposit submitted','deposit-unknown':'WOW deposit outcome unknown',
  'deposit-observed':'WOW deposit verified','claim-ready':'Litecoin claim prepared','swipe-ready':'Litecoin recovery prepared',
  'sweep-prepared':'WOW recovery prepared','sweep-signed':'WOW recovery signed','claim-submitted':'Litecoin claim broadcast attempted',
- 'recovery-submitted':'Recovery broadcast attempted',closed:'Swap session closed'};
+ 'recovery-submitted':'Recovery broadcast attempted',completed:'Litecoin received',closed:'Swap session closed'};
 export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const view=props.view,taker=view?.taker,available=props.sourceAvailable&&view?.takerAvailability==='available',reason=!props.sourceAvailable?'unavailable':view?.takerAvailability??(props.sourceAvailable?props.availability.state==='needs-full-unlock'?'needs-full-unlock':props.availability.state==='needs-persistent-window'?'needs-persistent-window':'available':'unavailable'),busy=Boolean(view?.busy||taker?.busy),closed=Boolean(view?.closed||taker?.phase==='closed');
  const active=Boolean(available&&!busy&&!closed&&!taker?.foregroundSuspended);
@@ -89,7 +89,14 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     {phase==='sweep-prepared'&&action('sign-sweep','Sign the exact WOW recovery')}
     {phase==='sweep-signed'&&action('dispatch-wow-sweep','Broadcast the retained WOW recovery')}
    </details>}
-   {taker.economic?.effect&&<p role="status">{taker.economic.effect.kind}: {taker.economic.effect.outcome}. Transaction {taker.economic.effect.localId}. Verify confirmation before treating the trade as complete.</p>}
+   {(phase==='claim-submitted'||phase==='completed')&&<div>
+    {action('observe-claim-credit','Check received Litecoin')}
+    {taker.claimCredit?.state==='unknown'&&<p role="status">Litecoin receipt is unknown. Check the selected backend and try again.</p>}
+    {taker.claimCredit?.state==='waiting'&&<p role="status">Waiting for Litecoin confirmation: {taker.claimCredit.confirmations} of {taker.claimCredit.minimumConfirmations}.</p>}
+    {taker.claimCredit?.state==='verified'&&<p role="status">Received {atomicToText(taker.claimCredit.receivedAtoms,'ltc')} LTC. Fee {atomicToText(taker.claimCredit.feeAtoms,'ltc')} LTC. {taker.claimCredit.confirmations} confirmations reported by the selected backend.</p>}
+    <p>Confirmation data comes from the selected backend.</p>
+   </div>}
+   {taker.economic?.effect&&<p role="status">{taker.economic.effect.kind}: {taker.economic.effect.outcome}. Transaction {taker.economic.effect.localId}. {phase==='completed'?'':'Verify confirmation before treating the trade as complete.'}</p>}
    {taker.deliveries.length>0&&<details><summary>Message delivery</summary>{taker.deliveries.map(row=><p key={row.eventId}>{row.stage}: {row.outcome}.</p>)}</details>}
   </>}
  </section>;

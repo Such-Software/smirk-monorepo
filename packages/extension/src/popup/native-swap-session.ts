@@ -51,8 +51,8 @@ export interface NativeSwapSessionView {
 export interface NativeTakerContext {readonly scopeKey:string;readonly revision:number}
 export type NativeTakerAction='prepare-connect'|'publish-connect'|'accept-ack'|'prepare-bid'|'publish-bid'|'verify-accept'|'prepare-msg3'|'publish-msg3'
  |'listen'|'stop-listening'|'retain-lock'|'prepare-recovery'|'prepare-file'|'verify-file'|'prepare-deposit'|'broadcast-deposit'|'reconcile-deposit'
- |'observe-deposit'|'prepare-claim'|'dispatch-claim'|'prepare-swipe'|'dispatch-swipe'|'prepare-sweep'|'sign-sweep'|'dispatch-wow-sweep'|'resume';
-const takerActions=new Set<NativeTakerAction>(['prepare-connect','publish-connect','accept-ack','prepare-bid','publish-bid','verify-accept','prepare-msg3','publish-msg3','listen','stop-listening','retain-lock','prepare-recovery','prepare-file','verify-file','prepare-deposit','broadcast-deposit','reconcile-deposit','observe-deposit','prepare-claim','dispatch-claim','prepare-swipe','dispatch-swipe','prepare-sweep','sign-sweep','dispatch-wow-sweep','resume']);
+ |'observe-deposit'|'prepare-claim'|'dispatch-claim'|'observe-claim-credit'|'prepare-swipe'|'dispatch-swipe'|'prepare-sweep'|'sign-sweep'|'dispatch-wow-sweep'|'resume';
+const takerActions=new Set<NativeTakerAction>(['prepare-connect','publish-connect','accept-ack','prepare-bid','publish-bid','verify-accept','prepare-msg3','publish-msg3','listen','stop-listening','retain-lock','prepare-recovery','prepare-file','verify-file','prepare-deposit','broadcast-deposit','reconcile-deposit','observe-deposit','prepare-claim','dispatch-claim','observe-claim-credit','prepare-swipe','dispatch-swipe','prepare-sweep','sign-sweep','dispatch-wow-sweep','resume']);
 export class NativeSwapSessionRefusal extends Error {
   constructor(readonly cause: 'changed' | 'closed' | 'busy' | 'unavailable' | 'custody' | 'surface' | 'phase' | 'record' | 'outcome-unknown') {
     super(`Native swap session refused: ${cause}.`);
@@ -535,7 +535,7 @@ export class NativeSwapSession {
         case 'listen':taker.listen();break;case 'stop-listening':await taker.stopListening();break;case 'retain-lock':await taker.retainLock(id!);break;
         case 'prepare-recovery':await taker.prepareRecovery();break;case 'prepare-file':await taker.prepareFile();break;case 'verify-file':await taker.verifyFile();break;
         case 'prepare-deposit':await taker.prepareDeposit();break;case 'broadcast-deposit':await taker.broadcastDeposit();break;case 'reconcile-deposit':await taker.reconcileDeposit();break;
-        case 'observe-deposit':await taker.observeDeposit();break;case 'prepare-claim':await taker.prepareClaim(id!);break;case 'dispatch-claim':await taker.dispatch('claim');break;
+        case 'observe-deposit':await taker.observeDeposit();break;case 'prepare-claim':await taker.prepareClaim(id!);break;case 'dispatch-claim':await taker.dispatch('claim');break;case 'observe-claim-credit':await taker.observeClaimCredit();break;
         case 'prepare-swipe':await taker.prepareSwipe();break;case 'dispatch-swipe':await taker.dispatch('swipe');break;
         case 'prepare-sweep':await taker.prepareSweep();break;case 'sign-sweep':await taker.signSweep();break;case 'dispatch-wow-sweep':await taker.dispatch('wow-sweep');break;
         case 'resume':await taker.resumeForeground();break;
@@ -568,6 +568,11 @@ export class NativeSwapSession {
       }catch(primary){if(controller){try{await this.#retire(controller);}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery opening and retirement failed');}}throw primary;}
       finally{bytes?.fill(0);}
     });
+  }
+  observeFollowerRecoveryClaim(expected:NativeTakerContext):Promise<void>{
+    this.#takerContext(expected);const controller=this.#followerRecovery;
+    if(!controller||readNativeSwapSourcePolicy().followerRecovery!=='available')return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    return this.#run(async()=>{if(this.#followerRecovery!==controller)return refuse('changed');await controller.observeClaimCredit();this.#check();});
   }
   requestFollowerRecovery(action:FollowerEconomicAction,expected:NativeTakerContext,digest32?:string):Promise<void>{
     this.#takerContext(expected);const controller=this.#followerRecovery;

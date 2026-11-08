@@ -4,13 +4,14 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
+import type { FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import type { OwnedInitialActiveFollowerHandle, NativeFollowerFrame, NativeFollowerEconomicResult, NativeFollowerLtcRequest } from './protocol-owner';
 
 export type NativeFollowerPublication = 'connect' | 'bid' | 'msg3';
 export type NativeFollowerPhase = 'selected' | 'connect-prepared' | 'awaiting-ack' | 'ack-accepted' | 'bid-prepared'
   | 'awaiting-accept' | 'msg3-prepared' | 'awaiting-msg4' | 'lock-retained' | 'recovery-ready'
   | 'deposit-signed' | 'deposit-submitted' | 'deposit-unknown' | 'deposit-observed' | 'claim-ready'
-  | 'swipe-ready' | 'sweep-prepared' | 'sweep-signed' | 'claim-submitted' | 'recovery-submitted' | 'closed';
+  | 'swipe-ready' | 'sweep-prepared' | 'sweep-signed' | 'claim-submitted' | 'completed' | 'recovery-submitted' | 'closed';
 export interface NativeFollowerIo {
   readonly signal:AbortSignal; readonly relays:readonly string[]; readonly offerEventId:string;
   assertCurrent():number;
@@ -32,7 +33,7 @@ export interface NativeFollowerView {
   readonly backupVersion:'none'|'base'|'signed';
   readonly signedDeposit:Readonly<{operation32:string;txid32:string|null;feeAtoms:string|null}>|null;
   readonly depositOutcome:'none'|'submitted'|'unknown';
-  readonly economic:NativeFollowerEconomicResult|null;
+  readonly economic:NativeFollowerEconomicResult|null; readonly claimCredit:FollowerClaimCredit|null;
 }
 export class NativeFollowerCoordinatorRefusal extends Error {
   constructor(readonly cause:'owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement'){
@@ -56,7 +57,7 @@ export class NativeFollowerCoordinator {
   #phase:NativeFollowerPhase='selected'; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
-  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null;
+  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null;
   readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
   constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
     if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
@@ -83,7 +84,7 @@ export class NativeFollowerCoordinator {
       acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
       accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
       deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
-      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic});
+      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit});
   }
   subscribe(listener:(view:NativeFollowerView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
   #remember(stage:NativeFollowerPublication,frames:readonly NativeFollowerFrame[]):void{
@@ -168,7 +169,8 @@ export class NativeFollowerCoordinator {
   signSweep():Promise<void>{this.#require('sweep-prepared');return this.#run(async()=>{this.#economic=await this.#owner.signSweep();this.#check();this.#phase='sweep-signed';});}
   dispatch(kind:'claim'|'swipe'|'wow-sweep'):Promise<void>{this.#require(kind==='claim'?'claim-ready':kind==='swipe'?'swipe-ready':'sweep-signed');if(this.#dispatched.has(kind))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{this.#dispatched.add(kind);const result=kind==='claim'?await this.#owner.dispatchClaim():kind==='swipe'?await this.#owner.dispatchSwipe():await this.#owner.dispatchWowSweep();this.#check();if(!result.effect||result.effect.kind!==kind)return refuse('operation');this.#economic=result;this.#phase=kind==='claim'?'claim-submitted':'recovery-submitted';});}
-  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;
+  observeClaimCredit():Promise<void>{this.#require('claim-submitted','completed');return this.#run(async()=>{this.#claimCredit=null;this.#phase='claim-submitted';this.#emit();this.#check();this.#claimCredit=await this.#owner.observeClaimCredit();this.#check();this.#phase=this.#claimCredit.state==='verified'?'completed':'claim-submitted';},false);}
+  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;this.#claimCredit=null;if(this.#phase==='completed')this.#phase='claim-submitted';
     for(const wire of this.#queued)wire.fill(0);this.#queued.length=0;this.#queuedBytes=0;
     const pending=Promise.allSettled([Promise.resolve().then(()=>this.#io.suspendForeground()),Promise.resolve().then(()=>this.stopListening()),...this.#jobs]).then(results=>{if(results.some(r=>r.status==='rejected'))return refuse('retirement');});
     this.#suspension=pending;this.#emit();return pending;

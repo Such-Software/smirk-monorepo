@@ -1201,6 +1201,50 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
 }
 
 impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    /// Read-only selected-source observation of the exact retained signed LTC claim.
+    pub(super) fn observe_claim_credit(&mut self, raw: &[u8]) -> Result<serde_json::Value> {
+        self.current()?;
+        let signed = self.state.wire(state::EffectKind::Claim)?;
+        let signed_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(signed).map_err(|_| Failure::Encoding)?;
+        if bitcoin::consensus::serialize(&signed_tx) != signed { return Err(Failure::Identity); }
+        let (original, state) = self.state.capsule.open_original()?;
+        let (lock, terms, graph) = follower_claim::canonical_graph(&state, &original)?;
+        if signed_tx.compute_txid() != graph.claim.compute_txid() || signed_tx.input.len() != 1
+            || signed_tx.output.len() != 1 || signed_tx.output != graph.claim.output
+            || signed_tx.input[0].previous_output != graph.claim.input[0].previous_output {
+            return Err(Failure::Identity);
+        }
+        let prev = signed_tx.input[0].previous_output;
+        if prev.txid != lock.transaction().compute_txid() { return Err(Failure::Identity); }
+        let input = lock.transaction().output.get(prev.vout as usize).ok_or(Failure::Identity)?;
+        if *input != terms.lock_output() { return Err(Failure::Identity); }
+        let received = signed_tx.output[0].value.to_sat();
+        let fee = input.value.to_sat().checked_sub(received).ok_or(Failure::Identity)?;
+        if received == 0 || fee == 0 { return Err(Failure::Identity); }
+        let (source, tip, _) = ltc_evidence::inspect_ltc_source(raw, Some(&self.state.anchor))?;
+        let id = signed_tx.compute_txid().to_string();
+        let (status, confirmations) = match source.claim.as_ref() {
+            None => ("waiting", 0),
+            Some(row) => {
+                if row.transaction != id || ltc_evidence::bounded_hex(&row.raw, 100_000)? != signed { return Err(Failure::Identity); }
+                let checked = ltc_evidence::raw_transaction(row, tip.height, false)?;
+                match checked.block_height {
+                    None => ("waiting", 0),
+                    Some(height) => {
+                        let count = tip.height.checked_sub(ltc_evidence::decimal(&height)?).and_then(|n| n.checked_add(1)).ok_or(Failure::Clock)?;
+                        (if count >= 6 { "verified" } else { "waiting" }, count)
+                    }
+                }
+            }
+        };
+        let signed_digest = hex::encode(hash(signed));
+        self.current()?;
+        Ok(serde_json::json!({"schema":1,"kind":"follower-ltc-claim-credit","status":status,
+            "transaction32":id,"wireDigest32":signed_digest,"receivedAtoms":received.to_string(),
+            "feeAtoms":fee.to_string(),"confirmations":confirmations,"minimumConfirmations":6,
+            "chainTrust":"selected-backend-node","chainworkVerified":false,"financialAuthority":false}))
+    }
+
     /// Exact cached effect data only; no wire or authoring capability leaves this projection.
     pub(super) fn effect_identity(&mut self, kind: state::EffectKind) -> Result<serde_json::Value> {
         self.current()?;

@@ -61,3 +61,14 @@ test('unreadable file health stays unknown and cannot authorize a deposit',async
  f.owner.recoveryBackupFileView=()=>{throw Error('File health unavailable');};assert.equal(f.coordinator.view().backupFile.phase,'unknown');
  assert.throws(()=>f.coordinator.prepareDeposit());assert.equal(f.calls.signDeposit,undefined);f.owner.recoveryBackupFileView=original;await f.coordinator.close();
 });
+
+test('claim completion requires explicit verified observation and downgrades when later evidence is unknown',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();f.deliver(f.frame('msg5').wire);
+ const message=f.coordinator.view().messages.find(row=>row.stage==='claim')!;await f.coordinator.prepareClaim(message.digest32);await f.coordinator.dispatch('claim');
+ assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit,null);
+ let checks=0;f.owner.observeClaimCredit=async()=>{checks++;return checks===1?{state:'waiting',transaction32:h('txclaim'),receivedAtoms:'100',feeAtoms:'1',confirmations:1,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}:checks===2?{state:'verified',transaction32:h('txclaim'),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}:{state:'unknown',reason:'evidence-unavailable'};};
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'completed');
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit?.state,'unknown');
+ assert.equal(f.calls.dispatchClaim,1);assert.equal(f.calls.postDeposit,1);await f.coordinator.close();
+});

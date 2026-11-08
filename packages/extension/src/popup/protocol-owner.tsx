@@ -10,11 +10,11 @@ import { nativeSwapSettlementView } from './native-swap-settlement-view';
 import { makerSettlementRequest } from './native-maker-settlement-policy';
 import type { NativeSwapSettlementRequest,NativeSwapSettlementActionName } from '@smirk/ui';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
-import { refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
+import { observeFollowerClaimCredit, refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
   captureFollowerRecoveryAction, executeFollowerRecoveryAction,
   prepareFollowerRecovery as prepareFixedFollowerRecovery, prepareFollowerRecoveryBackupFile, saveFollowerRecoveryBackupFile,
   reopenFollowerRecoveryBackupFile, verifyFollowerRecoveryBackupFile, closeFollowerRecoveryBackupFile, followerRecoveryBackupFileView,
-  type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+  type FollowerClaimCredit, type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { nativeFollowerBackupSourceFacts, nativeFollowerRecoveryMetadata, NATIVE_FOLLOWER_BACKUP_ALGORITHM, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupSource } from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import { currentFirstNativeLeaderAdmission, FirstNativeLeaderRefusal, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentFirstDesktopLeaderAdmission } from '../../../core/dist/internal/native-first-desktop-leader-admission.js';
@@ -2654,6 +2654,7 @@ export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   broadcastWowDeposit():Promise<WowSignedBroadcastSummary>;
   reconcileWowDeposit():Promise<WowSignedBroadcastSummary>;
   observeDeposit():Promise<NativeFollowerEconomicResult>;
+  observeClaimCredit():Promise<FollowerClaimCredit>;
   prepareClaim(msg5:Uint8Array):Promise<NativeFollowerEconomicResult>;
   prepareSwipe():Promise<NativeFollowerEconomicResult>;
   prepareSweep():Promise<NativeFollowerEconomicResult>;
@@ -2928,7 +2929,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     }
     async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string,authorization:'spend'|'observe'='spend'):Promise<T>{
       if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted
-        ||authorization==='observe'&&kind!=='observe-deposit')return fail('capability');
+        ||authorization==='observe'&&!['observe-deposit','observe-claim-credit'].includes(kind))return fail('capability');
       current.busy=true;let capability:object|undefined,staged=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
@@ -3105,6 +3106,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
         return run('retain-ltc-evidence',bytesToHex(sha256(encoder.encode(raw))),'Verify the historical Litecoin observation',cap=>native.retainLtcLockEvidenceOnce(cap,raw),text=>followerLtcSnapshot(text,current));},
       configureRecovery,prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,
       observeDeposit(){return economicAction('observe-deposit','Check the WOW swap deposit');},
+      observeClaimCredit(){return recoveryAction('observe-claim-credit','Check received Litecoin',()=>observeFollowerClaimCredit(current.sibling!),undefined,'observe');},
       prepareClaim(msg5:Uint8Array){return economicAction('prepare-claim','Prepare the Litecoin swap claim',msg5);},
       prepareSwipe(){return economicAction('prepare-swipe','Prepare the Litecoin recovery transaction');},
       prepareSweep(){return economicAction('prepare-sweep','Prepare the WOW recovery transaction');},

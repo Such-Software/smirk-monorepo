@@ -217,6 +217,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready')} view={view?.followerRecovery??null} relays={props.draft.relays}
     onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
     onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
+    onClaimCredit={()=>{if(view)report(invoke(manager=>manager.observeFollowerRecoveryClaim({scopeKey:view.scopeKey,revision:view.revision})));}}
     onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
     onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
     onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
