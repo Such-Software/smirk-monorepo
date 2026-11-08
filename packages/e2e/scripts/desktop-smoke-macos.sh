@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Area H macOS desktop smoke for the Smirk Wallet v0.3.1 release candidate
-# (run 11204): verify the disk image, run the signed app isolated from the
+# Area H macOS desktop smoke for the shared verified release candidate:
+# verify the disk image, run the signed app isolated from the
 # installed /Applications/Smirk Wallet.app and its data, and record the flow.
 #
 #   1. Verify: the dmg hash equals its release provenance; hdiutil verify;
@@ -24,7 +24,7 @@
 # last step writes the balance reference, and the comparison refuses a
 # reference older than 30 minutes (--reference-max-age-min) or one read while
 # funds were moving. Each run writes to its own directory,
-#   ~/Build/smirk-e2e/v0.3.1-run-11204/footage/H-cross-browser-desktop/<UTC stamp>/macos-desktop/
+#   ~/Build/smirk-e2e/<candidate run label>/footage/H-cross-browser-desktop/<UTC stamp>/macos-desktop/
 # and never overwrites an earlier run's footage or evidence.
 #
 # Usage, from the monorepo root after npm ci:
@@ -47,11 +47,13 @@ refuse() { printf 'desktop smoke refused: %s\n' "$*" >&2; exit "${CODE:-1}"; }
 note() { printf '%s\n' "$*"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-version=0.3.1
+command -v node >/dev/null 2>&1 || refuse "missing tool: node"
+version=$(node "$here/desktop-smoke-candidate.mjs" field version) || refuse "candidate version unavailable"
 bundle_id=cash.smirk.wallet
 team_id=D8PL9F7X33
-staged="$HOME/Build/smirk-release/v0.3.1-run-11204/staged"
-root="$HOME/Build/smirk-e2e/v0.3.1-run-11204"
+staged=$(node "$here/desktop-smoke-candidate.mjs" field stagedDir) || refuse "candidate staging path unavailable"
+root=$(node "$here/desktop-smoke-candidate.mjs" field footageRoot) || refuse "candidate footage path unavailable"
+root=${root%/footage}
 dmg="" wallet_file="" reference="" screen="" font="" mode=full keep_app=0
 max_age="" funded="" share_budget=""
 
@@ -73,7 +75,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 dmg=${dmg:-$staged/macos/Smirk-Wallet-$version.dmg}
-provenance=$(dirname "$dmg")/RELEASE-PROVENANCE-macos-v$version.json
+provenance="$staged/macos/RELEASE-PROVENANCE-macos-v$version.json"
 area_root="$root/footage/H-cross-browser-desktop"
 reference=${reference:-$area_root/balances-reference.json}
 ledger="$area_root/signin-ledger.jsonl"
@@ -134,9 +136,7 @@ released() {
 
 # ---- 1. verify the disk image and the app -----------------------------------
 note "1. Verify $(basename "$dmg")"
-expected=$(node -e '
-  const hit = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).artifacts.find((a) => a.name.endsWith(".dmg"));
-  process.stdout.write(hit ? hit.sha256 : "");' "$provenance")
+expected=$(node "$here/desktop-smoke-candidate.mjs" verify-image "$dmg") || refuse "disk image does not match the selected candidate"
 actual=$(shasum -a 256 "$dmg" | awk '{print $1}')
 [ -n "$expected" ] && [ "$actual" = "$expected" ] || refuse "the disk image hash does not match its release provenance"
 note "   sha256 $actual matches the provenance"
