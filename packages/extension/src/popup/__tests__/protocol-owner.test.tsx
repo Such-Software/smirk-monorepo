@@ -12,7 +12,7 @@ import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
+import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -30,6 +30,11 @@ before(async()=>{
 after(()=>{walletKeystore.lock();restore();globalThis.fetch=originalFetch;assert.equal(outbound,0);});
 async function prompt(){for(let n=0;n<200;n++){const b=byTestId(body,'protocol-owner-cancel');if(b)return b;await sleep(5);}throw new Error('Real foreground prompt did not appear.');}
 async function select(){const cfg={url:'https://backend.example.invalid/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(cfg.url);api.setWalletApiStyle(cfg.apiStyle);await writeBackendConfig(storage,cfg);}
+test('funded historical entry and read-only observers reject copied or unowned handles without I/O',async()=>{
+ for(const read of [observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep])assert.throws(()=>read({} as never),check('capability'));
+ const abort=new AbortController();abort.abort();await assert.rejects(openNativeFundedSettlement('aa'.repeat(32),['wss://relay.example.invalid'],abort.signal),check('canceled'));
+});
+
 test('strict committed-field parser rejects forged authority and unbound destination input',async()=>{
  for(const bad of [{...p(),destination:'PRIVATE_CANARY'},{...p(),amount_from:'100000'},{...p(),approved:true},{...p(),fee_from:'0'}])await assert.rejects(createOwnedJournal(bad),check('arguments'));
  assert.throws(()=>claimOwner({type:'foreground-owner-capability'}),check('capability'));
@@ -152,14 +157,16 @@ test('failed factory detaches its manager cancellation listener',async context=>
  assert.equal(detached,true);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
 });
 test('manager cancellation retires historical opening without waiting for a hidden prompt',async()=>{
+ for(const open of [openNativeSettlement,openNativeFundedSettlement]){
  await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
  const controller=new AbortController();
- const pending=openNativeSettlement('11'.repeat(32),['wss://relay.example.invalid'],controller.signal);
+ const pending=open('11'.repeat(32),['wss://relay.example.invalid'],controller.signal);
  const refused=assert.rejects(pending,check('canceled'));let cancel:ReturnType<typeof byTestId>=null;
  for(let n=0;n<200&&!cancel;n++){cancel=byTestId(body,'settlement-cancel');if(!cancel)await sleep(5);}
  assert.ok(cancel);controller.abort();await refused;
  assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
  assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ }
 });
 test('restart probe refuses copied import/restart labels before native acquisition or any request',async()=>{
  walletKeystore.assertUnlockedWallet(walletKeystore.getUnlocked());
@@ -375,17 +382,18 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   session.dispose();await session.drain();
  }
  phase='backup-refusals';
- for(const historical of [true,false]){
+ for(const historical of [true,false,'funded']){
   current=await create();current.session.endStage();const readCalls=calls;let freed=0,watchCalls=0;
   const future=String(Math.floor(Date.now()/1000)+600);
   const metadata=JSON.stringify({schema:1,tag:'leader-settlement',session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),preparationDigest32:'23'.repeat(32),capsuleDigest32:'33'.repeat(32),checkpointDigest32:'34'.repeat(32),checkpointRevision:'1',unsignedLockTxid:'44'.repeat(32),fundingReady:false,fundingObserved:false,watchAcknowledged:false,messageExpiresAt:{msg4:future,msg5:future},fundingValidUntil:future,wowWatchAddress:'W'.repeat(97),wowRestoreOrigin:'100',effects:['msg4','msg5','refund','refund-spend'].map((kind,n)=>({kind,digest32:(n+10).toString(16).padStart(2,'0').repeat(32),attempts:0,state:'prepared'}))});
   const native={metadata(){return metadata;},registerWowWatch(){watchCalls++;throw Error('Watch must not be started by export');},async close(){},free(){freed++;}};
   // No host or native authority is fabricated; both refusals precede collection/artifact lookup.
-  const handle=owner.fixtureOwned(native,undefined,current.session,!historical);
+  const handle=owner.fixtureOwned(native,undefined,current.session,!historical,undefined,historical==='funded'?{}:undefined);
   assert.equal(handle.readyBackupFileView().phase,historical?'unavailable':'not-prepared');
   for(const operation of [()=>handle.saveReadyBackupFile(),()=>handle.reopenReadyBackupFile(),()=>handle.verifyReadyBackupFile()])await assert.rejects(operation(),e=>e.cause==='capability');
   await assert.rejects(handle.exportReadyBackup(),e=>e.cause===(historical?'capability':'storage'));
   if(historical)await assert.rejects(handle.prepareReadyBackupFile(),e=>e.cause==='capability');
+  if(historical==='funded'){await assert.rejects(handle.fundLock(),e=>e.cause==='capability');await assert.rejects(handle.retryFundingIntent(),e=>e.cause==='capability');}
   assert.equal(watchCalls,0);assert.equal(calls,readCalls);assert.equal(document.body?.childNodes?.length??0,0);
   await assert.rejects(handle.close(),e=>e.cause==='retirement');assert.equal(freed,1);
  }

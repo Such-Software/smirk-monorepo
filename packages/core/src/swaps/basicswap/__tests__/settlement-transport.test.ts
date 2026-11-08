@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { SmirkApi } from '../../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../../api/client';
 import { broadcastSettlementLtc, broadcastSettlementWow, dispatchSettlementWire, readSettlementLtcEvidence,
-  readSettlementWowEvidence, registerSettlementWowWatch, sampleSettlementWowRingIndices,
+  readSettlementWowEvidence, readSettlementWowSweepEvidence, registerSettlementWowWatch, sampleSettlementWowRingIndices, settlementWowEvidenceFailure,
   type SettlementTransportScope, type LtcEvidenceRequest } from '../settlement-transport';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -205,4 +205,41 @@ test('socket-open delay crossing the retained signed expiration refuses physical
     await new Promise(resolve=>setTimeout(resolve,Math.max(1,expiration*1000-Date.now()+20)));
     socket.open();assert.equal((await pending).outcome,'unknown');assert.equal(socket.sent.length,0);assert.ok(socket.closeCalled);socket.closed();
   }finally{globalThis.WebSocket=saved;}
+});
+
+function sampledSweep(){
+ const f=fixture(),transaction=hash('actual-deposit'),indices=[7,...Array.from({length:21},(_,i)=>100+i)];let reads=0;
+ const evidence=()=>{
+  const ring=indices.map((global_index,i)=>({global_index,key:hash('key'+i),commitment:hash('mask'+i),transaction:i===0?transaction:hash('tx'+i),height:i===0?50:97,unlocked_report:true}));
+  return{schema_version:1 as const,transaction,transaction_blob:'00',inclusion_height:50,output_indices:[7],tip_height:100,tip_hash:hash('tip'),blocks:[],outputs:[{...ring[0]!}],ring};
+ };
+ let change=(value:ReturnType<typeof evidence>,_read:number)=>value;
+ f.client.afterRequest=()=>{const path=f.client.calls.at(-1)!.path;f.client.reply=path==='/wallet/lws/random_outs'?{asset:'wow',amount_outs:[{amount:'0',outputs:indices.slice(1).map(global_index=>({global_index}))}]}:change(evidence(),++reads);};
+ return{...f,transaction,evidence,setChange(fn:typeof change){change=fn;},read:()=>readSettlementWowSweepEvidence(f.scope,{transaction},7)};
+}
+test('sweep screening accepts Wownero four-block decoys and keeps the complete weighted draw',async()=>{
+ const f=sampledSweep();const r=await f.read();assert.ok(r.data);assert.equal(r.data.ring[1]?.height,97);
+ assert.ok(f.client.calls.every(c=>['/wallet/lws/random_outs','/wallet/lws/wow_evidence'].includes(c.path)));
+ assert.deepEqual(f.client.calls[0]?.body,{asset:'wow',count:21,amounts:['0']});f.client.terminal.resolve();
+});
+test('ineligible decoy draws are replaced whole before preparation, and exhaustion remains explicit',async()=>{
+ for(const modify of [(v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.height=98;},
+  (v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.unlocked_report=false;},
+  (v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.key=v.ring[2]!.key;}]){
+  const f=sampledSweep();f.setChange((v,n)=>{if(n===1)modify(v);return v;});const r=await f.read();assert.ok(r.data);
+  assert.ok(f.client.calls.filter(c=>c.path==='/wallet/lws/random_outs').length>1);f.client.terminal.resolve();
+ }
+ const f=sampledSweep();f.setChange(v=>{v.ring[1]!.unlocked_report=false;return v;});const r=await f.read();
+ assert.equal(settlementWowEvidenceFailure(r),'wow-evidence-proof-ring-locked');
+ assert.ok(f.client.calls.length<=6);assert.ok(!f.client.calls.some(c=>/submit|broadcast/.test(c.path)));f.client.terminal.resolve();
+});
+test('unknown source and real-input disagreement stop without fishing for another ring',async()=>{
+ for(const modify of [(v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[0]!.key=hash('changed-real');},
+  (v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.height=101;},
+  (v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.commitment='missing';},
+  (v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[0]!.unlocked_report=false;v.outputs[0]!.unlocked_report=false;}]){
+  const f=sampledSweep();f.setChange(v=>{modify(v);return v;});assert.ok((await f.read()).error);
+  assert.equal(f.client.calls.filter(c=>c.path==='/wallet/lws/random_outs').length,1);f.client.terminal.resolve();
+ }
+ const f=sampledSweep();f.setChange(v=>{f.revoke();return v;});assert.ok((await f.read()).error);assert.ok(f.client.calls.length<=2);f.client.terminal.resolve();
 });

@@ -1140,6 +1140,22 @@ export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventor
   if (!value) return fail('backup_inventory_required');
   value.current(); assertNativeBackupReservation(value.state, descriptor); value.current();
 }
+/** Authenticated retained funding facts only. This is not a signer, retry, or hold-release capability. */
+export function historicalSettlementFunding(inventory:LtcBackupInventory,descriptor:SettlementDescriptor) {
+  const owned=backupInventories.get(inventory);if(!owned)return fail('backup_inventory_required');owned.current();
+  authenticateNativeBackupAssociation(owned.state,descriptor);
+  const matches=owned.state.operations.filter(row=>row.id===descriptor.reservationOperation32);
+  if(matches.length!==1)return fail('historical_funding_required');
+  const operation=matches[0]!;
+  if(!['Submitted','Unknown'].includes(operation.state)||!operation.attempted||!operation.wire||!operation.wireDigest
+    ||operation.txid!==descriptor.unsignedLockTxid||!operation.funding
+    ||operation.funding.unsignedLockTxid!==operation.txid||operation.funding.authorityHistory32!==descriptor.authorityHistory32
+    ||operation.authority.url!==api.getBaseUrl()||operation.authority.dialect!==api.getWalletApiStyle())return fail('historical_funding_required');
+  const result=Object.freeze({operation32:operation.id,planDigest32:operation.planDigest,authorityHistory32:operation.funding.authorityHistory32,
+    capsuleDigest32:operation.funding.capsuleDigest32,fundingTxid32:operation.txid,fundingWireDigest32:operation.wireDigest,
+    fundingState:operation.state as 'Submitted'|'Unknown',amountAtoms:operation.plan.amountAtoms});
+  owned.current();return result;
+}
 /** Read-only prefunding predicate. Callers cannot turn this result into a reservation or grant. */
 export function assertNativeBackupUnsignedOperation(operation: Pick<StoredOperation, 'state' | 'attempted' | 'wire' | 'txid' | 'wireDigest' | 'funding'>): void {
   if (operation.state !== 'ReservedUnsigned' || operation.attempted || operation.wire !== null || operation.txid !== null
@@ -1562,7 +1578,7 @@ function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protoco
 }
 
 /** Fixed data check only; no hold mutation or permission is returned. */
-export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
   const retained = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
   const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string };
   const selected = state.operations.find(operation => operation.id === descriptor.reservationOperation32);
@@ -1574,10 +1590,13 @@ export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, de
     || association.template !== retained.templateCommitment32 || association.namespace !== retained.protocolNamespace32
     || association.checkpoint !== retained.createdCheckpointDigest32 || association.checkpointRevision !== retained.createdCheckpointRevision)
     return fail('backup_protocol_association');
-  if (state.operations.some(operation => operation.protocol && operation.id !== selected.id && operation.state !== 'ReleasedBeforeIntent'))
-    return fail('backup_additional_protocol_hold');
   const tx = new Transaction({ version: selected.plan.version, lockTime: selected.plan.lockTime, allowUnknownOutputs: true });
   for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
   if (bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
+}
+export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+  authenticateNativeBackupAssociation(state, descriptor);
+  if (state.operations.some(operation => operation.protocol && operation.id !== descriptor.reservationOperation32 && operation.state !== 'ReleasedBeforeIntent'))
+    return fail('backup_additional_protocol_hold');
 }

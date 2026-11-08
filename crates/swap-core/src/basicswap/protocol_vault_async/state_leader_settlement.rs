@@ -399,6 +399,24 @@ impl Record {
         let effects:Vec<_>=self.effects.iter().map(|v|serde_json::json!({"kind":v.kind.name(),"digest32":hex::encode(v.digest),"attempts":v.attempts,"state":v.phase.name()})).collect();
         serde_json::to_string(&serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects})).map_err(|_|Failure::Encoding)
     }
+    /// Public identity only, from the authenticated cached transaction. No retry or dispatch.
+    pub(super) fn retained_sweep_identity(&self, checkpoint: [u8; 32]) -> Result<String> {
+        let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        if !matches!(effect.phase, EffectPhase::Submitted | EffectPhase::Confirmed)
+            || effect.attempts == 0 || hash(&effect.bytes) != effect.digest {
+            return Err(Failure::Reserved);
+        }
+        serde_json::to_string(&serde_json::json!({
+            "schema":1,"kind":"retained-wow-sweep",
+            "session32":hex::encode(self.capsule.association.session),
+            "graphDigest32":hex::encode(self.capsule.association.graph),
+            "capsuleDigest32":hex::encode(self.capsule.digest()),
+            "checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),
+            "transaction32":hex::encode(effect.local_id),"wireDigest32":hex::encode(effect.digest),
+            "state":effect.phase.name(),"attempts":effect.attempts
+        })).map_err(|_| Failure::Encoding)
+    }
     pub(super) fn next_revision(&mut self) -> Result<()> {
         self.revision = self.revision.checked_add(1).ok_or(Failure::Revision)?;
         Ok(())

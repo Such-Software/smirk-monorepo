@@ -278,7 +278,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
   return {
     async getWowEvidence(request, boundedRead) {
       if (!boundedRead || client.getWalletApiStyle() !== 'namespaced') {
-        return { error: 'WOW source evidence requires bounded namespaced transport' };
+        return { error: 'WOW source evidence requires bounded namespaced transport', code: 'WOW_SOURCE_TRANSPORT' };
       }
       const indices = request.ring_indices ?? [];
       if (!/^[0-9a-f]{64}$/.test(request.transaction) ||
@@ -287,7 +287,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           (indices.length !== 0 && indices.length !== 22) ||
           indices.some((value, index) => !Number.isSafeInteger(value) || value < 0 ||
             (index > 0 && value <= indices[index - 1]!))) {
-        return { error: 'Invalid WOW source request' };
+        return { error: 'Invalid WOW source request', code: 'WOW_SOURCE_REQUEST' };
       }
       const response = await client.request<WowChainEvidence>('/wallet/lws/wow_evidence', {
         method: 'POST', redirect: 'error', cache: 'no-store',
@@ -310,7 +310,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           !data.blocks.every(value => value !== null && typeof value === 'object' && safe(value.height)) ||
           !Array.isArray(data.outputs) || data.outputs.length > 64 || !data.outputs.every(output) ||
           !Array.isArray(data.ring) || data.ring.length > 22 || !data.ring.every(output)) {
-        return { error: 'WOW source integers unavailable',
+        return { error: 'WOW source integers unavailable', code: 'WOW_SOURCE_SCHEMA',
           ...(response.status === undefined ? {} : { status: response.status }) };
       }
       return response;

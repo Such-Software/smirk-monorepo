@@ -67,6 +67,18 @@ test('actual storage fixtures carry the keystore private platform type boundary'
   assert.deepEqual(errors, []);
 });
 
+test('Core bridge resolves native declarations when compiled as an isolated root', () => {
+  const options = { noEmit: true, strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const bridge = resolve(root, 'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
+  const declaration = resolve(root, 'packages/core/src/swaps/basicswap/protocol-owner-wasm.d.ts');
+  const program = ts.createProgram([bridge], options);
+  assert.ok(program.getSourceFile(declaration), 'the bridge must load its own native declaration');
+  const errors = ts.getPreEmitDiagnostics(program).filter(value => value.category === ts.DiagnosticCategory.Error)
+    .map(value => `${value.code}: ${ts.flattenDiagnosticMessageText(value.messageText, '\n')}`);
+  assert.deepEqual(errors, []);
+});
+
 function assertClosedNativeBinding(result) {
   const inputs = Object.keys(result.metafile.inputs);
   assert.ok(inputs.some(path => path.endsWith('/native-swap-product-loader.ts')));

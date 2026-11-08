@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
 import { Transaction, p2wpkh } from '@scure/btc-signer';
 import { secp256k1 } from '@noble/curves/secp256k1';
-import { bytesToHex } from '@noble/hashes/utils';
+import { bytesToHex,hexToBytes } from '@noble/hashes/utils';
+import {sha256} from '@noble/hashes/sha256';
+import {validateRecoveryDescriptor} from '../../swaps/basicswap/protocol-recovery';
 import { WalletKeystore } from '../../keystore';
 import { generateMnemonicPhrase } from '../../hd';
 import { readFile } from 'node:fs/promises';
@@ -451,4 +453,41 @@ test('native epoch loss after durable signed intent refuses the next broadcast a
   const intent=f.stored.operations[0]!;assert.equal(intent.state,'ExactBroadcastIntent');assert.equal(intent.attempted,true);assert(intent.wire);assert.equal(intent.txid,f.native.unsignedLockTxid);
   await assert.rejects(operation.signAndSubmit(f.sign));assert.equal(f.signs,1);assert.equal(f.posts,0);
  }finally{await f.close();}
+});
+
+test('historical recipient funding uses authenticated exact signed ledger state without mutation or funding authority',async()=>{
+  const f=await fundingSessionModel();
+  try{
+    const cursor=f.claim();f.instance.consumeFundingContinuity(cursor);await f.instance.protocolFunding(f.native,true).signAndSubmit(f.sign);
+    const actual=await import('../utxo-spend-ledger'),ts=(await import('typescript')).default;
+    const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');
+    const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','authenticateNativeBackupAssociation','protocolAuthorityIncludes'].includes(n.name?.text??''));
+    const code=ts.transpileModule(nodes.map(n=>n.getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+    const registry=new WeakMap<object,unknown>(),inventory={};let live=true;
+    const route={getBaseUrl:()=>f.stored.operations[0]!.authority.url,getWalletApiStyle:()=>f.stored.operations[0]!.authority.dialect};
+    const read=new Function('backupInventories','validateRecoveryDescriptor','Transaction','hexToBytes','bytesToHex','sha256','digest','encode','HEX32','api','fail',code+';return historicalSettlementFunding;')(
+      registry,validateRecoveryDescriptor,Transaction,hexToBytes,bytesToHex,sha256,(value:Uint8Array)=>bytesToHex(sha256(value)),(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)),/^[0-9a-f]{64}$/,route,(cause:string)=>{throw new LtcLedgerRefusal(cause);});
+    const state=f.codec.open(f.codec.seal(f.stored)),before=JSON.stringify(state);
+    const install=(value:unknown)=>registry.set(inventory,{state:value,current(){if(!live)throw new Error('revoked');}});
+    install(state);const result=read(inventory,f.descriptor);
+    assert.equal(result.fundingTxid32,f.descriptor.unsignedLockTxid);assert.equal(result.capsuleDigest32,f.native.capsuleDigest32);
+    assert.equal(result.fundingState,'Submitted');assert.equal('wire'in result,false);assert.equal('signAndSubmit'in result,false);
+    assert.equal(JSON.stringify(state),before);assert.throws(()=>read({...inventory},f.descriptor));
+    const held=JSON.parse(before);held.operations.push({...held.operations[0],id:'ab'.repeat(32)});install(held);
+    assert.equal(read(inventory,f.descriptor).fundingTxid32,result.fundingTxid32);
+    assert.throws(()=>actual.assertNativeBackupReservation(held,f.descriptor),(error:unknown)=>error instanceof LtcLedgerRefusal&&error.cause==='backup_additional_protocol_hold');
+    const ambiguous=JSON.parse(before);ambiguous.operations.push({...ambiguous.operations[0]});install(ambiguous);assert.throws(()=>read(inventory,f.descriptor));
+    install(state);
+    for(const change of [
+      (s:typeof state)=>{s.operations[0]!.attempted=false;},
+      (s:typeof state)=>{s.operations[0]!.state='ReservedUnsigned';},
+      (s:typeof state)=>{s.operations[0]!.funding=undefined;},
+      (s:typeof state)=>{s.operations[0]!.authority.url='https://foreign.invalid';},
+      (s:typeof state)=>{s.operations[0]!.protocol!.association.session='ff'.repeat(32);},
+    ]){const changed=JSON.parse(before);change(changed);install(changed);assert.throws(()=>read(inventory,f.descriptor));}
+    const damaged=JSON.parse(before);damaged.operations[0].wire='00';assert.throws(()=>f.codec.open(f.codec.seal(damaged)));
+    install(state);assert.throws(()=>read(inventory,{...f.descriptor,planDigest32:'ff'.repeat(32)}));
+    live=false;assert.throws(()=>read(inventory,f.descriptor));assert.equal(f.signs,1);assert.equal(f.posts,1);
+  }finally{await f.close();}
 });

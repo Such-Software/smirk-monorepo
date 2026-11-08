@@ -1364,7 +1364,8 @@ mod funded_tests {
     }
     type FundedFlow = (ActorSetup, settlement::Association, Zeroizing<[u8; 32]>, String);
     fn flow() -> FundedFlow { flow_lock("172800") }
-    fn flow_lock(lock_value: &str) -> FundedFlow {
+    fn flow_lock(lock_value: &str) -> FundedFlow { flow_lock_recipient(lock_value, None) }
+    fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow {
         let setup = actor_with_peer_lock(true, true, Some(lock_value));
         let (actor, life, backend, _) = &setup;
         run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
@@ -1453,6 +1454,7 @@ mod funded_tests {
         // A public fixed destination is derived from independently sampled disposable fixture entropy.
         let mut entropy = Zeroizing::new([0u8; 64]);
         rand_core::OsRng.fill_bytes(entropy.as_mut());
+        if let Some(view) = view { entropy[32..].copy_from_slice(&view); }
         let mut address = vec![0xb2, 0x20];
         for half in entropy.chunks_exact(32) {
             let s =
@@ -1523,7 +1525,8 @@ mod funded_tests {
 
     #[test]
     fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
-        let ((actor, life, backend, outbox), association, key, policy) = flow();
+        let mut recipient_view = [0u8; 32]; recipient_view[0] = 7;
+        let ((actor, life, backend, outbox), association, key, policy) = flow_lock_recipient("172800", Some(recipient_view));
         let store = Store::new();
         let pending = run(
             &backend,
@@ -1637,11 +1640,38 @@ mod funded_tests {
         ];
         let retained_ciphertext = store.bytes.borrow().clone();
         let retained_revision = store.revision.get();
+        let retained_request = reopened.ltc_request().unwrap();
+        // A separate durable submitted-MSG5 checkpoint models the cold continuation boundary.
+        // Reading the retained request cannot emit or retry its already-cached message.
+        let submitted_store = Store::new();
+        submitted_store.revision.set(store.revision.get());
+        submitted_store.bytes.replace(store.bytes.borrow().clone());
+        let (mut submitted, submitted_before) = run(&backend, sealed::open_ready(&submitted_store,&key,&association)).unwrap();
+        submitted.begin_exact(sealed::EffectKind::Msg5).unwrap();
+        submitted.mark_submitted(sealed::EffectKind::Msg5).unwrap();
+        let prior_revision=submitted.revision;submitted.next_revision().unwrap();
+        run(&backend,sealed::persist(&submitted_store,&submitted,&key,prior_revision,Some(submitted_before),&mut Rng::new(Rc::new(Cell::new(0))))).unwrap();
+        let submitted_bytes=submitted_store.bytes.borrow().clone();
+        let submitted_revision=submitted_store.revision.get();
+        let (cold_submitted,cold_checkpoint)=run(&backend,sealed::open_ready(&submitted_store,&key,&association)).unwrap();
+        let before_read=cold_submitted.metadata(cold_checkpoint).unwrap();
+        let public:serde_json::Value=serde_json::from_str(&before_read).unwrap();
+        assert!(public["effects"].as_array().unwrap().iter().any(|e|e["kind"]=="msg5"&&e["state"]=="submitted"&&e["attempts"]==1));
+        assert_eq!(cold_submitted.ltc_request().unwrap(),retained_request);
+        assert_eq!(cold_submitted.metadata(cold_checkpoint).unwrap(),before_read);
+        assert_eq!(*submitted_store.bytes.borrow(),submitted_bytes);
+        assert_eq!(submitted_store.revision.get(),submitted_revision);
+        let retained_metadata = reopened.metadata(next).unwrap();
+        let request: serde_json::Value = serde_json::from_str(&retained_request).unwrap();
+        let claim_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(&claim).unwrap();
+        assert_eq!(request["claim_txid"],claim_tx.compute_txid().to_string());
+        assert_eq!(reopened.metadata(next).unwrap(),retained_metadata);
         // Synthetic elapsed clocks exercise fixed cached reads, not a proof-of-work forecast.
         // Each read uses a fresh historical record after the original authoring owner was drained.
         for elapsed_minutes in [65, 95, 111] {
             let current = 100 + elapsed_minutes * 60;
             let (fresh_context, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+            assert_eq!(fresh_context.ltc_request().unwrap(),retained_request);
             for (index, msg5) in [false, true].into_iter().enumerate() {
                 assert_eq!(hash(fresh_context.capsule.frame(msg5, current).unwrap()), retained_frames[index]);
             }
@@ -1850,6 +1880,7 @@ mod funded_tests {
         assert!(cached.same_sweep(&replay));
         cached.refuse_authenticated_inconsistent_cache(&key).expect("authenticated cross-effect and sweep cache mutations refuse");
         assert!(cached.sign_retained_sweep(6).is_err());
+        assert!(cached.retained_sweep_identity(cached_digest).is_err());
         let (wire, local) = cached.begin_exact(sealed::EffectKind::WowSweep).unwrap();
         cached.next_revision().unwrap();
         let intent = run(
@@ -1864,12 +1895,34 @@ mod funded_tests {
             ),
         )
         .unwrap();
+        assert!(cached.retained_sweep_identity(intent).is_err());
         let retained = hash(
             cached
                 .exact_wire(sealed::EffectKind::WowSweep, wire)
                 .unwrap(),
         );
         assert_eq!(wire, retained);
+        // Scan the actual signed native writer output, not a synthetic commitment vector.
+        {
+            use monero_wallet::{block::{Block, BlockHeader}, ed25519::{CompressedPoint, Scalar},
+                interface::ScannableBlock, transaction::{Input, Timelock, Transaction, TransactionPrefix}, Scanner, ViewPair};
+            let signed = Transaction::read(&mut cached.exact_wire(sealed::EffectKind::WowSweep, wire).unwrap()).unwrap();
+            assert_eq!(signed.hash(), local);
+            let fee = match &signed { Transaction::V2 {proofs:Some(p),..} => p.base.fee, _ => panic!("signed RingCT") };
+            let policy_value:serde_json::Value = serde_json::from_str(&policy).unwrap();
+            let destination = monero_base58::decode_check(policy_value["wowDestination"].as_str().unwrap()).unwrap();
+            let spend = CompressedPoint::from(<[u8;32]>::try_from(&destination[2..34]).unwrap()).decompress().unwrap();
+            let view = Scalar::read(&mut recipient_view.as_slice()).unwrap();
+            let pair = ViewPair::new(spend, Zeroizing::new(view)).unwrap();
+            let miner = Transaction::V1 {prefix:TransactionPrefix {additional_timelock:Timelock::None,
+                inputs:vec![Input::Gen(10)],outputs:vec![],extra:vec![]},signatures:vec![]};
+            let block = Block::new(BlockHeader {hardfork_version:16,hardfork_signal:16,timestamp:1,previous:[0u8;32],nonce:0},miner,vec![local]).unwrap();
+            let (pruned, _) = signed.pruned_with_prunable();
+            let outputs = Scanner::new(pair).scan(ScannableBlock {block,transactions:vec![pruned],
+                output_index_for_first_ringct_output:Some(0)}).unwrap().not_additionally_locked();
+            assert!(!outputs.is_empty(), "native writer output must be owned by the recipient");
+            assert_eq!(outputs.iter().map(|o|o.commitment().amount).sum::<u64>() + fee, cached.capsule.wow_amount);
+        }
         cached
             .mark_transport_unknown(sealed::EffectKind::WowSweep)
             .unwrap();
@@ -1886,7 +1939,8 @@ mod funded_tests {
             ),
         )
         .unwrap();
-        let (mut retry, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let (mut retry, unknown_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert!(retry.retained_sweep_identity(unknown_digest).is_err());
         let exact = retry.retry_exact(sealed::EffectKind::WowSweep).unwrap();
         assert_eq!(exact, (wire, local));
         assert_eq!(
@@ -1897,6 +1951,27 @@ mod funded_tests {
             ),
             retained
         );
+        assert!(retry.retained_sweep_identity(unknown_digest).is_err());
+        retry.mark_submitted(sealed::EffectKind::WowSweep).unwrap();
+        retry.next_revision().unwrap();
+        let submitted_digest = run(&backend, sealed::persist(&store, &retry, &key, 8,
+            Some(unknown_digest), &mut Rng::new(Rc::new(Cell::new(0))))).unwrap();
+        let (cold, cold_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert_eq!(cold_digest, submitted_digest);
+        let before = cold.metadata(cold_digest).unwrap();
+        let public = cold.retained_sweep_identity(cold_digest).unwrap();
+        let parsed:serde_json::Value = serde_json::from_str(&public).unwrap();
+        assert_eq!(parsed["transaction32"], hex::encode(local));
+        assert_eq!(parsed["wireDigest32"], hex::encode(wire));
+        assert_eq!(parsed["checkpointDigest32"], hex::encode(cold_digest));
+        assert_eq!(parsed["state"], "submitted");
+        assert_eq!(parsed["attempts"], 2);
+        assert!(parsed.get("bytes").is_none());
+        assert_eq!(cold.retained_sweep_identity(cold_digest).unwrap(), public);
+        assert_eq!(cold.metadata(cold_digest).unwrap(), before);
+        let (again, again_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        assert_eq!(again_digest, cold_digest);
+        assert_eq!(again.retained_sweep_identity(again_digest).unwrap(), public);
     }
 }
 

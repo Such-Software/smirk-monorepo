@@ -1,3 +1,4 @@
+import { wowEvidenceResponseDiagnostic, type WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 /** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
 import { refreshSettlementTransportNative } from './protocol-bridge-host';
 import type { SmirkApi } from '../../api/index';
@@ -150,17 +151,28 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
   } catch { return failure(); }
   finally { if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
 }
+const wowFailures = new WeakMap<object, WowEvidenceDiagnostic>();
+function wowFailure(cause: WowEvidenceDiagnostic): ApiResponse<WowChainEvidence> {
+  const result: ApiResponse<WowChainEvidence> = { error: 'WOW evidence unavailable', code: 'WOW_EVIDENCE_REFUSED' };
+  wowFailures.set(result, cause); return result;
+}
+export function settlementWowEvidenceFailure(response: unknown): WowEvidenceDiagnostic | undefined {
+  return response && typeof response === 'object' ? wowFailures.get(response) : undefined;
+}
 export async function readSettlementWowEvidence(scope: SettlementTransportScope, request: WowEvidenceRequest): Promise<ApiResponse<WowChainEvidence>> {
   try {
     check(scope); const api = scope.client as unknown as WowApi;
-    if (typeof api.getWowEvidence !== 'function') return failure();
+    if (typeof api.getWowEvidence !== 'function') return wowFailure('wow-evidence-api-unavailable');
     const r = { transaction: request.transaction, ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
       ...(request.ring_indices === undefined ? {} : { ring_indices: request.ring_indices.slice() }) };
     await refreshSettlementTransportNative(scope);check(scope);
     const read = limits(scope, MAX_SOURCE);
-    const result = await api.getWowEvidence(r, read); check(scope);
-    return !read.wasTracked() || result.error || result.data?.transaction !== r.transaction ? failure() : result;
-  } catch { return failure(); }
+    const result = await api.getWowEvidence(r, read);
+    if (result.error) return wowFailure(wowEvidenceResponseDiagnostic(result));
+    check(scope);
+    if (!read.wasTracked()) return wowFailure('wow-evidence-untracked-io');
+    return result.data?.transaction !== r.transaction ? wowFailure('wow-evidence-schema') : result;
+  } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); }
 }
 /** Existing weighted LWS sampling, only before native durable sweep preparation. */
 export async function sampleSettlementWowRingIndices(scope: SettlementTransportScope, realGlobalIndex: number): Promise<ApiResponse<{ ring_indices: number[] }>> {
@@ -180,6 +192,50 @@ export async function sampleSettlementWowRingIndices(scope: SettlementTransportS
     return { data: { ring_indices: indices } };
   } catch { return failure(); }
 }
+/** Complete weighted draws only. Eligibility screening is read-only and precedes native durable preparation. */
+export async function readSettlementWowSweepEvidence(scope: SettlementTransportScope,
+  request: Omit<WowEvidenceRequest, 'ring_indices'>, realGlobalIndex: number): Promise<ApiResponse<WowChainEvidence>> {
+  try {
+    check(scope);
+    if (!hash(request.transaction) || !integer(realGlobalIndex) ||
+      request.prior_tip_height !== undefined && (!integer(request.prior_tip_height) || request.prior_tip_height === 0)) return wowFailure('wow-evidence-proof-binding');
+    let rejected: WowEvidenceDiagnostic = 'wow-evidence-proof-ring-locked';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const sampled = await sampleSettlementWowRingIndices(scope, realGlobalIndex); check(scope);
+      if (sampled.error || !sampled.data) return wowFailure('wow-evidence-schema');
+      const indices = sampled.data.ring_indices;
+      const result = await readSettlementWowEvidence(scope, {...request, ring_indices: indices}); check(scope);
+      if (result.error || !result.data) return result;
+      const source = result.data;
+      const validOutput = (v: WowChainEvidence['outputs'][number]) => v && integer(v.global_index) && hash(v.key) &&
+        hash(v.commitment) && hash(v.transaction) && integer(v.height) && v.height > 0 && v.height <= source.tip_height && typeof v.unlocked_report === 'boolean';
+      if (source.schema_version !== 1 || !integer(source.tip_height) || !integer(source.inclusion_height) || source.inclusion_height === 0 ||
+        source.inclusion_height > source.tip_height || !hash(source.tip_hash) || !Array.isArray(source.outputs) || !Array.isArray(source.output_indices) ||
+        source.outputs.length !== source.output_indices.length || !source.outputs.every(validOutput) ||
+        !Array.isArray(source.ring) || source.ring.length !== indices.length || !source.ring.every(validOutput) ||
+        source.ring.some((row, index) => row.global_index !== indices[index])) return wowFailure('wow-evidence-proof-binding');
+      const position = source.output_indices.indexOf(realGlobalIndex), output = source.outputs[position], real = source.ring.find(row => row.global_index === realGlobalIndex);
+      if (position < 0 || !output || !real || output.global_index !== realGlobalIndex || real.key !== output.key || real.commitment !== output.commitment ||
+        real.transaction !== request.transaction || output.transaction !== request.transaction || real.height !== source.inclusion_height || output.height !== source.inclusion_height ||
+        real.unlocked_report !== output.unlocked_report) return wowFailure('wow-evidence-proof-binding');
+      if (!real.unlocked_report) return wowFailure('wow-evidence-proof-ring-locked');
+      // Wownero5518c764 config uses4, while the separately admitted deposit confirmation floor remains native policy.
+      if (source.tip_height - real.height + 1 < 4) return wowFailure('wow-evidence-proof-ring-young');
+      const keys = new Set<string>(); let cause: WowEvidenceDiagnostic | undefined;
+      for (const row of source.ring) {
+        if (keys.has(row.key)) { cause = 'wow-evidence-proof-ring-duplicate-keys'; break; }
+        keys.add(row.key);
+        if (!row.unlocked_report) { cause = 'wow-evidence-proof-ring-locked'; break; }
+        if (source.tip_height - row.height + 1 < 4) { cause = 'wow-evidence-proof-ring-young'; break; }
+      }
+      if (!cause) return result;
+      rejected = cause;
+      // No subset picking or sorted-pool truncation: another request draws a complete weighted ring.
+    }
+    return wowFailure(rejected);
+  } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); }
+}
+
 export async function broadcastSettlementLtc(scope: SettlementTransportScope, wire: Uint8Array, localId: string): Promise<ApiResponse<{ txid: string }>> {
   if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > 100_000 || !hash(localId)) return failure();
   const result = await post<{ txid: string }>(scope, '/wallet/utxo/broadcast', { asset: 'ltc', tx_hex: toHex(wire) }, 4096);

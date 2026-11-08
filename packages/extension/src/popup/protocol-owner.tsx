@@ -1,5 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import { bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
@@ -51,7 +53,9 @@ type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canc
 type SessionFailure = 'unknown'|'clock-read'|'wall-value'|'wall-rollback'|'monotonic-value'|'monotonic-rollback'|'owner-monotonic-expired'|'owner-wall-expired'|'wallet-expired'|'stage-wall-expired'|'stage-monotonic-expired'|'stage-timer-fired'|'owner-timer-fired'|'wallet-signal'|'controller-aborted'|'wallet-generation'|'wallet-identity'|'wallet-check'|'backend'|'foreground';
 interface ContinuationDiagnostic {readonly firstSubcause:SessionFailure;readonly cleanupFailed:boolean}
 const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;normalization:unknown;normalizationFailed:boolean;snapshot:ContinuationDiagnostic}>();
+const evidenceFailures=new WeakMap<object,WowEvidenceDiagnostic>();
 export class ProtocolOwnerRefusal extends Error {
+  static evidenceDiagnostic(value:unknown):WowEvidenceDiagnostic|undefined{return value!==null&&typeof value==='object'?evidenceFailures.get(value):undefined;}
   static continuationDiagnostic(value:unknown):ContinuationDiagnostic|undefined{return value!==null&&typeof value==='object'?continuationFailures.get(value)?.snapshot:undefined;}
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
 }
@@ -1775,6 +1779,12 @@ export interface OwnedSettlementHandle {
   publishRecovery(kind:'refund'|'refund-spend'|'wow-sweep',retry?:boolean):Promise<string>;
   close():Promise<void>;
 }
+const historicalLeaderClaimObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderClaim>>();
+export function observeOwnedHistoricalLeaderClaim(handle:OwnedSettlementHandle){const observe=historicalLeaderClaimObservers.get(handle);if(!observe)return fail('capability');return observe();}
+const historicalLeaderFundingObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderFunding>>();
+export function observeOwnedHistoricalLeaderFunding(handle:OwnedSettlementHandle){const observe=historicalLeaderFundingObservers.get(handle);if(!observe)return fail('capability');return observe();}
+const historicalLeaderSweepObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderSweep>>();
+export function observeOwnedHistoricalLeaderSweep(handle:OwnedSettlementHandle){const observe=historicalLeaderSweepObservers.get(handle);if(!observe)return fail('capability');return observe();}
 export type OriginalFundingContinuityQualification=Readonly<InitialFundingReleaseRefusal&{ownerRetired:true}>;
 interface FundingQualificationOwner {
   claim():void;
@@ -1814,7 +1824,7 @@ function settlementMetadata(text:string):SettlementMetadata {
   if(uint(value.wowRestoreOrigin)===0n||typeof value.wowWatchAddress!=='string'||value.wowWatchAddress.length>256||!/^[A-Za-z0-9]+$/.test(value.wowWatchAddress))return fail('storage');
   return value as unknown as SettlementMetadata;
 }
-function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal):OwnedSettlementHandle {
+function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal,historicalRecipient?:NativeHistoricalRecipientBinding):OwnedSettlementHandle {
   const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,qualificationSpent=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   let backupFile:LeaderReadyBackupFile|undefined,verifiedBackup:LeaderReadyBackupVerifiedData|undefined,backupFailed=false;
@@ -1863,8 +1873,8 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       const active=session;
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);
       await checkFirstMakerCase(original);current();active.assertStage(action,binding);
-      const result=await execute(capability);await checkFirstMakerCase(original);current();active.assertStage(action,binding);return result;
-    }catch(error){throw refusal(error);}
+      clearSettlementWowDiagnostic(host);const result=await execute(capability);await checkFirstMakerCase(original);current();active.assertStage(action,binding);return result;
+    }catch(error){const diagnostic=takeSettlementWowDiagnostic(host)??wowEvidenceNativeDiagnostic(error);const normalized=refusal(error);if(diagnostic)evidenceFailures.set(normalized,diagnostic);throw normalized;}
     finally{
       let failed=false;try{session?.endStage();}catch{failed=true;}try{session?.dispose();}catch{failed=true;}
       try{await session?.drain();}catch{failed=true;}finally{if(session)activeSessions.delete(session);busy=false;}
@@ -2076,6 +2086,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);}),()=>fail('capability'));
     }),
     retryFundingIntent:()=>own(async()=>{
+      if(historicalRecipient)return fail('capability');
       if(busy||closed)return fail('busy');busy=true;let session:Session|undefined;
       try{
         const metadata=current(),identity=settlementFundingIdentity(host);foreground();
@@ -2115,6 +2126,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return withInitialFunding(true,()=>fail('capability'),projection=>projection);
     },true),close:closeOwned,
   });
+  if(historicalRecipient){historicalLeaderClaimObservers.set(handle,()=>own(async()=>{if(busy)return fail('busy');current();foreground();return observeHistoricalLeaderClaim(historicalRecipient,native.metadata());}));historicalLeaderSweepObservers.set(handle,()=>{current();return observeHistoricalLeaderSweep(historicalRecipient,native.metadata());});historicalLeaderFundingObservers.set(handle,()=>{current();return observeHistoricalLeaderFunding(historicalRecipient,native.metadata());});}
   if(canFund&&firstMakerCases.has(original))firstMakerSettlements.set(handle,{session:original,check:()=>{
     if(qualificationSpent||original.settlementHost!==host)return fail('capability');
     firstMakerPublicOriginal(original);current();firstMakerPublicOriginal(original);
@@ -2188,7 +2200,14 @@ export async function listNativeSettlementSummaries(cancelSignal?:AbortSignal):P
   return result;
 }
 /** The historical handle resumes cached fixed effects; initial funding remains unavailable. */
-export async function openNativeSettlement(id:string,relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<OwnedSettlementHandle> {
+export function openNativeSettlement(id:string,relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<OwnedSettlementHandle> {
+  return openNativeSettlementOwned(id,relayUrls,cancelSignal,false);
+}
+/** Funded continuation only. The returned handle cannot create or rebroadcast funding. */
+export function openNativeFundedSettlement(id:string,relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<OwnedSettlementHandle> {
+  return openNativeSettlementOwned(id,relayUrls,cancelSignal,true);
+}
+async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean):Promise<OwnedSettlementHandle> {
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
   h32(id);const relays=settlementRelaySelection(relayUrls);
@@ -2220,7 +2239,8 @@ export async function openNativeSettlement(id:string,relayUrls:readonly string[]
       historicalSettlements.set(capability,{session,host,descriptor:opening.descriptor,wallet32:opening.wallet32,root});
       native=await wasm.PlatformLeaderSettlement.open(capability);session.checkOwner();
     }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);}
-    handle=ownedSettlement(native,host,session,false,cancelSignal);
+    const recipient=fundedRecipient?await bindHistoricalLeaderRecipient(host,native.metadata(),()=>({metadata:native!.metadata(),request:native!.ltcEvidenceRequest()}),()=>({metadata:native!.metadata(),identity:native!.retainedWowSweep()})):undefined;session.checkOwner();
+    handle=ownedSettlement(native,host,session,false,cancelSignal,recipient);
     if(cancelSignal?.aborted){await handle.close();return fail('canceled');}
     detach();session.dispose();return handle;
   }catch(error){

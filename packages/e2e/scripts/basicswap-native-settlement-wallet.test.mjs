@@ -87,3 +87,38 @@ test('listener failures reject before qualification instead of emitting an unhan
  try{await listenSettlementLoopback(retained);const listen=failed.listen.bind(failed);failed.listen=()=>listen(retained.address().port,'127.0.0.1');await assert.rejects(listenSettlementLoopback(failed),error=>error.code==='EADDRINUSE');assert.throws(()=>settlementQualificationOrigin(failed));assert.equal(retained.listening,true);}
  finally{await new Promise(resolve=>retained.close(resolve));}
 });
+
+test('cold continuation effect guard spans asynchronous observations and restores IDB methods on refusal',async()=>{
+ const {createRequire}=await import('node:module'),ts=createRequire(import.meta.url)('typescript');
+ const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='withoutContinuationEffects');assert.ok(node);
+ const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+ class Store {put(){}add(){}delete(){}clear(){}}
+ const original=Object.getOwnPropertyDescriptors(Store.prototype),store=new Store();
+ const guard=new Function('IDBObjectStore','walletSigns','check',compiled+';return withoutContinuationEffects;')(Store,0,(value,cause)=>{if(!value)throw Error(cause)});
+ assert.equal(await guard(async()=>{await Promise.resolve();return 'observed';}),'observed');
+ for(const method of ['put','add','delete','clear']){
+  await assert.rejects(guard(async()=>{await Promise.resolve();store[method]();}),/cold_funded_readonly_effect/);
+  assert.deepEqual(Object.getOwnPropertyDescriptors(Store.prototype),original);
+ }
+ const primary=Error('inert read failure');await assert.rejects(guard(async()=>{await Promise.resolve();throw primary;}),error=>error===primary);
+ assert.deepEqual(Object.getOwnPropertyDescriptors(Store.prototype),original);
+});
+
+test('actual outer catch preserves branded peer import refusal before any browser exists',async()=>{
+ const ts=(await import('typescript')).default,common=await import('./basicswap-protocol-owner.mjs');
+ const {createHash}=await import('node:crypto'),hash=value=>createHash('sha256').update(value).digest('hex');
+ const js=Buffer.from("import {foreignAuthority} from '@smirk/internal/protocol-bridge-host'; export default()=>foreignAuthority();"),wasm=new Uint8Array([0,97,115,109,1,0,0,0]);
+ let primary;try{await common.createPublicPeer({js,wasm,manifest:{javascript:{sha256:hash(js)},wasm:{sha256:hash(wasm)}}},true);}catch(error){primary=error;}
+ assert.equal(common.ownerFailureProjection(primary).stage,'host-import');
+ const source=await readFile(new URL('./basicswap-native-settlement-wallet.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('runner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let clause;
+ const visit=node=>{if(ts.isCatchClause(node)&&node.block.getText(tree).includes('const result=closedResult??'))clause=node;ts.forEachChild(node,visit);};visit(tree);assert.ok(clause);
+ const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ const invoke=new AsyncFunction('error','common','activePage','bounded','closedResult','mode','blocked','started','performance','results','writeReport','q','console',clause.block.getText(tree).slice(1,-1));
+ for(const error of [primary,Object.assign(Error('PRIVATE_CANARY'),{kind:'public-peer-refused',stage:'host-import'})]){
+  const results=[],writes=[],logs=[];
+  await assert.rejects(invoke(error,common,undefined,async work=>work,undefined,'ready-only',0,0,{now:()=>17},results,async(path,bytes)=>writes.push({path,bytes}),'/inert-output',{log:value=>logs.push(value)}));
+  assert.equal(results.length,1);assert.deepEqual(results[0].ownerFailure,common.ownerFailureProjection(error));
+  assert.equal(results[0].phase,'unknown');assert.ok(!JSON.stringify({results,writes,logs}).includes('PRIVATE_CANARY'));
+ }
+});

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "purpose": "fundless-wownero-type8-reference-recipient-credit",
+  "signatureValid": false,
+  "financialAuthority": false,
+  "sources": {
+    "scripts/fixtures/first-native-credit-cross-check.rs": "194f0daf3b767dfb4d95c7d8fdf996b704390892fe2a6f65a0c587547c23556f",
+    "scripts/generate-native-credit-fixture.mjs": "ce8d5e644205d84e70ecd545bbed682e0a18341271f93e5d8ed932f7b1b56953",
+    "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "37d202128af17f67de1c1ebd29b3a9d666896fb66bba26b0f8bff3dae5a955f0",
+    "crates/monero-oxide/monero-oxide/src/block.rs": "65b27923cebfbef5699164de1facc2ecc9e1f405118a91aff6b430733737322d",
+    "crates/monero-oxide/monero-oxide/src/merkle.rs": "040a6ec8d12d85c86b8d932a449cce7916e243e14af2197c5cf47389510bbd40",
+    "crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json": "1370647149c62323c503a063becfd998e87b419d6e4b1a35d5735b1939514728",
+    "crates/monero-oxide/monero-oxide/src/transaction.rs": "35d2be648e406a725ee8040b3756ddc2c8da9898eaf1023024429b58c21eefb1",
+    "crates/monero-oxide/monero-oxide/src/ringct.rs": "a55bc4f1ab8eb95bb60ecac667a15101e32304b0fedc1e845e3aeb28ea2c4cfc",
+    "crates/monero-oxide/monero-oxide/wallet/src/lib.rs": "f45516aa3f433bdbe322d9d519d4416e1b15d51b8a0dacc8ed740325c95c6530",
+    "crates/monero-oxide/monero-oxide/wallet/src/scan.rs": "e3b8180729bec93a3bd38300d18371be69d1592c29e04b1a53829a0314e6d28c",
+    "crates/monero-oxide/monero-oxide/wallet/src/send/tx.rs": "4dade3935cf4566e72a933c0855ada410f5c36c88fcaaa66bd26805075728f78",
+    "crates/monero-oxide/monero-oxide/ed25519/src/commitment.rs": "3e00c0b3fac9430e68553c00d75464bf42b6372eed5276088c6f22cdba7725b5"
+  },
+  "reference": {
+    "blocks": [
+      {
+        "hash": "ca7fe2f8ee6b0150bb1019bcd578488251c729abe98df6982ba7b86bf46eb8f9",
+        "height": 100,
+        "transactions": [
+          "544c2ce1e315cde01694756173605618b6d39d8b9d4771f298464c7c07f65451",
+          "abababababababababababababababababababababababababababababababab"
+        ]
+      },
+      {
+        "hash": "798227451b372035f960ed5abd879a3fe9c853ded3e98794dc9fcff592ff25df",
+        "height": 109,
+        "transactions": [
+          "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        ]
+      },
+      {
+        "hash": "9e13692a6d7a38ab3f9c8ccac650008b91867cc0f53e63749eaa9f7fc783295c",
+        "height": 100,
+        "transactions": [
+          "abababababababababababababababababababababababababababababababab",
+          "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        ]
+      },
+      {
+        "hash": "44ffa2543ac17d3b2245da7fb1a87d22a31c5efe9a9af03e391a0c2426644fb5",
+        "height": 889172,
+        "transactions": [
+          "f7aa93c378ac43b99db7224f64e7d491118cffe8f4c153101e2cb00b3e84beff",
+          "a249a53df571056e6d41beb24645f025831ab2192250f12ef8db84b6d615a611",
+          "d5ba253b7882da25d544f8cdef5a075ca782ce56fd53e0dde73af83dc244030f"
+        ]
+      },
+      {
+        "hash": "b216146c6cc38e3dd1fa0f5acf164f36acd7e282dbec637caf48c5d93fb46ffa",
+        "height": 889237,
+        "transactions": []
+      },
+      {
+        "hash": "a7c11e947e9b4e513ff0cee61bed911d2c3ff6268c881b367eaa9a91a9a40f04",
+        "height": 889238,
+        "transactions": [
+          "220cdd99c121f54c585fe3cba2b61ebac5b95ddcc572506d03f08f5feedcec46"
+        ]
+      }
+    ],
+    "feeAtoms": "501",
+    "financialAuthority": false,
+    "outputs": [
+      {
+        "amountAtoms": "1",
+        "index": 0,
+        "publicKey32": "59f16938b2e2291ab9ee7b29609e4aee5e6abdd39eaaefda78f6b9a9467ab4ba"
+      },
+      {
+        "amountAtoms": "10999999498",
+        "index": 1,
+        "publicKey32": "9dca9c06dd993da5bd9b83bb90187e0980511ea4d0cce411469c1d1e4702b256"
+      }
+    ],
+    "transaction32": "544c2ce1e315cde01694756173605618b6d39d8b9d4771f298464c7c07f65451"
+  }
+}
