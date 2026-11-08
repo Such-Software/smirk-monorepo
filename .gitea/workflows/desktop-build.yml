@@ -148,7 +148,8 @@ jobs:
             rust_targets: x86_64-pc-windows-msvc
             os_label: windows
 
-    runs-on: ${{ matrix.runner }}
+    # The owned Mac worker serves one fresh run only. A retry needs a new dispatch.
+    runs-on: ${{ matrix.os_label == 'macos' && format('smirk-owned-macos-{0}', github.run_id) || matrix.runner }}
     name: ${{ matrix.os_label }} build
     # Default every run step to bash (git-bash on Windows). Otherwise Windows runs
     # steps in PowerShell, whose execution policy blocks the generated .ps1 (this
