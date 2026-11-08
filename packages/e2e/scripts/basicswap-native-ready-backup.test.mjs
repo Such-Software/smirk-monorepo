@@ -586,7 +586,7 @@ test('signed-intent purpose is a literal isolated mode and cannot combine with o
 });
 async function postsignPrivateFunctions(names,bindings={}){
  const ts=(await import('typescript')).default,source=ts.createSourceFile('runner.mjs',await readFile(new URL('./basicswap-native-ready-backup.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
- const functions=names.map(name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(source);}).join('\n');
+ const functions=names.map(name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(source).replace(/^export\s+/,'');}).join('\n');
  const values={need:(ok,cause)=>{if(!ok)throw Object.assign(new Error('Fixed inert refusal'),{cause});},closed:(value,keys)=>{assert.deepEqual(Object.keys(value).sort(),[...keys].sort());return value;},hex:value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value),...bindings};
  return new Function(...Object.keys(values),functions+';return {'+names.join(',')+'};')(...Object.values(values));
 }
@@ -606,7 +606,7 @@ test('actual persistent qualification owner retains exact profile across two pub
   const closes=[],launches=[],receipts=[];const context=()=>({serviceWorkers:()=>[{url:()=>`chrome-extension://${'a'.repeat(32)}/recovery-identity.js`}],pages:()=>[],close:async()=>{closes.push('context');}});
   const chromium={executablePath:()=>'/owned/pinned/chromium',async launchPersistentContext(directory,configuration){launches.push({directory,configuration});return context();}};
   class Refusal extends Error{constructor(cause){super('Inert refusal');this.cause=cause;}}
-  const {withPersistentLeaderPhase}=await postsignPrivateFunctions(['ownedLeaderDeadline','withPersistentLeaderPhase'],{setTimeout:observationTimer,admitted,activeLeaderPreparations,persistentLeaderProfiles,persistentLeaderSignals,join,mkdir,lstat,realpath,Refusal,savedFileFailure:(caught,primary,cleanup)=>new AggregateError([...(caught?[primary]:[]),...cleanup],'Inert all-cause refusal')});
+  const {withPersistentLeaderPhase}=await postsignPrivateFunctions(['readyBackupLeaderEntry','ownedLeaderDeadline','withPersistentLeaderPhase'],{setTimeout:observationTimer,admitted,activeLeaderPreparations,persistentLeaderProfiles,persistentLeaderSignals,join,mkdir,lstat,realpath,Refusal,savedFileFailure:(caught,primary,cleanup)=>new AggregateError([...(caught?[primary]:[]),...cleanup],'Inert all-cause refusal')});
   const original=await withPersistentLeaderPhase(chromium,options,prepared,'original',async(_context,_downloads,signal)=>{assert.equal(signal.aborted,false);return 'original';},value=>receipts.push(value));
   assert.equal(original,'original');const first=await lstat(join(out,'profile'),{bigint:true});
   const retry=withPersistentLeaderPhase(chromium,options,prepared,'retry',async()=> 'retry',value=>receipts.push(value));

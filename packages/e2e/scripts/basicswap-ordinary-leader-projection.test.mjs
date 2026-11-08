@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {projectOrdinaryLeaderInitializers,ordinaryLeaderFixtureSelection,projectLegacyReadyMakerEntrance,assertReadyBackupCombinedProduct} from './basicswap-ordinary-leader-projection.mjs';
-import {admitReadyBackup,readyBackupFailureDiagnostic,readyBackupDeniedRequestKind,allowedReadyBackupRequest} from './basicswap-native-ready-backup.mjs';
+import {admitReadyBackup,readyBackupFailureDiagnostic,readyBackupDeniedRequestKind,allowedReadyBackupRequest,readyBackupLeaderEntry,allowedReadyBackupExtensionRequest} from './basicswap-native-ready-backup.mjs';
 const path=new URL('../../core/src/internal/native-ordinary-leader-admission.ts',import.meta.url);
 const native={buildSourceCommit:'1'.repeat(40),sourceManifestSha256:'2'.repeat(64),wasmSha256:'3'.repeat(64),moduleSha256:'4'.repeat(64)};
 const policy=ordinaryLeaderFixtureSelection(native,'5'.repeat(64),'/private/tmp/owned/extension','BasicSwap/LTC-WOW/leader-settlement/v1');
@@ -54,4 +54,20 @@ test('denied request classification preserves refusal and excludes URL values',(
  assert.equal(readyBackupDeniedRequestKind(url,origin),'revoked-test-backend');assert.equal(allowedReadyBackupRequest(url,origin,new Set(),'GET'),false);
  assert.equal(readyBackupDeniedRequestKind('https://private.example.invalid/path?private-test-value',origin),'foreign-origin');
  assert.equal(readyBackupDeniedRequestKind('not a url',origin),'malformed-url');
+});
+
+test('cold document loads only its graph while shared WASM remains exact-origin and inventory bound',()=>{
+ const id='a'.repeat(32),original=readyBackupLeaderEntry(id,'original',true),cold=readyBackupLeaderEntry(id,'retry',true);
+ assert.notEqual(cold,original);assert.equal(new URL('backup-fixture.js',cold).pathname,'/cold/backup-fixture.js');
+ assert.equal(readyBackupLeaderEntry(id,'retry',false),original);
+ const files=new Set(['/cold/backup-fixture.js','/cold/assets/one.js','/wasm/smirk_wasm_bg.wasm']);
+ for(const path of files)assert.equal(allowedReadyBackupExtensionRequest('chrome-extension://'+id+path,cold,files,'GET'),true);
+ for(const [url,method] of [['chrome-extension://'+'b'.repeat(32)+'/cold/backup-fixture.js','GET'],['chrome-extension://'+id+'/assets/one.js','GET'],['chrome-extension://'+id+'/cold/backup-fixture.js?unreviewed','GET'],['chrome-extension://'+id+'/cold/backup-fixture.js','POST'],['chrome-extension://'+id+':123/cold/backup-fixture.js','GET'],['chrome-extension://test@'+id+'/cold/backup-fixture.js','GET']])assert.equal(allowedReadyBackupExtensionRequest(url,cold,files,method),false);
+});
+test('actual Vite cold preload helper resolves to the staged cold inventory',async()=>{
+ const {build}=await import('vite');const result=await build({configFile:false,envDir:false,base:'/cold/',publicDir:false,logLevel:'silent',plugins:[{name:'bounded-cold-graph',resolveId(id){if(id.startsWith('fixture:'))return '\0'+id;},load(id){if(id==='\0fixture:entry')return 'export async function first(){return import("fixture:child")} export async function second(){return import("fixture:other")}';if(id==='\0fixture:child'||id==='\0fixture:other')return 'import {value} from "fixture:shared";export const run=()=>value;';if(id==='\0fixture:shared')return 'export const value=globalThis.performance.now();';}}],build:{write:false,minify:false,modulePreload:{polyfill:false},rollupOptions:{input:'fixture:entry',preserveEntrySignatures:'strict',output:{entryFileNames:'entry.js',chunkFileNames:'assets/[name]-[hash].js'}}}});
+ assert(!Array.isArray(result));let helper;
+ for(const row of result.output.filter(row=>row.type==='chunk')){const tree=ts.createSourceFile('compiled.js',row.code,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);for(const statement of tree.statements)if(ts.isVariableStatement(statement))for(const d of statement.declarationList.declarations)if(ts.isIdentifier(d.name)&&d.name.text==='assetsURL')helper=new Function('return '+d.initializer.getText(tree))();}
+ assert.equal(typeof helper,'function');const files=new Set(result.output.map(row=>'/cold/'+row.fileName));
+ for(const row of result.output.filter(row=>row.type==='chunk'))assert(files.has(helper(row.fileName)));
 });
