@@ -1,5 +1,5 @@
-import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
 import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
 import type { WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
