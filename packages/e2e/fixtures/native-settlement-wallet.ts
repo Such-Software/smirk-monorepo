@@ -4,7 +4,13 @@ import { authoritativeChromeStorage } from './authoritative-chrome-storage';
 import { api, writeBackendConfig } from '../../core/src/index';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
+import {creditFixtureBlock} from './native-first-leader-credit-fixture';
 import { NativeMakerInbox } from '../../extension/src/popup/native-maker-inbox';
+/** Public synthetic inclusion for an actual fixture-submitted native wire; no signature is invented. */
+export function submittedCreditEvidence(wire:string,transaction:string,tipHeight:number){
+ const inclusion=creditFixtureBlock(100,[transaction]),tip=creditFixtureBlock(tipHeight,[]);
+ return {schema_version:1 as const,transaction,transaction_blob:wire,inclusion_height:100,output_indices:[1,2],tip_height:tipHeight,tip_hash:tip.hash,blocks:[inclusion,tip],outputs:[],ring:[]};
+}
 const check = (value:unknown,cause:string):void => {if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error(cause);await new Promise(r=>setTimeout(r,5));}};
 type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify'|'native-connect'|'native-bid'|'native-public-inspection'|'native-leader-prepare'|'native-leader-materialize'|'native-ready-prepare';
@@ -65,10 +71,10 @@ async function installPreflightSource(){check(nativeCase,'native_preflight_fixtu
 
 async function button(id:string){await wait(()=>!!document.querySelector(`[data-testid="${id}"]`),'control_missing');document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();}
 async function approvePassword(password:string){await wait(()=>!!document.querySelector('[data-testid="operation-password"]'),'password_control_missing');const input=document.querySelector<HTMLInputElement>('[data-testid="operation-password"]')!;input.value=password;input.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,0));await button('operation-password-confirm');}
-async function approved<T>(work:Promise<T>,password:string,control='protocol-stage-confirm'):Promise<T>{
+async function approved<T>(work:Promise<T>,password:string,control='protocol-stage-confirm',rounds=1,beforeConsent?:()=>Promise<void>):Promise<T>{
  // A refused operation must win over waiting for a control it will never render.
  let rejected!:(error:unknown)=>void;const failure=new Promise<never>((_resolve,reject)=>{rejected=reject;});void failure.catch(()=>{});void work.catch(rejected);
- await Promise.race([button(control),failure]);await Promise.race([approvePassword(password),failure]);return work;
+ for(let round=0;round<rounds;round++){await Promise.race([wait(()=>!!document.querySelector(`[data-testid="${control}"]`),'control_missing'),failure]);await beforeConsent?.();await Promise.race([button(control),failure]);await Promise.race([approvePassword(password),failure]);}return work;
 }
 async function control(body:unknown):Promise<void>{const response=await fetch('/fixture/control',{method:'POST',body:JSON.stringify(body),headers:{'Content-Type':'application/json'}});check(response.ok,'fixture_control_refused');}
 async function stats():Promise<{fundingPosts:number;refundPosts:number;wowPosts:number;wowReads:number;ringReads:number;watchPosts:number;capabilitiesReads:number;ltcReads:number;relayConnections:number;eventsCount:number;wireDigests:string[]}>{const response=await fetch('/fixture/stats');check(response.ok,'fixture_stats_refused');return response.json();}
@@ -335,10 +341,12 @@ export async function verifySubmittedContinuation(input:{password:string;expecte
  phase='cold_funded_unlock';const wallet=await walletKeystore.unlock(input.password);
  const snapshot=async()=>{const codec=await walletKeystore.captureSettlementCodec(wallet),store=new SettlementStore(wallet,codec);try{return JSON.stringify(await store.readCase(input.expected.id));}finally{await store.close();}};
  let handle:Awaited<ReturnType<typeof owner.openNativeFundedSettlement>>|undefined;
+ let manager:import('../../extension/src/popup/native-swap-session').NativeSwapSession|undefined;
+ let removeView:(()=>void)|undefined;
  try{
    const before=await snapshot(),networkBefore=await stats();
    phase='cold_funded_open';handle=await approved(owner.openNativeFundedSettlement(input.expected.id,[input.relay]),input.password,'settlement-approve');
-   const current=handle,metadata=current.metadata(),parsed=JSON.parse(metadata);
+   const current=handle,metadata=current.metadata(),parsed=JSON.parse(metadata);let retainedSweepTransaction='';
    check(parsed.session32===input.expected.session32&&parsed.graphDigest32===input.expected.graphDigest32&&parsed.capsuleDigest32===input.expected.capsuleDigest32,'cold_funded_case_changed');
    const effect=parsed.effects.find((value:{kind:string})=>value.kind==='wow-sweep');
    check(effect&&effect.state==='submitted'&&effect.attempts>0,'cold_funded_sweep_not_submitted');
@@ -353,6 +361,7 @@ export async function verifySubmittedContinuation(input:{password:string;expecte
        check(claim.status==='ready'&&claim.confirmations>=6&&claim.canFund===false&&claim.financialAuthority===false&&claim.nativeVerificationRequired===true,'cold_funded_claim_readiness');
        check(claim.fundingTxid32===funding.fundingTxid32&&claim.session32===funding.session32,'cold_funded_claim_binding');
        const sweep=await owner.observeOwnedHistoricalLeaderSweep(current);
+       retainedSweepTransaction=sweep.transaction32;
        check(sweep.kind==='historical-native-wow-sweep'&&sweep.canFund===false&&sweep.financialAuthority===false&&sweep.settlementCaseId32===input.expected.id,'cold_funded_sweep_binding');
        check(sweep.wireDigest32===effect.digest32&&sweep.wireDigest32===networkBefore.wireDigests.at(-1)&&/^[0-9a-f]{64}$/.test(sweep.transaction32)&&!/^0+$/.test(sweep.transaction32),'cold_funded_sweep_wire');
        check(sweep.openedCheckpointDigest32===funding.openedCheckpointDigest32&&sweep.checkpointDigest32===funding.checkpointDigest32&&sweep.capsuleDigest32===funding.capsuleDigest32,'cold_funded_sweep_checkpoint');
@@ -369,9 +378,54 @@ export async function verifySubmittedContinuation(input:{password:string;expecte
    check(!document.querySelector('[data-testid="settlement-approve"]')&&!document.querySelector('[data-testid="operation-password"]'),'cold_funded_unexpected_prompt');
    const closes=nativeCloses,frees=nativeFrees;phase='cold_funded_close';await current.close();handle=undefined;
    check(nativeCloses===closes+1&&nativeFrees===frees+1&&await snapshot()===before,'cold_funded_retirement');
+   // Reopen through the ordinary manager. The loopback source uses the actual native
+   // submitted wire, with explicit synthetic inclusion; it never substitutes a signing actor.
+   const sweep=await (async()=>{const response=await fetch('/fixture/last-wow');check(response.ok,'cold_funded_wire_source');return response.json() as Promise<{wire:string}>;})();
+   const {NativeSwapSession}=await import('../../extension/src/popup/native-swap-session');
+   manager=new NativeSwapSession(wallet);await manager.loadRecoveries();
+   check(manager.view().recoveries.state==='ready'&&manager.view().fundedRecovery===null,'cold_funded_manager_catalog');
+   // Native metadata does not project transaction32 on every effect schema. The genuine
+   // observer above supplies it, retained here before closing that owner.
+   const txid=retainedSweepTransaction;
+   const evidence=(tipHeight:number)=>submittedCreditEvidence(sweep.wire,txid,tipHeight);
+   const owned=manager;const beforeManager=await stats();
+   const {h,render}=await import('preact'),{NativeSwapRecovery}=await import('../../ui/src/components/NativeSwapRecovery'),{NativeSwapReceivedWow}=await import('../../ui/src/components/NativeSwapReceivedWow');
+   const mount=document.createElement('div');document.body.append(mount);let pending:Promise<void>|undefined;
+   const start=(work:Promise<void>)=>{pending=work;void work.catch(()=>{});};
+   const present=(view:ReturnType<typeof owned.view>)=>render(h('div',{},
+     h(NativeSwapRecovery,{result:view.recoveries,currentBackendIdentity32:view.backendIdentity32,canOpen:!view.busy&&!view.fundedRecovery,onRefresh:()=>start(owned.loadRecoveries()),onOpen:()=>{throw Error('cold_funded_wrong_ui_path');},onInspectFunded:id=>start(owned.checkReceivedWow(id,[input.relay]))}),
+     view.fundedRecovery?h(NativeSwapReceivedWow,{result:view.fundedRecovery.result,backendLabel:view.backendLabel,busy:view.busy,onCheck:()=>start(owned.checkReceivedWow(input.expected.id,[input.relay])),onClose:()=>start(owned.closeFundedRecovery())}):null),mount);
+   const remove=owned.subscribe(present);present(owned.view());
+   removeView=()=>{remove();render(null,mount);mount.remove();};
+   const inspect=async(testid:string,rounds=1,beforeConsent?:()=>Promise<void>)=>{pending=undefined;await button(testid);check(pending,'cold_funded_ui_action_missing');await approved(pending!,input.password,'settlement-approve',rounds,beforeConsent);};
+   await withoutContinuationEffects(async()=>{
+     await control({wow:evidence(108)});phase='cold_funded_manager_waiting';
+     await inspect(`native-recovery-credit-${input.expected.id}`,2,async()=>{check((await stats()).wowReads===beforeManager.wowReads,'cold_funded_network_before_consent');});
+     check(owned.view().fundedRecovery?.result.state==='waiting'&&owned.view().settlement.state==='unavailable'&&!document.querySelector('[data-testid="native-received-wow-verified"]'),'cold_funded_manager_waiting');
+     await control({wow:null});phase='cold_funded_manager_unknown';
+     await inspect('native-received-wow-check');
+     check(owned.view().fundedRecovery?.result.state==='unknown'&&!document.querySelector('[data-testid="native-received-wow-verified"]'),'cold_funded_manager_unknown');
+     await control({wow:evidence(109)});phase='cold_funded_manager_verified';
+     await inspect('native-received-wow-check');
+     const result=owned.view().fundedRecovery?.result;
+     check(document.querySelector('[data-testid="native-received-wow-verified"]'),'cold_funded_ui_verified_missing');
+     check(result?.state==='verified'&&result.receipt.transaction32===txid&&result.receipt.wireDigest32===effect.digest32&&result.receipt.canFund===false,'cold_funded_manager_credit');
+     check(result?.state==='verified'&&BigInt(result.receipt.receivedAtoms)+BigInt(result.receipt.feeAtoms)===BigInt(result.receipt.principalAtoms),'cold_funded_manager_amount');
+     const {makerSettlementContext}=await import('../../extension/src/popup/native-maker-settlement-policy'),{nativeSwapSettlementView}=await import('../../extension/src/popup/native-swap-settlement-view');
+     const context=makerSettlementContext(owned.view().scopeKey,owned.view().revision,nativeSwapSettlementView(metadata));
+     let refused=false;try{await owned.requestSettlement({action:'fund-lock'},context);}catch{refused=true;}
+     check(refused&&owned.view().settlement.state==='unavailable','cold_funded_manager_effect_route');
+     check(await snapshot()===before&&walletSigns===0,'cold_funded_manager_changed_store');
+   });
+   const afterManager=await stats();
+   for(const name of ['fundingPosts','refundPosts','wowPosts','ringReads','watchPosts','relayConnections','eventsCount','ltcReads'] as const)check(afterManager[name]===beforeManager[name],'cold_funded_manager_effect');
+   check(afterManager.wowReads===beforeManager.wowReads+3&&JSON.stringify(afterManager.wireDigests)===JSON.stringify(beforeManager.wireDigests),'cold_funded_manager_io');
+   await button('native-received-wow-close');check(pending,'cold_funded_ui_close_missing');await pending;check(owned.view().fundedRecovery===null,'cold_funded_ui_close');
+   removeView();removeView=undefined;await owned.close();manager=undefined;check(await snapshot()===before,'cold_funded_manager_retirement');
    await walletKeystore.lock();phase='complete';
-   return ['third browser process authenticates the submitted native sweep and exact original funded ledger through the genuine funded-only opener',
+   return ['ordinary cold manager checks the actual native submitted wire through explicit read consent, waiting, unknown and verified recipient views without an effect-dispatch handle',
+     'third browser process authenticates the submitted native sweep and exact original funded ledger through the genuine funded-only opener',
      'actual cold native claim request and retained sweep identity match the saved capsule, checkpoint and submitted wire without MSG5 retry, signing, sampling or broadcast',
      'repeated read-only observations and refused initial funding/retry leave the authenticated store and effect attempts unchanged, followed by normal native retirement'];
- }finally{await handle?.close();await walletKeystore.lock();}
+ }finally{removeView?.();await manager?.close();await handle?.close();await walletKeystore.lock();}
 }

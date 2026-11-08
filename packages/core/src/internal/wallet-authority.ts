@@ -74,3 +74,6 @@ export type {LeaderFundingContinuity} from '../swaps/basicswap/protocol-bridge-h
 // Readonly final-denial diagnostics, with no release or spending authority.
 export {projectInitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bridge-host';
 export type {InitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bridge-host';
+
+// Pure recipient verification; the wallet owner supplies authenticated native identity and RAM-only keys.
+export {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '../swaps/basicswap/native-wow-recipient-credit';

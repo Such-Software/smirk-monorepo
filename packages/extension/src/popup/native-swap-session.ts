@@ -16,7 +16,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
-import { createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement,
+import { createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
   inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -41,6 +41,7 @@ export interface NativeSwapSessionView {
   readonly offers:readonly NativeFollowerOffer[];
   readonly offerScan:'idle'|'scanning'|'elapsed'|'closed'|'unknown'|'limit';
   readonly settlement: NativeSwapSettlementResult;
+  readonly fundedRecovery: Readonly<{id:string;result:NativeFundedRecipientView|Readonly<{state:'checking'}>}>|null;
   readonly backupFile: NativeSwapBackupFileView;
   readonly recoveries: Recovery;
   readonly relays: readonly string[];
@@ -94,6 +95,9 @@ export class NativeSwapSession {
   #scanner:NativeMakerRelay|undefined; #scannerAbort:AbortController|undefined;
   #offerScan:NativeSwapSessionView['offerScan']='idle';
   #settlement: OwnedSettlementHandle | undefined;
+  // Separate from #settlement: this handle never enters the effect-dispatch route.
+  #fundedRecovery: OwnedSettlementHandle | undefined;
+  #fundedRecoveryView: NativeSwapSessionView['fundedRecovery']=null;
   #revision = 0;
   #busy = false;
   #foregroundJobs = 0;
@@ -186,7 +190,7 @@ export class NativeSwapSession {
       backendLabel: this.#backend.url, backendIdentity32: settlementBackendIdentity(this.#backend.url, this.#style), availability: this.#availability(),
       settlementPreparation:settlementPolicy.settlementPreparation,settlementActions:settlementPolicy.settlementActions,
       firstMaker:firstTerms?Object.freeze({terms:firstTerms,availability:this.#firstAvailability(firstTerms),active:Boolean(this.#firstCaseOwner)}):null,
-      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, backupFile: this.#backupFile, recoveries: this.#recoveries,
+      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, fundedRecovery:this.#fundedRecoveryView, backupFile: this.#backupFile, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
   }
   #emit(): number {
@@ -288,9 +292,9 @@ export class NativeSwapSession {
   #initializeFirstMaker(kind:'browser'|'desktop'):Promise<void> {
     this.#check();if(kind!==FIRST_ORIGINAL_LEADER_SURFACE)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const terms=this.#firstTerms();if(this.#firstAvailability(terms).state!=='ready'||!terms)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
-    if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('phase'));
+    if(this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('phase'));
     const check=(revision:number)=>{
-      this.#check();if(this.#revision!==revision||this.#maker||this.#taker||this.#followerRecovery||this.#settlement
+      this.#check();if(this.#revision!==revision||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement
         ||this.#firstAvailability(this.#firstTerms()).state!=='ready'||JSON.stringify(this.#firstTerms())!==JSON.stringify(terms))return refuse('changed');
     };
     return this.#run(async revision=>{
@@ -306,7 +310,7 @@ export class NativeSwapSession {
   }
   initializeMaker(input: OwnedJournalProposal, relayUrls: readonly string[]): Promise<void> {
     this.#check(); if (this.#availability().state !== 'ready') return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
-    if (this.#maker||this.#taker||this.#followerRecovery) return Promise.reject(new NativeSwapSessionRefusal('phase'));
+    if (this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery) return Promise.reject(new NativeSwapSessionRefusal('phase'));
     const relays = nativeMakerRelaySelection(relayUrls), proposal = Object.freeze({ ...input });
     return this.#run(async () => {
       await this.#stopDiscovery();this.#check();
@@ -374,7 +378,7 @@ export class NativeSwapSession {
   }
   openRecovery(id: string, relayUrls: readonly string[]): Promise<void> {
     this.#check();
-    if (this.#maker || this.#taker || this.#followerRecovery || this.#settlement || readNativeSwapSourcePolicy().historicalRecovery !== 'available')
+    if (this.#maker || this.#taker || this.#followerRecovery || this.#fundedRecovery || this.#settlement || readNativeSwapSourcePolicy().historicalRecovery !== 'available')
       return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const row = this.#recoveries.state === 'ready' ? this.#recoveries.summaries.find(value => value.id === id) : undefined;
     if (!row || row.phase !== 'Ready' || row.backendIdentity32 !== settlementBackendIdentity(this.#backend.url, this.#style))
@@ -386,6 +390,34 @@ export class NativeSwapSession {
       try { this.#check(); this.#relays = relays; this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(handle.metadata()) }); this.#readBackupFile(handle); }
       catch (error) { await this.#retire(handle); throw error; }
     });
+  }
+  /** A saved Ready row is only a candidate. The genuine native opener proves funding. */
+  checkReceivedWow(id:string,relayUrls:readonly string[]):Promise<void>{
+    this.#check();
+    if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement||readNativeSwapSourcePolicy().historicalRecovery!=='available'
+      ||(this.#fundedRecoveryView&&this.#fundedRecoveryView.id!==id))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    const row=this.#recoveries.state==='ready'?this.#recoveries.summaries.find(value=>value.id===id):undefined;
+    if(!row||row.phase!=='Ready'||row.backendIdentity32!==settlementBackendIdentity(this.#backend.url,this.#style))return Promise.reject(new NativeSwapSessionRefusal('record'));
+    if(!(this.#wallet.seed instanceof Uint8Array)||this.#wallet.seed.length!==64)return Promise.reject(new NativeSwapSessionRefusal('custody'));
+    const relays=nativeMakerRelaySelection(relayUrls);
+    return this.#run(async()=>{
+      this.#fundedRecoveryView=Object.freeze({id,result:Object.freeze({state:'checking' as const})});const revision=this.#emit();
+      const check=()=>{this.#check();if(this.#revision!==revision)return refuse('changed');};
+      try{
+        check();if(!this.#fundedRecovery)this.#fundedRecovery=await openNativeFundedSettlement(id,relays,this.#controller.signal);
+        const handle=this.#fundedRecovery;check();
+        const result=await observeOwnedHistoricalRecipient(handle);check();
+        if(this.#fundedRecovery!==handle)return refuse('changed');
+        this.#fundedRecoveryView=Object.freeze({id,result});
+      }catch(error){
+        const handle=this.#fundedRecovery;if(handle){await this.#retire(handle);this.#fundedRecovery=undefined;}
+        this.#fundedRecoveryView=this.#closing?null:Object.freeze({id,result:Object.freeze({state:'unknown' as const,reason:'verification-refused' as const})});
+        throw error;
+      }
+    });
+  }
+  closeFundedRecovery():Promise<void>{
+    return this.#run(async()=>{const handle=this.#fundedRecovery;if(handle)await this.#retire(handle);this.#check();this.#fundedRecovery=undefined;this.#fundedRecoveryView=null;});
   }
   /** Exact public labels reject stale callbacks; only the retained handle carries authority. */
   requestSettlement(input: NativeSwapSettlementRequest, expected:MakerSettlementViewContext): Promise<void> {
@@ -445,7 +477,7 @@ export class NativeSwapSession {
   /** Explicit relay scan only. The constructor and route mounting remain local. */
   scanOffers(relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<void>{
     if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return Promise.reject(new NativeSwapSessionRefusal('record'));cancelSignal?.throwIfAborted();
-    this.#check();if(readNativeSwapSourcePolicy().takerAuthoring!=='available'||isActionPopup()||this.#maker||this.#taker||this.#followerRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    this.#check();if(readNativeSwapSourcePolicy().takerAuthoring!=='available'||isActionPopup()||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const relays=nativeMakerRelaySelection(relayUrls);
     return this.#run(async()=>{cancelSignal?.throwIfAborted();this.#takerForeground();await this.#stopDiscovery();cancelSignal?.throwIfAborted();this.#check();this.#relays=relays;
       for(const row of this.#offers.values())row.wire.fill(0);this.#offers.clear();
@@ -470,7 +502,7 @@ export class NativeSwapSession {
   }
   stopOfferScan():Promise<void>{return this.#run(async()=>{await this.#stopDiscovery();this.#check();});}
   takeOffer(digest32:string,maxWowFeeAtoms:string,expected:NativeTakerContext):Promise<void>{
-    this.#takerContext(expected);if(this.#takerAvailability()!=='available'||this.#maker||this.#taker||this.#followerRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    this.#takerContext(expected);if(this.#takerAvailability()!=='available'||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement)return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const selected=this.#offers.get(digest32);if(!selected)return Promise.reject(new NativeSwapSessionRefusal('record'));
     if(!/^[1-9][0-9]{0,19}$/.test(maxWowFeeAtoms)||BigInt(maxWowFeeAtoms)>0xffffffffffffffffn)return Promise.reject(new NativeSwapSessionRefusal('record'));
     const wire=new Uint8Array(selected.wire),relays=this.#relays;
@@ -519,7 +551,7 @@ export class NativeSwapSession {
   /** Restore only this wallet's authenticated archive and existing local recovery records. */
   openFollowerRecoveryFile(file:File,cancelSignal:AbortSignal):Promise<void>{
     this.#check();cancelSignal.throwIfAborted();
-    if(readNativeSwapSourcePolicy().followerRecovery!=='available'||isActionPopup()||this.#maker||this.#taker||this.#settlement||this.#followerRecovery
+    if(readNativeSwapSourcePolicy().followerRecovery!=='available'||isActionPopup()||this.#maker||this.#taker||this.#fundedRecovery||this.#settlement||this.#followerRecovery
       ||!(this.#wallet.seed instanceof Uint8Array)||this.#wallet.seed.length!==64||!(file instanceof File)||file.size<40||file.size>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)
       return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     return this.#run(async()=>{let bytes:Uint8Array|undefined,controller:NativeFollowerRecoveryController|undefined,admitted=false;
@@ -560,6 +592,7 @@ export class NativeSwapSession {
   }
   async suspendForeground(): Promise<void> {
     if (this.#closing) return this.#closing;
+    if(this.#fundedRecovery||this.#fundedRecoveryView)return this.close();
     this.#foregroundJobs++;
     try{
       this.#emit();await this.#stopDiscovery();
@@ -596,6 +629,7 @@ export class NativeSwapSession {
     if (this.#closing) return this.#closing;
     let resolve!: () => void, reject!: (error: unknown) => void;
     this.#closing = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+    this.#fundedRecoveryView=null;
     this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
     this.#controller.abort();this.#scannerAbort?.abort();this.#removeTakerListener?.();this.#removeFollowerRecoveryListener?.(); this.#removeMakerListener?.(); this.#removeBackendListener();
     for(const row of this.#offers.values())row.wire.fill(0);this.#offers.clear();this.#offerScan='closed';
@@ -604,7 +638,7 @@ export class NativeSwapSession {
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#hidden);
     this.#emit();
     void (async () => {
-      const handles = [this.#maker, this.#settlement,this.#taker,this.#scanner,this.#followerRecovery].filter((value): value is NativeMakerCoordinator | OwnedSettlementHandle | NativeFollowerCoordinator | NativeMakerRelay | NativeFollowerRecoveryController => Boolean(value));
+      const handles = [this.#maker, this.#settlement,this.#fundedRecovery,this.#taker,this.#scanner,this.#followerRecovery].filter((value): value is NativeMakerCoordinator | OwnedSettlementHandle | NativeFollowerCoordinator | NativeMakerRelay | NativeFollowerRecoveryController => Boolean(value));
       await Promise.allSettled([...handles.map(handle => this.#retire(handle)), ...this.#jobs,...this.#offerInspections]);
       while (this.#cleanups.size) await Promise.allSettled([...this.#cleanups]);
       if (this.#cleanupFailed) throw new NativeSwapSessionRefusal('closed');

@@ -73,3 +73,12 @@ test('Ready and matching backend alone never enable opening; refresh remains exp
  const open = element(`native-recovery-open-${ready.id}`); assert.ok(isDisabled(open)); open.removeAttribute('disabled'); click(open); assert.deepEqual(opens, []);
  click(element('native-recovery-refresh')); assert.equal(refreshes, 1); assert.match(root.textContent, /Opening recovery records is unavailable/);
 });
+
+test('received-payment inspection is explicit and preserves Ready and backend restrictions',()=>{
+ const selected=row('Ready'),pending=row('Pending',2),inspected:string[]=[];
+ const display=(backend:string)=>render(h(NativeSwapRecovery,{result:{state:'ready',summaries:[selected,pending]},currentBackendIdentity32:backend,canOpen:true,onRefresh(){},onOpen(){throw Error('Unexpected ordinary open');},onInspectFunded:id=>inspected.push(id)}),root as unknown as Element);
+ display(hash(20));assert.deepEqual(inspected,[]);
+ const denied=element(`native-recovery-credit-${pending.id}`);denied.removeAttribute('disabled');click(denied);assert.deepEqual(inspected,[]);
+ click(element(`native-recovery-credit-${selected.id}`));assert.deepEqual(inspected,[selected.id]);
+ display(hash(21));const changed=element(`native-recovery-credit-${selected.id}`);changed.removeAttribute('disabled');click(changed);assert.deepEqual(inspected,[selected.id]);
+});

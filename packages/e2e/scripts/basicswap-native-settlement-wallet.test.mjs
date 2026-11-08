@@ -65,7 +65,7 @@ test('an early owned-operation refusal survives approval polling without a missi
  const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
  const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='approved');assert.ok(node);
  const compiled=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
- let passwords=0;const {approved}=new Function('button','approvePassword',compiled+';return {approved};')(()=>new Promise(()=>{}),()=>{passwords++;throw Error('unexpected password')});
+ let passwords=0;const {approved}=new Function('button','approvePassword','wait',compiled+';return {approved};')(()=>new Promise(()=>{}),()=>{passwords++;throw Error('unexpected password')},()=>new Promise(()=>{}));
  const refusal=Object.freeze({cause:'capability'});await assert.rejects(approved(Promise.reject(refusal),'inert'),error=>error===refusal);assert.equal(passwords,0);
 });
 test('phase diagnostics project only fixed operation names and bounded numeric timing',()=>{
@@ -121,4 +121,26 @@ test('actual outer catch preserves branded peer import refusal before any browse
   assert.equal(results.length,1);assert.deepEqual(results[0].ownerFailure,common.ownerFailureProjection(error));
   assert.equal(results[0].phase,'unknown');assert.ok(!JSON.stringify({results,writes,logs}).includes('PRIVATE_CANARY'));
  }
+});
+
+test('actual submitted-wire evidence recipe passes the owning API schema and empty output indices refuse',async()=>{
+ const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),ts=require('typescript'),{tsImport}=require('tsx/esm/api');
+ const source=await readFile(new URL('../fixtures/native-settlement-wallet.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const declaration=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='submittedCreditEvidence');assert.ok(declaration);
+ const compiled=ts.transpileModule(declaration.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ const {creditFixtureBlock}=await tsImport(new URL('../fixtures/native-first-leader-credit-fixture.ts',import.meta.url).href,import.meta.url);
+ const {createWalletLwsMethods}=await tsImport(new URL('../../core/src/api/wallet-lws.ts',import.meta.url).href,import.meta.url);
+ const exports={};new Function('exports','creditFixtureBlock',compiled)(exports,creditFixtureBlock);
+ const transaction='ab'.repeat(32);let response,calls=0;
+ const methods=createWalletLwsMethods({getWalletApiStyle:()=> 'namespaced',request:async()=>{calls++;return response;}});
+ const read={signal:new AbortController().signal,timeoutMs:1000,maxResponseBytes:8192,assertCurrent(){},trackTerminal(){}};
+ for(const tipHeight of [108,109]){
+  const evidence=exports.submittedCreditEvidence('00',transaction,tipHeight);response={data:evidence};
+  const result=await methods.getWowEvidence({transaction},read);assert.equal(result.error,undefined);assert.equal(result.data,evidence);
+  assert.equal(result.data.tip_height-result.data.inclusion_height+1,tipHeight===108?9:10);
+ }
+ response={error:'Synthetic WOW unavailable',status:503};
+ const unknown=await methods.getWowEvidence({transaction},read);assert.equal(unknown.error,response.error);assert.equal(unknown.status,503);assert.equal(unknown.data,undefined);
+ response={data:{...exports.submittedCreditEvidence('00',transaction,109),output_indices:[]}};
+ const refused=await methods.getWowEvidence({transaction},read);assert.equal(refused.code,'WOW_SOURCE_SCHEMA');assert.equal(refused.data,undefined);assert.equal(calls,4);
 });

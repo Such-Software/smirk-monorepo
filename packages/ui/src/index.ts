@@ -288,3 +288,6 @@ export {NativeSwapSettlement} from './components/NativeSwapSettlement';
 export type {NativeSwapBackupFileView,NativeSwapSettlementProps,NativeSwapSettlementMetadata,NativeSwapSettlementResult,NativeSwapSettlementRequest,NativeSwapSettlementActionName,NativeSwapSettlementReason,NativeSwapEffectKind,NativeSwapEffectState} from './components/NativeSwapSettlement';
 export {NativeSwapRecovery} from './components/NativeSwapRecovery';
 export type {NativeSwapRecoveryProps,NativeSwapRecoveryResult,NativeSwapRecoverySummary} from './components/NativeSwapRecovery';
+
+export {NativeSwapReceivedWow} from './components/NativeSwapReceivedWow';
+export type {NativeSwapReceivedWowProps,NativeSwapReceivedWowResult} from './components/NativeSwapReceivedWow';

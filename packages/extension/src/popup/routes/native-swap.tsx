@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapSettlement, useRoute,
+import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
 import { NativeFollowerPanel } from '../native-follower-panel';
@@ -225,13 +225,16 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={startUnlock}>Unlock fully to open a record</Button>}
    {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
-   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
+   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && !view?.fundedRecovery && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery||view?.fundedRecovery|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
+    onInspectFunded={id=>report(invoke(manager=>manager.checkReceivedWow(id,props.draft.relays)))}
     onRefresh={() => report(props.onLoadRecoveries)}
     onOpen={id => {
      if (props.availability.state === 'needs-persistent-window') { report(props.onOpenPersistent); return; }
      if (props.availability.state === 'needs-full-unlock') { startUnlock(); return; }
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
+   {view?.fundedRecovery && <NativeSwapReceivedWow result={view.fundedRecovery.result} backendLabel={view.backendLabel} busy={view.busy}
+    onCheck={()=>report(invoke(manager=>manager.checkReceivedWow(view.fundedRecovery!.id,props.draft.relays)))} onClose={()=>report(invoke(manager=>manager.closeFundedRecovery()))} />}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
@@ -280,6 +283,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     <p>This cap is separate from the offer fee rate. Preparing reads the selected WOW service with the wallet's view credential; no ordinary WOW inputs are selected.</p>
     <p role="status">{sourcePolicy.settlementPreparation==='available'?'Review the fee cap before requesting the current quote. Funding remains unavailable until backup, monitoring and case admission are complete.':'Settlement preparation is unavailable in this build. Keep the recovery checkpoint. No funding action is enabled.'}</p>
    </div>}
+   {view?.fundedRecovery && <NativeSwapReceivedWow result={view.fundedRecovery.result} backendLabel={view.backendLabel} busy={view.busy}
+    onCheck={()=>report(invoke(manager=>manager.checkReceivedWow(view.fundedRecovery!.id,props.draft.relays)))} onClose={()=>report(invoke(manager=>manager.closeFundedRecovery()))} />}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}

@@ -2,6 +2,7 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
+import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
@@ -1779,6 +1780,15 @@ export interface OwnedSettlementHandle {
   publishRecovery(kind:'refund'|'refund-spend'|'wow-sweep',retry?:boolean):Promise<string>;
   close():Promise<void>;
 }
+/** Only this owner can turn a genuine retained native handle into a credit observation. */
+export type NativeFundedRecipientView =
+ | Readonly<{state:'waiting';reason:'confirmations';observedConfirmations:number;minimumConfirmations:number}>
+ | Readonly<{state:'unknown';reason:'evidence-unavailable'|'verification-refused'}>
+ | Readonly<{state:'verified';receipt:ReturnType<typeof verifyHistoricalNativeWowCredit>}>;
+const historicalRecipientObservers=new WeakMap<OwnedSettlementHandle,()=>Promise<NativeFundedRecipientView>>();
+export function observeOwnedHistoricalRecipient(handle:OwnedSettlementHandle):Promise<NativeFundedRecipientView>{
+ const observe=historicalRecipientObservers.get(handle);if(!observe)return Promise.reject(new ProtocolOwnerRefusal('capability'));return observe();
+}
 const historicalLeaderClaimObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderClaim>>();
 export function observeOwnedHistoricalLeaderClaim(handle:OwnedSettlementHandle){const observe=historicalLeaderClaimObservers.get(handle);if(!observe)return fail('capability');return observe();}
 const historicalLeaderFundingObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderFunding>>();
@@ -2126,6 +2136,36 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       return withInitialFunding(true,()=>fail('capability'),projection=>projection);
     },true),close:closeOwned,
   });
+  if(historicalRecipient)historicalRecipientObservers.set(handle,()=>own(async()=>{
+    if(busy)return fail('busy');busy=true;let session:Session|undefined;
+    try{
+      current();foreground();
+      session=await capture(Math.floor(original.wallet.sessionExpiresAtMs!==undefined?original.wallet.sessionExpiresAtMs/1000:clock()/1000+600),true);
+      activeSessions.add(session);if(closed||session.wallet!==original.wallet)return fail('wallet');
+      const active=session,scope=active.foregroundEpoch.capture();
+      const check=()=>{current();foreground();active.checkOwner();scope.assertCurrent();};
+      const identity=await observeHistoricalLeaderSweep(historicalRecipient,native.metadata());check();
+      await settlementConfirmation(active,'Check received WOW',
+        'Ask the selected backend for this saved WOW transaction and verify its recipient and amount locally. This does not sign or send a transaction.',
+        [['Swap',expected.session32],['Backend',api.getBaseUrl()]]);
+      await authorizeSwapSettlement(active.wallet,'Read chain evidence for the saved WOW payment. No transaction will be signed or sent.',scope.signal);check();
+      const unchanged=async()=>{check();const latest=await observeHistoricalLeaderSweep(historicalRecipient,native.metadata());check();
+        if(canonicalJson(latest)!==canonicalJson(identity))return fail('storage');};
+      await unchanged();
+      const response=await api.getWowEvidence({transaction:identity.transaction32},{signal:scope.signal,timeoutMs:10000,maxResponseBytes:8*1024*1024,
+        assertCurrent:check,trackTerminal:terminal=>active.trackTerminal(terminal)});
+      await unchanged();
+      if(response.error||!response.data)return Object.freeze({state:'unknown' as const,reason:'evidence-unavailable' as const});
+      try{
+        const receipt=verifyHistoricalNativeWowCredit(identity,response.data,active.wallet.keys.wow);check();await unchanged();
+        return Object.freeze({state:'verified' as const,receipt});
+      }catch(error){check();const cause=nativeWowCreditFailure(error);if(!cause)throw error;
+        return cause==='credit-confirmation-floor'?Object.freeze({state:'waiting' as const,reason:'confirmations' as const,observedConfirmations:response.data.tip_height-response.data.inclusion_height+1,minimumConfirmations:NATIVE_WOW_RECIPIENT_CONFIRMATIONS}):Object.freeze({state:'unknown' as const,reason:'verification-refused' as const});}
+    }finally{
+      let failed=false;try{session?.dispose();}catch{failed=true;}try{await session?.drain();}catch{failed=true;}
+      finally{if(session)activeSessions.delete(session);busy=false;}if(failed){retirementFailed=true;return fail('retirement');}
+    }
+  }));
   if(historicalRecipient){historicalLeaderClaimObservers.set(handle,()=>own(async()=>{if(busy)return fail('busy');current();foreground();return observeHistoricalLeaderClaim(historicalRecipient,native.metadata());}));historicalLeaderSweepObservers.set(handle,()=>{current();return observeHistoricalLeaderSweep(historicalRecipient,native.metadata());});historicalLeaderFundingObservers.set(handle,()=>{current();return observeHistoricalLeaderFunding(historicalRecipient,native.metadata());});}
   if(canFund&&firstMakerCases.has(original))firstMakerSettlements.set(handle,{session:original,check:()=>{
     if(qualificationSpent||original.settlementHost!==host)return fail('capability');
