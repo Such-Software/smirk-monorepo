@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 export const PUBLIC_PEER_LIMITS = Object.freeze({ frameBytes: 72 * 1024, frames: 5, requests: 4,
   initializeMs: 10_000, jobMs: 20_000, closeMs: 5_000, moduleBytes: 4 * 1024 * 1024, wasmBytes: 16 * 1024 * 1024 });
 export const PUBLIC_PEER_HOST_IMPORTS = Object.freeze({
+  '@smirk/internal/protocol-reverse-owner': Object.freeze(['claimReverseMakerOwner','claimReverseStage','observeReverseStage','claimReverseFollowerSibling',
+    'claimReverseRequesterOwner','claimReverseTradeStage','claimReverseLeaderPreparation','claimReverseLeaderSibling']),
   '@smirk/internal/protocol-bridge-host': Object.freeze(['acquireSuccessor','beginSuccessor','claimFollowerRecoveryAction','claimOriginalFollowerRecoveryHost','claimRestoredFollowerRecovery',
     'dispatchFollowerRecoveryEffect','observeFollowerEconomicLtc','observeFollowerRecoveryAction','readFollowerRecoveryWowEvidence','registerFollowerRecoveryWatch','acquireCreate','checkLive','claimHost','compareReplace','completeLeaderCreated','completeLeaderInitialAdmission',
     'registerLeaderRecovery','completeLeaderRecovery','leaderSnapshot','liveSnapshot','loadUnderGrant','openObservation','quiesceAndRelease','readbackUnderGrant','revoke',
