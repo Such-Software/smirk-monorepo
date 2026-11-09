@@ -85,6 +85,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
    <label>Backend URL <input data-testid="portable-recovery-backend" type="url" value={url} onInput={event=>{setSelected(false);setUrl(event.currentTarget.value);}}/></label>
    <label>API style <select value={style} onChange={event=>{setSelected(false);setStyle(event.currentTarget.value as WalletApiStyle);}}><option value="namespaced">Namespaced</option><option value="flat">Flat</option></select></label>
    <button data-testid="portable-recovery-select-backend" type="button" onClick={()=>{
+    if(!available||!ready||busy||view)return;
     try{const parsed=new URL(url);if(!['https:','http:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password||parsed.hash)throw Error('Select a valid backend URL.');
      applyBackendConfig({url:parsed.href,apiStyle:style});setSelected(true);setError('');}
     catch(failure){setSelected(false);setError(failure instanceof Error?failure.message:'Backend selection refused.');}

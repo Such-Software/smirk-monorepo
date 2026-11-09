@@ -112,7 +112,10 @@ test('archive ciphertext corruption, foreign custody and ledger tampering refuse
     }
     assert.throws(() => codec.open(archive.subarray(0, archive.length - 1)), closed);
     assert.throws(() => other.open(archive), closed);
-    const changed = structuredClone(f.bundle); (changed.wow.ledger as { ciphertextHex: string }).ciphertextHex = 'ff' + changed.wow.ledger.ciphertextHex.slice(2);
+    const changed = structuredClone(f.bundle), ciphertext = hexToBytes(changed.wow.ledger.ciphertextHex);
+    ciphertext[0] = ciphertext[0]! ^ 1;
+    (changed.wow.ledger as { ciphertextHex: string }).ciphertextHex = bytesToHex(ciphertext);
+    assert.notDeepEqual(changed, f.bundle);
     assert.throws(() => codec.seal(changed), closed);
     assert.throws(()=>codec.authenticate(changed),closed);
     codec.close(); other.close();
@@ -124,12 +127,12 @@ test('native source, original association and canonical bounded archive data rem
   try {
     for (const change of [
       (v: any) => { v.source.productWasmDigest32 = h(90); },
-      (v: any) => { v.native.checkpointHex = 'ff' + v.native.checkpointHex.slice(2); },
+      (v: any) => { const checkpoint = hexToBytes(v.native.checkpointHex); checkpoint[0] = checkpoint[0]! ^ 1; v.native.checkpointHex = bytesToHex(checkpoint); },
       (v: any) => { v.native.locatorJson = canonicalJson({ ...JSON.parse(v.native.locatorJson), session32: h(90) }); },
       (v: any) => { v.wow.latch.genesis = h(90); },
       (v: any) => { v.native.metadataJson = canonicalJson({ ...JSON.parse(v.native.metadataJson), readiness: true }); },
       (v: any) => { v.native.metadataJson = canonicalJson({ ...JSON.parse(v.native.metadataJson), revision: '01' }); },
-    ]) { const changed = structuredClone(f.bundle); change(changed); assert.throws(() => validateNativeFollowerBackupBundle(changed), closed); }
+    ]) { const changed = structuredClone(f.bundle); change(changed); assert.notDeepEqual(changed, f.bundle); assert.throws(() => validateNativeFollowerBackupBundle(changed), closed); }
     const getter = { ...f.bundle }; Object.defineProperty(getter, 'source', { get() { throw new Error('PRIVATE_CANARY'); } });
     assert.throws(() => validateNativeFollowerBackupBundle(getter), closed);
     assert.throws(() => encodeNativeFollowerBackupBody({ ...f.bundle, extra: f.bundle }), closed);

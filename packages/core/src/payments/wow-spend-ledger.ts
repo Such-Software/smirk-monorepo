@@ -805,10 +805,10 @@ export function assertDistinctWowSweepSource(wallet: UnlockedWallet, sourceSpend
 }
 export class WalletWowSpendGate {
   constructor(private owner: WalletKeystore, private storage: PlatformStorage) {}
-  async enter(wallet: UnlockedWallet): Promise<WowSpendAdmission> {
+  async enter(wallet: UnlockedWallet,cancelSignal?:AbortSignal): Promise<WowSpendAdmission> {
     if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
     const storageKind = storageAuthority(this.storage);
-    const codec = await this.owner.captureWowLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);
+    const codec = await this.owner.captureWowLedgerCodec(wallet), walletSignal = this.owner.captureSessionSignal(wallet), signal=cancelSignal?AbortSignal.any([walletSignal,cancelSignal]):walletSignal;
     WalletKeystore.assertWowLedgerCodec(codec, wallet);
     const profile = await lock(WALLET_SPEND_PROFILE_LOCK, 'shared', signal);
     let walletLock: LockLease | undefined, database: Database | null = null, closed = false, closing: Promise<void> | undefined;
@@ -824,7 +824,7 @@ export class WalletWowSpendGate {
       let revoked = false;
       const current = () => {
         try {
-          if (closed || revoked) return fail('admission_revoked');
+          if (closed || revoked || signal.aborted) return fail('admission_revoked');
           WalletKeystore.assertWowLedgerCodec(codec, wallet);
           if (binding?.asset !== 'wow' || client !== api || provider.asset !== 'wow' || epoch === undefined
             || chainProviders.lws('wow') !== provider || lwsProviderGeneration(chainProviders, 'wow') !== epoch
@@ -1143,14 +1143,15 @@ export class WalletWowSpendGate {
   }
   async install(wallet: UnlockedWallet): Promise<void> {
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
-    if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED && !qualifiedWallet(this, wallet)) return fail('installation_closed');
+    const campaign=WalletKeystore.consumeForwardCampaignInstallation(wallet,this.owner,this.storage,'wow');
+    if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED && !qualifiedWallet(this, wallet) && !campaign) return fail('installation_closed');
     if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.seed && !wallet.mnemonic) return fail('enrollment_password_unlock_required');
-    const codec = await this.owner.captureWowLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet);
+    const codec = await this.owner.captureWowLedgerCodec(wallet), signal = campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'wow'):this.owner.captureSessionSignal(wallet);
     const profile = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     let database: Database | null = null;
-    const check = () => { const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification); WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
+    const check = () => { if(campaign)WalletKeystore.assertForwardCampaignInstallation(wallet,this.owner,this.storage,'wow'); const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification); WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
     try {
       check();
       const key = wowLedgerLatchKey(codec.fingerprint), prior = await presence(this.storage, key); check();

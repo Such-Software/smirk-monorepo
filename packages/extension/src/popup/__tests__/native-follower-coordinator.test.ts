@@ -107,3 +107,33 @@ test('claim completion requires explicit verified observation and downgrades whe
  await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit?.state,'unknown');
  assert.equal(f.calls.dispatchClaim,1);assert.equal(f.calls.postDeposit,1);await f.coordinator.close();
 });
+
+test('public bid identity stays absent for unknown delivery and uses the exact submitted native frame',async()=>{
+ const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);
+ await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();assert.equal(f.coordinator.publicSubmittedBid(),null);
+ await f.coordinator.publish('bid');assert.equal(f.coordinator.publicSubmittedBid(),null);
+ f.io.publish=async frames=>frames.map(frame=>({eventId:frame.eventId,outcome:'submitted' as const,relayAcknowledgements:1}));
+ await f.coordinator.publish('bid');const facts=f.coordinator.publicSubmittedBid();assert.equal(facts?.id28,h('idbid').slice(0,56));assert.equal(facts?.eventId32,f.frame('bid').eventId);
+ const before={...f.calls};f.coordinator.publicSubmittedBid();assert.deepEqual(f.calls,before);await f.coordinator.close();assert.throws(()=>f.coordinator.publicSubmittedBid());
+});
+
+test('public forward claim observation uses a recent actual owner result and never dispatches',async()=>{
+ const f=fixture(),offer=h('verified-offer'),session=h('session'),checkpoint=h('checkpoint');
+ f.io.publish=async frames=>frames.map(frame=>({eventId:frame.eventId,outcome:'submitted' as const,relayAcknowledgements:1}));
+ f.owner.observe=()=>({schema:1,phase:'msg3',descriptor:'fixture',offerDigest32:offer,session32:session,checkpointDigest32:checkpoint,validUntil:'9999999999',fundingReady:false,prepareConnectBinding32:null,materializeBidBinding32:null});
+ f.owner.dispatchClaim=async()=>({metadata:{session32:session,wallet32:h('wallet'),graph32:h('graph'),checkpointDigest32:h('recovery-checkpoint'),msg4Receipt32:h('msg4'),c1:{operation32:h('operation')},signedDeposit:{transaction32:h('deposit'),wireDigest32:h('deposit-wire')}} as any,effect:{kind:'claim',wireDigest32:h('claim-wire'),localId:h('txclaim'),outcome:'unknown'}});
+ f.owner.observeClaimCredit=async()=>({state:'verified',transaction32:h('txclaim'),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false});
+ await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();f.deliver(f.frame('msg5').wire);
+ await f.coordinator.prepareClaim(f.coordinator.view().messages.find(row=>row.stage==='claim')!.digest32);await f.coordinator.dispatch('claim');
+ assert.throws(()=>f.coordinator.publicForwardClaimObservation());await f.coordinator.observeClaimCredit();const before={...f.calls};
+ const result=f.coordinator.publicForwardClaimObservation();assert.equal(result.session32,session);assert.equal(result.offerDigest32,offer);
+ assert.equal(result.claim.transaction32,h('txclaim'));assert.equal(result.claim.wireDigest32,h('claim-wire'));assert.equal(result.financialAuthority,false);assert.equal(result.stockReceiptVerified,false);
+ assert.deepEqual(f.calls,before);assert(Object.isFrozen(result));
+ const observe=f.owner.observe;f.owner.observe=()=>({...observe(),session32:h('foreign-session')});assert.throws(()=>f.coordinator.publicForwardClaimObservation());f.owner.observe=observe;
+ const metadata=f.coordinator.view().economic!.metadata as any;const deposit=metadata.signedDeposit.transaction32;metadata.signedDeposit.transaction32=h('foreign-deposit');assert.throws(()=>f.coordinator.publicForwardClaimObservation());metadata.signedDeposit.transaction32=deposit;
+ let reads=0;f.owner.observe=()=>({...observe(),checkpointDigest32:++reads===1?checkpoint:h('changed-checkpoint')});assert.throws(()=>f.coordinator.publicForwardClaimObservation());f.owner.observe=observe;
+ f.advance(31);assert.throws(()=>f.coordinator.publicForwardClaimObservation());
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.publicForwardClaimObservation().claim.state,'verified');
+ f.owner.observeClaimCredit=async()=>({state:'unknown',reason:'evidence-unavailable'});await f.coordinator.observeClaimCredit();assert.throws(()=>f.coordinator.publicForwardClaimObservation());
+ await f.coordinator.close();assert.throws(()=>f.coordinator.publicForwardClaimObservation());
+});

@@ -19,4 +19,11 @@ test('nested test execution runs child assertions and propagates their failures'
   assert.equal(passed.error, undefined);
   assert.equal(passed.status, 0, passed.stdout + passed.stderr);
   assert.ok(passed.stdout.includes('PUBLIC_CHILD_EXECUTED'));
+  writeFileSync(child, "import { test } from 'node:test'; test('public selected fixture', () => { console.log('PUBLIC_SELECTED_EXECUTED'); }); test('public excluded fixture', () => { throw new Error('PUBLIC_EXCLUDED_ASSERTION'); });\n");
+  for (const result of [runNodeTestFile(child, '^public selected fixture$'), runNodeTestFile(child, undefined, '^public excluded fixture$')]) {
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.ok(result.stdout.includes('PUBLIC_SELECTED_EXECUTED'));
+    assert.ok(!result.stdout.includes('PUBLIC_EXCLUDED_ASSERTION'));
+  }
 });

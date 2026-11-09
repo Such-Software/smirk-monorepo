@@ -80,7 +80,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    </div>}
    {phase==='recovery-ready'&&action('prepare-deposit','Review and sign WOW deposit',taker.backupVersion==='base'&&props.initialFundingAvailable!==false)}
    {taker.signedDeposit&&<p>WOW transaction: {taker.signedDeposit.txid32??'signed locally'}. Fee: {taker.signedDeposit.feeAtoms?atomicToText(taker.signedDeposit.feeAtoms,'wow'):'unavailable'} WOW.</p>}
-   {phase==='deposit-signed'&&<><p>Save and verify the updated signed recovery file before broadcasting.</p>{action('broadcast-deposit','Broadcast the signed WOW deposit',taker.backupVersion==='signed')}</>}
+   {phase==='deposit-signed'&&<><p>Save and verify the updated signed recovery file before broadcasting.</p>{action('broadcast-deposit','Broadcast the signed WOW deposit',taker.backupVersion==='signed'&&props.initialFundingAvailable!==false)}</>}
    {postDeposit&&<><p>WOW submission: {taker.depositOutcome}. An unknown response does not authorize a retry.</p>{action('reconcile-deposit','Check retained submission status')}{action('observe-deposit','Verify WOW deposit confirmations')}</>}
    {phase==='deposit-observed'&&taker.messages.filter(row=>row.stage==='claim').map(row=><div key={row.digest32}>{action('prepare-claim','Verify peer release and prepare LTC claim',true,row.digest32)}</div>)}
    {phase==='claim-ready'&&action('dispatch-claim','Broadcast the retained LTC claim')}

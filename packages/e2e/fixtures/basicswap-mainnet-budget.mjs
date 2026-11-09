@@ -229,7 +229,11 @@ export class MainnetCampaignBudget {
   #operate(operation) {
     if (this.#closed) refuse('campaign_writer_closed');
     try { this.#checkSurface(); this.#verifyCurrent(); return operation(); }
-    catch (error) { this.#shutdown(); throw errorCode(error); }
+    catch (error) {
+      // Revoke operations immediately, but keep the real lease until the owner
+      // explicitly retires its work. A storage fault cannot prove child exit.
+      this.#closed = true; throw errorCode(error);
+    }
   }
   #public(record, status) {
     return { status, reservationPersisted: true, reconciliationRequired: status === 'reconcile_only',

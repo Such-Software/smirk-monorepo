@@ -79,6 +79,7 @@ function part(raw:unknown,digest32:string,now:number):Omit<Part,'wire'>{
 
 /** Produces only the native reverse follower handoff. Incoming frames remain candidates. */
 export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedInitialActiveFollowerHandle>{
+ #acceptedIntent:Readonly<{id28:string;frameDigest32:string}>|undefined;
  readonly #owner:NativeReverseMakerOwner;readonly #connects=new Map<string,Candidate>();readonly #intents=new Map<string,Intent>();#bytes=0;#inspections=0;#ingressBytes=0;
  constructor(owner:NativeReverseMakerOwner,io:ReverseRelayIo){
   if(!methodsPresent(owner,['observe','transportBinding','authorizePublication','prepareOfferOnce','configureRecovery','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close']))throw new NativeReverseRefusal('owner');
@@ -87,6 +88,18 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
  view():NativeReverseMakerView{return Object.freeze({...this.presentation,phase:this.phase,busy:this.busy,listening:this.listening,foregroundSuspended:this.suspended,inboxLimited:this.inboxLimited,listenOutcome:this.listenOutcome,
   connects:Object.freeze([...this.#connects.values()].map(({digest32,validUntil})=>Object.freeze({digest32,validUntil}))),
   intents:Object.freeze([...this.#intents.values()].map(({digest32,bidId28,validUntil})=>Object.freeze({digest32,bidId28,validUntil}))),deliveries:Object.freeze([...this.deliveries.values()])});}
+ /** Read back the exact owner-produced, submitted public offer, without exposing its wire. */
+ async publicSubmittedOffer():Promise<import('./protocol-owner').NativeReverseOffer>{
+  this.check();if(this.busy||this.receiving||this.emitting)return reverseRefuse('busy');
+  const saved=this.frames.get('offer'),delivery=this.deliveries.get('offer');
+  if(!saved||!delivery||delivery.outcome!=='submitted'||delivery.eventId!==saved.eventId||this.check()>=Math.min(saved.expires,saved.semanticDeadline))return reverseRefuse('phase');
+  const wire=new Uint8Array(saved.wire),digest=reverseHash(wire);
+  try{const {inspectNativeReverseOffer}=await import('./protocol-owner'),offer=await inspectNativeReverseOffer(wire);this.check();
+   if(this.busy||this.receiving||this.emitting||this.frames.get('offer')!==saved||this.deliveries.get('offer')!==delivery
+     ||this.check()>=Math.min(saved.expires,saved.semanticDeadline)||reverseHash(wire)!==digest||reverseHash(saved.wire)!==digest||offer.digest32!==digest||offer.eventId32!==saved.eventId)return reverseRefuse('owner');
+   return offer;
+  }finally{wire.fill(0);}
+ }
  prepareOffer(recipient:string):Promise<void>{this.require('local');if(typeof recipient!=='string'||!/^[0-9a-f]{66}$/.test(recipient))return Promise.reject(new NativeReverseRefusal('bounds'));
   return this.run(async()=>{const frame=await this.#owner.prepareOfferOnce(recipient);try{this.check();this.cache('offer',copyReverseFrame(frame,'offer',this.check()));this.phase='offer-prepared';}finally{frame.wire.fill(0);}});}
  publishOffer():Promise<void>{this.require('offer-prepared','awaiting-connect');return this.publishFrame('offer','awaiting-connect');}
@@ -107,12 +120,17 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
  publishAck():Promise<void>{this.require('ack-prepared','awaiting-intent');return this.publishFrame('ack','awaiting-intent');}
  acceptIntent(digest32:string):Promise<void>{this.require('awaiting-intent');if(this.inboxLimited)return Promise.reject(new NativeReverseRefusal('bounds'));const row=this.#intents.get(digest32);if(!row)return Promise.reject(new NativeReverseRefusal('candidate'));
   return this.run(async()=>{const wire=new Uint8Array(row.wire);try{const checked=intent(this.#owner.inspectIntent(wire),digest32,this.check());if(checked.bidId28!==row.bidId28||reverseHash(wire)!==digest32)return reverseRefuse('candidate');
-   await this.retainHandoff(()=>this.#owner.acceptIntentOnce(wire),value=>methodsPresent(value,followerHandoffMethods));}finally{wire.fill(0);}});}
+   await this.retainHandoff(()=>this.#owner.acceptIntentOnce(wire),value=>methodsPresent(value,followerHandoffMethods));
+   if(reverseHash(wire)!==digest32)return reverseRefuse('candidate');this.#acceptedIntent=Object.freeze({id28:checked.bidId28,frameDigest32:digest32});}finally{wire.fill(0);}});}
+ publicAcceptedIntent():Readonly<{id28:string;frameDigest32:string}>|null{
+  this.check();if(this.busy||this.receiving||this.emitting)return reverseRefuse('busy');return this.#acceptedIntent??null;
+ }
  protected override clearCandidates():void{for(const row of this.#connects.values())row.wire.fill(0);for(const row of this.#intents.values())row.wire.fill(0);this.#connects.clear();this.#intents.clear();this.#bytes=0;}
 }
 
 /** Produces only the native reverse leader continuation after explicit full acceptance. */
 export class NativeReverseRequesterCoordinator extends ReverseCoordinatorBase<NativeReverseLeaderContinuation>{
+ #publicIntent:Readonly<{id28:string;eventId32:string;frameDigest32:string}>|undefined;
  readonly #owner:NativeReverseRequesterOwner;readonly #acks=new Map<string,Candidate>();readonly #groups=new Map<string,Group>();#bytes=0;#parts=0;#inspections=0;#ingressBytes=0;
  constructor(owner:NativeReverseRequesterOwner,io:ReverseRelayIo){
   if(!methodsPresent(owner,['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close']))throw new NativeReverseRefusal('owner');
@@ -138,7 +156,12 @@ export class NativeReverseRequesterCoordinator extends ReverseCoordinatorBase<Na
  }
  acceptAck(digest32:string):Promise<void>{this.require('awaiting-ack');if(this.inboxLimited)return Promise.reject(new NativeReverseRefusal('bounds'));const row=this.#acks.get(digest32);if(!row)return Promise.reject(new NativeReverseRefusal('candidate'));
   return this.run(async()=>{const wire=new Uint8Array(row.wire);try{ack(this.#owner.inspectAck(wire),digest32,this.check());if(reverseHash(wire)!==digest32)return reverseRefuse('candidate');await this.#owner.acceptAckOnce(wire);this.check();this.phase='ack-accepted';}finally{wire.fill(0);}});}
- prepareIntent():Promise<void>{this.require('ack-accepted');return this.run(async()=>{const frame=await this.#owner.prepareIntentOnce();try{this.check();this.cache('intent',copyReverseFrame(frame,'reverse-intent',this.check()));this.phase='intent-prepared';}finally{frame.wire.fill(0);}});}
+ prepareIntent():Promise<void>{this.require('ack-accepted');return this.run(async()=>{const frame=await this.#owner.prepareIntentOnce();try{this.check();this.cache('intent',copyReverseFrame(frame,'reverse-intent',this.check()));
+  this.#publicIntent=Object.freeze({id28:frame.id,eventId32:frame.eventId,frameDigest32:reverseHash(frame.wire)});this.phase='intent-prepared';}finally{frame.wire.fill(0);}});}
+ publicSubmittedIntent():Readonly<{id28:string;eventId32:string;frameDigest32:string}>|null{
+  this.check();if(this.busy||this.receiving||this.emitting)return reverseRefuse('busy');const intent=this.#publicIntent,delivery=this.deliveries.get('intent');
+  return intent&&delivery?.outcome==='submitted'&&delivery.eventId===intent.eventId32?intent:null;
+ }
  publishIntent():Promise<void>{this.require('intent-prepared','awaiting-accept');return this.publishFrame('intent','awaiting-accept');}
  acceptReverse(parentId28:string):Promise<void>{this.require('awaiting-accept');if(this.inboxLimited)return Promise.reject(new NativeReverseRefusal('bounds'));const group=this.#groups.get(parentId28);if(!group||group.conflict||group.parts.size!==5)return Promise.reject(new NativeReverseRefusal('candidate'));
   return this.run(async()=>{const copies=[0,1,2,3,4].map(index=>new Uint8Array(group.parts.get(index)!.wire));try{

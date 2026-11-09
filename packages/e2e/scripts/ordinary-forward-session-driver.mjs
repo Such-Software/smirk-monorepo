@@ -1,7 +1,9 @@
 /** Real rendered follower controls, without direct owner/native operation calls. */
 import assert from 'node:assert/strict';
+import {checkOrdinaryStockFacts,checkForwardClaimStockComparison,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 const consentIds=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
 const observations=new WeakMap();
+const stockCaptures=new WeakMap();
 const delay=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
 const bidCheckpoints=new Set(['listen-ack','accept-ack','prepare-bid','publish-bid']);
 const followerPhases=new Set(['selected','connect-prepared','awaiting-ack','ack-accepted','bid-prepared','awaiting-accept','msg3-prepared','awaiting-msg4','lock-retained','recovery-ready','deposit-signed','deposit-submitted','deposit-unknown','deposit-observed','claim-ready','claim-submitted','completed','closed']);
@@ -141,6 +143,24 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     const facts={reason:['evidence-unavailable','verification-refused'].includes(value.reason)?value.reason:null,state:value.state,phase:current.taker.phase,completed:current.taker.phase==='completed',transaction32:value.transaction32??null,receivedAtoms:value.receivedAtoms??null,feeAtoms:value.feeAtoms??null,confirmations:value.confirmations??null,minimumConfirmations:value.minimumConfirmations??null,chainworkVerified:value.chainworkVerified??false,financialAuthority:value.financialAuthority??false};
     assert.equal(facts.completed,value.state==='verified');return facts;
    }
+   if(name==='followerClaimObservation'){
+    const counters=()=>['fundingPosts','wowPosts','claimPosts','wowSweepPosts','watchPosts','ltcReads','apiRequests'].map(key=>state()[key]);
+    const before=await raw(page,'ledgerFacts'),networkBefore=counters(),eventsBefore=events().length,value=await readRenderedOrdinaryFollowerClaim(page),after=await raw(page,'ledgerFacts');
+    assert.deepEqual(after,before,'Claim observation changed ledger state');assert.deepEqual(counters(),networkBefore,'Claim observation performed backend I/O');assert.equal(events().length,eventsBefore,'Claim observation published a frame');
+    assert.equal(value.role,'forward-requester-follower');assert.equal(value.direction,'LtcForWow');assert.equal(value.observation.claim.state,'verified');
+    assert.equal(value.observation.claim.chainTrust,'selected-backend-node');assert.equal(value.observation.claim.chainworkVerified,false);
+    assert.equal(value.financialAuthority,false);assert.equal(value.stockReceiptVerified,false);assert.equal(value.completedStockCustody,false);
+    const capture=stockCaptures.get(page);assert.ok(capture,'Original rendered stock facts missing');const comparison=checkForwardClaimStockComparison(capture.facts,value,capture.acceptedAt);
+    assert.equal(comparison.consistent,true);assert.equal(comparison.syntheticStock,true);assert.equal(comparison.completedStockCustody,false);
+    return {nativeClaimObservation:true,selectedBackendTrust:true,financialAuthority:false,completedStockCustody:false,syntheticSource:true,syntheticStockComparison:true};
+   }
+   if(name==='stockFacts'){
+    const counters=()=>['fundingPosts','wowPosts','claimPosts','wowSweepPosts','watchPosts','ltcReads','apiRequests'].map(key=>state()[key]);
+    const before=await raw(page,'ledgerFacts'),eventsBefore=events().length,networkBefore=counters(),value=await readRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
+    assert.ok(JSON.stringify(after)===JSON.stringify(before),'Read-only facts changed ledger state');assert.equal(events().length,eventsBefore,'Read-only facts published a frame');
+    assert.ok(JSON.stringify(counters())===JSON.stringify(networkBefore),'Read-only facts made a backend request');
+    assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,'forward-requester-follower');assert.ok(events().some(text=>JSON.parse(text).id===value.submittedBid.eventId32),'Submitted native bid was not observed at the signed relay');stockCaptures.set(page,{facts:value,acceptedAt:Math.floor(Date.now()/1000)});observations.get(page).ordinaryStockFacts=true;return value;
+   }
    if(name==='uiFacts')return {...observations.get(page),productInstrumentation:false,counterpartyInstrumentation:true,syntheticChain:true,twoOrdinaryProductRolesQualified:false};
    if(['ledgerFacts','sessionView','retireRole','closeRole'].includes(name))return raw(page,name,...args);
    throw Error('Unadmitted public Session/UI operation');
@@ -169,12 +189,13 @@ export async function exerciseOrdinaryClaimCredit(perform,page,state,installClai
  assert.equal(verified.chainworkVerified,false);assert.equal(verified.financialAuthority,false);
  state.claimSourceMode='reported-anchor-change';try{await observe('unknown');}finally{state.claimSourceMode='normal';}
  const restored=await observe('verified');assert.equal(restored.transaction32,verified.transaction32);
- return {stages,syntheticSource:true,reportedAnchorChangeDowngraded:true,liveReorgQualified:false,claimPostsUnchanged:true};
+ const nativeClaimObservation=await perform(page,'followerClaimObservation');assert.equal(nativeClaimObservation.nativeClaimObservation,true);
+ return {stages,nativeClaimObservation,syntheticSource:true,reportedAnchorChangeDowngraded:true,liveReorgQualified:false,claimPostsUnchanged:true};
 }
 
 /** Fixed stage and cause vocabulary only. Raw errors and public payloads stay inside the page. */
 export function ordinaryUiFailure(error,stage){
- const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
+ const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','followerClaimObservation','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
  const cause=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'ordinaryUiCause')?.value:undefined;
  return {uiBidObservation:retainedBidObservation(own(error,'ordinaryBidObservation')),uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
 }

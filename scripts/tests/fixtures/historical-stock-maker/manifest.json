@@ -1,0 +1,18 @@
+{
+  "gitBlob": "ae6f4606c6143c0f179e7af739c7b9f435ffaee6",
+  "purpose": "historical fundless tests only",
+  "retirement": {
+    "gitBlob": "a1e3ef1688ceb265c535455f287ef2b6fc5e354e",
+    "sha256": "333c5c6d4323557b79ac04a0a383fc74b62a68fa913f7c13363e42a7c7a939f2",
+    "sourcePath": "scripts/retire-basicswap-unstarted-case.py"
+  },
+  "schema": 1,
+  "sha256": "1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d",
+  "sourceCommit": "71f44a34e5842b92f7cb0e90ddd744d4a7b7d00d",
+  "sourcePath": "scripts/control-basicswap-stock-maker.py",
+  "taker": {
+    "gitBlob": "3d5a29111040eb0171ae86c25ee1b11239cea4db",
+    "sha256": "7bcd9c743dd3ec4b2b7359a986fcc63433fb776b3deb9e7b85ab7096b76bafb1",
+    "sourcePath": "scripts/control-basicswap-stock-taker.py"
+  }
+}

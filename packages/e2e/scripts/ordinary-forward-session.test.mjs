@@ -65,7 +65,7 @@ test('the UI driver reaches claim only through rendered controls and refuses dir
 });
 test('credit choreography clears completion for unavailable and changed synthetic evidence without rebroadcast',async()=>{
  const state={claimPosts:1,claimSourceMode:'normal'},observed=[];let installed=false;
- const perform=async(_page,name)=>{assert.equal(name,'observeClaimCredit');observed.push(state.claimSourceMode);const value=state.claimSourceMode!=='normal'?'unknown':installed?'verified':'waiting';return {state:value,completed:value==='verified',transaction32:'1'.repeat(64),receivedAtoms:'100',feeAtoms:'1',confirmations:value==='verified'?6:0,minimumConfirmations:6,chainworkVerified:false,financialAuthority:false}};
+ const perform=async(_page,name)=>{if(name==='followerClaimObservation')return {nativeClaimObservation:true};assert.equal(name,'observeClaimCredit');observed.push(state.claimSourceMode);const value=state.claimSourceMode!=='normal'?'unknown':installed?'verified':'waiting';return {state:value,completed:value==='verified',transaction32:'1'.repeat(64),receivedAtoms:'100',feeAtoms:'1',confirmations:value==='verified'?6:0,minimumConfirmations:6,chainworkVerified:false,financialAuthority:false}};
  const result=await exerciseOrdinaryClaimCredit(perform,{},state,async()=>{installed=true});
  assert.deepEqual(result.stages.map(row=>row.state),['waiting','unknown','verified','unknown','verified']);
  assert.equal(result.reportedAnchorChangeDowngraded,true);assert.equal(result.liveReorgQualified,false);assert.equal(state.claimPosts,1);assert.equal(state.claimSourceMode,'normal');

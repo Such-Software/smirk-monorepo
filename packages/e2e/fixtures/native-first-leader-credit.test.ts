@@ -8,6 +8,7 @@ import{bytesToHex,hexToBytes}from'@noble/hashes/utils';
 import{ed25519}from'@noble/curves/ed25519';
 import{wowAddress}from'../../core/dist/address.js';
 import{firstNativeCreditFixture,creditFixtureBlock}from'./native-first-leader-credit-fixture';
+import{verifyStockWowRecipientCredit,verifyNativeWowCredit}from'../../core/src/swaps/basicswap/native-wow-recipient-credit';
 import{inspectWowneroCreditBlock,nativeWowCreditFailure,verifyFirstNativeWowCredit}from'./native-first-leader-credit';
 const root=fileURLToPath(new URL('../../../',import.meta.url)),reference=JSON.parse(readFileSync(new URL('./native-first-leader-credit-reference.json',import.meta.url),'utf8'));
 function failed(f:ReturnType<typeof firstNativeCreditFixture>,cause:string){assert.throws(()=>verifyFirstNativeWowCredit(f.identity,f.evidence,f.keys),error=>nativeWowCreditFailure(error)===cause);}
@@ -75,4 +76,25 @@ test('credit requires the exact transaction in the canonical inclusion block and
   (f:ReturnType<typeof firstNativeCreditFixture>)=>{f.evidence.blocks[0]=creditFixtureBlock(100,[f.identity.transaction32,f.identity.transaction32]);},
  ];
  for(const mutate of cases){const f=firstNativeCreditFixture();mutate(f);failed(f,'credit-inclusion-source');}
+});
+
+
+test('stock zero dummy and both-owned outputs match the independent Rust scanner without changing native policy',()=>{
+ const f=firstNativeCreditFixture({stockDummy:true}),result=verifyStockWowRecipientCredit(f.identity,f.evidence,f.keys);
+ assert.equal(result.transaction32,reference.stockReference.transaction32);assert.deepEqual(result.outputs,reference.stockReference.outputs);assert.equal(result.unownedOutputCount,1);
+ assert.equal(result.ownedAmountCommitmentsVerified,true);assert.equal(result.nonOwnedOutputAmountsVerified,false);assert.equal(result.stockOwnerVerified,false);assert.equal(result.settlementVerified,false);assert.equal(result.chainworkVerified,false);assert.equal(result.financialAuthority,false);
+ assert.ok(!('nativeSignedWireMatched' in result));assert.ok(!('amountCommitmentsVerified' in result));assert.throws(()=>verifyNativeWowCredit(f.identity,f.evidence,f.keys),e=>nativeWowCreditFailure(e)==='credit-output-ownership');
+ const both=firstNativeCreditFixture(),bothResult=verifyStockWowRecipientCredit(both.identity,both.evidence,both.keys);assert.deepEqual(bothResult.outputs,reference.reference.outputs);assert.equal(bothResult.unownedOutputCount,0);
+ const zero=firstNativeCreditFixture({ownedZero:true}),zeroResult=verifyStockWowRecipientCredit(zero.identity,zero.evidence,zero.keys);assert.deepEqual(zeroResult.outputs,reference.stockOwnedZeroReference.outputs);assert.ok(zeroResult.outputs.some(output=>output.amountAtoms==='0'));assert.throws(()=>verifyNativeWowCredit(zero.identity,zero.evidence,zero.keys),e=>nativeWowCreditFailure(e)==='credit-output-ownership');
+});
+test('stock recipient scanning refuses unknown ownership, nonzero foreign amount and malformed commitments or inclusion',()=>{
+ for(const mutation of [(f:ReturnType<typeof firstNativeCreditFixture>)=>{f.identity.session32='0'.repeat(64);},(f:ReturnType<typeof firstNativeCreditFixture>)=>{f.identity.principalAtoms='011000000000';},(f:ReturnType<typeof firstNativeCreditFixture>)=>{f.identity.maxFeeAtoms='01000';}]){const f=firstNativeCreditFixture({stockDummy:true});mutation(f);assert.throws(()=>verifyStockWowRecipientCredit(f.identity,f.evidence,f.keys),e=>nativeWowCreditFailure(e)==='credit-stock-identity');}
+ const extra=firstNativeCreditFixture({stockDummy:true,foreignNonzero:true});assert.throws(()=>verifyStockWowRecipientCredit(extra.identity,extra.evidence,extra.keys),e=>nativeWowCreditFailure(e)==='credit-net-amount');
+ const fee=firstNativeCreditFixture({stockDummy:true});fee.identity.maxFeeAtoms='500';assert.throws(()=>verifyStockWowRecipientCredit(fee.identity,fee.evidence,fee.keys),e=>nativeWowCreditFailure(e)==='credit-fee');
+ const wrong=firstNativeCreditFixture({stockDummy:true,fullCommitment:true});assert.throws(()=>verifyStockWowRecipientCredit(wrong.identity,wrong.evidence,wrong.keys),e=>nativeWowCreditFailure(e)==='credit-commitment');
+ const missing=firstNativeCreditFixture({stockDummy:true});missing.keys.publicSpendKey=ed25519.ExtendedPoint.BASE.multiply(17n).toRawBytes();missing.identity.destination=wowAddress(missing.keys.publicSpendKey,missing.keys.publicViewKey);assert.throws(()=>verifyStockWowRecipientCredit(missing.identity,missing.evidence,missing.keys),e=>nativeWowCreditFailure(e)==='credit-net-amount');
+ const duplicate=firstNativeCreditFixture({stockDummy:true});duplicate.evidence.blocks[0]=creditFixtureBlock(100,[duplicate.identity.transaction32,duplicate.identity.transaction32]);assert.throws(()=>verifyStockWowRecipientCredit(duplicate.identity,duplicate.evidence,duplicate.keys),e=>nativeWowCreditFailure(e)==='credit-inclusion-source');
+ for(const options of [{stockDummy:true,duplicateOutput:true},{stockDummy:true,duplicateCommitment:true}] as const){const f=firstNativeCreditFixture(options);assert.throws(()=>verifyStockWowRecipientCredit(f.identity,f.evidence,f.keys),e=>nativeWowCreditFailure(e)==='credit-duplicate-output');}
+ for(const count of [1,3] as const){const f=firstNativeCreditFixture({stockDummy:true,outputCount:count});assert.throws(()=>verifyStockWowRecipientCredit(f.identity,f.evidence,f.keys),e=>nativeWowCreditFailure(e)==='credit-outputs');}
+ const truncated=firstNativeCreditFixture({stockDummy:true});truncated.evidence.transaction_blob='0200';truncated.identity.wireDigest32=bytesToHex(sha256(hexToBytes('0200')));assert.throws(()=>verifyStockWowRecipientCredit(truncated.identity,truncated.evidence,truncated.keys));
 });

@@ -5,6 +5,7 @@ import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
 import { NativeFollowerPanel } from '../native-follower-panel';
 import {NativeReverseMakerPanel,NativeReverseRequesterPanel} from '../native-reverse-panels';
 import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
+import {NativeOrdinaryPublicDetails} from '../native-ordinary-public-details';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
@@ -211,6 +212,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
   <h1>Peer-to-peer swaps</h1>
+  <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
    {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}
   </nav>
@@ -243,7 +245,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {...backupActions} onResumeForeground={invoke(manager=>manager.resumeForeground())} onRefresh={invoke(manager=>manager.refreshSettlement())} onCloseView={closeView}/>}
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}

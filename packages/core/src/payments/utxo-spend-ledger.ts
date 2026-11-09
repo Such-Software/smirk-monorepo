@@ -1356,11 +1356,11 @@ export class WalletLtcSpendGate {
     if (retired.some(row => row.status === 'rejected')) throw new AggregateError([...(failure ? [failure] : []), ...retired.flatMap(row => row.status === 'rejected' ? [row.reason] : [])], 'Native ledger restore verification or retirement failed.');
     if (failure) throw failure;
   }
-  async enter(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+  async enter(wallet: UnlockedWallet,cancelSignal?:AbortSignal): Promise<LtcSpendLease> {
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const firstCaseRequired=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
     const authority = storageAuthority(this.storage);
-    const codec = await this.owner.captureLtcLedgerCodec(wallet), signal = this.owner.captureSessionSignal(wallet), fingerprint = codec.fingerprint;
+    const codec = await this.owner.captureLtcLedgerCodec(wallet), walletSignal = this.owner.captureSessionSignal(wallet), signal=cancelSignal?AbortSignal.any([walletSignal,cancelSignal]):walletSignal, fingerprint = codec.fingerprint;
     const profile = await lock(PROFILE_LOCK, 'shared', signal, false);
     let walletLock: LockLease | undefined, session: Session | undefined, database: Database | undefined, closed = false, closing: Promise<void> | undefined;
     try {
@@ -1377,7 +1377,7 @@ export class WalletLtcSpendGate {
         if (revoked)
           return fail('authority_revoked');
         try {
-          if (closed)
+          if (closed || signal.aborted)
             return fail('lease_closed');
           codec.assertCurrent();
           const now = Date.now();
@@ -1503,11 +1503,13 @@ export class WalletLtcSpendGate {
   }
   async install(wallet: UnlockedWallet): Promise<void> {
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
-    const firstCase=WalletKeystore.firstNativeLeaderRequiresLedger(wallet),synthetic=!firstCase&&!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
+    const firstCase=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
+    const campaign=!firstCase&&WalletKeystore.consumeForwardCampaignInstallation(wallet,this.owner,this.storage,'ltc');
+    const synthetic=!firstCase&&!campaign&&!LTC_SPEND_LEDGER_INSTALLATION_ENABLED;
     if(firstCase)WalletKeystore.consumeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
     else if(synthetic){try{WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}catch{return fail('installation_closed');}}
     try{
-      await this.installOwned(wallet,firstCase);
+      await this.installOwned(wallet,firstCase,campaign);
       if(firstCase)WalletKeystore.completeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
     }catch(error){
       if(firstCase)WalletKeystore.revokeFirstNativeLeaderWallet(wallet);
@@ -1515,14 +1517,15 @@ export class WalletLtcSpendGate {
       throw error;
     }
   }
-  private async installOwned(wallet:UnlockedWallet,firstCase=false):Promise<void> {
-    const checkEnrollment=()=>{if(firstCase)WalletKeystore.assertFirstNativeLeaderInstallation(wallet,this.owner,this.storage);};checkEnrollment();
+  private async installOwned(wallet:UnlockedWallet,firstCase=false,campaign=false):Promise<void> {
+    const checkEnrollment=()=>{if(firstCase)WalletKeystore.assertFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
+      if(campaign)WalletKeystore.assertForwardCampaignInstallation(wallet,this.owner,this.storage,'ltc');};checkEnrollment();
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.mnemonic && !wallet.seed)
       return fail('enrollment_password_unlock_required');
     const codec = await this.owner.captureLtcLedgerCodec(wallet);checkEnrollment();
     const current=()=>{codec.assertCurrent();checkEnrollment();};
-    const signal=firstCase?WalletKeystore.firstNativeLeaderInstallationSignal(wallet,this.owner,this.storage):this.owner.captureSessionSignal(wallet);
+    const signal=firstCase?WalletKeystore.firstNativeLeaderInstallationSignal(wallet,this.owner,this.storage):campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'ltc'):this.owner.captureSessionSignal(wallet);
     const transition = await lock(PROFILE_LOCK, 'exclusive', signal, true);
     let database: Database | undefined, bookPermit: object | undefined,primary:unknown,caught=false;
     try {

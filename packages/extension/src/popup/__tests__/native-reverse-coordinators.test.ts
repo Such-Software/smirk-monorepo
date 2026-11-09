@@ -111,3 +111,19 @@ test('accessor-backed owner methods are rejected without invoking them',()=>{
 test('an invalid returned handoff is closed and never exposed',async()=>{
  const f=setup(),c=await makerReady(f);let closed=0;const invalid=Object.freeze({async close(){closed++;}});f.setMakerHandoff(async()=>invalid);f.deliver(f.addIntent());await assert.rejects(c.acceptIntent(c.view().intents[0]!.digest32));await c.close();assert.equal(closed,1);assert.throws(()=>c.takeHandoff());
 });
+
+test('public reverse intent identity is available only for its submitted exact native frame',async()=>{
+ const f=setup(),c=new NativeReverseRequesterCoordinator(f.requester,f.io);await c.prepareConnect();await c.publishConnect();c.listen();f.deliver(f.addAck());
+ await c.acceptAck(c.view().acks[0]!.digest32);await c.prepareIntent();assert.equal(c.publicSubmittedIntent(),null);
+ f.io.publish=async frames=>frames.map(frame=>({eventId:frame.eventId,outcome:'unknown' as const,relayAcknowledgements:0}));
+ await c.publishIntent();assert.equal(c.publicSubmittedIntent(),null);
+ f.io.publish=async frames=>frames.map(frame=>({eventId:frame.eventId,outcome:'submitted' as const,relayAcknowledgements:1}));
+ await c.publishIntent();assert.deepEqual(c.publicSubmittedIntent(),{id28:'ab'.repeat(28),eventId32:'ab'.repeat(32),frameDigest32:hash(wire('reverse-intent'))});
+ const before={...f.calls};c.publicSubmittedIntent();assert.deepEqual(f.calls,before);await c.close();assert.throws(()=>c.publicSubmittedIntent());
+});
+
+test('public accepted intent appears only after genuine owner handoff succeeds',async()=>{
+ const f=setup(),c=await makerReady(f),input=f.addIntent();f.deliver(input);assert.equal(c.publicAcceptedIntent(),null);
+ await c.acceptIntent(c.view().intents[0]!.digest32);assert.deepEqual(c.publicAcceptedIntent(),{id28:'cd'.repeat(28),frameDigest32:hash(input)});
+ const before={...f.calls};c.publicAcceptedIntent();assert.deepEqual(f.calls,before);await c.close();assert.throws(()=>c.publicAcceptedIntent());
+});

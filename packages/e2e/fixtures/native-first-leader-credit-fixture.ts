@@ -18,14 +18,15 @@ export function creditFixtureBlock(height:number,transactions:readonly string[])
  const body=concatBytes(header,leaves[0]!,compact(BigInt(1+transactions.length)));
  return {height,hash:bytesToHex(keccak_256(concatBytes(compact(BigInt(body.length)),body))),blob:bytesToHex(concatBytes(header,miner,compact(BigInt(transactions.length)),...transactions.map(hexToBytes)))};
 }
-export function firstNativeCreditFixture(options:Readonly<{rctType?:6|8;fullCommitment?:boolean;tipHeight?:number}>={}){
+export function firstNativeCreditFixture(options:Readonly<{rctType?:6|8;fullCommitment?:boolean;tipHeight?:number;stockDummy?:boolean;foreignNonzero?:boolean;ownedZero?:boolean;duplicateOutput?:boolean;duplicateCommitment?:boolean;outputCount?:1|3}>={}){
  const rctType=options.rctType??8;
  const keys={privateViewKey:integer(7n),publicViewKey:G.multiply(7n).toRawBytes(),publicSpendKey:G.multiply(5n).toRawBytes()};
- const txKey=G.multiply(13n).toRawBytes(),R=G.multiply(13n),fee=501n,principal=11000000000n,amounts=[1n,principal-fee-1n];
+ const txKey=G.multiply(13n).toRawBytes(),R=G.multiply(13n),fee=501n,principal=11000000000n,foreign=options.stockDummy?(options.foreignNonzero?1n:0n):options.ownedZero?0n:1n,amounts=[foreign,principal-fee-foreign];
  const outputs=[],encrypted=[],commitments=[];
  for(const[index,amount]of amounts.entries()){
-  const derivation=concatBytes(R.multiply(7n*8n).toRawBytes(),compact(BigInt(index))),shared=hashScalar(derivation),sharedBytes=integer(shared);
-  const tag=keccak_256(concatBytes(encoder.encode('view_tag'),derivation))[0]!,key=G.multiplyUnsafe(shared).add(G.multiply(5n)).toRawBytes();outputs.push(concatBytes(compact(0n),new Uint8Array([3]),key,new Uint8Array([tag])));
+  const dummy=Boolean(options.stockDummy&&index===0),view=dummy?11n:7n,spend=dummy?19n:5n;
+  const derivation=concatBytes(R.multiply(view*8n).toRawBytes(),compact(BigInt(index))),shared=hashScalar(derivation),sharedBytes=integer(shared);
+  const tag=keccak_256(concatBytes(encoder.encode('view_tag'),derivation))[0]!,key=G.multiplyUnsafe(shared).add(G.multiply(spend)).toRawBytes();outputs.push(concatBytes(compact(0n),new Uint8Array([3]),key,new Uint8Array([tag])));
   const mask=hashScalar(concatBytes(encoder.encode('commitment_mask'),sharedBytes)),maskBytes=keccak_256(concatBytes(encoder.encode('amount'),sharedBytes));let amountMask=0n;for(let i=7;i>=0;i--)amountMask=256n*amountMask+BigInt(maskBytes[i]!);
   encrypted.push(integer(amount^amountMask,8));
   const commitment=G.multiplyUnsafe(mask).add(H.multiplyUnsafe(amount));
@@ -33,9 +34,13 @@ export function firstNativeCreditFixture(options:Readonly<{rctType?:6|8;fullComm
   const inv8=(3n*ed25519.CURVE.n+1n)/8n;
   commitments.push((rctType===8&&!options.fullCommitment?commitment.multiply(inv8):commitment).toRawBytes());
  }
+ if(options.duplicateOutput)outputs[0]=outputs[1]!;if(options.duplicateCommitment)commitments[0]=commitments[1]!;
+ const selectedOutputs=options.outputCount===1?outputs.slice(0,1):options.outputCount===3?[...outputs,outputs[0]!]:outputs;
+ const selectedEncrypted=options.outputCount===1?encrypted.slice(0,1):options.outputCount===3?[...encrypted,encrypted[0]!]:encrypted;
+ const selectedCommitments=options.outputCount===1?commitments.slice(0,1):options.outputCount===3?[...commitments,commitments[0]!]:commitments;
  const extra=concatBytes(new Uint8Array([1]),txKey,new Uint8Array([2,9,1]),new Uint8Array(8));
- const prefix=concatBytes(new Uint8Array([2,0,1,2,0,22]),new Uint8Array(22).fill(1),G.multiply(11n).toRawBytes(),new Uint8Array([2]),...outputs,compact(BigInt(extra.length)),extra);
- const base=concatBytes(new Uint8Array([rctType]),compact(fee),...encrypted,...commitments),prunable=new Uint8Array([1,2,3,4]),raw=concatBytes(prefix,base,prunable);
+ const prefix=concatBytes(new Uint8Array([2,0,1,2,0,22]),new Uint8Array(22).fill(1),G.multiply(11n).toRawBytes(),new Uint8Array([selectedOutputs.length]),...selectedOutputs,compact(BigInt(extra.length)),extra);
+ const base=concatBytes(new Uint8Array([rctType]),compact(fee),...selectedEncrypted,...selectedCommitments),prunable=new Uint8Array([1,2,3,4]),raw=concatBytes(prefix,base,prunable);
  const transaction32=bytesToHex(keccak_256(concatBytes(keccak_256(prefix),keccak_256(base),keccak_256(prunable))));
  const identity={schema:1 as const,case32:'a'.repeat(64),clientSourceCommit40:'b'.repeat(40),session32:'c'.repeat(64),transaction32,wireDigest32:bytesToHex(sha256(raw)),destination:wowAddress(keys.publicSpendKey,keys.publicViewKey),principalAtoms:String(principal),maxFeeAtoms:'1000'};
  const inclusion=creditFixtureBlock(100,[transaction32,'ab'.repeat(32)]),tip=creditFixtureBlock(options.tipHeight??109,['cd'.repeat(32)]);

@@ -12,7 +12,13 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / 'prepare-basicswap-messaging.py'
+_helper_name = 'smirk_historical_stock_fixture'
+if _helper_name not in sys.modules:
+    _helper_spec = importlib.util.spec_from_file_location(_helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+    _helper = importlib.util.module_from_spec(_helper_spec)
+    sys.modules[_helper_name] = _helper
+    _helper_spec.loader.exec_module(_helper)
+SOURCE = sys.modules[_helper_name].historical_source('prepare-basicswap-messaging.py')
 spec = importlib.util.spec_from_file_location('messaging', SOURCE)
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)

@@ -226,3 +226,8 @@ test('actual App first-case callback rejects wallet and backend drift across man
   const pending=f.run(),refused=assert.rejects(pending);f.change(kind);release();await refused;assert.deepEqual(f.calls,[]);
  }
 });
+
+test('ordinary public stock facts stay unavailable on a genuine default-closed Session',async()=>{
+ const actual=await wallet(),manager=new module.NativeSwapSession(actual),before=outbound;
+ await assert.rejects(manager.publicOrdinaryStockCase());assert.equal(outbound,before);assert.equal(manager.view().closed,false);await manager.close();
+});

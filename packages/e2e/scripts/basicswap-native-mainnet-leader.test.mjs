@@ -30,7 +30,7 @@ function check(value) { return verifyStockBudgetBinding(value.review, value.publ
 test('null admission refuses before arguments, files or child activity', async () => {
   const denied = new Error('Closed case admission');
   const { SourceTextModule, createContext } = await import('node:vm');
-  const module = new SourceTextModule(`const ADMISSION = null; export ${main.toString()}`, {
+  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; const PUBLIC_INVENTORY_ADMISSION=null; const PUBLIC_CREDIT_ADMISSION=null; export ${main.toString()}`, {
     context: createContext({ need(ok, cause) {
       assert.equal(cause, 'case-admission-unavailable');
       if (!ok) throw denied;
@@ -90,29 +90,38 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior) {
+async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null) {
+  const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
   const sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
   const reviewPath=path.join(value.directory,'review.json');const snapshotPath=path.join(value.directory,'snapshot.json');
   fs.writeFileSync(snapshotPath,JSON.stringify({snapshot:value.snapshot}),{mode:0o600});
   const ref=file=>({path:file,sha256:digest(fs.readFileSync(file))});
-  value.review.valid_until=Math.floor(Date.now()/1000)+3600;
+  value.review.valid_until??=Math.floor(Date.now()/1000)+3600;
   value.review.campaign_checkpoint=ref(path.join(value.location,'checkpoint.json'));value.review.campaign_snapshot=ref(snapshotPath);
   fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});
   const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
+  if(ordinary)Object.assign(binding,{ordinary:true,operation:ordinary.action.operation,controller:ordinary,exposure:{snapshot:value.owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},childSha256:digest(fs.readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',sourcePath)))});
   const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough()];
   const sent=[],signals=[];let stop;
   child.stop=()=>{child.emit('close',0,null);};
   const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
   processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
   const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console});
-  const childProcess={spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
+  const childProcess={spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
   const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
-  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
   function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
   function durableIntent(){
+    if(ordinary){
+      const {publicStockCanonical:canonical}=ordinaryHelpers,c=ordinary.case,operation=ordinary.action.operation;
+      fs.mkdirSync(c.directory,{recursive:true,mode:0o700});
+      const body=operation==='accept'?{accept:true}:operation==='take'?{offer_id:ordinary.action.offer_id,addr_from:c.local_messaging_address,amount_from:'0.50000000000',amount_to:'0.00101000',valid_for_seconds:600}:{coin_from:9,coin_to:3,swap_type:'adaptor_sig',amt_from:'0.50000000000',amt_to:'0.00101000',amt_bid_min:'0.50000000000',addr_from:c.local_messaging_address,addr_to:c.peer_messaging_address,automation_strat_id:-1,offer_mode:'one_time',lockseconds:c.lock_secs,valid_for_seconds:600,fee_rate_from:'0.00000000003',fee_rate_to:'0.00000002'};
+      const data={schema:1,...(operation==='take'?{case_id:caseId}:{case_sha256:digest(canonical({case:c,sources:ordinary.sources}))}),review_sha256:binding.reviewDigest,operation,path:operation==='publish'?'/json/offers/new':operation==='accept'?'/json/bids/'+ordinary.action.bid_id:'/json/bids/new',body,body_sha256:digest(canonical(body)),state:'submission_may_occur'};
+      const file=path.join(c.directory,operation+'.intent.json');fs.writeFileSync(file,canonical(data),{mode:0o600});return digest(fs.readFileSync(file));
+    }
     const folder=path.join(value.directory,'Library/Application Support','Smirk-stock-taker-'+caseId);fs.mkdirSync(folder,{recursive:true,mode:0o700});
     const body={offer_id:'1'.repeat(56),addr_from:'public-local',amount_from:'0.00101000',amount_to:'0.50000000000',valid_for_seconds:600};
     const stable=v=>v&&typeof v==='object'&&!Array.isArray(v)?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
@@ -121,7 +130,16 @@ async function childModel(value, behavior) {
   }
   value.publicCase.offer={offerId28:'1'.repeat(56)};
   child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
-  const task=module.namespace.runOwnedStockChild({python:'/unused/python',path:'/unused'},value.review,value.publicCase,binding,value.owner);
+  const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64),nodeSha256:'8'.repeat(64)};
+  if(inventory){if(Object.hasOwn(value.review,'expectedReceiveAddressSha256'))selected.receiveTargets='existing-ltc-wow-mainnet';if(Object.hasOwn(value.review,'includeWowPrimary'))selected.wowPrimaryTarget='existing-wow-mainnet-primary-v1';Object.assign(binding,{inventory:true,inventoryRelays:['ws://127.0.0.1:1234'],operation:'inspect'});value.publicCase.case32=binding.reviewDigest;}
+  if(creditSelection)Object.assign(binding,{credit:true,creditSelection,creditSelectionDigest:'9'.repeat(64)});
+  if(attempts){
+    value.review.controller={sha256:digest(JSON.stringify(ordinary))};
+    fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});binding.reviewDigest=digest(fs.readFileSync(reviewPath));
+    const attempt=module.namespace.inspectPreIntentAttempt(selected,value.review,ordinary,{file:reviewPath,digest:binding.reviewDigest},value.owner);
+    binding.attempt=module.namespace.beginPreIntentAttempt(attempt,ordinary,binding.exposure);
+  }
+  const task=module.namespace.runOwnedStockChild(selected,value.review,value.publicCase,binding,value.owner);
   return {task,sent,signals,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
 }
 
@@ -221,4 +239,149 @@ test('runtime check pins canonical interpreter bytes while retaining the reviewe
   assert.throws(()=>model.verifyRuntime(selected),error=>model.diagnostic(error).cause==='selected-interpreter-changed');
   model.child.stop();await assert.rejects(model.task);
  } finally {value.close();}
+});
+
+for(const operation of ['publish','accept','take'])test(`ordinary actual parent body requires durable ${operation} intent and joins child`,async()=>{
+ const value=syntheticCase(),controller={schema:4,sources:{reviewed:'public'},case:{case_id:caseId,directory:path.join(value.directory,'ordinary-'+operation),network:'mainnet',protocol:7,direction:'WowForLtc',stock_side:operation==='take'?'Taker':'Maker',stock_role:operation==='take'?'Leader':'Follower',native_role:operation==='take'?'Follower':'Leader',local_messaging_address:'public-local',peer_messaging_address:'public-peer',ltc_atoms:'101000',wow_atoms:'50000000000',ltc_fee_rate:'2',wow_fee_rate:'3',offer_ttl_secs:600,lock_secs:7200},action:{operation,...(operation==='publish'?{}:{offer_id:'1'.repeat(56)}),...(operation==='accept'?{bid_id:'2'.repeat(56)}:{})}};
+ try{const before=value.owner.snapshot();const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+  if(message.phase==='bound-go')frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:durableIntent()});
+  else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation,offerId28:'1'.repeat(56),bidId28:operation==='publish'?null:'2'.repeat(56)});setImmediate(()=>child.stop());}
+ },controller);const result=await model.task;assert.equal(result.operation,operation);assert.equal(result.settlementVerified,false);assert.deepEqual(value.owner.snapshot(),before);assert.deepEqual(model.sent.map(x=>x.phase),['bound-go','go']);}finally{value.close();}
+});
+
+for(const unknown of [false,true])test(`real storage fault preserves budget lease until child retirement is ${unknown?'unknown':'confirmed'}`,async()=>{
+ const value=syntheticCase(),surface=path.join(value.location,'unexpected-public-evidence');const before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+ try{const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+  if(message.phase==='bound-go'){const intent=durableIntent();fs.writeFileSync(surface,'public', {mode:0o600});child.groupVisible=unknown;frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+ });let failure;await assert.rejects(model.task,error=>{failure=error;assert.equal(model.diagnostic(error).retirementKnown,!unknown);return true;});
+ assert.equal(model.sent.some(x=>x.phase==='go'),false);assert.throws(()=>value.owner.snapshot());assert(fs.existsSync(path.join(value.location,'writer.lock')));
+ fs.unlinkSync(surface);assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));
+ const cleanup=[];assert.equal(model.retireBudget(value.owner,true,failure,cleanup),unknown);assert.deepEqual(cleanup,[]);
+ if(unknown){assert.equal(model.holdsOwner(value.owner),true);assert(fs.existsSync(path.join(value.location,'writer.lock')));assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));}
+ else{assert(!fs.existsSync(path.join(value.location,'writer.lock')));const reopened=MainnetCampaignBudget.open(value.location,value.campaign);try{assert.deepEqual(reopened.snapshot().cumulativeReserved,value.snapshot.cumulativeReserved);}finally{reopened.close();}}
+ assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+ }finally{value.close();}
+});
+
+
+for(const bad of [false,true])test(`actual parent checks unsigned child proof before GO, changed proof=${bad}`,async()=>{
+ const value=syntheticCase(),canonical=(await import('./basicswap-public-stock-budget.mjs')).publicStockCanonical;
+ const controller={schema:4,sources:{stock_plan_sha256:'4'.repeat(64)},case:{case_id:caseId,engine_pid:222,directory:path.join(value.directory,'ordinary-custody'),network:'mainnet',protocol:7,direction:'WowForLtc',stock_side:'Maker',stock_role:'Follower',native_role:'Leader',local_messaging_address:'public-local',peer_messaging_address:'public-peer',ltc_atoms:'101000',wow_atoms:'50000000000',ltc_fee_rate:'2',wow_fee_rate:'3',offer_ttl_secs:600,lock_secs:7200},action:{operation:'publish'}};
+ const before=value.owner.snapshot();
+ try{const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+  if(message.phase==='bound-go'){
+   const intentDigest32=durableIntent();binding.exposure.pendingCustody=['5'.repeat(64)];binding.exposure.retiredOfferIds=['8'.repeat(56)];binding.exposure.retainedDigest32='6'.repeat(64);
+   const runtime={schema:1,kind:'ordinary-stock-runtime-owner',case_id:caseId,case_sha256:digest(canonical({case:controller.case,sources:controller.sources})),engine:{pid:222,ppid:220},supervisor:{pid:220},groups:[222,223,224],profile_node:{device:'1',inode:'2'},stock_plan_sha256:controller.sources.stock_plan_sha256};
+   const runtimeRaw=Buffer.from(canonical(runtime));fs.writeFileSync(path.join(controller.case.directory,'runtime-owner.json'),runtimeRaw,{mode:0o600});
+   const proof={schema:1,kind:'ordinary-stock-unsigned-custody',case_id:caseId,operation:'publish',retained_sha256:bad?'7'.repeat(64):binding.exposure.retainedDigest32,runtime_sha256:digest(runtimeRaw),retired_case_ids:binding.exposure.pendingCustody,retired_offer_ids:['8'.repeat(56)],financial_authority:false,reservations_released:false},raw=Buffer.from(canonical(proof));
+   fs.writeFileSync(path.join(controller.case.directory,'publish.custody.json'),raw,{mode:0o600});frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32,custodyDigest32:digest(raw)});
+  }else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation:'publish',offerId28:'1'.repeat(56),bidId28:null});setImmediate(()=>child.stop());}
+ },controller);
+ if(bad){await assert.rejects(model.task);assert.deepEqual(model.sent.map(x=>x.phase),['bound-go']);}else{await model.task;assert.deepEqual(model.sent.map(x=>x.phase),['bound-go','go']);}
+ assert.deepEqual(value.owner.snapshot(),before);
+ }finally{value.close();}
+});
+
+
+test('private parent records joined pre-intent retirement and resumes exact case without recharging',async()=>{
+ const value=syntheticCase(),directory=path.join(value.directory,'case');
+ const controller={schema:4,sources:{},case:{case_id:caseId,directory},action:{operation:'publish'}};
+ const before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+ try{
+  for(let attempt=0;attempt<2;attempt++){
+   const model=await childModel(value,({message,frame,child})=>{
+    if(message.phase==='bound-go'){
+     assert.equal(message.preIntentResume===null,attempt===0);
+     if(attempt===0){fs.mkdirSync(directory,{mode:0o700});fs.writeFileSync(path.join(directory,'binding.json'),'{}',{mode:0o600});}
+     frame({schema:1,phase:'failure',cause:'public_runtime_temporarily_unavailable',cleanupFailed:false});
+     setImmediate(()=>child.emit('close',1,null));
+    }
+   },controller,true);
+   await assert.rejects(model.task);
+   const proof=JSON.parse(fs.readFileSync(directory+'.owner-publish/'+String(attempt).padStart(3,'0')+'.retired.json'));
+   assert.equal(proof.dispatched,false);assert.equal(proof.retirement,'joined-group-absent-clean');assert.equal(model.sent.some(x=>x.phase==='go'),false);
+   assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+  }
+  fs.writeFileSync(path.join(directory,'publish.intent.json'),'{}',{mode:0o600});
+  await assert.rejects(childModel(value,()=>assert.fail('intent-present case spawned'),controller,true));
+ }finally{value.close();}
+});
+test('unknown child retirement and changed cutoff cannot create pre-intent retry authority',async()=>{
+ for(const kind of ['unknown','dirty','cutoff','no-pid','incomplete-marker']){
+  const value=syntheticCase(),directory=path.join(value.directory,'case');
+  const controller={schema:4,sources:{},case:{case_id:caseId,directory},action:{operation:'publish'}};
+  try{
+   const model=await childModel(value,({message,frame,child})=>{
+    if(message.phase==='bound-go'){
+     if(kind==='unknown')child.groupVisible=true;
+     if(kind==='no-pid')delete child.pid;
+     if(kind==='incomplete-marker')fs.writeFileSync(directory+'.owner-publish/000.retired.json','{',{mode:0o600});
+     frame({schema:1,phase:'failure',cause:'public_runtime_temporarily_unavailable',cleanupFailed:kind==='dirty'});
+     setImmediate(()=>child.emit('close',1,null));
+    }
+   },controller,true);await assert.rejects(model.task);
+   if(kind==='cutoff')value.review.valid_until+=1;
+   else if(kind!=='incomplete-marker')assert.equal(fs.existsSync(directory+'.owner-publish/000.retired.json'),false);
+   await assert.rejects(childModel(value,()=>assert.fail('unqualified retry spawned'),controller,true));
+  }finally{value.close();}
+ }
+});
+
+
+test('actual parent inventory flow never sends financial GO or changes campaign rows',async()=>{
+ for(const bad of [false,true,'stale','future','wall-regression','monotonic-regression','expired','targets-valid','targets-hash','targets-unasked','primary-valid','primary-hash','primary-seed','primary-unasked']){
+  const value=syntheticCase(),before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+  value.review.peer='peer-b';value.review.engine_pid=123;
+  const addresses={LTC:'ltc1'+'q'.repeat(39),WOW:'W'+'a'.repeat(96)},hashes=Object.fromEntries(Object.entries(addresses).map(([coin,address])=>[coin,digest(address)]));
+  const targets=typeof bad==='string'&&bad.startsWith('targets-'),primary=typeof bad==='string'&&bad.startsWith('primary-');
+  if(targets&&bad!=='targets-unasked')value.review.expectedReceiveAddressSha256=hashes;
+  if(primary&&bad!=='primary-unasked')value.review.includeWowPrimary=true;
+  try{
+   const ordinary={schema:4,sources:{},case:{case_id:caseId},action:{operation:'inspect'}};
+   const model=await childModel(value,({message,frame,child,binding})=>{
+    if(message.phase==='bound-go'){
+     const summary={network:'mainnet',network_evidence:'engine_assertion_only'};
+     for(const key of ['num_swapping','num_network_offers','num_sent_offers','num_sent_active_offers','num_recv_bids','num_sent_bids','num_sent_active_bids','num_recv_active_bids','num_available_bids','num_watched_outputs'])summary[key]=0;
+     const wallet=coin=>({coin,balance_native:'0',unconfirmed_native:'0',expected_seed:bad!=='primary-seed'||coin!=='WOW',blocks:1,wallet_blocks:coin==='WOW'?1:null,deposit_address_sha256:targets?hashes[coin]:null,evidence:'Peer assertions only; not custody, inclusion, independent chain confirmation or spend authority.'});
+     if(bad==='wall-regression')binding.inventoryClock.lastWall=Date.now()+1000;
+     if(bad==='monotonic-regression')binding.inventoryClock.lastMono=Number.MAX_SAFE_INTEGER;
+     if(bad==='expired')binding.inventoryClock.monotonicDeadline=0;
+     frame(bad===true?{schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:'8'.repeat(64)}:{schema:1,phase:'inventory',case32:binding.reviewDigest,reviewSha256:binding.reviewDigest,peer:'peer-b',enginePid:123,observedAt:bad==='stale'?1:Math.floor(Date.now()/1000)+(bad==='future'?60:0),summary,networks:{enabled:true,active:true,key_pending_restart:false,restart_required:false,relays_receiving:1,relays:[{url:'ws://127.0.0.1:1234',connected:true,receiving:true}]},wallets:{LTC:wallet('LTC'),WOW:wallet('WOW')},financialAuthority:false,settlementConfirmation:'unknown',custodyVerified:false,...(targets?{receiveTargets:Object.fromEntries(Object.entries(addresses).map(([coin,address])=>[coin,{coin,network:'mainnet',address,addressSha256:bad==='targets-hash'?'7'.repeat(64):hashes[coin]}]))}:{}),...(primary?{wowPrimary:{coin:'WOW',network:'mainnet',address:'W'+'b'.repeat(96),addressSha256:bad==='primary-hash'?'7'.repeat(64):digest('W'+'b'.repeat(96))}}:{})});
+     if(!bad||bad==='targets-valid'||bad==='primary-valid')setImmediate(()=>child.stop());
+    }
+   },ordinary,false,true);
+   if(bad&&bad!=='targets-valid'&&bad!=='primary-valid')await assert.rejects(model.task);else{const v=await model.task;assert.equal(v.financialAuthority,false);assert.equal(v.custodyVerified,false);assert.equal(v.settlementConfirmation,'unknown');assert.equal(Object.hasOwn(v,'stockAcknowledgementOnly'),false);assert.equal(Object.hasOwn(v,'receiveTargets'),bad==='targets-valid');if(bad==='targets-valid')assert.equal(model.sent[0].receiveTargets,'existing-ltc-wow-mainnet');assert.equal(Object.hasOwn(v,'wowPrimary'),bad==='primary-valid');if(bad==='primary-valid')assert.equal(model.sent[0].wowPrimaryTarget,'existing-wow-mainnet-primary-v1');}
+   assert.equal(model.sent.some(v=>v.phase==='go'),false);assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+  }finally{value.close();}
+ }
+});
+
+
+
+test('actual parent joins read-only credit without a financial GO or changed campaign rows',async()=>{
+ for(const bad of [false,true]){
+  const value=syntheticCase(),before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+  const h=n=>String(n).repeat(64),id=n=>String(n).repeat(56),candidate={case32:h(7),offerId28:id(5),bidId28:id(6),wowAtoms:'1000',maxSweepFeeAtoms:'10',native:{session32:h(4)}};
+  value.review.candidate=candidate;const selected={mainAddressSha256:h(1)};
+  const ordinary={schema:4,sources:{},case:{case_id:caseId},action:{operation:'inspect'}};
+  try{
+   const model=await childModel(value,({message,frame,child,binding})=>{if(message.phase==='bound-go'){
+    assert.equal(message.creditNodeSha256,'8'.repeat(64));assert.equal(message.creditSelectionSha256,'9'.repeat(64));
+    const receipt={schema:1,kind:'stock-leader-wow-recipient-comparison',case32:candidate.case32,offerId28:candidate.offerId28,bidId28:candidate.bidId28,session32:candidate.native.session32,recipientAddressSha256:selected.mainAddressSha256,financialAuthority:false,chainworkVerified:false,nonOwnedOutputAmountsVerified:false,stockOwnerVerified:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:bad,recipientOwnershipVerified:true,ownedAmountCommitmentsVerified:true,wireDigestMatched:true,canonicalTransactionHashVerified:true,daemonWireDigestMatched:true,stockGraphDataMatched:true,transaction32:h(1),wireDigest32:h(2),tipHash32:h(3),chainTrust:'selected-backend-daemon',confirmations:10,inclusionHeight:100,tipHeight:109,unownedOutputCount:1,outputs:[{index:0,publicKey32:h(8),amountAtoms:'995'}],principalAtoms:'1000',receivedAtoms:'995',feeAtoms:'5'};
+    frame({schema:1,phase:'credit',case32:binding.reviewDigest,reviewSha256:binding.reviewDigest,receipt});if(!bad)setImmediate(()=>child.stop());
+   }},ordinary,false,true,selected);
+   if(bad)await assert.rejects(model.task);else{const result=await model.task;assert.equal(result.settlementVerified,false);assert.equal(result.nativeCausalityVerified,false);}
+   assert.equal(model.sent.some(v=>v.phase==='go'),false);assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+  }finally{value.close();}
+ }
+});
+
+test('expired inventory source refuses before parsing or reading a runtime envelope',async()=>{
+ const vm=await import('node:vm'),sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
+ const source=fs.readFileSync(sourcePath,'utf8').replace('const PUBLIC_INVENTORY_ADMISSION = null;','const PUBLIC_INVENTORY_ADMISSION = {notAfter:1};');
+ let fileTouched=false;const context=vm.createContext({process:{argv:[]},URL});
+ const module=new vm.SourceTextModule(source,{context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+ await module.link(async name=>{const values=name==='node:fs'?{default:new Proxy({}, {get(){fileTouched=true;throw Error('file access before source admission');}})}:await import(name.startsWith('.')?new URL(name,sourcePath).href:name);
+  return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});
+ await module.evaluate();await assert.rejects(module.namespace.main([]),error=>module.namespace.stockOperatorCause(error)==='inventory-source-window-expired');assert.equal(fileTouched,false);
 });

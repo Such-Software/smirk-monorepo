@@ -39,7 +39,7 @@ async function fixture(available=true){
  render(h(Entry,{backendReady:ready.promise}),root as unknown as Element);await flush();
  return {root,calls,ready,restore,link:parts.Link,route:parts.route,occupied(){occupied=true;},failCoreCleanup(){coreCleanupFailed=true;},hold(){holding=deferred();return holding;},holdClose(){closing=deferred();return closing;},async open(){click(byTestId(root,'synthetic-open')!);await flush();},
   async cancel(){click(byTestId(root,'synthetic-cancel')!);await flush();},
-  select(){click(byTestId(root,'portable-recovery-select-backend')!);},password(){(byTestId(root,'portable-recovery-password') as unknown as HTMLInputElement).value='synthetic-password';},
+  select(){click(byTestId(root,'portable-recovery-select-backend')!);},forceSelect(){const button=byTestId(root,'portable-recovery-select-backend')!;const event={type:'click',target:button,currentTarget:button,defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){}};for(const handler of button.listeners.get('click')??[])handler.call(button,event);},password(){(byTestId(root,'portable-recovery-password') as unknown as HTMLInputElement).value='synthetic-password';},
   cleanup(){render(null,root as unknown as Element);restore();}};
 }
 test('entry and return links force a document navigation through the owned query route',async()=>{
@@ -57,7 +57,7 @@ test('early recovery entry has no backend request or Core call before explicit s
  f.select();await flush();f.password();await f.open();assert.deepEqual(f.calls,['select','open-fresh-import']);f.cleanup();
 });
 test('source-closed entry refuses before file, password, and Core',async()=>{
- const closed=await fixture(false);closed.ready.resolve();await flush();await flush();closed.select();closed.password();await closed.open();assert.deepEqual(closed.calls,[]);closed.cleanup();
+ const closed=await fixture(false);closed.ready.resolve();await flush();await flush();closed.forceSelect();closed.password();await closed.open();assert.deepEqual(closed.calls,[]);closed.cleanup();
 });
 test('occupied profile is reported without an ordinary wallet session',async()=>{
  const occupied=await fixture();await occupied.open();occupied.ready.resolve();await flush();await flush();occupied.select();await flush();occupied.password();occupied.occupied();await occupied.open();

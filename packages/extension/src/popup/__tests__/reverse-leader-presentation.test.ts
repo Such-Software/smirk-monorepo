@@ -30,6 +30,8 @@ async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owne
   #closing=false;#maker;#firstCaseOwner;#reverseLeaderOwner;#settlement;#backupFile={phase:'not-prepared',platform:'browser'};#scopeKey='scope';#revision=1;#busy=true;#foregroundJobs=0;#backend={url:'http://127.0.0.1'};#style='namespaced';
   #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;
   constructor(handle,kind,owner){this.#settlement=handle;if(kind==='forward')this.#maker={view:()=>({phase:'active'})};if(kind==='reverse')this.#reverseLeaderOwner=owner;}
+  // Public follower claim ownership is outside this modeled settlement view.
+  #canPublicFollowerClaim(){return false}
   #check(){} #firstTerms(){return null} #firstPresentation(){throw Error('unexpected first case')} #readBackupFile(){} #availability(){return {state:'ready'}} #firstAvailability(){return {state:'ready'}} #reverseReady(){return 'unavailable'} #reverseCurrent(){return 'unavailable'} #captureCase(){return null} #takerAvailability(){return 'unavailable'}
   ${methods}
  }`;

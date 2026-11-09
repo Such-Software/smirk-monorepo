@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""One reviewed LTC-for-WOW stock taker, default offline check.
+"""One reviewed stock taker with explicit schema-4 direction, default offline check.
 
-No service, wallet maintenance, native custody, retry or generic RPC interface.
+No service control, address generation, native custody, retry or generic RPC interface.
+Stock wallet GETs can perform their ordinary internal cache maintenance.
 The original maker/archive source stays pinned. Acknowledgement is not receipt
 by the maker, acceptance, chain confirmation or reconciled settlement.
 """
@@ -29,7 +30,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
+MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -52,11 +53,16 @@ PEERS = ('peer-a', 'peer-b')
 PUBLIC_CAUSES = {'stock_taker_slot_already_exists', 'stock_post_deadline', 'invalid_public_arguments','mv3_fixed_budget_operator_required'}
 _HISTORY = None
 _MV3_MODULE = None
+_PUBLIC_RETIREMENT = None
+_PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
 MAKER_CAUSES = {node.value for node in ast.walk(ast.parse(_source))
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and m.re.fullmatch(r'[a-z][a-z0-9_]{1,127}', node.value)}
+# Exact chain-named source guards, never an arbitrary upstream prefix.
+MAKER_CAUSES.update(prefix + coin for prefix in ('public_case_exposure_exceeded_', 'public_wallet_exposure_exceeded_', 'requested_fee_rate_exceeds_reviewed_ceiling_') for coin in ('ltc', 'wow'))
+MAKER_CAUSES.update('reviewed_dependency_changed_' + name for name in ('observer', 'helper', 'stock_plan'))
 
 
 def need(value, code):
@@ -65,6 +71,9 @@ def need(value, code):
 
 
 def public_cause(error, history=None):
+    if _PUBLIC_RETIREMENT is not None and type(error) is _PUBLIC_RETIREMENT.Refusal:
+        code=error.args[0] if len(error.args)==1 else None
+        return code if type(code) is str and code in _PUBLIC_RETIREMENT_CAUSES else "unsigned_retirement_guard_refused"
     if _MV3_MODULE is not None:
         public_owner=_MV3_MODULE._MV3_PUBLIC_OWNER
         if type(error)is _MV3_MODULE.Refusal or public_owner is not None and (type(error)is public_owner.Refusal or any(type(error)is kind for kind,_ in public_owner.SUPPORT_CAUSES)):
@@ -518,13 +527,14 @@ class TakeJournal(m.Journal):
         self.uncertain = False
 
 
-def post_bid(owner, authorization, deadline, body, current):
+def post_bid(owner, authorization, deadline, body, current, direction='LtcForWow'):
     """Fixed new-bid POST only. Frozen maker transport continues owning GETs."""
     m.exact(body, ('offer_id', 'addr_from', 'amount_from', 'amount_to', 'valid_for_seconds'))
     need(isinstance(body['offer_id'], str) and m.ID.fullmatch(body['offer_id']) and body['offer_id'] != '0' * 56, 'canonical_offer_id_required')
     need(isinstance(body['addr_from'], str) and m.re.fullmatch(r'[A-Za-z0-9]{26,128}', body['addr_from']), 'fixed_local_messaging_address_required')
-    m.integer(m.atoms(body['amount_from'], 8), 1, 2**63 - 1)
-    m.integer(m.atoms(body['amount_to'], 11), 1, 2**63 - 1)
+    need(direction in ('LtcForWow', 'WowForLtc'), 'fixed_post_direction_required')
+    m.integer(m.atoms(body['amount_from'], 11 if direction == 'WowForLtc' else 8), 1, 2**63 - 1)
+    m.integer(m.atoms(body['amount_to'], 8 if direction == 'WowForLtc' else 11), 1, 2**63 - 1)
     m.integer(body['valid_for_seconds'], 600, 86400)
     deadline.check()
     current()
@@ -753,7 +763,9 @@ class OwnedStockRetirement(Exception):
 
 class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
-    def __init__(self, review_path, review_digest, case32):
+    def __init__(self, review_path, review_digest, case32, operation=None):
+        need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
+        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.wow_primary_target=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -800,19 +812,37 @@ class OwnedStockChannel:
             need(len(self.buffer)<=4096, 'owned_parent_frame_bound')
         raw,self.buffer=self.buffer.split(b'\n',1);need(not self.buffer, 'owned_parent_overlap')
         value=m.decode(raw);keys=('schema','phase','case32','reviewSha256')+(('intentDigest32',)if intent_digest is not None else ())
+        if phase=='bound-go' and self.operation is not None and 'preIntentResume' in value:
+            keys+=('preIntentResume',)
+            resume=value['preIntentResume'];need(resume is None or isinstance(resume,str) and m.HEX.fullmatch(resume), 'owned_pre_intent_resume_shape')
+            self.pre_intent_resume=resume
+        if phase=='bound-go' and self.operation is not None:
+            keys+=('stockPlanSha256',)
+            digest=value.get('stockPlanSha256');need(isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_parent_plan_required')
+            self.stock_plan_sha256=digest
+        if phase=='bound-go' and 'receiveTargets' in value:
+            keys+=('receiveTargets',);need(self.operation=='inspect' and value['receiveTargets']=='existing-ltc-wow-mainnet', 'owned_receive_target_disclosure_required');self.receive_targets=True
+        if phase=='bound-go' and 'wowPrimaryTarget' in value:
+            keys+=('wowPrimaryTarget',);need(self.operation=='inspect' and value['wowPrimaryTarget']=='existing-wow-mainnet-primary-v1', 'owned_wow_primary_disclosure_required');self.wow_primary_target=True
+        if phase=='bound-go' and 'creditNodeSha256' in value:
+            keys+=('creditNodeSha256',);digest=value['creditNodeSha256']
+            need(self.operation=='inspect' and isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_credit_node_required');self.credit_node_sha256=digest
+        if phase=='bound-go' and 'creditSelectionSha256' in value:
+            keys+=('creditSelectionSha256',);digest=value['creditSelectionSha256']
+            need(self.operation=='inspect' and isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_credit_selection_required');self.credit_selection_sha256=digest
         m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
         if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
 
-    def before_post(self,journal):
-        need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
-        raw=m.read_bytes(journal.path/'take.intent.json');digest=m.sha(raw)
-        need(journal.take_intent_digest==digest, 'owned_durable_intent_changed')
-        self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest})
+    def before_post(self,journal,custody_digest=None):
+        need(self.operation!='inspect', 'inventory_cannot_dispatch');need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
+        raw=m.read_bytes(journal.path/((self.operation or 'take')+'.intent.json'),private=True);digest=m.sha(raw)
+        if self.operation is None or self.operation=='take':need(journal.take_intent_digest==digest, 'owned_durable_intent_changed')
+        self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest} | ({'custodyDigest32':custody_digest} if custody_digest is not None else {}))
         self.receive('go',digest);self.check()
 
     def complete(self,result):
         need(self.phase=='spent', 'owned_dispatch_not_started');self.check();self.phase='completed'
-        self.send({'schema':1,'phase':'result','offerId28':result['offer_id'],'bidId28':result['bid_id']})
+        self.send({'schema':1,'phase':'result','offerId28':result['offer_id'],'bidId28':result.get('bid_id')} | ({'operation':self.operation} if self.operation is not None else {}))
 
     def close(self):
         self.phase='closed';failures=[]
@@ -826,7 +856,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
@@ -838,6 +868,9 @@ def run_owned_mv3_child(argv):
     need(_MV3_PARENT_CHANNEL is None and sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'fixed_owned_child_only')
     path=m.absolute(argv[1]);raw=m.read_bytes(path);need(m.sha(raw)==argv[3], 'fixed_owned_review_changed')
     review=m.decode(raw);need(m.canonical(review)==raw, 'canonical_review_required')
+    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-credit':return run_owned_public_credit(path,argv[3],review)
+    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-inventory':return run_owned_public_inventory(path,argv[3],review)
+    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-operation':return run_owned_public_child(path,argv[3],review)
     context=mv3_take_context(review,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
     channel=OwnedStockChannel(path,argv[3],context['case']['case32']);_MV3_PARENT_CHANNEL=channel
     journal=None;caught=False;primary=None;cleanup=[];result=None
@@ -851,6 +884,320 @@ def run_owned_mv3_child(argv):
         except BaseException as error:cleanup.append(error)
     # Publish the first bounded cause while fd3 is still owned. Last-channel close
     # faults remain separate and use the fixed cleanup exit status at the parent.
+    if caught or cleanup:
+        try:channel.send(owned_child_failure_frame(caught,primary,cleanup))
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
+
+
+# Exact pure public-address codecs from the already reviewed BasicSwap PIN.
+# No module imports wallet interfaces, configuration, RPC clients or credential code.
+PUBLIC_RECEIVE_CODECS = (
+    ('wowparams','basicswap/interface/wow/chainparams.py','bb443361e15d249d8a691d1f8512ae1f6e691bb00bd191f79db4461791b2a63c'),
+    ('segwit','basicswap/contrib/segwit_addr.py','3caeb313dcf911c9cacf275b7d68f0ffe6b798453415ded8e61b1b1e13161b5b'),
+    ('base58','basicswap/contrib/MoneroPy/base58.py','9357a3c048efb74e604f47d68ab1411d1b16cf83d7b648d77c1bb18e3cdc18b7'),
+    ('keccak','basicswap/contrib/Keccak.py','bfe9ab7e36ab3bfc4d3e5753c16db6db620865387bedcaedf8a9563b54ef773d'),
+)
+
+def public_receive_decoders(plan):
+    need(plan['network']=='mainnet', 'receive_target_mainnet_required')
+    root=m.absolute(plan['reference']);result={}
+    for name,relative,digest in PUBLIC_RECEIVE_CODECS:
+        path=root/relative;raw=m.read_bytes(path,maximum=65536)
+        need(m.sha(raw)==digest, 'receive_target_codec_source_changed')
+        spec=importlib.util.spec_from_file_location('reviewed_receive_'+name,path)
+        module=importlib.util.module_from_spec(spec);exec(compile(raw,str(path),'exec'),module.__dict__);result[name]=module
+    return result
+
+
+def public_receive_targets(wallets,expected,codecs):
+    """Existing public receive addresses only, never creation or spending authority."""
+    m.exact(expected,('LTC','WOW'));result={}
+    for coin in ('LTC','WOW'):
+        raw=wallets[coin];address=raw.get('deposit_address')
+        need(raw.get('expected_seed') is True and type(address)is str and address.isascii()
+             and len(address)==(43 if coin=='LTC' else 97), 'receive_target_address_shape')
+        digest=m.sha(address.encode('ascii'))
+        need(type(expected[coin])is str and m.HEX.fullmatch(expected[coin]) and expected[coin]!='0'*64 and digest==expected[coin], 'receive_target_observed_hash_changed')
+        try:
+            if coin=='LTC':
+                version,payload=codecs['segwit'].decode('ltc',address)
+                need(version==0 and payload is not None and len(payload)==20
+                     and codecs['segwit'].encode('ltc',version,payload)==address, 'receive_target_ltc_checksum_or_network')
+            else:
+                decoded=bytes.fromhex(codecs['base58'].decode(address))
+                # Exact pinned stock mainnet standard and subaddress prefixes.
+                # Test networks share these values; the owner/plan and mainnet
+                # summary establish chain scope, not the prefix alone.
+                params=codecs['wowparams'].params['mainnet']
+                prefixes=tuple(bytes(((params[key]&0x7f)|0x80,params[key]>>7))
+                               for key in ('address_prefix','subaddress_prefix'))
+                need(len(decoded)==70, 'receive_target_wow_decoded_length')
+                need(decoded[:2] in prefixes, 'receive_target_wow_prefix')
+                need(codecs['base58'].encode(decoded.hex())==address, 'receive_target_wow_roundtrip')
+                body=decoded[:-4];checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+                need(decoded[-4:]==checksum, 'receive_target_wow_checksum')
+        except Refusal:raise
+        except BaseException:raise Refusal('receive_target_checksum_or_encoding_invalid') from None
+        result[coin]={'coin':coin,'network':'mainnet','address':address,'addressSha256':digest}
+    return result
+
+
+def public_wow_primary_target(wallet,codecs):
+    """Existing public primary only, with exact standard mainnet encoding."""
+    address=wallet.get('main_address') if type(wallet)is dict else None
+    need(type(wallet)is dict and wallet.get('expected_seed') is True and type(address)is str and address.isascii() and len(address)==97, 'wow_primary_address_unknown')
+    try:
+        decoded=bytes.fromhex(codecs['base58'].decode(address));params=codecs['wowparams'].params['mainnet'];prefix=params['address_prefix']
+        need(len(decoded)==70 and decoded[:2]==bytes(((prefix&0x7f)|0x80,prefix>>7)), 'wow_primary_standard_address_required')
+        need(codecs['base58'].encode(decoded.hex())==address, 'wow_primary_address_encoding_unknown')
+        body=decoded[:-4];checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+        need(decoded[-4:]==checksum, 'wow_primary_address_checksum_unknown')
+    except Refusal:raise
+    except BaseException:raise Refusal('wow_primary_address_encoding_unknown') from None
+    return {'coin':'WOW','network':'mainnet','address':address,'addressSha256':m.sha(address.encode('ascii'))}
+
+
+class PublicInventoryScope:
+    """Read-only currentness. No journal, reservation or signing method."""
+    def __init__(self,channel,refs,deadline):self.channel,self.refs,self.deadline=channel,refs,deadline
+    def check(self):
+        self.channel.check();self.deadline.check()
+        for ref in self.refs:
+            need(m.sha(m.read_bytes(m.absolute(ref['path']),private=True))==ref['sha256'], 'owned_inventory_input_changed')
+
+
+# A separate reviewed source selection is required before a read-only credit
+# child can load its private-view verifier. This cannot enable financial actions.
+STOCK_CREDIT_OWNER_SOURCE_SHA = None
+
+def run_owned_public_credit(path,digest,plan):
+    global _MV3_PARENT_CHANNEL
+    need(STOCK_CREDIT_OWNER_SOURCE_SHA is not None, 'stock_credit_owner_source_closed')
+    need(type(STOCK_CREDIT_OWNER_SOURCE_SHA)is str and m.HEX.fullmatch(STOCK_CREDIT_OWNER_SOURCE_SHA) and STOCK_CREDIT_OWNER_SOURCE_SHA!='0'*64, 'stock_credit_owner_source_unknown')
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until','candidate','evidence'))
+    need(plan['schema']==3 and plan['kind']=='ordinary-stock-credit' and plan['peer']=='peer-b', 'owned_credit_plan_required')
+    m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
+    m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
+    review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    m.check_sources(review,Path(__file__))
+    source=Path(__file__).resolve().with_name('inspect-basicswap-stock-wow-recipient.py')
+    raw=m.read_bytes(source,private=False,maximum=256*1024);need(m.sha(raw)==STOCK_CREDIT_OWNER_SOURCE_SHA, 'stock_credit_owner_source_changed')
+    spec=importlib.util.spec_from_file_location('owned_stock_credit',source);credit=importlib.util.module_from_spec(spec)
+    exec(compile(raw,str(source),'exec'),credit.__dict__)
+    channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
+    caught=False;primary=None;cleanup=[];result=None
+    try:
+        need(not channel.receive_targets and not channel.wow_primary_target and channel.credit_node_sha256 is not None and channel.credit_selection_sha256 is not None,'stock_credit_owned_parent_required')
+        scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
+        result=credit.observe_owned_stock_credit(review,scope,plan['candidate'])
+        need(channel.phase=='ready','stock_credit_channel_changed');scope.check()
+        channel.send({'schema':1,'phase':'credit','case32':digest,'reviewSha256':digest,'receipt':result});channel.phase='completed'
+    except BaseException as error:caught=True;primary=error
+    if caught:
+        try:
+            frame=owned_child_failure_frame(True,primary,[])
+            known={n.value for n in ast.walk(ast.parse(raw)) if isinstance(n,ast.Constant) and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)} | credit.SAFE_WALLET_CAUSES
+            code=primary.args[0] if len(primary.args)==1 else None
+            if (type(primary) is ValueError or type(primary) is credit._CREDIT_REFUSAL) and type(code)is str and code in known:frame['cause']=code
+            channel.send(frame)
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
+
+
+def run_owned_public_inventory(path,digest,plan):
+    global _MV3_PARENT_CHANNEL
+    targets='expectedReceiveAddressSha256' in plan;primary_requested='includeWowPrimary' in plan
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until')+(('expectedReceiveAddressSha256',) if targets else ())+(('includeWowPrimary',) if primary_requested else ()))
+    if primary_requested:need(plan['includeWowPrimary'] is True,'owned_wow_primary_disclosure_required')
+    if targets:
+        m.exact(plan['expectedReceiveAddressSha256'],('LTC','WOW'))
+        need(all(type(v)is str and m.HEX.fullmatch(v) and v!='0'*64 for v in plan['expectedReceiveAddressSha256'].values()), 'owned_receive_target_hashes_required')
+    need(plan['schema']==3 and plan['kind']=='ordinary-stock-inventory' and plan['peer'] in ('peer-a','peer-b'), 'owned_inventory_plan_required')
+    m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
+    m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
+    review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    m.check_sources(review,Path(__file__))
+    channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
+    caught=False;primary=None;cleanup=[];result=None
+    try:
+        need(channel.receive_targets==targets and channel.wow_primary_target==primary_requested, 'owned_receive_target_source_binding')
+        scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
+        owner,request,observer=m._prepare_runtime(review,scope,Path(__file__),inventory=True)
+        scope.check();before=(copy.deepcopy(owner.engine),copy.deepcopy(owner.supervisor))
+        stock_plan=m.decode(m.read_bytes(m.absolute(plan['sources']['stock_plan_path']),private=True))
+        decoders=public_receive_decoders(stock_plan) if targets or primary_requested else None
+        summary=observer.project_summary(request('GET','/json'))
+        networks=observer.project_networks(request('GET','/json/networks'),stock_plan['relays'])
+        raw_wallets={coin:request('GET','/json/wallets/'+coin) for coin in ('LTC','WOW')}
+        wallets={coin:observer.project_wallet(raw_wallets[coin],coin) for coin in ('LTC','WOW')}
+        receive_targets=public_receive_targets(raw_wallets,plan['expectedReceiveAddressSha256'],decoders) if targets else None
+        wow_primary=public_wow_primary_target(raw_wallets['WOW'],decoders) if primary_requested else None
+        owner.check();scope.check();need((owner.engine,owner.supervisor)==before, 'owned_inventory_lifetime_changed')
+        result={'schema':1,'phase':'inventory','case32':digest,'reviewSha256':digest,'peer':plan['peer'],'enginePid':owner.engine['pid'],
+                'observedAt':int(time.time()),'summary':summary,'networks':networks,'wallets':wallets,
+                'financialAuthority':False,'settlementConfirmation':'unknown','custodyVerified':False}
+        if targets:result['receiveTargets']=receive_targets
+        if primary_requested:result['wowPrimary']=wow_primary
+        need(channel.phase=='ready', 'inventory_phase_changed');channel.send(result);channel.phase='completed'
+    except BaseException as error:caught=True;primary=error
+    if caught:
+        try:channel.send(owned_child_failure_frame(True,primary,[]))
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
+
+
+def public_custody_support(plan):
+    global _PUBLIC_RETIREMENT, _PUBLIC_RETIREMENT_CAUSES
+    value = plan.get('retired')
+    if value is None:
+        return None
+    m.exact(value, ('source', 'prior'))
+    m.exact(value['source'], ('path', 'sha256'))
+    path = Path(__file__).resolve().with_name('retire-basicswap-unstarted-case.py')
+    source=m.read_bytes(path,maximum=128*1024)
+    need(value['source']['path'] == str(path) and m.sha(source) == value['source']['sha256'], 'fixed_unsigned_retirement_source_required')
+    need(isinstance(value['prior'], list) and len(value['prior']) <= 8, 'bounded_unsigned_prior_cases_required')
+    spec=importlib.util.spec_from_file_location('ordinary_owned_unsigned_retirement',path)
+    module=importlib.util.module_from_spec(spec)
+    exec(compile(source,str(path),'exec'),module.__dict__)
+    module._public_support()
+    _PUBLIC_RETIREMENT=module
+    _PUBLIC_RETIREMENT_CAUSES={n.value for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Constant) and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+    return module
+
+
+def public_owned_context(plan):
+    m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()))
+    need(plan['schema']==3 and plan['kind']=='ordinary-stock-operation', 'owned_public_plan_required')
+    ref=plan['controller'];m.exact(ref,('path','sha256'));raw=m.read_bytes(m.absolute(ref['path']),private=True)
+    need(m.sha(raw)==ref['sha256'], 'owned_public_review_changed');review=m.decode(raw)
+    need(m.canonical(review)==raw, 'canonical_review_required')
+    side=review.get('case',{}).get('stock_side');review=m.validate_public_case(review,side)
+    need(review['case']['valid_until']==plan['valid_until'], 'owned_public_deadline_changed')
+    need((review['case']['direction'],side) in (('LtcForWow','Maker'),('WowForLtc','Maker'),('WowForLtc','Taker')), 'owned_public_cell_required')
+    operation=review['action']['operation']
+    if operation=='publish':need(plan['nativeFacts'] is None, 'publication_precedes_native_case')
+    else:
+        facts=plan['nativeFacts'];m.exact(facts,('path','sha256'))
+        need(m.sha(m.read_bytes(m.absolute(facts['path']),private=True))==facts['sha256'], 'owned_native_facts_changed')
+    m.check_sources(review,Path(__file__) if side=='Taker' else None)
+    need(m.sha(m.read_bytes(MAKER_PATH))==MAKER_SHA, 'fixed_maker_support_changed')
+    public_custody_support(plan)
+    return review
+
+
+class PublicOwnedJournal:
+    """Parent liveness and exact public inputs rechecked by the existing journal's writes and auth."""
+    def check(self):
+        self.channel.check()
+        for ref in self.public_refs:
+            need(m.sha(m.read_bytes(m.absolute(ref['path']),private=True))==ref['sha256'], 'owned_public_input_changed')
+        return super().check()
+
+
+class PublicMakerJournal(PublicOwnedJournal,m.Journal):
+    def __init__(self,review,channel,refs):
+        self.channel,self.public_refs=channel,refs
+        super().__init__(review)
+
+
+class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
+    def __init__(self,review,digest,home,channel,refs):
+        self.channel,self.public_refs=channel,refs
+        target=home/'Library'/'Application Support'/('Smirk-stock-taker-'+review['case']['case_id'])
+        if getattr(channel,'pre_intent_resume',None) is None or not target.exists():
+            super().__init__(review['case']['case_id'],digest,home)
+            return
+        # Only the authenticated parent channel can select this exact pre-intent reopen.
+        channel.check();m.no_links(target);info=target.lstat()
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700, 'private_stock_taker_parent_required')
+        self.path=target;self.identity=(info.st_dev,info.st_ino);self.leased=False;self.uncertain=False
+        self.fd=os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            self.binding={'schema':1,'case_id':review['case']['case_id'],'review_sha256':digest}
+            need(set(os.listdir(self.fd)) <= {'binding.json','runtime-owner.json'} and self.read('binding.json')==self.binding, 'public_take_pre_intent_resume_required')
+            self.lease_identity=self.write('author.lease',{'pid':os.getpid()});self.leased=True;self.check()
+        except BaseException:
+            os.close(self.fd);self.fd=None;raise
+
+
+def run_owned_public_child(path,digest,plan):
+    global _MV3_PARENT_CHANNEL
+    review=public_owned_context(plan);case=review['case'];operation=review['action']['operation']
+    channel=OwnedStockChannel(path,digest,case['case_id'],operation);_MV3_PARENT_CHANNEL=channel
+    journal=None;caught=False;primary=None;cleanup=[];result=None
+    try:
+        custody=public_custody_support(plan)
+        refs=[{'path':str(path),'sha256':digest},plan['controller']]+([] if plan['nativeFacts'] is None else [plan['nativeFacts']])
+        if case['stock_side']=='Maker':journal=PublicMakerJournal(review,channel,refs)
+        else:journal=PublicTakeJournal(review,digest,Path(pwd.getpwuid(os.getuid()).pw_dir),channel,refs)
+        owner,request,ready,deadline,authorization,project,relays=m._prepare_runtime(review,journal,Path(__file__) if case['stock_side']=='Taker' else None)
+        retained=[];current_bid=None;original_request=request;runtime=None
+        if custody is not None:
+            stock_plan=m.decode(m.read_bytes(m.absolute(review['sources']['stock_plan_path']),private=True))
+            runtime=custody.public_runtime_owner(owner,review,stock_plan)
+            if journal.exists('runtime-owner.json'):
+                need(journal.read('runtime-owner.json')==runtime, 'retained_runtime_owner_changed')
+            else:journal.write('runtime-owner.json',runtime)
+            journal.public_refs.append({'path':str(journal.path/'runtime-owner.json'),'sha256':m.sha(m.canonical(runtime))})
+        def unsigned_check():
+            if custody is None or not plan['retired']['prior']:return None
+            need(custody.public_runtime_owner(owner,review,stock_plan)==runtime, 'current_runtime_owner_changed')
+            retained=custody.public_unsigned_inputs(plan['retired']['prior'],review,Path(pwd.getpwuid(os.getuid()).pw_dir))
+            facts=custody.public_unsigned_database(Path(owner.profile),retained,review,owner,current_bid)
+            return facts
+        def checked_request(method,endpoint,body=None):
+            value=original_request(method,endpoint) if body is None else original_request(method,endpoint,body)
+            if method=='GET' and endpoint=='/json' and custody is not None and plan['retired']['prior']:
+                unsigned_check()
+                need(isinstance(value,dict) and type(value.get('num_sent_offers')) is int and value['num_sent_offers']>=len(plan['retired']['prior']), 'retained_offer_summary_unknown')
+                value=dict(value);value['num_sent_offers']-=len(plan['retired']['prior'])
+            return value
+        request=checked_request
+        def before_post():
+            facts=unsigned_check();proof_digest=None
+            if facts is not None:
+                proof={'schema':1,'kind':'ordinary-stock-unsigned-custody','case_id':case['case_id'],'operation':operation,
+                       'retained_sha256':m.sha(m.canonical(plan['retired'])),'runtime_sha256':m.sha(m.canonical(runtime)),
+                       **facts,'financial_authority':False,'reservations_released':False}
+                journal.write(operation+'.custody.json',proof)
+                proof_digest=m.sha(m.read_bytes(journal.path/(operation+'.custody.json'),private=True))
+                journal.public_refs.append({'path':str(journal.path/(operation+'.custody.json')),'sha256':proof_digest})
+            channel.before_post(journal,proof_digest) if proof_digest is not None else channel.before_post(journal)
+        # Exact network selection is public plan evidence, independently rechecked by the parent.
+        if plan['nativeFacts'] is not None:
+            facts=m.decode(m.read_bytes(m.absolute(plan['nativeFacts']['path']),private=True))
+            need(mv3_relay_urls_match(relays,facts['relayUrls']), 'owned_public_relays_changed')
+        if case['stock_side']=='Maker':
+            if custody is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
+            def guarded_request(method,endpoint,body=None):
+                if method=='POST':before_post()
+                return request(method,endpoint,body)
+            result=m.execute_action(review,digest,journal,guarded_request,ready,deadline)
+        else:
+            def post(body):
+                nonlocal current_bid
+                before_post()
+                value=post_bid(owner,authorization,deadline,body,journal.check,case['direction'])
+                if isinstance(value,dict) and isinstance(value.get('bid_id'),str) and m.ID.fullmatch(value['bid_id']):current_bid=value['bid_id']
+                return value
+            ready=lambda stage:public_taker_readiness(case,stage,request,project,relays)
+            result=execute_public_take(review,journal,request,post,ready,deadline)
+        channel.complete(result)
+    except BaseException as error:caught=True;primary=error
+    if journal is not None:
+        try:journal.close()
+        except BaseException as error:cleanup.append(error)
     if caught or cleanup:
         try:channel.send(owned_child_failure_frame(caught,primary,cleanup))
         except BaseException as error:cleanup.append(error)
@@ -996,6 +1343,81 @@ def execute_mv3_once(context,journal,request,post,ready,deadline):
     return {'operation':'take','offer_id':body['offer_id'],'bid_id':bid_id,'stock_acknowledgement_only':True,'maker_receipt_verified':False,'settlement_verified':False,'financial_authority':False}
 
 
+def public_taker_readiness(case, stage, request, project_networks, relays, retained_checked=False):
+    need(not retained_checked and stage in ('new_offer', 'new_sent_bid'), 'fresh_public_taker_case_required')
+    summary = request('GET', '/json')
+    need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
+    version = request('GET', '/json/updatestatus')
+    need(isinstance(version, dict) and version.get('current_version') == '0.19.0', 'stock_version_unknown')
+    sent = int(stage == 'new_sent_bid')
+    expected = {'num_network_offers': 1, 'num_sent_offers': 0, 'num_sent_active_offers': 0,
+                'num_sent_bids': sent, 'num_sent_active_bids': sent, 'num_recv_bids': 0,
+                'num_recv_active_bids': 0, 'num_available_bids': 0, 'num_swapping': 0, 'num_watched_outputs': 0}
+    need(all(type(summary.get(key)) is int and summary[key] == count for key, count in expected.items()), 'fresh_public_taker_history_or_work_changed')
+    m.check_network_wallets(case, request, project_networks, relays)
+
+
+def public_bid_body(case, offer_id, ttl):
+    source, target, _, _, _, _, source_places, target_places, _ = m.public_mapping(case)
+    return {'offer_id': offer_id, 'addr_from': case['local_messaging_address'],
+            'amount_from': m.decimal(case[source + '_atoms'], source_places),
+            'amount_to': m.decimal(case[target + '_atoms'], target_places), 'valid_for_seconds': ttl}
+
+
+def public_bid_check(raw, bid_id, case, offer_id, ttl, now):
+    source, target, _, _, source_name, target_name, source_places, target_places, reverse = m.public_mapping(case)
+    need(isinstance(bid_id, str) and m.ID.fullmatch(bid_id) and bid_id != '0' * 56 and isinstance(raw, dict), 'exact_public_bid_required')
+    need(raw.get('offer_id') == offer_id and raw.get('coin_from') == source_name and raw.get('coin_to') == target_name
+         and raw.get('addr_from') == case['local_messaging_address'] and raw.get('message_nets') == 'nostr', 'public_bid_peer_or_pair_changed')
+    need(m.atoms(raw.get('amt_from'), source_places) == int(case[source + '_atoms'])
+         and m.atoms(raw.get('amt_to'), target_places) == int(case[target + '_atoms']), 'public_bid_amount_order_changed')
+    need('was_sent' in raw and 'was_received' in raw and m.flag(raw['was_sent'])
+         and (raw['was_received'] is None or not m.flag(raw['was_received']))
+         and m.flag(raw.get('reverse_bid')) == reverse, 'public_bid_role_changed')
+    # The selected stock source may first retain CONNECT_REQ_SENT before it
+    # sends its exact bid. Neither state is a settlement or funding receipt.
+    state = m.integer(raw.get('bid_state_ind'), 1, 39)
+    need(state in ((29, 34) if reverse else (1, 34)), 'public_bid_initial_state_changed')
+    created = m.integer(raw.get('created_at'), 1, now + 600)
+    expires = m.integer(raw.get('expired_at'), now + 1, 2**53 - 1)
+    need(expires - created == ttl, 'public_bid_ttl_changed')
+
+
+def execute_public_take(review, journal, request, post, ready, deadline):
+    case, offer_id = review['case'], review['action']['offer_id']
+    need(not journal.exists('take.intent.json') and not journal.exists('take.receipt.json'), 'stock_taker_operation_already_attempted')
+    ready('new_offer')
+    expires = m.offer_check(request('GET', '/json/offers/' + offer_id + '?with_extra_info=true'), offer_id, case, deadline.check(), own=False)
+    deadline.narrow(expires)
+    ttl = min(case['offer_ttl_secs'], deadline.valid_until - deadline.check())
+    need(ttl >= 600, 'insufficient_bid_admission_remaining')
+    body = public_bid_body(case, offer_id, ttl)
+    journal.begin_take(body)
+    deadline.check()
+    result = post(body)
+    need(isinstance(result, dict) and set(result) == {'bid_id'}, 'public_bid_acknowledgement_unknown')
+    bid_id = result['bid_id']
+    need(isinstance(bid_id, str) and m.ID.fullmatch(bid_id) and bid_id != '0' * 56, 'public_bid_acknowledgement_unknown')
+    public_bid_check(request('GET', '/json/bids/' + bid_id), bid_id, case, offer_id, ttl, deadline.check())
+    ready('new_sent_bid')
+    journal.finish_take(offer_id, bid_id)
+    return {'operation': 'take', 'offer_id': offer_id, 'bid_id': bid_id,
+            'stock_acknowledgement_only': True, 'maker_receipt_verified': False, 'settlement_verified': False}
+
+
+def run_public_case(raw, decoded, execute):
+    review = m.validate_public_case(decoded, 'Taker')
+    need(m.canonical(review) == raw, 'canonical_review_required')
+    # A matching caller-supplied digest is not an independently admitted budget owner.
+    if execute:
+        raise Refusal('public_stock_case_requires_reviewed_budget_owner')
+    m.check_sources(review, Path(__file__))
+    need(m.sha(m.read_bytes(MAKER_PATH)) == MAKER_SHA, 'fixed_maker_support_changed')
+    return {'ok': True, 'mode': 'check', 'review_sha256': m.sha(raw), 'private_auth_read': False,
+            'http_requested': False, 'database_read': False, 'durable_state_changed': False,
+            'financial_authority': False, 'execution': 'closed-until-reviewed-budget-owner'}
+
+
 def run(argv=None):
     class Parser(argparse.ArgumentParser):
         def error(self, _):
@@ -1008,7 +1430,10 @@ def run(argv=None):
     parser.add_argument('--expect-review')
     args = parser.parse_args(argv)
     raw = m.read_bytes(m.absolute(args.review), private=True)
-    decoded=m.decode(raw);current=type(decoded)is dict and decoded.get('schema')==2
+    decoded=m.decode(raw)
+    if type(decoded) is dict and decoded.get('schema') == 4:
+        return run_public_case(raw, decoded, args.execute)
+    current=type(decoded)is dict and decoded.get('schema')==2
     if current:
         need(m.canonical(decoded)==raw, 'canonical_review_required');context=mv3_take_context(decoded,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
         if args.execute:

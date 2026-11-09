@@ -52,6 +52,7 @@ const future=(v:string,now:number)=>/^[1-9][0-9]{0,15}$/.test(v)&&Number.isSafeI
 export class NativeFollowerCoordinator {
   readonly #owner:OwnedInitialActiveFollowerHandle; readonly #io:NativeFollowerIo; readonly #inbox:NativeFollowerInbox;
   readonly #frames=new Map<NativeFollowerPublication,readonly NativeMakerCachedFrame[]>();
+  #publicBid:Readonly<{id28:string;eventId32:string;frameDigest32:string}>|undefined;
   readonly #acks=new Map<string,{wire:Uint8Array;validUntil:string}>();
   readonly #messages=new Map<string,{wire:Uint8Array;stage:'lock'|'claim'}>();
   readonly #deliveries=new Map<string,{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>();
@@ -61,7 +62,7 @@ export class NativeFollowerCoordinator {
   #phase:NativeFollowerPhase='selected'; #tradeDeadline:number|null=null; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
-  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null;
+  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null; #claimObservedAt:number|null=null;
   readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
   constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
     if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
@@ -136,7 +137,14 @@ export class NativeFollowerCoordinator {
       if(hash(wire)!==digest32||JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire)).pubkey!==author||!future(checked.validUntil,this.#check())||this.#io.peerAuthor()!==null)return refuse('candidate');
       this.#io.pinPeer(author);this.#check();if(this.#io.peerAuthor()!==author)return refuse('candidate');this.#phase='ack-accepted';
     }finally{wire.fill(0);}});}
-  prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
+  prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);
+    const bid=result.frames[0];if(!bid||bid.tag!=='bid'||!/^[0-9a-f]{56}$/.test(bid.id)||!validDigest(bid.eventId))return refuse('owner');
+    this.#publicBid=Object.freeze({id28:bid.id,eventId32:bid.eventId,frameDigest32:hash(bid.wire)});this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
+  /** Exact native bid identity, only after the relay reported submission. */
+  publicSubmittedBid():Readonly<{id28:string;eventId32:string;frameDigest32:string}>|null{
+    this.#check();if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');const bid=this.#publicBid;
+    return bid&&this.#deliveries.get(bid.eventId32)?.outcome==='submitted'?bid:null;
+  }
   verifyAccept(parentId28:string):void{this.#require('awaiting-accept');if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');this.#receiving=true;try{this.#inbox.verify(parentId28);this.#check();}finally{this.#receiving=false;this.#emit();}}
   prepareMsg3(parentId28:string):Promise<void>{this.#require('awaiting-accept');return this.#run(async()=>{const bundle=this.#inbox.verifiedBundle(parentId28);try{const frame=await this.#owner.prepareRefundOnce(bundle.accept,bundle.splits);try{this.#check();this.#remember('msg3',[frame]);this.#phase='msg3-prepared';}finally{frame.wire.fill(0);}}finally{bundle.accept.fill(0);for(const frame of bundle.splits)frame.fill(0);}});}
   publish(stage:NativeFollowerPublication):Promise<void>{
@@ -206,8 +214,27 @@ export class NativeFollowerCoordinator {
   signSweep():Promise<void>{this.#require('sweep-prepared');return this.#run(async()=>{this.#economic=await this.#owner.signSweep();this.#check();this.#phase='sweep-signed';});}
   dispatch(kind:'claim'|'swipe'|'wow-sweep'):Promise<void>{this.#require(kind==='claim'?'claim-ready':kind==='swipe'?'swipe-ready':'sweep-signed');if(this.#dispatched.has(kind))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{this.#dispatched.add(kind);const result=kind==='claim'?await this.#owner.dispatchClaim():kind==='swipe'?await this.#owner.dispatchSwipe():await this.#owner.dispatchWowSweep();this.#check();if(!result.effect||result.effect.kind!==kind)return refuse('operation');this.#economic=result;this.#phase=kind==='claim'?'claim-submitted':'recovery-submitted';});}
-  observeClaimCredit():Promise<void>{this.#require('claim-submitted','completed');return this.#run(async()=>{this.#claimCredit=null;this.#phase='claim-submitted';this.#emit();this.#check();this.#claimCredit=await this.#owner.observeClaimCredit();this.#check();this.#phase=this.#claimCredit.state==='verified'?'completed':'claim-submitted';},false);}
-  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;this.#claimCredit=null;if(this.#phase==='completed')this.#phase='claim-submitted';
+  observeClaimCredit():Promise<void>{this.#require('claim-submitted','completed');return this.#run(async()=>{this.#claimCredit=null;this.#claimObservedAt=null;this.#phase='claim-submitted';this.#emit();this.#check();this.#claimCredit=await this.#owner.observeClaimCredit();const observed=this.#check();this.#phase=this.#claimCredit.state==='verified'?'completed':'claim-submitted';if(this.#claimCredit.state==='verified')this.#claimObservedAt=observed;},false);}
+  /** Recent public claim facts only. They cannot grant stock custody or funding. */
+  publicForwardClaimObservation(){
+    const now=this.#check();if(this.#busy||this.#receiving||this.#emitting||this.#acquiring||this.#phase!=='completed')return refuse('phase');
+    const observed=this.#claimObservedAt,credit=this.#claimCredit,effect=this.#economic?.effect,recovery=this.#economic?.metadata,deposit=this.#signedDeposit,bid=this.publicSubmittedBid(),first=this.#owner.observe();
+    const valid=(value:unknown):value is string=>typeof value==='string'&&validDigest(value)&&/[1-9a-f]/.test(value);
+    if(observed===null||now<observed||now-observed>30||!credit||credit.state!=='verified'||credit.financialAuthority!==false
+      ||credit.chainTrust!=='selected-backend-node'||credit.chainworkVerified!==false||credit.minimumConfirmations!==6||credit.confirmations<6
+      ||!effect||effect.kind!=='claim'||effect.localId!==credit.transaction32||!valid(effect.wireDigest32)
+      ||!deposit||!valid(deposit.txid32)||!bid||first.origin!==undefined||!valid(first.offerDigest32)||!valid(first.session32)||!valid(first.checkpointDigest32)
+      ||!recovery||recovery.session32!==first.session32||!valid(recovery.wallet32)||!valid(recovery.graph32)||!valid(recovery.checkpointDigest32)
+      ||!valid(recovery.msg4Receipt32)||!recovery.c1||recovery.c1.operation32!==deposit.operation32||!recovery.signedDeposit
+      ||recovery.signedDeposit.transaction32!==deposit.txid32||!valid(recovery.signedDeposit.wireDigest32)||this.#depositOutcome==='none')return refuse('owner');
+    const second=this.#owner.observe();this.#check();
+    if(JSON.stringify(first)!==JSON.stringify(second)||this.#claimCredit!==credit||this.#claimObservedAt!==observed||this.#economic?.effect!==effect
+      ||this.#economic?.metadata!==recovery||this.#signedDeposit!==deposit||this.#phase!=='completed'||this.#busy||this.#receiving||this.#emitting||this.#acquiring)return refuse('owner');
+    return Object.freeze({schema:1 as const,kind:'forward-follower-claim-observation' as const,session32:first.session32,checkpointDigest32:first.checkpointDigest32,
+      offerDigest32:first.offerDigest32,bid,recovery:Object.freeze({wallet32:recovery.wallet32,graph32:recovery.graph32,checkpointDigest32:recovery.checkpointDigest32,msg4Receipt32:recovery.msg4Receipt32,depositWireDigest32:recovery.signedDeposit.wireDigest32}),deposit:Object.freeze({...deposit}),claim:Object.freeze({...credit,wireDigest32:effect.wireDigest32}),observedAt:observed,
+      financialAuthority:false as const,stockReceiptVerified:false as const});
+  }
+  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;this.#claimCredit=null;this.#claimObservedAt=null;if(this.#phase==='completed')this.#phase='claim-submitted';
     for(const wire of this.#queued)wire.fill(0);this.#queued.length=0;this.#queuedBytes=0;
     const pending=Promise.allSettled([Promise.resolve().then(()=>this.#io.suspendForeground()),Promise.resolve().then(()=>this.stopListening()),...this.#jobs]).then(results=>{if(results.some(r=>r.status==='rejected'))return refuse('retirement');});
     this.#suspension=pending;this.#emit();return pending;

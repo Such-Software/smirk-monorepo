@@ -33,8 +33,9 @@ MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.p
 MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 OBSERVER_SHA = 'cdb1ad6e241fbeaeb42f6eb04821e9cb4c843d32d84dad31977f011e4a7061c0'
 LIFECYCLE_SHA = '04af22fc9803840711cf3703d8853f104a9de36e7a4daf9433214eabe6c9bf5a'
+PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
 _source = MAKER_PATH.read_bytes()
-if hashlib.sha256(_source).hexdigest() != MAKER_SHA:
+if hashlib.sha256(_source).hexdigest() not in (MAKER_SHA, PUBLIC_MAKER_SHA):
     raise SystemExit('reviewed maker support source changed')
 _spec = importlib.util.spec_from_file_location('retirement_maker_support', MAKER_PATH)
 m = importlib.util.module_from_spec(_spec)
@@ -104,6 +105,7 @@ def process(value):
 
 
 def validate(review, now=None, fresh=True):
+    need(sha(_source) == MAKER_SHA, 'historical_retirement_requires_original_source')
     now = int(time.time()) if now is None else now
     m.exact(review, ('schema', 'self_sha256', 'valid_until', 'original', 'native', 'peers', 'evidence', 'operator'))
     need(type(review['schema']) is int and review['schema'] in (1, 2), 'unsupported_retirement_review')
@@ -527,7 +529,7 @@ def database_snapshot(path, expected_node, retained=None, peer_name=None, curren
         if os.path.lexists(sidecar):
             m.no_links(sidecar)
             info = sidecar.lstat()
-            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1, 'unsafe_database_sidecar')
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and info.st_size <= 512*1024*1024, 'unsafe_database_sidecar')
     end = time.monotonic() + 2
     connection = sqlite3.connect('file:' + quote(str(db), safe='/') + '?mode=ro', uri=True, timeout=.2)
     try:
@@ -767,6 +769,7 @@ class Retirement:
 
 
 def recognize(review, review_sha256, home, now):
+    need(sha(_source) == MAKER_SHA, 'historical_retirement_requires_original_source')
     """Read-only recognition of an exact move, including a lost completion fsync."""
     original, _, _, snapshot, _ = check_evidence(review, home, now, archived=True)
     root, slot, archive = slots(home, original['case'])
@@ -783,6 +786,7 @@ def recognize(review, review_sha256, home, now):
 
 
 def retained_offer_baseline(refs, case, home, now):
+    need(sha(_source) == MAKER_SHA, 'historical_retirement_requires_original_source')
     """Admit one archived uncertain case as history, never as new authority.
 
     A new root may exist. The old archive, exact intent and completion must all
@@ -814,6 +818,7 @@ def require_operational_platform():
 
 
 def execute(review, review_sha256, home):
+    need(sha(_source) == MAKER_SHA, 'historical_retirement_requires_original_source')
     require_operational_platform()
     original, prior_pid, _, _, profile = check_evidence(review, home, int(time.time()))
     require_writer_absent(prior_pid)
@@ -849,6 +854,7 @@ def execute(review, review_sha256, home):
 
 
 def run(argv=None):
+    need(sha(_source) == MAKER_SHA, 'historical_retirement_requires_original_source')
     class Parser(argparse.ArgumentParser):
         def error(self, message):
             raise Refusal('invalid_public_arguments')
@@ -877,6 +883,223 @@ def run(argv=None):
         return execute(review, sha(raw), home)
     return {'ok': True, 'mode': 'check', 'private_auth_read': False, 'http_requested': False, 'durable_state_changed': False, 'runtime_facts_checked': False, 'financial_authority': False}
 
+
+
+# Ordinary schema-4 custody is a separate source path. These functions are called
+# only by the fixed owned child; public JSON never authenticates a runtime owner.
+PUBLIC_JOURNAL_FILES = ('binding.json', 'publish.intent.json', 'publish.receipt.json', 'runtime-owner.json')
+
+
+def _public_support():
+    need(sha(_source) == PUBLIC_MAKER_SHA, 'ordinary_retirement_support_required')
+
+
+def _owned_groups(supervisor):
+    """Inspect only the selected supervisor's children, never argv or environments."""
+    need(sys.platform == 'darwin', 'macos_owned_group_observation_required')
+    lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    fn = lib.proc_listchildpids
+    fn.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+    fn.restype = ctypes.c_int
+    values = (ctypes.c_int * 9)()
+    size = fn(supervisor, values, ctypes.sizeof(values))
+    # libproc returns a PID count here, unlike proc_listpids' byte count.
+    need(0 < size < len(values), 'owned_children_observation_unknown')
+    pids = sorted(values[:size])
+    # The exact lifecycle source creates engine, wallet RPC and inhibitor groups.
+    need(len(pids) == 3 and len(set(pids)) == 3 and all(pid > 1 and os.getpgid(pid) == pid for pid in pids), 'owned_supervisor_groups_unknown')
+    return pids
+
+
+def public_runtime_owner(owner, review, plan):
+    _public_support()
+    owner.check()
+    case = review['case']
+    need(review['sources']['helper_sha256'] == LIFECYCLE_SHA and review['sources']['observer_sha256'] == OBSERVER_SHA, 'fixed_owned_lifecycle_required')
+    need(review['schema'] == 4 and case['engine_pid'] == owner.engine['pid'], 'ordinary_runtime_case_changed')
+    process(owner.engine); process(owner.supervisor)
+    need(owner.engine['ppid'] == owner.supervisor['pid'], 'ordinary_runtime_supervision_changed')
+    profile = Path(plan['directory']) / case['peer']
+    need(Path(owner.profile) == profile, 'ordinary_runtime_profile_changed')
+    info = directory(profile)
+    groups = _owned_groups(owner.supervisor['pid'])
+    need(owner.engine['pid'] in groups, 'ordinary_engine_group_missing')
+    result = {'schema': 1, 'kind': 'ordinary-stock-runtime-owner', 'case_id': case['case_id'],
+              'case_sha256': sha(canonical({'case': case, 'sources': review['sources']})),
+              'engine': copy.deepcopy(owner.engine), 'supervisor': copy.deepcopy(owner.supervisor), 'groups': groups,
+              'profile_node': node(info), 'stock_plan_sha256': review['sources']['stock_plan_sha256']}
+    owner.check()
+    need(owner.engine == result['engine'] and owner.supervisor == result['supervisor'] and _owned_groups(owner.supervisor['pid']) == groups and node(directory(profile)) == result['profile_node'], 'ordinary_runtime_changed_during_capture')
+    return result
+
+
+# Source preparation only. A future reviewed owner must implement its exact
+# admission and call this from the genuine retained ConnectedOwner lifetime.
+STOCK_WOW_WALLET_IDENTITY_ADMISSION = None
+
+def _require_stock_wallet_identity_admission(review,plan):
+    selected=STOCK_WOW_WALLET_IDENTITY_ADMISSION
+    if selected is None:raise Refusal('stock_wallet_identity_source_closed')
+    need(type(selected)is dict and set(selected)=={'schema','kind','stockPlanSha256','walletImageSha256','peer'} and type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='ordinary-stock-wallet-process-v1' and selected['peer']=='peer-b', 'stock_wallet_identity_selection_unknown')
+    for key in ('stockPlanSha256','walletImageSha256'):
+        need(type(selected[key])is str and m.HEX.fullmatch(selected[key]) and selected[key]!='0'*64, 'stock_wallet_identity_selection_unknown')
+    need(review['case']['peer']==selected['peer'] and review['sources']['stock_plan_sha256']==selected['stockPlanSha256'] and plan['executables']['wow_wallet_rpc']['sha256']==selected['walletImageSha256'], 'stock_wallet_identity_selection_changed')
+
+def public_current_wallet_identity(owner,review,plan):
+    """Derive the unique Wownero child from the existing fixed supervisor scope.
+
+    This is only a process metadata projection; it is not an accepted wallet
+    socket, view-key permission, stock-case proof or spending authority.
+    """
+    _require_stock_wallet_identity_admission(review,plan)
+    import subprocess
+    runtime=public_runtime_owner(owner,review,plan);expected=plan['executables']['wow_wallet_rpc']
+    m.exact(expected,('path','sha256'));image=m.absolute(expected['path']);digest(expected['sha256']);need(image.resolve(strict=True)==image,'stock_wallet_image_path_changed')
+    def observe():
+        owner.check();matches=[]
+        for pid in runtime['groups']:
+            if pid==runtime['engine']['pid']:continue
+            try:
+                result=subprocess.run([owner.metadata,str(pid)],env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2)
+            except subprocess.TimeoutExpired:raise Refusal('stock_wallet_process_metadata_timeout') from None
+            except OSError:raise Refusal('stock_wallet_process_metadata_unknown') from None
+            need(result.returncode==0 and len(result.stdout)<=8192,'stock_wallet_process_metadata_unknown')
+            value=m.decode(result.stdout);m.exact(value,('pid','uid','ruid','ppid','started_seconds','started_micros','executable'))
+            need(value['pid']==pid and value['ppid']==runtime['supervisor']['pid'] and value['uid']==value['ruid']==os.getuid(),'stock_wallet_process_scope_changed')
+            for key in ('started_seconds','started_micros'):m.integer(value[key],1 if key=='started_seconds' else 0,999999 if key=='started_micros' else 2**63-1)
+            candidate=m.absolute(value['executable'])
+            if candidate==image:
+                info=candidate.lstat()
+                need(stat.S_ISREG(info.st_mode) and info.st_uid in (0,os.getuid()) and not info.st_mode & 0o022 and info.st_nlink==1,'stock_wallet_image_unsafe')
+                raw=m.read_bytes(candidate,private=False,maximum=128*1024*1024)
+                need(sha(raw)==expected['sha256'],'stock_wallet_image_changed');matches.append(value|{'executable_sha256':sha(raw)})
+        need(len(matches)==1,'stock_wallet_unique_owned_process_required');process(matches[0]);owner.check();return matches[0]
+    before=observe();after=observe();need(before==after and public_runtime_owner(owner,review,plan)==runtime,'stock_wallet_process_lifetime_changed')
+    return {'schema':1,'kind':'ordinary-stock-wallet-process-observation','case_id':review['case']['case_id'],
+            'profile_node':runtime['profile_node'],'engine':runtime['engine'],'supervisor':runtime['supervisor'],'wallet':before,
+            'stock_plan_sha256':runtime['stock_plan_sha256'],'acceptedSocketVerified':False,'viewKeyBorrowed':False,'financialAuthority':False}
+
+
+def _group_absent(pgid):
+    m.integer(pgid, 2, 2**31 - 1)
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return
+    except OSError:
+        raise Refusal('old_owned_group_retirement_unknown') from None
+    raise Refusal('old_owned_group_still_present')
+
+
+def public_unsigned_inputs(refs, current, home):
+    """Read exact historical publication bytes without extending their admission."""
+    _public_support()
+    need(isinstance(refs, list) and 1 <= len(refs) <= 8, 'bounded_unsigned_cases_required')
+    result = []
+    for ref in refs:
+        m.exact(ref, ('controller', 'envelope', 'journal_node', 'files'))
+        for key in ('controller', 'envelope'): reference(ref[key])
+        validate_node(ref['journal_node']); m.exact(ref['files'], PUBLIC_JOURNAL_FILES + (('publish.custody.json',) if 'publish.custody.json' in ref['files'] else ()))
+        original_raw = referenced(ref['controller']); original = m.decode(original_raw)
+        need(canonical(original) == original_raw and original.get('schema') == 4, 'canonical_original_public_case_required')
+        case = original['case']
+        m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
+        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] == PUBLIC_MAKER_SHA, 'only_unaccepted_publication_reconciles')
+        need(case['case_id'] != current['case']['case_id'], 'distinct_successor_case_required')
+        need(all(case[key] == current['case'][key] for key in ('peer', 'ltc_address_sha256', 'wow_address_sha256')), 'retained_wallet_identity_changed')
+        need(all(original['sources'][key] == current['sources'][key] for key in ('observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256')), 'retained_runtime_sources_changed')
+        envelope_raw = referenced(ref['envelope']); envelope = m.decode(envelope_raw)
+        m.exact(envelope, ('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in envelope else ()))
+        need(canonical(envelope) == envelope_raw and envelope.get('schema') == 3 and envelope.get('kind') == 'ordinary-stock-operation' and envelope.get('controller') == ref['controller'] and envelope.get('nativeFacts') is None and envelope.get('valid_until') == case['valid_until'], 'original_parent_envelope_changed')
+        journal = Path(case['directory']); directory(journal, ref['journal_node'])
+        # No author lease, accepted/take attempt or unknown file can be cleared.
+        allowed = set(PUBLIC_JOURNAL_FILES) | {'publish.custody.json'}
+        found = names(journal)
+        need(found == set(ref['files']) and set(PUBLIC_JOURNAL_FILES) <= found <= allowed, 'unsigned_journal_has_unresolved_work')
+        records = {}
+        for name in ref['files']:
+            raw = referenced({'path': str(journal / name), 'sha256': ref['files'][name]})
+            records[name] = m.decode(raw)
+            need(canonical(records[name]) == raw, 'noncanonical_retained_public_record')
+        binding = {'schema': 1, 'case_sha256': sha(canonical({'case': case, 'sources': original['sources']}))}
+        need(records['binding.json'] == binding, 'unsigned_case_binding_changed')
+        intent, receipt = records['publish.intent.json'], records['publish.receipt.json']
+        m.exact(intent, ('schema', 'case_sha256', 'operation', 'path', 'body', 'body_sha256', 'review_sha256', 'state'))
+        ttl = m.integer(intent.get('body', {}).get('valid_for_seconds'), 600, case['offer_ttl_secs'])
+        body = m.offer_body(case, case['valid_until'] - ttl)
+        need(intent == binding | {'operation': 'publish', 'path': '/json/offers/new', 'body': body, 'body_sha256': sha(canonical(body)), 'review_sha256': ref['envelope']['sha256'], 'state': 'submission_may_occur'}, 'unsigned_publication_intent_changed')
+        m.exact(receipt, ('schema', 'case_sha256', 'operation', 'offer_id', 'state'))
+        need(isinstance(receipt['offer_id'], str) and m.ID.fullmatch(receipt['offer_id']) and receipt == binding | {'operation': 'publish', 'offer_id': receipt['offer_id'], 'state': 'unverified_stock_acknowledgement'}, 'unsigned_publication_acknowledgement_required')
+        runtime = records['runtime-owner.json']
+        m.exact(runtime, ('schema', 'kind', 'case_id', 'case_sha256', 'engine', 'supervisor', 'groups', 'profile_node', 'stock_plan_sha256'))
+        need(runtime['schema'] == 1 and runtime['kind'] == 'ordinary-stock-runtime-owner' and runtime['case_id'] == case['case_id'] and runtime['case_sha256'] == binding['case_sha256'] and runtime['stock_plan_sha256'] == original['sources']['stock_plan_sha256'], 'retained_runtime_binding_changed')
+        process(runtime['engine']); process(runtime['supervisor']); validate_node(runtime['profile_node'])
+        need(runtime['engine']['pid'] == case['engine_pid'] and runtime['engine']['ppid'] == runtime['supervisor']['pid'], 'retained_runtime_parent_changed')
+        groups = runtime['groups']
+        need(isinstance(groups, list) and len(groups) == 3 and len(set(groups)) == 3 and runtime['engine']['pid'] in groups, 'retained_runtime_groups_unknown')
+        require_writer_absent(runtime['supervisor']['pid']); require_writer_absent(runtime['engine']['pid'])
+        for group in groups: _group_absent(group)
+        result.append({'case': case, 'offer_id': receipt['offer_id'], 'ttl': ttl, 'runtime': runtime})
+    need(len({row['case']['case_id'] for row in result}) == len(result) and len({row['offer_id'] for row in result}) == len(result), 'duplicate_unsigned_case')
+    return result
+
+
+def public_unsigned_database(profile, retained, current, owner, current_bid=None):
+    """Bounded query-only public rows from the actual current owned profile."""
+    _public_support(); owner.check()
+    profile_info = directory(profile)
+    need(all(row['runtime']['profile_node'] == node(profile_info) for row in retained), 'retained_stock_profile_changed')
+    db = profile / 'db.sqlite'; m.no_links(db); before = db.lstat()
+    need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and stat.S_IMODE(before.st_mode) == 0o600 and before.st_nlink == 1 and before.st_size <= 512 * 1024 * 1024, 'private_stock_database_required')
+    need(not os.path.lexists(Path(str(db) + '-journal')), 'rollback_journal_requires_reconciliation')
+    need(not os.path.lexists(Path(str(db)+'-wal')) or os.path.lexists(Path(str(db)+'-shm')), 'existing_wal_shared_memory_required')
+    for suffix in ('-wal', '-shm'):
+        file = Path(str(db) + suffix)
+        if os.path.lexists(file):
+            m.no_links(file); info = file.lstat()
+            need(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1 and info.st_size <= 512*1024*1024, 'unsafe_database_sidecar')
+    end = time.monotonic() + 2
+    connection = sqlite3.connect('file:' + quote(str(db), safe='/') + '?mode=ro', uri=True, timeout=.2)
+    try:
+        connection.execute('PRAGMA query_only=ON'); connection.set_progress_handler(lambda: int(time.monotonic() > end), 1000); connection.execute('BEGIN')
+        versions = connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+        need(len(versions) == 2 and dict(versions) == {'db_version': 40, 'db_data_version': 10}, 'pinned_database_versions_required')
+        for table in ('actions', 'transactions', 'prefunded_transactions', 'wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
+            need(connection.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] == 0, 'unresolved_stock_funding_or_action_history')
+        offer_ids = {bytes.fromhex(row['offer_id']) for row in retained}
+        action = current['action']; current_offer = bytes.fromhex(action['offer_id']) if 'offer_id' in action else None
+        if current_offer: need(current_offer not in offer_ids, 'distinct_current_offer_required'); offer_ids.add(current_offer)
+        need(connection.execute('SELECT COUNT(*) FROM offers').fetchone()[0] == len(offer_ids) and {row[0] for row in connection.execute('SELECT offer_id FROM offers LIMIT 10')} == offer_ids, 'complete_offer_inventory_changed')
+        needed_bid = action.get('bid_id') if action['operation'] == 'accept' else current_bid
+        bids = connection.execute('SELECT bid_id,offer_id FROM bids LIMIT 2').fetchall()
+        need(bids == ([] if needed_bid is None else [(bytes.fromhex(needed_bid), current_offer)]), 'unresolved_bid_history')
+        swaps = connection.execute('SELECT bid_id FROM xmr_swaps LIMIT 2').fetchall()
+        need(swaps == [] or needed_bid is not None and swaps == [(bytes.fromhex(needed_bid),)], 'unresolved_swap_history')
+        now = int(time.time()); fields = ('coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type','addr_from','addr_to','created_at','expire_at','was_sent','bid_reversed','auto_accept_type','message_nets','amount_negotiable','rate_negotiable')
+        for row in retained:
+            case = row['case']; source,target,source_id,target_id,_,_,_,_,reverse = m.public_mapping(case)
+            found = connection.execute('SELECT '+','.join(fields)+' FROM offers WHERE offer_id=?', (bytes.fromhex(row['offer_id']),)).fetchall()
+            need(len(found) == 1, 'retained_offer_missing'); item = dict(zip(fields, found[0]))
+            created = m.integer(item['created_at'], 1, case['valid_until'] - 1); expiry = m.integer(item['expire_at'], created + 600, 2**53 - 1)
+            need(expiry == created + row['ttl'] and now > expiry + 600, 'retained_offer_not_expired')
+            need(owner.engine['started_seconds'] > expiry + 600 and owner.supervisor['started_seconds'] > expiry + 600, 'successor_started_before_old_offer_expired')
+            expected = (source_id,target_id,int(case[source+'_atoms']),int(case[target+'_atoms']),int(case[source+'_atoms']),row['ttl'],2,case['lock_secs'],5,case['local_messaging_address'],case['peer_messaging_address'],created,expiry,1,int(reverse),0,'nostr',0,0)
+            need(found[0] == expected, 'retained_offer_terms_changed')
+            seq=((case['lock_secs']+511)//512)|(1<<22)
+            rates=connection.execute('SELECT a_fee_rate,b_fee_rate,lock_time_1,lock_time_2 FROM xmr_offers WHERE offer_id=?',(bytes.fromhex(row['offer_id']),)).fetchall()
+            need(rates == [(int(case[source+'_fee_rate']),int(case[target+'_fee_rate']),seq,seq)], 'retained_offer_chain_fees_changed')
+        need(connection.execute('SELECT COUNT(*) FROM xmr_offers').fetchone()[0] == len(offer_ids) and {row[0] for row in connection.execute('SELECT offer_id FROM xmr_offers LIMIT 10')} == offer_ids, 'complete_adaptor_offer_inventory_changed')
+        sent={bytes.fromhex(row['offer_id']) for row in retained}
+        if current_offer and current['case']['stock_side']=='Maker':sent.add(current_offer)
+        actual=connection.execute('SELECT offer_id FROM sentoffers LIMIT 10').fetchall()
+        need(len(actual)==len(sent) and {row[0] for row in actual}==sent, 'complete_sent_offer_inventory_changed')
+        need(node(db.lstat()) == node(before) and node(directory(profile)) == node(profile_info), 'stock_database_replaced')
+        owner.check()
+        return {'retired_case_ids': sorted(row['case']['case_id'] for row in retained), 'retired_offer_ids': sorted(row['offer_id'] for row in retained)}
+    except sqlite3.Error:
+        raise Refusal('unsigned_stock_snapshot_unavailable') from None
+    finally:
+        connection.close()
 
 if __name__ == '__main__':
     try:
