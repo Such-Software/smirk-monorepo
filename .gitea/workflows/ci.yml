@@ -553,6 +553,9 @@ jobs:
           make libs
           npm run build -w @smirk/extension
 
+      - name: Ordinary reverse Session fixture guards (fundless)
+        run: node --test packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs packages/e2e/scripts/ordinary-reverse-session.test.mjs
+
       - name: Typecheck workspace
         run: |
           npm run typecheck --workspaces --if-present
