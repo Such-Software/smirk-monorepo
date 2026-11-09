@@ -2498,6 +2498,8 @@ const followerNativeCauses=new Set<string>([
   // Fixed reverse native diagnostics, never a caller-provided message.
   "reverse MSG3 linked owner differs","reverse MSG4 lifetime differs","reverse MSG5 lifetime differs",
   "reverse accept inspection kind differs","reverse accept inspection phase or bounds differ","reverse accept phase or bounds differ",
+  "reverse connection delivery admission differs","reverse connection delivery reservation missing",
+  "reverse connection delivery readback differs","reverse connection delivery owner changed",
   "reverse connection missing","reverse descriptor bounds refused","reverse descriptor canonical encoding differs",
   "reverse descriptor encoding refused","reverse descriptor namespace differs","reverse descriptor role or identity differs",
   "reverse descriptor schema refused","reverse discovery clock refused","reverse follower destination shape",

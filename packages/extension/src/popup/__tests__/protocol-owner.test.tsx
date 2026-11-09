@@ -944,13 +944,15 @@ test('active follower failures retain only fixed source-known native causes',asy
   const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause};};
   await assert.rejects(m.handle.prepareRefundOnce(...m.parts),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal((error as any).nativeCause,cause);return true;});
  }
- for(const cause of ['reverse leader origin already consumed or missing','reverse requester checkpoint uncertain']){
+ for(const cause of ['reverse leader origin already consumed or missing','reverse requester checkpoint uncertain','reverse connection delivery admission differs','reverse connection delivery reservation missing','reverse connection delivery readback differs','reverse connection delivery owner changed']){
   const model=followerBridgeModel(f,990);model.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',cause,operation:0n,notWritten:null};};
   await assert.rejects(model.handle.prepareRefundOnce(...model.parts),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage?.cause,cause);return true;});
  }
  let coerced=0;const foreign=followerBridgeModel(f,990);foreign.native.prepareRefundOnce=async()=>{throw{schema:1,kind:{toString(){coerced++;return 'Refused';}},cause:'reverse follower origin refused',operation:0n,notWritten:null};};
  await assert.rejects(foreign.handle.prepareRefundOnce(...foreign.parts),check('artifact'));assert.equal(coerced,0);
  const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause:'PRIVATE_CANARY'};};await assert.rejects(m.handle.prepareRefundOnce(...m.parts),check('artifact'));
+ const prefixOnly=followerBridgeModel(f,990);prefixOnly.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',cause:'reverse connection delivery PRIVATE_CANARY',operation:0n,notWritten:null};};await assert.rejects(prefixOnly.handle.prepareRefundOnce(...prefixOnly.parts),check('artifact'));
+ let getters=0;const accessor=followerBridgeModel(f,990);accessor.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',get cause(){getters++;return 'reverse connection delivery owner changed';},operation:0n,notWritten:null};};await assert.rejects(accessor.handle.prepareRefundOnce(...accessor.parts),check('artifact'));assert.equal(getters,0);
 });
 
 test('actual Rust follower control retires external cancellation without joining itself',async()=>{
