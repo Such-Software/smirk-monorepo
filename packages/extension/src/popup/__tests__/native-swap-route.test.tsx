@@ -21,7 +21,7 @@ const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: 
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, followerRecoveryAvailable:false,onOpenFollowerRecovery:async()=>{},takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
- const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,followerRecovery:null,takerAvailability:'unavailable',offers:[],offerScan:'idle', maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, fundedRecovery:null, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
+ const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,followerRecovery:null,takerAvailability:'unavailable',offers:[],offerScan:'idle',reverseMaker:null,reverseMakerMaxFeeAtoms:null,reverseRequester:null,reverseLeader:null,reverseOffers:[],reverseAvailability:{maker:false,requester:false},captureCase32:null, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, fundedRecovery:null, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
  return { manager, calls, view };
 }
@@ -87,6 +87,13 @@ test('unknown manager projection has no capture case and remains busy for the re
  show({...base(),manager:actual.manager});await flush();const surface=byTestId(root,'native-swap-route')!;
  assert.equal(surface.getAttribute('data-native-swap-case'),null);assert.equal(surface.getAttribute('data-native-swap-busy'),'true');
 });
+test('ordinary public case is limited to current idle foreground views and excludes Saved',async()=>{
+ const actual=presentation(),case32=hash(71);Object.assign(actual.view,{maker:null,captureCase32:case32});const props={...base(),manager:actual.manager};show(props);await flush();
+ let surface=byTestId(root,'native-swap-route')!;assert.equal(surface.getAttribute('data-native-swap-case'),case32);assert.equal(surface.getAttribute('data-native-swap-busy'),'false');
+ Object.assign(actual.view,{taker:{busy:false,foregroundSuspended:true}});show({...props});await flush();surface=byTestId(root,'native-swap-route')!;assert.equal(surface.getAttribute('data-native-swap-busy'),'true');
+ Object.assign(actual.view,{taker:null,notice:'outcome-unknown'});show({...props});await flush();assert.equal(byTestId(root,'native-swap-route')!.getAttribute('data-native-swap-case'),null);
+ Object.assign(actual.view,{notice:null});await router.navigate('swap/native/saved');await flush();assert.equal(byTestId(root,'native-swap-route')!.getAttribute('data-native-swap-case'),null);
+});
 test('detached action cannot operate on a replaced parent manager', async () => {
  const first = presentation('first'), second = presentation('second');
  show({ ...base(), manager: first.manager, availability: { state: 'ready' } }); await flush(); const old = byTestId(root, 'native-maker-prepare-offer')!;
@@ -98,6 +105,39 @@ test('Browse states unavailable without discovery; Saved loads only on explicit 
  click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Taker browsing is unavailable/); assert.equal(loads, 0);
  click(buttonsByText(root, /^Saved swaps$/)[0]!); await flush(); assert.equal(loads, 0); click(byTestId(root, 'native-recovery-refresh')!); await flush(); assert.equal(loads, 1);
  assert.ok(!root.textContent.includes('No recovery records were found'));
+});
+test('reverse direction presents WOW-first terms and closed controls do not invoke initialization or discovery',async()=>{
+ const actual=presentation();Object.assign(actual.view,{maker:null});let initializes=0,scans=0;
+ const props={...base(),manager:actual.manager,reverseMakerAvailable:false,reverseRequesterAvailable:false,onInitializeReverse:async()=>{initializes++;},onScanReverseOffers:async()=>{scans++;}};
+ show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert.match(root.textContent,/WOW to give/);assert.match(root.textContent,/LTC to receive/);
+ const initialize=byTestId(root,'reverse-maker-initialize')!;assert(isDisabled(initialize));initialize.removeAttribute('disabled');click(initialize);await flush();assert.equal(initializes,0);
+ click(buttonsByText(root,/^Browse$/)[0]!);await flush();const scan=byTestId(root,'reverse-browse-scan')!;assert(isDisabled(scan));scan.removeAttribute('disabled');click(scan);await flush();assert.equal(scans,0);
+});
+test('reverse draft initialization requires a finite wallet window and an explicit current click',async()=>{
+ const actual=presentation();Object.assign(actual.view,{maker:null});let calls=0;const props={...base(),manager:actual.manager,reverseMakerAvailable:true,onInitializeReverse:async()=>{calls++;}};
+ show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/three hours and ten minutes/);
+ show({...props,walletExpiryMs:Date.now()+4*60*60*1000});await flush();const initialize=byTestId(root,'reverse-maker-initialize')!;assert(!isDisabled(initialize));click(initialize);await flush();assert.equal(calls,1);
+});
+test('a remounted route displays the retained reverse owner instead of stranding it behind the default direction',async()=>{
+ const actual=presentation();Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'local',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
+  economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}}});
+ show({...base(),manager:actual.manager});await flush();assert.match(root.textContent,/Give 3 WOW and receive 2 LTC/);assert.ok(byTestId(root,'native-reverse-maker-panel'));
+ render(null,root as unknown as Element);show({...base(),manager:actual.manager});await flush();assert.ok(byTestId(root,'native-reverse-maker-panel'));
+});
+test('reverse maker reviews the positive WOW fee before accepting intent and retains it for handoff',async()=>{
+ const actual=presentation(),digest=hash(12);let received:unknown;Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'awaiting-intent',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[{digest32:digest,bidId28:'ab'.repeat(28),validUntil:5000}],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
+  economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}}});
+ Object.assign(actual.manager,{async requestReverseMaker(...args:unknown[]){received=args;}});const props={...base(),manager:actual.manager};show(props);await flush();
+ assert(isDisabled(byTestId(root,'reverse-maker-accept-intent')!));input(byTestId(root,'reverse-maker-max-fee')!,'0.00000001');await flush();
+ const accept=byTestId(root,'reverse-maker-accept-intent')!;assert(!isDisabled(accept));click(accept);await flush();assert.deepEqual(received,['accept-intent',{scopeKey:'original',revision:1},digest,'1000']);
+ Object.assign(actual.view,{reverseMakerMaxFeeAtoms:'1000',reverseMaker:{...actual.view.reverseMaker!,phase:'handoff-ready'}});render(null,root as unknown as Element);show(props);await flush();
+ assert(isDisabled(byTestId(root,'reverse-maker-max-fee')!));const handoff=byTestId(root,'reverse-maker-take-handoff')!;assert(!isDisabled(handoff));click(handoff);await flush();assert.deepEqual(received,['take-handoff',{scopeKey:'original',revision:1},undefined,'1000']);
+});
+test('reverse maker continuation remains visibly the WOW-paying follower',async()=>{
+ const actual=presentation();Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'handed-off',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
+  economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}},
+  takerAvailability:'available',taker:{phase:'ack-accepted',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'not-prepared',platform:null},backupVersion:'none',signedDeposit:null,depositOutcome:'none',economic:null,claimCredit:null}});
+ show({...base(),manager:actual.manager});await flush();assert.match(root.textContent,/offer maker and protocol follower/);assert.ok(byTestId(root,'native-taker-prepare-bid'));assert.match(root.textContent,/Prepare maker response/);
 });
 
 test('settlement fee input is a draft and cannot activate preparation in the normal source build',async()=>{

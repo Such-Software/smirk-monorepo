@@ -6,6 +6,7 @@ import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
 import type { FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import type { OwnedInitialActiveFollowerHandle, NativeFollowerFrame, NativeFollowerEconomicResult, NativeFollowerLtcRequest } from './protocol-owner';
+import type {ReversePresentation} from './native-reverse-coordinator-base';
 
 export type NativeFollowerPublication = 'connect' | 'bid' | 'msg3';
 export type NativeFollowerPhase = 'selected' | 'connect-prepared' | 'awaiting-ack' | 'ack-accepted' | 'bid-prepared'
@@ -25,6 +26,7 @@ export interface NativeFollowerIo {
 }
 export interface NativeFollowerView {
   readonly phase:NativeFollowerPhase; readonly busy:boolean; readonly listening:boolean; readonly foregroundSuspended:boolean;
+  readonly tradeDeadline:number|null;
   readonly acks:readonly Readonly<{digest32:string;validUntil:string}>[];
   readonly accepts:readonly NativeFollowerInboxSummary[];
   readonly messages:readonly Readonly<{digest32:string;stage:'lock'|'claim'}>[];
@@ -54,7 +56,7 @@ export class NativeFollowerCoordinator {
   readonly #listeners=new Set<(view:NativeFollowerView)=>void>(); readonly #jobs=new Set<Promise<unknown>>();
   readonly #retirements=new Set<Promise<void>>(); readonly #dispatched=new Set<string>();
   readonly #queued:Uint8Array[]=[]; readonly #seen=new Set<string>();
-  #phase:NativeFollowerPhase='selected'; #busy=false; #receiving=false; #emitting=false; #suspended=false;
+  #phase:NativeFollowerPhase='selected'; #tradeDeadline:number|null=null; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
   #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null;
@@ -65,8 +67,27 @@ export class NativeFollowerCoordinator {
     this.#removeForeground=io.subscribeForegroundSuspension(()=>{void this.suspendForeground().catch(()=>{void this.close().catch(()=>{});});});
     io.signal.addEventListener('abort',this.#abort,{once:true});if(io.signal.aborted)this.#abort();
   }
+  /** Continue only the reverse maker's already accepted native follower handoff. */
+  static fromReverseMakerHandoff(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo,expected:ReversePresentation):NativeFollowerCoordinator {
+    if(!owner||!Object.isFrozen(owner))return refuse('owner');
+    const observe=Object.getOwnPropertyDescriptor(owner,'observe');
+    if(!observe||!Object.hasOwn(observe,'value')||typeof observe.value!=='function')return refuse('owner');
+    const metadata=Reflect.apply(observe.value,owner,[]) as Record<string,unknown>;
+    if(!metadata||typeof metadata!=='object')return refuse('owner');
+    const field=(object:object,name:string):unknown=>{const descriptor=Object.getOwnPropertyDescriptor(object,name);if(!descriptor||!Object.hasOwn(descriptor,'value'))return refuse('owner');return descriptor.value;};
+    const economic=field(metadata,'economicAmounts'),offer=field(metadata,'offerAmounts'),session=field(metadata,'session32'),checkpoint=field(metadata,'checkpointDigest32'),until=field(metadata,'validUntil');
+    const now=io.assertCurrent();
+    if(!economic||typeof economic!=='object'||!offer||typeof offer!=='object'
+      ||io.signal.aborted||!Number.isSafeInteger(now)||now<0||now>=expected.tradeDeadline||field(metadata,'schema')!==1||field(metadata,'fundingReady')!==false
+      ||field(metadata,'origin')!=='reverse-maker-follower-v1'||field(metadata,'direction')!=='wow-for-ltc'||field(metadata,'protocolRole')!=='follower'
+      ||field(metadata,'phase')!=='created'||typeof session!=='string'||!validDigest(session)||!/[1-9a-f]/.test(session)||typeof checkpoint!=='string'||!validDigest(checkpoint)||!/[1-9a-f]/.test(checkpoint)
+      ||typeof until!=='string'||!future(until,now)||Number(until)>expected.tradeDeadline||field(economic,'ltcAtoms')!==expected.economicAmounts.ltcAtoms
+      ||field(economic,'wowAtoms')!==expected.economicAmounts.wowAtoms||field(offer,'coinFrom')!=='9'||field(offer,'coinTo')!=='3'
+      ||field(offer,'amountFrom')!==expected.offerAmounts.amountFrom||field(offer,'amountTo')!==expected.offerAmounts.amountTo)return refuse('owner');
+    const coordinator=new NativeFollowerCoordinator(owner,io);if(io.signal.aborted){void coordinator.close().catch(()=>{});return refuse('closed');}coordinator.#tradeDeadline=Number(until);coordinator.#phase='ack-accepted';return coordinator;
+  }
   #check():number {if(this.#closing||this.#io.signal.aborted)return refuse('closed');if(this.#suspended)return refuse('foreground');
-    const now=this.#io.assertCurrent();if(this.#closing||this.#io.signal.aborted||!Number.isSafeInteger(now)||now<0)return refuse('closed');return now;}
+    const now=this.#io.assertCurrent();if(this.#closing||this.#io.signal.aborted||!Number.isSafeInteger(now)||now<0||this.#tradeDeadline!==null&&now>=this.#tradeDeadline)return refuse('closed');return now;}
   #require(...phases:NativeFollowerPhase[]):void{this.#check();if(!phases.includes(this.#phase))refuse('phase');}
   #emit():void{if(this.#emitting)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation does not own outcomes. */}}finally{this.#emitting=false;}}
   #track<T>(job:Promise<T>):Promise<T>{const retirement=job.then(()=>{},()=>{});this.#jobs.add(retirement);void retirement.then(()=>this.#jobs.delete(retirement));return job;}
@@ -80,13 +101,20 @@ export class NativeFollowerCoordinator {
   view():NativeFollowerView{
     let file:NativeFollowerView['backupFile']=Object.freeze({phase:this.#closing?'closed':'not-prepared',platform:null});
     if(!this.#closing)try{const value=this.#owner.recoveryBackupFileView();if(!['preparing','save','reopen','verify','verified','closed','not-prepared'].includes(value.phase)||![null,'browser','desktop'].includes(value.platform))return refuse('operation');file=Object.freeze({...value});}catch{file=Object.freeze({phase:'unknown',platform:null});}
-    return Object.freeze({phase:this.#phase,busy:this.#busy,listening:Boolean(this.#listener),foregroundSuspended:this.#suspended,
+    return Object.freeze({phase:this.#phase,busy:this.#busy,listening:Boolean(this.#listener),foregroundSuspended:this.#suspended,tradeDeadline:this.#tradeDeadline,
       acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
       accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
       deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
       signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit});
   }
   subscribe(listener:(view:NativeFollowerView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
+  /** Public capture identity only, bound to this retained native owner and selected offer transport. */
+  captureOfferEvent(offerDigest32:string,eventId32:string):string{
+    this.#check();if(!validDigest(offerDigest32)||!/[1-9a-f]/.test(offerDigest32)||!validDigest(eventId32)||!/[1-9a-f]/.test(eventId32)||this.#io.offerEventId!==eventId32)return refuse('owner');
+    const first=this.#owner.observe(),phase=first.phase,session=first.session32,checkpoint=first.checkpointDigest32;this.#check();if(first.offerDigest32!==offerDigest32)return refuse('owner');
+    const second=this.#owner.observe();this.#check();if(second.offerDigest32!==offerDigest32||second.phase!==phase||second.session32!==session
+      ||second.checkpointDigest32!==checkpoint||this.#io.offerEventId!==eventId32)return refuse('owner');return eventId32;
+  }
   #remember(stage:NativeFollowerPublication,frames:readonly NativeFollowerFrame[]):void{
     if(this.#frames.has(stage)||frames.length!==(stage==='bid'?5:1))return refuse('phase');
     const copies:NativeMakerCachedFrame[]=[];

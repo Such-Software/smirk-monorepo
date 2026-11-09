@@ -1,11 +1,16 @@
 /** Separate native reverse maker/follower and requester/leader pre-handoff flows. */
 import type {NativePeerCandidate,OwnedMessagingFrame,OwnedInitialActiveFollowerHandle,NativeFollowerFrame,NativeFollowerAck,OwnedLeaderFundingPreview,OwnedLeaderMessages,OwnedLeaderRecovery,OwnedSettlementHandle} from './protocol-owner';
+import type {NativeMakerCachedFrame} from './native-maker-coordinator';
 import {ReverseCoordinatorBase,NativeReverseRefusal,copyReverseFrame,reverseHash,reverseHex,reversePresentation,reverseRecord,reverseRefuse,reverseTime,type ReverseNativeView,type ReversePresentation,type ReverseRelayIo,type ReverseCloseable} from './native-reverse-coordinator-base';
 
+export interface ReversePublicationLease {assertCurrent():void;close():void}
 export type NativeReverseIntentFrame=Omit<NativeFollowerFrame,'tag'>&{readonly tag:'reverse-intent'};
 export interface NativeReverseMakerOwner extends ReverseCloseable {
  observe():ReverseNativeView;
+ transportBinding():Readonly<{offerEventId32:string|null;peerAuthor32:string|null}>;
+ authorizePublication(frames:readonly NativeMakerCachedFrame[]):Promise<Readonly<ReversePublicationLease>>;
  prepareOfferOnce(recipient:string):Promise<OwnedMessagingFrame>;
+ configureRecovery(maxWowFeeAtoms:string):Promise<void>;
  inspectConnect(wire:Uint8Array):NativePeerCandidate;
  answerConnectOnce(wire:Uint8Array):Promise<OwnedMessagingFrame>;
  inspectIntent(wire:Uint8Array):Readonly<{digest32:string;bidId28:string;validUntil:number}>;
@@ -14,6 +19,8 @@ export interface NativeReverseMakerOwner extends ReverseCloseable {
 export interface NativeReverseLeaderContinuation extends ReverseCloseable {
  preview():Promise<OwnedLeaderFundingPreview>;
  materializeLeader():Promise<OwnedLeaderMessages>;
+ inspectLeaderRecovery(wire:Uint8Array):NativePeerCandidate;
+ authorizePublication(frames:readonly NativeMakerCachedFrame[]):Promise<Readonly<ReversePublicationLease>>;
  prepareLeaderRecovery(wire:Uint8Array):Promise<OwnedLeaderRecovery>;
  openExistingRecoveryCatalog():Promise<void>;enrollRecoveryCatalog():Promise<void>;
  openExistingSettlementStore():Promise<void>;enrollSettlementStore():Promise<void>;
@@ -21,6 +28,7 @@ export interface NativeReverseLeaderContinuation extends ReverseCloseable {
 }
 export interface NativeReverseRequesterOwner extends ReverseCloseable {
  observe():ReverseNativeView;
+ transportBinding():Readonly<{offerEventId32:string|null;peerAuthor32:string|null}>;
  prepareConnectOnce():Promise<NativeFollowerFrame>;
  inspectAck(wire:Uint8Array):NativeFollowerAck;
  acceptAckOnce(wire:Uint8Array):Promise<unknown>;
@@ -48,7 +56,7 @@ const methodsPresent=(value:unknown,names:readonly string[]):boolean=>{
  try{return Boolean(value&&typeof value==='object'&&Object.isFrozen(value)&&names.every(name=>{const field=Object.getOwnPropertyDescriptor(value,name);return field&&Object.hasOwn(field,'value')&&typeof field.value==='function';}));}catch{return false;}
 };
 const followerHandoffMethods=['close','materializeBid','prepareRefundOnce','prepareRecovery','prepareWowDeposit','broadcastWowDeposit'] as const;
-const leaderHandoffMethods=['close','preview','materializeLeader','prepareLeaderRecovery','openExistingRecoveryCatalog','enrollRecoveryCatalog','openExistingSettlementStore','enrollSettlementStore','prepareSettlement'] as const;
+const leaderHandoffMethods=['close','preview','materializeLeader','inspectLeaderRecovery','authorizePublication','prepareLeaderRecovery','openExistingRecoveryCatalog','enrollRecoveryCatalog','openExistingSettlementStore','enrollSettlementStore','prepareSettlement'] as const;
 function input(wire:Uint8Array):Uint8Array{if(!(wire instanceof Uint8Array)||!wire.length||wire.length>72*1024)return reverseRefuse('bounds');return new Uint8Array(wire);}
 function connection(raw:unknown,digest32:string,now:number):Candidate{
  const value=reverseRecord(raw,['schema','kind','digest32','validUntil']);const until=reverseTime(value.validUntil);
@@ -73,7 +81,7 @@ function part(raw:unknown,digest32:string,now:number):Omit<Part,'wire'>{
 export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedInitialActiveFollowerHandle>{
  readonly #owner:NativeReverseMakerOwner;readonly #connects=new Map<string,Candidate>();readonly #intents=new Map<string,Intent>();#bytes=0;#inspections=0;#ingressBytes=0;
  constructor(owner:NativeReverseMakerOwner,io:ReverseRelayIo){
-  if(!methodsPresent(owner,['observe','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close']))throw new NativeReverseRefusal('owner');
+  if(!methodsPresent(owner,['observe','transportBinding','authorizePublication','prepareOfferOnce','configureRecovery','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close']))throw new NativeReverseRefusal('owner');
   super(owner,io,reversePresentation(owner.observe(),'reverse-maker-follower-v1','follower'));this.#owner=owner;
  }
  view():NativeReverseMakerView{return Object.freeze({...this.presentation,phase:this.phase,busy:this.busy,listening:this.listening,foregroundSuspended:this.suspended,inboxLimited:this.inboxLimited,listenOutcome:this.listenOutcome,
@@ -107,7 +115,7 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
 export class NativeReverseRequesterCoordinator extends ReverseCoordinatorBase<NativeReverseLeaderContinuation>{
  readonly #owner:NativeReverseRequesterOwner;readonly #acks=new Map<string,Candidate>();readonly #groups=new Map<string,Group>();#bytes=0;#parts=0;#inspections=0;#ingressBytes=0;
  constructor(owner:NativeReverseRequesterOwner,io:ReverseRelayIo){
-  if(!methodsPresent(owner,['observe','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close']))throw new NativeReverseRefusal('owner');
+  if(!methodsPresent(owner,['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close']))throw new NativeReverseRefusal('owner');
   super(owner,io,reversePresentation(owner.observe(),'reverse-requester-leader-v1','leader'));this.#owner=owner;
  }
  view():NativeReverseRequesterView{return Object.freeze({...this.presentation,phase:this.phase,busy:this.busy,listening:this.listening,foregroundSuspended:this.suspended,inboxLimited:this.inboxLimited,listenOutcome:this.listenOutcome,

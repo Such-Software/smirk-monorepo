@@ -6,14 +6,14 @@ import type {NativeReverseMakerView,NativeReverseRequesterView} from './native-r
 
 export type ReverseMakerAction='prepare-offer'|'publish-offer'|'listen'|'stop-listening'|'answer-connect'|'publish-ack'|'accept-intent'|'take-handoff'|'resume';
 export type ReverseRequesterAction='prepare-connect'|'publish-connect'|'listen'|'stop-listening'|'accept-ack'|'prepare-intent'|'publish-intent'|'accept-reverse'|'take-handoff'|'resume';
-export interface NativeReverseMakerPanelProps {readonly sourceAvailable:boolean;readonly view:NativeReverseMakerView;readonly onAction:(action:ReverseMakerAction,id?:string)=>void}
+export interface NativeReverseMakerPanelProps {readonly sourceAvailable:boolean;readonly view:NativeReverseMakerView;readonly canHandoff?:boolean;readonly canAcceptIntent?:boolean;readonly onAction:(action:ReverseMakerAction,id?:string)=>void}
 export interface NativeReverseRequesterPanelProps {readonly sourceAvailable:boolean;readonly view:NativeReverseRequesterView;readonly onAction:(action:ReverseRequesterAction,id?:string)=>void}
 function useCurrentView<T extends {readonly phase:string;readonly busy:boolean;readonly foregroundSuspended:boolean}>(sourceAvailable:boolean,view:T,action:unknown,allowSuspended=false){
  const alive=useRef(true),latest=useRef({sourceAvailable,view,action});latest.current={sourceAvailable,view,action};
  useEffect(()=>()=>{alive.current=false;},[]);
  return ()=>alive.current&&latest.current.sourceAvailable&&latest.current.view===view&&latest.current.action===action&&!view.busy&&(allowSuspended||!view.foregroundSuspended)&&view.phase!=='closed';
 }
-export function NativeReverseMakerPanel({sourceAvailable,view,onAction}:NativeReverseMakerPanelProps){
+export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandoff=false,canAcceptIntent=false}:NativeReverseMakerPanelProps){
  const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
  const button=(action:ReverseMakerAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-maker-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
  return <section data-testid="native-reverse-maker-panel"><h2>Offer WOW for LTC</h2>
@@ -27,9 +27,9 @@ export function NativeReverseMakerPanel({sourceAvailable,view,onAction}:NativeRe
   {view.phase==='offer-prepared'&&button('publish-offer','Publish offer')}
   {view.phase==='awaiting-connect'&&<>{button('publish-offer','Resend cached offer')}{view.connects.map(row=><div key={row.digest32}>{button('answer-connect','Review and answer connection',!view.inboxLimited,row.digest32)}</div>)}</>}
   {view.phase==='ack-prepared'&&button('publish-ack','Send connection reply')}
-  {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited&&canAcceptIntent,row.digest32)}</div>)}</>}
   {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{button('listen','Listen for peer',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
-  {view.phase==='handoff-ready'&&button('take-handoff','Continue as WOW-paying follower')}
+  {view.phase==='handoff-ready'&&button('take-handoff','Continue as WOW-paying follower',canHandoff)}
  </section>;
 }
 export function NativeReverseRequesterPanel({sourceAvailable,view,onAction}:NativeReverseRequesterPanelProps){

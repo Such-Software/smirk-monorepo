@@ -264,7 +264,8 @@ import { SwapRouter } from './routes/swap';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { NativeSwapSession } from './native-swap-session';
 import { readNativeSwapSourcePolicy } from './native-swap-policy';
-import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
@@ -2880,6 +2881,24 @@ function App() {
                 assertNativeDraft(captured);
                 if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
                 await manager.initializeMaker(proposal, draft.relays);
+              }, reverseMakerAvailable:readNativeReverseSourcePolicy().maker,reverseRequesterAvailable:readNativeReverseSourcePolicy().requester,
+              onInitializeReverse:async()=>{
+                const wallet=nativeCurrentWallet(),owner=nativeOwnerNow();
+                if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||!readNativeReverseSourcePolicy().maker)throw Error('Reverse maker authoring is unavailable in this wallet.');
+                const captured=captureNativeDraft(),draft=nativeSwapDraft(captured.snapshot.draft),proposal=nativeReverseMakerProposal(draft,Date.now(),wallet.sessionExpiresAtMs),originalRoute=await router.get();
+                assertNativeDraft(captured);if(originalRoute.current!=='swap/native/my-offers')throw Error('The offer drafting view changed.');
+                const manager=await ensureNativeManager(),route=await router.get();assertNativeDraft(captured);
+                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy().maker)throw Error('The wallet, source or view changed before initialization.');
+                const state=manager.view();await manager.initializeReverseMaker(proposal,draft.relays,{scopeKey:state.scopeKey,revision:state.revision});
+              }, onScanReverseOffers:async(relays,signal)=>{
+                signal.throwIfAborted();if(!readNativeReverseSourcePolicy().requester)throw Error('Reverse offer discovery is unavailable in this build.');
+                const captured=captureNativeDraft(),wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=nativeSwapDraft({...captured.snapshot.draft,relays}).relays;
+                if(JSON.stringify(selected)!==JSON.stringify(nativeSwapDraft(captured.snapshot.draft).relays))throw Error('The selected relay list changed. Review it again.');
+                assertNativeDraft(captured);const originalRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(originalRoute.current!=='swap/native/browse')throw Error('The offer browsing view changed.');
+                const manager=await ensureNativeManager();signal.throwIfAborted();assertNativeDraft(captured);const route=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
+                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy().requester)throw Error('The wallet, source or view changed before discovery.');
+                await manager.scanReverseOffers(selected,signal);
               }, onInitializeFirst:async()=>{
                 const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
                 if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)throw Error('Open a persistent surface and unlock this wallet fully before initializing.');

@@ -77,6 +77,11 @@ test('normal manager construction and view subscriptions do not create an actor,
   await assert.rejects(manager.initializeFirstMaker(),{cause:'unavailable'});
   await assert.rejects(manager.initializeFirstDesktopMaker(),{cause:'unavailable'});
   assert.equal(first.taker,null);assert.deepEqual(first.offers,[]);assert.equal(first.offerScan,'idle');assert.equal(first.takerAvailability,'unavailable');
+  assert.equal(first.reverseMaker,null);assert.equal(first.reverseRequester,null);assert.equal(first.reverseLeader,null);assert.deepEqual(first.reverseOffers,[]);assert.equal(first.captureCase32,null);
+  assert.deepEqual(first.reverseAvailability,{maker:false,requester:false});
+  await assert.rejects(manager.scanReverseOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
+  await assert.rejects(manager.initializeReverseMaker({},['wss://selected.example.invalid/'],{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
+  await assert.rejects(manager.takeReverseOffer('11'.repeat(32),{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.scanOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
   await assert.rejects(manager.takeOffer('11'.repeat(32),'1',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.requestTaker('broadcast-deposit',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
