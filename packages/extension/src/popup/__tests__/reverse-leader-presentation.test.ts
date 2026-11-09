@@ -12,14 +12,45 @@ async function model(actualProjection=false){
  const nodes=tree.statements.filter(row=>ts.isFunctionDeclaration(row)&&row.name&&names.has(row.name.text)||ts.isVariableStatement(row)&&row.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&['reverseLeaderOwners','historicalSettlementSources'].includes(d.name.text)));
  const code=ts.transpileModule(nodes.map(row=>row.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const ordinarySettlementOwners=new WeakMap(),ordinaryMakerOwners=new WeakMap(),ordinaryMakerSessions=new WeakMap();
- let blocked=false,readGate:Promise<void>=Promise.resolve(),funded=0,reads=0,observed=0,fundingPhase='ReservedUnsigned';
+ let blocked=false,readGate:Promise<void>=Promise.resolve(),effectGate:Promise<void>=Promise.resolve(),effectEntered:()=>void=()=>{},nativeBusy=false,funded=0,reads=0,observed=0,fundingPhase='ReservedUnsigned';
  const metadata={session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),unsignedLockTxid:'33'.repeat(32),capsuleDigest32:'44'.repeat(32),watchAcknowledged:false,checkpointDigest32:'55'.repeat(32),checkpointRevision:'1',fundingObserved:false,effects:[]};
- const native={metadata:()=>metadata},host={},session={checkOwner(){if(blocked)throw Error('revoked');}},source={initial:{limits:{ltcPrincipalAtoms:'1000',ltcFundingFeeAtoms:'100'}},check(_initial:boolean){if(blocked)throw Error('revoked');}};
- const handle={metadata:()=>metadata,readyBackupFileView:()=>({phase:'verified'}),async fundLock(){funded++;return {ok:true};},async observeWowDeposit(){observed++;}};
+ const native={metadata:()=>{if(nativeBusy)throw Error('native busy');return metadata;}},host={},session={checkOwner(){if(blocked)throw Error('revoked');}},source={initial:{limits:{ltcPrincipalAtoms:'1000',ltcFundingFeeAtoms:'100'}},check(_initial:boolean){if(blocked)throw Error('revoked');}};
+ const effect=async(watch:boolean)=>{nativeBusy=true;effectEntered();try{await effectGate;if(watch)Object.assign(metadata,{watchAcknowledged:true,capsuleDigest32:'66'.repeat(32),checkpointDigest32:'77'.repeat(32),checkpointRevision:'2'});}finally{nativeBusy=false;}};
+ const handle={metadata:()=>native.metadata(),readyBackupFileView:()=>({phase:'verified'}),async fundLock(){funded++;return {ok:true};},async registerWowWatch(){await effect(true);},async observeWowDeposit(){observed++;await effect(false);}};
  const deps={ProtocolOwnerRefusal:Error,ordinarySettlementOwners,ordinaryMakerOwners,ordinaryMakerSessions,nativeSwapSettlementView:(value:unknown)=>value,ordinaryLeaderActionProjection:actualProjection?actualActionProjection:(_metadata:unknown,phase:string,original:boolean,verified:boolean)=>phase==='ReservedUnsigned'&&original&&verified?['fund-lock']:[],makerSettlementRequest,canonicalJson:JSON.stringify,async readLeaderSettlementFundingPhase(actualHost:unknown){assert.equal(actualHost,host);reads++;await readGate;return {state:fundingPhase,capsuleDigest32:null};},fail(cause:string){throw Error(cause);}};
  const api=new Function(...Object.keys(deps),code+';return {reverseLeaderOwners,registerLeaderSettlementIn,ordinaryLeaderPresentation,ordinaryReverseLeaderPresentation,refreshOrdinaryLeaderPresentation,refreshOrdinaryReverseLeaderPresentation,dispatchOrdinaryLeaderSettlement,dispatchOrdinaryReverseLeaderSettlement,historicalSettlementSources,historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement};')(...Object.values(deps));
- return {api,metadata,native,host,session,source,handle,ordinarySettlementOwners,ordinaryMakerOwners,ordinaryMakerSessions,revoke(){blocked=true;},hold(promise:Promise<void>){readGate=promise;},setPhase(value:string){fundingPhase=value;},counts:()=>({funded,reads,observed})};
+ return {api,metadata,native,host,session,source,handle,ordinarySettlementOwners,ordinaryMakerOwners,ordinaryMakerSessions,revoke(){blocked=true;},hold(promise:Promise<void>){readGate=promise;},holdEffect(promise:Promise<void>,entered:()=>void){effectGate=promise;effectEntered=entered;},setPhase(value:string){fundingPhase=value;},counts:()=>({funded,reads,observed})};
 }
+
+/** Actual Session view/policy/snapshot bodies with only surrounding state modeled. */
+async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owner:object){
+ const source=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('session.ts',source,ts.ScriptTarget.Latest,true),klass=tree.statements.find(row=>ts.isClassDeclaration(row)&&row.name?.text==='NativeSwapSession');assert.ok(klass&&ts.isClassDeclaration(klass));
+ const methods=['#settlementPolicy','view','#snapshot'].map(name=>{const node=klass.members.find(row=>ts.isMethodDeclaration(row)&&row.name.getText(tree)===name);assert.ok(node);return node.getText(tree);}).join('\n');
+ const body=`class SessionView {
+  #closing=false;#maker;#firstCaseOwner;#reverseLeaderOwner;#settlement;#backupFile={phase:'not-prepared',platform:'browser'};#scopeKey='scope';#revision=1;#busy=true;#foregroundJobs=0;#backend={url:'http://127.0.0.1'};#style='namespaced';
+  #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;
+  constructor(handle,kind,owner){this.#settlement=handle;if(kind==='forward')this.#maker={view:()=>({phase:'active'})};if(kind==='reverse')this.#reverseLeaderOwner=owner;}
+  #check(){} #firstTerms(){return null} #firstPresentation(){throw Error('unexpected first case')} #readBackupFile(){} #availability(){return {state:'ready'}} #firstAvailability(){return {state:'ready'}} #reverseReady(){return 'unavailable'} #reverseCurrent(){return 'unavailable'} #captureCase(){return null} #takerAvailability(){return 'unavailable'}
+  ${methods}
+ }`;
+ const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const Class=new Function('ordinaryLeaderPresentation','ordinaryReverseLeaderPresentation','historicalLeaderPresentation','settlementBackendIdentity','readNativeReverseSourcePolicy',code+';return SessionView;')(f.api.ordinaryLeaderPresentation,f.api.ordinaryReverseLeaderPresentation,f.api.historicalLeaderPresentation,()=> 'synthetic',()=>({historicalMaker:'unavailable',historicalRequester:'unavailable'}));
+ return new Class(f.handle,kind,owner);
+}
+
+test('actual Session snapshots remain unavailable while native actions run, then validate their result for every role map',async()=>{
+ for(const kind of ['forward','reverse','historical'] as const){
+  const f=await model(true),owner={};
+  if(kind==='forward')await f.api.registerLeaderSettlementIn(f.ordinarySettlementOwners,f.handle,f.native,f.host,f.session,f.source,true);
+  else if(kind==='reverse'){f.api.reverseLeaderOwners.registerContinuation(owner,f.session,f.source);await f.api.reverseLeaderOwners.registerSettlement(f.handle,f.native,f.host,f.session,f.source);}
+  else {f.setPhase('Submitted');f.metadata.fundingObserved=true;const source={initial:null,check(initial:boolean){assert.equal(initial,false);f.session.checkOwner();}};await f.api.registerLeaderSettlementIn(f.api.reverseLeaderOwners.settlements,f.handle,f.native,f.host,f.session,source,false);f.api.historicalSettlementSources.set(f.handle,{reverse:true,source});}
+  const manager=await sessionViewModel(f,kind,owner);let release!:()=>void,entered!:()=>void;const started=new Promise<void>(yes=>{entered=yes;}),gate=new Promise<void>(yes=>{release=yes;});f.holdEffect(gate,entered);
+  const pending=kind==='forward'?f.api.dispatchOrdinaryLeaderSettlement(f.handle,{action:'register-wow-watch'}):kind==='reverse'?f.api.dispatchOrdinaryReverseLeaderSettlement(f.handle,{action:'register-wow-watch'}):f.api.dispatchHistoricalLeaderSettlement(f.handle,{action:'observe-wow',transaction32:'88'.repeat(32)});
+  await started;assert.throws(()=>f.native.metadata(),/native busy/);const during=manager.view();assert.equal(during.settlementPreparation,'unavailable');assert.deepEqual(during.settlementActions,[]);release();assert.equal(await pending,true);
+  const after=manager.view();assert.equal(after.settlementPreparation,'available');if(kind!=='historical')assert.ok(after.settlementActions.includes('register-wow-watch'));else assert.ok(after.settlementActions.includes('observe-wow'));
+  f.metadata.capsuleDigest32='99'.repeat(32);assert.throws(()=>manager.view());
+ }
+});
 
 test('reverse presentation requires its private continuation and settlement registration, with no forward alias',async()=>{
  const f=await model(),owner={};

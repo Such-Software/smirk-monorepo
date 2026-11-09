@@ -712,8 +712,10 @@ async function captureOrdinarySource(wallet:UnlockedWallet,initial:Readonly<Ordi
 /** Display and execution use the same private registration. Copied handles cannot enter it. */
 function leaderSettlementPresentation(owners:WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>,handle:OwnedSettlementHandle):Readonly<{settlementPreparation:'available'|'unavailable';settlementActions:readonly NativeSwapSettlementActionName[]}>{
   const owner=owners.get(handle);if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
-  owner.source.check(owner.original&&owner.phase==='ReservedUnsigned');const metadata=owner.current();
-  return Object.freeze({settlementPreparation:'available' as const,settlementActions:owner.phase===undefined?Object.freeze([]):ordinaryLeaderActionProjection(metadata,owner.phase,owner.original,handle.readyBackupFileView().phase==='verified')});
+  owner.source.check(owner.original&&owner.phase==='ReservedUnsigned');
+  if(owner.phase===undefined)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
+  const metadata=owner.current();
+  return Object.freeze({settlementPreparation:'available' as const,settlementActions:ordinaryLeaderActionProjection(metadata,owner.phase,owner.original,handle.readyBackupFileView().phase==='verified')});
 }
 /** Display and execution use the same private forward registration. */
 export function ordinaryLeaderPresentation(maker:NativeMakerCoordinator|undefined,handle?:OwnedSettlementHandle):ReturnType<typeof leaderSettlementPresentation>{
@@ -737,7 +739,8 @@ async function dispatchLeaderSettlement(owners:WeakMap<OwnedSettlementHandle,Ord
     if('retry'in request){const kind=request.action==='publish-recovery'?request.kind:request.action==='publish-msg4'?'msg4':'msg5';
       const effect=owner.current().effects.find(value=>value.kind===kind);if(!effect||request.retry!==(effect.attempts>0)||effect.attempts>0&&!['intent','unknown'].includes(effect.state))return fail('capability');}
     const initialWatch=request.action==='register-wow-watch'&&owner.original&&owner.phase==='ReservedUnsigned'&&!owner.current().watchAcknowledged;
-    let ok=true;
+    // While native work is in flight, snapshots must not read busy native metadata.
+    owner.phase=undefined;let ok=true;
     switch(request.action){
       case 'register-wow-watch':await handle.registerWowWatch();break;
       case 'fund-lock':ok=(await handle.fundLock()).ok;break;
