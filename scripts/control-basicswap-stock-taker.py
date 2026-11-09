@@ -887,6 +887,7 @@ def run_owned_mv3_child(argv):
 # Exact pure public-address codecs from the already reviewed BasicSwap PIN.
 # No module imports wallet interfaces, configuration, RPC clients or credential code.
 PUBLIC_RECEIVE_CODECS = (
+    ('wowparams','basicswap/interface/wow/chainparams.py','bb443361e15d249d8a691d1f8512ae1f6e691bb00bd191f79db4461791b2a63c'),
     ('segwit','basicswap/contrib/segwit_addr.py','3caeb313dcf911c9cacf275b7d68f0ffe6b798453415ded8e61b1b1e13161b5b'),
     ('base58','basicswap/contrib/MoneroPy/base58.py','9357a3c048efb74e604f47d68ab1411d1b16cf83d7b648d77c1bb18e3cdc18b7'),
     ('keccak','basicswap/contrib/Keccak.py','bfe9ab7e36ab3bfc4d3e5753c16db6db620865387bedcaedf8a9563b54ef773d'),
@@ -919,11 +920,15 @@ def public_receive_targets(wallets,expected,codecs):
                      and codecs['segwit'].encode('ltc',version,payload)==address, 'receive_target_ltc_checksum_or_network')
             else:
                 decoded=bytes.fromhex(codecs['base58'].decode(address))
-                # Wownero standard mainnet prefix4146, canonical varint b2 20.
-                # The same prefix exists on test networks; the reviewed owner/plan
-                # and mainnet summary establish chain scope, not this prefix alone.
-                need(len(decoded)==70 and decoded[:2]==bytes((0xb2,0x20))
-                     and codecs['base58'].encode(decoded.hex())==address, 'receive_target_wow_prefix_or_shape')
+                # Exact pinned stock mainnet standard and subaddress prefixes.
+                # Test networks share these values; the owner/plan and mainnet
+                # summary establish chain scope, not the prefix alone.
+                params=codecs['wowparams'].params['mainnet']
+                prefixes=tuple(bytes(((params[key]&0x7f)|0x80,params[key]>>7))
+                               for key in ('address_prefix','subaddress_prefix'))
+                need(len(decoded)==70, 'receive_target_wow_decoded_length')
+                need(decoded[:2] in prefixes, 'receive_target_wow_prefix')
+                need(codecs['base58'].encode(decoded.hex())==address, 'receive_target_wow_roundtrip')
                 body=decoded[:-4];checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
                 need(decoded[-4:]==checksum, 'receive_target_wow_checksum')
         except Refusal:raise

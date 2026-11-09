@@ -286,8 +286,10 @@ actual same-plan `ConnectedOwner` still proves the profile, supervisor, engine a
 accepted socket before the existing credential closure. Each address must match its
 expected bytes hash and the wallet's expected-seed assertion. Exact pure codecs from
 the pinned stock source verify canonical Litecoin mainnet witness-v0 key-hash and
-Wownero standard-prefix/checksum encoding. Wownero uses the same prefix on test
-networks, so mainnet scope also depends on the reviewed plan and engine summary.
+Wownero standard or subaddress encoding and checksum. Only the two prefixes in
+the hash-checked stock mainnet parameters are allowed; integrated addresses are
+excluded. Wownero uses the same prefixes on test networks, so mainnet scope also
+depends on the reviewed plan and engine summary.
 The parent independently compares the bounded coin, network, address bytes and hash.
 
 Only explicit target requests return `receiveTargets`. They retain false financial
@@ -295,3 +297,9 @@ and custody authority and unknown settlement. A wallet GET can perform the stock
 engine's normal cache maintenance; this is not a claim of no internal wallet writes.
 No retry or additional GET is introduced. Target disclosure does not authorize a
 payment, reserve funds or change either financial selector.
+
+The fundless receive-target test also accepts `--wallet-package <physical-pkg>`
+and `--node <node-binary>` to check both formats against the actual production
+wallet WASM. This explicit lane requires the WOW preparation export and records
+both artifact hashes. It verifies the send parser, then deliberately refuses at
+the wrong-change guard before preparation or signing. It is not a funding proof.

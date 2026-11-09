@@ -2,6 +2,8 @@
 import argparse
 import copy
 import importlib.util
+import json
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -14,9 +16,10 @@ spec=importlib.util.spec_from_file_location('receive_fixture',Path(__file__).wit
 f=importlib.util.module_from_spec(spec);spec.loader.exec_module(f);t=f.t;m=t.m
 REFERENCE=None
 
-def fixture():
+def fixture(subaddress=False):
     codecs=t.public_receive_decoders({'network':'mainnet','reference':str(REFERENCE)})
-    body=bytes((0xb2,0x20))+bytes.fromhex('58'+'66'*31)*2
+    prefix=codecs['wowparams'].params['mainnet']['subaddress_prefix' if subaddress else 'address_prefix']
+    body=bytes(((prefix&0x7f)|0x80,prefix>>7))+bytes.fromhex('58'+'66'*31)*2
     checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
     addresses={'LTC':codecs['segwit'].encode('ltc',0,list(range(20))),'WOW':codecs['base58'].encode((body+checksum).hex())}
     raw={coin:{'expected_seed':True,'deposit_address':value} for coin,value in addresses.items()}
@@ -24,19 +27,19 @@ def fixture():
 
 class PublicReceiveTests(unittest.TestCase):
     def test_real_pinned_codecs_accept_only_exact_existing_public_addresses(self):
-        codecs,raw,expected=fixture();result=t.public_receive_targets(raw,expected,codecs)
-        self.assertEqual(set(result),{'LTC','WOW'})
-        for coin,row in result.items():
-            self.assertEqual(row,{'coin':coin,'network':'mainnet','address':raw[coin]['deposit_address'],'addressSha256':expected[coin]})
-        with self.assertRaises(t.Refusal):t.public_receive_decoders({'network':'testnet','reference':str(REFERENCE)})
-        # Differential against the actual pinned stock address wrapper. Pure code only.
         sys.path.insert(0,str(REFERENCE))
         try:
             from basicswap.util_xmr import decode_address,encode_address
-            spend,view=decode_address(result['WOW']['address'],4146)
-            self.assertEqual(len(spend),32);self.assertEqual(len(view),32)
-            self.assertEqual(encode_address(view,spend,4146),result['WOW']['address'])
+            for subaddress in (False,True):
+                codecs,raw,expected=fixture(subaddress);result=t.public_receive_targets(raw,expected,codecs)
+                for coin,row in result.items():
+                    self.assertEqual(row,{'coin':coin,'network':'mainnet','address':raw[coin]['deposit_address'],'addressSha256':expected[coin]})
+                prefix=codecs['wowparams'].params['mainnet']['subaddress_prefix' if subaddress else 'address_prefix']
+                spend,view=decode_address(result['WOW']['address'],prefix)
+                self.assertEqual(len(spend),32);self.assertEqual(len(view),32)
+                self.assertEqual(encode_address(view,spend,prefix),result['WOW']['address'])
         finally:sys.path.pop(0)
+        with self.assertRaises(t.Refusal):t.public_receive_decoders({'network':'testnet','reference':str(REFERENCE)})
 
     def test_wrong_hash_network_checksum_encoding_and_seed_expectation_refuse(self):
         codecs,raw,expected=fixture()
@@ -46,7 +49,12 @@ class PublicReceiveTests(unittest.TestCase):
         # A checksummed Monero prefix cannot masquerade as Wownero.
         body=bytes((18,))+bytes.fromhex('58'+'66'*31)*2
         checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
-        mutations.append(('WOW',lambda x:codecs['base58'].encode((body+checksum).hex())))
+        mutations.append(('WOW',lambda x,address=codecs['base58'].encode((body+checksum).hex()):address))
+        for prefix,payment in ((bytes((0xb4,0x20)),b''),(bytes((0xb4,0x20)),bytes(8)),(bytes((0xb1,0x5f)),b'')):
+            body=prefix+bytes.fromhex('58'+'66'*31)*2+payment
+            checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+            address=codecs['base58'].encode((body+checksum).hex())
+            mutations.append(('WOW',lambda x,address=address:address))
         for coin,mutate in mutations:
             changed=copy.deepcopy(raw);changed[coin]['deposit_address']=mutate(changed[coin]['deposit_address']);hashes={c:m.sha(v['deposit_address'].encode()) for c,v in changed.items()}
             with self.assertRaises(t.Refusal):t.public_receive_targets(changed,hashes,codecs)
@@ -72,8 +80,21 @@ class PublicReceiveTests(unittest.TestCase):
         with patch.object(m,'read_bytes',return_value=b'raise RuntimeError("unreviewed source executed")'):
             with self.assertRaises(t.Refusal):t.public_receive_decoders({'network':'mainnet','reference':str(REFERENCE)})
 
+    def test_fixed_wow_diagnostics_never_include_address_or_response(self):
+        codecs,raw,expected=fixture(True)
+        # Exercise the three guards independently without exposing any input value.
+        decoded=codecs['base58'].decode(raw['WOW']['deposit_address'])
+        cases=[('decode',decoded[:-2],'receive_target_wow_decoded_length'),
+               ('decode','b15f'+decoded[4:],'receive_target_wow_prefix'),
+               ('encode','different','receive_target_wow_roundtrip')]
+        for method,value,cause in cases:
+            with patch.object(codecs['base58'],method,return_value=value):
+                with self.assertRaises(t.Refusal) as caught:t.public_receive_targets(raw,expected,codecs)
+            self.assertEqual(str(caught.exception),cause)
+            self.assertNotIn(raw['WOW']['deposit_address'],str(caught.exception))
+
     def test_actual_child_uses_same_four_gets_and_target_source_must_be_present(self):
-        codecs,raw,expected=fixture()
+        codecs,raw,expected=fixture(True)
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory).resolve();stock=root/'plan.json';stock.write_bytes(m.canonical({'network':'mainnet','reference':str(REFERENCE),'relays':['ws://127.0.0.1:1234']}));stock.chmod(0o600)
             sources={'self_sha256':'1'*64,'observer_path':'/public/observer','observer_sha256':'2'*64,'helper_path':'/public/helper','helper_sha256':'3'*64,'stock_plan_path':str(stock),'stock_plan_sha256':m.sha(stock.read_bytes())}
@@ -98,4 +119,13 @@ class PublicReceiveTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in root.iterdir()),['plan.json','review.json'])
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--reference',type=Path,required=True);args,remaining=parser.parse_known_args();REFERENCE=args.reference.resolve();unittest.main(argv=[__file__,*remaining])
+    parser=argparse.ArgumentParser();parser.add_argument('--reference',type=Path,required=True);parser.add_argument('--wallet-package',type=Path);parser.add_argument('--node',default='node');args,remaining=parser.parse_known_args();REFERENCE=args.reference.resolve()
+    if args.wallet_package:
+        payload={name:fixture(sub)[1]['WOW']['deposit_address'] for name,sub in (('standard',False),('subaddress',True))}
+        codecs,_,_=fixture()
+        for name,prefix,payment in (('integrated',bytes((0xb4,0x20)),bytes(8)),('unknown',bytes((0xb1,0x5f)),b'')):
+            body=prefix+bytes.fromhex('58'+'66'*31)*2+payment
+            checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+            payload[name]=codecs['base58'].encode((body+checksum).hex())
+        subprocess.run([args.node,str(Path(__file__).with_name('check_basicswap_public_receive_targets.mjs')),'--pkg',str(args.wallet_package.resolve())],input=json.dumps(payload),text=True,check=True)
+    unittest.main(argv=[__file__,*remaining])
