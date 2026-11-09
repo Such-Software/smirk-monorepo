@@ -6,13 +6,13 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fundingArtifactInventory, installFundingInspectionAddon, validateFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
+import { fundingArtifactInventory, installFundingInspectionAddon, prepareFundingInspectionAddon, validateFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
 import { STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from '../../packages/e2e/scripts/controlled-browser-funding-addon.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 async function fixture(t){const root=await realpath(await mkdtemp(join(tmpdir(),'funding-additive-')));t.after(()=>rm(root,{recursive:true,force:true}));const extension=join(root,'extension'),addon=join(root,'addon'),out=join(root,'out');for(const path of[extension,addon,out])await mkdir(path,{mode:0o700});await mkdir(join(extension,'wasm'),{mode:0o700});
  const original=Buffer.from('public inert original binary');await writeFile(join(extension,'wasm/smirk_wasm_bg.wasm'),original,{mode:0o600});await writeFile(join(extension,'manifest.json'),'{}',{mode:0o600});
  const files=[];for(const name of[STOCK_FUNDING_PAGE,STOCK_FUNDING_MODULE]){const bytes=Buffer.from('public inert '+name);await writeFile(join(addon,name),bytes,{mode:0o600});files.push({path:name,bytes:bytes.length,sha256:hash(bytes)});}
- await writeFile(join(addon,'addon.json'),JSON.stringify({kind:'controlled-stock-funding-addon',financialAuthority:false,files,walletWasmSha256:hash(original),walletWasmBytes:original.length}),{mode:0o600});return{root,extension,addon,out};}
+ await writeFile(join(addon,'addon.json'),JSON.stringify({kind:'controlled-stock-funding-addon',financialAuthority:false,files,walletWasmSha256:hash(original),walletWasmBytes:original.length}),{mode:0o600});return{root,extension,addon,out,expectedAddonManifestSha256:hash(await readFile(join(addon,'addon.json')))};}
 test('source inspection selector remains unselected',()=>assert.equal(lockedFundingStorageInspectionAdmission,null));
 test('nested inventory records actual relative file paths and exact bytes',async t=>{
  const f=await fixture(t),inventory=await fundingArtifactInventory(f.extension);const wasm=inventory.files.find(row=>row.path==='wasm/smirk_wasm_bg.wasm');assert.ok(wasm);assert.equal(wasm.sha256,hash(await readFile(join(f.extension,wasm.path))));
@@ -76,6 +76,26 @@ test('metadata-only scope accepts historical wallet bytes while the financial co
  manifest.walletWasmSha256='a'.repeat(64);assert.throws(()=>validateFundingInspectionAddon(original,manifest),/funding_inspection_original_wallet_binary/);
  assert.ok(!(await readdir(f.extension)).includes(STOCK_FUNDING_PAGE));
  Object.assign(manifest,{kind:'controlled-stock-funding-metadata-addon',metadataOnly:true,walletInitialization:false,privateOwnerExports:false});validateFundingInspectionAddon(original,manifest);await writeFile(path,JSON.stringify(manifest));
- const placement=await installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256});await placement.removeAfterRetirement(true);assert.equal((await fundingArtifactInventory(f.extension)).sha256,original.sha256);
+ const placement=await installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256,expectedAddonManifestSha256:hash(await readFile(path))});await placement.removeAfterRetirement(true);assert.equal((await fundingArtifactInventory(f.extension)).sha256,original.sha256);
  for(const field of['metadataOnly','walletInitialization','privateOwnerExports']){const wrong={...manifest,[field]:!manifest[field]};assert.throws(()=>validateFundingInspectionAddon(original,wrong));}
+});
+
+test('replaced self-consistent manifest refuses before preimage, intent, additions or profile launch',async t=>{
+ const f=await fixture(t),before=await fundingArtifactInventory(f.extension),path=join(f.addon,'addon.json');
+ for(const kind of['controlled-stock-funding-addon','controlled-stock-funding-metadata-addon']){
+  const manifest=JSON.parse(await readFile(path));Object.assign(manifest,{kind,metadataOnly:true,walletInitialization:false,privateOwnerExports:false,changedPublicField:true});await writeFile(path,JSON.stringify(manifest));
+  await assert.rejects(installFundingInspectionAddon({...f,expectedOriginalSha256:before.sha256}),/funding_inspection_reviewed_addon_changed/);
+  assert.deepEqual(await readdir(f.out),[]);assert.equal((await fundingArtifactInventory(f.extension)).sha256,before.sha256);
+ }
+});
+
+test('preparation checks both payloads before placement and installation uses only the admitted buffers',async t=>{
+ const f=await fixture(t),original=await fundingArtifactInventory(f.extension),modulePath=join(f.addon,STOCK_FUNDING_MODULE),moduleBytes=await readFile(modulePath);
+ await writeFile(modulePath,'different unreviewed public module');
+ await assert.rejects(prepareFundingInspectionAddon({...f,original}),/funding_inspection_addon_bytes_changed/);assert.deepEqual(await readdir(f.out),[]);
+ await writeFile(modulePath,moduleBytes);const preparedAddon=await prepareFundingInspectionAddon({...f,original});
+ await writeFile(modulePath,'later replacement is never executed');await writeFile(join(f.addon,'addon.json'),'later manifest replacement');
+ const placement=await installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256,preparedAddon});
+ assert.deepEqual(await readFile(join(f.extension,STOCK_FUNDING_MODULE)),moduleBytes);await placement.removeAfterRetirement(true);
+ await assert.rejects(installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256,preparedAddon}),/funding_inspection_prepared_addon_mismatch/);
 });

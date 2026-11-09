@@ -54,16 +54,26 @@ export function validateFundingInspectionAddon(original,manifest){
  if(manifest.kind==='controlled-stock-funding-metadata-addon')need(manifest.metadataOnly===true&&manifest.walletInitialization===false&&manifest.privateOwnerExports===false,'funding_inspection_metadata_only_scope');
  else{const wallet=original.files.find(row=>row.path==='wasm/smirk_wasm_bg.wasm');need(wallet&&wallet.sha256===manifest.walletWasmSha256&&wallet.bytes===manifest.walletWasmBytes,'funding_inspection_original_wallet_binary');}
 }
-export async function installFundingInspectionAddon({extension,addon,expectedOriginalSha256,out}){
+const preparedAddons=new WeakMap();
+/** Retain only the exact admitted manifest and both verified payloads before acquiring an owner. */
+export async function prepareFundingInspectionAddon({original,addon,expectedAddonManifestSha256}){
+ const manifestBytes=await readFundingPublicInput(join(addon,'addon.json'),1024*1024);
+ need(hash(manifestBytes)===expectedAddonManifestSha256,'funding_inspection_reviewed_addon_changed');
+ const manifest=JSON.parse(manifestBytes);validateFundingInspectionAddon(original,manifest);
+ const payloads=new Map();for(const row of manifest.files){const raw=await readFundingPublicInput(join(addon,row.path),32*1024*1024);need(raw.length===row.bytes&&hash(raw)===row.sha256,'funding_inspection_addon_bytes_changed');payloads.set(row.path,raw);}
+ const result=Object.freeze({originalSha256:original.sha256,manifestSha256:expectedAddonManifestSha256});preparedAddons.set(result,{manifest,manifestBytes,payloads});return result;
+}
+export async function installFundingInspectionAddon({extension,addon,expectedOriginalSha256,expectedAddonManifestSha256,out,preparedAddon}){
  const original=await fundingArtifactInventory(extension);need(original.sha256===expectedOriginalSha256,'funding_inspection_original_artifact_changed');
  for(const name of[STOCK_FUNDING_PAGE,STOCK_FUNDING_MODULE])await absent(join(extension,name));
- const manifestBytes=await readFundingPublicInput(join(addon,'addon.json'),1024*1024),manifest=JSON.parse(manifestBytes);
- validateFundingInspectionAddon(original,manifest);
+ const prepared=preparedAddon??await prepareFundingInspectionAddon({original,addon,expectedAddonManifestSha256});
+ need(preparedAddons.has(prepared)&&prepared.originalSha256===original.sha256&&prepared.manifestSha256===expectedAddonManifestSha256,'funding_inspection_prepared_addon_mismatch');
+ const {manifest,manifestBytes,payloads}=preparedAddons.get(prepared);preparedAddons.delete(prepared);
  const saved=join(out,'retained-extension');await mkdir(saved,{mode:0o700});
  for(const row of original.files){const path=join(saved,row.path);await mkdir(dirname(path),{recursive:true,mode:0o700});await newFile(path,original.bytes.get(row.path));}
  await newFile(join(out,'placement-intent.json'),Buffer.from(canonical({schema:1,kind:'locked-stock-funding-additive-intent',originalArtifactSha256:original.sha256,addonManifestSha256:hash(manifestBytes),files:manifest.files,financialAuthority:false})+'\n'));
  const created=[];
- for(const row of manifest.files){const raw=await readFundingPublicInput(join(addon,row.path),32*1024*1024);need(raw.length===row.bytes&&hash(raw)===row.sha256,'funding_inspection_addon_bytes_changed');const path=join(extension,row.path);await newFile(path,raw);created.push({path,stat:await lstat(path,{bigint:true}),sha256:row.sha256});}
+ for(const row of manifest.files){const raw=payloads.get(row.path);const path=join(extension,row.path);await newFile(path,raw);created.push({path,stat:await lstat(path,{bigint:true}),sha256:row.sha256});}
  const combined=await fundingArtifactInventory(extension);need(original.files.every(row=>combined.files.some(next=>canonical(next)===canonical(row)))&&combined.files.length===original.files.length+created.length,'funding_inspection_original_files_changed');
  return Object.freeze({originalSha256:original.sha256,combinedSha256:combined.sha256,async removeAfterRetirement(known){need(known,'funding_inspection_addition_retained_for_review');need((await fundingArtifactInventory(extension)).sha256===combined.sha256,'funding_inspection_combined_artifact_changed');
   for(const row of created){const now=await lstat(row.path,{bigint:true});need(['dev','ino','uid','mode','nlink','size','mtimeNs','ctimeNs'].every(key=>row.stat[key]===now[key])&&hash(await readFundingPublicInput(row.path,32*1024*1024))===row.sha256,'funding_inspection_added_file_changed');await unlink(row.path);}
@@ -112,14 +122,14 @@ export async function runFundingStorageInspection(args){
  const profile=await retainedFundingProfileIdentity(original.profile);need(sameOwnedChromiumProfile(profile,prep.profileIdentity)&&sameOwnedChromiumProfile(profile,review.profileIdentity),'funding_inspection_original_profile');
  const inventory=await fundingArtifactInventory(original.extension);need(inventory.sha256===review.originalArtifactSha256,'funding_inspection_original_artifact_changed');
  const addon=await readFundingPublicInput(join(review.addonDirectory,'addon.json'),1024*1024);need(hash(addon)===review.addonManifestSha256&&JSON.parse(addon).sourceCommit===review.addonSourceCommit,'funding_inspection_reviewed_addon');
- validateFundingInspectionAddon(inventory,JSON.parse(addon));for(const name of[STOCK_FUNDING_PAGE,STOCK_FUNDING_MODULE])await absent(join(original.extension,name));
+ const preparedAddon=await prepareFundingInspectionAddon({original:inventory,addon:review.addonDirectory,expectedAddonManifestSha256:review.addonManifestSha256});for(const name of[STOCK_FUNDING_PAGE,STOCK_FUNDING_MODULE])await absent(join(original.extension,name));
  const runtime=await fundingRuntimeSnapshot(ROOT);need(canonical(runtime)===canonical(review.runtime),'funding_inspection_reviewed_runtime');
  const {chromium}=await import('@playwright/test'),executable=await observedFundingBrowserExecutable(chromium);need(executable.sha256===review.chromiumSha256,'funding_inspection_reviewed_browser');
  await absent(review.out);
  if(args[0]==='--plan')return{ok:true,mode:'plan',changes:['retain public artifact preimage','add only fixed funding page/module','open original profile locked','inspect key/namespace metadata','retire browser','remove only owned additions'],custodyRead:false,financialAuthority:false};
  await mkdir(review.out,{mode:0o700});const release=await acquireFundingInspectionOwner(original.ownerDirectory);let placement,retirement,metadata,primary,caught=false,cleaned=false,placementStarted=false;
  try{
-  placementStarted=true;placement=await installFundingInspectionAddon({extension:original.extension,addon:review.addonDirectory,expectedOriginalSha256:inventory.sha256,out:review.out});
+  placementStarted=true;placement=await installFundingInspectionAddon({extension:original.extension,addon:review.addonDirectory,expectedOriginalSha256:inventory.sha256,expectedAddonManifestSha256:review.addonManifestSha256,out:review.out,preparedAddon});
   const result=await withRetainedFundingBrowser({chromium,profile:original.profile,extension:original.extension,expectedProfile:profile,expectedExtensionId:original.extensionId,expectedExecutableSha256:review.chromiumSha256,workTimeoutMs:30000},async({context,origin})=>{
    let blocked=0;await context.route('**/*',route=>{return fundingExtensionRequestAllowed(route.request().url(),original.extensionId)?route.continue():(blocked++,route.abort());});
    await context.routeWebSocket(()=>true,route=>{blocked++;route.close();});const page=await context.newPage();await page.goto(origin+'/'+STOCK_FUNDING_PAGE);
