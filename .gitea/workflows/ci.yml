@@ -442,6 +442,7 @@ jobs:
             --reference "$RUNNER_TEMP/basicswap-reference" --check
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_stock_public_case.py
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_public_unsigned_custody.py
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_owned_wallet_identity.py
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_fresh_plan_owner.py
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_public_receive_targets.py --reference "$RUNNER_TEMP/basicswap-reference"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_offer_inventory.py \

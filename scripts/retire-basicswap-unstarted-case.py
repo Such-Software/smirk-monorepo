@@ -933,6 +933,49 @@ def public_runtime_owner(owner, review, plan):
     return result
 
 
+# Source preparation only. A future reviewed owner must implement its exact
+# admission and call this from the genuine retained ConnectedOwner lifetime.
+STOCK_WOW_WALLET_IDENTITY_ADMISSION = None
+
+def _require_stock_wallet_identity_admission():
+    if STOCK_WOW_WALLET_IDENTITY_ADMISSION is None:raise Refusal('stock_wallet_identity_source_closed')
+    raise Refusal('stock_wallet_identity_admission_unimplemented')
+
+def public_current_wallet_identity(owner,review,plan):
+    """Derive the unique Wownero child from the existing fixed supervisor scope.
+
+    This is only a process metadata projection; it is not an accepted wallet
+    socket, view-key permission, stock-case proof or spending authority.
+    """
+    _require_stock_wallet_identity_admission()
+    import subprocess
+    runtime=public_runtime_owner(owner,review,plan);expected=plan['executables']['wow_wallet_rpc']
+    m.exact(expected,('path','sha256'));image=m.absolute(expected['path']);digest(expected['sha256']);need(image.resolve(strict=True)==image,'stock_wallet_image_path_changed')
+    def observe():
+        owner.check();matches=[]
+        for pid in runtime['groups']:
+            if pid==runtime['engine']['pid']:continue
+            try:
+                result=subprocess.run([owner.metadata,str(pid)],env={'PATH':'/usr/bin:/bin'},stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=2)
+            except subprocess.TimeoutExpired:raise Refusal('stock_wallet_process_metadata_timeout') from None
+            except OSError:raise Refusal('stock_wallet_process_metadata_unknown') from None
+            need(result.returncode==0 and len(result.stdout)<=8192,'stock_wallet_process_metadata_unknown')
+            value=m.decode(result.stdout);m.exact(value,('pid','uid','ruid','ppid','started_seconds','started_micros','executable'))
+            need(value['pid']==pid and value['ppid']==runtime['supervisor']['pid'] and value['uid']==value['ruid']==os.getuid(),'stock_wallet_process_scope_changed')
+            for key in ('started_seconds','started_micros'):m.integer(value[key],1 if key=='started_seconds' else 0,999999 if key=='started_micros' else 2**63-1)
+            candidate=m.absolute(value['executable'])
+            if candidate==image:
+                info=candidate.lstat()
+                need(stat.S_ISREG(info.st_mode) and info.st_uid in (0,os.getuid()) and not info.st_mode & 0o022 and info.st_nlink==1,'stock_wallet_image_unsafe')
+                raw=m.read_bytes(candidate,private=False,maximum=128*1024*1024)
+                need(sha(raw)==expected['sha256'],'stock_wallet_image_changed');matches.append(value|{'executable_sha256':sha(raw)})
+        need(len(matches)==1,'stock_wallet_unique_owned_process_required');process(matches[0]);owner.check();return matches[0]
+    before=observe();after=observe();need(before==after and public_runtime_owner(owner,review,plan)==runtime,'stock_wallet_process_lifetime_changed')
+    return {'schema':1,'kind':'ordinary-stock-wallet-process-observation','case_id':review['case']['case_id'],
+            'profile_node':runtime['profile_node'],'engine':runtime['engine'],'supervisor':runtime['supervisor'],'wallet':before,
+            'stock_plan_sha256':runtime['stock_plan_sha256'],'acceptedSocketVerified':False,'viewKeyBorrowed':False,'financialAuthority':False}
+
+
 def _group_absent(pgid):
     m.integer(pgid, 2, 2**31 - 1)
     try:
