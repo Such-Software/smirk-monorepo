@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import sys
 import time
@@ -20,7 +21,7 @@ class OwnerJoinTests(TestCase):
     def test_owned_join_and_currentness_refusals(self):
         import resource
         resource.setrlimit(resource.RLIMIT_CORE,(0,resource.getrlimit(resource.RLIMIT_CORE)[1]))
-        for failure in (None,'seed','graph','tip','wallet'):
+        for failure in (None,'seed','graph','tip','wallet','selection'):
             with self.subTest(failure=failure):self.run_fixture(failure)
 
     def test_join_with_real_stock_shaped_verifier(self):
@@ -54,12 +55,27 @@ class OwnerJoinTests(TestCase):
         expected={'main_address_sha256':primary_hash,'deposit_address_sha256':deposit_hash}
         guard_raw=b'{}';config=json.dumps({'plan_sha256':'5'*64,'source':p.PIN,'profile_node':[1,2],'config_sha256':{'wownero/wownero-wallet-rpc.conf':'6'*64}}).encode()
         class Owner:
-            profile='/synthetic/peer-b'
+            profile='/synthetic/peer-b';port=12345
             def check(self):events.append('owner')
+            def connected(self,sock):events.append('accepted')
         owner=Owner()
+        maker_spec=importlib.util.spec_from_file_location('synthetic_actual_stock_exchange',source.with_name('control-basicswap-stock-maker.py'))
+        maker=importlib.util.module_from_spec(maker_spec);maker_spec.loader.exec_module(maker)
+        class Connection:
+            def __init__(self,host,port,timeout):self.sock=None
+            def connect(self):self.sock=object()
+            def request(self,method,path,body,headers):
+                self_case.assertEqual((method,path),('GET','/json/wallets/WOW'));calls['status']+=1
+            def getresponse(self):
+                body=json.dumps({'expected_seed':failure!='seed','deposit_address_sha256':deposit_hash}).encode()
+                return SimpleNamespace(status=200,getheader=lambda name,default=None:'application/json',read=lambda bound:body)
+            def close(self):self.sock=None
+        self_case=self;deadline=maker.Deadline(int(time.time())+600)
         def request(method,path):
-            self.assertEqual((method,path),('GET','/json/wallets/WOW'));calls['status']+=1
-            return {'expected_seed':failure!='seed','deposit_address_sha256':deposit_hash}
+            def authorization():
+                self.assertEqual(events[-1],'accepted');events.append('authorization');return 'synthetic-authorization'
+            with patch.object(maker.http.client,'HTTPConnection',Connection):
+                return maker.exchange(owner,authorization,deadline,method,path)
         observer=SimpleNamespace(__file__='/synthetic/observer',GUARD_RECEIPT_SHA=p.sha(guard_raw),project_wallet=lambda row,coin:row)
         m=SimpleNamespace(require_ordinary_plan_owner=lambda r,s:events.append('channel'),_prepare_runtime=lambda *a,**k:(owner,request,observer),absolute=Path,read_bytes=lambda *a,**k:json.dumps(plan).encode(),decode=lambda raw:json.loads(raw))
         child=SimpleNamespace(__file__=str(source.with_name('control-basicswap-stock-taker.py')),m=m,_MV3_PARENT_CHANNEL=channel,PublicInventoryScope=Scope,OwnedStockChannel=Channel)
@@ -82,12 +98,16 @@ class OwnerJoinTests(TestCase):
         old=SimpleNamespace()
         def reference(ref):return retirement if ref is stock_selection['retirement'] else b'synthetic'
         def read_bytes(path,**kwargs):return config if str(path).endswith('configuration-complete.json') else guard_raw
+        budgets=[]
         class Rpc:
-            def __init__(self,*args):self.primary_address=None
-            def _call(self,*args):return {'address':primary,'addresses':[{'address_index':0,'address':primary},{'address_index':1,'address':'synthetic-deposit'}]}
+            def __init__(self,*args):self.primary_address=None;self.budget=args[5];budgets.append(self.budget)
+            def _call(self,*args):
+                self.assert_timer();self.budget.requests+=2;self.budget.check();return {'address':primary,'addresses':[{'address_index':0,'address':primary},{'address_index':1,'address':'synthetic-deposit'}]}
             def borrow_primary(self,stock):
-                self.assert_stock(stock);self.primary_address='changed' if failure=='wallet' else primary
+                self.assert_timer();self.budget.requests+=6;self.budget.check();self.assert_stock(stock);self.primary_address='changed' if failure=='wallet' else primary
                 value=bytearray(key_bytes if real_worker else range(32));keys.append(value);return value
+            def assert_timer(self):
+                if signal.getitimer(signal.ITIMER_REAL)[0]<=0:raise AssertionError('outer deadline was not restored')
             def assert_stock(self,stock):
                 if stock!=expected:raise AssertionError('stock baseline changed')
         graph={'bid':{'bid_id':bid,'offer_id':offer},'swap':{'bid_id':bid,'b_lock_tx_id':lock},'lock':{'bid_id':bid,'tx_type':12,'txid':lock,'spend_txid':sweep}}
@@ -97,22 +117,35 @@ class OwnerJoinTests(TestCase):
             return result
         tip={'status':'OK','nettype':'mainnet','untrusted':False,'height':vector['evidence']['tip_height']+1 if vector else 110,'top_block_hash':vector['evidence']['tip_hash'] if vector else 'b'*64}
         class Daemon:
-            def __init__(self,*args):pass
-            def collect(self,tx):return {'wireDigest32':vector['identity']['wireDigest32'] if vector else 'c'*64,'daemonBefore':tip,'daemonAfter':tip,'evidence':vector['evidence'] if vector else {}}
-            def _request(self,*args):return tip|({'top_block_hash':'d'*64} if failure=='tip' else {})
+            def __init__(self,*args):self.budget=args[3]
+            def collect(self,tx):
+                self.budget.requests+=5;self.budget.check();return {'wireDigest32':vector['identity']['wireDigest32'] if vector else 'c'*64,'daemonBefore':tip,'daemonAfter':tip,'evidence':vector['evidence'] if vector else {}}
+            def _request(self,*args):
+                self.budget.requests+=1;self.budget.check();return tip|({'top_block_hash':'d'*64} if failure=='tip' else {})
         def worker(node,nsha,path,wsha,cwd,raw,key,deadline,boundary):
             body=json.loads(raw);self.assertEqual(body['stock']['graph'],graph);self.assertEqual(body['native']['depositTransaction32'],lock)
-            key[:]=bytes(len(key));events.append('worker');return {'stockOwnerVerified':False,'nativeCausalityVerified':False,'stockCustodyVerified':False,'settlementVerified':False}
+            key[:]=bytes(len(key));events.append('worker')
+            if failure=='selection':stock_selection['mainAddressSha256']='f'*64
+            return {'stockOwnerVerified':False,'nativeCausalityVerified':False,'stockCustodyVerified':False,'settlementVerified':False}
         candidate={'case32':case,'offerId28':offer,'bidId28':bid,'native':{'role':'forward-requester-follower','direction':'LtcForWow','offerId28':offer,'bidId28':bid,'session32':'d'*64,'depositTransaction32':lock,'depositWireDigest32':'e'*64},'ltcAtoms':'100','wowAtoms':vector['identity']['principalAtoms'] if vector else '1000','maxSweepFeeAtoms':vector['identity']['maxFeeAtoms'] if vector else '1'}
-        with patch.object(module,'require_credit_admission',return_value=None),patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',stock_selection),patch.object(module,'fixed_inspector',return_value=p),patch.object(module.os,'getpgrp',return_value=os.getpid()),patch.dict(sys.modules,{'__main__':child}),patch.object(p,'reference',side_effect=reference),patch.object(p,'read_bytes',side_effect=read_bytes),patch.object(p,'support_modules',return_value={'cached_reader':cached,'http_reader':old}),patch.object(module,'ReceiptWalletRpc',Rpc),patch.object(module,'read_case_graph',side_effect=graph_read),patch.object(module,'ReceiptDaemonRpc',Daemon),patch.object(module,'run_fixed_credit_worker',wraps=module.run_fixed_credit_worker if real_worker else None,side_effect=None if real_worker else worker):
+        with patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',stock_selection),patch.object(module,'fixed_inspector',return_value=p),patch.object(module.os,'getpgrp',return_value=os.getpid()),patch.dict(sys.modules,{'__main__':child}),patch.object(p,'reference',side_effect=reference),patch.object(p,'read_bytes',side_effect=read_bytes),patch.object(p,'support_modules',return_value={'cached_reader':cached,'http_reader':old}),patch.object(module,'ReceiptWalletRpc',Rpc),patch.object(module,'read_case_graph',side_effect=graph_read),patch.object(module,'ReceiptDaemonRpc',Daemon),patch.object(module,'run_fixed_credit_worker',wraps=module.run_fixed_credit_worker if real_worker else None,side_effect=None if real_worker else worker):
             if failure is None:
                 result=module.observe_owned_stock_credit(review,scope,candidate)
-                self.assertFalse(result['stockOwnerVerified']);self.assertGreaterEqual(calls['graph'],3)
+                self.assertFalse(result['stockOwnerVerified']);self.assertGreaterEqual(calls['graph'],3);self.assertEqual(budgets[0].requests,16);self.assertEqual(calls['status'],3);self.assertEqual(events.count('authorization'),3)
                 if real_worker:self.assertTrue(result['recipientOwnershipVerified']);self.assertEqual(result['unownedOutputCount'],1)
                 else:self.assertIn('worker',events)
             else:
                 with self.assertRaises((ValueError,p.Refusal)):module.observe_owned_stock_credit(review,scope,candidate)
             self.assertTrue(all(not any(key) for key in keys))
+
+class CreditSelectionTests(TestCase):
+    def test_exact_source_selected_shape_without_io(self):
+        ref=lambda name:{'path':'/synthetic/'+name,'sha256':'1'*64}
+        selected={'support':{name:ref(name) for name in ('lifecycle','observer','cached_reader','http_reader')},'retirement':ref('retirement'),'node':'/synthetic/node','nodeSha256':'2'*64,'worker':'/synthetic/worker','workerSha256':'3'*64,'cwd':'/synthetic','mainAddressSha256':'4'*64,'depositAddressSha256':'5'*64,'daemon':{'host':'127.0.0.1','port':1}}
+        with patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',selected),patch.object(module.os,'open',side_effect=AssertionError('selection performed I/O')):module.require_credit_admission()
+        for changed in ({**selected,'nodeSha256':'0'*64},{**selected,'node':'relative'},{**selected,'extra':True},{**selected,'daemon':{'host':'named.example','port':1}},{**selected,'daemon':{'host':'127.0.0.1','port':True}},{**selected,'support':{}}):
+            with patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',changed),patch.object(module.os,'open',side_effect=AssertionError('selection performed I/O')):
+                with self.assertRaises(ValueError):module.require_credit_admission()
 
 class FixedChildClosureTests(TestCase):
     def test_credit_child_refuses_before_source_or_channel_access(self):
@@ -121,5 +154,7 @@ class FixedChildClosureTests(TestCase):
         child=importlib.util.module_from_spec(spec);spec.loader.exec_module(child)
         with patch.object(child.m,'check_sources',side_effect=AssertionError('source reached')),patch.object(child,'OwnedStockChannel',side_effect=AssertionError('channel reached')):
             with self.assertRaises(child.Refusal):child.run_owned_public_credit(None,None,None)
+            with patch.object(child,'STOCK_CREDIT_OWNER_SOURCE_SHA',object()):
+                with self.assertRaises(child.Refusal):child.run_owned_public_credit(None,None,None)
 
 if __name__=="__main__":unittest.main()

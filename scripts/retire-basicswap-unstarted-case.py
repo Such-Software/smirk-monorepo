@@ -937,9 +937,13 @@ def public_runtime_owner(owner, review, plan):
 # admission and call this from the genuine retained ConnectedOwner lifetime.
 STOCK_WOW_WALLET_IDENTITY_ADMISSION = None
 
-def _require_stock_wallet_identity_admission():
-    if STOCK_WOW_WALLET_IDENTITY_ADMISSION is None:raise Refusal('stock_wallet_identity_source_closed')
-    raise Refusal('stock_wallet_identity_admission_unimplemented')
+def _require_stock_wallet_identity_admission(review,plan):
+    selected=STOCK_WOW_WALLET_IDENTITY_ADMISSION
+    if selected is None:raise Refusal('stock_wallet_identity_source_closed')
+    need(type(selected)is dict and set(selected)=={'schema','kind','stockPlanSha256','walletImageSha256','peer'} and type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='ordinary-stock-wallet-process-v1' and selected['peer']=='peer-b', 'stock_wallet_identity_selection_unknown')
+    for key in ('stockPlanSha256','walletImageSha256'):
+        need(type(selected[key])is str and m.HEX.fullmatch(selected[key]) and selected[key]!='0'*64, 'stock_wallet_identity_selection_unknown')
+    need(review['case']['peer']==selected['peer'] and review['sources']['stock_plan_sha256']==selected['stockPlanSha256'] and plan['executables']['wow_wallet_rpc']['sha256']==selected['walletImageSha256'], 'stock_wallet_identity_selection_changed')
 
 def public_current_wallet_identity(owner,review,plan):
     """Derive the unique Wownero child from the existing fixed supervisor scope.
@@ -947,7 +951,7 @@ def public_current_wallet_identity(owner,review,plan):
     This is only a process metadata projection; it is not an accepted wallet
     socket, view-key permission, stock-case proof or spending authority.
     """
-    _require_stock_wallet_identity_admission()
+    _require_stock_wallet_identity_admission(review,plan)
     import subprocess
     runtime=public_runtime_owner(owner,review,plan);expected=plan['executables']['wow_wallet_rpc']
     m.exact(expected,('path','sha256'));image=m.absolute(expected['path']);digest(expected['sha256']);need(image.resolve(strict=True)==image,'stock_wallet_image_path_changed')

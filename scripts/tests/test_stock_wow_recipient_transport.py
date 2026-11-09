@@ -102,8 +102,8 @@ class ClosedTests(unittest.TestCase):
             module.run_fixed_credit_worker(None,'',None,'',None,b'{}',key,time.monotonic()+5,lambda:None)
         self.assertTrue(all(value==0 for value in key))
         with patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',object()):
-            with self.assertRaisesRegex(p.Refusal,'stock_credit_admission_unimplemented'):rpc.borrow_primary({})
-            with self.assertRaisesRegex(p.Refusal,'stock_credit_admission_unimplemented'):daemon.collect('1'*64)
+            with self.assertRaisesRegex(p.Refusal,'stock_credit_selection_unknown'):rpc.borrow_primary({})
+            with self.assertRaisesRegex(p.Refusal,'stock_credit_selection_unknown'):daemon.collect('1'*64)
 
 class GraphTests(SelectedFixture):
     def test_read_only_exact_case_graph_and_foreign_deltas(self):

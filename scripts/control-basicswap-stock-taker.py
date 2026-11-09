@@ -960,6 +960,7 @@ STOCK_CREDIT_OWNER_SOURCE_SHA = None
 def run_owned_public_credit(path,digest,plan):
     global _MV3_PARENT_CHANNEL
     need(STOCK_CREDIT_OWNER_SOURCE_SHA is not None, 'stock_credit_owner_source_closed')
+    need(type(STOCK_CREDIT_OWNER_SOURCE_SHA)is str and m.HEX.fullmatch(STOCK_CREDIT_OWNER_SOURCE_SHA) and STOCK_CREDIT_OWNER_SOURCE_SHA!='0'*64, 'stock_credit_owner_source_unknown')
     m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until','candidate','evidence'))
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-credit' and plan['peer']=='peer-b', 'owned_credit_plan_required')
     m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)

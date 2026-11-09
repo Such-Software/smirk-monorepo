@@ -20,9 +20,21 @@ STOCK_WOW_CREDIT_ADMISSION = None
 _CREDIT_REFUSAL = None
 
 def require_credit_admission():
-    if STOCK_WOW_CREDIT_ADMISSION is None:raise ValueError('stock_credit_source_closed')
-    # No data value or caller-selected object may enable this unfinished owner.
-    raise ValueError('stock_credit_admission_unimplemented')
+    selected=STOCK_WOW_CREDIT_ADMISSION
+    if selected is None:raise ValueError('stock_credit_source_closed')
+    fields={'support','retirement','node','nodeSha256','worker','workerSha256','cwd','mainAddressSha256','depositAddressSha256','daemon'}
+    if type(selected) is not dict or set(selected)!=fields:raise ValueError('stock_credit_selection_unknown')
+    def digest(value):return type(value) is str and re.fullmatch('[0-9a-f]{64}',value) is not None and any(ch!='0' for ch in value)
+    def path(value):return type(value) is str and value.startswith('/') and str(Path(value))==value and os.path.normpath(value)==value and not any(ord(c)<32 or ord(c)==127 for c in value)
+    def ref(value):return type(value) is dict and set(value)=={'path','sha256'} and path(value['path']) and digest(value['sha256'])
+    support=selected['support'];daemon=selected['daemon']
+    if type(support) is not dict or set(support)!={'lifecycle','observer','cached_reader','http_reader'} or not all(ref(value) for value in support.values()) or not ref(selected['retirement']):raise ValueError('stock_credit_selection_unknown')
+    if not all(path(selected[key]) for key in ('node','worker','cwd')) or not all(digest(selected[key]) for key in ('nodeSha256','workerSha256','mainAddressSha256','depositAddressSha256')):raise ValueError('stock_credit_selection_unknown')
+    if type(daemon) is not dict or set(daemon)!={'host','port'} or type(daemon['host']) is not str or type(daemon['port']) is not int or not 1<=daemon['port']<=65535:raise ValueError('stock_credit_selection_unknown')
+    try:
+        import ipaddress
+        ipaddress.ip_address(daemon['host'])
+    except ValueError:raise ValueError('stock_credit_selection_unknown') from None
 
 SAFE_WALLET_CAUSES = frozenset(('wallet_accepted_owner_unconfirmed','wallet_connection_changed','passive_observation_expired','passive_response_wire_bound','passive_read_timeout_unknown','passive_connection_refused','required_metadata_missing','required_metadata_permission_refused','receipt_wallet_sequence_required','receipt_wallet_read_unknown','cached_primary_address_unknown','original_main_address_changed','bounded_cached_addresses_required','cached_address_shape_unknown','original_deposit_address_unknown','primary_view_key_unavailable','primary_wallet_changed'))
 
@@ -338,7 +350,7 @@ def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, publi
                 raise ValueError('worker_result_unknown')
         return receipt
     except BaseException as error:
-        allowed={'stock_credit_source_closed','stock_credit_admission_unimplemented','worker_source_unknown','worker_source_changed','worker_private_boundary_unknown','worker_deadline_unknown','worker_output_bound','worker_result_unknown'}
+        allowed={'stock_credit_source_closed','stock_credit_selection_unknown','worker_source_unknown','worker_source_changed','worker_private_boundary_unknown','worker_deadline_unknown','worker_output_bound','worker_result_unknown'}
         if type(error) is ValueError and len(error.args)==1 and error.args[0] in allowed:cause=error.args[0]
         elif isinstance(error,subprocess.TimeoutExpired):cause='worker_deadline_unknown'
         elif isinstance(error,BrokenPipeError):cause='worker_pipe_unknown'
@@ -375,7 +387,11 @@ def observe_owned_stock_credit(review, scope, candidate):
     require_credit_admission()
     selected=STOCK_WOW_CREDIT_ADMISSION
     global _CREDIT_REFUSAL
-    p=fixed_inspector();_CREDIT_REFUSAL=p.Refusal;child=sys.modules.get('__main__')
+    p=fixed_inspector();_CREDIT_REFUSAL=p.Refusal
+    # Five fixed wallet RPCs may each need one Digest challenge; six fixed
+    # daemon requests bring the maximum to 16. Wire and time limits stay fixed.
+    p.MAX_REQUESTS=16
+    child=sys.modules.get('__main__')
     child_path=Path(__file__).resolve().with_name('control-basicswap-stock-taker.py')
     p.need(sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0 and os.getpid()==os.getpgrp(), 'stock_credit_isolated_child_required')
     p.need(child is not None and getattr(child,'__file__',None)==str(child_path) and type(scope) is getattr(child,'PublicInventoryScope',None), 'stock_credit_fixed_child_required')
@@ -409,6 +425,7 @@ def observe_owned_stock_credit(review, scope, candidate):
     exec(compile(retirement_bytes,str(retirement_path),'exec'),retire.__dict__);retire._public_support()
     p.need(signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),'stock_credit_deadline_owner_required')
     previous=signal.signal(signal.SIGALRM,lambda *_:(_ for _ in ()).throw(ValueError('stock_credit_deadline_unknown')))
+    outer_deadline=time.monotonic()+30
     signal.setitimer(signal.ITIMER_REAL,30);key=None
     try:
         budget=p.Budget(review['case']['valid_until'])
@@ -424,12 +441,20 @@ def observe_owned_stock_credit(review, scope, candidate):
         native_guard=p.decode(guard_raw)
         wallet_scope={'profile':profile,'peer':{'profile_node':wallet_identity['profile_node'],'engine':wallet_identity['engine'],'supervisor':wallet_identity['supervisor']},'wallet':wallet_identity['wallet'],'port':34798+plan['peers'][review['case']['peer']],'guard':native_guard,'config_sha256':config_sha}
         facade=SimpleNamespace(no_links=p.no_links,decode=p.decode,read_bytes=p.read_bytes,sha=p.sha)
-        def boundary():scope.check();owner.check();budget.check()
+        def boundary():
+            p.need(STOCK_WOW_CREDIT_ADMISSION is selected and hashlib.sha256(json.dumps(selected,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()==channel.credit_selection_sha256,'stock_credit_selection_changed')
+            scope.check();owner.check();budget.check()
         boundary();wallet_owner=cached.WalletOwner(facade,old,wallet_scope,boundary)
         credential=cached.credential_loader(facade,old,wallet_owner,{'wallet':wallet_scope,'daemon':plan['wow_daemon']},boundary)
         rpc_class=cached.load_rpc_class(facade,old)
         def wallet_status():
-            value=observer.project_wallet(request('GET','/json/wallets/WOW'),'WOW')
+            # The existing stock exchange owns its shorter per-request alarm and
+            # clears it on return. Restore this operation's absolute outer bound.
+            try:value=observer.project_wallet(request('GET','/json/wallets/WOW'),'WOW')
+            finally:
+                remaining=outer_deadline-time.monotonic()
+                if remaining<=0:raise ValueError('stock_credit_deadline_unknown')
+                signal.setitimer(signal.ITIMER_REAL,remaining)
             p.need(value['expected_seed'] is True and value['deposit_address_sha256']==selected['depositAddressSha256'], 'stock_credit_wallet_identity_changed');return value
         wallet_status()
         stock={'main_address_sha256':selected['mainAddressSha256'],'deposit_address_sha256':selected['depositAddressSha256']}
@@ -448,7 +473,7 @@ def observe_owned_stock_credit(review, scope, candidate):
         p.need(current_graph==graph and retire.public_current_wallet_identity(owner,review,plan)==wallet_identity,'stock_credit_owner_changed')
         stock_projection={'network':'mainnet','expectedSeedBefore':True,'expectedSeedAfter':True,'primaryBefore':{'address':primary},'primaryAfter':{'address':wallet.primary_address},'primaryAddressSha256':selected['mainAddressSha256'],'offerId28':candidate['offerId28'],'bidId28':candidate['bidId28'],'lockTransaction32':native['depositTransaction32'],'sweepTransaction32':sweep,'sweepWireDigest32':observed['wireDigest32'],'principalAtoms':candidate['wowAtoms'],'maxSweepFeeAtoms':candidate['maxSweepFeeAtoms'],'graph':graph}
         public={'case32':candidate['case32'],'offerId28':candidate['offerId28'],'bidId28':candidate['bidId28'],'native':native,'stock':stock_projection,'daemonBefore':observed['daemonBefore'],'daemonAfter':observed['daemonAfter'],'evidence':observed['evidence'],'publicSpendKey':decoded[2:34].hex(),'publicViewKey':decoded[34:66].hex()}
-        receipt=run_fixed_credit_worker(selected['node'],selected['nodeSha256'],selected['worker'],selected['workerSha256'],selected['cwd'],json.dumps(public,separators=(',',':')).encode(),key,budget.deadline,boundary)
+        receipt=run_fixed_credit_worker(selected['node'],selected['nodeSha256'],selected['worker'],selected['workerSha256'],selected['cwd'],json.dumps(public,separators=(',',':')).encode(),key,min(budget.deadline,outer_deadline),boundary)
         key=None;wallet_status()
         last_rpc=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary)
         last=last_rpc._call('get_address',{'account_index':0});p.addresses(last,stock);p.need(last['address']==primary,'stock_credit_wallet_identity_changed')

@@ -29,7 +29,14 @@ class IdentityTests(unittest.TestCase):
   with patch('subprocess.run',side_effect=AssertionError('process accessed')):
    with self.assertRaisesRegex(r.Refusal,'stock_wallet_identity_source_closed'):r.public_current_wallet_identity(self.f.owner,self.f.current,self.plan)
    with patch.object(r,'STOCK_WOW_WALLET_IDENTITY_ADMISSION',object()):
-    with self.assertRaisesRegex(r.Refusal,'stock_wallet_identity_admission_unimplemented'):r.public_current_wallet_identity(self.f.owner,self.f.current,self.plan)
+    with self.assertRaisesRegex(r.Refusal,'stock_wallet_identity_selection_unknown'):r.public_current_wallet_identity(self.f.owner,self.f.current,self.plan)
+ def test_exact_selected_wallet_and_plan_are_required(self):
+  selected={'schema':1,'kind':'ordinary-stock-wallet-process-v1','stockPlanSha256':self.f.current['sources']['stock_plan_sha256'],'walletImageSha256':self.plan['executables']['wow_wallet_rpc']['sha256'],'peer':'peer-b'}
+  with patch.object(r,'STOCK_WOW_WALLET_IDENTITY_ADMISSION',selected),patch.object(r,'_owned_groups',return_value=[222,223,224]),patch('subprocess.run',side_effect=self.result):
+   result=r.public_current_wallet_identity(self.f.owner,self.f.current,self.plan);self.assertEqual(result['wallet']['pid'],223)
+  for changed in ({**selected,'stockPlanSha256':'0'*64},{**selected,'walletImageSha256':'1'*64},{**selected,'peer':'peer-a'},{**selected,'schema':True},{**selected,'extra':True}):
+   with patch.object(r,'STOCK_WOW_WALLET_IDENTITY_ADMISSION',changed),patch('subprocess.run',side_effect=AssertionError('process accessed')):
+    with self.assertRaises(r.Refusal):r.public_current_wallet_identity(self.f.owner,self.f.current,self.plan)
  def test_unique_wallet_process_is_derived_and_bracketed(self):
   result=self.run_identity();self.assertEqual(result['wallet']['pid'],223);self.assertEqual(result['wallet']['executable_sha256'],self.plan['executables']['wow_wallet_rpc']['sha256'])
   self.assertEqual(self.calls,[223,224,223,224]);self.assertFalse(result['acceptedSocketVerified']);self.assertFalse(result['viewKeyBorrowed']);self.assertFalse(result['financialAuthority'])

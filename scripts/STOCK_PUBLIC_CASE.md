@@ -293,8 +293,11 @@ immutable intermediates, so the private owner and verifier must both retire.
 
 The closed stock credit path joins the existing fixed parent and child, the
 retained campaign lease, current `ConnectedOwner`, unique owned wallet process,
-and accepted-socket `WalletOwner`. It compares the original publication and
-acceptance journals with the retained forward claim. It checks the actual
+and accepted-socket `WalletOwner`. The fixed sequence permits at most 16 wallet
+and daemon HTTP requests, including Digest challenges, plus three stock wallet
+status GETs. The 30-second outer deadline is restored after each stock GET. It
+compares the original publication and acceptance journals with the retained
+forward claim. It checks the actual
 stock lock and sweep row, and accepts an explicit stock sweep destination only
 when it equals the verified primary address. It then verifies the selected
 daemon's transaction, block membership and owned output commitments. Foreign
