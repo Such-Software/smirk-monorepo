@@ -36,7 +36,7 @@ async function sessionModel(){
   const projection=(maker:object,settlement?:object)=>{if(!owners.has(maker)||!live||(settlement!==undefined&&handles.get(settlement)!==maker))fail('capability');return{terms:selected,settlementActions:settlement?['fund-lock']:[]};};
   const values={api,chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>generation,smirkBackendBinding:()=>binding,
     backendScope:()=>backend,storage:{subscribe:()=>()=>{}},walletKeystore:{assertUnlockedWallet(value:unknown){if(value!==wallet||signal.signal.aborted)fail('wallet');},captureSessionSignal:()=>signal.signal,captureSessionGeneration:()=>0},
-    isActionPopup:()=>false,readNativeSwapSourcePolicy:()=>({productAvailable:true,makerAuthoring:'unavailable',settlementPreparation:'unavailable',settlementActions:[],takerAuthoring:'unavailable'}),
+    ordinaryLeaderPresentation:()=>({settlementPreparation:'unavailable',settlementActions:[]}),isActionPopup:()=>false,readNativeSwapSourcePolicy:()=>({productAvailable:true,makerAuthoring:'unavailable',settlementPreparation:'unavailable',settlementActions:[],takerAuthoring:'unavailable'}),
     FIRST_ORIGINAL_LEADER_SURFACE:'browser',readFirstDesktopLeaderTerms:()=>null,createFirstDesktopLeaderMaker:()=>fail('surface'),
     readFirstNativeLeaderTerms:()=>policy,firstNativeLeaderMakerPresentation:projection,async createFirstNativeLeaderMaker(){creates++;if(held)await held.promise;owners.set(owner,{});return owner;},
     settlementBackendIdentity:()=>selected.backendIdentity32,NativeSwapSessionRefusal:Refusal,ProtocolOwnerRefusal:Refusal,NativeFollowerCoordinatorRefusal:Refusal,NativeMakerSettlementPolicyRefusal,

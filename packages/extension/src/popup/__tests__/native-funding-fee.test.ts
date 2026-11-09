@@ -16,7 +16,7 @@ async function declarations(file:URL,names:string[]){
  assert(names.every(name=>selected.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name)));
  return ts.transpileModule(selected.map(n=>n.getText(tree).replace(/^export\s+/,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 }
-const ownerCode=await declarations(new URL('../protocol-owner.tsx',import.meta.url),['selectLeaderTemplate','signSettlementFundingPlan']);
+const ownerCode=await declarations(new URL('../protocol-owner.tsx',import.meta.url),['selectLeaderTemplate','selectLtcLeaderTemplate','signSettlementFundingPlan']);
 const capCode=await declarations(new URL('../native-maker-settlement-policy.ts',import.meta.url),['positive','assertFirstMakerFundingCaps']);
 const refuse=(cause:string):never=>{throw Error(cause);};
 const caps=new Function('refuse','U64',capCode+';return assertFirstMakerFundingCaps;')(refuse,(1n<<64n)-1n);

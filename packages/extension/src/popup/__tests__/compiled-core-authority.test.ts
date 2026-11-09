@@ -35,6 +35,7 @@ test('compiled core and WASM share actual popup authority while foreign copies a
     // This Grin cohort never opens the optional swap product. Its fixed lazy import stays external.
     const foreign = await build({ absWorkingDir: root, stdin: { contents: "export { WalletKeystore, InMemoryStorage, SmirkApi, createChainProviders, BackendRelayChannel } from '@smirk/core'; export { createProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';",
       resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node', metafile: true,
+      alias:{'@smirk/internal/native-ordinary-leader-platform':resolve(root,'packages/extension/src/popup/native-ordinary-leader-platform.ts')},
       external: ['@smirk/internal/protocol-owner-wasm'] });
     const foreignInputs = compiledInputs(foreign.metafile!.inputs, false);
     assert.throws(() => compiledInputs({ ...foreign.metafile!.inputs,
@@ -121,6 +122,7 @@ try {
 `;
     const bundled = await build({ absWorkingDir: root, stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true,
       write: false, format: 'esm', platform: 'node', jsx: 'automatic', jsxImportSource: 'preact', metafile: true,
+      alias:{'@smirk/internal/native-ordinary-leader-platform':resolve(root,'packages/extension/src/popup/native-ordinary-leader-platform.ts')},
       external: ['@smirk/internal/protocol-owner-wasm'] });
     const mainInputs = compiledInputs(bundled.metafile!.inputs);
     const path = join(directory, 'compiled-authority.mjs');
@@ -182,6 +184,7 @@ console.log(JSON.stringify({ok:true,scope:'controlled actual private cleanup fun
 `;
     const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,
       format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
+      alias:{'@smirk/internal/native-ordinary-leader-platform':resolve(root,'packages/extension/src/popup/native-ordinary-leader-platform.ts')},
       external:['@smirk/internal/protocol-owner-wasm','@smirk/internal/native-swap-product-config'],plugins:[{name:'test-private-retirement-access',setup(builder){
         builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
           assert.equal(args.path,source);
