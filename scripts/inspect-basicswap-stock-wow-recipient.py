@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Closed source-only stock WOW receipt support. No CLI or active selector.
+
+The future admitted owner must bind the current wallet/engine/graph and run this
+in a short-lived, core-disabled process. Returned bytes are not an admission or
+custody proof; callers must clear them and retire the process on every path.
+"""
+import hashlib
+import http.client
+import importlib.util
+import os
+from pathlib import Path
+import re
+import stat
+
+sys_source = Path(__file__).resolve().with_name('inspect-basicswap-stock-follower.py')
+INSPECTOR_SHA256 = '6ab4e941dccc20f0b4a8bdc63ad771d3c3e4f3a677f8ecc779e8f5acbad27c7d'
+# A future protected source change must select an exact reviewed runtime.
+STOCK_WOW_CREDIT_ADMISSION = None
+
+def require_credit_admission():
+    if STOCK_WOW_CREDIT_ADMISSION is None:raise ValueError('stock_credit_source_closed')
+    # No data value or caller-selected object may enable this unfinished owner.
+    raise ValueError('stock_credit_admission_unimplemented')
+
+SAFE_WALLET_CAUSES = frozenset(('wallet_accepted_owner_unconfirmed','wallet_connection_changed','passive_observation_expired','passive_response_wire_bound','passive_read_timeout_unknown','passive_connection_refused','required_metadata_missing','required_metadata_permission_refused','receipt_wallet_sequence_required','receipt_wallet_read_unknown','cached_primary_address_unknown','original_main_address_changed','bounded_cached_addresses_required','cached_address_shape_unknown','original_deposit_address_unknown','primary_view_key_unavailable','primary_wallet_changed'))
+
+def wallet_failure(inspector, error):
+    cause = inspector.cause(error)
+    return cause if cause in SAFE_WALLET_CAUSES else 'receipt_wallet_read_unknown'
+
+
+def fixed_inspector():
+    """Compile the exact buffered source once, without reopening the checked path."""
+    before = sys_source.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > 262144:
+        raise ValueError('fixed_inspector_unavailable')
+    fd = os.open(sys_source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno()); raw = stream.read(262145); after = os.fstat(stream.fileno())
+    fields = lambda row: (row.st_dev, row.st_ino, row.st_mode, row.st_size, row.st_mtime_ns, row.st_ctime_ns)
+    if not (fields(before) == fields(opened) == fields(after) == fields(sys_source.lstat())) or hashlib.sha256(raw).hexdigest() != INSPECTOR_SHA256:
+        raise ValueError('fixed_inspector_changed')
+    spec = importlib.util.spec_from_file_location('fixed_stock_follower_inspector', sys_source)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(raw, str(sys_source), 'exec'), module.__dict__)
+    return module
+
+
+class ReceiptWalletRpc:
+    """Three fixed accepted-socket reads. No generic wallet operation is exposed."""
+    _calls = (('get_address', {'account_index': 0}), ('query_key', {'key_type': 'view_key'}),
+              ('get_address', {'account_index': 0}))
+
+    def __init__(self, inspector, old, owner, credential, rpc_class, budget, guard):
+        self.inspector, self.old, self.owner, self.credential = inspector, old, owner, credential
+        self.rpc_class, self.budget, self.guard, self.calls = rpc_class, budget, guard, 0
+
+    def _call(self, method, params):
+        p = self.inspector
+        try:require_credit_admission()
+        except ValueError as error:raise p.Refusal(error.args[0]) from None
+        p.need(self.calls < len(self._calls) and (method, params) == self._calls[self.calls], 'receipt_wallet_sequence_required')
+        self.calls += 1
+        old, owner, budget, guard = self.old, self.owner, self.budget, self.guard
+        response = p.bounded_response(old, budget)
+        class Connection(old.GuardedConnection):
+            response_class = response
+            def __init__(self):
+                http.client.HTTPConnection.__init__(self, '127.0.0.1', owner.port, timeout=3)
+                self.owner, self.deadline, self.connected_socket, self.requests = owner, budget.deadline, None, 0
+                self.auto_open = 0
+            def check(self):
+                guard(); super().check()
+        class Transport(old.FixedTransport):
+            def make_connection(self, host):
+                p.need(host == '127.0.0.1:' + str(owner.port), 'fixed_wallet_endpoint_required')
+                self.connection.check(); return self.connection
+        connection = Connection()
+        try:
+            guard(); connection.connect(); connection.check()
+            user, secret = self.credential(connection.check)
+            connection.check()
+            client = self.rpc_class('http://127.0.0.1:' + str(owner.port) + '/json_rpc', transport=Transport(connection))
+            body = {'jsonrpc': '2.0', 'id': client.request_id(), 'method': method, 'params': params}
+            raw = client.json_request(body, username=user, password=secret, timeout=3)
+            del user, secret
+            guard(); result = old.rpc_result(p.decode(raw), body['id'])
+        except BaseException as error:
+            raise p.Refusal(wallet_failure(p,error)) from None
+        finally:
+            budget.requests += connection.requests; connection.close()
+        budget.check(); return result
+
+    def borrow_primary(self, stock):
+        """Fixed account-zero view borrow, bracketed by actual primary identity."""
+        import resource
+        p = self.inspector; key = None
+        try:require_credit_admission()
+        except ValueError as error:raise p.Refusal(error.args[0]) from None
+        p.need(resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'receipt_core_dump_disabled_required')
+        try:
+            first = self._call('get_address', {'account_index': 0}); p.addresses(first, stock)
+            result = self._call('query_key', {'key_type': 'view_key'})
+            p.need(type(result) is dict and set(result) == {'key'} and type(result['key']) is str
+                   and re.fullmatch('[0-9a-f]{64}', result['key']) is not None, 'primary_view_key_unavailable')
+            key = bytearray.fromhex(result['key']); result['key'] = None
+            second = self._call('get_address', {'account_index': 0}); p.addresses(second, stock)
+            p.need(first['address'] == second['address'], 'primary_wallet_changed')
+            self.guard(); self.budget.check()
+            return key
+        except BaseException as error:
+            if key is not None:
+                key[:] = b'\0' * len(key)
+            raise p.Refusal(wallet_failure(p,error)) from None
+
+
+def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wow_atoms, guard):
+    """Read one fixed stock graph from a read-only SQLite snapshot.
+
+    The owning caller must derive the path from its admitted profile, bind the
+    genuine owner and retained native case, and keep that owner current in guard.
+    This projection alone cannot authenticate those prerequisites.
+    """
+    import sqlite3
+    import time
+    from urllib.parse import quote
+    require_credit_admission()
+    if any(type(value) is not str or re.fullmatch(pattern, value) is None or not any(c != '0' for c in value)
+           for value, pattern in ((bid_id, '[0-9a-f]{56}'), (offer_id, '[0-9a-f]{56}'), (lock_id, '[0-9a-f]{64}'), (sweep_id, '[0-9a-f]{64}'))):
+        raise ValueError('stock_graph_identity_unknown')
+    if any(type(value) is not str or re.fullmatch('[1-9][0-9]{0,18}', value) is None or int(value) >= 2**63 for value in (ltc_atoms, wow_atoms)):
+        raise ValueError('stock_graph_amount_unknown')
+    path = Path(database)
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError('stock_graph_path_unknown')
+    guard(); before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1 or before.st_size > 512*1024*1024:
+        raise ValueError('stock_graph_file_unknown')
+    if os.path.lexists(str(path)+'-journal') or (os.path.lexists(str(path)+'-wal') and not os.path.lexists(str(path)+'-shm')):
+        raise ValueError('stock_graph_sidecar_unknown')
+    for suffix in ('-wal','-shm'):
+        side=Path(str(path)+suffix)
+        if os.path.lexists(side):
+            info=side.lstat()
+            if side.resolve()!=side or not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1 or info.st_size>512*1024*1024:
+                raise ValueError('stock_graph_sidecar_unknown')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        opened = os.fstat(fd)
+        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError('stock_graph_file_changed')
+        connection = sqlite3.connect('file:' + quote(str(path), safe='/') + '?mode=ro', uri=True, timeout=2, isolation_level=None)
+        try:
+            connection.execute('PRAGMA query_only=ON')
+            until=time.monotonic()+2;connection.set_progress_handler(lambda:int(time.monotonic()>until),1000)
+            allowed={'kv_int':{'key','value'},'offers':{'offer_id','protocol_version','coin_from','coin_to','amount_from','amount_to','bid_reversed'},'bids':{'bid_id','offer_id','amount','amount_to','was_sent','was_received'},'xmr_swaps':{'bid_id','b_lock_tx_id'},'transactions':{'bid_id','tx_type','txid','spend_txid'}}
+            def authorize(action,table,column,database,source):
+                if action==sqlite3.SQLITE_READ:return sqlite3.SQLITE_OK if table in allowed and (column=='' or column in allowed[table]) else sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_TRANSACTION) else sqlite3.SQLITE_DENY
+            connection.set_authorizer(authorize);connection.execute('BEGIN')
+            versions=connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+            if len(versions)!=2 or dict(versions)!={'db_version':40,'db_data_version':10}:raise ValueError('stock_graph_schema_unknown')
+            offers = connection.execute('SELECT offer_id,protocol_version,coin_from,coin_to,amount_from,amount_to,bid_reversed FROM offers WHERE offer_id=? LIMIT 2', (bytes.fromhex(offer_id),)).fetchall()
+            bids = connection.execute('SELECT bid_id,offer_id,amount,amount_to,was_sent,was_received FROM bids WHERE bid_id=? LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
+            swaps = connection.execute('SELECT bid_id,b_lock_tx_id FROM xmr_swaps WHERE bid_id=? LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
+            locks = connection.execute('SELECT bid_id,tx_type,txid,spend_txid FROM transactions WHERE bid_id=? AND tx_type=12 LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
+            if offers != [(bytes.fromhex(offer_id),7,3,9,int(ltc_atoms),int(wow_atoms),0)] or len(bids) != 1 or bids[0][:4] != (bytes.fromhex(bid_id),bytes.fromhex(offer_id),int(ltc_atoms),int(wow_atoms)) or bids[0][4] not in (None,0) or bids[0][5] != 1 or swaps != [(bytes.fromhex(bid_id),bytes.fromhex(lock_id))] or locks != [(bytes.fromhex(bid_id),12,bytes.fromhex(lock_id),bytes.fromhex(sweep_id))]:
+                raise ValueError('stock_graph_case_unknown')
+            guard(); after = path.lstat()
+            if (opened.st_dev, opened.st_ino) != (after.st_dev, after.st_ino):
+                raise ValueError('stock_graph_file_changed')
+            return {'bid':{'bid_id':bid_id,'offer_id':offer_id},'swap':{'bid_id':bid_id,'b_lock_tx_id':lock_id},
+                    'lock':{'bid_id':bid_id,'tx_type':12,'txid':lock_id,'spend_txid':sweep_id}}
+        finally:connection.close()
+    finally:os.close(fd)
+
+
+def _checked_file(path, expected, limit):
+    path = Path(path)
+    if not path.is_absolute() or path.resolve() != path or re.fullmatch('[0-9a-f]{64}', expected) is None:
+        raise ValueError('worker_source_unknown')
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+        raise ValueError('worker_source_unknown')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        opened = os.fstat(stream.fileno()); digest = hashlib.sha256()
+        while True:
+            part = stream.read(1048576)
+            if not part: break
+            digest.update(part)
+        after = os.fstat(stream.fileno())
+    identity = lambda row: (row.st_dev,row.st_ino,row.st_mode,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+    if not (identity(before) == identity(opened) == identity(after) == identity(path.lstat())) or digest.hexdigest() != expected:
+        raise ValueError('worker_source_changed')
+    return identity(before)
+
+
+def _checked_bundle(path, expected):
+    identity = _checked_file(path,expected,2*1024*1024)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'rb') as stream:
+        before=os.fstat(stream.fileno());raw=stream.read(2*1024*1024+1);after=os.fstat(stream.fileno())
+    fingerprint=lambda row:(row.st_dev,row.st_ino,row.st_mode,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+    if not (fingerprint(before)==fingerprint(after)==identity) or len(raw)>2*1024*1024 or hashlib.sha256(raw).hexdigest()!=expected:
+        raise ValueError('worker_source_changed')
+    return identity,raw
+
+def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, public_json, view_key, deadline, guard):
+    """Private bounded pipe to one retired verifier. No active admission is provided.
+
+    Source-selected caller must pin the full module/dependency closure and retain
+    the genuine case/wallet/daemon owner. These arguments cannot grant authority.
+    """
+    import json
+    import resource
+    import selectors
+    import signal
+    import subprocess
+    import time
+    process = None; source_write = None
+    if not isinstance(view_key, bytearray):
+        raise ValueError('worker_key_buffer_unknown')
+    try:
+        require_credit_admission()
+        if resource.getrlimit(resource.RLIMIT_CORE)[0] != 0 or len(view_key) != 32 or type(public_json) is not bytes or not 0 < len(public_json) <= 8*1024*1024:
+            raise ValueError('worker_private_boundary_unknown')
+        if not isinstance(deadline, (int,float)) or not time.monotonic() < deadline <= time.monotonic()+30:
+            raise ValueError('worker_deadline_unknown')
+        guard(); node_identity = _checked_file(node,node_sha256,256*1024*1024); worker_identity,worker_bytes = _checked_bundle(worker,worker_sha256)
+        base = Path(cwd)
+        if not base.is_absolute() or base.resolve() != base:
+            raise ValueError('worker_source_unknown')
+        source_read,source_write=os.pipe()
+        bootstrap='import{readFileSync}from"node:fs";const b=readFileSync(Number(process.argv[1]));await import("data:text/javascript;base64,"+b.toString("base64"))'
+        try:
+            process = subprocess.Popen([str(node),'--input-type=module','--eval',bootstrap,str(source_read)],cwd=base,env={'PATH':'/usr/bin:/bin','NODE_NO_WARNINGS':'1'},
+                                       stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True,close_fds=True,pass_fds=(source_read,))
+        finally:os.close(source_read)
+        assert process.stdin is not None and process.stdout is not None
+        input_fd, output_fd = process.stdin.fileno(), process.stdout.fileno()
+        for descriptor in (input_fd,output_fd,source_write):os.set_blocking(descriptor,False)
+        selector=selectors.DefaultSelector();selector.register(input_fd,selectors.EVENT_WRITE);selector.register(output_fd,selectors.EVENT_READ);selector.register(source_write,selectors.EVENT_WRITE)
+        pieces=[memoryview(len(public_json).to_bytes(4,'big')),memoryview(public_json),memoryview(view_key)];index=0;offset=0;source_offset=0;output=bytearray()
+        try:
+            while selector.get_map():
+                guard();remaining=deadline-time.monotonic()
+                if remaining<=0:raise ValueError('worker_deadline_unknown')
+                for event,_ in selector.select(min(remaining,.1)):
+                    if event.fd==source_write:
+                        source_offset+=os.write(source_write,memoryview(worker_bytes)[source_offset:])
+                        if source_offset==len(worker_bytes):selector.unregister(source_write);os.close(source_write);source_write=None
+                    elif event.fd==input_fd:
+                        sent=os.write(input_fd,pieces[index][offset:]);offset+=sent
+                        if offset==len(pieces[index]):index+=1;offset=0
+                        if index==len(pieces):selector.unregister(input_fd);process.stdin.close()
+                    else:
+                        chunk=os.read(output_fd,131073-len(output))
+                        if not chunk:selector.unregister(output_fd);process.stdout.close()
+                        else:
+                            output.extend(chunk)
+                            if len(output)>131072:raise ValueError('worker_output_bound')
+            status=process.wait(timeout=max(.001,deadline-time.monotonic()));guard()
+        finally:
+            selector.close()
+            if source_write is not None:os.close(source_write)
+        if status!=0 or _checked_file(node,node_sha256,256*1024*1024)!=node_identity or _checked_file(worker,worker_sha256,2*1024*1024)!=worker_identity:
+            raise ValueError('worker_result_unknown')
+        try:result=json.loads(output)
+        except (ValueError,UnicodeError):raise ValueError('worker_result_unknown') from None
+        if type(result) is not dict or set(result)!={'ok','receipt'} or result['ok'] is not True or type(result['receipt']) is not dict:
+            raise ValueError('worker_result_unknown')
+        receipt=result['receipt']
+        keys={'schema','session32','transaction32','wireDigest32','recipientAddressSha256','receivedAtoms','feeAtoms','principalAtoms','outputs','inclusionHeight','tipHeight','tipHash32','confirmations','recipientOwnershipVerified','amountCommitmentsVerified','canonicalTransactionHashVerified','chainTrust','chainworkVerified','financialAuthority','kind','case32','offerId28','bidId28','daemonWireDigestMatched','stockGraphDataMatched','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified'}
+        if set(receipt)!=keys or receipt['schema']!=1 or receipt['kind']!='stock-leader-wow-recipient-comparison' or receipt['chainTrust']!='selected-backend-daemon':
+            raise ValueError('worker_result_unknown')
+        if any(receipt.get(key) is not False for key in ('financialAuthority','chainworkVerified','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified')) or any(receipt.get(key) is not True for key in ('recipientOwnershipVerified','amountCommitmentsVerified','canonicalTransactionHashVerified','daemonWireDigestMatched','stockGraphDataMatched')):
+            raise ValueError('worker_result_unknown')
+        for key in ('session32','transaction32','wireDigest32','recipientAddressSha256','tipHash32','case32'):
+            if type(receipt[key]) is not str or re.fullmatch('[0-9a-f]{64}',receipt[key]) is None:raise ValueError('worker_result_unknown')
+        for key in ('offerId28','bidId28'):
+            if type(receipt[key]) is not str or re.fullmatch('[0-9a-f]{56}',receipt[key]) is None:raise ValueError('worker_result_unknown')
+        for key in ('receivedAtoms','feeAtoms','principalAtoms'):
+            if type(receipt[key]) is not str or re.fullmatch('0|[1-9][0-9]{0,19}',receipt[key]) is None:raise ValueError('worker_result_unknown')
+        if any(type(receipt[key]) is not int or receipt[key]<0 or receipt[key]>2**53-1 for key in ('inclusionHeight','tipHeight','confirmations')) or type(receipt['outputs']) is not list or not 1<=len(receipt['outputs'])<=2:
+            raise ValueError('worker_result_unknown')
+        for row in receipt['outputs']:
+            if type(row) is not dict or set(row)!={'index','publicKey32','amountAtoms'} or type(row['index']) is not int or row['index'] not in (0,1) or type(row['publicKey32']) is not str or re.fullmatch('[0-9a-f]{64}',row['publicKey32']) is None or type(row['amountAtoms']) is not str or re.fullmatch('0|[1-9][0-9]{0,19}',row['amountAtoms']) is None:
+                raise ValueError('worker_result_unknown')
+        return receipt
+    except BaseException as error:
+        allowed={'stock_credit_source_closed','stock_credit_admission_unimplemented','worker_source_unknown','worker_source_changed','worker_private_boundary_unknown','worker_deadline_unknown','worker_output_bound','worker_result_unknown'}
+        if type(error) is ValueError and len(error.args)==1 and error.args[0] in allowed:cause=error.args[0]
+        elif isinstance(error,subprocess.TimeoutExpired):cause='worker_deadline_unknown'
+        elif isinstance(error,BrokenPipeError):cause='worker_pipe_unknown'
+        else:cause='stock_credit_worker_unknown'
+        raise ValueError(cause) from None
+    finally:
+        view_key[:] = b'\0'*len(view_key)
+        if source_write is not None:
+            try:os.close(source_write)
+            except OSError:pass
+        if process is not None:
+            if process.poll() is None:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            try:process.wait(timeout=2)
+            except subprocess.TimeoutExpired:raise ValueError('stock_credit_worker_retirement_unknown') from None
+            for stream in (process.stdin,process.stdout):
+                if stream is not None and not stream.closed:stream.close()
+
+
+class ReceiptDaemonRpc:
+    """Fixed selected-daemon transaction, two blocks and bracketed tip reads."""
+    def __init__(self, inspector, old, endpoint, budget, guard):
+        self.inspector,self.old,self.endpoint,self.budget,self.guard = inspector,old,endpoint,budget,guard
+
+    def _request(self, path, body):
+        import json
+        p, budget, guard = self.inspector,self.budget,self.guard
+        try:require_credit_admission()
+        except ValueError as error:raise p.Refusal(error.args[0]) from None
+        class Connection(http.client.HTTPConnection):
+            response_class = p.bounded_response(self.old, budget)
+            def send(self, data):
+                guard();p.need(self.sock is not None and len(data)<=8192,'receipt_daemon_request_refused')
+                self.sock.settimeout(min(3,max(.001,budget.deadline-__import__('time').monotonic())))
+                return super().send(data)
+        conn=Connection(self.endpoint['host'],self.endpoint['port'],timeout=3);conn.auto_open=0
+        try:
+            guard();conn.connect();guard();budget.requests+=1;budget.check()
+            conn.request('POST',path,json.dumps(body),{'Content-Type':'application/json','Accept':'application/json','Connection':'close'})
+            response=conn.getresponse();p.need(response.status==200,'receipt_daemon_status_unknown')
+            raw=response.read();guard();return p.decode(raw)
+        finally:conn.close()
+
+    def collect(self, transaction32):
+        p=self.inspector
+        try:require_credit_admission()
+        except ValueError as error:raise p.Refusal(error.args[0]) from None
+        p.need(type(transaction32)is str and re.fullmatch('[0-9a-f]{64}',transaction32) and transaction32!='0'*64,'receipt_sweep_identity_unknown')
+        first=self._request('/get_info',{});height,tip=p.daemon_tip(first);p.need(height>1,'receipt_daemon_tip_unknown')
+        data=self._request('/get_transactions',{'txs_hashes':[transaction32],'decode_as_json':False,'prune':False})
+        p.need(type(data)is dict and data.get('status')=='OK' and type(data.get('txs'))is list and len(data['txs'])==1,'receipt_daemon_transaction_unknown')
+        tx=data['txs'][0];p.need(type(tx)is dict and tx.get('tx_hash')==transaction32 and tx.get('in_pool') is False,'receipt_daemon_transaction_unknown')
+        inclusion=p.uint(tx.get('block_height'),1,height-1);p.need(height-inclusion>=10,'receipt_confirmations_unknown');wire=tx.get('as_hex');indices=tx.get('output_indices')
+        p.need(type(wire)is str and 0<len(wire)<=2000000 and re.fullmatch('(?:[0-9a-f]{2})+',wire) and type(indices)is list and len(indices)<=16 and all(type(v)is int and 0<=v<2**64 for v in indices),'receipt_daemon_transaction_unknown')
+        def block(at):
+            result=self._request('/json_rpc',{'jsonrpc':'2.0','id':1,'method':'get_block','params':{'height':at}})
+            result=self.old.rpc_result(result,1);p.need(type(result)is dict and result.get('status')=='OK' and type(result.get('block_header'))is dict,'receipt_daemon_block_unknown')
+            header=result['block_header'];blob=result.get('blob');digest=header.get('hash')
+            p.need(header.get('height')==at and type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest) and type(blob)is str and 0<len(blob)<=2000000 and re.fullmatch('(?:[0-9a-f]{2})+',blob),'receipt_daemon_block_unknown')
+            return {'height':at,'hash':digest,'blob':blob}
+        inclusion_block=block(inclusion);tip_block=block(height-1)
+        last=self._request('/get_info',{});after_height,after_tip=p.daemon_tip(last)
+        p.need(after_height==height and after_tip==tip and tip_block['hash']==tip,'receipt_daemon_tip_changed')
+        self.guard();self.budget.check()
+        evidence={'schema_version':1,'transaction':transaction32,'transaction_blob':wire,'inclusion_height':inclusion,
+                  'output_indices':indices,'tip_height':height-1,'tip_hash':tip,'blocks':[inclusion_block,tip_block],'outputs':[],'ring':[]}
+        projection=lambda v:{key:v[key] for key in ('status','nettype','untrusted','height','top_block_hash')}
+        return {'daemonBefore':projection(first),'daemonAfter':projection(last),'wireDigest32':hashlib.sha256(bytes.fromhex(wire)).hexdigest(),'evidence':evidence}

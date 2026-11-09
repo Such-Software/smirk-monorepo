@@ -569,6 +569,7 @@ jobs:
           npm run typecheck --workspaces --if-present
           npx tsc --noEmit --strict --target ES2022 --moduleResolution bundler --module esnext --jsx react-jsx --jsxImportSource preact --skipLibCheck --types chrome packages/e2e/fixtures/native-follower-wallet.ts
           npx tsc -p packages/e2e/tsconfig.ordinary-follower.json
+          npx tsc --noEmit --strict --noUncheckedIndexedAccess --target ES2022 --moduleResolution bundler --module esnext --skipLibCheck packages/e2e/fixtures/native-stock-wow-credit.test.ts packages/e2e/fixtures/stock-wow-credit-worker.ts
 
       # Explicitly the UNIT suites. `--workspaces --if-present` also picks up
       # @smirk/e2e, whose `test` script is `playwright test`: it needs a browser,
@@ -599,10 +600,12 @@ jobs:
             packages/e2e/scripts/basicswap-first-entry-file-projection.test.mjs \
             packages/e2e/scripts/basicswap-native-first-leader.test.mjs \
             packages/e2e/scripts/basicswap-native-linux-identity.test.mjs \
-            packages/e2e/fixtures/native-first-leader-credit.test.ts
+            packages/e2e/fixtures/native-first-leader-credit.test.ts \
+            packages/e2e/fixtures/native-stock-wow-credit.test.ts
           node --experimental-vm-modules --test --test-timeout=120000 \
             packages/e2e/scripts/basicswap-native-mainnet-leader.test.mjs \
             packages/e2e/scripts/basicswap-public-stock-budget.test.mjs
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_wow_recipient_transport.py
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the
