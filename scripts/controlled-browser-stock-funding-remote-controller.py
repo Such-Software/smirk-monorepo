@@ -33,6 +33,7 @@ BRIDGE_LIMIT = 4 * 1024 * 1024 + 128 * 1024
 LINE_LIMIT = BRIDGE_LIMIT + 4096
 TOTAL_LIMIT = 20 * LINE_LIMIT
 PUBLIC_READY_WAIT_SECONDS = 80 * 60
+PHASE_A_AGENT_SOCKET = Path('/run/user/1000/gcr/ssh')
 CANCELED = False
 PHASE_A = '''set -euo pipefail
 set +x
@@ -71,10 +72,32 @@ def cancellation():
     finally:
         for number, handler in old.items(): signal.signal(number, handler)
 
+def phase_a_agent_socket():
+    # This is the existing Linux user's local agent, never a forwarded or caller-selected socket.
+    need(sys.platform.startswith('linux') and os.getuid() == 1000, 'phase_a_agent_platform')
+    try:
+        for path in (Path('/'), Path('/run'), Path('/run/user'), Path('/run/user/1000'), PHASE_A_AGENT_SOCKET.parent):
+            row = path.lstat()
+            need(stat.S_ISDIR(row.st_mode) and row.st_uid in (0, 1000)
+                 and not row.st_mode & 0o022, 'phase_a_agent_parent_custody')
+            if path in (Path('/run/user/1000'), PHASE_A_AGENT_SOCKET.parent):
+                need(row.st_uid == 1000 and stat.S_IMODE(row.st_mode) == 0o700, 'phase_a_agent_private_parent')
+        row = PHASE_A_AGENT_SOCKET.lstat()
+        need(stat.S_ISSOCK(row.st_mode) and row.st_uid == 1000 and row.st_nlink == 1
+             and PHASE_A_AGENT_SOCKET.resolve(strict=True) == PHASE_A_AGENT_SOCKET, 'phase_a_agent_socket_custody')
+    except FileNotFoundError as error:
+        raise Refusal('phase_a_agent_socket_absent') from error
+    except PermissionError as error:
+        raise Refusal('phase_a_agent_socket_unreadable') from error
+    except OSError as error:
+        raise Refusal('phase_a_agent_socket_metadata_unknown') from error
+    return str(PHASE_A_AGENT_SOCKET)
+
+
 def clean_environment(*, ssh=False, cli=None):
     value = {k:os.environ[k] for k in ('HOME','LANG','LC_ALL','TERM','USER','LOGNAME','SSL_CERT_FILE') if k in os.environ}
     value.update(PATH=str(GO.parent)+':'+str(PYTHON.parent)+':/usr/bin:/bin',PYTHONDONTWRITEBYTECODE='1',PYTHONNOUSERSITE='1')
-    if ssh and 'SSH_AUTH_SOCK' in os.environ: value['SSH_AUTH_SOCK']=os.environ['SSH_AUTH_SOCK']
+    if ssh: value['SSH_AUTH_SOCK'] = phase_a_agent_socket()
     if cli is not None: value['APP_TENANT_BW']=cli
     return value
 

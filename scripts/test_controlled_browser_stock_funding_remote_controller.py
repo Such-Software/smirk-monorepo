@@ -9,6 +9,7 @@ import signal
 import struct
 import subprocess
 import sys
+import stat
 import tempfile
 import threading
 import time
@@ -71,7 +72,49 @@ class Guards(unittest.TestCase):
     def test_environment_never_inherits_vault_or_interpreter_preloads(self):
         with patch.dict(os.environ,{'BW_SESSION':'synthetic','NODE_OPTIONS':'synthetic','PYTHONPATH':'synthetic','SSH_AUTH_SOCK':'synthetic'},clear=True):
             self.assertFalse(set(m.clean_environment())&{'BW_SESSION','NODE_OPTIONS','PYTHONPATH','SSH_AUTH_SOCK'})
-            self.assertEqual(m.clean_environment(ssh=True)['SSH_AUTH_SOCK'],'synthetic')
+            with patch.object(m,'phase_a_agent_socket',return_value='/run/user/1000/gcr/ssh'):
+                self.assertEqual(m.clean_environment(ssh=True)['SSH_AUTH_SOCK'],'/run/user/1000/gcr/ssh')
+    def test_phase_a_agent_requires_exact_physical_local_socket_and_private_parents(self):
+        from types import SimpleNamespace
+        def metadata(path):
+            private = str(path) in ('/run/user/1000','/run/user/1000/gcr')
+            return SimpleNamespace(st_mode=(stat.S_IFSOCK | 0o666) if path == m.PHASE_A_AGENT_SOCKET else stat.S_IFDIR | (0o700 if private else 0o755),
+                                   st_uid=1000 if private or path == m.PHASE_A_AGENT_SOCKET else 0, st_nlink=1)
+        with patch.object(m.sys,'platform','linux'),patch.object(m.os,'getuid',return_value=1000),patch.object(Path,'resolve',return_value=m.PHASE_A_AGENT_SOCKET):
+            with patch.object(Path,'lstat',autospec=True,side_effect=metadata),patch.dict(os.environ,{'SSH_AUTH_SOCK':'caller-selected-forwarded-socket'}):
+                self.assertEqual(m.phase_a_agent_socket(),'/run/user/1000/gcr/ssh')
+                self.assertEqual(m.clean_environment(ssh=True)['SSH_AUTH_SOCK'],'/run/user/1000/gcr/ssh')
+                self.assertNotIn('SSH_AUTH_SOCK',m.clean_environment())
+                self.assertNotIn('SSH_AUTH_SOCK',m.clean_environment(cli='fixed-public-selection'))
+            for fault in ('missing','file','symlink','owner','links','parent_writable','parent_symlink','parent_owner'):
+                def broken(path):
+                    row=metadata(path)
+                    if path == m.PHASE_A_AGENT_SOCKET:
+                        if fault=='missing':raise FileNotFoundError()
+                        if fault=='file':row.st_mode=stat.S_IFREG|0o600
+                        if fault=='symlink':row.st_mode=stat.S_IFLNK|0o777
+                        if fault=='owner':row.st_uid=123
+                        if fault=='links':row.st_nlink=2
+                    if path == m.PHASE_A_AGENT_SOCKET.parent:
+                        if fault=='parent_writable':row.st_mode=stat.S_IFDIR|0o777
+                        if fault=='parent_symlink':row.st_mode=stat.S_IFLNK|0o777
+                        if fault=='parent_owner':row.st_uid=0
+                    return row
+                with self.subTest(fault=fault),patch.object(Path,'lstat',autospec=True,side_effect=broken):
+                    with self.assertRaises(m.Refusal):m.clean_environment(ssh=True)
+            with patch.object(m.os,'getuid',return_value=0):
+                with self.assertRaises(m.Refusal):m.phase_a_agent_socket()
+            with patch.object(m.sys,'platform','darwin'):
+                with self.assertRaises(m.Refusal):m.phase_a_agent_socket()
+
+    @unittest.skipUnless(sys.platform.startswith('linux'),'fixed local agent metadata is Linux-only')
+    def test_actual_linux_phase_a_agent_socket_metadata_without_agent_request(self):
+        with patch.dict(os.environ,{'SSH_AUTH_SOCK':'ignored-forwarded-socket'}):
+            selected=m.phase_a_agent_socket()
+            self.assertEqual(selected,str(m.PHASE_A_AGENT_SOCKET))
+            self.assertEqual(m.clean_environment(ssh=True)['SSH_AUTH_SOCK'],selected)
+            self.assertNotIn('SSH_AUTH_SOCK',m.clean_environment())
+
     def test_ready_requires_exact_source_review_profile_purpose(self):
         m.ready_matches(ready(),CHOICE,RECORD,REVIEW)
         for key,value in [('schema',True),('purpose','other'),('profileIdentitySha256','e'*64),('reviewSha256','f'*64),('sourceCommit','e'*40),('financialAuthority',True),('extra',None)]:
