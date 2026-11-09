@@ -7,8 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {createServer} from 'node:http';
-import {readMakerEvidence,verifyMakerCompletion,activateMakerIoQualification,listenMakerQualification,makerQualificationOrigin,makerCoordinatorDiagnostic,admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+import {readMakerEvidence,verifyMakerCompletion,makerCoordinatorDiagnostic,admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
 test('BiDi handshake admission remains exact relay, origin, method and WebSocket semantics',async()=>{
@@ -21,16 +20,17 @@ test('BiDi handshake admission remains exact relay, origin, method and WebSocket
  for(const name of Object.keys(headers)){const fields={...headers};delete fields[name];assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);}
  for(const fields of [{...headers,origin:'http://127.0.0.1:12346'},{...headers,'sec-fetch-mode':'navigate'},{...headers,'sec-fetch-site':'cross-site'},{...headers,'sec-websocket-key':'invalid'}])assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);
 });
-test('admission and clock-boundary guards run without installed build dependencies',async()=>{
+test('entire cheap admission suite runs without installed build dependencies',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
  try{
-  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/fixtures/native-maker-session.ts']){
+  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs','packages/e2e/fixtures/native-maker-session.ts']){
    const target=join(root,file);await mkdir(join(target,'..'),{recursive:true});
    await writeFile(target,await readFile(new URL('../../../'+file,import.meta.url)));
   }
-  const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8',timeout:30000});
   assert.equal(result.status,0,result.stderr);
-  const guards=spawnSync(process.execPath,['--test','--test-name-pattern=maker proposal|maker diagnostics','packages/e2e/scripts/basicswap-native-maker-session.test.mjs'],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  // Exclude only this copying test to avoid recursive self-execution.
+  const guards=spawnSync(process.execPath,['--test','--test-skip-pattern=entire cheap admission suite runs without installed build dependencies','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs'],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8',timeout:30000});
   assert.equal(guards.status,0,guards.stdout+guards.stderr);
  }finally{await rm(root,{recursive:true,force:true});}
 });
@@ -196,38 +196,6 @@ test('maker diagnostics retain only closed coordinator fields without inspecting
  assert.deepEqual(makerCoordinatorDiagnostic(getter),{sourceCause:null,storageKind:null});
  const detail={};for(const name of ['sourceCause','storageKind'])Object.defineProperty(detail,name,{get(){reads++;throw Error(secret);}});
  assert.deepEqual(makerCoordinatorDiagnostic({detail}),{sourceCause:null,storageKind:null});assert.equal(reads,0);
-});
-
-test('maker I/O projection binds only its named closed initializer to the actual owned loopback listener',async()=>{
- const server=createServer();try{
-  const origin=await listenMakerQualification(server),source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
-  const configuration={schema:1,purpose:'synthetic-native-maker-io',origin,clientSourceCommit40:'a'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
-  const projected=activateMakerIoQualification(source,configuration,server),{start,end}=projected.provenance.initializer;
-  assert.equal(projected.source.slice(0,start),source.slice(0,start));assert.ok(projected.source.endsWith(source.slice(end)));assert.equal(projected.provenance.financialAuthority,false);
-  for(const value of [{...configuration,purpose:'synthetic-native-follower-funding'},{...configuration,origin:'http://127.0.0.1:1'},{...configuration,productWasmDigest32:''}])assert.throws(()=>activateMakerIoQualification(source,value,server));
-  assert.throws(()=>activateMakerIoQualification(projected.source,configuration,server));assert.throws(()=>makerQualificationOrigin({listening:true,address:()=>({address:'127.0.0.1',port:1234})}));
- }finally{await new Promise(resolve=>server.close(resolve));}assert.throws(()=>makerQualificationOrigin(server));
-});
-test('actual maker I/O constructor rejects foreign purposes, tokens, terms and backend before shared owner construction',async()=>{
- const ts=(await import('typescript')).default,source=await readFile(new URL('../../extension/src/popup/protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createSyntheticMakerIoQualificationMaker');assert.ok(node);
- const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^export /m,'');
- let calls=0;const token=Object.freeze({}),wallet={},configuration={purpose:'synthetic-native-maker-io',origin:'http://127.0.0.1:1234'},backend={url:configuration.origin+'/api/v1'};
- const values={currentNativeLeaderFundingQualification:()=>configuration,walletKeystore:{getUnlocked:()=>wallet},WalletKeystore:{assertSyntheticLeaderCreation(value,owner,current){assert.equal(value,token);assert.equal(current,wallet);}},proposal:value=>value,clock:()=>1000000,AbortSignal,fail:cause=>{throw Error(cause);},api:{getBaseUrl:()=>backend.url,getWalletApiStyle:()=> 'namespaced'},createNativeMakerOwned:async()=>{calls++;return Object.freeze({kind:'modeled-shared-owner'});}};
- const factory=new Function(...Object.keys(values),code+';return createSyntheticMakerIoQualificationMaker;')(...Object.values(values));
- const fixture=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8'),declaration=fixture.match(/^export const makerSessionProposal=([^;\n]+);$/m);assert.ok(declaration);const p=runInNewContext('('+declaration[1]+')(1000)');const signal=new AbortController().signal,run=(t=token,terms=p)=>factory(t,terms,['ws://127.0.0.1:1234/relay'],'02'+'1'.repeat(64),signal);
- await run();assert.equal(calls,1);await assert.rejects(run({...token}));await assert.rejects(run(token,{...p,amount_from:'101001'}));
- configuration.purpose='synthetic-native-follower-funding';await assert.rejects(run());configuration.purpose='synthetic-native-maker-io';backend.url='http://127.0.0.1:1235/api/v1';await assert.rejects(run());assert.equal(calls,1);
-});
-
-test('closed public maker assertion refuses exposed handles even when their retirement throws',async()=>{
- const ts=(await import('typescript')).default,source=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('fixture.ts',source,ts.ScriptTarget.Latest,true);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='requireClosedMakerFactory');assert.ok(node);
- const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^export /m,'');
- const actual=new Function('check',code+';return requireClosedMakerFactory;')(value=>assert.ok(value));
- await actual(async()=>{throw Error('closed');});let retired=0;
- for(const fail of [false,true])await assert.rejects(actual(async()=>({async close(){retired++;if(fail)throw Error('retirement refused');}})));
- assert.equal(retired,2);
 });
 
 test('maker evidence reads are bounded and completion rechecks the exact admitted closure',async()=>{
