@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
+import {checkOrdinaryStockFacts,checkForwardClaimStockComparison,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
 import {execFileSync} from 'node:child_process';
 const profile=ordinarySessionProfile(),client=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
@@ -36,4 +36,10 @@ test('rendered follower claim reader uses explicit show and copy gestures with m
   if(id==='native-ordinary-claim-copy')return {async waitFor(){},async click(){calls.push('copy');}};throw Error('Unexpected claim control');}};
  assert.deepEqual(await readRenderedOrdinaryFollowerClaim(page),value);
  for(const [a,b] of [['expand','show'],['show','read'],['read','copy'],['copy','clipboard-read']])assert.ok(calls.indexOf(a)>=0&&calls.indexOf(a)<calls.indexOf(b));
+});
+
+
+test('rendered native-shaped claim is compared to the same submitted bid and synthetic stock journal',()=>{
+ const f=facts('forward-requester-follower'),claim={schema:1,kind:'native-ordinary-follower-claim-observation',role:f.role,direction:f.direction,offerId28:f.offer.offerId28,offerEventId32:f.offer.eventId32,walletFingerprint:f.walletFingerprint,backendIdentity32:f.backendIdentity32,relayUrls:structuredClone(f.relayUrls),source:structuredClone(f.source),clientSourceCommit40:f.clientSourceCommit40,financialAuthority:false,stockReceiptVerified:false,completedStockCustody:false,observation:{schema:1,kind:'forward-follower-claim-observation',session32:h(1),checkpointDigest32:h(2),offerDigest32:f.offer.digest32,bid:structuredClone(f.submittedBid),recovery:{wallet32:h(3),graph32:h(4),checkpointDigest32:h(5),msg4Receipt32:h(6),depositWireDigest32:h(7)},deposit:{operation32:h(8),txid32:h(9),feeAtoms:'1'},claim:{state:'verified',transaction32:h(1),receivedAtoms:'199',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false,wireDigest32:h(2)},observedAt:1010,financialAuthority:false,stockReceiptVerified:false}};
+ const result=checkForwardClaimStockComparison(f,claim,1000,1010);assert.equal(result.consistent,true);assert.equal(result.syntheticStock,true);assert.equal(result.completedStockCustody,false);claim.offerId28=id(9);assert.throws(()=>checkForwardClaimStockComparison(f,claim,1000,1010));
 });

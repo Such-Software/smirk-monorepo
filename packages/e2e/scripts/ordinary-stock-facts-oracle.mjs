@@ -5,9 +5,13 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
-import {validatePublicStockPlan} from './basicswap-public-stock-budget.mjs';
+import {validatePublicStockPlan,compareForwardFollowerClaim,reservePublicStockExposure,publicStockCanonical} from './basicswap-public-stock-budget.mjs';
+import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 const h=n=>String(n).repeat(64);
-export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/1000)){
+function stockComparisonFixture(facts,role,now){
  assert.ok(['forward-requester-follower','reverse-requester-leader','reverse-maker-follower'].includes(role));
  assert.equal(facts.role,role);const profile=ordinarySessionProfile(),root=fileURLToPath(new URL('../../../',import.meta.url)),client=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
  assert.ok(facts.clientSourceCommit40===client&&facts.source.sourceCommit40===profile.source&&facts.source.nativeInputsDigest32===profile.inputs
@@ -21,11 +25,34 @@ export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/100
  const sources={self_sha256:maker?selected.makerSha256:selected.childSha256,observer_path:'/synthetic/observer',observer_sha256:selected.observerSha256,helper_path:'/synthetic/helper',helper_sha256:selected.helperSha256,stock_plan_path:'/synthetic/plan',stock_plan_sha256:selected.stockPlanSha256};
  const action=maker?{operation:'accept',offer_id:facts.offer.offerId28,bid_id:facts.submittedBid?.id28}:{operation:'take',offer_id:facts.offer.offerId28};
  const controller={schema:4,sources,case:c,action},plan={schema:3,kind:'ordinary-stock-operation',controller:{path:'/synthetic/controller',sha256:h(9)},nativeFacts:{path:'/synthetic/facts',sha256:h(9)},valid_until:c.valid_until};
+ return {selected,plan,controller,home,now};
+}
+export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/1000)){
+ const {selected,plan,controller,home}=stockComparisonFixture(facts,role,now),maker=role!=='reverse-maker-follower';
  const validate=value=>validatePublicStockPlan(selected,plan,controller,value,now,home);validate(facts);
  for(const alter of [v=>{v.role='invalid';},v=>{v.phase='invalid';},v=>{v.offer.proposal.amount_from='0';},v=>{v.source.productWasmDigest32=h(9);},v=>{v.relayUrls=['wss://invalid.example/?x'];},v=>{v.financialAuthority=true;},v=>{if(maker)v.submittedBid.id28='0'.repeat(56);else v.acceptedBid={id28:'1'.repeat(56),frameDigest32:h(1)};}]){
   const changed=structuredClone(facts);alter(changed);assert.throws(()=>validate(changed));
  }
  return Object.freeze({actualSessionFacts:true,parentComparisonPassed:true,mutationsRefused:true,syntheticProfile:true,financialAuthority:false});
+}
+
+
+/** Fundless, synthetic stock journal compared with both genuine rendered native reads. */
+export function checkForwardClaimStockComparison(facts,claim,acceptedAt,now=Math.floor(Date.now()/1000)){
+ const {selected,plan,controller,home}=stockComparisonFixture(facts,'forward-requester-follower',acceptedAt);
+ const canonical=value=>Buffer.from(publicStockCanonical(value)),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const review=h(8),c=controller.case,caseHash=sha(canonical({case:c,sources:controller.sources})),decimal=(value,places)=>{const n=BigInt(value),scale=10n**BigInt(places);return String(n/scale)+'.'+String(n%scale).padStart(places,'0');};
+ plan.controller.sha256=sha(canonical(controller));plan.nativeFacts.sha256=sha(canonical(facts));
+ const publishBody={coin_from:3,coin_to:9,swap_type:'adaptor_sig',amt_from:decimal(c.ltc_atoms,8),amt_to:decimal(c.wow_atoms,11),amt_bid_min:decimal(c.ltc_atoms,8),addr_from:c.local_messaging_address,addr_to:c.peer_messaging_address,automation_strat_id:-1,offer_mode:'one_time',lockseconds:c.lock_secs,valid_for_seconds:c.offer_ttl_secs,fee_rate_from:decimal(c.ltc_fee_rate,8),fee_rate_to:decimal(c.wow_fee_rate,11)};
+ const intent=(operation,route,body)=>({schema:1,case_sha256:caseHash,review_sha256:review,operation,path:route,body,body_sha256:sha(canonical(body)),state:'submission_may_occur'});
+ const publication={schema:1,case_sha256:caseHash,operation:'publish',offer_id:controller.action.offer_id,state:'unverified_stock_acknowledgement'},acceptance={...publication,operation:'accept',bid_id:controller.action.bid_id};
+ const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'smirk-synthetic-stock-'));fs.chmodSync(dir,0o700);let budget;
+ try{budget=MainnetCampaignBudget.create(path.join(dir,'campaign'),selected.campaign);reservePublicStockExposure(budget,selected,{...controller,action:{operation:'publish'}});
+  const args={selected,plan,controller,factsRaw:canonical(facts),claimRaw:canonical(claim),publishIntentRaw:canonical(intent('publish','/json/offers/new',publishBody)),publishReceiptRaw:canonical(publication),acceptIntentRaw:canonical(intent('accept','/json/bids/'+controller.action.bid_id,{accept:true})),acceptReceiptRaw:canonical(acceptance),publishReviewDigest:review,acceptReviewDigest:review,acceptedAt,now,home,budget};
+  const before=budget.snapshot(),result=compareForwardFollowerClaim(args);assert.deepEqual(budget.snapshot(),before);
+  for(const mutation of [v=>{v.offerEventId32=h(9);},v=>{v.observation.bid.frameDigest32=h(9);},v=>{v.observation.claim.receivedAtoms='0';},v=>{v.observation.claim.chainworkVerified=true;},v=>{v.completedStockCustody=true;}]){const altered=structuredClone(claim);mutation(altered);assert.throws(()=>compareForwardFollowerClaim({...args,claimRaw:canonical(altered)}));}
+  assert.deepEqual(budget.snapshot(),before);return {...result,syntheticStock:true,mutationsRefused:true};
+ }finally{try{budget?.close();}finally{fs.rmSync(dir,{recursive:true,force:true});}}
 }
 
 /** Read only through the actual rendered public-details control. */
