@@ -21,7 +21,7 @@ import { BASE, boundedRequest, readCustodyFrom, publicFailure, type Label } from
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BACKEND_SOURCE = 'd40bc7039ad9abfa951a80c13ed1a8274272775d';
 export const SOURCE_INPUTS = [
-    'scripts/fund-basicswap-from-smirk.ts', 'scripts/lib/existing-wallet-auth.ts', 'scripts/observe-demo-balances.ts', 'scripts/basicswap-funding-outbox.ts',
+    'scripts/fund-basicswap-from-smirk.ts', 'scripts/lib/controlled-funding-network.ts', 'scripts/lib/existing-wallet-auth.ts', 'scripts/observe-demo-balances.ts', 'scripts/basicswap-funding-outbox.ts',
     'packages/extension/src/popup/send-handler.ts', 'packages/extension/src/popup/send-broadcast-checkpoint.ts', 'packages/extension/src/popup/singletons.ts',
     'packages/extension/src/popup/operation-auth.ts', 'packages/extension/src/popup/operation-auth-policy.ts',
     'packages/core/package.json', 'packages/wasm/package.json', 'packages/assets/package.json', 'packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
@@ -30,8 +30,11 @@ export const SOURCE_INPUTS = [
 const TREE_INPUTS = ['packages/core/dist', 'packages/core/src', 'packages/wasm/dist', 'packages/assets/dist', 'packages/extension/src/popup', 'node_modules'] as const;
 const ORIGINAL_FETCH = globalThis.fetch;
 const HEX = /^[0-9a-f]{64}$/;
-export class FundingRefusal extends Error {
-    constructor(readonly code: string) { super(code); }
+export { FundingRefusal, createInputAssessmentGuard } from './lib/controlled-funding-network';
+import { FundingRefusal, createInputAssessmentGuard, fundingTransport as sharedFundingTransport, type InputContinuityGuard } from './lib/controlled-funding-network';
+export type { InputContinuityGuard } from './lib/controlled-funding-network';
+export function fundingTransport(fetcher: typeof fetch, operations: FundingOutboxPolicy['operations'], deadline: number, signal: AbortSignal, assessment: InputContinuityGuard) {
+    return sharedFundingTransport(fetcher, operations, deadline, signal, assessment, error => publicFailure(error).cause);
 }
 function need(value: unknown, code: string): asserts value { if (!value)
     throw new FundingRefusal(code); }
@@ -238,111 +241,6 @@ export function validateManifest(value: unknown, policyHash: (p: FundingOutboxPo
  * proof or an input lock. Whole-row commitments also bind fields consumed by
  * the actual signer without exporting prospective WOW key images.
  */
-export interface InputContinuityGuard {
-    assertCurrent(): void;
-    filter(path: string, response: unknown): unknown;
-}
-type AssessmentScope = Pick<FundingManifest, 'policy' | 'reviewedAt' | 'validUntil' | 'backendAdmission'>;
-function record(value: any): Record<string, any> { need(value !== null && typeof value === 'object' && !Array.isArray(value), 'assessment_record_required'); return value; }
-function rowList(value: any): any[] { need(Array.isArray(value) && value.length <= 4096, 'assessment_inventory_bound'); return value; }
-function atomic(value: any): bigint { need(typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= (1n << 64n) - 1n, 'assessment_atomic_amount_invalid'); return BigInt(value); }
-function identifierRow(row: any, wow: boolean): string {
-    record(row);
-    const txid = wow ? row.tx_hash : row.txid, index = wow ? row.index : row.vout;
-    need(typeof txid === 'string' && HEX.test(txid), 'assessment_input_identifier_invalid');
-    integer(index, 0, 0xffffffff);
-    return txid + ':' + index;
-}
-export function createInputAssessmentGuard(value: unknown, scope: AssessmentScope, unchanged = () => {}): InputContinuityGuard {
-    const a = record(value), now = Date.now();
-    need(a.schema === 1 && a.kind === 'smirk-existing-account-funding-assessment' && a.network === 'mainnet' && a.fundingAuthority === false, 'input_assessment_scope_invalid');
-    need(a.wallet === 'alice' || a.wallet === 'bob' || a.wallet === 'carol', 'input_assessment_wallet_unknown');
-    need(a.walletFingerprint === scope.policy.walletFingerprint && a.backendReceiptSha256 === scope.backendAdmission.receiptSha256, 'input_assessment_binding_mismatch');
-    need(HEX.test(a.reviewSha256) && HEX.test(a.sourceSha256), 'input_assessment_provenance_missing');
-    integer(a.checkedAt, 1, Math.min(now, scope.reviewedAt));
-    const checkedAt: number = a.checkedAt;
-    const expires = Math.min(scope.validUntil, checkedAt + 86400000);
-    need(now < expires, 'input_assessment_expired');
-    const monotonicEnd = performance.now() + expires - now;
-    const maps = new Map<string, { sourceAddress: string; rows: Map<string, { digest: string; candidate: boolean }>; candidateFields: Map<string, string>; fees?: { perByte: bigint; mask: bigint; fork: number } }>();
-    for (const asset of ['ltc', 'wow'] as const) {
-        const operations = scope.policy.operations.filter(o => o.asset === asset);
-        if (!operations.length) continue;
-        const item = record(a[asset]), wow = asset === 'wow';
-        need(item.asset === (wow ? 'WOW' : 'LTC') && item.fundingAuthority === false && item.sourceAddress === operations[0]!.sourceAddress && operations.every(o => o.sourceAddress === item.sourceAddress), 'input_assessment_source_mismatch');
-        const target = operations.reduce((sum, o) => sum + atomic(o.amountAtomic), 0n);
-        need(atomic(record(item.planning).targetAtomic) === target && record(item.planning).feeEstimateOnly === true, 'input_assessment_target_mismatch');
-        const tip = wow ? item.blockchainHeight : item.tipHeight;
-        integer(tip, 1, Number.MAX_SAFE_INTEGER);
-        const candidates = new Map<string, string>(), candidateFields = new Map<string, string>();
-        for (const raw of rowList(item.candidateInputs)) {
-            const r = record(raw), id = identifierRow(wow ? { tx_hash: r.txid, index: r.index } : r, wow);
-            need(!candidates.has(id) && typeof r.observedInputSha256 === 'string' && HEX.test(r.observedInputSha256), 'input_assessment_duplicate_or_unknown_candidate');
-            integer(r.height, 1, tip);
-            need(atomic(wow ? r.amountAtomic : r.valueAtomic) > 0n, 'input_assessment_zero_input');
-            if (wow) {
-                integer(r.globalIndex, 0, Number.MAX_SAFE_INTEGER);
-                const sub = record(r.subaddress); integer(sub.major, 0, 0xffffffff); integer(sub.minor, 0, 0xffffffff);
-                integer(r.unlockTime, 0, Math.min(tip, 499999999));
-                need(r.height + 4 <= tip && r.maturity === 'explicit-block-unlock-and-age4', 'input_assessment_wow_maturity_unknown');
-            } else {
-                integer(r.confirmations, 101, Number.MAX_SAFE_INTEGER);
-                need(r.confirmations === tip - r.height + 1 && r.maturity === 'conservative-depth-101', 'input_assessment_ltc_maturity_unknown');
-            }
-            candidates.set(id, r.observedInputSha256);
-            candidateFields.set(id, canonical(wow ? { height: r.height, amount: r.amountAtomic, globalIndex: r.globalIndex, subaddress: { major: r.subaddress.major, minor: r.subaddress.minor } } : { height: r.height, valueAtomic: r.valueAtomic }));
-        }
-        need(candidates.size > 0, 'input_assessment_candidates_missing');
-        const rows = new Map<string, { digest: string; candidate: boolean }>();
-        if (wow) {
-            for (const raw of rowList(item.observedInventory)) {
-                const r = record(raw), id = identifierRow({ tx_hash: r.txid, index: r.index }, true);
-                need(!rows.has(id) && typeof r.observedInputSha256 === 'string' && HEX.test(r.observedInputSha256) && (r.candidacy === 'candidate' || r.candidacy === 'computed-spent'), 'input_assessment_inventory_invalid');
-                const candidate = r.candidacy === 'candidate';
-                need(candidate ? candidates.get(id) === r.observedInputSha256 : !candidates.has(id), 'input_assessment_candidacy_mismatch');
-                rows.set(id, { digest: r.observedInputSha256, candidate });
-            }
-            need([...candidates.keys()].every(id => rows.get(id)?.candidate), 'input_assessment_inventory_incomplete');
-            const f = record(item.feeParameters), perByte = atomic(f.perByteAtomic), mask = atomic(f.maskAtomic);
-            need(perByte > 0n && mask > 0n, 'input_assessment_wow_fee_unknown');
-            integer(f.forkVersion, 0, 255);
-            maps.set(asset, { sourceAddress: item.sourceAddress, rows, candidateFields, fees: { perByte, mask, fork: f.forkVersion } });
-        } else {
-            for (const [id, digest] of candidates) rows.set(id, { digest, candidate: true });
-            maps.set(asset, { sourceAddress: item.sourceAddress, rows, candidateFields });
-        }
-    }
-    const assertCurrent = () => { need(performance.now() < monotonicEnd, 'input_assessment_expired'); unchanged(); };
-    return {
-        assertCurrent,
-        filter(route, response) {
-            assertCurrent();
-            const wow = route === '/wallet/lws/unspent_outs';
-            need(wow || route === '/wallet/utxo/utxos', 'input_assessment_route_invalid');
-            const expected = maps.get(wow ? 'wow' : 'ltc'), reply = record(response);
-            need(expected && reply.asset === (wow ? 'wow' : 'ltc') && (wow || reply.address === expected.sourceAddress), 'input_listing_scope_mismatch');
-            if (wow) {
-                integer(reply.per_byte_fee, 1, Number.MAX_SAFE_INTEGER); integer(reply.fee_mask, 1, Number.MAX_SAFE_INTEGER); integer(reply.fork_version, 0, 255);
-                need(BigInt(reply.per_byte_fee) === expected.fees!.perByte && BigInt(reply.fee_mask) === expected.fees!.mask && reply.fork_version === expected.fees!.fork, 'input_listing_fee_parameters_changed');
-            }
-            const seen = new Set<string>(), kept: unknown[] = [];
-            for (const row of rowList(wow ? reply.outputs : reply.utxos)) {
-                const id = identifierRow(row, wow), prior = expected.rows.get(id);
-                need(!seen.has(id) && prior && hash(canonical(row)) === prior.digest, 'input_listing_new_changed_or_duplicate');
-                seen.add(id);
-                if (prior.candidate) {
-                    if (!wow) integer(row.value, 1, Number.MAX_SAFE_INTEGER);
-                    const fields = wow ? { height: row.height, amount: row.amount, globalIndex: row.global_index, subaddress: { major: row.subaddr_index?.major, minor: row.subaddr_index?.minor } } : { height: row.height, valueAtomic: String(row.value) };
-                    need(canonical(fields) === expected.candidateFields.get(id), 'input_listing_candidate_metadata_changed');
-                    kept.push(row);
-                }
-            }
-            need(seen.size === expected.rows.size && [...expected.rows.keys()].every(id => seen.has(id)), 'input_listing_inventory_missing');
-            assertCurrent();
-            return { ...reply, [wow ? 'outputs' : 'utxos']: kept };
-        },
-    };
-}
 export function checkInputAssessment(m: FundingManifest): InputContinuityGuard {
     const proof = m.inputAssessment;
     const read = readPublicJson(proof.path, 2 * 1024 * 1024, false);
@@ -416,120 +314,6 @@ export async function loadMemoryProducer() {
         return { ...singleton, send, clear: () => memory.clear() };
     })();
     return producer;
-}
-const READ_ROUTES = ['/auth/check-restore', '/auth/nostr', '/wallet/utxo/utxos', '/wallet/lws/unspent_outs', '/wallet/lws/random_outs'] as const;
-/** Captures original fetch, fixed origin and one exact durable wire permit.
- * Never logs a request, auth header, response body or signed wire.
- */
-export function fundingTransport(fetcher: typeof fetch, operations: FundingOutboxPolicy['operations'], deadline: number, signal: AbortSignal, assessment: InputContinuityGuard) {
-    let permit: {
-        asset: string;
-        digest: string;
-        validUntil: number;
-        monotonicEnd: number;
-    } | undefined;
-    let prepared = false, closed = false, count = 0;
-    const controllers = new Set<AbortController>();
-    const assertCurrent = () => { need(!closed && !signal.aborted && performance.now() < deadline, 'funding_transport_deadline'); need(assessment, 'input_assessment_required'); assessment.assertCurrent(); };
-    const wrapped: typeof fetch = async (input, init) => {
-        assertCurrent();
-        need(typeof input === 'string' && input.startsWith(BASE + '/') && init?.method === 'POST' && typeof init.body !== 'object', 'request_scope_refused');
-        const path = input.slice(BASE.length), broadcast = path === '/wallet/utxo/broadcast' || path === '/wallet/lws/submit_tx';
-        need((READ_ROUTES as readonly string[]).includes(path) || broadcast, 'endpoint_not_allowed');
-        let body: any;
-        try {
-            body = init.body === undefined ? undefined : JSON.parse(String(init.body));
-        }
-        catch {
-            throw new FundingRefusal('request_json_invalid');
-        }
-        if (path.startsWith('/wallet/')) {
-            need(body && typeof body === 'object' && operations.some((o) => o.asset === body.asset), 'request_asset_mismatch');
-            if (path.startsWith('/wallet/utxo/'))
-                need(body.asset === 'ltc', 'request_asset_mismatch');
-            if (path.startsWith('/wallet/lws/'))
-                need(body.asset === 'wow', 'request_asset_mismatch');
-            if (path.endsWith('/utxos') || path.endsWith('/unspent_outs'))
-                need(operations.some((o) => o.asset === body.asset && o.sourceAddress === body.address), 'request_source_mismatch');
-        }
-        if (broadcast) {
-            exact(body, ['asset', 'tx_hex']);
-            need(typeof body.tx_hex === 'string' && /^(?:[0-9a-f]{2})+$/.test(body.tx_hex), 'invalid_broadcast_wire');
-            need(permit && permit.asset === body.asset && permit.digest === hash(Buffer.from(body.tx_hex, 'hex')) && Date.now() < permit.validUntil && performance.now() < permit.monotonicEnd, 'fresh_wire_permit_required');
-            permit = undefined;
-            prepared = false;
-        }
-        need(++count <= 4 + operations.length * 4, 'request_bound_exceeded');
-        const controller = new AbortController();
-        controllers.add(controller);
-        const abort = () => controller.abort();
-        signal.addEventListener('abort', abort, { once: true });
-        const timer = setTimeout(abort, Math.max(1, Math.min(path.endsWith('/random_outs') ? 90000 : 30000, deadline - performance.now())));
-        try {
-            const response = await fetcher(input, { ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal });
-            need(!response.redirected && response.url === input, 'response_origin_changed');
-            const reader = response.body?.getReader();
-            need(reader, 'empty_response');
-            const chunks: Uint8Array[] = [];
-            let total = 0;
-            try {
-                while (true) {
-                    const r = await reader.read();
-                    if (r.done)
-                        break;
-                    chunks.push(r.value);
-                    total += r.value.length;
-                    need(total <= 4 * 1024 * 1024, 'response_too_large');
-                }
-                const bytes = Buffer.concat(chunks);
-                let content: BodyInit = bytes;
-                if (path === '/wallet/utxo/utxos' || path === '/wallet/lws/unspent_outs') {
-                    need(response.status === 200, 'input_listing_http_' + response.status);
-                    let listing: unknown;
-                    try { listing = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
-                    catch { throw new FundingRefusal('input_listing_json_invalid'); }
-                    content = JSON.stringify(assessment.filter(path, listing));
-                    bytes.fill(0);
-                }
-                const headers = new Headers(response.headers);
-                headers.delete('content-length'); headers.delete('content-encoding');
-                const result = new Response(content, { status: response.status, headers });
-                Object.defineProperty(result, 'url', { value: input });
-                return result;
-            }
-            finally {
-                for (const chunk of chunks)
-                    chunk.fill(0);
-                await reader.cancel().catch(() => { });
-            }
-        }
-        catch (error) {
-            if (error instanceof FundingRefusal)
-                throw error;
-            const cause = publicFailure(error).cause;
-            throw new FundingRefusal(controller.signal.aborted ? 'request_timeout_or_cancelled' : cause === 'observation_refused' ? 'request_unavailable' : cause);
-        }
-        finally {
-            clearTimeout(timer);
-            controllers.delete(controller);
-            signal.removeEventListener('abort', abort);
-        }
-    };
-    return { fetch: wrapped, requests: () => count, close() { closed = true; permit = undefined; for (const c of controllers)
-            c.abort(); }, wrapSink(sink: DurableSendSink): DurableSendSink {
-            return { admit: (context) => sink.admit(context), recordOutcome: (statement, outcome) => sink.recordOutcome(statement, outcome), async prepare(statement: PreparedSend) {
-                    assertCurrent();
-                    need(!permit && !prepared, 'wire_permit_already_issued');
-                    const ack = await sink.prepare(statement);
-                    if (ack?.status === 'fresh' && ack.admissionId === statement.admissionId && ack.txid === statement.txid && ack.wireSha256 === statement.wireSha256) {
-                        assertCurrent();
-                        need(Date.now() < statement.review.validUntil, 'wire_permit_expired');
-                        permit = { asset: statement.asset, digest: statement.wireSha256, validUntil: statement.review.validUntil, monotonicEnd: performance.now() + statement.review.validUntil - Date.now() };
-                        prepared = true;
-                    }
-                    return ack;
-                } };
-        } };
 }
 export function parseArgs(args: string[]) {
     let mode = 'check', selected = false;

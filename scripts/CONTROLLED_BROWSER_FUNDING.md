@@ -33,3 +33,15 @@ one original open cumulative book. A new profile with the same wallet cannot
 substitute for enrolled, orphaned or unknown state. Separate source review,
 fundless qualification and explicit activation must precede any live borrow or
 financial action.
+
+The shared `controlled-funding-network.ts` module owns the existing assessed-input
+row commitments and one durable exact-wire permit for both Node and browser
+producers. The original Node entry keeps its fixed endpoint and caught-cause
+projection. The real-browser synthetic proof now runs those same gates, using
+an in-memory provider at that endpoint with all external traffic blocked. It
+retains explicit synthetic-chain and closed financial-activation labels.
+
+A live retained-profile admission must bind the original extension ID and storage
+origin as well as the physical Chromium profile. Moving an unpacked extension to
+a new path may change its ID and expose an empty store in the same profile. That
+store cannot substitute for the original enrollment, orphan state or history.

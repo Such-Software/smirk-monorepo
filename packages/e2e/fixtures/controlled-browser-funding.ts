@@ -4,13 +4,21 @@ import { generateMnemonicPhrase } from '../../core/src/hd';
 import { initializeWithArtifactDigest, monero, walletWasmArtifactDigest } from '@smirk/wasm';
 import { ed25519 } from '@noble/curves/ed25519';
 import { keccak_256 } from '@noble/hashes/sha3';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { storage, walletKeystore } from '../../extension/src/popup/singletons';
 import { OPERATION_POLICY_KEY } from '../../extension/src/popup/operation-auth';
 import { send } from '../../extension/src/popup/send-handler';
 import { WalletKeystore, type UnlockedWallet } from '@smirk/core';
 import { browserFundingSink, FUNDING_BRIDGE_NAME } from '../../../scripts/lib/controlled-browser-funding-wire';
+import { createInputAssessmentGuard, fundingTransport } from '../../../scripts/lib/controlled-funding-network';
+import { fundingBridgeCanonical } from '../../../scripts/lib/controlled-browser-funding-wire';
 import type { ControlledSendReview } from '../../core/src/payments/send-broadcast-checkpoint';
-const BASE = 'https://synthetic-funding.invalid/api/v1';
+// The fixed production route is exercised only through the in-memory fake below.
+// The owning Chromium context blocks all HTTP/WebSocket egress.
+const BASE = 'https://api.smirk.cash/api/v1';
+let syntheticFetch: typeof fetch, fictional: ReturnType<typeof fictionalInputs>;
+const digest = (value: unknown) => bytesToHex(sha256(new TextEncoder().encode(fundingBridgeCanonical(value))));
 let wallet: UnlockedWallet | undefined, posts = 0, queries = 0, storageMode: string | undefined;
 function need(value: unknown): asserts value { if (!value) throw Error('Fundless browser funding proof refused.'); }
 function fictionalInputs(owned: UnlockedWallet) {
@@ -49,8 +57,8 @@ async function bootstrap(input: { password: string; create: boolean; expectedWal
  const owned = wallet; walletKeystore.assertUnlockedWallet(owned);
  const admission = await WalletKeystore.wowSpendGateFor(owned).enter(owned);
  try { storageMode = admission.mode; need(storageMode === 'legacy'); } finally { await admission.close(); }
- const fixture = fictionalInputs(owned);
- globalThis.fetch = async (input, init) => {
+ const fixture = fictionalInputs(owned); fictional = fixture;
+ syntheticFetch = async (input, init) => {
   walletKeystore.assertUnlockedWallet(owned);
   need(typeof input === 'string' && input.startsWith(BASE + '/') && init?.method === 'POST' && typeof init.body === 'string');
   const path = input.slice(BASE.length), body = JSON.parse(init.body); need(body.asset === 'wow');
@@ -71,9 +79,20 @@ async function bootstrap(input: { password: string; create: boolean; expectedWal
 async function operate(review: ControlledSendReview) {
  const owned = wallet; need(owned); walletKeystore.assertUnlockedWallet(owned);
  const binding = (globalThis as unknown as Record<string, (raw: string) => Promise<unknown>>)[FUNDING_BRIDGE_NAME]; need(typeof binding === 'function');
- const result = await send(owned, { fromAssetId: 'wow', amountAtomic: 100000000000n, toAddress: owned.addresses.wow, feeRateSatPerVb: 1.1, sweep: false },
-  new Set(), { mode: 'durable-required', review, sink: browserFundingSink(binding) });
+ const now = Date.now(), output = fictional.output;
+ const operation = { review, asset: 'wow' as const, sourceAddress: owned.addresses.wow, destination: owned.addresses.wow, amountAtomic: '100000000000', maxSourceFeeAtomic: '1000000' };
+ const scope = { policy: { operations: [operation], walletFingerprint: owned.fingerprint }, reviewedAt: now, validUntil: review.validUntil, backendAdmission: { receiptSha256: 'a'.repeat(64) } };
+ const assessment = { schema: 1, kind: 'smirk-existing-account-funding-assessment', wallet: 'alice', checkedAt: now, reviewSha256: 'b'.repeat(64), sourceSha256: 'c'.repeat(64), backendReceiptSha256: scope.backendAdmission.receiptSha256, walletFingerprint: owned.fingerprint, network: 'mainnet', fundingAuthority: false,
+  wow: { asset: 'WOW', sourceAddress: owned.addresses.wow, planning: { targetAtomic: operation.amountAtomic, feeEstimateOnly: true }, fundingAuthority: false, blockchainHeight: 200,
+   candidateInputs: [{ txid: output.tx_hash, index: output.index, globalIndex: output.global_index, amountAtomic: output.amount, height: output.height, subaddress: output.subaddr_index, unlockTime: 0, observedInputSha256: digest(output), maturity: 'explicit-block-unlock-and-age4' }],
+   observedInventory: [{ txid: output.tx_hash, index: output.index, observedInputSha256: digest(output), candidacy: 'candidate' }], feeParameters: { perByteAtomic: '1', maskAtomic: '1', forkVersion: 16 } } };
+ const inputGuard = createInputAssessmentGuard(assessment, scope);
+ const controller = new AbortController(), transport = fundingTransport(syntheticFetch, [operation], performance.now() + 60000, controller.signal, inputGuard);
+ const priorFetch = globalThis.fetch; globalThis.fetch = transport.fetch;
+ let result; try { result = await send(owned, { fromAssetId: 'wow', amountAtomic: 100000000000n, toAddress: owned.addresses.wow, feeRateSatPerVb: 1.1, sweep: false },
+  new Set(), { mode: 'durable-required', review, sink: transport.wrapSink(browserFundingSink(binding)) });
+ } finally { controller.abort(); transport.close(); globalThis.fetch = priorFetch; }
  return { ok: result.ok, txid: result.ok ? result.txid : null, feeAtoms: result.ok ? result.feeAtomic?.toString() : null,
-  posts, queries, storageMode, syntheticChain: true, financialActivation: false };
+  posts, queries, storageMode, sharedAssessmentAndWirePermit: true, syntheticChain: true, financialActivation: false };
 }
 Object.assign(globalThis, { controlledFundingFixture: Object.freeze({ bootstrap, operate, async lock() { await walletKeystore.lock(); wallet = undefined; api.setAccessToken(null); } }) });

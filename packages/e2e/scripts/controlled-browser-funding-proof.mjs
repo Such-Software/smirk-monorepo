@@ -48,7 +48,7 @@ async function main() {
  const virtualInputs = inputs.filter(path => ['<define:import.meta.env>', 'funding-proof-admitted:wallet', 'closed-private-native-module:native-product-disabled'].includes(path));
  const graphPaths = inputs.filter(path => !virtualInputs.includes(path)).map(path => resolve(ROOT, path));
  assert.ok(graphPaths.every(path => path.startsWith(ROOT + '/')));
- const parentPaths = ['scripts/lib/controlled-browser-funding-wire.ts', 'scripts/lib/controlled-browser-funding-bridge.ts', 'scripts/basicswap-funding-outbox.ts', 'packages/e2e/fixtures/basicswap-mainnet-budget.mjs', 'packages/e2e/scripts/controlled-browser-funding-proof.mjs', 'packages/e2e/scripts/basicswap-browser-builders.mjs', 'packages/e2e/scripts/basicswap-native-maker-session.mjs'];
+ const parentPaths = ['scripts/lib/controlled-browser-funding-wire.ts', 'scripts/lib/controlled-browser-funding-bridge.ts', 'scripts/lib/controlled-funding-network.ts', 'scripts/basicswap-funding-outbox.ts', 'packages/e2e/fixtures/basicswap-mainnet-budget.mjs', 'packages/e2e/scripts/controlled-browser-funding-proof.mjs', 'packages/e2e/scripts/basicswap-browser-builders.mjs', 'packages/e2e/scripts/basicswap-native-maker-session.mjs'];
  const sourcePaths = [...new Set([...graphPaths, ...parentPaths.map(path => join(ROOT, path))])].sort();
  const sourceBefore = await sourceSnapshot(sourcePaths);
  await writeFile(join(out, 'source-before.json'), JSON.stringify(sourceBefore, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
@@ -75,7 +75,7 @@ async function main() {
  phase = 'synthetic-owner-create'; const first = await open();
  const binding = await first.page.evaluate(input => globalThis.controlledFundingFixture.bootstrap(input), { password, create: true });
  assert.equal(binding.storageMode, 'legacy'); assert.equal(binding.realIndexedDB, true); assert.equal(binding.realChromeStorage, true);
- const review = { caseId: 'public-fictional-funding-case', reviewId: hash('public-fictional-review'), operationId: 'public-fictional-wow-operation', walletFingerprint: binding.wallet32, backendUrl: 'https://synthetic-funding.invalid/api/v1', validUntil: Date.now() + 60000 };
+ const review = { caseId: 'public-fictional-funding-case', reviewId: hash('public-fictional-review'), operationId: 'public-fictional-wow-operation', walletFingerprint: binding.wallet32, backendUrl: 'https://api.smirk.cash/api/v1', validUntil: Date.now() + 60000 };
  const campaign = { campaignId: 'public-fictional-funding-campaign', reviewDigest: review.reviewId, network: 'mainnet', caps: { LTC: '1000000000000', WOW: '1000000000000' } };
  let prior = MainnetCampaignBudget.create(join(out, 'budget'), campaign); prior.reserve({ intentId: 'prior-fictional-ltc', caseId: 'prior-case', asset: 'LTC', amount: '100', maxSourceFee: '10', sourceWalletScope: 'prior-fictional-source', backend: 'prior-fictional-backend', targetIdentity: 'prior-fictional-target' }); prior.close();
  budget = MainnetCampaignBudget.open(join(out, 'budget'), campaign);
@@ -86,7 +86,7 @@ async function main() {
  phase = 'controlled-native-sign';
  const pending = first.page.evaluate(review => globalThis.controlledFundingFixture.operate(review), review);
  await first.page.getByTestId('operation-password').fill(password); await first.page.getByTestId('operation-password-confirm').click();
- const result = await bounded(pending, 60000); assert.equal(result.ok, true); assert.equal(result.posts, 1); assert.match(result.txid, /^[0-9a-f]{64}$/);
+ const result = await bounded(pending, 60000); assert.equal(result.ok, true); assert.equal(result.sharedAssessmentAndWirePermit, true); assert.equal(result.posts, 1); assert.match(result.txid, /^[0-9a-f]{64}$/);
  const retained = outbox.inspect(); assert.equal(retained.operations[0].reportedOutcome, 'submitted'); assert.equal(retained.operations[0].txid, result.txid);
  phase = 'first-owner-retirement'; await first.page.evaluate(() => globalThis.controlledFundingFixture.lock()); await close();
  // Reopen while no browser remains, preserving the actual original campaign.
@@ -117,7 +117,7 @@ async function main() {
  const receipt = { schema: 1, ok: true, kind: 'controlled-browser-funding-component-proof', source: ROOT, browser: 'owned persistent Chromium extension',
   walletJavascriptSha256: EXPECTED_JS, walletWasmSha256: EXPECTED_WASM, browserGraphAndFixedParentsBeforeAfterMatch: true, compilerVirtualInputs: virtualInputs, sourceBeforeSha256: hash(await readFile(join(out, 'source-before.json'))), sourceAfterSha256: hash(await readFile(join(out, 'source-after.json'))), compilerMetafileSha256: hash(await readFile(join(out, 'metafile.json'))), wallet32: binding.wallet32, sourceAddressSha256: hash(binding.sourceAddress),
   realChromeStorage: true, realIndexedDB: true, realWebLocks: true, storageMode: binding.storageMode, actualNativeWalletSigner: true,
-  syntheticOutputAndTransport: true, actualEncryptedOutbox: true, originalReopenedCumulativeBook: true, nativeSubmittedReports: 1,
+  syntheticOutputAndTransport: true, sharedAssessmentAndWirePermit: result.sharedAssessmentAndWirePermit, actualEncryptedOutbox: true, originalReopenedCumulativeBook: true, nativeSubmittedReports: 1,
   coldSameProfileReadback: true, freshProfileSubstitutionRefused: true, duplicatePostRefused: true, coldDuplicateQueries: repeated.queries, duplicateCause, outboxReopenRecoveryOnly: true, poisonedOutboxWriterRetained: true, profileRetained: true,
   contextClosed: retired, processGroupAbsenceIndependentlyProven: false, liveCustodyBorrowQualified: false, existingAccountAuthQualified: false,
   operatorEntrypointQualified: false, financialActivation: false, settlementQualified: false };
