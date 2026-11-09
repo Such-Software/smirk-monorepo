@@ -5,13 +5,16 @@ import { NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-rela
 import { NativeSwapForeground } from './native-swap-foreground';
 import type { NativeFollowerIo } from './native-follower-coordinator';
 export interface NativeFollowerTransportScope {
-  readonly signal:AbortSignal; readonly historyStart:number; readonly author32:string; readonly offerEventId:string;
+  readonly signal:AbortSignal; readonly historyStart:number; readonly author32:string|null; readonly offerEventId:string;
   assertCurrent():void;
   trackTerminal(terminal:Promise<void>):void;
 }
 /** Construction does not read storage, open sockets, initialize WASM or request evidence. */
 export function nativeFollowerTransport(scope:NativeFollowerTransportScope,urls:readonly string[]):NativeFollowerIo {
   const relays=nativeMakerRelaySelection(urls),active=new Set<NativeMakerRelay>(),terminals=new Set<Promise<void>>();
+  const validPeer=(value:unknown):value is string=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)&&/[1-9a-f]/.test(value);
+  if(scope.author32!==null&&!validPeer(scope.author32))throw Error('Native taker peer identity is invalid.');
+  let peer=scope.author32;
   let closing:Promise<void>|undefined,suspending:Promise<void>|undefined,retired=false;
   const foreground=new NativeSwapForeground(()=>{if(closing||scope.signal.aborted)throw Error('Native taker transport closed.');scope.assertCurrent();},()=>{
     if(typeof document==='undefined'||document.visibilityState!=='visible'||!document.hasFocus())throw Error('Native taker transport requires the foreground wallet.');
@@ -22,12 +25,13 @@ export function nativeFollowerTransport(scope:NativeFollowerTransportScope,urls:
   const release=async(relay:NativeMakerRelay)=>{try{await relay.close();}finally{active.delete(relay);}};
   const retire=async()=>{const result=await Promise.allSettled([...active].map(release));const ends=await Promise.allSettled([...terminals]);if([...result,...ends].some(row=>row.status==='rejected'))throw Error('Native taker transport retirement unknown.');};
   const io:NativeFollowerIo={signal:scope.signal,relays,offerEventId:scope.offerEventId,assertCurrent:check,
+    peerAuthor(){check();return peer;},pinPeer(author){check();if(peer!==null||!validPeer(author))throw Error('Native taker peer identity cannot be repinned.');peer=author;},
     subscribeForegroundSuspension:listener=>foreground.subscribeSuspension(listener),
     async publish(frames){check();if(suspending)throw Error('Native taker transport suspended.');
       return Object.freeze(await Promise.all(frames.map(async frame=>{const relay=new NativeMakerRelay(capture(),relays);active.add(relay);try{return await relay.publish(frame.wire);}finally{await release(relay);}})));
     },
     listen(receive){check();if(suspending)throw Error('Native taker transport suspended.');const relay=new NativeMakerRelay(capture(),relays);active.add(relay);
-      let listener;try{listener=relay.listen(message=>{check();receive(message.wire);},30,scope.author32);}catch(error){void release(relay).catch(()=>{});throw error;}
+      let listener;try{listener=relay.listen(message=>{check();const selected=peer;if(selected!==null){const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));if(event.pubkey!==selected)return;}receive(message.wire);},30,peer??undefined);}catch(error){void release(relay).catch(()=>{});throw error;}
       const owned=listener;let retirement:Promise<void>|undefined;const close=()=>retirement??=(async()=>{await owned.close();await release(relay);})();
       void owned.done.then(close,close).catch(()=>{});return Object.freeze({done:owned.done,close});
     },

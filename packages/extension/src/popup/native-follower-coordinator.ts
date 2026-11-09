@@ -16,6 +16,8 @@ export type NativeFollowerPhase = 'selected' | 'connect-prepared' | 'awaiting-ac
 export interface NativeFollowerIo {
   readonly signal:AbortSignal; readonly relays:readonly string[]; readonly offerEventId:string;
   assertCurrent():number;
+  peerAuthor():string|null;
+  pinPeer(author32:string):void;
   publish(frames:readonly NativeMakerCachedFrame[]):Promise<readonly NativeMakerRelayDelivery[]>;
   listen(receive:(wire:Uint8Array)=>void):NativeMakerRelayListener;
   readLtc(request:NativeFollowerLtcRequest):Promise<string>;
@@ -126,7 +128,14 @@ export class NativeFollowerCoordinator {
   }
   prepareConnect():Promise<void>{this.#require('selected');return this.#run(async()=>{const frame=await this.#owner.prepareConnectOnce();try{this.#check();this.#remember('connect',[frame]);this.#phase='connect-prepared';}finally{frame.wire.fill(0);}});}
   acceptAck(digest32:string):Promise<void>{this.#require('awaiting-ack');const selected=this.#acks.get(digest32)??refuse('candidate');
-    return this.#run(async()=>{const checked=this.#owner.inspectAck(selected.wire);if(checked.digest32!==digest32||!future(checked.validUntil,this.#check()))return refuse('candidate');await this.#owner.acceptAckOnce(selected.wire);this.#check();this.#phase='ack-accepted';});}
+    return this.#run(async()=>{const wire=new Uint8Array(selected.wire);try{
+      const checked=this.#owner.inspectAck(wire),event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire));
+      if(checked.digest32!==digest32||!future(checked.validUntil,this.#check())||hash(wire)!==digest32
+        ||typeof event.pubkey!=='string'||!validDigest(event.pubkey)||!/[1-9a-f]/.test(event.pubkey)||this.#io.peerAuthor()!==null)return refuse('candidate');
+      const author=event.pubkey;await this.#owner.acceptAckOnce(wire);this.#check();
+      if(hash(wire)!==digest32||JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire)).pubkey!==author||!future(checked.validUntil,this.#check())||this.#io.peerAuthor()!==null)return refuse('candidate');
+      this.#io.pinPeer(author);this.#check();if(this.#io.peerAuthor()!==author)return refuse('candidate');this.#phase='ack-accepted';
+    }finally{wire.fill(0);}});}
   prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
   verifyAccept(parentId28:string):void{this.#require('awaiting-accept');if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');this.#receiving=true;try{this.#inbox.verify(parentId28);this.#check();}finally{this.#receiving=false;this.#emit();}}
   prepareMsg3(parentId28:string):Promise<void>{this.#require('awaiting-accept');return this.#run(async()=>{const bundle=this.#inbox.verifiedBundle(parentId28);try{const frame=await this.#owner.prepareRefundOnce(bundle.accept,bundle.splits);try{this.#check();this.#remember('msg3',[frame]);this.#phase='msg3-prepared';}finally{frame.wire.fill(0);}}finally{bundle.accept.fill(0);for(const frame of bundle.splits)frame.fill(0);}});}
@@ -156,7 +165,7 @@ export class NativeFollowerCoordinator {
     if(!(input instanceof Uint8Array)||!input.length||input.length>72*1024)return;
     if(this.#busy||this.#acquiring){if(this.#queued.length<16&&this.#queuedBytes+input.length<=1024*1024){const wire=new Uint8Array(input);this.#queued.push(wire);this.#queuedBytes+=wire.length;}return;}
     this.#receiving=true;let owned:Uint8Array|undefined,retained=false;
-    try{this.#check();const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(input));if(typeof event.id!=='string'||!validDigest(event.id)||this.#seen.has(event.id))return;
+    try{this.#check();const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(input)),peer=this.#io.peerAuthor();if(typeof event.id!=='string'||!validDigest(event.id)||typeof event.pubkey!=='string'||!validDigest(event.pubkey)||peer!==null&&event.pubkey!==peer||this.#seen.has(event.id))return;
       if(this.#phase==='awaiting-accept'){this.#inbox.receive(input);this.#check();this.#seen.add(event.id);return;}
       owned=new Uint8Array(input);const digest32=hash(owned);
       if(this.#phase==='awaiting-ack'){const ack=this.#owner.inspectAck(owned);this.#check();if(ack.digest32!==digest32||!future(ack.validUntil,this.#check())||hash(owned)!==digest32||this.#acks.has(digest32)||this.#acks.size>=4)return;

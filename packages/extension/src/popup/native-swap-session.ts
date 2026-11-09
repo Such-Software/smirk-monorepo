@@ -118,7 +118,7 @@ export class NativeSwapSession {
   #followerRecovery:NativeFollowerRecoveryController|undefined;
   #removeFollowerRecoveryListener:(()=>void)|undefined;
   #removeTakerListener:(()=>void)|undefined;
-  readonly #offers=new Map<string,{offer:NativeFollowerOffer;wire:Uint8Array;author32:string}>();
+  readonly #offers=new Map<string,{offer:NativeFollowerOffer;wire:Uint8Array}>();
   readonly #offerInspections=new Set<Promise<void>>();
   #scanner:NativeMakerRelay|undefined; #scannerAbort:AbortController|undefined;
   #offerScan:NativeSwapSessionView['offerScan']='idle';
@@ -718,7 +718,7 @@ export class NativeSwapSession {
           if(abort.signal.aborted||this.#scanner!==scanner||this.#taker||Number(offer.validUntil)<=Math.floor(Date.now()/1000))return;
           const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire));
           if(event.id!==offer.eventId32||typeof event.pubkey!=='string'||!/^[0-9a-f]{64}$/.test(event.pubkey)||offer.digest32!==bytesToHex(sha256(wire))||this.#offers.has(offer.digest32)||this.#offers.size>=12)return;
-          this.#offers.set(offer.digest32,{offer,wire,author32:event.pubkey});retained=true;this.#emit();
+          this.#offers.set(offer.digest32,{offer,wire});retained=true;this.#emit();
         }catch{/* Unsolicited relay data cannot initialize a taker. */}finally{if(!retained)wire.fill(0);}});
         this.#offerInspections.add(work);void work.then(()=>this.#offerInspections.delete(work),()=>this.#offerInspections.delete(work));
       });
@@ -737,7 +737,7 @@ export class NativeSwapSession {
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
         owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal);this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();
-        io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:selected.author32,offerEventId:current.eventId32,
+        io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
           assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},relays);
         coordinator=new NativeFollowerCoordinator(owner,io);this.#check();let capture:Readonly<{digest32:string;eventId32:string}>|undefined;
         try{coordinator.captureOfferEvent(current.digest32,current.eventId32);capture=Object.freeze({digest32:current.digest32,eventId32:current.eventId32});}catch{/* Capture is optional and grants no trade authority. */}
