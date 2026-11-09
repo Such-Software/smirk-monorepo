@@ -267,6 +267,10 @@ def public_line(child, deadline):
     line, _, rest = child.buffers['out'].partition(b'\n')
     child.buffers['out'][:] = rest
     need(0 < len(line) <= 4096, 'public_frame_bound')
+    return decode_public_frame(line)
+
+
+def decode_public_frame(line):
     try:
         def pairs(rows):
             result = {}
@@ -327,6 +331,48 @@ def result_matches(value, source, review_sha, result_path, purpose=PURPOSE, oper
         prefix = '(?:assessment|funding)' if financial else 'assessment'
         need(type(value['cause']) is str and re.fullmatch(prefix + '_[a-z0-9_]{1,80}', value['cause'])
              and value['resultPath'] is None and value['resultSha256'] is None, 'owner_result_binding')
+
+
+def await_owner_ready(consumer, choice, record, assessment, operation_ids):
+    """Admit only a bound READY or a terminal, typed pre-private-input refusal."""
+    source, review_sha, purpose = record['sourceCommit40'], choice['assessmentReviewSha256'], choice['purpose']
+    deadline = time.monotonic() + (20 * 60 if funding(choice) else 60)
+    while b'\n' not in consumer.buffers['out'] and not consumer.drained():
+        check_canceled()
+        need(time.monotonic() < deadline, 'public_frame_deadline')
+        consumer.poll()
+        need(len(consumer.buffers['out']) <= 4096 and len(consumer.buffers['err']) <= 4096,
+             'public_frame_bound')
+    if consumer.buffers['out']:
+        value = public_line(consumer, deadline)
+        if value.get('kind') == 'controlled-stock-funding-owner-ready':
+            need(not consumer.buffers['out'] and not consumer.buffers['err'], 'owner_ready_output')
+            ready_matches(value, source, review_sha, purpose)
+            return None
+        result_matches(value, source, review_sha,
+            Path(assessment['out']) / ('result.json' if funding(choice) else 'assessment.json'),
+            purpose, operation_ids)
+        need(value['ok'] is False and (not funding(choice) or value['reports'] == []),
+             'owner_preflight_result')
+        cause, channel = value['cause'], 'stdout-result'
+        need(consumer.wait(30) == 1, 'owner_preflight_exit')
+        need(not consumer.buffers['out'] and not consumer.buffers['err'], 'owner_preflight_output')
+    else:
+        # CLI errors have no self-asserted identity: the actual launched child and
+        # the parent's captured source/review supply that binding before receipt.
+        need(consumer.wait(30) == 1, 'owner_preflight_exit')
+        raw = bytes(consumer.buffers['err'])
+        need(0 < len(raw) <= 4096 and raw.endswith(b'\n') and raw.count(b'\n') == 1,
+             'owner_preflight_stderr')
+        value = decode_public_frame(raw[:-1])
+        authority = 'financialAuthority' if funding(choice) else 'fundingAuthority'
+        prefix = 'funding' if funding(choice) else 'assessment'
+        need(set(value) == {'ok', 'cause', authority} and value['ok'] is False
+             and value[authority] is False and type(value['cause']) is str
+             and re.fullmatch(prefix + '_[a-z0-9_]{1,80}', value['cause']), 'owner_preflight_stderr')
+        cause, channel = value['cause'], 'stderr-cli'
+        consumer.buffers['err'].clear()
+    return {'cause': cause, 'channel': channel}
 
 
 def public_operations(reader, review):
@@ -623,8 +669,20 @@ def execute(reader, choice):
         consumer = Child([str(NODE), str(CONSUMER), '--fund' if funding(choice) else '--assess', '--review', str(operation_review(choice)),
             '--expect-review', choice['assessmentReviewSha256']],
             clean_environment(include_ssh=funding(choice)), input_pipe=True)
-        ready_matches(public_line(consumer, time.monotonic() + (20 * 60 if funding(choice) else 60)), record['sourceCommit40'],
-                      choice['assessmentReviewSha256'], choice['purpose'])
+        failure = await_owner_ready(consumer, choice, record, assessment,
+            public_operations(reader, assessment) if funding(choice) else None)
+        if failure is not None:
+            revalidate_delivery(reader, choice, row, record)
+            terminal = consumer.retire()
+            consumer = None
+            need(terminal['exit'] == 1 and terminal['groupKnown'] and terminal['groupRetired']
+                 and not terminal['forced'], 'owner_preflight_retirement')
+            write_record(run / 'owner-preflight-refusal.json', {'schema': 1,
+                'kind': 'controlled-stock-funding-owner-preflight-refusal',
+                'purpose': choice['purpose'], 'sourceCommit': record['sourceCommit40'],
+                'reviewSha256': choice['assessmentReviewSha256'], **failure, 'consumer': terminal,
+                'privateReaderStarted': False, 'privateInputDelivered': False, 'financialAuthority': False})
+            raise Refusal(failure['cause'])
         frame, custody = read_frame(reader, row, record, consumer, env)
         try:
             revalidate_delivery(reader, choice, row, record)

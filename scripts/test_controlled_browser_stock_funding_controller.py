@@ -189,6 +189,139 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(child.wait(5),0)
         finally:child.retire()
 
+    def preflight_failure(self):
+        value = result()
+        del value['fundingAuthority']
+        value.update(mode='funding', purpose=m.FUNDING_PURPOSE, financialAuthority=False,
+                     ok=False, cause='funding_remote_preflight_refused', resultPath=None,
+                     resultSha256=None, reports=[], settlementVerified=False)
+        return value
+
+    def public_child(self, stdout='', stderr='', code=1):
+        return m.Child([sys.executable, '-I', '-B', '-c',
+            'import sys;sys.stdout.write(' + repr(stdout) + ');sys.stderr.write(' + repr(stderr)
+            + ');raise SystemExit(' + str(code) + ')'], m.clean_environment(), input_pipe=True)
+
+    def test_pre_ready_typed_failure_and_cli_failure_preserve_only_fixed_cause(self):
+        for channel in ('stdout', 'stderr'):
+            with self.subTest(channel=channel):
+                value = self.preflight_failure() if channel == 'stdout' else {
+                    'ok': False, 'cause': 'funding_source_closed', 'financialAuthority': False}
+                child = self.public_child(**{channel: json.dumps(value) + '\n'})
+                try:
+                    found = m.await_owner_ready(child,
+                        {'purpose': m.FUNDING_PURPOSE, 'assessmentReviewSha256': REVIEW},
+                        {'sourceCommit40': SOURCE}, {'out': '/tmp/assessment'}, ['operation-1'])
+                    self.assertEqual(found['cause'], value['cause'])
+                    self.assertEqual(child.process.returncode, 1)
+                    self.assertTrue(child.group_gone())
+                    self.assertFalse(child.buffers['out'] or child.buffers['err'])
+                finally: terminal = child.retire()
+                self.assertFalse(terminal['forced'])
+                self.assertTrue(terminal['groupRetired'])
+
+    def test_pre_ready_rejects_foreign_success_extra_raw_duplicate_and_exit_mismatch(self):
+        failure = self.preflight_failure()
+        cli = {'ok': False, 'cause': 'funding_source_closed', 'financialAuthority': False}
+        cases = [(json.dumps(dict(failure, **change)) + '\n', '', 1) for change in (
+            {'sourceCommit': 'f' * 40}, {'reviewSha256': 'f' * 64}, {'purpose': m.PURPOSE},
+            {'extra': 'provider text'}, {'ok': True}, {'cause': 'raw provider text'},
+            {'reports': [{'operationId': 'operation-1', 'status': 'refused_or_unknown', 'txid': None}]})]
+        cases += [(json.dumps(failure) + '\n', '', 0),
+                  (json.dumps(failure) + '\n', 'provider diagnostic\n', 1),
+                  (json.dumps(failure) + '\n{}\n', '', 1),
+                  ('', json.dumps(cli) + '\n', 0),
+                  ('', json.dumps(dict(cli, extra='provider text')) + '\n', 1),
+                  ('', json.dumps(dict(cli, cause='raw provider text')) + '\n', 1),
+                  ('', json.dumps(dict(cli, financialAuthority=0)) + '\n', 1),
+                  ('', json.dumps(dict(cli, ok=True)) + '\n', 1),
+                  ('', 'raw provider error\n', 1),
+                  ('', '{"ok":false,"ok":false,"cause":"funding_source_closed","financialAuthority":false}\n', 1),
+                  ('', json.dumps(cli) + '\n{}\n', 1)]
+        for stdout, stderr, code in cases:
+            with self.subTest(stdout=stdout[:40], stderr=stderr[:40], code=code):
+                child = self.public_child(stdout, stderr, code)
+                try:
+                    with self.assertRaises(m.Refusal):
+                        m.await_owner_ready(child,
+                            {'purpose': m.FUNDING_PURPOSE, 'assessmentReviewSha256': REVIEW},
+                            {'sourceCommit40': SOURCE}, {'out': '/tmp/assessment'}, ['operation-1'])
+                    child.wait(5)
+                finally: child.retire()
+
+    def test_pre_ready_ready_path_preserves_both_modes_without_private_input(self):
+        for purpose in (m.PURPOSE, m.FUNDING_PURPOSE):
+            value = dict(ready(), purpose=purpose,
+                mode='funding' if purpose == m.FUNDING_PURPOSE else 'readonly-assessment')
+            script = 'import sys;print(' + repr(json.dumps(value)) + ',flush=True);sys.stdin.buffer.read()'
+            child = m.Child([sys.executable, '-I', '-B', '-c', script], m.clean_environment(), input_pipe=True)
+            try:
+                self.assertIsNone(m.await_owner_ready(child,
+                    {'purpose': purpose, 'assessmentReviewSha256': REVIEW},
+                    {'sourceCommit40': SOURCE}, {'out': '/tmp/result'}, ['operation-1']))
+                self.assertIsNone(child.process.poll())
+                child.process.stdin.close()
+                self.assertEqual(child.wait(5), 0)
+            finally: child.retire()
+
+    def test_pre_ready_failure_with_retained_descendant_never_qualifies_natural_retirement(self):
+        value = self.preflight_failure()
+        script = ('import subprocess,sys;subprocess.Popen([sys.executable,"-I","-B","-c",'
+            '"import time;time.sleep(10)"],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,'
+            'stderr=subprocess.DEVNULL);print(' + repr(json.dumps(value)) + ');raise SystemExit(1)')
+        child = m.Child([sys.executable, '-I', '-B', '-c', script], m.clean_environment(), input_pipe=True)
+        try:
+            with self.assertRaises(m.Refusal) as caught:
+                m.await_owner_ready(child,
+                    {'purpose': m.FUNDING_PURPOSE, 'assessmentReviewSha256': REVIEW},
+                    {'sourceCommit40': SOURCE}, {'out': '/tmp/result'}, ['operation-1'])
+            self.assertEqual(caught.exception.cause, 'child_group_retained')
+        finally: terminal = child.retire()
+        self.assertTrue(terminal['forced'])
+        self.assertTrue(terminal['groupRetired'])
+
+    def test_actual_execute_pre_ready_refusal_never_acquires_private_reader(self):
+        for channel in ('stdout', 'stderr'):
+            with tempfile.TemporaryDirectory() as directory:
+                base = Path(directory).resolve()
+                (base / 'runs').mkdir()
+                run = base / 'runs' / 'synthetic'
+                choice = {'purpose': m.FUNDING_PURPOSE, 'reviewId': 'a' * 32,
+                          'assessmentReviewSha256': REVIEW}
+                row = {'purpose': m.FUNDING_PURPOSE, 'runDirectory': str(run)}
+                record = {'sourceCommit40': SOURCE, 'cli': {'selection': 'public-test'}}
+                reader = types.SimpleNamespace(BASE=base, FLEET=base, FLEET_COMMIT=SOURCE,
+                    FLEET_FILES={}, git=lambda _root, *args: (SOURCE+'\n').encode() if args[0]=='rev-parse' else b'',
+                    read_owned=lambda *args, **kwargs: b'', review_path=lambda _id: base/'review.json',
+                    private_path=lambda _path: None, wipe=lambda raw: raw.clear())
+                value = self.preflight_failure() if channel == 'stdout' else {
+                    'ok': False, 'cause': 'funding_source_closed', 'financialAuthority': False}
+                child = self.public_child(**{channel: json.dumps(value)+'\n'})
+                try:
+                    with patch.object(m, 'source_preflight', return_value=(row, record, {'out': '/tmp/result'})), \
+                            patch.object(m.sys.stdin, 'isatty', return_value=True), \
+                            patch.object(m.sys.stderr, 'isatty', return_value=True), \
+                            patch.object(m, 'preflight_child'), patch.object(m, 'public_operations', return_value=['operation-1']), \
+                            patch.object(m, 'revalidate_delivery') as revalidate, \
+                            patch.object(m, 'Child', return_value=child), \
+                            patch.object(m, 'read_frame', side_effect=AssertionError('private reader started')) as private:
+                        with self.assertRaises(m.Refusal) as caught: m.execute(reader, choice)
+                        self.assertEqual(caught.exception.cause, value['cause'])
+                        revalidate.assert_called_once_with(reader, choice, row, record)
+                        private.assert_not_called()
+                    saved = json.loads((run/'owner-preflight-refusal.json').read_bytes())
+                    self.assertEqual(saved['sourceCommit'], SOURCE)
+                    self.assertEqual(saved['reviewSha256'], REVIEW)
+                    self.assertEqual(saved['purpose'], m.FUNDING_PURPOSE)
+                    self.assertEqual(saved['cause'], value['cause'])
+                    self.assertFalse(saved['privateReaderStarted'] or saved['privateInputDelivered'] or saved['financialAuthority'])
+                    self.assertTrue(saved['consumer']['groupRetired'])
+                    self.assertEqual(saved['consumer']['exit'], 1)
+                    self.assertFalse(saved['consumer']['forced'])
+                    self.assertFalse((run/'reader-launch.json').exists())
+                finally:
+                    if child.process.poll() is None: child.retire()
+
     def test_source_run_selection_is_finite_unique_and_mode_bound(self):
         choice={'schema':1,'purpose':m.FUNDING_PURPOSE,'reviewId':'a'*32,
                 'readerReviewSha256':'b'*64,'assessmentReviewSha256':'c'*64,
