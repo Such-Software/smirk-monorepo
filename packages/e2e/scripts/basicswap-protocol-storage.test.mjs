@@ -125,7 +125,7 @@ test('actual vault builder rejects an unadmitted private owner import', async ()
   await assert.rejects(build({ ...options, logLevel: 'silent' }));
 });
 
-for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts', 'native-follower-wallet.ts', 'ordinary-forward-session.tsx']) {
+for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts', 'native-follower-wallet.ts', 'ordinary-forward-session.tsx', 'native-reverse-wallet.ts']) {
   test(`actual ${driver} bundle preserves explicit artifacts and closes app admission`, async () => {
     const result = await nativeWalletBundle(root, {
       entryPoints: [resolve(root, 'packages/e2e/fixtures', driver)],
