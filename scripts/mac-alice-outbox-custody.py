@@ -37,7 +37,7 @@ BASE = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109')
 REVIEW_PATH = BASE / 'review.json'  # Retained legacy review path, never a new run destination.
 RUN_ID = re.compile('[0-9a-f]{32}')
 # Reviewed source selection only. Neither argv nor environment can enable it.
-MAC_ALICE_OUTBOX_SELECTION = {'operations': [{'purpose': 'mac-alice-funding-readonly-assessment', 'reviewId': 'b976f1673243af3f97be5ac5a12e1b8d', 'reviewSha256': '59e904f9e9c16ea138c3f4bcf453b38462441a3b6a6eeda8a7e30452b19d4c3a', 'schema': 1}], 'schema': 1}
+MAC_ALICE_OUTBOX_SELECTION = {'operations': [{'purpose': 'mac-alice-funding-readonly-assessment', 'reviewId': '0056f4f42d5f68d027d18bb18f302698', 'reviewSha256': 'd244e6bd91840df64e8c3a20e6511f3bc2448bc175100e3cb7d21c8c405dbea3', 'schema': 1}], 'schema': 1}
 HEX = re.compile(r'[0-9a-f]{64}')
 GUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _PREPARED = weakref.WeakKeyDictionary()
