@@ -9,7 +9,7 @@ const hash=(value: unknown)=>createHash('sha256').update(assessmentCanonical(val
 function model(options: {immature?:boolean;mixedLtc?:boolean;emptyLtc?:boolean;emptyWow?:boolean;tipChanged?:boolean;failAuth?:boolean;invalidKeys?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
  const fingerprint='1'.repeat(64),privateView=randomBytes(32).toString('hex'),privateSpend=randomBytes(32).toString('hex'),publicKeys=[{asset:'btc',public_key:'2'.repeat(66)}];let erased=false,heights=0;
  const material={fingerprint,publicKeys,ltcAddress:'PublicLtcSource',wowAddress:'PublicWowSource',publicNostr:'3'.repeat(64),viewKey:privateView,spendKey:privateSpend,loginHeader:()=> 'Nostr synthetic-private-header',erase(){erased=true;}};
- const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[]};
+ const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),public_key:'c'.repeat(64),timestamp:'',rct:'d'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[] as string[]};
  const ltcRows=options.emptyLtc?[]:[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1},...(options.mixedLtc?[{txid:'7'.repeat(64),vout:1,value:100000,height:199},{txid:'8'.repeat(64),vout:2,value:100000,height:0}]:[])];
  const calls:string[]=[];
  const request=async(route:string,body?:any,authorization?:string)=>{calls.push(route);switch(route){
@@ -18,9 +18,9 @@ function model(options: {immature?:boolean;mixedLtc?:boolean;emptyLtc?:boolean;e
   case '/wallet/heights':assert.equal(authorization,'Bearer synthetic-private-session');return {ltc:200,wow:options.tipChanged&&heights++?201:200};
   case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:ltcRows.filter(row=>row.height>0).reduce((sum,row)=>sum+row.value,0)};
   case '/wallet/utxo/utxos':return {asset:'ltc',address:material.ltcAddress,utxos:options.duplicate?[...ltcRows,...ltcRows]:ltcRows};
-  case '/wallet/lws/balance':assert.equal(body.view_key,privateView);return {asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:200,blockchain_height:200,spent_outputs:[]};
+  case '/wallet/lws/balance':assert.equal(body.view_key,privateView);return {asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:199,blockchain_height:199,spent_outputs:[]};
   case '/wallet/lws/unspent_outs':return {asset:'wow',outputs:options.emptyWow?[]:[output],per_byte_fee:1,fee_mask:1,fork_version:16};
-  case '/wallet/lws/history':return {asset:'wow',transactions:[{hash:output.tx_hash,height:1,mempool:false,...(options.unlockedUnknown?{}:{unlock_time:0})}]};
+  case '/wallet/lws/history':return {asset:'wow',scanned_height:199,blockchain_height:199,transactions:[{hash:output.tx_hash,height:1,timestamp:'',total_received:'1000000',total_sent:'0',mempool:false,...(options.unlockedUnknown?{}:{unlock_time:0}),payment_id:null,spent_outputs:[],subaddr_index:{major:0,minor:1}}]};
   default:throw Error('Unexpected readonly endpoint');
  }};
  const scope={walletFingerprint:fingerprint,publicKeysSha256:hash(publicKeys),reviewSha256:'7'.repeat(64),sourceSha256:'8'.repeat(64),backendReceiptSha256:'9'.repeat(64),targets:{ltc:'1000',wow:'1000'}};
@@ -108,4 +108,96 @@ test('readonly observations do not require both assets to be fundable but select
 test('unadvertised LTC spent/coinbase fields remain unknown instead of becoming eligibility',async()=>{
  for(const extra of[{spent:true},{coinbase:false},{unexpected:'metadata'}]){const f=model();Object.assign(f.ltcRows[0],extra);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_ltc_row_fields_unknown');assert.equal(f.erased(),true);}
  const f=model({mixedLtc:true}),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects),guard=createInputAssessmentGuard(report,scopeFor(f));assert.throws(()=>guard.filter('/wallet/utxo/utxos',{asset:'ltc',address:f.material.ltcAddress,utxos:f.ltcRows.map(row=>({...row,spent:false}))}));
+});
+
+/** Exact selected-backend DTO projections; all values and keys here are fictional. */
+function mutateReply(f:ReturnType<typeof model>,route:string,change:(value:any)=>void){
+ const original=f.effects.request;f.effects.request=async(path:string,body?:any,authorization?:string)=>{const value=await original(path,body,authorization);if(path===route)change(value);return value;};
+}
+test('WOW count and LWS tip IDs agree, while unknown assets, lag and missing scan metadata refuse',async()=>{
+ const good=model(),report=await assessExistingFundingInputs('inert fictional input',good.scope,good.effects);
+ assert.equal(report.wow.blockchainHeight,200);assert.equal(report.wow.sourceTrust,'selected-backend-reported');assert.equal(report.wow.upstreamCompletenessVerified,false);assert.equal(report.wow.chainworkVerified,false);assert.equal(report.wow.feeParameters.forkVersionSource,'selected-backend-reported');
+ const cases:[string,(v:any)=>void,string][]=[
+  ['/wallet/lws/balance',v=>{v.asset='xmr';},'assessment_wow_balance_asset'],
+  ['/wallet/lws/unspent_outs',v=>{delete v.asset;},'assessment_wow_unspent_asset'],
+  ['/wallet/lws/history',v=>{v.asset='xmr';},'assessment_wow_history_asset'],
+  ['/wallet/lws/balance',v=>{v.blockchain_height=200;},'assessment_wow_history_tip'],
+  ['/wallet/lws/balance',v=>{v.blockchain_height=198;},'assessment_wow_balance_tip'],
+  ['/wallet/lws/balance',v=>{delete v.blockchain_height;},'assessment_wow_balance_tip'],
+  ['/wallet/lws/balance',v=>{v.blockchain_height=Number.MAX_SAFE_INTEGER;},'assessment_wow_balance_tip'],
+  ['/wallet/lws/history',v=>{v.blockchain_height=198;},'assessment_wow_history_tip'],
+  ['/wallet/lws/history',v=>{delete v.blockchain_height;},'assessment_wow_history_tip'],
+  ['/wallet/lws/history',v=>{v.scanned_height=198;},'assessment_wow_history_scan'],
+  ['/wallet/lws/history',v=>{delete v.scanned_height;},'assessment_wow_history_scan'],
+ ];
+ for(const [route,change,cause]of cases){const f=model();mutateReply(f,route,change);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects),error=>error instanceof AssessmentRefusal&&error.code===cause);assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
+ const zero=model();mutateReply(zero,'/wallet/heights',v=>{v.wow=1;});await assert.rejects(assessExistingFundingInputs('inert fictional input',zero.scope,zero.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_wow_tip_unavailable');assert.equal(zero.erased(),true);
+ const moved=model({tipChanged:true});await assert.rejects(assessExistingFundingInputs('inert fictional input',moved.scope,moved.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_wow_balance_tip');assert.equal(moved.erased(),true);
+});
+test('WOW output maturity, explicit block unlock, matching history and fee metadata stay bounded',async()=>{
+ const ready=model();ready.output.height=196;mutateReply(ready,'/wallet/lws/history',v=>{v.transactions[0].height=196;v.transactions[0].unlock_time=200;});const report=await assessExistingFundingInputs('inert fictional input',ready.scope,ready.effects);assert.equal(report.wow.candidateInputs[0].height,196);assert.equal(report.wow.candidateInputs[0].unlockTime,200);
+ for(const change of [
+  (f:ReturnType<typeof model>)=>{f.output.height=197;mutateReply(f,'/wallet/lws/history',v=>{v.transactions[0].height=197;});},
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions[0].unlock_time=201;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions[0].unlock_time=500000000;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{delete v.transactions[0].unlock_time;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{delete v.transactions[0].mempool;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions[0].height=2;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions=[];}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions.push({...v.transactions[0]});}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/history',v=>{v.transactions[0].mempool=true;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/unspent_outs',v=>{delete v.outputs[0].subaddr_index;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/unspent_outs',v=>{v.outputs[0].amount=1;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/unspent_outs',v=>{v.per_byte_fee=0;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/unspent_outs',v=>{delete v.fee_mask;}),
+  (f:ReturnType<typeof model>)=>mutateReply(f,'/wallet/lws/unspent_outs',v=>{delete v.fork_version;}),
+ ]){const f=model();change(f);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);}
+ const huge=model();huge.output.height=Number.MAX_SAFE_INTEGER-3;mutateReply(huge,'/wallet/heights',v=>{v.wow=Number.MAX_SAFE_INTEGER;});mutateReply(huge,'/wallet/lws/balance',v=>{v.blockchain_height=Number.MAX_SAFE_INTEGER-1;v.scanned_height=v.blockchain_height;});mutateReply(huge,'/wallet/lws/history',v=>{v.blockchain_height=Number.MAX_SAFE_INTEGER-1;v.scanned_height=v.blockchain_height;v.transactions[0].height=huge.output.height;});await assert.rejects(assessExistingFundingInputs('inert fictional input',huge.scope,huge.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_wow_maturity_unknown');
+ const reported=model();mutateReply(reported,'/wallet/lws/unspent_outs',v=>{v.fork_version=0;});const zero=await assessExistingFundingInputs('inert fictional input',reported.scope,reported.effects);assert.equal(zero.wow.feeParameters.forkVersion,0);assert.equal(zero.wow.feeParameters.forkVersionSource,'selected-backend-reported');
+});
+test('WOW candidate key image must be reconciled against both backend spent projections',async()=>{
+ const f=model();f.output.spend_key_images.push('a'.repeat(64));mutateReply(f,'/wallet/lws/balance',v=>{v.spent_outputs=[{key_image:'a'.repeat(64),tx_pub_key:'5'.repeat(64),out_index:0,subaddr_index:{major:0,minor:1},amount:'1000000'}];});
+ const report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);assert.equal(report.wow.candidateInputs.length,0);assert.equal(report.wow.observedInventory[0].candidacy,'computed-spent');
+ const unknown=model();mutateReply(unknown,'/wallet/lws/balance',v=>{delete v.spent_outputs;});await assert.rejects(assessExistingFundingInputs('inert fictional input',unknown.scope,unknown.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_wow_spent_or_coverage_unknown');assert.equal(unknown.erased(),true);
+ const duplicate=model();mutateReply(duplicate,'/wallet/lws/balance',v=>{const spent={key_image:'a'.repeat(64),tx_pub_key:'5'.repeat(64),out_index:0,subaddr_index:{major:0,minor:1},amount:'1'};v.spent_outputs=[spent,{...spent}];});await assert.rejects(assessExistingFundingInputs('inert fictional input',duplicate.scope,duplicate.effects));
+ const subaddress=model();subaddress.output.subaddr_index.minor=2;subaddress.output.spend_key_images.push('a'.repeat(64));subaddress.effects.keyImage=(_v:string,_s:string,_t:string,_i:number,major:number,minor:number)=>major===0&&minor===1?'a'.repeat(64):'b'.repeat(64);mutateReply(subaddress,'/wallet/lws/balance',v=>{v.spent_outputs=[{key_image:'a'.repeat(64),tx_pub_key:'5'.repeat(64),out_index:0,subaddr_index:{major:0,minor:1},amount:'1000000'}];});await assert.rejects(assessExistingFundingInputs('inert fictional input',subaddress.scope,subaddress.effects));
+});
+
+/** Model only public height observations; the credential remains inside the existing effect. */
+function movingSnapshot(sequence:{ltc:number;wow:number}[],lwsTips:number[]){
+ const f=model(),original=f.effects.request;let heightReads=0,pass=0;
+ f.effects.request=async(route:string,body?:any,auth?:string)=>{const result=await original(route,body,auth);
+  if(route==='/wallet/heights'){const next=sequence[heightReads++];assert(next,'unexpected height read');if(heightReads===1||heightReads===3)pass=(heightReads-1)/2;return {...result,...next};}
+  if(route==='/wallet/lws/balance'||route==='/wallet/lws/history'){result.blockchain_height=lwsTips[pass];result.scanned_height=lwsTips[pass];}
+  return result;};return{...f,heightReads:()=>heightReads};
+}
+test('one authenticated readonly resnapshot follows proved monotonic advancement at final or ahead-LWS reads',async()=>{
+ for(const tips of [[199,200],[200,200]]){
+  const f=movingSnapshot([{ltc:200,wow:200},{ltc:200,wow:201},{ltc:200,wow:201},{ltc:200,wow:201}],tips);
+  const report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);
+  assert.equal(report.wow.blockchainHeight,201);assert.equal(report.financialAuthority,false);assert.equal(f.heightReads(),4);
+  assert.equal(f.calls.filter(x=>x==='/auth/check-restore').length,1);assert.equal(f.calls.filter(x=>x==='/auth/nostr').length,1);assert.equal(f.calls.length,16);assert.equal(f.erased(),true);
+ }
+});
+test('readonly snapshot refuses persistent movement, rollback and static unproved ahead-LWS height',async()=>{
+ const scenarios:[{ltc:number;wow:number}[],number[],string][]=[
+  [[{ltc:200,wow:200},{ltc:200,wow:201},{ltc:200,wow:201},{ltc:200,wow:202}],[199,200],'assessment_chain_tip_unstable'],
+  [[{ltc:200,wow:200},{ltc:199,wow:201}],[199],'assessment_chain_tip_rollback'],
+  [[{ltc:200,wow:200},{ltc:201,wow:201},{ltc:200,wow:201}],[199,200],'assessment_chain_tip_rollback'],
+  [[{ltc:200,wow:200},{ltc:201,wow:201},{ltc:201,wow:200}],[199,200],'assessment_chain_tip_rollback'],
+  [[{ltc:200,wow:200},{ltc:200,wow:200}],[200],'assessment_wow_balance_tip'],
+ ];
+ for(const [sequence,tips,cause]of scenarios){const f=movingSnapshot(sequence,tips);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects),error=>error instanceof AssessmentRefusal&&error.code===cause);assert.ok(f.calls.length<=16);assert.equal(f.calls.filter(x=>x==='/auth/nostr').length,1);assert.equal(f.erased(),true);}
+ const malformed=movingSnapshot([{ltc:200,wow:200}],[200]);mutateReply(malformed,'/wallet/lws/unspent_outs',v=>{v.fee_mask=0;});await assert.rejects(assessExistingFundingInputs('inert fictional input',malformed.scope,malformed.effects));assert.equal(malformed.heightReads(),1);assert.equal(malformed.calls.filter(x=>x==='/auth/nostr').length,1);
+});
+test('no readonly report escapes before the stable final height read',async()=>{
+ const f=model(),original=f.effects.request;let count=0,release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ f.effects.request=async(route:string,body?:any,auth?:string)=>{if(route==='/wallet/heights'&&++count===2)await held;return original(route,body,auth);};
+ let settled=false;const pending=assessExistingFundingInputs('inert fictional input',f.scope,f.effects).then(value=>{settled=true;return value;});await new Promise(resolve=>setTimeout(resolve,0));assert.equal(settled,false);release();assert.equal((await pending).financialAuthority,false);assert.equal(f.erased(),true);
+});
+test('readonly request transport enforces sixteen-call and original deadline bounds',async()=>{
+ let calls=0;const fetcher=async(url:any)=>{calls++;const response=new Response('{}',{status:200});Object.defineProperty(response,'url',{value:url});return response;};
+ const transport=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+10000,new AbortController().signal);
+ for(let i=0;i<16;i++)await transport('/wallet/heights',undefined,'Bearer fictional');await assert.rejects(transport('/wallet/heights',undefined,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(calls,16);
+ const expired=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()-1,new AbortController().signal);await assert.rejects(expired('/wallet/heights',undefined,'Bearer fictional'));assert.equal(calls,16);
 });

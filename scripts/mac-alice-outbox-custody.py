@@ -37,7 +37,7 @@ BASE = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109')
 REVIEW_PATH = BASE / 'review.json'  # Retained legacy review path, never a new run destination.
 RUN_ID = re.compile('[0-9a-f]{32}')
 # Reviewed source selection only. Neither argv nor environment can enable it.
-MAC_ALICE_OUTBOX_SELECTION = {'operations': [{'purpose': 'mac-alice-funding-readonly-assessment', 'reviewId': '0056f4f42d5f68d027d18bb18f302698', 'reviewSha256': 'd244e6bd91840df64e8c3a20e6511f3bc2448bc175100e3cb7d21c8c405dbea3', 'schema': 1}], 'schema': 1}
+MAC_ALICE_OUTBOX_SELECTION = {'operations': [{'schema': 1, 'purpose': 'mac-alice-funding-readonly-assessment', 'reviewId': '5103d8594a49ad8ab84abd787094611c', 'reviewSha256': '3b54ad281408ea66bcde0e7e276a3f08b7342a432fb92e1b281d8b202a6a6b3a'}], 'schema': 1}
 HEX = re.compile(r'[0-9a-f]{64}')
 GUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _PREPARED = weakref.WeakKeyDictionary()
@@ -52,6 +52,38 @@ class Refusal(Exception):
 def need(value, cause):
     if not value:
         raise Refusal(cause)
+
+
+# Only these fixed source-owned Fleet failures may cross the public parent boundary.
+FLEET_PUBLIC_FAILURES = {
+    'tool': frozenset(('foreign-cli-selection', 'cli-unavailable', 'unsafe-cli-alias',
+        'unsafe-cli-target', 'cli-open-drift', 'cli-short-read', 'cli-read-drift', 'cli-record',
+        'cli-changed', 'unqualified-cli-version', 'session-cli-selection-changed')),
+    'seed-source': frozenset(('unsafe-ancestor', 'untrusted-group-write')),
+    'process': frozenset(('core-limit-unproven', 'core-limit-refused')),
+    'vault-child': frozenset(('input-bound', 'output-bound', 'timeout', 'signal', 'nonzero-exit',
+        'interrupted', 'child-io', 'retirement')),
+    'cancellation': frozenset(('owner-canceled',)),
+}
+PUBLIC_NATIVE_ERRNOS = frozenset((1, 2, 3, 13, 20, 32, 40))
+
+
+def public_owner_failure(owner, error):
+    refusal = getattr(owner, 'Refusal', None)
+    if (isinstance(refusal, type) and type(error) is refusal and type(error.phase) is str
+            and type(error.cause) is str and error.cause in FLEET_PUBLIC_FAILURES.get(error.phase, ())
+            and type(error.cleanup_failed) is bool):
+        value = 'fleet_' + error.phase.replace('-', '_') + '_' + error.cause.replace('-', '_')
+        if error.cleanup_failed:
+            value += '_cleanup_failed'
+        if type(error.native_errno) is int and error.native_errno in PUBLIC_NATIVE_ERRNOS:
+            value += '_errno_' + str(error.native_errno)
+        return value
+    if type(error) in (OSError, FileNotFoundError, PermissionError, NotADirectoryError):
+        number = OSError.errno.__get__(error)
+        if type(number) is int and number in PUBLIC_NATIVE_ERRNOS:
+            return 'native_errno_' + str(number)
+    return None
 
 
 def wipe(value):
@@ -339,9 +371,15 @@ def prepare(run_id=None):
     source = read_owned(Path(__file__).resolve(), 128 * 1024)
     need(git(ROOT, 'show', head + ':scripts/mac-alice-outbox-custody.py') == source, 'reader_source')
     owner = load_owner()
-    owner.require_no_core_dumps()
-    validate_enrollment(read_owned(Path(row['enrollmentPath']), private=True), row['enrollmentSha256'])
-    cli = owner.cli_snapshot()
+    try:
+        owner.require_no_core_dumps()
+        validate_enrollment(read_owned(Path(row['enrollmentPath']), private=True), row['enrollmentSha256'])
+        cli = owner.cli_snapshot()
+    except BaseException as error:
+        cause = public_owner_failure(owner, error)
+        if cause is not None:
+            raise Refusal(cause) from None
+        raise
     need(cli['sha256'] == row['cliSha256'], 'cli_binding')
     record = {'schema': 1, 'purpose': row['purpose'], 'sourceCommit40': head,
               'readerSha256': hashlib.sha256(source).hexdigest(),
