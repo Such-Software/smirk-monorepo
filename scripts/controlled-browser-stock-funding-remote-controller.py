@@ -412,7 +412,7 @@ def phase_a(reader,record,path,expected):
     preflight([str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--check-available','--existing-account-only'],env,30)
     preflight([str(reader.STOCK_FLEET/'scripts/verify-protected-green-ssh.sh'),'--target','such-gitea/smirk-monorepo','--commit',record['pins']['sourceCommit40'],'--source-repo',str(ROOT)],env,120)
     preflight(phase_a_command(reader),env,600)
-    preflight([str(NODE),str(CONSUMER),'--check','--review',str(path),'--expect-review',expected,'--password-fd','3'],clean_environment(),120)
+    preflight([str(NODE),str(CONSUMER),'--check','--review',str(path),'--expect-review',expected],clean_environment(),120)
 
 
 def ready_matches(v,choice,record,review_sha):

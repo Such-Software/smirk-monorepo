@@ -129,6 +129,14 @@ class Guards(unittest.TestCase):
             self.assertFalse(set(m.clean_environment())&{'BW_SESSION','NODE_OPTIONS','PYTHONPATH','SSH_AUTH_SOCK'})
             with patch.object(m,'phase_a_agent_socket',return_value='/run/user/1000/gcr/ssh'):
                 self.assertEqual(m.clean_environment(ssh=True)['SSH_AUTH_SOCK'],'/run/user/1000/gcr/ssh')
+    def test_public_phase_a_has_no_private_descriptor_arguments(self):
+        calls=[]
+        reader=types.SimpleNamespace(STOCK_FLEET=Path('/tmp/fixed-public-fleet'),STOCK_FLEET_COMMIT=SOURCE)
+        with patch.object(m,'clean_environment',return_value={}),patch.object(m,'preflight',side_effect=lambda argv,*rest:calls.append(argv)):
+            m.phase_a(reader,RECORD,Path('/tmp/public-review.json'),REVIEW)
+        self.assertEqual(calls[-1],[str(m.NODE),str(m.CONSUMER),'--check','--review','/tmp/public-review.json','--expect-review',REVIEW])
+        self.assertIn('--password-fd',m.node_command(Path('/tmp/public-review.json'),REVIEW))
+
     def test_phase_a_agent_requires_exact_physical_local_socket_and_private_parents(self):
         from types import SimpleNamespace
         def metadata(path):
