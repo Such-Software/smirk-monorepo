@@ -5,7 +5,7 @@ import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assert
 import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
-import { nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
+import { nativeFollowerRecoveryLocator, nativeFollowerOriginalNamespace, nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
 import type { WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
 import type { ProtocolSuccessorCandidate } from './protocol-storage-supervisor';
 import { nativeLeaderApprovalCommitment, assertFirstNativeLeaderPlan } from '../../internal/native-first-leader-admission';
@@ -2286,7 +2286,8 @@ async function prepareFollowerRecoveryWork(host: ProtocolBridgeHost): Promise<Re
 export function createOriginalFollowerRecoveryHost(host: ProtocolBridgeHost, locatorJson: string): ProtocolBridgeHost {
   const original = owner(host), terms = followerTerms(original), prepared = followerPreparations.get(original);
   if (!prepared || original.recoveryGroup) throw refused(); followerAction(original, prepared.action);
-  const locator = followerJson(locatorJson), namespace = hexToBytes(followerHash(locator.namespace32));
+  const locator = nativeFollowerRecoveryLocator(followerJson(locatorJson)), namespace = hexToBytes(followerHash(locator.namespace32));
+  if(nativeFollowerOriginalNamespace(locator)!==bytesToHex(original.namespace))throw refused();
   if (locator.wallet32 !== terms.walletScope32 || locator.session32 !== bytesToHex(original.session)
     || locator.scope32 !== bytesToHex(original.follower!.parent.namespace)) throw refused();
   followerHash(locator.capsule32);
@@ -2766,7 +2767,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const product=await import('@smirk/internal/protocol-owner-wasm');
   await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();
   const nativeFactory=product.PlatformFollowerRecovery;if(!nativeFactory||typeof nativeFactory.restore!=='function')throw refused();
-  const bundle=codec.open(archive),locator=followerJson(bundle.native.locatorJson),base=nativeFollowerRecoveryMetadata(followerJson(bundle.native.metadataJson));
+  const bundle=codec.open(archive),locator=nativeFollowerRecoveryLocator(followerJson(bundle.native.locatorJson)),base=nativeFollowerRecoveryMetadata(followerJson(bundle.native.metadataJson));
   const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)throw refused();
   const wallet32=sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),new Uint8Array([1])));
   if(base.wallet32!==bytesToHex(wallet32)||bundle.fingerprint!==wallet.fingerprint||scope.transport.client!==api||scope.signal.aborted||scope.transport.signal.aborted)throw refused();
@@ -2787,7 +2788,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
     lastWall=wall;lastMono=nowMono;};
   check();
   const session=hexToBytes(followerHash(locator.session32)),outbox=hexToBytes(followerHash(locator.scope32));
-  const protocol=sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v2\0'),session));
+  const protocol=hexToBytes(nativeFollowerOriginalNamespace(locator));
   const namespaces=[outbox,protocol,hexToBytes(followerHash(locator.namespace32))];
   if(new Set(namespaces.map(bytesToHex)).size!==3)throw refused();
   const hosts=namespaces.map(namespace=>createProtocolBridgeHost(namespace,session,generation,{signal:codec.signal,validUntil:deadline,now:()=>{check();return Math.floor(Date.now()/1000);},assertCurrent:check}));

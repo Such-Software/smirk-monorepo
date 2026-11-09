@@ -6,11 +6,12 @@ import {sha256} from '@noble/hashes/sha256';
 import {hkdf} from '@noble/hashes/hkdf';
 import {WalletKeystore} from '../../../keystore';
 import {InMemoryStorage} from '../../../state/platform';
+import {nativeFollowerRecoveryLocator,nativeFollowerOriginalNamespace} from '../follower-backup';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 
 // Actual Core factory and claim bodies. Native, codec and storage dependencies are modeled.
 // This checks authority ordering and cleanup, not ciphertext or browser qualification.
-async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success',rawGeneration?:number){
+async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success',rawGeneration?:number,reverse=false){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const names=new Set(['restoreFollowerRecovery','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
@@ -24,7 +25,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
  const h=(n:number)=>bytesToHex(new Uint8Array(32).fill(n)),checkpoint=new Uint8Array(40).fill(8);
  const wallet32=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(fingerprint),new Uint8Array([1]))));
  const meta:any={schema:1,kind:'follower-recovery',wallet32,session32:h(3),graph32:h(4),source32:h(5),artifact32:h(6),v4Digest32:h(7),v4Revision:'4',msg4Receipt32:h(8),baseCapsuleDigest32:h(9),policyDigest32:h(10),watchReceiptDigest32:h(11),targetDigest32:h(12),revision:'1',checkpointDigest32:bytesToHex(checkpoint),c1:null,signedDeposit:null};
- const locator={wallet32,scope32:h(2),session32:h(3),capsule32:h(9),namespace32:h(14)};
+ const locator={wallet32,scope32:h(2),session32:h(3),capsule32:h(9),namespace32:h(14),...(reverse?{reverseOrigin:'reverse-maker-follower-v1'}:{})};
  const bundle={fingerprint,source:{},native:{locatorJson:JSON.stringify(locator),metadataJson:JSON.stringify(meta)}};
  let closes=0,frees=0,authenticated=0,opened=0,called=0;
  let releaseNative!:()=>void,releaseClose!:()=>void,enteredNative!:()=>void;
@@ -42,7 +43,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   if(mode==='held-native'){enteredNative();await nativeGate;}if(mode==='late-wallet')abort.abort();return native;}};
  const deps={__fixedNativeModule:async()=>({default:async()=>{},PlatformFollowerRecovery:factory}),sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
   WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},wowSpendGateFor(w:unknown){assert.equal(w,wallet);return {captureFollowerBackupSnapshot:async()=>({})};}},
-  nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,
+  nativeFollowerRecoveryLocator,nativeFollowerOriginalNamespace,nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,
   validateCurrentFollowerCheckpointBundle:(archived:any,current:any,wow:any)=>({schema:1,kind:'native-follower-backup',fingerprint:archived.fingerprint,source:archived.source,native:current,wow}),
   canonicalJson:JSON.stringify,
   createProtocolBridgeHost(namespace:Uint8Array,session:Uint8Array,generation:bigint,admission:any){const host={},state={namespace,session,generation,admission,stopped:false,claimed:false,supervisor:{observeTerminalCleanup:()=>Promise.resolve(),checkLive(grant:unknown){assert.ok(grant);if(abort.signal.aborted)throw Error('revoked');}}};states.push(state);hostStates.set(host,state);return host;},
@@ -103,5 +104,35 @@ test('invalid raw generations refuse before host creation, native custody transf
  for(const generation of [-1,0.5,Number.MAX_SAFE_INTEGER+1,NaN,Infinity]){
   const f=await model('success',generation);await assert.rejects(f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope));
   assert.equal(f.states.length,0);assert.equal(f.counts().opened,0);assert.equal(f.counts().called,0);assert.equal(f.transfers.length,0);
+ }
+});
+
+
+test('authenticated reverse restore selects its one original namespace before native custody transfer',async()=>{
+ const forward=await model(),reverse=await model('success',undefined,true);
+ for(const f of [forward,reverse]){
+  const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+  const locator=JSON.parse(f.claim.locator);
+  assert.equal(bytesToHex(f.states[1].namespace),nativeFollowerOriginalNamespace(locator));
+  assert.equal(f.counts().called,1);await opened.close();
+ }
+ assert.notEqual(bytesToHex(forward.states[1].namespace),bytesToHex(reverse.states[1].namespace));
+});
+
+
+test('live recovery host accepts only the original actor namespace and refuses the opposite domain before allocation',async()=>{
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='createOriginalFollowerRecoveryHost');assert.ok(node);
+ const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const h=(n:number)=>bytesToHex(new Uint8Array(32).fill(n));
+ for(const reverse of [false,true])for(const opposite of [false,true]){
+  const host={},child={},parent={namespace:hexToBytes(h(2))},locator={wallet32:h(1),scope32:h(2),session32:h(3),capsule32:h(4),namespace32:h(5),...(reverse?{reverseOrigin:'reverse-maker-follower-v1'}:{})};
+  const original:any={namespace:hexToBytes(nativeFollowerOriginalNamespace(locator)),session:hexToBytes(h(3)),generation:1n,deadline:5000n,admission:{signal:new AbortController().signal,now:()=>100},follower:{parent}},childState:any={};
+  const followerPreparations=new WeakMap();followerPreparations.set(original,{action:{}});let allocations=0;
+  const dependencies={owner(value:unknown){if(value===host)return original;if(value===child)return childState;throw Error('foreign host');},followerTerms(value:unknown){assert.equal(value,original);return {walletScope32:h(1)};},followerPreparations,followerAction(value:unknown){assert.equal(value,original);},nativeFollowerRecoveryLocator,nativeFollowerOriginalNamespace,followerJson:JSON.parse,followerHash:(value:string)=>value,hexToBytes,bytesToHex,createProtocolBridgeHost(namespace:Uint8Array){allocations++;assert.equal(bytesToHex(namespace),h(5));return child;},refused(){return Error('refused');}};
+  const invoke=new Function(...Object.keys(dependencies),code+';return createOriginalFollowerRecoveryHost;')(...Object.values(dependencies));
+  const supplied:any={...locator};if(opposite){if(reverse)delete supplied.reverseOrigin;else supplied.reverseOrigin='reverse-maker-follower-v1';}
+  if(opposite){assert.throws(()=>invoke(host,JSON.stringify(supplied)));assert.equal(allocations,0);assert.equal(original.recoveryGroup,undefined);}
+  else{assert.equal(invoke(host,JSON.stringify(supplied)),child);assert.equal(allocations,1);assert.equal(childState.recoveryGroup.original,original);}
  }
 });
