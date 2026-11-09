@@ -151,7 +151,7 @@ export function wowOrdinaryLedgerFailure(error) {
   return Object.freeze({ kind: 'unknown', cause: 'diagnostic withheld' });
 }
 async function runWithSupervisor(options, build, createSupervisor, recheck) {
-  let owner, association, originalSigned32, caught = false, primary;
+  let owner, association, originalSigned32, caught = false, primary, entryFailure = null;
   const terminals = [], observations = [], cleanup = [], passwordBytes = randomBytes(32);
   let password = passwordBytes.toString('hex'); passwordBytes.fill(0);
   try {
@@ -171,7 +171,8 @@ async function runWithSupervisor(options, build, createSupervisor, recheck) {
           const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.resumeWowOrdinaryLedger(input.password, input.association);
         }, { password, association });
         need(frame === page.mainFrame() && page.url() === url, 'owned-frame');
-        observed = assertWowOrdinaryLedgerResult(value, phase === 'import' ? 'create' : 'resume');
+        try { observed = assertWowOrdinaryLedgerResult(value, phase === 'import' ? 'create' : 'resume'); }
+        catch(error) { entryFailure = wowOrdinaryLedgerFailure(error); throw error; }
         if (phase === 'import') { association = observed.association; originalSigned32 = observed.cachedSigned32; }
         else need(JSON.stringify(observed.association) === JSON.stringify(association) && observed.cachedSigned32 === originalSigned32, 'restart-association');
       }, receipt => { terminals.push(receipt); });
@@ -184,7 +185,7 @@ async function runWithSupervisor(options, build, createSupervisor, recheck) {
   try { await owner?.close(); } catch (error) { cleanup.push(error); }
   password = ''; association = undefined;
   const report = Object.freeze({ schema: 1, kind: 'wow-ordinary-ledger-qualification-run', status: caught || cleanup.length ? 'failed' : 'passed', observations, terminals,
-    cause: caught ? wowOrdinaryLedgerFailure(primary) : null, retirementFailures: cleanup.map(wowOrdinaryLedgerFailure),
+    cause: caught ? wowOrdinaryLedgerFailure(primary) : null, entryFailure, retirementFailures: cleanup.map(wowOrdinaryLedgerFailure),
     scope: 'Synthetic nonchain persisted wallet ledger only. No ordinary send, submission, chain inventory, funding or release activation.', financialActivation: false });
   if (caught || cleanup.length) throw new QualificationRefusal(caught ? wowOrdinaryLedgerFailure(primary).cause : 'retirement', [...(caught ? [primary] : []), ...cleanup], report);
   return report;

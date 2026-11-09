@@ -39,22 +39,22 @@ function model() {
   const records = new WeakMap(), phases = [], receipts = [], closes = [];
   class Refusal extends Error { constructor(cause,errors=[],report) { super('fixed');records.set(this,{cause,errors,report}); } }
   const need = (value,cause) => { if(!value)throw new Refusal(cause); };
-  const project = error => ({cause:records.get(error)?.cause ?? 'withheld'});
+  const project = error => records.has(error) ? {cause:records.get(error).cause} : wowOrdinaryLedgerFailure(error);
   const run = privateOwner('runWithSupervisor',{randomBytes,hash,need,QualificationRefusal:Refusal,wowOrdinaryLedgerFailure:project,assertWowOrdinaryLedgerResult});
-  let failure, cleanupFailure, recheckFailure, heldClose;
+  let failure, cleanupFailure, recheckFailure, heldClose, entryValue;
   let settledClose;
   const owner = { async runPhase(phase,work,observe) {
     phases.push(phase); const frame={},url='chrome-extension://'+'a'.repeat(32)+'/recovery.html?phase='+phase;
     const page={mainFrame:()=>frame,url:()=>url,evaluate:async(_fn,input)=>{
       if(failure?.caught)throw failure.value;
       if(phase==='verify')assert.deepEqual(input.association,association);
-      return result(phase==='import'?'create':'resume');
+      return entryValue ?? result(phase==='import'?'create':'resume');
     }};
     await work({page});const receipt={ok:true,pendingTasks:0,profile:{retained:true},profileDeleted:false};receipts.push(receipt);await observe(receipt);
   }, async close(){closes.push('close');if(heldClose)await heldClose;if(cleanupFailure?.caught)throw cleanupFailure.value;} };
   return { run:()=>run({caseDirectory:'/owned/case'},{extensionDirectory:'/owned/extension',artifactDigest32:hash('extension')},async()=>owner,async()=>{if(recheckFailure?.caught)throw recheckFailure.value;}),
     phases,receipts,closes,records,setFailure:value=>failure={caught:true,value},setCleanup:value=>cleanupFailure={caught:true,value},
-    setCheck:value=>recheckFailure={caught:true,value},holdClose(){heldClose=new Promise(resolve=>{settledClose=resolve;});return()=>settledClose();} };
+    setCheck:value=>recheckFailure={caught:true,value},setEntry:value=>entryValue=value,holdClose(){heldClose=new Promise(resolve=>{settledClose=resolve;});return()=>settledClose();} };
 }
 test('private source model enforces import retirement before verify and withholds RAM association from report', async () => {
   const m=model(),report=await m.run();assert.deepEqual(m.phases,['import','verify']);assert.deepEqual(m.closes,['close']);
@@ -67,6 +67,12 @@ test('falsy first work failure remains first through actual finalizer cleanup ag
     await assert.rejects(m.run(), error=>{const record=m.records.get(error);assert.equal(record.errors[0],primary);assert.equal(record.errors[1],cleanup);assert.equal(record.report.status,'failed');return true;});
     assert.deepEqual(m.phases,['import']);
   }
+});
+test('a fixed entry refusal survives browser retirement without exposing arbitrary payloads', async () => {
+  const m=model();m.setEntry({ok:false,refusal:{cause:'qualification_inventory'}});
+  await assert.rejects(m.run(),error=>{const record=m.records.get(error);assert.equal(record.report.entryFailure.cause,'qualification_inventory');assert.equal(record.report.status,'failed');return true;});
+  const unknown=model();unknown.setEntry({ok:false,refusal:{cause:'PRIVATE_CANARY'}});
+  await assert.rejects(unknown.run(),error=>!JSON.stringify(unknown.records.get(error).report.entryFailure).includes('PRIVATE_CANARY'));
 });
 test('held actual owner close prevents successful report and late failure stays failed', async () => {
   const m=model(),release=m.holdClose();let settled=false;const pending=m.run().finally(()=>{settled=true;});
