@@ -9,7 +9,7 @@ const phases=new Set(['local','offer-prepared','awaiting-connect','ack-prepared'
 const own=(value,key)=>value&&typeof value==='object'?Object.getOwnPropertyDescriptor(value,key)?.value:undefined;
 /** Fixed, public Session state only. No arbitrary error text crosses the boundary. */
 export function ordinaryReverseUiFailure(error,current,hasAlert=false){const cause=own(error,'reverseUiCause'),value={cause:causes.has(cause)?cause:'unknown',closed:own(current,'closed')===true,busy:own(current,'busy')===true,hasAlert:hasAlert===true};for(const key of ['reverseMaker','reverseRequester','reverseLeader','taker']){const phase=own(own(current,key),'phase');value[key]=phases.has(phase)?phase:null;}return value;}
-export function createOrdinaryReverseSessionDriver({raw,relay}){
+export function createOrdinaryReverseSessionDriver({raw,relay,association}){
  const passwords=new WeakMap();let checkpoint='initialize';
  const view=page=>page.evaluate(()=>globalThis.reverseFixture.sessionView());
  async function settle(page,predicate,seconds=300){
@@ -64,7 +64,7 @@ export function createOrdinaryReverseSessionDriver({raw,relay}){
   async coldRecovery(page){checkpoint='cold-recovery';await click(page,'native-recovery-refresh',value=>value.recoveries.state==='ready'&&value.recoveries.summaries.length===1);
    const open=page.getByRole('button',{name:'Open recovery record',exact:true});assert.ok(await open.isEnabled());await open.click();const current=await settle(page,value=>!value.busy&&value.settlement.state==='ready');assert.equal(current.reverseRequester,null);assert.equal(current.reverseLeader,null);assert.ok(!current.settlementActions.includes('fund-lock'),'Cold historical view exposed initial funding');const fund=page.getByTestId('native-settlement-fund');assert.ok(await fund.isVisible());assert.equal(await fund.isEnabled(),false,'Cold funding control was enabled');return {opened:true,historicalFundingUnavailable:true};},
   async stockFacts(page,role){checkpoint='ordinary-stock-facts';await resume(page);const before=await raw(page,'ledgerFacts'),value=await readRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
-   assert.ok(JSON.stringify(after)===JSON.stringify(before),'Read-only facts changed ledger state');assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,role);return value;},
+   assert.ok(JSON.stringify(after)===JSON.stringify(before),'Read-only facts changed ledger state');assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,role,undefined,association);return value;},
   async facts(page){return raw(page,'ledgerFacts');},async close(page){return raw(page,'closeRole');}
  });
 }

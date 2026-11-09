@@ -28,7 +28,7 @@ function retainedBidObservation(value){
  const age=own(value,'lastEventAgeSeconds');result.lastEventAgeSeconds=Number.isSafeInteger(age)&&age>=0&&age<=86400?age:null;
  const matches=own(value,'lastEventMatchesOfferAuthor');result.lastEventMatchesOfferAuthor=typeof matches==='boolean'?matches:null;return result;
 }
-export function createOrdinarySessionDriver({state,relay,raw}){
+export function createOrdinarySessionDriver({state,relay,raw,association}){
  const passwords=new WeakMap();let bidCheckpoint='unknown';
  const view=page=>page.evaluate(()=>globalThis.followerFixture.sessionView());
  async function settle(page,predicate,{seconds=120,allowNotice=false}={}){
@@ -150,7 +150,7 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     assert.equal(value.role,'forward-requester-follower');assert.equal(value.direction,'LtcForWow');assert.equal(value.observation.claim.state,'verified');
     assert.equal(value.observation.claim.chainTrust,'selected-backend-node');assert.equal(value.observation.claim.chainworkVerified,false);
     assert.equal(value.financialAuthority,false);assert.equal(value.stockReceiptVerified,false);assert.equal(value.completedStockCustody,false);
-    const capture=stockCaptures.get(page);assert.ok(capture,'Original rendered stock facts missing');const comparison=checkForwardClaimStockComparison(capture.facts,value,capture.acceptedAt);
+    const capture=stockCaptures.get(page);assert.ok(capture,'Original rendered stock facts missing');const comparison=checkForwardClaimStockComparison(capture.facts,value,capture.acceptedAt,undefined,association);
     assert.equal(comparison.consistent,true);assert.equal(comparison.syntheticStock,true);assert.equal(comparison.completedStockCustody,false);
     return {nativeClaimObservation:true,selectedBackendTrust:true,financialAuthority:false,completedStockCustody:false,syntheticSource:true,syntheticStockComparison:true};
    }
@@ -159,7 +159,7 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     const before=await raw(page,'ledgerFacts'),eventsBefore=events().length,networkBefore=counters(),value=await readRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
     assert.ok(JSON.stringify(after)===JSON.stringify(before),'Read-only facts changed ledger state');assert.equal(events().length,eventsBefore,'Read-only facts published a frame');
     assert.ok(JSON.stringify(counters())===JSON.stringify(networkBefore),'Read-only facts made a backend request');
-    assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,'forward-requester-follower');assert.ok(events().some(text=>JSON.parse(text).id===value.submittedBid.eventId32),'Submitted native bid was not observed at the signed relay');stockCaptures.set(page,{facts:value,acceptedAt:Math.floor(Date.now()/1000)});observations.get(page).ordinaryStockFacts=true;return value;
+    assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,'forward-requester-follower',undefined,association);assert.ok(events().some(text=>JSON.parse(text).id===value.submittedBid.eventId32),'Submitted native bid was not observed at the signed relay');stockCaptures.set(page,{facts:value,acceptedAt:Math.floor(Date.now()/1000)});observations.get(page).ordinaryStockFacts=true;return value;
    }
    if(name==='uiFacts')return {...observations.get(page),productInstrumentation:false,counterpartyInstrumentation:true,syntheticChain:true,twoOrdinaryProductRolesQualified:false};
    if(['ledgerFacts','sessionView','retireRole','closeRole'].includes(name))return raw(page,name,...args);

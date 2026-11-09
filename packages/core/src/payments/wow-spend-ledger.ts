@@ -1,6 +1,9 @@
 /** Wallet-wide WOW admission and encrypted state. Fixed operation producers remain source-closed. */
 import { assertNativeFollowerWowFundingBinding, associateNativeFollowerWowFundingOperation, type NativeFollowerWowFundingBinding, type NativeFollowerWowFundingPhase } from '../swaps/basicswap/protocol-bridge-host';
-import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan } from './wow-follower-plan';
+import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from './wow-follower-plan';
+import { fetchDecoyRings } from '../decoy-ring';
+import { verifyWowOrdinaryInclusion } from './wow-ordinary-inclusion';
+import { verifyWowOrdinaryConflict } from './wow-ordinary-conflict';
 import type { NativeFollowerBackupBundle } from '../swaps/basicswap/follower-backup';
 import type { LwsUnspent, LwsRandomOuts } from '../chain/types';
 import { WalletKeystore, type UnlockedWallet, type WalletWowLedgerCodec, type PortableFollowerRestoreRef } from '../keystore';
@@ -22,6 +25,9 @@ import { generateMnemonicPhrase } from '../hd';
 import { applyBackendConfig, writeBackendConfig } from '../api/backend-config';
 import { assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend } from './send-broadcast-checkpoint';
 import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification';
+import { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
+export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
+import { WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE } from './wow-ordinary-send-qualification-bridge';
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
   WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_INPUTS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
@@ -29,8 +35,6 @@ import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedger
   validateWowFollowerPurpose, type WowFollowerPurpose,
   type WowSpendPlan, type WowSpendRecord, type WowRoutingAuthority, type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './wow-spend-ledger-record';
 
-/** Activation requires separate source, storage, signer and recovery qualification. */
-export const WOW_SPEND_LEDGER_INSTALLATION_ENABLED = false;
 export const WOW_LEDGER_DB = 'smirk-wallet-wow-spend-ledger-v1';
 const STORE = 'wallets';
 export const wowLedgerLatchKey = (fingerprint: string): string => `smirk_wow_spend_required_v1:${fingerprint}`;
@@ -297,19 +301,26 @@ export interface WowSpendOperationSummary {
   readonly operation32: string; readonly planDigest32: string; readonly phase: WowSpendRecord['phase'];
   readonly feeAtoms?: string; readonly txid32?: string; readonly wireDigest32?: string; readonly preparationDigest32?: string;
 }
+/** Public details from an authenticated wallet ledger. No recipe, wire, key image or authority is exposed. */
+export interface WowOrdinaryRecoverySummary {
+  readonly operation32: string; readonly planDigest32: string;
+  readonly kind: 'OrdinaryWow' | 'ControlledWow'; readonly phase: WowSpendRecord['phase'];
+  readonly recipient: string; readonly amountAtomic: string; readonly maxFeeAtomic: string; readonly feeAtomic: string | null;
+  readonly transaction32: string | null; readonly attempt: 'none' | 'intent' | 'submitted' | 'unknown';
+}
 export interface WowSignedBroadcastSummary {
   readonly operation32: string; readonly attempt32: string | null; readonly txid32: string;
   readonly wireDigest32: string; readonly state: 'unattempted' | 'submitted' | 'unknown';
 }
 interface OperationSession {
-  listOutputs: LwsChainProvider['listOutputs']; getRandomOutputs: LwsChainProvider['getRandomOutputs'];
+  listOutputs: LwsChainProvider['listOutputs']; getRandomOutputs: LwsChainProvider['getRandomOutputs']; getHistory: LwsChainProvider['getHistory'];
   followerBindings: Map<string, { binding: NativeFollowerWowFundingBinding; reference: WowSpendOperationRef }>;
   controlledBindings: Map<string, AdmittedSend>;
   provider: LwsChainProvider; broadcast: LwsChainProvider['broadcast']; signal: AbortSignal; deadline: number; monotonicDeadline: number;
   gate: WalletWowSpendGate; wallet: UnlockedWallet; codec: WalletWowLedgerCodec; database: Database;
   snapshot: WalletWowLedgerSnapshot; envelope: WalletWowLedgerEnvelope; admission: WowSpendAdmission;
   current(): void; authority(revision: number): WowRoutingAuthority; excluded: Set<string>;
-  tasks: Set<Promise<unknown>>; busy: boolean; poisoned: boolean; rotated: boolean;
+  tasks: Set<Promise<unknown>>; confirmedOrdinary: Set<string>; busy: boolean; poisoned: boolean; rotated: boolean;
 }
 const sessions = new WeakMap<WowSpendAdmission, OperationSession>();
 const operationRefs = new WeakMap<WowSpendOperationRef, { session: OperationSession; id: string }>();
@@ -335,8 +346,8 @@ function ordinaryOperationRow(session: OperationSession, reference: WowSpendOper
 }
 function assertNoUnresolvedOrdinary(session: OperationSession): void {
   session.current();
-  if (session.snapshot.operations.some(row => row.kind !== 'FollowerWow' && row.phase !== 'ReleasedBeforePreparation'
-    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted')))) return fail('ordinary_operation_unresolved');
+  if (session.snapshot.operations.some(row => row.kind !== 'FollowerWow' && row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning'
+    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && !session.confirmedOrdinary?.has(row.id32)))) return fail('ordinary_operation_unresolved');
 }
 function assertControlledWow(session: OperationSession, admitted: AdmittedSend, recipient: string, amount: string, sweep: boolean): AdmittedSend {
   const owned = assertAdmittedSendOwner(admitted), context = owned.context;
@@ -508,7 +519,23 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     }
     if (!selection || !stable) return fail('ordinary_fee_unavailable');
     session.current();
-    const random = await ordinaryQuery(session, 'decoys', '', 21 * (selection.inputs.length + 1)) as LwsRandomOuts;
+    // Reuse the same bounded replenishment as the legacy sender. Validate all
+    // returned rows, including duplicates, before they enter the shared pool.
+    const seen = new Map<number, { public_key: string; rct: string }>();
+    const rings = await fetchDecoyRings(async count => {
+      const response = await ordinaryQuery(session, 'decoys', '', count) as LwsRandomOuts;
+      session.current();
+      const outputs = normalizeFollowerWowDecoys(response);
+      for (const row of outputs) {
+        const prior = seen.get(row.global_index);
+        if (prior && (prior.public_key !== row.public_key || prior.rct !== row.rct)) return fail('follower_decoy_conflict');
+        seen.set(row.global_index, row);
+      }
+      return { data: { outputs } };
+    }, selection.inputs.map(row => Number(row.globalIndex)), 21);
+    session.current();
+    if (!rings.ok) return fail('follower_decoy_capacity');
+    const random: LwsRandomOuts = { outputs: rings.rings.flat() };
     const payment = { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() };
     const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys.wow.publicSpendKey),
       walletPublicView32: bytesToHex(session.wallet.keys.wow.publicViewKey), changeAddress: session.wallet.addresses.wow }, payment);
@@ -591,7 +618,7 @@ async function persistOperationSnapshot(session: OperationSession, next: WalletW
   if (canonicalJson(actual) !== canonicalJson(checked)) return fail('exact_readback_required');
   session.envelope = readback; session.snapshot = actual;
   qualificationBoundary(session, "readback", changed); check();
-  session.excluded.clear(); for (const row of actual.operations) if (row.phase !== 'ReleasedBeforePreparation')
+  session.excluded.clear(); for (const row of actual.operations) if (row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning')
     for (const input of row.plan.inputs) session.excluded.add(input.keyImage32);
 }
 async function rotateOperationFence(session: OperationSession, follower?: FollowerWriteContext): Promise<void> {
@@ -624,7 +651,7 @@ async function prepareSignOperation(session: OperationSession, reference: WowSpe
         } finally { result.prepared.fill(0); }
         row = operationRow(session, reference);
       }
-      if (row.phase === 'PreparingStarted' || row.phase === 'ReleasedBeforePreparation') return fail('preparation_not_replayable');
+      if (row.phase === 'PreparingStarted' || row.phase === 'ReleasedBeforePreparation' || row.phase === 'ReleasedBeforeSigning') return fail('preparation_not_replayable');
       if (!row.preparation) return fail('preparation_missing');
       const recipe = hexToBytes(row.preparation.recipeHex);
       try {
@@ -682,6 +709,62 @@ async function reconcileCachedSigned(session: OperationSession, reference: WowSp
     row = operationRow(session, reference);
   }
   session.current(); return signedBroadcastSummary(row);
+}
+/** A selected-node report is usable only for the exact locally authenticated signed wire. */
+async function observeOrdinaryInclusion(session: OperationSession, row: WowSpendRecord): Promise<Readonly<{sourceAnchor32:string;confirmations:number}> | null> {
+  if(row.kind==='FollowerWow'||row.phase!=='Signed'||!row.signed)return fail('signed_missing');
+  validateCachedSigned(session,row);session.current();
+  if(typeof api.getWowEvidence!=='function')return null;
+  const timeoutMs=Math.min(10000,session.deadline-Date.now(),session.monotonicDeadline-performance.now());
+  if(!Number.isFinite(timeoutMs)||timeoutMs<=0)return fail('operation_lifetime_or_module_changed');
+  const io=ownWowBoundedIo(session);let invoked=false,result:Awaited<ReturnType<typeof api.getWowEvidence>>|undefined;
+  let caught=false,primary:unknown;
+  try{session.current();invoked=true;result=await api.getWowEvidence({transaction:row.signed.txid},{signal:session.signal,timeoutMs,maxResponseBytes:8*1024*1024,assertCurrent:session.current,trackTerminal:io.trackTerminal});session.current();}
+  catch(error){caught=true;primary=error;}
+  const cleanup=await io.finish(invoked);
+  if(cleanup.length){if(caught)throw new AggregateError([primary,...cleanup],'WOW confirmation read and retirement failed.');throw new AggregateError(cleanup,'WOW confirmation read retirement failed.');}
+  session.current();if(caught||!result||result.error||!result.data)return null;
+  try {const verified=verifyWowOrdinaryInclusion({transaction32:row.signed.txid,wireDigest32:row.signed.wireDigest32,wireHex:row.signed.wireHex},result.data);
+    session.current();return Object.freeze({sourceAnchor32:verified.sourceAnchor32,confirmations:verified.confirmations});
+  } catch {session.current();return null;}
+}
+/** LWS history only nominates candidate txids; its spent-output claims grant no authority. */
+async function ordinaryConflictCandidates(session:OperationSession,row:WowSpendRecord):Promise<readonly string[]>{
+  session.current();if(typeof session.getHistory!=='function')return [];
+  const timeoutMs=Math.min(10000,session.deadline-Date.now(),session.monotonicDeadline-performance.now());
+  if(!Number.isFinite(timeoutMs)||timeoutMs<=0)return fail('operation_lifetime_or_module_changed');
+  const view=new Uint8Array(session.wallet.keys.wow.privateViewKey);let viewHex='';
+  try{if(view.length!==32)return fail('wallet_identity');viewHex=bytesToHex(view);}finally{view.fill(0);}
+  const io=ownWowBoundedIo(session);let invoked=false,result:Awaited<ReturnType<LwsChainProvider['getHistory']>>|undefined,caught=false,primary:unknown;
+  try{session.current();invoked=true;result=await session.getHistory.call(session.provider,session.wallet.addresses.wow,viewHex,{signal:session.signal,timeoutMs,maxResponseBytes:1024*1024,assertCurrent:session.current,trackTerminal:io.trackTerminal});session.current();}
+  catch(error){caught=true;primary=error;}finally{viewHex='';}
+  const cleanup=await io.finish(invoked);if(cleanup.length){if(caught)throw new AggregateError([primary,...cleanup],'WOW history and retirement failed.');throw new AggregateError(cleanup,'WOW history retirement failed.');}
+  session.current();if(caught||!result||result.error||!result.data||result.data.asset!=='wow'||!Array.isArray(result.data.transactions)||result.data.transactions.length>5000)return [];
+  const held=new Set(row.plan.inputs.map(input=>input.keyImage32)),candidates=new Set<string>();
+  for(const tx of result.data.transactions){
+    if(!tx||typeof tx.txid!=='string'||!/^[0-9a-f]{64}$/.test(tx.txid)||tx.txid===row.signed?.txid||!Array.isArray(tx.spent_outputs)||tx.spent_outputs.length>64)continue;
+    if(tx.spent_outputs.some(output=>output&&typeof output.key_image==='string'&&held.has(output.key_image)))candidates.add(tx.txid);
+    if(candidates.size>=8)break;
+  }
+  return Object.freeze([...candidates]);
+}
+async function observeOrdinaryConflict(session:OperationSession,row:WowSpendRecord,transaction32:string):Promise<Readonly<{transaction32:string;sourceAnchor32:string;confirmations:number;keyImages32:readonly string[]}>|null>{
+  if(row.kind==='FollowerWow'||row.phase!=='Signed'||!row.signed||!/^[0-9a-f]{64}$/.test(transaction32)||transaction32===row.signed.txid)return null;
+  validateCachedSigned(session,row);session.current();if(typeof api.getWowEvidence!=='function')return null;
+  const timeoutMs=Math.min(10000,session.deadline-Date.now(),session.monotonicDeadline-performance.now());if(!Number.isFinite(timeoutMs)||timeoutMs<=0)return fail('operation_lifetime_or_module_changed');
+  const io=ownWowBoundedIo(session);let invoked=false,result:Awaited<ReturnType<typeof api.getWowEvidence>>|undefined,caught=false,primary:unknown;
+  try{session.current();invoked=true;result=await api.getWowEvidence({transaction:transaction32},{signal:session.signal,timeoutMs,maxResponseBytes:8*1024*1024,assertCurrent:session.current,trackTerminal:io.trackTerminal});session.current();}catch(error){caught=true;primary=error;}
+  const cleanup=await io.finish(invoked);if(cleanup.length){if(caught)throw new AggregateError([primary,...cleanup],'WOW conflict read and retirement failed.');throw new AggregateError(cleanup,'WOW conflict read retirement failed.');}
+  session.current();if(caught||!result||result.error||!result.data)return null;
+  try{const proof=verifyWowOrdinaryConflict(row.plan.inputs.map(input=>input.keyImage32),result.data);session.current();return Object.freeze({transaction32:proof.transaction32,sourceAnchor32:proof.sourceAnchor32,confirmations:proof.confirmations,keyImages32:proof.keyImages32});}catch{session.current();return null;}
+}
+async function refreshObservedOrdinary(session:OperationSession):Promise<void>{
+  session.current();session.confirmedOrdinary.clear();
+  for(const row of session.snapshot.operations){
+    if(row.kind==='FollowerWow'||row.phase!=='Signed'||!row.observation)continue;
+    const evidence=row.observation.kind==='confirmed-own'?await observeOrdinaryInclusion(session,row):await observeOrdinaryConflict(session,row,row.observation.transaction32);session.current();
+    if(evidence)session.confirmedOrdinary.add(row.id32);
+  }
 }
 async function broadcastCachedSigned(session: OperationSession, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
   let row = operationRow(session, reference); const follower = followerRow(session, row, 'broadcast'); validateCachedSigned(session, row);
@@ -818,8 +901,8 @@ export class WalletWowSpendGate {
       codec.assertCurrent();
       const provider = chainProviders.lws('wow'), binding = smirkBackendBinding(provider), epoch = lwsProviderGeneration(chainProviders, 'wow');
       const client = binding?.client, clientEpoch = client?.getBackendGeneration(), url = client?.getBaseUrl(), dialect = client?.getWalletApiStyle();
-      const list = provider.listOutputs, random = provider.getRandomOutputs, broadcast = provider.broadcast;
-      const clientList = client?.getUnspentOuts, clientRandom = client?.getRandomOuts, clientSubmit = client?.submitLwsTx;
+      const list = provider.listOutputs, random = provider.getRandomOutputs, broadcast = provider.broadcast, history = provider.getHistory;
+      const clientList = client?.getUnspentOuts, clientRandom = client?.getRandomOuts, clientSubmit = client?.submitLwsTx, clientEvidence = client?.getWowEvidence, clientHistory = client?.getLwsHistory, clientRequest = client?.request;
       const key = wowLedgerLatchKey(codec.fingerprint);
       let revoked = false;
       const current = () => {
@@ -830,8 +913,8 @@ export class WalletWowSpendGate {
             || chainProviders.lws('wow') !== provider || lwsProviderGeneration(chainProviders, 'wow') !== epoch
             || smirkBackendBinding(provider) !== binding || client.getBackendGeneration() !== clientEpoch
             || client.getBaseUrl() !== url || client.getWalletApiStyle() !== dialect
-            || provider.listOutputs !== list || provider.getRandomOutputs !== random || provider.broadcast !== broadcast
-            || client.getUnspentOuts !== clientList || client.getRandomOuts !== clientRandom || client.submitLwsTx !== clientSubmit) return fail('routing_changed');
+            || provider.listOutputs !== list || provider.getRandomOutputs !== random || provider.broadcast !== broadcast || provider.getHistory !== history
+            || client.getUnspentOuts !== clientList || client.getRandomOuts !== clientRandom || client.submitLwsTx !== clientSubmit || client.getWowEvidence !== clientEvidence || client.getLwsHistory !== clientHistory || client.request !== clientRequest) return fail('routing_changed');
         } catch (error) { revoked = true; throw error; }
       };
       unsubscribe = this.storage.subscribe(changed => { if (changed === key || changed === BACKEND_CONFIG_KEY) revoked = true; });
@@ -856,7 +939,7 @@ export class WalletWowSpendGate {
       if (enrolled) {
         if (!saved || saved.genesis !== enrolled.genesis) return fail('ledger_genesis_missing');
         const state = codec.open(saved); authenticated = state;
-        for (const row of state.operations) if (row.phase !== 'ReleasedBeforePreparation') for (const input of row.plan.inputs) excluded.add(input.keyImage32);
+        for (const row of state.operations) if (row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning') for (const input of row.plan.inputs) excluded.add(input.keyImage32);
         mode = 'ledger';
       } else if (saved) {
         requiredProfiles.add(key); return fail('orphan_ledger');
@@ -892,12 +975,12 @@ export class WalletWowSpendGate {
       });
       admissions.set(admission, wallet);
       if (authenticated && saved && database) sessions.set(admission, {
-        provider, broadcast, listOutputs: list, getRandomOutputs: random, followerBindings: new Map(), controlledBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
+        provider, broadcast, listOutputs: list, getRandomOutputs: random, getHistory: history, followerBindings: new Map(), controlledBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
         gate: this, wallet, codec, database, snapshot: authenticated, envelope: saved, admission, current: operationCurrent,
         authority: revision => { operationCurrent(); return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
           backendIdentity32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(selected))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
           reservationRevision: revision, validUntil: String(Math.floor(validUntil / 1000)) }; },
-        excluded, tasks, busy: false, poisoned: false, rotated: false,
+        excluded, tasks, confirmedOrdinary: new Set(), busy: false, poisoned: false, rotated: false,
       });
       return admission;
     } catch (error) {
@@ -1008,6 +1091,8 @@ export class WalletWowSpendGate {
     }
     try {
       if (session.busy) return fail('ordinary_operation_unresolved');
+      if (session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) return fail('operation_capacity');
+      await refreshObservedOrdinary(session); session.current();
       assertNoUnresolvedOrdinary(session);
       const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
       session.current();
@@ -1021,12 +1106,24 @@ export class WalletWowSpendGate {
       throw error;
     }
   }
+  /** Read only the unresolved ordinary rows of this authenticated wallet and current selected source. */
+  listOrdinaryRecovery(admission: WowSpendAdmission): readonly WowOrdinaryRecoverySummary[] {
+    const session = this.operationSession(admission); session.current();
+    const rows = session.snapshot.operations.filter(row => row.kind !== 'FollowerWow'
+      && row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning'
+      && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted')))
+      .map(row => Object.freeze({ operation32: row.id32, planDigest32: row.planDigest32,
+        kind: row.kind as 'OrdinaryWow' | 'ControlledWow', phase: row.phase, recipient: row.plan.recipient.address,
+        amountAtomic: row.plan.recipient.amount, maxFeeAtomic: row.plan.maxFee, feeAtomic: row.preparation?.feeAtoms ?? null,
+        transaction32: row.signed?.txid ?? null, attempt: row.signed?.attempts.at(-1)?.state ?? 'none' }));
+    session.current(); return Object.freeze(rows);
+  }
   resumeOrdinary(admission: WowSpendAdmission, operationId32: string): Promise<WowSpendOperationRef> {
     const session = this.operationSession(admission);
     if (typeof operationId32 !== 'string' || !/^[0-9a-f]{64}$/.test(operationId32)) return fail('operation_identity');
     return queueOperation(session, async () => {
       const original = session.snapshot.operations.find(row => row.id32 === operationId32);
-      if (!original || !['OrdinaryWow', 'ControlledWow'].includes(original.kind) || original.phase === 'ReleasedBeforePreparation') return fail('operation_missing');
+      if (!original || !['OrdinaryWow', 'ControlledWow'].includes(original.kind) || (original.phase === 'ReleasedBeforePreparation' || original.phase === 'ReleasedBeforeSigning')) return fail('operation_missing');
       if (original.kind === 'ControlledWow' && original.phase !== 'Signed') return fail('controlled_reference_required');
       const source = original.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1);
       if (source.url !== actual.url || source.dialect !== actual.dialect || source.backendIdentity32 !== actual.backendIdentity32 || original.authorityHistory.length >= 32)
@@ -1134,6 +1231,26 @@ export class WalletWowSpendGate {
     const session = this.operationSession(admission); ordinaryOperationRow(session, reference);
     return queueOperation(session, () => reconcileCachedSigned(session, reference));
   }
+  /** Recheck the exact saved signature and block membership; an absent report remains unknown. */
+  observeOrdinarySigned(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<Readonly<{state:'confirmed'|'conflicted'|'unknown';confirmations:number|null;chainworkVerified:false}>> {
+    const session=this.operationSession(admission),row=ordinaryOperationRow(session,reference);
+    if(row.kind==='FollowerWow'||row.phase!=='Signed'||!row.signed?.attempts.length)return fail('operation_phase');
+    return queueOperation(session,async()=>{
+      let saved=ordinaryOperationRow(session,reference);
+      if(saved.signed?.attempts.at(-1)?.state==='intent'){await reconcileCachedSigned(session,reference);saved=ordinaryOperationRow(session,reference);}
+      const evidence=await observeOrdinaryInclusion(session,saved);session.current();
+      if(evidence){const observation={kind:'confirmed-own' as const,transaction32:saved.signed!.txid,sourceAnchor32:evidence.sourceAnchor32,keyImages:saved.plan.inputs.map(input=>input.keyImage32)};
+        await persistOperationRow(session,{...saved,observation},'reconcile');session.current();session.confirmedOrdinary.add(saved.id32);
+        return Object.freeze({state:'confirmed' as const,confirmations:evidence.confirmations,chainworkVerified:false as const});}
+      for(const candidate of await ordinaryConflictCandidates(session,saved)){
+        const conflict=await observeOrdinaryConflict(session,saved,candidate);session.current();if(!conflict)continue;
+        const observation={kind:'conflicting-spend' as const,transaction32:conflict.transaction32,sourceAnchor32:conflict.sourceAnchor32,keyImages:conflict.keyImages32};
+        await persistOperationRow(session,{...saved,observation},'reconcile');session.current();session.confirmedOrdinary.add(saved.id32);
+        return Object.freeze({state:'conflicted' as const,confirmations:conflict.confirmations,chainworkVerified:false as const});
+      }
+      session.confirmedOrdinary.delete(saved.id32);return Object.freeze({state:'unknown' as const,confirmations:null,chainworkVerified:false as const});
+    });
+  }
   releaseBeforePreparation(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
     const session = this.operationSession(admission); ordinaryOperationRow(session, reference);
     return queueOperation(session, async () => { const row = operationRow(session, reference);
@@ -1141,17 +1258,30 @@ export class WalletWowSpendGate {
       await persistOperationRow(session, transitionWowSpendRecord(row, 'ReleasedBeforePreparation'));
     });
   }
-  async install(wallet: UnlockedWallet): Promise<void> {
+  /** The saved phase proves preparation began, but signing never started. */
+  releaseInterruptedPreparation(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<void> {
+    const session = this.operationSession(admission); ordinaryOperationRow(session, reference);
+    return queueOperation(session, async () => {
+      const row = operationRow(session, reference);
+      if (row.kind !== 'OrdinaryWow' || row.phase !== 'PreparingStarted' || row.preparation || row.signed)
+        return fail('release_after_preparation');
+      await persistOperationRow(session, transitionWowSpendRecord(row, 'ReleasedBeforeSigning'));
+    });
+  }
+  async install(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<void> {
+    if (cancelSignal?.aborted) return fail('admission_revoked');
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const campaign=WalletKeystore.consumeForwardCampaignInstallation(wallet,this.owner,this.storage,'wow');
     if (!WOW_SPEND_LEDGER_INSTALLATION_ENABLED && !qualifiedWallet(this, wallet) && !campaign) return fail('installation_closed');
     if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required');
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.seed && !wallet.mnemonic) return fail('enrollment_password_unlock_required');
-    const codec = await this.owner.captureWowLedgerCodec(wallet), signal = campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'wow'):this.owner.captureSessionSignal(wallet);
+    const codec = await this.owner.captureWowLedgerCodec(wallet), parentSignal = campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'wow'):this.owner.captureSessionSignal(wallet);
+    const signal = cancelSignal ? AbortSignal.any([parentSignal, cancelSignal]) : parentSignal;
+    if (signal.aborted) return fail('admission_revoked');
     const profile = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     let database: Database | null = null;
-    const check = () => { if(campaign)WalletKeystore.assertForwardCampaignInstallation(wallet,this.owner,this.storage,'wow'); const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification); WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
+    const check = () => { if (signal.aborted) return fail('admission_revoked'); if(campaign)WalletKeystore.assertForwardCampaignInstallation(wallet,this.owner,this.storage,'wow'); const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification); WalletKeystore.assertWowLedgerCodec(codec, wallet); if (WalletKeystore.wowSpendGateFor(wallet) !== this) return fail('custodian_admission_required'); };
     try {
       check();
       const key = wowLedgerLatchKey(codec.fingerprint), prior = await presence(this.storage, key); check();
@@ -1225,6 +1355,7 @@ const QUALIFICATION_LEDGER_CAUSES = new Set([
   'observer_retirement_failed', 'operation_binding', 'operation_capacity', 'operation_identity',
   'operation_lifetime_or_module_changed', 'operation_missing', 'operation_phase', 'operation_queue_unavailable',
   'operation_reference_required', 'operation_scope', 'operation_transition', 'ordinary_operation_source_closed',
+  'ordinary_query_unavailable', 'ordinary_inputs_unavailable', 'follower_decoy_capacity', 'follower_decoy_conflict', 'qualification_send_refused',
   'original_operation_route', 'orphan_ledger', 'persistent_storage_required', 'phase',
   'plan_balance', 'plan_digest', 'plan_scope', 'preparation_binding',
   'preparation_missing', 'preparation_not_replayable', 'preparation_transition', 'profile_lock_retirement_failed',
@@ -1400,7 +1531,18 @@ async function runQualification(password: string, signal: AbortSignal, create: b
     inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     if (create) await qualificationInventory(chrome, true);
     if (signal.aborted) return qualificationRefuse('qualification_revoked');
+    // Real wallet creation acquires this same profile lock itself. Reacquire and
+    // authenticate the complete new inventory before making the private brand.
+    if (create) { await inventoryLock.close(); inventoryLock = undefined; }
     wallet = create ? await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password }) : await owner.unlock(password);
+    if (create) {
+      inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+      const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
+      if (!local || !session || Object.keys(local).length !== 1 || !Object.hasOwn(local, 'smirk_keystore_v1')
+        || Object.keys(session).length || localStorage.length || sessionStorage.length || typeof indexedDB.databases !== 'function'
+        || (await indexedDB.databases()).length !== 0 || state.kind !== 'unlocked' || state.wallet !== wallet
+        || state.keystore.fingerprint !== wallet.fingerprint || signal.aborted) return qualificationRefuse('qualification_inventory');
+    }
     const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
     WalletKeystore.assertWowLedgerCodec(codec, wallet);
     q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
@@ -1429,6 +1571,7 @@ async function runQualification(password: string, signal: AbortSignal, create: b
       assertQualificationAssociation(qualificationAssociation(q, original), expected);
     }
     await database?.close(); database = null;
+    if (!inventoryLock) return qualificationRefuse('qualification_inventory');
     await inventoryLock.close(); inventoryLock = undefined;
     qualificationCurrent(q);
     qualificationWallets.set(wallet, q);
@@ -1514,6 +1657,13 @@ async function runQualification(password: string, signal: AbortSignal, create: b
             || row.phase === 'Signed' && (!events.some(event => event.boundary === 'validate-preparation')
               || !events.some(event => event.boundary === 'validate-signed') || events.some(event => event.boundary === 'sign')))
             return qualificationRefuse('qualification_exact_retry');
+          if (row.phase === 'PreparingStarted') {
+            // The failed no-replay admission is poisoned; retire it before reacquiring the same row.
+            await close(); await open();
+            const current = await gate.resumeOrdinary(admission!, row.id32);
+            await gate.releaseInterruptedPreparation(admission!, current);
+            if (admission!.excludedKeyImages().has(row.plan.inputs[0]!.keyImage32)) return qualificationRefuse('qualification_release_readback');
+          }
         }
         await close();
       }
@@ -1568,6 +1718,92 @@ async function runQualification(password: string, signal: AbortSignal, create: b
   if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
   return Object.freeze({ ...result, resourcesRetired: true });
 }
+let syntheticSendStage: string | null = null;
+/** Fixed synthetic-only execution stage, never a wallet or payment authority. */
+export function wowOrdinarySendQualificationStage(): string | null { return syntheticSendStage; }
+/** Dedicated build only: a fixed fixture owns the singleton and the rendered Send gesture. */
+export async function runWowOrdinarySendQualification(password: string, signal: AbortSignal): Promise<Readonly<{
+  schema: 1; kind: 'wow-ordinary-send-qualification'; inputCount: number; randomRequests: readonly number[];
+  submissionCount: number; nativeParsed: boolean; amountAtomic: string; feeAtomic: string; txid32: string;
+  journalReadback: boolean; ledgerReadback: true; resourcesRetired: true; financialActivation: false;
+}>> {
+  syntheticSendStage = 'admission';
+  if (qualificationAttempted) return qualificationRefuse('qualification_attempt');
+  qualificationAttempted = true;
+  syntheticSendStage = 'qualification-module'; const module = qualificationBuild(), loadBridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
+  if (!loadBridge || typeof loadBridge !== 'function') return qualificationRefuse('qualification_closed');
+  if (typeof password !== 'string' || password.length < 16 || password.length > 256 || !(signal instanceof AbortSignal) || signal.aborted)
+    return qualificationRefuse('qualification_attempt');
+  syntheticSendStage = 'platform'; const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage();
+  syntheticSendStage = 'bridge-load'; const bridge = await loadBridge();
+  if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
+  if (!bridge || !Object.isFrozen(bridge) || typeof bridge.owner !== 'function' || typeof bridge.run !== 'function') return qualificationRefuse('qualification_closed');
+  syntheticSendStage = 'bridge-owner'; const owner = bridge.owner();
+  let wallet: UnlockedWallet | undefined, q: QualificationOwner | undefined, inventoryLock: LockLease | undefined, admission: WowSpendAdmission | undefined;
+  let primaryCaught = false, primary: unknown, result: Awaited<ReturnType<typeof bridge.run>> | undefined;
+  const aborted = () => { if (q) q.active = false; };
+  signal.addEventListener('abort', aborted, { once: true });
+  try {
+    syntheticSendStage = 'empty-inventory'; inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    await qualificationInventory(chrome, true);
+    if (signal.aborted) return qualificationRefuse('qualification_revoked');
+    await inventoryLock.close(); inventoryLock = undefined;
+    syntheticSendStage = 'create-wallet'; wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password });
+    inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    syntheticSendStage = 'created-inventory'; const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
+    if (!local || !session || Object.keys(local).length !== 1 || !Object.hasOwn(local, 'smirk_keystore_v1')
+      || Object.keys(session).length || localStorage.length || sessionStorage.length || typeof indexedDB.databases !== 'function'
+      || (await indexedDB.databases()).length !== 0 || state.kind !== 'unlocked' || state.wallet !== wallet
+      || state.keystore.fingerprint !== wallet.fingerprint || signal.aborted) return qualificationRefuse('qualification_inventory');
+    syntheticSendStage = 'wallet-codec'; const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
+    WalletKeystore.assertWowLedgerCodec(codec, wallet);
+    q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
+      case: 'primary', began: performance.now(), interruptedWire32: null, events: [], fault: null, faultObserved: false };
+    qualificationCurrent(q); await inventoryLock.close(); inventoryLock = undefined;
+    qualificationWallets.set(wallet, q);
+    const selected = { url: 'http://127.0.0.1:1/api/v1', apiStyle: 'namespaced' as const, chosenAt: Date.now() };
+    syntheticSendStage = 'backend'; applyBackendConfig(selected); await writeBackendConfig(storage, selected); qualificationCurrent(q);
+    // The rendered first Send must exercise the real installation owner itself.
+    const outputs: import('../chain/types').LwsUnspentOutput[] = [], decoys: import('../chain/types').LwsRandomOutput[] = [];
+    syntheticSendStage = 'synthetic-outputs'; for (let i = 0; i < 30; i++) {
+      const plan = qualificationPlan(q, false), input = plan.inputs[0]!;
+      outputs.push({ amount: input.amount, public_key: input.publicKey32, tx_pub_key: input.transactionPublicKey32,
+        index: input.outputIndex, global_index: 1000 + i, height: 1, rct: input.commitment32, spend_key_images: [], subaddr_index: { major: 0, minor: 0 } });
+      for (const member of input.ring) if (member.globalIndex !== input.globalIndex)
+        decoys.push({ global_index: 9000 + decoys.length, public_key: member.key32, rct: member.commitment32 });
+      qualificationCurrent(q);
+    }
+    if (decoys.length !== 630) return qualificationRefuse('qualification_inventory');
+    syntheticSendStage = 'rendered-send'; result = await bridge.run(wallet, Object.freeze(outputs), Object.freeze(decoys), signal); qualificationCurrent(q);
+    syntheticSendStage = 'ledger-reopen'; admission = await owner.beginWowSpend(wallet); qualificationCurrent(q);
+    const ledgerSession = sessions.get(admission), row = ledgerSession?.snapshot.operations[0];
+    if (!ledgerSession || ledgerSession.snapshot.operations.length !== 1 || !row || row.kind !== 'OrdinaryWow' || row.phase !== 'Signed'
+      || row.plan.inputs.length !== outputs.length || row.plan.recipient.address !== wallet.addresses.wow
+      || row.plan.change.address !== wallet.addresses.wow || !row.preparation || !row.signed
+      || row.signed.txid !== result.txid32 || row.preparation.feeAtoms !== result.feeAtomic || row.plan.recipient.amount !== result.amountAtomic
+      || BigInt(row.plan.recipient.amount) + BigInt(row.plan.maxFee) !== 30000000000000n || BigInt(row.preparation.feeAtoms) > BigInt(row.plan.maxFee)
+      || row.signed.attempts.length !== 1 || row.signed.attempts[0]?.state !== 'submitted'
+      || result.inputCount !== outputs.length || result.randomRequests.length < 2 || result.randomRequests.length > 3
+      || result.randomRequests.some(count => count !== 651) || result.submissionCount !== 1 || result.nativeParsed !== true || result.journalReadback !== true)
+      return qualificationRefuse('qualification_result');
+    syntheticSendStage = 'ledger-readback'; await ledgerSession.database.onlyNamespace(ledgerSession.codec.namespace); ledgerSession.current();
+  } catch (error) { primaryCaught = true; primary = error; }
+  const cleanup: unknown[] = [];
+  if (q) q.active = false;
+  try { signal.removeEventListener('abort', aborted); } catch (error) { cleanup.push(error); }
+  try { await admission?.close(); } catch (error) { cleanup.push(error); }
+  try { await inventoryLock?.close(); } catch (error) { cleanup.push(error); }
+  try { await owner.lock(); } catch (error) { cleanup.push(error); }
+  if (wallet) qualificationWallets.delete(wallet);
+  if (primaryCaught || cleanup.length) {
+    if (cleanup.length) throw new AggregateError(primaryCaught ? [primary, ...cleanup] : cleanup, 'Synthetic WOW owner retirement failed.');
+    throw primary;
+  }
+  if (!result || signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
+  return Object.freeze({ schema: 1, kind: 'wow-ordinary-send-qualification', ...result,
+    ledgerReadback: true, resourcesRetired: true, financialActivation: false });
+}
+
 export function createWowOrdinaryLedgerQualification(password: string, signal: AbortSignal): Promise<WowLedgerQualificationResult> {
   return runQualification(password, signal, true);
 }

@@ -11,7 +11,15 @@ async function closedModule(root) {
 
 /** Keep admitted fixture bindings first and all remaining app imports closed. */
 export async function nativeWalletBundle(root, options) {
-  return build({ ...options, plugins: [...(options.plugins ?? []), await closedModule(root)] });
+  let alias = options.alias;
+  if (alias?.['@smirk/core'] === join(root, 'packages/core/src/index.ts')) {
+    const checkpoint = join(root, 'packages/core/src/payments/send-broadcast-checkpoint.ts');
+    const name = '@smirk/core/internal/send-broadcast-checkpoint';
+    if (Object.hasOwn(alias, name) && alias[name] !== checkpoint)
+      throw new Error('Source wallet fixture checkpoint must share its Core authority.');
+    alias = { ...alias, [name]: checkpoint };
+  }
+  return build({ ...options, alias, plugins: [...(options.plugins ?? []), await closedModule(root)] });
 }
 
 export async function wasmCodecBundle(root) {

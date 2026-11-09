@@ -38,7 +38,7 @@ export function nativeRecoveryBuildFailure(error: unknown): Readonly<{ kind: str
       cause: typeof message === 'string' && PUBLIC_NATIVE_CAUSES.has(message) ? message : errno ?? 'diagnostic payload withheld', ...(errno ? { errno } : {}) });
   } catch { return Object.freeze({ kind: 'unknown', cause: 'diagnostic payload withheld' }); }
 }
-interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string; readonly purpose: 'storage-smoke' | 'ready-archive' | 'wow-ordinary-ledger' }
+interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string; readonly purpose: 'storage-smoke' | 'ready-archive' | 'wow-ordinary-ledger' | 'wow-ordinary-send' }
 function canonicalPath(path: string): boolean {
   return typeof path === 'string' && isAbsolute(path) && resolve(path) === path && dirname(path) !== path
     && path.length <= 4096 && !path.includes('\0');
@@ -62,7 +62,7 @@ function read(path: string, maximum: number): Buffer {
 }
 export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Options {
   const flags = ['--admission', '--admission-sha256', '--wallet-pkg', '--out'];
-  need(Array.isArray(args) && (args.length === 8 || args.length === 10 && args[8] === '--purpose' && (args[9] === 'ready-archive' || args[9] === 'wow-ordinary-ledger')) && flags.every((flag, i) => args[i * 2] === flag), 'exact four build options required');
+  need(Array.isArray(args) && (args.length === 8 || args.length === 10 && args[8] === '--purpose' && (args[9] === 'ready-archive' || args[9] === 'wow-ordinary-ledger' || args[9] === 'wow-ordinary-send')) && flags.every((flag, i) => args[i * 2] === flag), 'exact four build options required');
   const value = { admission: args[1]!, admissionSha256: args[3]!, walletPkg: args[5]!, out: args[7]!, purpose: args.length === 10 ? args[9] as Options['purpose'] : 'storage-smoke' as const };
   need(/^[0-9a-f]{64}$/.test(value.admissionSha256), 'admission digest required');
   for (const path of [value.admission, value.walletPkg, value.out]) need(canonicalPath(path), 'canonical absolute paths required');
@@ -79,9 +79,16 @@ export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.Pr
   read(join(value.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
   const result = Object.freeze(value); admitted.add(result); return result;
 }
+/** Match the ordinary extension's Preact transform for every consumed TSX module. */
+export function nativeRecoveryJsxOptions(): Readonly<{ jsx: 'automatic'; jsxImportSource: 'preact' }> {
+  return Object.freeze({ jsx: 'automatic', jsxImportSource: 'preact' });
+}
 export function nativeRecoveryBuildPurpose(purpose: string): Readonly<{entry:string;kind:string;scope:string}> {
-  need(purpose === 'storage-smoke' || purpose === 'ready-archive' || purpose === 'wow-ordinary-ledger', 'fixed build purpose required');
-  return Object.freeze(purpose === 'wow-ordinary-ledger'
+  need(purpose === 'storage-smoke' || purpose === 'ready-archive' || purpose === 'wow-ordinary-ledger' || purpose === 'wow-ordinary-send', 'fixed build purpose required');
+  return Object.freeze(purpose === 'wow-ordinary-send'
+    ? { entry:'packages/e2e/fixtures/wow-ordinary-send.ts',kind:'wow-ordinary-send-qualification-build',
+      scope:'Dedicated synthetic nonchain first-send enrollment, gesture and signer. This build alone projects WOW installation on; production remains closed. No live wallet, live submission, funding or release activation.' }
+    : purpose === 'wow-ordinary-ledger'
     ? { entry:'packages/e2e/fixtures/wow-ordinary-ledger.ts',kind:'wow-ordinary-ledger-qualification-build',
       scope:'Dedicated synthetic nonchain wallet ledger persistence only. No shipping activation, chain inventory, network submission or funding.' }
     : purpose === 'ready-archive'
@@ -100,9 +107,14 @@ export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, ro
   need(wrappers.includes(join(wrapperPrefix, 'index.js')) && wrappers.every(id => id.startsWith(wrapperPrefix)),
     'one own compiled wallet wrapper required');
   nativeRecoveryBuildPurpose(purpose);
-  if (purpose === 'wow-ordinary-ledger') {
+  if (purpose === 'wow-ordinary-ledger' || purpose === 'wow-ordinary-send') {
     for (const path of ['payments/wow-spend-ledger.js', 'payments/wow-spend-ledger-qualification.js', 'keystore.js', 'api/client.js', 'chain/registry.js'])
       need(modules.has(join(prefix, path)), 'ordinary ledger owning module missing');
+  }
+  if (purpose === 'wow-ordinary-send') {
+    for (const path of ['packages/e2e/fixtures/wow-ordinary-send-bridge.tsx', 'packages/extension/src/popup/send-handler.ts',
+      'packages/extension/src/popup/ordinary-wow-enrollment.ts', 'packages/extension/src/popup/operation-auth.ts',
+      'packages/extension/src/popup/singletons.ts']) need(modules.has(join(root,path)), 'ordinary send owning module missing');
   }
   if (purpose === 'ready-archive') {
     for (const path of ['packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js',
@@ -148,7 +160,9 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   const walletJs = read(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024);
   const walletWasm = read(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
   const qualificationPath = join(ROOT, 'packages/core/dist/payments/wow-spend-ledger-qualification.js');
-  const qualification = options.purpose === 'wow-ordinary-ledger' ? Object.freeze({ schema: 1,
+  const bridgePath = join(ROOT, 'packages/core/dist/payments/wow-ordinary-send-qualification-bridge.js');
+  const wowInstallPath = join(ROOT, 'packages/core/dist/payments/wow-spend-ledger-policy.js');
+  const qualification = options.purpose === 'wow-ordinary-ledger' || options.purpose === 'wow-ordinary-send' ? Object.freeze({ schema: 1,
     sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
     walletJavascript32: hash(walletJs), walletWasm32: hash(walletWasm), nativeAdmission32: options.admissionSha256 }) : null;
   if (qualification) admitWowLedgerFeatureArtifact(walletWasm);
@@ -168,14 +182,23 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   const previousPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION, previousDigest = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha256;
   try {
-    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent',
+    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent', esbuild: nativeRecoveryJsxOptions(),
       plugins: [nativeSwapProductPlugin(), {
         name: 'native-recovery-fixed-wallet', enforce: 'pre',
         resolveId(id, importer) {
           if (qualification && importer && id.startsWith('.') && resolve(dirname(importer), id) === qualificationPath) return qualificationPath;
+          if (options.purpose === 'wow-ordinary-send' && importer && id.startsWith('.') && resolve(dirname(importer), id) === bridgePath) return bridgePath;
           return id.endsWith('smirk_wasm.js') && importer && resolve(importer) === join(ROOT, 'packages/wasm/dist/index.js')
           ? '\0native-recovery-wallet' : null; },
         load(id) {
+          if (options.purpose === 'wow-ordinary-send' && id === wowInstallPath) {
+            inputs.set(id, hash(read(id, 16384)));
+            return 'export const WOW_SPEND_LEDGER_INSTALLATION_ENABLED = true;';
+          }
+          if (options.purpose === 'wow-ordinary-send' && id === bridgePath) {
+            inputs.set(id, hash(read(id, 16384)));
+            return 'export const WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE = () => import(' + JSON.stringify(join(ROOT, 'packages/e2e/fixtures/wow-ordinary-send-bridge.tsx')) + ').then(module => module.WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE);';
+          }
           if (qualification && id === qualificationPath) {
             inputs.set(id, hash(read(id, 16384)));
             return 'export const WOW_LEDGER_QUALIFICATION_BUILD = Object.freeze(' + JSON.stringify(qualification) + ');';
@@ -183,7 +206,7 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
           return id === '\0native-recovery-wallet' ? walletJs.toString('utf8') : null;
         },
         transform(source, id) {
-          if (id.startsWith(ROOT + '/packages/') && !id.includes('?') && !(qualification && id === qualificationPath)) {
+          if (id.startsWith(ROOT + '/packages/') && !id.includes('?') && !(qualification && id === qualificationPath) && !(options.purpose === 'wow-ordinary-send' && (id === bridgePath || id === wowInstallPath))) {
             const bytes = read(id, 16 * 1024 * 1024); need(bytes.toString('utf8') === source, 'consumed source changed'); inputs.set(id, hash(bytes));
           } return null;
         },
@@ -197,6 +220,7 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
     for (const file of output) expectedFiles.add(file.fileName);
     const modules = new Set(output.filter(value => value.type === 'chunk').flatMap(value => Object.keys(value.modules)));
     admitNativeRecoveryCoreIdentity(modules, ROOT, options.purpose);
+    if (options.purpose === 'wow-ordinary-send') need(inputs.has(bridgePath) && inputs.has(wowInstallPath), 'ordinary send qualification selection missing');
   } finally {
     for (const [name, value] of [['SMIRK_NATIVE_SWAP_ADMISSION', previousPath], ['SMIRK_NATIVE_SWAP_ADMISSION_SHA256', previousDigest]]) {
       if (value === undefined) delete process.env[name!]; else process.env[name!] = value;

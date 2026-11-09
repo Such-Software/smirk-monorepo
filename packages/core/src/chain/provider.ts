@@ -106,7 +106,7 @@ export interface LwsChainProvider extends BaseChainProvider {
   // NOT transmitted: the LWS needs just the raw tx to broadcast, and sending them
   // would hand the operator a sender<->recipient<->amount link on every send.
   broadcast(txHex: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsSubmitResult>>;
-  getHistory(address: string, viewKey: string): Promise<ApiResponse<LwsHistory>>;
+  getHistory(address: string, viewKey: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsHistory>>;
   getRandomOutputs(count: number, readOptions?: BoundedReadOptions): Promise<ApiResponse<LwsRandomOuts>>;
   registerAccount(
     userId: string,

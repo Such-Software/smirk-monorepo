@@ -201,8 +201,10 @@ export class SmirkLwsProvider implements LwsChainProvider {
       ? this.#api.submitLwsTx(this.asset, txHex)
       : this.#api.submitLwsTx(this.asset, txHex, readOptions);
   }
-  getHistory(address: string, viewKey: string) {
-    return this.#api.getLwsHistory(this.asset, address, viewKey);
+  getHistory(address: string, viewKey: string, readOptions?: BoundedReadOptions) {
+    return readOptions === undefined
+      ? this.#api.getLwsHistory(this.asset, address, viewKey)
+      : this.#api.getLwsHistory(this.asset, address, viewKey, readOptions);
   }
   getRandomOutputs(count: number, readOptions?: BoundedReadOptions) {
     return readOptions === undefined

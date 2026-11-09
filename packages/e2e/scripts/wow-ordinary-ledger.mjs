@@ -34,11 +34,12 @@ function read(path, digest, maximum) {
   need(bytes.length === before.size && ['dev','ino','size','mtimeMs','ctimeMs'].every(key => before[key] === after[key])
     && (!digest || hash(bytes) === digest), 'input-differs'); return bytes;
 }
-function readBuild(path, digest) {
+function readBuild(path, digest, purpose = 'wow-ordinary-ledger') {
   const bytes = read(path, digest, 2 * 1024 * 1024); let json;
   try { json = JSON.parse(bytes.toString('utf8')); } catch { throw new QualificationRefusal('build-json'); }
   const build = closed(json, ['schema','kind','purpose','qualification','sourceCommit','extensionDirectory','artifactDigest32','files','nativeAdmission','product','wallet','tools','inputs','scope']);
-  need(build.schema === 1 && build.kind === 'wow-ordinary-ledger-qualification-build' && build.purpose === 'wow-ordinary-ledger'
+  const kind = purpose === 'wow-ordinary-send' ? 'wow-ordinary-send-qualification-build' : 'wow-ordinary-ledger-qualification-build';
+  need(build.schema === 1 && build.kind === kind && build.purpose === purpose
     && /^[0-9a-f]{40}$/.test(build.sourceCommit) && hex(build.artifactDigest32)
     && build.extensionDirectory === join(dirname(path), 'extension'), 'build-identity');
   const q = closed(build.qualification, ['schema','sourceCommit','walletJavascript32','walletWasm32','nativeAdmission32']);
@@ -70,21 +71,23 @@ async function checkBuild(build) {
   const native = readNativeProductAdmission(build.nativeAdmission.path, build.nativeAdmission.sha256); native.check();
   need(JSON.stringify(native.metadata) === JSON.stringify(build.product), 'native-association');
 }
-export function admitWowOrdinaryLedger(args, env = process.env) {
+function admitQualification(args, env, purpose) {
   const flags = ['--build','--build-sha256','--case-directory','--out'];
   need(Array.isArray(args) && args.length === 8 && flags.every((flag, i) => args[i * 2] === flag), 'fixed-options');
   const value = { build: args[1], buildSha256: args[3], caseDirectory: args[5], out: args[7] };
   need(hex(value.buildSha256) && [value.build,value.caseDirectory,value.out].every(canonicalPath), 'fixed-options');
   need(!Object.entries(env).some(([key,value]) => value && (key.startsWith('VITE_') || ['NODE_OPTIONS','DEBUG','PWDEBUG','PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH'].includes(key))), 'execution-override');
   privateDirectory(value.caseDirectory); need(dirname(value.out) === value.caseDirectory && readdirSync(value.caseDirectory).length === 0, 'new-case');
-  const build = readBuild(value.build, value.buildSha256);
+  const build = readBuild(value.build, value.buildSha256, purpose);
   need(!value.caseDirectory.startsWith(build.extensionDirectory + '/') && !build.extensionDirectory.startsWith(value.caseDirectory + '/')
     && value.caseDirectory !== build.extensionDirectory, 'case-overlap');
   const result = Object.freeze({ ...value, artifact: build }); admitted.add(result); return result;
 }
+export function admitWowOrdinaryLedger(args, env = process.env) { return admitQualification(args, env, 'wow-ordinary-ledger'); }
+export function admitWowOrdinarySend(args, env = process.env) { return admitQualification(args, env, 'wow-ordinary-send'); }
 const BOUNDARIES = new Set(['write','readback','prepare','validate-preparation','sign','validate-signed','returned-prepare','returned-validate-preparation','returned-sign','returned-validate-signed']);
 const CASES = new Set(['conflict','released','reserved','preparing','prepare-returned','prepared','sign-returned','signed-readback','primary','subaddress']);
-const PHASES = new Set(['Reserved','ReleasedBeforePreparation','PreparingStarted','Prepared','SigningStarted','Signed']);
+const PHASES = new Set(['Reserved','ReleasedBeforePreparation','ReleasedBeforeSigning','PreparingStarted','Prepared','SigningStarted','Signed']);
 export function assertWowOrdinaryLedgerResult(input, phase) {
   if (input && typeof input === 'object' && Object.getOwnPropertyDescriptor(input, 'ok')?.value === false) {
     const denied = closed(input, ['ok','refusal']), refusal = closed(denied.refusal, ['cause']);
@@ -151,7 +154,7 @@ export function wowOrdinaryLedgerFailure(error) {
   return Object.freeze({ kind: 'unknown', cause: 'diagnostic withheld' });
 }
 async function runWithSupervisor(options, build, createSupervisor, recheck) {
-  let owner, association, originalSigned32, caught = false, primary;
+  let owner, association, originalSigned32, caught = false, primary, entryFailure = null;
   const terminals = [], observations = [], cleanup = [], passwordBytes = randomBytes(32);
   let password = passwordBytes.toString('hex'); passwordBytes.fill(0);
   try {
@@ -171,7 +174,8 @@ async function runWithSupervisor(options, build, createSupervisor, recheck) {
           const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.resumeWowOrdinaryLedger(input.password, input.association);
         }, { password, association });
         need(frame === page.mainFrame() && page.url() === url, 'owned-frame');
-        observed = assertWowOrdinaryLedgerResult(value, phase === 'import' ? 'create' : 'resume');
+        try { observed = assertWowOrdinaryLedgerResult(value, phase === 'import' ? 'create' : 'resume'); }
+        catch(error) { entryFailure = wowOrdinaryLedgerFailure(error); throw error; }
         if (phase === 'import') { association = observed.association; originalSigned32 = observed.cachedSigned32; }
         else need(JSON.stringify(observed.association) === JSON.stringify(association) && observed.cachedSigned32 === originalSigned32, 'restart-association');
       }, receipt => { terminals.push(receipt); });
@@ -184,7 +188,7 @@ async function runWithSupervisor(options, build, createSupervisor, recheck) {
   try { await owner?.close(); } catch (error) { cleanup.push(error); }
   password = ''; association = undefined;
   const report = Object.freeze({ schema: 1, kind: 'wow-ordinary-ledger-qualification-run', status: caught || cleanup.length ? 'failed' : 'passed', observations, terminals,
-    cause: caught ? wowOrdinaryLedgerFailure(primary) : null, retirementFailures: cleanup.map(wowOrdinaryLedgerFailure),
+    cause: caught ? wowOrdinaryLedgerFailure(primary) : null, entryFailure, retirementFailures: cleanup.map(wowOrdinaryLedgerFailure),
     scope: 'Synthetic nonchain persisted wallet ledger only. No ordinary send, submission, chain inventory, funding or release activation.', financialActivation: false });
   if (caught || cleanup.length) throw new QualificationRefusal(caught ? wowOrdinaryLedgerFailure(primary).cause : 'retirement', [...(caught ? [primary] : []), ...cleanup], report);
   return report;
@@ -204,7 +208,149 @@ export async function runWowOrdinaryLedger(options) {
   }
   writeFileSync(options.out, JSON.stringify(result, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); return result;
 }
+const SEND_FAILURE_CAUSES = new Set(['qualification_closed','qualification_module','qualification_revoked','qualification_platform','qualification_origin',
+  'qualification_inventory','qualification_attempt','qualification_input_ownership','qualification_result','qualification_send_refused',
+  'ordinary_query_unavailable','ordinary_inputs_unavailable','follower_decoy_capacity','follower_decoy_conflict',
+  'operation_lifetime_or_module_changed','native_preparation_result','native_signed_result','wallet_module_unqualified']);
+const SEND_OWNER_STAGES = new Set(['admission','qualification-module','platform','bridge-load','bridge-owner','empty-inventory','create-wallet',
+  'created-inventory','wallet-codec','backend','synthetic-outputs','rendered-send','ledger-reopen','ledger-readback']);
+const SEND_BRIDGE_STAGES = new Set(['not-started','admission','journal','dom','transport','render','gesture','send','journal-readback']);
+const SEND_DIAGNOSTIC_CLASSES = new Set(['AggregateError','ReferenceError','TypeError','SyntaxError','Error','unknown']);
+function safeSyntheticCause(cause) {
+  if (typeof cause !== 'string') return false;
+  if (SEND_FAILURE_CAUSES.has(cause)) return true;
+  try { assertWowOrdinaryLedgerResult({ ok:false, refusal:{cause} }, 'create'); }
+  catch (error) { return wowOrdinaryLedgerFailure(error).cause === cause && cause !== 'entry-refused'; }
+  return false;
+}
+export function wowOrdinarySendEntryFailure(value) {
+  try {
+    const envelope = closed(value, ['ok','refusal','diagnostic']), refusal = closed(envelope.refusal, ['cause']);
+    const detail = closed(envelope.diagnostic, ['step','ownerStage','bridgeStage','errorClass','wasmCause','nestedCauses']);
+    need(envelope.ok === false && safeSyntheticCause(refusal.cause)
+      && ['wasm-init','owner'].includes(detail.step) && (detail.ownerStage === null || SEND_OWNER_STAGES.has(detail.ownerStage))
+      && SEND_BRIDGE_STAGES.has(detail.bridgeStage) && SEND_DIAGNOSTIC_CLASSES.has(detail.errorClass)
+      && (detail.wasmCause === null || ['timeout','response','bounds','body','length','transport','retirement'].includes(detail.wasmCause))
+      && Array.isArray(detail.nestedCauses), 'entry-diagnostic');
+    const fields = Object.getOwnPropertyDescriptors(detail.nestedCauses), length = fields.length?.value;
+    need(Number.isSafeInteger(length) && length >= 0 && length <= 4 && Reflect.ownKeys(fields).length === length + 1, 'entry-diagnostic');
+    const nested = Array.from({length}, (_, index) => { const field = fields[String(index)]; need(field && 'value' in field && safeSyntheticCause(field.value), 'entry-diagnostic'); return field.value; });
+    return Object.freeze({ cause: refusal.cause, diagnostic: Object.freeze({ step: detail.step, ownerStage: detail.ownerStage,
+      bridgeStage: detail.bridgeStage, errorClass: detail.errorClass, wasmCause: detail.wasmCause, nestedCauses: Object.freeze(nested) }) });
+  } catch { /* Unknown values disclose no properties. */ }
+  return Object.freeze({ cause: 'qualification_failed' });
+}
+
+export function assertWowOrdinarySendResult(envelope) {
+  const value = closed(envelope, ['ok','result']);
+  need(value.ok === true, 'entry-refused');
+  const result = closed(value.result, ['schema','kind','inputCount','randomRequests','submissionCount','nativeParsed','amountAtomic','feeAtomic','txid32','journalReadback','ledgerReadback','resourcesRetired','financialActivation']);
+  need(Array.isArray(result.randomRequests), 'entry-result');
+  const fields = Object.getOwnPropertyDescriptors(result.randomRequests), length = fields.length?.value;
+  need(Number.isSafeInteger(length) && length >= 2 && length <= 3 && Reflect.ownKeys(fields).length === length + 1, 'entry-result');
+  const requests = Array.from({ length }, (_, index) => { const field = fields[String(index)]; need(field && 'value' in field, 'entry-result'); return field.value; });
+  need(result.schema === 1 && result.kind === 'wow-ordinary-send-qualification' && result.inputCount === 30
+    && requests.every(count => count === 651) && result.submissionCount === 1 && result.nativeParsed === true
+    && typeof result.amountAtomic === 'string' && typeof result.feeAtomic === 'string'
+    && /^(0|[1-9][0-9]*)$/.test(result.amountAtomic) && /^(0|[1-9][0-9]*)$/.test(result.feeAtomic)
+    && BigInt(result.amountAtomic) > 0n && BigInt(result.feeAtomic) > 0n
+    && BigInt(result.amountAtomic) + BigInt(result.feeAtomic) <= 30000000000000n && hex(result.txid32)
+    && result.journalReadback === true && result.ledgerReadback === true && result.resourcesRetired === true && result.financialActivation === false, 'entry-result');
+  return Object.freeze({ inputCount: result.inputCount, randomRequests: Object.freeze(requests),
+    submissionCount: result.submissionCount, nativeParsed: true, journalReadback: true, ledgerReadback: true, amountAndFeeWithinInputs: true });
+}
+
+const SEND_ERROR_NAMES = new Set(['Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'AbortError', 'TimeoutError', 'InvalidStateError', 'SecurityError']);
+/** Fixed error class only; never reads getters, messages, stacks or causes. */
+export function wowOrdinarySendErrorClass(value) {
+  try {
+    if (!value || typeof value !== 'object') return 'unknown';
+    let cursor = value;
+    for (let index = 0; cursor && index < 5; index++, cursor = Object.getPrototypeOf(cursor)) {
+      const field = Object.getOwnPropertyDescriptor(cursor, 'name');
+      if (field) return 'value' in field && typeof field.value === 'string' && SEND_ERROR_NAMES.has(field.value) ? field.value : 'unknown';
+    }
+  } catch { /* Uninspectable values stay withheld. */ }
+  return 'unknown';
+}
+/** Uses the existing browser supervisor; every chain response is fixture-local. */
+export async function runWowOrdinarySend(options) {
+  need(admitted.has(options), 'original-admission'); admitted.delete(options);
+  const build = readBuild(options.build, options.buildSha256, 'wow-ordinary-send');
+  need(JSON.stringify(build) === JSON.stringify(options.artifact), 'build-differs');
+  let owner, caught = false, primary, observed, terminal, entryFailure = null, diagnostic = null, browserDiagnostic = null; const cleanup = [], secretBytes = randomBytes(32);
+  let password = secretBytes.toString('hex'); secretBytes.fill(0);
+  const recheck = async () => {
+    need(JSON.stringify(readBuild(options.build, options.buildSha256, 'wow-ordinary-send')) === JSON.stringify(build), 'build-differs');
+    await checkBuild(build);
+  };
+  try {
+    await recheck();
+    owner = await createNativeSettlementRecoverySupervisor({ caseDirectory: options.caseDirectory, extensionDirectory: build.extensionDirectory, artifactDigest32: build.artifactDigest32 });
+    await owner.runPhase('import', async ({ page }) => {
+      let step = 'frame';
+      try {
+      const frame = page.mainFrame(), url = page.url();
+      need(frame === page.mainFrame() && /^chrome-extension:\/\/[a-p]{32}\/recovery\.html\?phase=import$/.test(url), 'owned-frame');
+      step = 'start';
+      await page.evaluate(async secret => {
+        let substep = 'load-entry';
+        try { const entry = await import(chrome.runtime.getURL('recovery.js')); substep = 'start-entry'; entry.startSyntheticWowSend(secret); }
+        catch (error) {
+          const errorClass = error instanceof ReferenceError ? 'ReferenceError' : error instanceof TypeError ? 'TypeError'
+            : error instanceof SyntaxError ? 'SyntaxError' : error instanceof Error ? 'Error' : 'unknown';
+          globalThis.__syntheticWowDiagnostic = { substep, errorClass }; throw error;
+        }
+      }, password);
+      const completion = page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.syntheticWowSendResult(); });
+      const waitGesture = async operation => {
+        const outcome = await Promise.race([operation.then(() => null), completion.then(value => ({ value }))]);
+        if (outcome) { entryFailure = wowOrdinarySendEntryFailure(outcome.value); throw new QualificationRefusal('entry-refused'); }
+      };
+      const address = page.locator('[data-testid="send-address-input"]');
+      step = 'address-ready'; await waitGesture(address.waitFor({ state: 'visible', timeout: 90000 }));
+      step = 'destination'; const destination = await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.syntheticWowSendDestination(); });
+      need(typeof destination === 'string' && destination.length > 0 && destination.length <= 256, 'fixture-destination');
+      step = 'address-entry'; await waitGesture(address.fill(destination)); await waitGesture(page.locator('[data-testid="send-address-continue"]').click());
+      step = 'max'; await waitGesture(page.locator('[data-testid="send-max-button"]').click()); await waitGesture(page.locator('[data-testid="send-compose-continue"]').click());
+      step = 'review-submit'; await waitGesture(page.locator('[data-testid="send-review-submit"]').click());
+      step = 'password'; const passwordInput = page.locator('[data-testid="operation-password"]');
+      await waitGesture(passwordInput.waitFor({ state: 'visible', timeout: 90000 }));
+      await waitGesture(passwordInput.fill(password)); await waitGesture(page.locator('[data-testid="operation-password-confirm"]').click());
+      step = 'send-completion'; await waitGesture(page.locator('[data-testid="send-done-txid"]').waitFor({ state: 'visible', timeout: 90000 }));
+      step = 'readback'; await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); entry.completeSyntheticWowSend(); });
+      observed = assertWowOrdinarySendResult(await completion);
+      need(frame === page.mainFrame() && page.url() === url, 'owned-frame');
+      } catch (error) {
+        diagnostic = Object.freeze({ step, errorClass: wowOrdinarySendErrorClass(error) });
+        if (step === 'start') try {
+          const raw = await page.evaluate(() => globalThis.__syntheticWowDiagnostic ?? null);
+          const value = closed(raw, ['substep','errorClass']);
+          if (['load-entry','start-entry'].includes(value.substep) && SEND_ERROR_NAMES.has(value.errorClass)) browserDiagnostic = Object.freeze(value);
+        } catch { /* Unavailable browser diagnostics remain withheld. */ }
+        throw error;
+      }
+    }, receipt => { terminal = receipt; });
+    need(observed && terminal?.ok === true && terminal.pendingTasks === 0 && terminal.profile?.retained === true
+      && terminal.profileDeleted === false && terminal.deniedApplicationRequests === 0, 'phase-terminal');
+    await recheck();
+  } catch (error) { caught = true; primary = error; }
+  try { await owner?.close(); } catch (error) { cleanup.push(error); }
+  password = '';
+  const report = Object.freeze({ schema: 1, kind: 'wow-ordinary-send-qualification-run', status: caught || cleanup.length ? 'failed' : 'passed',
+    observation: observed ?? null, terminal: terminal ?? null, cause: caught ? wowOrdinaryLedgerFailure(primary) : null, entryFailure, diagnostic, browserDiagnostic,
+    retirementFailures: cleanup.map(wowOrdinaryLedgerFailure), financialActivation: false,
+    scope: 'Fictional nonchain wallet, local response and submission only; no live chain or release activation.' });
+  try { writeFileSync(options.out, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); }
+  catch (error) { throw new QualificationRefusal('result-write', [error]); }
+  if (caught || cleanup.length) throw new QualificationRefusal(caught ? wowOrdinaryLedgerFailure(primary).cause : 'retirement', [primary, ...cleanup], report);
+  return report;
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { await runWowOrdinaryLedger(admitWowOrdinaryLedger(process.argv.slice(2))); }
+  try {
+    const args = process.argv.slice(2);
+    if (args[0] === '--synthetic-send') await runWowOrdinarySend(admitWowOrdinarySend(args.slice(1)));
+    else await runWowOrdinaryLedger(admitWowOrdinaryLedger(args));
+  }
   catch (error) { process.stderr.write('WOW ledger qualification refused: ' + JSON.stringify(wowOrdinaryLedgerFailure(error)) + '.\n'); process.exitCode = 1; }
 }

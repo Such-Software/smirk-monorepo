@@ -5,15 +5,16 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
+import {assertFixedOrdinarySessionProfile} from './ordinary-current-session-profile.mjs';
 import {validatePublicStockPlan,compareForwardFollowerClaim,reservePublicStockExposure,publicStockCanonical} from './basicswap-public-stock-budget.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 const h=n=>String(n).repeat(64);
-function stockComparisonFixture(facts,role,now){
+function stockComparisonFixture(facts,role,now,association){
  assert.ok(['forward-requester-follower','reverse-requester-leader','reverse-maker-follower'].includes(role));
- assert.equal(facts.role,role);const profile=ordinarySessionProfile(),root=fileURLToPath(new URL('../../../',import.meta.url)),client=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
+ assert.equal(facts.role,role);const profile=assertFixedOrdinarySessionProfile(association),root=fileURLToPath(new URL('../../../',import.meta.url)),client=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
  assert.ok(facts.clientSourceCommit40===client&&facts.source.sourceCommit40===profile.source&&facts.source.nativeInputsDigest32===profile.inputs
   &&facts.source.productWasmDigest32===profile.pins.productWasm&&facts.source.productGlueDigest32===profile.pins.productJavaScript&&facts.source.walletWasmDigest32===profile.pins.walletWasm,'Actual Session source differs from the admitted product');
  const reverse=role!=='forward-requester-follower',maker=role!=='reverse-maker-follower',p=facts.offer.proposal;
@@ -27,8 +28,8 @@ function stockComparisonFixture(facts,role,now){
  const controller={schema:4,sources,case:c,action},plan={schema:3,kind:'ordinary-stock-operation',controller:{path:'/synthetic/controller',sha256:h(9)},nativeFacts:{path:'/synthetic/facts',sha256:h(9)},valid_until:c.valid_until};
  return {selected,plan,controller,home,now};
 }
-export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/1000)){
- const {selected,plan,controller,home}=stockComparisonFixture(facts,role,now),maker=role!=='reverse-maker-follower';
+export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/1000),association=ordinarySessionProfile()){
+ const {selected,plan,controller,home}=stockComparisonFixture(facts,role,now,association),maker=role!=='reverse-maker-follower';
  const validate=value=>validatePublicStockPlan(selected,plan,controller,value,now,home);validate(facts);
  for(const alter of [v=>{v.role='invalid';},v=>{v.phase='invalid';},v=>{v.offer.proposal.amount_from='0';},v=>{v.source.productWasmDigest32=h(9);},v=>{v.relayUrls=['wss://invalid.example/?x'];},v=>{v.financialAuthority=true;},v=>{if(maker)v.submittedBid.id28='0'.repeat(56);else v.acceptedBid={id28:'1'.repeat(56),frameDigest32:h(1)};}]){
   const changed=structuredClone(facts);alter(changed);assert.throws(()=>validate(changed));
@@ -38,8 +39,8 @@ export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/100
 
 
 /** Fundless, synthetic stock journal compared with both genuine rendered native reads. */
-export function checkForwardClaimStockComparison(facts,claim,acceptedAt,now=Math.floor(Date.now()/1000)){
- const {selected,plan,controller,home}=stockComparisonFixture(facts,'forward-requester-follower',acceptedAt);
+export function checkForwardClaimStockComparison(facts,claim,acceptedAt,now=Math.floor(Date.now()/1000),association=ordinarySessionProfile()){
+ const {selected,plan,controller,home}=stockComparisonFixture(facts,'forward-requester-follower',acceptedAt,association);
  const canonical=value=>Buffer.from(publicStockCanonical(value)),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
  const review=h(8),c=controller.case,caseHash=sha(canonical({case:c,sources:controller.sources})),decimal=(value,places)=>{const n=BigInt(value),scale=10n**BigInt(places);return String(n/scale)+'.'+String(n%scale).padStart(places,'0');};
  plan.controller.sha256=sha(canonical(controller));plan.nativeFacts.sha256=sha(canonical(facts));

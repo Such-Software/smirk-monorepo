@@ -17,7 +17,7 @@ test('loopback route admission is exact and refuses external, credentialed or qu
  for(const path of ['https://external.invalid/','http://127.0.0.1:9001/api/v1/capabilities',origin+'/api/v1/other',origin+'/api/v1/capabilities?token=PRIVATE_CANARY','http://user:PRIVATE_CANARY@127.0.0.1:9000/api/v1/capabilities'])assert.equal(allowedRequest(path,origin),false);
 });
 test('only reviewed installer and initial follower initializers change and every other byte survives',async()=>{
- for(const [path,name]of [['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]){
+ for(const [path,name]of [['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger-policy.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]){
   const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),actual=activateFixtureSource(source,path,name);
   assert.equal(actual.source.slice(0,actual.provenance.start)+'false'+actual.source.slice(actual.provenance.start+4),source);
   assert.notEqual(actual.provenance.sourceSha256,actual.provenance.projectedSha256);

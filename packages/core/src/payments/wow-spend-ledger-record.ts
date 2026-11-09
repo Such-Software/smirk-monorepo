@@ -57,7 +57,7 @@ export interface WowSpendObservation {
   readonly kind: 'confirmed-own' | 'conflicting-spend'; readonly transaction32: string; readonly sourceAnchor32: string;
   readonly keyImages: readonly string[];
 }
-export type WowSpendPhase = 'Reserved' | 'PreparingStarted' | 'Prepared' | 'SigningStarted' | 'Signed' | 'ReleasedBeforePreparation';
+export type WowSpendPhase = 'Reserved' | 'PreparingStarted' | 'Prepared' | 'SigningStarted' | 'Signed' | 'ReleasedBeforePreparation' | 'ReleasedBeforeSigning';
 /** Authenticated requirement data only, never an initial funding or recovery grant. */
 export interface WowFollowerPurpose {
   readonly schema: 1; readonly bindingDigest32: string; readonly targetDigest32: string;
@@ -178,7 +178,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
     const fields = ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation'];
     const row = object(raw, kind === 'FollowerWow' ? [...fields, 'purpose'] : fields);
     const purpose = kind === 'FollowerWow' ? validateWowFollowerPurpose(row.purpose) : undefined;
-    if (!['OrdinaryWow', 'ControlledWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation'].includes(row.phase))
+    if (!['OrdinaryWow', 'ControlledWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation', 'ReleasedBeforeSigning'].includes(row.phase))
       return wowLedgerFail('operation_scope');
     const plan = validateWowSpendPlan(row.plan), planDigest32 = hash(row.planDigest32);
     if (wowSpendPlanDigest(plan) !== planDigest32) return wowLedgerFail('plan_digest');
@@ -212,6 +212,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
       if (attempts.some(attempt => !history.some(item => canonicalJson(item) === canonicalJson(attempt.authority)))) return wowLedgerFail('attempt_authority');
       signed = { wireHex, txid: hash(s.txid), wireDigest32: hash(s.wireDigest32), preparationDigest32: preparation.digest32, attempts };
     }
+    if (row.phase === 'ReleasedBeforeSigning' && row.kind !== 'OrdinaryWow') return wowLedgerFail('operation_scope');
     const prepared = ['Prepared', 'SigningStarted', 'Signed'].includes(row.phase);
     if (prepared !== (preparation !== null) || (row.phase === 'Signed') !== (signed !== null)) return wowLedgerFail('phase');
     if (row.observation !== null) {
@@ -227,7 +228,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
       authorityHistory: history, preparation, signed, observation };
   });
   if (new Set(operations.map(row => row.id32)).size !== operations.length) return wowLedgerFail('duplicate_operation');
-  const held = operations.filter(row => row.phase !== 'ReleasedBeforePreparation').flatMap(row => row.plan.inputs.map(input => input.keyImage32));
+  const held = operations.filter(row => row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning').flatMap(row => row.plan.inputs.map(input => input.keyImage32));
   if (new Set(held).size !== held.length) return wowLedgerFail('conflicting_holds');
   const result: WalletWowLedgerSnapshot = { schema: 1, namespace, genesis: hash(v.genesis), revision, fence: hash(v.fence), operations };
   if (encoder.encode(canonicalJson(result)).length > WOW_LEDGER_MAX_BYTES) return wowLedgerFail('snapshot_bounds');
@@ -292,10 +293,11 @@ export function validateWowNativeSummary(raw: unknown, snapshot: WalletWowLedger
 export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPhase,
   preparation: WowSpendPreparation | null = row.preparation, signed: WowSignedIntent | null = row.signed): WowSpendRecord {
   const allowed: Record<WowSpendPhase, readonly WowSpendPhase[]> = {
-    Reserved: ['PreparingStarted', 'ReleasedBeforePreparation'], PreparingStarted: ['Prepared'], Prepared: ['SigningStarted'],
-    SigningStarted: ['Signed'], Signed: [], ReleasedBeforePreparation: [],
+    Reserved: ['PreparingStarted', 'ReleasedBeforePreparation'], PreparingStarted: ['Prepared', 'ReleasedBeforeSigning'], Prepared: ['SigningStarted'],
+    SigningStarted: ['Signed'], Signed: [], ReleasedBeforePreparation: [], ReleasedBeforeSigning: [],
   };
   if (!allowed[row.phase].includes(phase)) return wowLedgerFail('operation_transition');
+  if (phase === 'ReleasedBeforeSigning' && (row.kind !== 'OrdinaryWow' || row.preparation !== null || row.signed !== null)) return wowLedgerFail('operation_transition');
   if (phase === 'Prepared' ? !preparation || row.preparation !== null : preparation !== row.preparation) return wowLedgerFail('preparation_transition');
   if (phase === 'Signed' ? !signed || row.signed !== null : signed !== row.signed) return wowLedgerFail('signed_transition');
   return { ...row, phase, preparation, signed };

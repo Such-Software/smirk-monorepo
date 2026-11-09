@@ -125,3 +125,12 @@ for (const style of ['flat', 'namespaced'] as const) {
     assert.equal(Object.hasOwn(legacy.data!.outputs[0]!, 'tx_hash'), false);
   });
 }
+test('optional bounded WOW history preserves the exact tracked read and leaves legacy calls unchanged', async () => {
+  const calls:Array<{path:string;options:any}>=[];
+  const client={getWalletApiStyle:()=> 'namespaced',async request(path:string,options:any){calls.push({path,options});return {data:{asset:'wow',transactions:[]}};}};
+  const methods=createWalletLwsMethods(client as unknown as ApiClient),signal=new AbortController().signal;
+  const bounded={signal,timeoutMs:3000,maxResponseBytes:4096,assertCurrent(){},trackTerminal(_promise:Promise<void>){}};
+  await methods.getLwsHistory('wow','public-address','public-view',bounded);
+  assert.equal(calls[0]!.options.boundedRead,bounded);assert.equal(calls[0]!.options.redirect,'error');assert.equal(calls[0]!.options.cache,'no-store');
+  await methods.getLwsHistory('wow','public-address','public-view');assert.equal(Object.hasOwn(calls[1]!.options,'boundedRead'),false);
+});

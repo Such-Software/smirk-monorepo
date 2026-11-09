@@ -191,6 +191,7 @@ import { listAssets, mustGetAsset } from '@smirk/assets';
 import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
 import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
+import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import { bootstrapAuthInExtension } from './jobs/bootstrap-in-extension';
 import { canHostOnboarding, openOnboardingTab } from './onboarding-surface';
@@ -3112,6 +3113,8 @@ function HomeRouter({
       ? route.current.substring('home/send/asset/'.length)
       : undefined;
     return (
+      <>
+      <WowPaymentRecoveryPanel wallet={wallet} />
       <SendWizard
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}
         // Filter to assets that are both (a) sendable per registry AND
@@ -3503,6 +3506,7 @@ function HomeRouter({
         onExit={() => void navigate('home')}
         resolveIcon={resolveIcon}
       />
+      </>
     );
   }
 

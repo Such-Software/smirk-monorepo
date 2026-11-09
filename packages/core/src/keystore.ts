@@ -1150,10 +1150,10 @@ export class WalletKeystore {
     return WalletKeystore.wowSpendGateFor(wallet).enter(wallet,cancelSignal);
   }
 
-  installWowSpendLedger(wallet: UnlockedWallet): Promise<void> {
+  installWowSpendLedger(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<void> {
     if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
-    return WalletKeystore.wowSpendGateFor(wallet).install(wallet);
+    return WalletKeystore.wowSpendGateFor(wallet).install(wallet, cancelSignal);
   }
 
   /** Wallet-bound WOW encryption. Prepared recipes remain inside the sealed ledger. */

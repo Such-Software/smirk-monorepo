@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -158,4 +158,93 @@ test('stock credit remains read-only and binds the selected case, recipient, amo
  for(const change of [v=>v.candidate.native.role='leader',v=>v.candidate.bidId28=id(7),v=>v.peer='peer-a',v=>v.sources.stock_plan_sha256=h(9)]){const value=structuredClone(plan);change(value);assert.throws(()=>validatePublicStockCredit(selected,value,1000));}
  for(const change of [v=>v.receipt.financialAuthority=true,v=>v.receipt.nativeCausalityVerified=true,v=>v.receipt.recipientAddressSha256=h(9),v=>v.receipt.receivedAtoms='996',v=>v.receipt.confirmations=9]){const value=structuredClone(message);change(value);assert.throws(()=>verifyPublicStockCreditResult(value,plan,h(9),selected,1000000,1000100));}
  assert.throws(()=>verifyPublicStockCreditResult(message,plan,h(9),selected,1000000,1030000));
+});
+
+function completedHistory(current,previous,snapshots){
+ const reference=name=>({path:'/public/'+name,sha256:h(7)});
+ const prior=previous.map((f,index)=>({case_id:f.controller.case.case_id,review_id:f.controller.case.review_id,
+  offer_id:f.controller.action.offer_id,bid_id:id(index?8:6),...Object.fromEntries(['direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,f.controller.case[key]])),
+  transactions:{ltc_lock:h(index?5:1),ltc_redeem:h(index?6:2),wow_lock:h(index?7:3),wow_claim:h(index?8:4),ltc_refund:null,ltc_refund_spend:null},
+  evidence:Object.fromEntries(['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot'].map(key=>[key,reference(key+index)]))}));
+ const baseline={schema:1,kind:'ordinary-stock-completed-history',reviewed_at:900,valid_until:2000,campaign_id:current.selected.campaign.campaignId,
+  stock:{plan_sha256:current.selected.stockPlanSha256,peer:'peer-b',profile_node:{device:'1',inode:'2'},ltc_address_sha256:current.controller.case.ltc_address_sha256,wow_address_sha256:current.controller.case.wow_address_sha256,initial_inventory:reference('initial')},prior,rows:{sentoffers:prior.filter(row=>row.stock_side==='Maker').map(row=>({offer_id:row.offer_id})),bids:prior.map(row=>({was_sent:Number(row.stock_side==='Taker'),was_received:Number(row.stock_side==='Maker')}))},quiet_inventory:reference('quiet'),
+  successor:{...Object.fromEntries(['case_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,current.controller.case[key]])),messaging_rows:[]}};
+ const references=[baseline.stock.initial_inventory,baseline.quiet_inventory,...prior.flatMap(old=>Object.keys(old.evidence).sort().map(key=>old.evidence[key]))];
+ const approval={schema:1,kind:'independent-ordinary-stock-completed-history-review',baseline_sha256:hash(publicStockCanonical(baseline)),decision:'accept-exact-baseline-for-successor',evidence_sha256:hash(publicStockCanonical(references)),limitations:'Fictional immutable evidence; no live settlement.'};
+ const inputs=previous.map((f,i)=>({plan:f.plan,controller:f.controller,snapshot:snapshots[i]}));
+ return {baseline,approval,inputs,verify:()=>verifyPublicStockCompletedBudget(current.selected,current.controller,baseline,approval,inputs,1000)};
+}
+test('completed-history source stays closed and only exact fixed successor references can be selected',()=>{
+ const f=fixture(),home='/public/home',root='/public/source';f.plan.completed={source:{path:root+'/scripts/verify-basicswap-public-case-history.py',sha256:h(1)},baseline:{path:home+'/Build/smirk-stock-completed-history-20261109/'+f.controller.case.case_id+'/baseline.json',sha256:h(2)},independentReview:{path:home+'/Build/smirk-stock-completed-history-20261109/'+f.controller.case.case_id+'/independent-review.json',sha256:h(3)}};
+ const selection=[{case_id:f.controller.case.case_id,helperSha256:h(1),baselineSha256:h(2),independentReviewSha256:h(3)}];
+ assert.throws(()=>selectPublicStockCompletedHistory(null,f.plan,f.controller,home,root));
+ assert.equal(selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root),selection[0]);
+ for(const key of ['source','baseline','independentReview']){const old=f.plan.completed[key].sha256;f.plan.completed[key].sha256=h(9);assert.throws(()=>selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root));f.plan.completed[key].sha256=old;}
+ f.plan.retired={};assert.throws(()=>selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root));
+});
+test('one genuine book retains all charged rows across three exact completed role baselines',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true),c=fixture('Maker',true);
+ for(const f of [a,b,c])f.selected.campaign.caps={LTC:'1500',WOW:'15000'};
+ b.controller.case.case_id=h(9);c.controller.case.case_id=h(8);
+ const book=budget(t,a);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();const first=book.owner.snapshot();
+ const second=completedHistory(b,[a],[first]),proof=second.verify();book.reopen();
+ reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,proof);
+ const two=book.owner.snapshot();assert.deepEqual(two.reservations.slice(0,first.reservations.length),first.reservations);
+ b.controller.action.offer_id=id(7);
+ const third=completedHistory(c,[a,b],[first,two]);const last=third.verify();book.reopen();
+ reservePublicStockExposure(book.owner,c.selected,c.controller,null,null,last);
+ assert.deepEqual(book.owner.snapshot().cumulativeReserved,{LTC:'1500',WOW:'15000'});
+ assert.deepEqual(book.owner.snapshot().reservations.slice(0,two.reservations.length),two.reservations);
+ assert.throws(()=>reservePublicStockExposure(book.owner,c.selected,c.controller));
+});
+test('completed baseline mismatches refuse before new reservations or reductions',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true);b.controller.case.case_id=h(9);
+ const book=budget(t,a);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();const old=book.owner.snapshot(),before=book.bytes();
+ for(const mutate of [x=>x.approval.decision='other',x=>x.approval.evidence_sha256=h(9),x=>x.baseline.successor.case_id=h(8),x=>x.baseline.stock.wow_address_sha256=h(9),x=>x.inputs[0].controller.case.review_id=h(9)]){
+  const f=completedHistory(b,[{selected:structuredClone(a.selected),controller:structuredClone(a.controller),plan:structuredClone(a.plan)}],[old]);mutate(f);assert.throws(f.verify);assert.deepEqual(book.bytes(),before);
+ }
+ const f=completedHistory(b,[a],[old]),proof=f.verify();assert.throws(()=>reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,{...proof}));
+ book.owner.recordReportedTransaction(old.reservations.find(row=>row.intent.asset==='LTC').intent.intentId,h(9));
+ assert.throws(()=>reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,proof));
+ assert.deepEqual(book.owner.snapshot().cumulativeReserved,old.cumulativeReserved);
+});
+
+test('completed pre-post proof binds runtime, exact prior identities and derived totals before financial GO',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true);b.controller.case.case_id=h(9);
+ const book=budget(t,a);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();
+ const f=completedHistory(b,[a],[book.owner.snapshot()]),proof=f.verify(),c=b.controller.case;
+ const runtime={schema:1,kind:'ordinary-stock-runtime-owner',case_id:c.case_id,case_sha256:hash(publicStockCanonical({case:c,sources:b.controller.sources})),engine:{pid:c.engine_pid,ppid:120},supervisor:{pid:120},groups:[123],profile_node:{device:'1',inode:'2'},stock_plan_sha256:b.controller.sources.stock_plan_sha256};
+ const runtimeRaw=Buffer.from(publicStockCanonical(runtime)),v={schema:1,kind:'ordinary-stock-completed-history-custody',case_id:c.case_id,operation:'take',baseline_sha256:hash(publicStockCanonical(f.baseline)),independent_review_sha256:hash(publicStockCanonical(f.approval)),runtime_sha256:hash(runtimeRaw),snapshot_sha256:h(8),prior_case_ids:[a.controller.case.case_id],prior_offer_ids:[a.controller.action.offer_id],stage:'new_offer',expected_summary:{num_sent_offers:1,num_sent_bids:0,num_recv_bids:1,num_network_offers:1,num_sent_active_offers:0,num_sent_active_bids:0,num_recv_active_bids:0,num_available_bids:0,num_swapping:0,num_watched_outputs:0},financial_authority:false,reservations_released:false};
+ const check=()=>verifyPublicStockCompletedCustodyProof(Buffer.from(publicStockCanonical(v)),runtimeRaw,proof,b.controller);check();
+ for(const key of ['baseline_sha256','independent_review_sha256','runtime_sha256']){const saved=v[key];v[key]=h(9);assert.throws(check);v[key]=saved;}
+ v.expected_summary.num_sent_bids++;assert.throws(check);v.expected_summary.num_sent_bids--;
+ v.prior_case_ids=[];assert.throws(check);v.prior_case_ids=[a.controller.case.case_id];
+ v.reservations_released=true;assert.throws(check);
+});
+
+test('known reported success transactions preserve charges and original caps still refuse a third envelope',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true),c=fixture('Maker',true);b.controller.case.case_id=h(9);c.controller.case.case_id=h(8);
+ const book=budget(t,a),reserved=reservePublicStockExposure(book.owner,a.selected,a.controller);
+ for(const row of reserved.rows)book.owner.recordReportedTransaction(row.intentId,row.asset==='LTC'?h(1):h(3));
+ a.accept();const first=book.owner.snapshot(),second=completedHistory(b,[a],[first]);
+ reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,second.verify());
+ const two=book.owner.snapshot();b.controller.action.offer_id=id(7);
+ const third=completedHistory(c,[a,b],[first,two]),before=book.bytes();
+ assert.throws(()=>reservePublicStockExposure(book.owner,c.selected,c.controller,null,null,third.verify()));
+ assert.deepEqual(book.bytes(),before);assert.deepEqual(book.owner.snapshot().cumulativeReserved,{LTC:'1000',WOW:'10000'});
+});
+test('a known refund transaction is not a completed-success allowance and changes no charge',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true);b.controller.case.case_id=h(9);
+ const book=budget(t,a),reserved=reservePublicStockExposure(book.owner,a.selected,a.controller);
+ book.owner.recordReportedTransaction(reserved.rows.find(row=>row.asset==='LTC').intentId,h(9));a.accept();
+ const old=book.owner.snapshot(),f=completedHistory(b,[a],[old]);f.baseline.prior[0].transactions.ltc_refund=h(9);f.approval.baseline_sha256=hash(publicStockCanonical(f.baseline));
+ const proof=f.verify(),before=book.bytes();
+ assert.throws(()=>reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,proof));assert.deepEqual(book.bytes(),before);
+});
+
+test('existing pretty receipt bytes decode without rewriting while duplicate keys and malformed data refuse',()=>{
+ const value={version:1,snapshot:{z:[1,true,null],a:'public evidence'}},raw=Buffer.from(JSON.stringify(value,null,2)+'\n');
+ const before=Buffer.from(raw);assert.deepEqual(decodeReviewedStockEvidence(raw),value);assert.deepEqual(raw,before);
+ for(const text of ['{"a":1, "a":2}','{"a":1, "\\u0061":2}','{"a":1} tail','{"n":1e999}','[1,]'])assert.throws(()=>decodeReviewedStockEvidence(Buffer.from(text)));
+ assert.throws(()=>decodeReviewedStockEvidence(Buffer.from([0xff])));
 });
