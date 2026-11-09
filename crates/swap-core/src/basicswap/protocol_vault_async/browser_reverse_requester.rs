@@ -125,7 +125,9 @@ impl PlatformReverseRequester {
             loop {work.life.observe().map_err(p)?;if draft.advance_work(4096).map_err(p)?==WorkProgress::Ready{break;}YieldOnce(false).await;}
             let frame=draft.finish(&route,work.life.observe().map_err(p)?.now,&mut OsRng).map_err(p)?;
             let request=journal.enqueue_checked_connection(&frame,SessionKeys {messaging:messaging.clone(),route},&offer,work.life.observe().map_err(p)?.now,&mut OsRng).await.map_err(p)?;
-            let output=serde_json::json!({"schema":1,"tag":"connect","wire":frame.as_bytes(),"id":hex::encode(frame.id()),"eventId":hex::encode(frame.event_id()),"sent":now.to_string(),"expires":frame.expires().to_string(),"validUntil":frame.valid_until().to_string(),"fundingReady":false});
+            let delivery=crate::basicswap::outbox::reverse_requester::reserve_initial_connection(
+                &mut journal,&request,&frame,work.life.as_ref(),&mut OsRng).await.map_err(p)?;
+            let output=serde_json::json!({"schema":1,"tag":"connect","wire":delivery.bytes,"id":hex::encode(frame.id()),"eventId":hex::encode(frame.event_id()),"sent":now.to_string(),"expires":frame.expires().to_string(),"validUntil":frame.valid_until().to_string(),"fundingReady":false});
             work.phase.replace(Phase::Connected(Connected {journal,offer,request,messaging}));Ok(js(&output))
         })
     }

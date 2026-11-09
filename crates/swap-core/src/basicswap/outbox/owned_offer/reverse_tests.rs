@@ -55,7 +55,7 @@ fn peers_until(active:bool,cutoff:u64)->Peers {
     },&mut rng).unwrap(),&route,&mut rng);
     let request=run(requester.enqueue_checked_connection(&prepared,SessionKeys {messaging:messaging.clone(),route},
         &checked_offer,100,&mut rng)).unwrap();
-    let delivery=run(requester.next_delivery(100,&mut rng)).unwrap().unwrap();
+    let delivery=run(b::outbox::reverse_requester::reserve_initial_connection(&mut requester,&request,&prepared,&requester_live,&mut rng)).unwrap();
     assert_eq!(delivery.bytes,prepared.as_bytes());
     let checked_request=maker.receive_owned_request(prepared.as_bytes(),&maker_live).unwrap();
     let ack=run(maker.enqueue_reverse_owned_ack(&offer,&checked_request,&approval,&maker_live,&mut rng)).unwrap();
@@ -241,3 +241,53 @@ impl Live {
 
 
 pub(in crate::basicswap) fn actual_reverse_offer_for_import()->Vec<u8> {peers().original_offer_wire}
+
+
+#[test]
+fn reverse_connect_delivery_is_durable_before_exact_ack_and_cannot_be_rearmed() {
+    // This uses the same reservation helper as the actual browser facade.
+    let (maker_store,maker_live,_,mut rng)=setup();let approval=reverse_approval();
+    let scope=approval.namespace([20;32]).unwrap();context_for(&maker_store,&maker_live,scope,approval.commitment());
+    let mut maker=run(Outbox::create_reverse_owned(maker_store,approval.protector(&[4;32],[20;32]).unwrap(),scope,approval.clone(),&maker_live,&mut rng)).unwrap();
+    let discovery=b::protocol_vault_async::owned_follower::public_discovery().unwrap();
+    let offer=run(maker.enqueue_reverse_owned_offer(&approval,&discovery.public_key(),&maker_live,&mut rng)).unwrap();
+    let received=b::receive(offer.bytes(),&discovery,100).unwrap();let checked_offer=b::messages::CheckedOffer::from_received(&received,100).unwrap();
+    for mode in ["success","wrong-request","write-uncertain","readback-failed","revoked","expired"] {
+        let (store,live,_,_)=setup();let scope=[71;32];context_for(&store,&live,scope,[72;32]);
+        let mut outbox=run(Outbox::create(store.clone(),[73;32].into(),scope,100,&mut rng)).unwrap();
+        let messaging=SecretKey::from_slice(&[12;32]).unwrap();let route=SecretKey::from_slice(&[13;32]).unwrap();
+        let prepared=finish(b::prepare_request(&checked_offer.advertisement,&MessageContext {
+            sender:&messaging,recipient:&PublicKey::from_sec1_bytes(&checked_offer.advertisement.sender).unwrap(),event_signer:&route,
+            address_prefix:b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,sent:100,ttl_seconds:3600,
+        },&mut rng).unwrap(),&route,&mut rng);
+        let mut request=run(outbox.enqueue_checked_connection(&prepared,SessionKeys{messaging:messaging.clone(),route},&checked_offer,100,&mut rng)).unwrap();
+        // A real checked ACK must still refuse when the connect has never been reserved for delivery.
+        let received_request=b::receive(prepared.as_bytes(),&key(&maker.owned().unwrap().offer.as_ref().unwrap().messaging).unwrap(),100).unwrap();
+        let checked_request=b::outbox::checked_mainnet_connection(&received_request,100).unwrap();
+        let maker_key=key(&maker.owned().unwrap().offer.as_ref().unwrap().messaging).unwrap();let ack_route=SecretKey::from_slice(&[14;32]).unwrap();
+        let ack=finish(b::prepare_ack(&checked_request.connection,&MessageContext{sender:&maker_key,recipient:&messaging.public_key(),event_signer:&ack_route,
+            address_prefix:b::outbox::MAINNET_MESSAGING_ADDRESS_PREFIX,sent:100,ttl_seconds:3600},&mut rng).unwrap(),&ack_route,&mut rng);
+        let received_ack=b::receive(ack.as_bytes(),&messaging,100).unwrap();let checked_ack=b::outbox::checked_mainnet_connection(&received_ack,100).unwrap();
+        let before=store.0.borrow().bytes.clone();assert!(run(outbox.accept_ack(&request.event_id,&checked_ack.connection,100,&mut rng)).is_err());assert_eq!(store.0.borrow().bytes,before);
+        let writes=store.0.borrow().writes;let loads=store.0.borrow().loads;
+        match mode {
+            "wrong-request"=>request.event_id[0]^=1,
+            "write-uncertain"=>store.0.borrow_mut().fault=Some((true,writes+1,1)),
+            "readback-failed"=>store.0.borrow_mut().fault=Some((false,loads+1,0)),
+            "revoked"=>store.0.borrow_mut().revoke=Some((false,loads+1,1)),
+            "expired"=>store.0.borrow_mut().advance=Some(((false,loads+1,1),prepared.valid_until())),
+            _=>{},
+        }
+        let result=run(b::outbox::reverse_requester::reserve_initial_connection(&mut outbox,&request,&prepared,&live,&mut rng));
+        if mode=="success" {
+            let delivery=result.unwrap();assert_eq!(delivery.event_id,*prepared.event_id());assert_eq!(delivery.bytes,prepared.as_bytes());assert_eq!(delivery.deadline,prepared.valid_until());
+            let retained=store.0.borrow().bytes.clone().unwrap();let decoded=b::outbox::decode(&retained,&[73;32],&scope).unwrap();
+            assert_eq!(decoded.entries[0].attempts,1);assert_eq!(decoded.entries[0].event.as_bytes(),delivery.bytes);
+            assert!(run(b::outbox::reverse_requester::reserve_initial_connection(&mut outbox,&request,&prepared,&live,&mut rng)).is_err());assert_eq!(store.0.borrow().bytes.as_ref(),Some(&retained));
+            run(outbox.accept_ack(&request.event_id,&checked_ack.connection,100,&mut rng)).unwrap();assert_eq!(outbox.status(&request.event_id).unwrap().attempts,1);
+        }else{
+            assert!(result.is_err(),"{mode}");
+            let retained=store.0.borrow().bytes.clone();assert!(run(b::outbox::reverse_requester::reserve_initial_connection(&mut outbox,&request,&prepared,&live,&mut rng)).is_err());assert_eq!(store.0.borrow().bytes,retained);
+        }
+    }
+}

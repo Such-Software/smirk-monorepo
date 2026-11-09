@@ -11,6 +11,35 @@ use crate::basicswap::{
 };
 use std::{pin::Pin, rc::Rc, task::{Context, Poll}};
 
+/// A connect frame becomes publishable only after its one initial delivery is
+/// durably reserved and the exact ciphertext is read back. ACK acceptance keeps
+/// its independent nonzero-attempt check.
+pub(in crate::basicswap) async fn reserve_initial_connection<S:CheckpointStore,C:OwnerContext>(
+    outbox:&mut Outbox<S>,request:&CommittedConnection,prepared:&PreparedEnvelope,
+    context:&C,rng:&mut impl CryptoRngCore,
+)->Result<Delivery> {
+    let before=context.observe()?;
+    let entry=outbox.entry(&request.event_id)?;
+    if !before.active || before.generation==0 || before.scope!=request.scope || outbox.scope!=request.scope
+        || entry.attempts!=0 || entry.peer_key.is_some() || entry.event.as_bytes()!=prepared.as_bytes()
+        || request.event_id!=*prepared.event_id() || before.now>=prepared.valid_until() {
+        return Err(Error("reverse connection delivery admission differs"));
+    }
+    let delivery=outbox.next_delivery(before.now,rng).await?
+        .ok_or(Error("reverse connection delivery reservation missing"))?;
+    if delivery.event_id!=request.event_id || delivery.bytes!=prepared.as_bytes()
+        || delivery.deadline!=prepared.valid_until() {
+        return Err(Error("reverse connection delivery readback differs"));
+    }
+    outbox.verify_protocol_checkpoint().await?;
+    let after=context.observe()?;
+    if !after.active || after.scope!=before.scope || after.approval!=before.approval
+        || after.generation!=before.generation || after.now<before.now || after.now>=delivery.deadline {
+        return Err(Error("reverse connection delivery owner changed"));
+    }
+    Ok(delivery)
+}
+
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReverseIntentRecord {
