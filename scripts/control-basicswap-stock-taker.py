@@ -55,7 +55,7 @@ _HISTORY = None
 _MV3_MODULE = None
 _PUBLIC_RETIREMENT = None
 _PUBLIC_HISTORY = None
-PUBLIC_HISTORY_SHA = 'a6d4bccadc1c4bda4571d775908c73f4c554ee8f24342d3b5d4fd4335e5eca1b'
+PUBLIC_HISTORY_SHA = '35592237b7e7984eb22d30d76e25e83bd1e99a16774d4038d0a252bac9df041f'
 _PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.

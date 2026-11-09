@@ -39,8 +39,18 @@ export function installOrdinaryReverseRelay(server,events){
  }catch{socket.close();}});});return ws;
 }
 function sandboxFacts(){const value={};for(const[label,key]of [['Layer 1 Sandbox','namespace'],['Seccomp-BPF sandbox','seccomp']]){const rows=Array.from(document.querySelectorAll('tr')).filter(row=>row.cells[0]?.textContent?.trim().toLowerCase()===label.toLowerCase());value[key]=rows.length===1&&(key==='namespace'?rows[0].cells[1]?.textContent?.trim()==='Namespace':rows[0].cells[1]?.textContent?.trim().toLowerCase()==='yes');}return value;}
+/** Report the source projections actually used by the selected fundless workload. */
+export function ordinarySessionInstrumentation(forwardMaker){
+ assert.equal(typeof forwardMaker,'boolean');return Object.freeze({productInstrumentation:forwardMaker,nativeProductInstrumentation:false,shippingActivation:false,
+  forwardMakerAdditionalProjections:Object.freeze(forwardMaker?['ordinary leader policy rows','ordinary leader fixed-loopback origin','Core leader fixed-loopback origin']:[])});
+}
+/** This switch selects a fixed fundless UI workload, never an admission or source override. */
+export function admitOrdinarySessionUi(args,env=process.env){
+ const forwardMaker=args[0]==='--forward-maker-ui',options=admitReverse(forwardMaker?args.slice(1):args,env);
+ return Object.freeze({forwardMaker,options});
+}
 export async function main(args=process.argv.slice(2),env=process.env){
- const options=admitReverse(args,env);assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=normal'],{cwd:ROOT,encoding:'utf8'}).trim(),'','Actual execution requires frozen source');assert.equal(process.platform,'linux','Admitted namespace sandbox required');
+ const {forwardMaker,options}=admitOrdinarySessionUi(args,env);assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=normal'],{cwd:ROOT,encoding:'utf8'}).trim(),'','Actual execution requires frozen source');assert.equal(process.platform,'linux','Admitted namespace sandbox required');
  const {chromium}=require('@playwright/test'),executable=chromium.executablePath();
  assert.ok(executable.endsWith('/chromium-1228/chrome-linux64/chrome'));assert.equal(hash(await readFile(executable)),'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801');
  await mkdir(options.out,{mode:0o700});const report=(name,value)=>writeFile(join(options.out,name),JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600});
@@ -73,8 +83,17 @@ export async function main(args=process.argv.slice(2),env=process.env){
  const action=async(page,name,...args)=>{stage=name;console.log(JSON.stringify({schema:1,state:'ordinary-reverse-checkpoint',phase:name}));await page.bringToFront();try{return await bounded(driver[name](page,...args),'fixed public UI stage',360000);}catch(error){if(primaryStage===null){primaryStage=driver.checkpoint();let ui=null,fixture=null;try{ui=await bounded(driver.failure(page,error),'fixed Session failure observation',2000);}catch{}try{const value=await bounded(page.evaluate(()=>globalThis.reverseFixture.failure()),'fixed fixture failure observation',2000);const phase=value&&Object.getOwnPropertyDescriptor(value,'phase')?.value,cause=value&&Object.getOwnPropertyDescriptor(value,'cause')?.value;fixture={phase:['uninitialized','initializing','ready','cold-ready','closing','closed'].includes(phase)?phase:'unknown',cause:prepared.failureVocabulary.includes(cause)?cause:'unknown'};}catch{}failure={ui,fixture};}throw error;}};
  let result,primary=false;
  try{
-  prepared=await prepareOrdinaryReverseSession(options,origin);driver=createOrdinaryReverseSessionDriver({raw,relay,association:prepared.profile});await report('source-artifacts.json',{schema:1,clientSourceCommit40:prepared.client,nativeSourceCommit40:prepared.native.metadata.buildSourceCommit,fixtureReviewSha256:prepared.fixtureReviewSha256,closure:prepared.closure,projections:prepared.projections,productInstrumentation:false,financialAuthority:false});
-  result=await withProfile(engine,async makerContext=>withProfile(engine,async(requesterContext,restart)=>{
+  prepared=await prepareOrdinaryReverseSession(options,origin,forwardMaker);driver=createOrdinaryReverseSessionDriver({raw,relay,association:prepared.profile});await report('source-artifacts.json',{schema:1,clientSourceCommit40:prepared.client,nativeSourceCommit40:prepared.native.metadata.buildSourceCommit,fixtureReviewSha256:prepared.fixtureReviewSha256,forwardMakerPolicyReviewSha256:prepared.forwardMakerPolicyReviewSha256,closure:prepared.closure,projections:prepared.projections,...ordinarySessionInstrumentation(forwardMaker),financialAuthority:false});
+  result=forwardMaker?await withProfile(engine,async context=>{
+   const maker=await open(context,'maker'),password=randomBytes(32).toString('hex'),epoch=Math.floor(Date.now()/1000);let needsClose=false;
+   try{needsClose=true;await action(maker,'initialize','forward-maker',password,epoch);await action(maker,'forwardMakerOffer');
+    const count=events.length,apiBefore=apiRequests,value=await action(maker,'forwardMakerStockFacts');
+    assert.equal(events.length,count,'Read-only maker facts published a frame');assert.equal(apiRequests,apiBefore,'Read-only maker facts made a backend request');
+    assert.ok(events.some(text=>JSON.parse(text).id===value.offer.eventId32),'Native offer was not observed by the signed relay');
+    await action(maker,'close');needsClose=false;assert.equal(financialPosts,0);assert.equal(blocked,0);assert.equal(httpFailed,false);
+    return {actualMakerSession:true,renderedShowCopy:true,ordinaryStockFactsValidated:true,signedRelayOfferObserved:true,financialPosts:0,limitations:['Test-owned route callback wiring is not the complete shipping popup.','Stock profile and controller are synthetic; the actual parent validator is exercised without a BasicSwap process or stock acknowledgement.','No packaged application or live settlement is qualified.']};
+   }catch(error){primaryStage??=stage;throw error;}finally{if(needsClose)try{await raw(maker,'closeRole');}catch{cleanupFailures++;}}
+  }):await withProfile(engine,async makerContext=>withProfile(engine,async(requesterContext,restart)=>{
    const maker=await open(makerContext,'maker');let requester=await open(requesterContext,'requester');const makerPassword=randomBytes(32).toString('hex'),requesterPassword=randomBytes(32).toString('hex'),epoch=Math.floor(Date.now()/1000);let makerNeedsClose=false,requesterNeedsClose=false;
    try{
     makerNeedsClose=true;await action(maker,'initialize','maker',makerPassword,epoch);requesterNeedsClose=true;await action(requester,'initialize','requester',requesterPassword,epoch);
@@ -98,7 +117,7 @@ export async function main(args=process.argv.slice(2),env=process.env){
   server.closeAllConnections();try{await bounded(new Promise((yes,no)=>server.close(error=>error?no(error):yes())),'server retirement',5000);await bounded(Promise.allSettled([...jobs]),'request retirement',5000);}catch{cleanupFailures++;}
   process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);
  }
- await report('result.json',{schema:1,ok:!primary&&!cleanupFailures,stage:primaryStage??stage,failure,result,financialPosts,watchPosts,ltcReads,blocked,blockedCategories,httpFailed,cleanupFailures,browserContextsRetired:contexts.size===0&&launches.size===0,productInstrumentation:false,syntheticInputs:true,settlementQualified:false,productionActivated:false});
- if(primary||cleanupFailures)throw Error('Ordinary reverse Session qualification refused');return result;
+ await report('result.json',{schema:1,mode:forwardMaker?'forward-maker-ui':'reverse-ui',ok:!primary&&!cleanupFailures,stage:primaryStage??stage,failure,result,financialPosts,watchPosts,ltcReads,blocked,blockedCategories,httpFailed,cleanupFailures,browserContextsRetired:contexts.size===0&&launches.size===0,...ordinarySessionInstrumentation(forwardMaker),sourceProjectionNames:prepared?.projections.map(row=>row.name)??[],syntheticInputs:true,settlementQualified:false,productionActivated:false});
+ if(primary||cleanupFailures)throw Error('Ordinary Session qualification refused');return result;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))main().then(()=>console.log(JSON.stringify({schema:1,state:'complete',financialAuthority:false})),()=>{console.error(JSON.stringify({schema:1,state:'refused',cause:'ordinary-reverse-qualification',financialAuthority:false}));process.exitCode=1;});

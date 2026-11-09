@@ -1,17 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkOrdinaryStockFacts,checkForwardClaimStockComparison,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
+import {checkOrdinaryStockFacts,checkForwardClaimStockComparison,readRenderedOrdinaryStockFacts,copyRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
 import {ORDINARY_CURRENT_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
 import {execFileSync} from 'node:child_process';
 const profile=ordinarySessionProfile(),client=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const h=n=>String(n).repeat(64),id=n=>String(n).repeat(56),sender='0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
-function facts(role,profile=ordinarySessionProfile()){const reverse=role!=='forward-requester-follower',maker=role!=='reverse-maker-follower';return {schema:1,kind:'native-ordinary-stock-case',role,direction:reverse?'WowForLtc':'LtcForWow',phase:maker?'awaiting-accept':'awaiting-connect',offer:{schema:1,kind:'offer',digest32:h(1),eventId32:h(2),offerId28:id(3),sender33:sender,route32:h(4),validUntil:'4102444800',proposal:{protocol_version:'7',coin_from:reverse?'9':'3',coin_to:reverse?'3':'9',amount_from:reverse?'300':'200',amount_to:reverse?'200':'300',min_bid_amount:reverse?'300':'200',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'7',fee_to:'8',message_nets:'nostr'}},economicAmounts:{ltcAtoms:'200',wowAtoms:'300'},submittedBid:maker?{id28:id(5),eventId32:h(6),frameDigest32:h(7)}:null,acceptedBid:null,walletFingerprint:h(8),backendIdentity32:h(9),relayUrls:['ws://127.0.0.1:1234/relay'],source:{sourceCommit40:profile.source,nativeInputsDigest32:profile.inputs,productWasmDigest32:profile.pins.productWasm,productGlueDigest32:profile.pins.productJavaScript,walletWasmDigest32:profile.pins.walletWasm,algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'},clientSourceCommit40:client,financialAuthority:false,stockReceiptVerified:false};}
-for(const role of ['forward-requester-follower','reverse-requester-leader','reverse-maker-follower'])test(`parent validator accepts bounded genuine-shape ${role} and rejects mutations`,()=>{
+function facts(role,profile=ordinarySessionProfile()){const reverse=role==='reverse-requester-leader'||role==='reverse-maker-follower',maker=role==='forward-requester-follower'||role==='reverse-requester-leader';return {schema:1,kind:'native-ordinary-stock-case',role,direction:reverse?'WowForLtc':'LtcForWow',phase:maker?'awaiting-accept':'awaiting-connect',offer:{schema:1,kind:'offer',digest32:h(1),eventId32:h(2),offerId28:id(3),sender33:sender,route32:h(4),validUntil:'4102444800',proposal:{protocol_version:'7',coin_from:reverse?'9':'3',coin_to:reverse?'3':'9',amount_from:reverse?'300':'200',amount_to:reverse?'200':'300',min_bid_amount:reverse?'300':'200',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'7',fee_to:'8',message_nets:'nostr'}},economicAmounts:{ltcAtoms:'200',wowAtoms:'300'},submittedBid:maker?{id28:id(5),eventId32:h(6),frameDigest32:h(7)}:null,acceptedBid:null,walletFingerprint:h(8),backendIdentity32:h(9),relayUrls:['ws://127.0.0.1:1234/relay'],source:{sourceCommit40:profile.source,nativeInputsDigest32:profile.inputs,productWasmDigest32:profile.pins.productWasm,productGlueDigest32:profile.pins.productJavaScript,walletWasmDigest32:profile.pins.walletWasm,algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'},clientSourceCommit40:client,financialAuthority:false,stockReceiptVerified:false};}
+for(const role of ['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'])test(`parent validator accepts bounded genuine-shape ${role} and rejects mutations`,()=>{
  const value=facts(role),before=structuredClone(value),result=checkOrdinaryStockFacts(value,role,2000);assert.equal(result.parentComparisonPassed,true);assert.equal(result.mutationsRefused,true);assert.equal(result.syntheticProfile,true);assert.equal(result.financialAuthority,false);assert.deepEqual(value,before);
 });
 test('facts are bound to the same fixed association selected by the owning fixture',()=>{
- for(const role of ['forward-requester-follower','reverse-requester-leader','reverse-maker-follower']){
+ for(const role of ['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower']){
   const current=facts(role,ORDINARY_CURRENT_SESSION_PROFILE),old=facts(role);
   assert.equal(checkOrdinaryStockFacts(current,role,2000,ORDINARY_CURRENT_SESSION_PROFILE).parentComparisonPassed,true);
   assert.throws(()=>checkOrdinaryStockFacts(current,role,2000,profile));
@@ -35,6 +35,17 @@ test('rendered reader opens details, uses the explicit show gesture and parses o
  assert.deepEqual(await readRenderedOrdinaryStockFacts(page),value);const expanded=calls.indexOf('expand'),shown=calls.indexOf('show'),read=calls.indexOf('read');
  assert.ok(expanded>=0&&shown>expanded&&read>shown,'The explicit expand and show gestures must precede the bounded read');
  text='x'.repeat(65537);await assert.rejects(readRenderedOrdinaryStockFacts(page));
+});
+
+test('rendered maker details use explicit show and copy gestures and exact clipboard bytes',async()=>{
+ const calls=[],value=facts('forward-maker-leader'),text=JSON.stringify(value);
+ const page={url:()=> 'http://127.0.0.1:3456/maker/',context:()=>({async grantPermissions(permissions,scope){assert.deepEqual(permissions,['clipboard-read','clipboard-write']);assert.equal(scope.origin,'http://127.0.0.1:3456');}}),evaluate:async()=>{calls.push('clipboard-read');return text;},getByText(label){assert.equal(label,'Public swap details copied.');return {async waitFor(){}};},getByTestId(id){
+  if(id==='native-ordinary-public-details')return {async waitFor(){},locator(){return {async click(){calls.push('expand');}};}};
+  if(id==='native-ordinary-public-show')return {async waitFor(){},async isEnabled(){return true;},async click(){calls.push('show');}};
+  if(id==='native-ordinary-public-json')return {async waitFor(){},async inputValue(){calls.push('read');return text;}};
+  if(id==='native-ordinary-public-copy')return {async waitFor(){},async isEnabled(){return true;},async click(){calls.push('copy');}};throw Error('Unexpected control');}};
+ assert.deepEqual(await copyRenderedOrdinaryStockFacts(page),value);
+ for(const [a,b] of [['expand','show'],['show','read'],['read','copy'],['copy','clipboard-read']])assert.ok(calls.indexOf(a)>=0&&calls.indexOf(a)<calls.indexOf(b));
 });
 
 test('rendered follower claim reader uses explicit show and copy gestures with matching clipboard bytes',async()=>{

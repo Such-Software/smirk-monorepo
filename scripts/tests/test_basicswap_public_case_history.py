@@ -390,19 +390,69 @@ class PublicHistoryTests(unittest.TestCase):
                     patch.object(m, 'owner', side_effect=AssertionError('references opened')):
                 with self.assertRaises(m.Refusal): m.load_for_successor(requested)
 
-    def test_planning_bound_counts_both_ltc_leaders_and_wow_follower_without_future_credit(self):
-        cases = [dict(zip(('direction', 'stock_side', 'stock_role', 'native_role'), role)) |
-                 {'network': 'mainnet', 'protocol': 7, 'ltc_atoms': '1000', 'wow_atoms': '2000',
-                  'ltc_fee_reserve_atoms': '10', 'wow_fee_reserve_atoms': '20'} for role in m.CELLS]
-        original = copy.deepcopy(cases); result = m.conservative_topology_needs(cases)
-        self.assertEqual(result['initial_ltc_atoms'], str(sum(10 + (1000 if c['stock_role'] == 'Leader' else 0) for c in cases)))
-        self.assertEqual(result['initial_wow_atoms'], str(sum(2020 for c in cases if c['stock_role'] == 'Follower')))
-        self.assertEqual(result['potential_gross_ltc_inflow_atoms'], str(sum(int(c['ltc_atoms']) for c in cases if c['stock_role']=='Follower')))
-        self.assertEqual(result['potential_gross_wow_inflow_atoms'], str(sum(int(c['wow_atoms']) for c in cases if c['stock_role']=='Leader')))
-        self.assertFalse(result['future_receipts_counted']); self.assertFalse(result['maturity_verified'])
-        self.assertFalse(result['budget_verified']); self.assertEqual(cases, original)
-        for changed in (cases[:-1], [cases[0]] * len(cases)):
-            with self.assertRaises(m.Refusal): m.conservative_topology_needs(changed)
+    def test_three_prior_roles_bind_exact_rows_before_forward_maker_take(self):
+        bodies = [fixture(False)[0], fixture(True)[0], fixture(False)[0]]
+        roles = [('LtcForWow','Maker','Leader','Follower'), ('WowForLtc','Taker','Leader','Follower'),
+                 ('WowForLtc','Maker','Follower','Leader')]
+        combined, _ = fixture()
+        combined['prior'] = []
+        combined['rows'] = {name: [] for name in COLUMNS}
+        for index, (source, role) in enumerate(zip(bodies, roles)):
+            old = source['prior'][0]
+            old.update(dict(zip(('direction','stock_side','stock_role','native_role'), role)))
+            old['case_id'], old['review_id'] = str(index+1)*64, str(index+4)*64
+            old['offer_id'], old['bid_id'] = '123'[index]*56, '456'[index]*56
+            for name in ('ltc_lock','ltc_redeem','wow_lock','wow_claim'):
+                old['transactions'][name] = hashlib.sha256((str(index)+name).encode()).hexdigest()
+            rows = {name: [] for name in COLUMNS}
+            rows['offers'] = [row('offers', offer_id=old['offer_id'])]
+            rows['xmr_offers'] = [row('xmr_offers', offer_id=old['offer_id'])]
+            rows['sentoffers'] = [row('sentoffers', offer_id=old['offer_id'])] if role[1]=='Maker' else []
+            rows['bids'] = [row('bids', bid_id=old['bid_id'], offer_id=old['offer_id'], state=8, in_progress=0,
+                                amount=1000, amount_to=2000, was_sent=int(role[1]=='Taker'), was_received=int(role[1]=='Maker'))]
+            rows['xmr_swaps'] = [row('xmr_swaps', bid_id=old['bid_id'])]
+            rows['transactions'] = [row('transactions', bid_id=old['bid_id'], tx_type=7, txid=old['transactions']['ltc_lock'], vout=0, spend_txid=old['transactions']['ltc_redeem'])]
+            combined['prior'].append(old)
+            for name in COLUMNS: combined['rows'][name].extend(rows[name])
+        case = current_case(combined, ('LtcForWow','Taker','Follower','Leader'))
+        checked = m.validate_candidate(combined, COLUMNS, 150)
+        for stage in ('new_offer', 'new_sent_bid'):
+            rows, summary, offer, bid = current_rows(combined, case, stage)
+            result = m.assert_stage(checked, rows, summary, case, stage, offer, bid, now=150)
+            self.assertTrue(result['baseline_preserved'])
+            self.assertFalse(result['financial_authority'])
+            bad = copy.deepcopy(rows); bad['bids'][0]['state'] = 7
+            with self.assertRaises(m.Refusal): m.assert_stage(checked, bad, summary, case, stage, offer, bid, now=150)
+            bad = copy.deepcopy(rows); bad['transactions'].append(row('transactions', bid_id='1'*56))
+            with self.assertRaises(m.Refusal): m.assert_stage(checked, bad, summary, case, stage, offer, bid, now=150)
+        for mutation in (lambda value: value['prior'][2].update(offer_id=value['prior'][0]['offer_id']),
+                         lambda value: value['prior'][2]['transactions'].update(wow_lock=value['prior'][0]['transactions']['wow_lock']),
+                         lambda value: value['prior'].append(copy.deepcopy(value['prior'][0]))):
+            bad = copy.deepcopy(combined); mutation(bad)
+            with self.assertRaises(m.Refusal): m.validate_candidate(bad, COLUMNS, 150)
+
+    def test_planning_bound_admits_exact_topologies_without_future_credit(self):
+        for topology in (m.LEGACY_CELLS, m.CELLS):
+            with self.subTest(topology=sorted(topology)):
+                cases = [dict(zip(('direction', 'stock_side', 'stock_role', 'native_role'), role)) |
+                         {'network': 'mainnet', 'protocol': 7, 'ltc_atoms': '1000', 'wow_atoms': '2000',
+                          'ltc_fee_reserve_atoms': '10', 'wow_fee_reserve_atoms': '20'} for role in topology]
+                original = copy.deepcopy(cases); result = m.conservative_topology_needs(cases)
+                self.assertEqual(result['initial_ltc_atoms'], str(sum(10 + (1000 if c['stock_role'] == 'Leader' else 0) for c in cases)))
+                self.assertEqual(result['initial_wow_atoms'], str(sum(2020 for c in cases if c['stock_role'] == 'Follower')))
+                self.assertEqual(result['potential_gross_ltc_inflow_atoms'], str(sum(int(c['ltc_atoms']) for c in cases if c['stock_role']=='Follower')))
+                self.assertEqual(result['potential_gross_wow_inflow_atoms'], str(sum(int(c['wow_atoms']) for c in cases if c['stock_role']=='Leader')))
+                self.assertFalse(result['future_receipts_counted']); self.assertFalse(result['maturity_verified'])
+                self.assertFalse(result['budget_verified']); self.assertFalse(result['financial_authority'])
+                self.assertEqual(cases, original)
+                # Both admitted topologies require this legacy leader role, regardless of iteration order.
+                required = next(c for c in cases if (c['direction'], c['stock_side']) == ('LtcForWow', 'Maker'))
+                incomplete = [c for c in cases if c is not required]
+                duplicate = cases + [copy.deepcopy(cases[0])]
+                unsupported = copy.deepcopy(cases)
+                unsupported[0]['native_role'] = unsupported[0]['stock_role']
+                for changed in (incomplete, duplicate, unsupported):
+                    with self.assertRaises(m.Refusal): m.conservative_topology_needs(changed)
 
 
 if __name__ == '__main__': unittest.main()

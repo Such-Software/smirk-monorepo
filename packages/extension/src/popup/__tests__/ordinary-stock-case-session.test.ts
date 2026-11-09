@@ -9,34 +9,36 @@ const proposal=(reverse:boolean)=>Object.freeze({coin_from:reverse?'9':'3',coin_
 const offer=(reverse:boolean)=>Object.freeze({schema:1,kind:'offer',digest32:digest,eventId32:id,offerId28:offerId,sender33:'02'+'78'.repeat(32),route32:'9a'.repeat(32),validUntil:'4102444800',proposal:proposal(reverse)});
 const ownerView=(maker:boolean)=>Object.freeze({schema:1,origin:maker?'reverse-maker-follower-v1':'reverse-requester-leader-v1',direction:'wow-for-ltc',protocolRole:maker?'follower':'leader',economicAmounts:{ltcAtoms:'200',wowAtoms:'300'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300',amountTo:'200'},phase:'offered',validUntil:4102444800});
 const binding=Object.freeze({offerEventId32:id,peerAuthor32:null});
-function fixture(role:'forward'|'maker'|'requester'){
- let valid=true,sourceCurrent=true,offerRead:()=>Promise<any>=async()=>offer(true),sourceWait:()=>Promise<void>=async()=>{},revision=0;
+function fixture(role:'forward'|'maker'|'requester'|'forwardMaker'){
+ let valid=true,sourceCurrent=true,offerRead:()=>Promise<any>=async()=>offer(role!=='forwardMaker'),sourceWait:()=>Promise<void>=async()=>{},revision=0;
+ const makerView={phase:'awaiting-connect',busy:false,foregroundSuspended:false,offerEvent:id,deliveries:[{stage:'offer',eventId:id,outcome:'submitted'}]};
+ const forwardMaker={view:()=>({...makerView})};
  const forwardOwner={observe:()=>({phase:'initialized',offerDigest32:digest,session32:null,checkpointDigest32:null})};
  const forward={publicSubmittedBid:()=>null,view:()=>({phase:'selected',busy:false,foregroundSuspended:false}),captureOfferEvent:(d:string,e:string)=>{if(!valid||d!==digest||e!==id)throw Error('changed');return id;}};
  const reverseOwner={observe:()=>ownerView(role==='maker'),transportBinding:()=>binding};
  const reverseView=()=>({phase:'awaiting-connect',busy:false,foregroundSuspended:false,deliveries:[{stage:'offer',eventId:id,outcome:'submitted'}]});
  const reverse={view:reverseView,publicAcceptedIntent:()=>null,publicSubmittedIntent:()=>null,publicSubmittedOffer:()=>offerRead()};
- return {role,forwardOwner,forward,reverseOwner,reverse,valid:()=>valid,source:()=>sourceCurrent,revision:()=>revision,
-  revoke:()=>{valid=false;},revokeSource:()=>{sourceCurrent=false;},changeRevision:()=>{revision++;},setOfferRead:(fn:()=>Promise<any>)=>{offerRead=fn;},sourceWait:()=>sourceWait(),setSourceWait:(fn:()=>Promise<void>)=>{sourceWait=fn;}};
+ return {role,forwardOwner,forward,forwardMaker,makerView,reverseOwner,reverse,valid:()=>valid,source:()=>sourceCurrent,revision:()=>revision,
+  revoke:()=>{valid=false;},revokeSource:()=>{sourceCurrent=false;},changeRevision:()=>{revision++;},setOfferRead:(fn:()=>Promise<any>)=>{offerRead=fn;},readOffer:()=>offerRead(),sourceWait:()=>sourceWait(),setSourceWait:(fn:()=>Promise<void>)=>{sourceWait=fn;}};
 }
 async function model(f:ReturnType<typeof fixture>){
  const source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const cls=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(cls&&ts.isClassDeclaration(cls));
  const methods=['publicOrdinaryStockCase','#run'].map(name=>{const n=cls.members.find(x=>ts.isMethodDeclaration(x)&&x.name.getText(source)===name);assert(n);return n.getText(source);});
  const code=ts.transpileModule(`class ActualSession{
- #taker;#forwardTakerCapture;#reverseMaker;#reverseMakerOwner;#reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#reverseLeader;
+ #maker;#taker;#forwardTakerCapture;#reverseMaker;#reverseMakerOwner;#reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#reverseLeader;
  #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#relays=Object.freeze(['relay']);#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#jobs=new Set();
- constructor(){if(f.role==='forward'){this.#taker=f.forward;this.#forwardTakerCapture={digest32:digest,eventId32:id,offer:offer(false),owner:f.forwardOwner};}else if(f.role==='maker'){this.#reverseMaker=f.reverse;this.#reverseMakerOwner=f.reverseOwner;}else{this.#reverseRequester=f.reverse;this.#reverseRequesterOwner=f.reverseOwner;this.#reverseRequesterOffer=offer(true);}}
+ constructor(){if(f.role==='forwardMaker'){this.#maker=f.forwardMaker;}else if(f.role==='forward'){this.#taker=f.forward;this.#forwardTakerCapture={digest32:digest,eventId32:id,offer:offer(false),owner:f.forwardOwner};}else if(f.role==='maker'){this.#reverseMaker=f.reverse;this.#reverseMakerOwner=f.reverseOwner;}else{this.#reverseRequester=f.reverse;this.#reverseRequesterOwner=f.reverseOwner;this.#reverseRequesterOffer=offer(true);}}
  #check(){if(!f.valid())throw Error('closed');}#takerForeground(){this.#check();}#reverseCurrent(){return f.valid();}#emit(){return ++this.#revision;}#recordFailure(){}
- changeRevision(){this.#revision++;} ${methods.join('\n')}
+ changeRevision(){this.#revision++;} replaceMaker(){this.#maker={};} ${methods.join('\n')}
  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const policy=()=>({source:{nativeInputsDigest32:id,productWasmDigest32:id,productGlueDigest32:id,walletWasmDigest32:id}});
- const clsModel=new Function('f','digest','id','offer','ordinaryPublicNativeSource','readNativeSwapSourcePolicy','settlementBackendIdentity','NativeSwapSessionRefusal','refuse','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport','ORDINARY_LEADER_BUILD_SURFACE',code+';return ActualSession;')(
+ const clsModel=new Function('f','digest','id','offer','ordinaryPublicNativeSource','readNativeSwapSourcePolicy','settlementBackendIdentity','NativeSwapSessionRefusal','refuse','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport','ORDINARY_LEADER_BUILD_SURFACE','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','exportOrdinaryMakerPublicOffer',code+';return ActualSession;')(
  f,digest,id,offer,async()=>{await f.sourceWait();return {source:Object.freeze({sourceCommit40:'ab'.repeat(20),...policy().source}),clientSourceCommit40:'cd'.repeat(20),assertCurrent(){if(!f.source())throw Error('source');}};},
- ()=>({takerAuthoring:'available'}),()=>id,Error,()=>{throw Error('refused');},policy,policy,policy,policy,policy,policy,'browser');
+ ()=>({takerAuthoring:'available',makerAuthoring:'available'}),()=>id,Error,()=>{throw Error('refused');},policy,policy,policy,policy,policy,policy,'browser',policy,policy,async(maker:unknown)=>{assert.equal(maker,f.forwardMaker);const value=await f.readOffer();return {offer:value,assertCurrent(){if(!f.valid())throw Error('owner');}};});
  return new clsModel();
 }
-for(const [role,expected] of [['forward','forward-requester-follower'],['maker','reverse-maker-follower'],['requester','reverse-requester-leader']] as const){
+for(const [role,expected] of [['forward','forward-requester-follower'],['forwardMaker','forward-maker-leader'],['maker','reverse-maker-follower'],['requester','reverse-requester-leader']] as const){
  test(`actual Session public facts retain ${role} ownership and chain amounts`,async()=>{
   const f=fixture(role),s=await model(f),value=await s.publicOrdinaryStockCase();assert.equal(value.role,expected);assert.equal(value.offer.eventId32,id);assert.equal(value.offer.offerId28,offerId);
   assert.deepEqual(value.economicAmounts,{ltcAtoms:'200',wowAtoms:'300'});assert.equal(value.financialAuthority,false);assert.equal(value.stockReceiptVerified,false);assert(Object.isFrozen(value));
@@ -53,6 +55,28 @@ test('actual Session facts reject an owner or revision changed during the retain
  const f=fixture('maker'),s=await model(f);let finish!:(v:any)=>void;f.setOfferRead(()=>new Promise(r=>{finish=r;}));const pending=s.publicOrdinaryStockCase();
  await new Promise(r=>setImmediate(r));f.revoke();finish(offer(true));await assert.rejects(pending);
  const g=fixture('maker'),t=await model(g);g.setOfferRead(()=>new Promise(r=>{finish=r;}));const stale=t.publicOrdinaryStockCase();await new Promise(r=>setImmediate(r));t.changeRevision();finish(offer(true));await assert.rejects(stale);
+});
+
+test('actual forward maker Session refuses unknown delivery, owner mutation and stale revision',async()=>{
+ for(const change of ['unknown','event','phase','busy','suspended'] as const){
+  const f=fixture('forwardMaker'),s=await model(f);
+  if(change==='unknown')f.makerView.deliveries[0]!.outcome='unknown';
+  else if(change==='event')f.makerView.offerEvent='cd'.repeat(32);
+  else if(change==='phase')f.makerView.phase='awaiting-bid';
+  else if(change==='busy')f.makerView.busy=true;
+  else f.makerView.foregroundSuspended=true;
+  await assert.rejects(s.publicOrdinaryStockCase());
+ }
+ const f=fixture('forwardMaker'),s=await model(f);let finish!:()=>void;
+ f.setSourceWait(()=>new Promise<void>(resolve=>{finish=resolve;}));const pending=s.publicOrdinaryStockCase();
+ await new Promise(resolve=>setImmediate(resolve));f.makerView.offerEvent='cd'.repeat(32);finish();await assert.rejects(pending);
+ const changed=fixture('forwardMaker'),v=await model(changed);changed.setSourceWait(()=>new Promise<void>(resolve=>{finish=resolve;}));const foreign=v.publicOrdinaryStockCase();
+ await new Promise(resolve=>setImmediate(resolve));v.replaceMaker();finish();await assert.rejects(foreign);
+ const g=fixture('forwardMaker'),t=await model(g);g.setSourceWait(()=>new Promise<void>(resolve=>{finish=resolve;}));const stale=t.publicOrdinaryStockCase();
+ await new Promise(resolve=>setImmediate(resolve));t.changeRevision();finish();await assert.rejects(stale);
+ const h=fixture('forwardMaker'),u=await model(h);h.revokeSource();await assert.rejects(u.publicOrdinaryStockCase());
+ await assert.rejects(u.publicOrdinaryStockCase.call({}));
+ let touched=false;const arg=new Proxy({}, {get(){touched=true;throw Error('getter');}});await assert.rejects(u.publicOrdinaryStockCase(arg));assert.equal(touched,false);
 });
 
 test('actual submitted reverse offer reader rejects unknown, expired and changed cached frames',async()=>{
