@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,publicDiscoveryRecipient} from './basicswap-native-reverse-wallet.mjs';
+import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
 const read=path=>readFile(new URL(path,root),'utf8');
 function declarations(source){const ast=ts.createSourceFile('policy.ts',source,ts.ScriptTarget.Latest,true),rows=new Map();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer)rows.set(node.name.text,node.initializer.getText(ast));ts.forEachChild(node,visit)};visit(ast);return rows;}
@@ -56,4 +56,16 @@ test('requester recovery diagnostic phases distinguish inspection, V5 preparatio
  const owner=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='requesterPrepare');assert.ok(owner);
  const text=owner.getText(ast),steps=['requester-inspect-msg3','inspectLeaderRecovery(','requester-prepare-v5','prepareLeaderRecovery(','requester-list-recovery','listNativeRecoveryLocators('];
  let previous=-1;for(const step of steps){const next=text.indexOf(step);assert.ok(next>previous,'Recovery failure phase order changed');previous=next;}
+});
+
+test('nested refusal diagnostics expose only fixed source-owned data properties',async()=>{
+ const source=await read('packages/extension/src/popup/protocol-owner.tsx'),allowed=new Set(ownerFailureCauses(source)),storage=new Set([...ownerStorageCauses(source),...ownerFollowerNativeCauses(source)]);assert.ok(storage.has('leader admission differs'));assert.ok(storage.has('catalog identity'));assert.ok(storage.has('reverse connection delivery owner changed'));assert.ok(!storage.has('other identity'));
+ assert.deepEqual(boundedReverseFailure({cause:'storage',storage:{cause:'leader admission differs'}},allowed,storage,'requester-prepare-v5'),{phase:'requester-prepare-v5',cause:'storage',storageCause:'leader admission differs'});
+ assert.equal(boundedReverseFailure({cause:'storage',storage:{cause:'untrusted'}},allowed,storage,'fixed').storageCause,null);
+ assert.equal(boundedReverseFailure({cause:'storage',storage:{cause:'catalog identity'}},allowed,storage,'fixed').storageCause,'catalog identity');assert.equal(boundedReverseFailure({cause:'storage',storage:{cause:'other identity'}},allowed,storage,'fixed').storageCause,null);
+ assert.equal(boundedReverseFailure({cause:'storage',storage:{cause:'reverse connection delivery owner changed'}},allowed,storage,'fixed').storageCause,'reverse connection delivery owner changed');
+ assert.equal(boundedReverseFailure({cause:'storage',get storage(){throw Error('accessor invoked')}},allowed,storage,'fixed').storageCause,null);
+ assert.equal(boundedReverseFailure({cause:'storage',storage:{get cause(){throw Error('accessor invoked')}}},allowed,storage,'fixed').storageCause,null);
+ assert.throws(()=>ownerStorageCauses(source.replace('const causes=new Set([','const causes=other([')));
+ assert.throws(()=>ownerStorageCauses(source.replace('causes.add(`catalog ${cause}`)','causes.add(`other ${cause}`)')));
 });
