@@ -1,5 +1,6 @@
 /** Retained-profile browser lifetime. No profile creation, password, keys or budget. */
-import { spawn } from 'node:child_process';
+import { spawn,execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
@@ -48,10 +49,36 @@ async function executableDigest(path) {
 export async function observedFundingBrowserExecutable(chromium) {
  const path=await realpath(chromium.executablePath());return Object.freeze({path,sha256:await executableDigest(path)});
 }
-export async function withRetainedFundingBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,signal,workTimeoutMs=30000},work,observeRetirement) {
+/** Read only public process metadata of the browser this owner just spawned. */
+export async function fundingBrowserProcessIdentity(pid) {
+ need(Number.isSafeInteger(pid)&&pid>1,'funding_browser_process_identity');
+ if(process.platform==='linux'){
+  const file=await open('/proc/'+pid+'/stat',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   const info=await file.stat(),bytes=Buffer.alloc(8193),row=await file.read(bytes,0,bytes.length,0);
+   need(info.uid===process.getuid()&&row.bytesRead>0&&row.bytesRead<bytes.length,'funding_browser_process_metadata');
+   const raw=bytes.subarray(0,row.bytesRead).toString('utf8'),end=raw.lastIndexOf(')'),parts=raw.slice(end+2).trim().split(/\s+/);
+   need(raw.startsWith(String(pid)+' (')&&end>0&&parts.length>19&&!['Z','X'].includes(parts[0])
+    &&Number(parts[1])===process.pid&&Number(parts[2])===pid&&Number(parts[3])===pid&&/^[1-9][0-9]*$/.test(parts[19]),'funding_browser_process_metadata');
+   return Object.freeze({uid:info.uid,startKind:'linux-proc-start-ticks',start:parts[19]});
+  }finally{await file.close();}
+ }
+ need(process.platform==='darwin','funding_browser_platform');
+ const {stdout}=await promisify(execFile)('/bin/ps',['-p',String(pid),'-o','uid=,ppid=,pgid=,lstart='],{encoding:'utf8',timeout:1000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C'}});
+ const match=/^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d\d:\d\d:\d\d \d{4})\s*$/.exec(stdout);
+ need(match&&Number(match[1])===process.getuid()&&Number(match[2])===process.pid&&Number(match[3])===pid,'funding_browser_process_metadata');
+ return Object.freeze({uid:Number(match[1]),startKind:'darwin-ps-lstart',start:match[4]});
+}
+/** Wait only for the already owned group; unknown or reappeared observations remain refusals. */
+export async function waitForFundingBrowserGroupAbsence(group,timeoutMs) {
+ const end=performance.now()+timeoutMs;
+ for(;;){const observed=group.observe();if(!observed.known||!observed.present||performance.now()>=end)return observed;await delay(Math.min(25,Math.max(1,end-performance.now())));}
+}
+export async function withRetainedFundingBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,observeProcess,signal,workTimeoutMs=30000},work,observeRetirement) {
  need(['linux','darwin'].includes(process.platform),'funding_browser_platform');
  need(typeof expectedExtensionId==='string'&&/^[a-p]{32}$/.test(expectedExtensionId),'funding_original_extension_id_required');
  need(typeof observeRetirement==='function','funding_browser_retirement_observer_required');
+ need(typeof observeProcess==='function','funding_browser_process_observer_required');
  need(typeof expectedExecutableSha256==='string'&&/^[0-9a-f]{64}$/.test(expectedExecutableSha256)&&/[1-9a-f]/.test(expectedExecutableSha256),'funding_browser_reviewed_executable_required');
  need(Number.isSafeInteger(workTimeoutMs)&&workTimeoutMs>=1000&&workTimeoutMs<=300000,'funding_browser_work_bound');
  for(const [key,value]of Object.entries(process.env))if(value && (key.startsWith('VITE_')||['NODE_OPTIONS','DEBUG','PWDEBUG','PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT'].includes(key)))throw Error('funding_browser_environment_override');
@@ -60,7 +87,7 @@ export async function withRetainedFundingBrowser({chromium,profile,extension,exp
  try{await lstat(join(profile,'SingletonLock'));throw Error('funding_original_profile_busy');}catch(error){if(error.code!=='ENOENT')throw error;}
  const executable=await realpath(chromium.executablePath()),sha256=await executableDigest(executable);
  need(sha256===expectedExecutableSha256,'funding_browser_executable_changed');
- const previous=await endpoint(profile);let child,browser,group,directTerminal=false,exitCode,exitSignal,closed,connect,workTask,workTerminal=false;
+ const previous=await endpoint(profile);let child,browser,group,processGroup=null,directTerminal=false,exitCode,exitSignal,closed,connect,workTask,workTerminal=false,processTask,processTerminal=false;
  let interrupted=false,primary,caught=false,value,retiring=false,stopReject;const signals=[];
  const stopped=new Promise((_,reject)=>{stopReject=reject;});void stopped.catch(()=>{});
  const cancel=(cause='funding_browser_owner_revoked')=>{interrupted=true;stopReject(Error(cause));};const onInt=()=>cancel(),onTerm=()=>cancel(),onAbort=()=>cancel();
@@ -73,7 +100,14 @@ export async function withRetainedFundingBrowser({chromium,profile,extension,exp
   try {child=spawn(executable,['--headless=new','--disable-breakpad','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-extensions-with-background-pages','--disable-component-update','--disable-sync','--password-store=basic','--use-mock-keychain',
    '--disable-extensions-except='+extension,'--load-extension='+extension,'--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--no-startup-window'],{detached:true,stdio:['ignore','ignore','ignore'],env});}finally{process.umask(mask);}
   closed=new Promise(resolve=>{child.once('close',(code,signal)=>{directTerminal=true;exitCode=code;exitSignal=signal;if(!retiring)cancel('funding_browser_child_lost');resolve();});child.once('error',()=>cancel('funding_browser_child_error')); });
-  group=createOwnedGroupObserver(()=>{try{process.kill(-child.pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+  need(Number.isSafeInteger(child.pid)&&child.pid>1,'funding_browser_process_identity');processGroup=child.pid;
+  group=createOwnedGroupObserver(()=>{try{process.kill(-processGroup,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+  const owned=group.observe();need(owned.known&&owned.present,'funding_browser_process_group_unknown');
+  const identity=await fundingBrowserProcessIdentity(processGroup);assertCurrent();
+  const processReceipt=Object.freeze({schema:1,kind:'retained-funding-browser-process',pid:child.pid,processGroup,...identity,reviewedExecutableSha256:sha256,financialAuthority:false});
+  processTask=Promise.resolve().then(()=>observeProcess(processReceipt));void processTask.then(()=>{processTerminal=true;},()=>{processTerminal=true;});
+  await bound(Promise.race([processTask,stopped]),3000,'funding_browser_process_observer_timeout');assertCurrent();
+  const current=await fundingBrowserProcessIdentity(processGroup);assertCurrent();need(current.uid===identity.uid&&current.startKind===identity.startKind&&current.start===identity.start,'funding_browser_process_changed');
   let found;const end=performance.now()+20000;
   while(!found){assertCurrent();need(performance.now()<end,'funding_browser_start_timeout');const next=await endpoint(profile);if(next&&next.stamp!==previous?.stamp)found=next;else await delay(25);}
   connect=chromium.connectOverCDP(found.url,{timeout:10000,isLocal:true});browser=await connect;assertCurrent();
@@ -91,20 +125,25 @@ export async function withRetainedFundingBrowser({chromium,profile,extension,exp
  const failures=[];const attempt=async task=>{try{return await task();}catch{failures.push('funding_browser_retirement_step_unknown');return undefined;}};
  if(browser?.isConnected())await attempt(()=>bound((async()=>{const session=await browser.newBrowserCDPSession();try{await session.send('Browser.close');}catch{/* Browser close may retire the CDP session before acknowledgement. */}finally{try{await session.detach();}catch{}}})(),3000,'funding_browser_close_timeout'));
  if(child&&!directTerminal)await attempt(()=>bound(closed,3000,'funding_browser_child_close_timeout'));
- if(child&&group)for(const name of ['SIGTERM','SIGKILL']){
-  const observed=await attempt(()=>group.observe());if(observed?.known&&!observed.present&&directTerminal)break;
-  if(observed?.maySignal){signals.push(name);await attempt(async()=>{process.kill(-child.pid,name);});}
-  if(!directTerminal)await attempt(()=>bound(closed,2000,'funding_browser_child_close_timeout'));
+ if(child&&group){
+  let observed=await attempt(()=>waitForFundingBrowserGroupAbsence(group,3000));
+  for(const name of ['SIGTERM','SIGKILL']){
+   if(observed?.known&&!observed.present&&directTerminal)break;
+   if(observed?.maySignal){signals.push(name);await attempt(async()=>{process.kill(-processGroup,name);});}
+   if(!directTerminal)await attempt(()=>bound(closed,2000,'funding_browser_child_close_timeout'));
+   observed=await attempt(()=>waitForFundingBrowserGroupAbsence(group,2000));
+  }
  }
  if(connect&&!browser)await attempt(()=>bound(connect.then(value=>value.close()),3000,'funding_browser_connect_retirement_unknown'));
  if(workTask&&!workTerminal)await attempt(()=>bound(workTask.then(()=>{},()=>{}),5000,'funding_browser_callback_retirement_unknown'));
- const observed=group?await attempt(()=>group.observe()):{known:true,present:false};
+ if(processTask&&!processTerminal)await attempt(()=>bound(processTask.then(()=>{},()=>{}),5000,'funding_browser_process_observer_retirement_unknown'));
+ const observed=group?await attempt(()=>group.observe()):!child?{known:true,present:false}:undefined;
  const after=await attempt(()=>retainedFundingProfileIdentity(profile));
- const receipt=Object.freeze({schema:1,kind:'retained-funding-browser-retirement',directChildTerminal:!child||directTerminal,
-  groupAbsent:!!observed?.known&&!observed.present,cdpDisconnected:!browser||!browser.isConnected(),callbackTerminal:!workTask||workTerminal,
+ const receipt=Object.freeze({schema:1,kind:'retained-funding-browser-retirement',processGroup,directChildTerminal:!child||directTerminal,
+  groupAbsent:!!observed?.known&&!observed.present,cdpDisconnected:!browser||!browser.isConnected(),callbackTerminal:(!workTask||workTerminal)&&(!processTask||processTerminal),
   originalProfileRetained:sameOwnedChromiumProfile(original,after),normalExit:!child||directTerminal&&exitCode===0&&exitSignal===null&&!signals.length,
   signals:Object.freeze([...signals]),executableSha256:sha256,retirementErrors:failures.length,
-  terminal:(!child||directTerminal)&&!!observed?.known&&!observed.present&&(!browser||!browser.isConnected())&&(!workTask||workTerminal)&&sameOwnedChromiumProfile(original,after)});
+  terminal:(!child||directTerminal)&&!!observed?.known&&!observed.present&&(!browser||!browser.isConnected())&&(!workTask||workTerminal)&&(!processTask||processTerminal)&&sameOwnedChromiumProfile(original,after)});
  signal?.removeEventListener('abort',onAbort);process.off('SIGINT',onInt);process.off('SIGTERM',onTerm);
  if(observeRetirement)await attempt(()=>observeRetirement(receipt));
  if(caught)throw primary;
