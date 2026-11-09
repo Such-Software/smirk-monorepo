@@ -1509,7 +1509,18 @@ async function runQualification(password: string, signal: AbortSignal, create: b
     inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     if (create) await qualificationInventory(chrome, true);
     if (signal.aborted) return qualificationRefuse('qualification_revoked');
+    // Real wallet creation acquires this same profile lock itself. Reacquire and
+    // authenticate the complete new inventory before making the private brand.
+    if (create) { await inventoryLock.close(); inventoryLock = undefined; }
     wallet = create ? await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password }) : await owner.unlock(password);
+    if (create) {
+      inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+      const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
+      if (!local || !session || Object.keys(local).length !== 1 || !Object.hasOwn(local, 'smirk_keystore_v1')
+        || Object.keys(session).length || localStorage.length || sessionStorage.length || typeof indexedDB.databases !== 'function'
+        || (await indexedDB.databases()).length !== 0 || state.kind !== 'unlocked' || state.wallet !== wallet
+        || state.keystore.fingerprint !== wallet.fingerprint || signal.aborted) return qualificationRefuse('qualification_inventory');
+    }
     const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
     WalletKeystore.assertWowLedgerCodec(codec, wallet);
     q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
@@ -1538,6 +1549,7 @@ async function runQualification(password: string, signal: AbortSignal, create: b
       assertQualificationAssociation(qualificationAssociation(q, original), expected);
     }
     await database?.close(); database = null;
+    if (!inventoryLock) return qualificationRefuse('qualification_inventory');
     await inventoryLock.close(); inventoryLock = undefined;
     qualificationCurrent(q);
     qualificationWallets.set(wallet, q);

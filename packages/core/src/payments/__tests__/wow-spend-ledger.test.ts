@@ -976,3 +976,48 @@ test('WOW owner revokes when the selected evidence, history or underlying reques
     }
   }finally{await owner.lock();env.restore();}
 });
+
+
+test('C1 actual orchestration releases its inventory lock for genuine creator and rechecks the created profile', async () => {
+  const order: string[] = []; let held = false; const wallet = { fingerprint: 'fictional-fingerprint' };
+  class ModelOwner {
+    async createWallet() { assert.equal(held, false); order.push('create'); return wallet; }
+    async getState() { order.push('state'); return {kind:'unlocked',wallet,keystore:{fingerprint:wallet.fingerprint}}; }
+    async lock() { order.push('wallet-close'); }
+    static wowSpendGateFor() { throw new Error('stop-after-inventory'); }
+  }
+  const lock = async () => { assert.equal(held,false);held=true;order.push('acquire');return {close:async()=>{assert.equal(held,true);held=false;order.push('release');}}; };
+  const run = await c1Private('runQualification', {
+    qualificationAttempted:false,qualificationBuild:()=> 'inert-build',
+    qualificationPlatform:()=>({storage:{local:{get:async()=>({'smirk_keystore_v1':{}})},session:{get:async()=>({})}}}),
+    qualificationRefuse:()=>{throw new Error('refused');},ChromeLocalStorage:class {},WalletKeystore:ModelOwner,lock,
+    WALLET_SPEND_PROFILE_LOCK:'inert-profile',qualificationInventory:async()=>{assert.equal(held,true);order.push('empty-inventory');},
+    localStorage:{length:0},sessionStorage:{length:0},indexedDB:{databases:async()=>[]},generateMnemonicPhrase:()=> 'fictional',
+    qualificationErrors:new WeakMap(),qualificationWallets:new WeakMap(),wowOrdinaryLedgerQualificationFailure:()=>({cause:'qualification_failed'}),
+  });
+  await assert.rejects(run('public-inert-password',new AbortController().signal,true) as Promise<unknown>,/stop-after-inventory/);
+  assert.deepEqual(order,['acquire','empty-inventory','release','create','acquire','state','release','wallet-close']);
+  assert.equal(held,false);
+});
+
+test('C1 post-creation inventory refuses competing profile data, replaced wallet and unknown database', async () => {
+  for (const variant of ['extra-local','session','database','wallet','fingerprint']) {
+    let held = false, creatorReached = false, finalGateReached = false; const wallet = {fingerprint:'fictional'};
+    class ModelOwner {
+      async createWallet() { assert.equal(held,false);creatorReached=true;return wallet; }
+      async getState() { return {kind:'unlocked',wallet:variant==='wallet'?{}:wallet,keystore:{fingerprint:variant==='fingerprint'?'different':wallet.fingerprint}}; }
+      async lock() {}
+      static wowSpendGateFor() { finalGateReached=true;throw new Error('unexpected'); }
+    }
+    const run = await c1Private('runQualification', {
+      qualificationAttempted:false,qualificationBuild:()=> 'inert-build',
+      qualificationPlatform:()=>({storage:{local:{get:async()=>variant==='extra-local'?{'smirk_keystore_v1':{},extra:true}:{'smirk_keystore_v1':{}}},session:{get:async()=>variant==='session'?{extra:true}:{}}}}),
+      qualificationRefuse:()=>{throw new Error('inventory-refused');},ChromeLocalStorage:class {},WalletKeystore:ModelOwner,
+      lock:async()=>{assert.equal(held,false);held=true;return {close:async()=>{held=false;}};},WALLET_SPEND_PROFILE_LOCK:'inert-profile',
+      qualificationInventory:async()=>{},localStorage:{length:0},sessionStorage:{length:0},indexedDB:{databases:async()=>variant==='database'?[{name:'other'}]:[]},
+      generateMnemonicPhrase:()=> 'fictional',qualificationErrors:new WeakMap(),qualificationWallets:new WeakMap(),wowOrdinaryLedgerQualificationFailure:()=>({cause:'qualification_failed'}),
+    });
+    await assert.rejects(run('public-inert-password',new AbortController().signal,true) as Promise<unknown>,/inventory-refused/);
+    assert.equal(creatorReached,true);assert.equal(finalGateReached,false);assert.equal(held,false);
+  }
+});
