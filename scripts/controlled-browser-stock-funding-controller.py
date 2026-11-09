@@ -314,6 +314,9 @@ def result_matches(value, source, review_sha, result_path, purpose=PURPOSE):
                  and (report['status'] != 'submitted_unconfirmed' or report['txid'] is not None), 'owner_report_binding')
             ids.add(report['operationId'])
     if value['ok']:
+        if financial:
+            need(value['reports'] and all(row['status'] == 'submitted_unconfirmed' for row in value['reports']),
+                 'funding_outcome_unconfirmed_or_unknown')
         need(value['cause'] == 'none' and value['resultPath'] == str(result_path)
              and type(value['resultSha256']) is str and HEX.fullmatch(value['resultSha256']), 'owner_result_binding')
     else:
@@ -340,8 +343,12 @@ def remote_unlock_command(review):
         '/home/jw/src/such-fleet/.venv/bin/python', '-I', '-B',
         source + '/scripts/controlled-browser-stock-funding-remote-controller.py',
         '--unlock-local', '--review', path, '--expect-review', digest]
-    return shlex.join(['/usr/bin/ssh', '-tt', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
-        '-oForwardAgent=no', 'jw@10.42.3.10', shlex.join(command)])
+    return shlex.join(['/usr/bin/ssh', '-F', '/dev/null', '-tt', '-p', '22',
+        '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oIdentitiesOnly=yes',
+        '-i', '/Users/jw/.ssh/suchssh', '-oUserKnownHostsFile=/Users/jw/.ssh/known_hosts',
+        '-oGlobalKnownHostsFile=/dev/null', '-oProxyCommand=none', '-oProxyJump=none',
+        '-oPermitLocalCommand=no', '-oForwardAgent=no', '-oForwardX11=no',
+        'jw@10.42.3.10', shlex.join(command)])
 
 
 def await_owner_result(consumer, choice, record, review):

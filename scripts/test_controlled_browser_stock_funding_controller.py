@@ -123,7 +123,9 @@ class ControllerTests(unittest.TestCase):
                      reports=[{'operationId': 'd' * 64, 'status': 'submitted_unconfirmed', 'txid': 'e' * 64}],
                      settlementVerified=False)
         m.result_matches(value, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE)
-        for changed in (dict(value, settlementVerified=True), dict(value, reports=value['reports'] * 2),
+        for changed in (dict(value, reports=[]),
+                        dict(value,reports=[dict(value['reports'][0],status='refused_or_unknown')]),
+                        dict(value, settlementVerified=True), dict(value, reports=value['reports'] * 2),
                         dict(value, reports=[dict(value['reports'][0], txid=None)]),
                         dict(value, reports=[dict(value['reports'][0], privateKey='forbidden')])):
             with self.assertRaises(m.Refusal):
@@ -143,6 +145,10 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(m.Refusal): m.progress_matches(dict(value, **{field:bad}), SOURCE, REVIEW, review)
         command=m.remote_unlock_command(review)
         self.assertIn('--unlock-local',command)
+        self.assertIn('-F /dev/null',command)
+        self.assertIn('-oProxyCommand=none',command)
+        self.assertIn('-oPermitLocalCommand=no',command)
+        self.assertIn('-oIdentitiesOnly=yes',command)
         self.assertIn('jw@10.42.3.10',command)
         for field,bad in [('remoteSourceDirectory','/tmp/foreign'),
                           ('remoteReviewPath','/home/jw/Build/../other.json'),
