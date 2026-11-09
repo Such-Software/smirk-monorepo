@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import signal
+import resource
 from pathlib import Path
 import sys
 import time
@@ -19,16 +20,31 @@ p=module.fixed_inspector()
 
 class OwnerJoinTests(TestCase):
     def test_owned_join_and_currentness_refusals(self):
-        import resource
-        resource.setrlimit(resource.RLIMIT_CORE,(0,resource.getrlimit(resource.RLIMIT_CORE)[1]))
         for failure in (None,'seed','graph','tip','wallet','selection'):
             with self.subTest(failure=failure):self.run_fixture(failure)
 
     def test_join_with_real_stock_shaped_verifier(self):
         self.run_fixture(None,real_worker=True)
 
+    def test_isolated_owner_boundary_refuses_before_model_runtime_or_candidate(self):
+        class UnreachedChild:
+            @property
+            def __file__(self):
+                raise AssertionError('fixed child access preceded isolation refusal')
+        for platform, core_limit, group in (('linux', 0, os.getpid()), ('darwin', 1, os.getpid()), ('darwin', 0, os.getpid() + 1)):
+            with self.subTest(platform=platform, core_limit=core_limit, group=group), \
+                 patch.object(module, 'require_credit_admission'), \
+                 patch.object(module, 'fixed_inspector', return_value=p), \
+                 patch.dict(sys.modules, {'__main__': UnreachedChild()}), \
+                 patch.object(sys, 'platform', platform), \
+                 patch.object(resource, 'getrlimit', return_value=(core_limit, core_limit)), \
+                 patch.object(module.os, 'getpgrp', return_value=group):
+                with self.assertRaises(p.Refusal):
+                    module.observe_owned_stock_credit(None, None, None)
+
     def run_fixture(self,failure,real_worker=False):
         import shutil,subprocess,tempfile
+        resource.setrlimit(resource.RLIMIT_CORE,(0,resource.getrlimit(resource.RLIMIT_CORE)[1]))
         case='a'*64;offer='1'*56;bid='2'*56;lock='3'*64;sweep='4'*64;primary='synthetic-primary';vector=None
         if real_worker:
             root=source.parents[1];node=Path(shutil.which('node')).resolve()
@@ -128,7 +144,8 @@ class OwnerJoinTests(TestCase):
             if failure=='selection':stock_selection['mainAddressSha256']='f'*64
             return {'stockOwnerVerified':False,'nativeCausalityVerified':False,'stockCustodyVerified':False,'settlementVerified':False}
         candidate={'case32':case,'offerId28':offer,'bidId28':bid,'native':{'role':'forward-requester-follower','direction':'LtcForWow','offerId28':offer,'bidId28':bid,'session32':'d'*64,'depositTransaction32':lock,'depositWireDigest32':'e'*64},'ltcAtoms':'100','wowAtoms':vector['identity']['principalAtoms'] if vector else '1000','maxSweepFeeAtoms':vector['identity']['maxFeeAtoms'] if vector else '1'}
-        with patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',stock_selection),patch.object(module,'fixed_inspector',return_value=p),patch.object(module.os,'getpgrp',return_value=os.getpid()),patch.dict(sys.modules,{'__main__':child}),patch.object(p,'reference',side_effect=reference),patch.object(p,'read_bytes',side_effect=read_bytes),patch.object(p,'support_modules',return_value={'cached_reader':cached,'http_reader':old}),patch.object(module,'ReceiptWalletRpc',Rpc),patch.object(module,'read_case_graph',side_effect=graph_read),patch.object(module,'ReceiptDaemonRpc',Daemon),patch.object(module,'run_fixed_credit_worker',wraps=module.run_fixed_credit_worker if real_worker else None,side_effect=None if real_worker else worker):
+        # Darwin is a modeled owner boundary; the verifier child below runs on the actual host.
+        with patch.object(sys,'platform','darwin'),patch.object(module,'STOCK_WOW_CREDIT_ADMISSION',stock_selection),patch.object(module,'fixed_inspector',return_value=p),patch.object(module.os,'getpgrp',return_value=os.getpid()),patch.dict(sys.modules,{'__main__':child}),patch.object(p,'reference',side_effect=reference),patch.object(p,'read_bytes',side_effect=read_bytes),patch.object(p,'support_modules',return_value={'cached_reader':cached,'http_reader':old}),patch.object(module,'ReceiptWalletRpc',Rpc),patch.object(module,'read_case_graph',side_effect=graph_read),patch.object(module,'ReceiptDaemonRpc',Daemon),patch.object(module,'run_fixed_credit_worker',wraps=module.run_fixed_credit_worker if real_worker else None,side_effect=None if real_worker else worker):
             if failure is None:
                 result=module.observe_owned_stock_credit(review,scope,candidate)
                 self.assertFalse(result['stockOwnerVerified']);self.assertGreaterEqual(calls['graph'],3);self.assertEqual(budgets[0].requests,16);self.assertEqual(calls['status'],3);self.assertEqual(events.count('authorization'),3)
