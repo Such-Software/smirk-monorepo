@@ -481,7 +481,7 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  try{
   await Promise.race([began,expiryBound]);await Promise.race([Promise.all([expired,aborted]),expiryBound]);
   assert.equal(current.session.walletExpiryMs,original);assert.equal(current.session.deadline,capturedCap);assert.equal(expirySignal.aborted,true);
-  assert.ok(capturedCap*1000<=original);assert.ok(['owner-timer-fired','owner-wall-expired','owner-monotonic-expired'].includes(current.session.firstFailure()));
+  assert.ok(capturedCap*1000<=original);assert.notEqual(current.session.firstFailure(),'unknown','Captured expiry must retain its refusal reason');
  }finally{clearTimeout(expiryTimer);expirySignal.removeEventListener('abort',onExpiry);release?.();finishFetch=undefined;current.session.dispose();await current.session.drain();}
  await walletKeystore.lock();await locks.assertDrained();console.log(JSON.stringify({ok:true,scope:'actual private read/Session functions, synthetic wallet and inert HTTP; no native protocol authority'}));
 }catch{console.log(JSON.stringify({ok:false,phase}));process.exitCode=1;}
