@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Closed Mac parent for one bounded Alice readonly assessment in RAM."""
+"""Closed Mac parent for one reviewed Alice assessment or funding operation in RAM."""
 from __future__ import annotations
 
 import contextlib
@@ -12,6 +12,7 @@ import re
 import resource
 import selectors
 import signal
+import shlex
 import subprocess
 import sys
 import time
@@ -24,7 +25,9 @@ NODE = Path('/Users/jw/.local/node-v24.19.0-darwin-arm64/bin/node')
 PYTHON = Path('/Users/jw/src/such-fleet/.venv/bin/python')
 GO = Path('/Users/jw/.local/sdk/go/bin/go')
 PURPOSE = 'mac-alice-funding-readonly-assessment'
-ASSESSMENT_REVIEW = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109/assessment-review.json')
+FUNDING_PURPOSE = 'mac-alice-funding-outbox-key'
+BASE = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109')
+RUN_ID = re.compile('[0-9a-f]{32}')
 # Source selection, never argv or environment activation.
 SELECTION_PATH = ROOT / 'scripts/controlled-browser-stock-funding-selection.json'
 HEX = re.compile('[0-9a-f]{64}')
@@ -88,21 +91,37 @@ def clean_environment(*, include_ssh=False, include_go=False):
     return env
 
 
-def selected():
+def selected(run_id=None):
     try:
         fd = os.open(SELECTION_PATH, os.O_RDONLY | os.O_NOFOLLOW)
         try:
             raw = os.read(fd, 4097)
             need(len(raw) <= 4096 and not os.read(fd, 1), 'source_selection_bound')
         finally: os.close(fd)
-        row = json.loads(raw)
+        value = json.loads(raw)
     except (OSError, ValueError, UnicodeError): raise Refusal('source_selection_invalid') from None
-    need(type(row) is dict and set(row) == {'schema', 'purpose', 'readerReviewSha256',
-         'assessmentReviewSha256', 'nodeSha256', 'pythonSha256'} and type(row['schema']) is int
-         and row['schema'] == 1 and row['purpose'] == PURPOSE and all(type(row[k]) is str
-         and HEX.fullmatch(row[k]) for k in ('readerReviewSha256', 'assessmentReviewSha256',
-                                             'nodeSha256', 'pythonSha256')), 'source_closed')
-    return dict(row)
+    need(type(value) is dict and set(value) == {'schema', 'operations'}
+         and type(value['schema']) is int and value['schema'] == 1
+         and type(value['operations']) is list and 0 < len(value['operations']) <= 4, 'source_closed')
+    ids = set()
+    for row in value['operations']:
+        need(type(row) is dict and set(row) == {'schema', 'purpose', 'reviewId', 'readerReviewSha256',
+             'assessmentReviewSha256', 'nodeSha256', 'pythonSha256'} and type(row['schema']) is int
+             and row['schema'] == 1 and row['purpose'] in (PURPOSE, FUNDING_PURPOSE)
+             and type(row['reviewId']) is str and RUN_ID.fullmatch(row['reviewId'])
+             and row['reviewId'] not in ids and all(type(row[k]) is str and HEX.fullmatch(row[k])
+             for k in ('readerReviewSha256', 'assessmentReviewSha256', 'nodeSha256', 'pythonSha256')), 'source_closed')
+        ids.add(row['reviewId'])
+    need(type(run_id) is str and run_id in ids, 'source_operation_not_selected')
+    return dict(next(row for row in value['operations'] if row['reviewId'] == run_id))
+
+
+def operation_review(choice):
+    return BASE / 'reviews' / choice['reviewId'] / 'owner.json'
+
+
+def funding(choice):
+    return choice['purpose'] == FUNDING_PURPOSE
 
 
 def load_reader():
@@ -262,29 +281,81 @@ def public_line(child, deadline):
     return value
 
 
-def ready_matches(value, source, review_sha):
+def ready_matches(value, source, review_sha, purpose=PURPOSE):
     need(value == {'schema': 1, 'kind': 'controlled-stock-funding-owner-ready',
-        'mode': 'readonly-assessment', 'purpose': PURPOSE, 'sourceCommit': source,
+        'mode': 'funding' if purpose == FUNDING_PURPOSE else 'readonly-assessment', 'purpose': purpose, 'sourceCommit': source,
         'reviewSha256': review_sha, 'privateFrame': 'be32-utf8-mnemonic-v1',
         'financialAuthority': False} and type(value.get('schema')) is int, 'owner_ready_binding')
 
 
-def result_matches(value, source, review_sha, result_path):
+def result_matches(value, source, review_sha, result_path, purpose=PURPOSE):
+    financial = purpose == FUNDING_PURPOSE
+    authority = 'financialAuthority' if financial else 'fundingAuthority'
     fields = {'schema', 'kind', 'mode', 'purpose', 'sourceCommit', 'reviewSha256', 'ok', 'cause',
-              'resultPath', 'resultSha256', 'fundingAuthority', 'privateInputDropped', 'privateProcessExitRequired'}
+              'resultPath', 'resultSha256', authority, 'privateInputDropped', 'privateProcessExitRequired'}
+    if financial: fields |= {'reports', 'settlementVerified'}
     need(set(value) == fields and type(value['schema']) is int and value['schema'] == 1
          and value['kind'] == 'controlled-stock-funding-owner-result'
-         and value['mode'] == 'readonly-assessment' and value['purpose'] == PURPOSE
+         and value['mode'] == ('funding' if financial else 'readonly-assessment') and value['purpose'] == purpose
          and value['sourceCommit'] == source and value['reviewSha256'] == review_sha
-         and type(value['ok']) is bool and value['fundingAuthority'] is False
+         and type(value['ok']) is bool and value[authority] is False
          and value['privateInputDropped'] is True and value['privateProcessExitRequired'] is True,
          'owner_result_binding')
+    if financial:
+        need(value['settlementVerified'] is False and type(value['reports']) is list
+             and len(value['reports']) <= 2, 'owner_report_binding')
+        ids = set()
+        for report in value['reports']:
+            need(type(report) is dict and set(report) == {'operationId', 'status', 'txid'}
+                 and type(report['operationId']) is str and HEX.fullmatch(report['operationId'])
+                 and report['operationId'] not in ids
+                 and report['status'] in ('submitted_unconfirmed', 'refused_or_unknown')
+                 and (report['txid'] is None or type(report['txid']) is str and HEX.fullmatch(report['txid']))
+                 and (report['status'] != 'submitted_unconfirmed' or report['txid'] is not None), 'owner_report_binding')
+            ids.add(report['operationId'])
     if value['ok']:
         need(value['cause'] == 'none' and value['resultPath'] == str(result_path)
              and type(value['resultSha256']) is str and HEX.fullmatch(value['resultSha256']), 'owner_result_binding')
     else:
-        need(type(value['cause']) is str and re.fullmatch('assessment_[a-z0-9_]{1,80}', value['cause'])
+        prefix = '(?:assessment|funding)' if financial else 'assessment'
+        need(type(value['cause']) is str and re.fullmatch(prefix + '_[a-z0-9_]{1,80}', value['cause'])
              and value['resultPath'] is None and value['resultSha256'] is None, 'owner_result_binding')
+
+
+def progress_matches(value, source, review_sha, review):
+    need(value == {'schema': 1, 'kind': 'controlled-stock-funding-owner-progress', 'mode': 'funding',
+         'purpose': FUNDING_PURPOSE, 'sourceCommit': source, 'reviewSha256': review_sha,
+         'stage': 'remote-password-required', 'remoteReviewSha256': review['remoteReviewSha256'],
+         'privateInputDropped': True, 'financialAuthority': False}
+         and type(value.get('schema')) is int, 'owner_progress_binding')
+
+
+def remote_unlock_command(review):
+    # Only fixed public source/review paths admitted by the local reviewed operation.
+    source, path, digest = (review[k] for k in ('remoteSourceDirectory', 'remoteReviewPath', 'remoteReviewSha256'))
+    need(type(source) is str and re.fullmatch('/home/jw/src/[A-Za-z0-9._-]+', source)
+         and type(path) is str and re.fullmatch('/home/jw/Build/[A-Za-z0-9._/-]+', path)
+         and '..' not in Path(path).parts and type(digest) is str and HEX.fullmatch(digest), 'remote_review_binding')
+    command = ['env', '-u', 'BW_SESSION', 'PYTHONDONTWRITEBYTECODE=1',
+        '/home/jw/src/such-fleet/.venv/bin/python', '-I', '-B',
+        source + '/scripts/controlled-browser-stock-funding-remote-controller.py',
+        '--unlock-local', '--review', path, '--expect-review', digest]
+    return shlex.join(['/usr/bin/ssh', '-tt', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
+        '-oForwardAgent=no', 'jw@10.42.3.10', shlex.join(command)])
+
+
+def await_owner_result(consumer, choice, record, review):
+    deadline = time.monotonic() + review['maxRunMs'] / 1000 + 120
+    if not funding(choice):
+        return public_line(consumer, deadline)
+    first = public_line(consumer, time.monotonic() + 120)
+    # A local refusal can precede remote readiness. Preserve its typed result/cause.
+    if first.get('kind') == 'controlled-stock-funding-owner-result':
+        return first
+    progress_matches(first, record['sourceCommit40'], choice['assessmentReviewSha256'], review)
+    print('Funding owner is waiting. In a second terminal, run:', flush=True)
+    print(remote_unlock_command(review), flush=True)
+    return public_line(consumer, time.monotonic() + 40 * 60 + review['maxRunMs'] / 1000 + 120)
 
 
 def write_record(path, value):
@@ -301,7 +372,7 @@ def write_record(path, value):
 
 def selection_binding(reader, choice, record):
     raw = reader.read_owned(SELECTION_PATH, 4096)
-    need(reader.decode(raw) == choice and reader.git(ROOT, 'show',
+    need(selected(choice['reviewId']) == choice and reader.git(ROOT, 'show',
          record['sourceCommit40'] + ':scripts/controlled-browser-stock-funding-selection.json')
          == raw, 'source_selection_changed')
 
@@ -310,19 +381,19 @@ def source_preflight(reader, choice):
     need(not os.environ.get('BW_SESSION'), 'outside_session_required')
     need(sys.platform == 'darwin' and Path.home() == Path('/Users/jw'), 'mac_owner_required')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    owner, row, record = reader.prepare()  # Source, tools and enrollment metadata only.
+    owner, row, record = reader.prepare(choice['reviewId'])  # Source, tools and enrollment metadata only.
     selection_binding(reader, choice, record)
-    need(row['purpose'] == PURPOSE and record['purpose'] == PURPOSE
+    need(row['purpose'] == choice['purpose'] and record['purpose'] == choice['purpose']
          and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
-    raw = reader.read_owned(ASSESSMENT_REVIEW, private=True)
+    raw = reader.read_owned(operation_review(choice), private=True)
     need(hashlib.sha256(raw).hexdigest() == choice['assessmentReviewSha256'], 'assessment_review_changed')
     assessment = reader.decode(raw)
-    need(type(assessment) is dict and assessment.get('purpose') == PURPOSE
+    need(type(assessment) is dict and assessment.get('purpose') == choice['purpose']
          and type(assessment.get('out')) is str and Path(assessment['out']).is_absolute()
-         and Path(assessment['out']).parent == reader.REVIEW_PATH.parent
-         and Path(assessment['out']).name == 'assessment'
+         and Path(assessment['out']) == operation_review(choice).parent / ('funding' if funding(choice) else 'assessment')
          and type(assessment.get('maxRunMs')) is int
          and 1000 <= assessment['maxRunMs'] <= 300000, 'assessment_review_binding')
+    if funding(choice): remote_unlock_command(assessment)  # Cheap public path refusal before Vault.
     for path, field in ((NODE, 'nodeSha256'), (PYTHON.resolve(strict=True), 'pythonSha256')):
         need(hashlib.sha256(reader.read_owned(path, 128 * 1024 * 1024)).hexdigest() == choice[field], 'runtime_image')
     version = owner.bounded_cli(Path(record['cli']['path']), ['--version'], clean_environment())
@@ -362,9 +433,9 @@ def revalidate_delivery(reader, choice, row, record):
     selection_binding(reader, choice, record)
     need(reader.git(ROOT, 'rev-parse', 'HEAD').decode().strip() == record['sourceCommit40']
          and not reader.git(ROOT, 'status', '--porcelain', '--untracked-files=all')
-         and hashlib.sha256(reader.read_owned(reader.REVIEW_PATH, private=True)).hexdigest()
+         and hashlib.sha256(reader.read_owned(reader.review_path(choice['reviewId']), private=True)).hexdigest()
          == choice['readerReviewSha256']
-         and hashlib.sha256(reader.read_owned(ASSESSMENT_REVIEW, private=True)).hexdigest()
+         and hashlib.sha256(reader.read_owned(operation_review(choice), private=True)).hexdigest()
          == choice['assessmentReviewSha256'], 'delivery_source_changed')
     for path, digest, maximum in ((NODE, choice['nodeSha256'], 128 * 1024 * 1024),
             (CONSUMER, row['consumerSha256'], 512 * 1024),
@@ -384,9 +455,9 @@ def read_frame(reader, row, record, consumer, env):
     wrapper, frame, terminal = None, bytearray(), None
     try:
         argv = [str(reader.FLEET / 'scripts/vaultwarden-ops-session.sh'), '--existing-account-only',
-            '--minutes', '5', '--', str(PYTHON), '-I', '-B', str(Path(__file__).resolve()), '--private-reader']
+            '--minutes', '5', '--', str(PYTHON), '-I', '-B', str(Path(__file__).resolve()), '--private-reader', '--run-id', row['reviewId']]
         wrapper = Child(argv, env, terminal=True, gated=True)
-        grant = {'schema': 1, 'purpose': PURPOSE, 'parentPid': os.getpid(),
+        grant = {'schema': 1, 'purpose': row['purpose'], 'parentPid': os.getpid(),
                  'wrapperPid': wrapper.process.pid, 'sourceCommit': record['sourceCommit40'],
                  'reviewSha256': record['reviewSha256'], 'parentIdentity': process_identity(os.getpid()),
                  'wrapperIdentity': process_identity(wrapper.process.pid, include_image=False)}
@@ -428,7 +499,7 @@ def read_frame(reader, row, record, consumer, env):
         os.close(read_fd)
         if keepalive is not None: os.close(keepalive)
         if terminal is not None:
-            write_record(run / 'reader-retirement.json', {'schema': 1, 'purpose': PURPOSE,
+            write_record(run / 'reader-retirement.json', {'schema': 1, 'purpose': row['purpose'],
                 'wrapper': terminal, 'cliRetirementProvenByReader': terminal['exit'] == 0
                     and terminal['groupRetired'] and not terminal['forced']})
         # Keep launch evidence and FIFO on uncertain retirement; never silently reconcile it.
@@ -456,14 +527,14 @@ def deliver(consumer, frame):
 
 def private_reader(reader, choice):
     # Re-mint only this process-local cheap source/tool binding; no gate or build inside Vault.
-    owner, row, record = reader.prepare()
+    owner, row, record = reader.prepare(choice['reviewId'])
     selection_binding(reader, choice, record)
-    need(row['purpose'] == PURPOSE and record['purpose'] == PURPOSE
+    need(row['purpose'] == choice['purpose'] and record['purpose'] == choice['purpose']
          and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
     grant = reader.decode(reader.read_owned(Path(row['runDirectory']) / 'reader-launch.json', private=True))
     need(type(grant) is dict and set(grant) == {'schema', 'purpose', 'parentPid', 'wrapperPid',
          'sourceCommit', 'reviewSha256', 'parentIdentity', 'wrapperIdentity'} and type(grant['schema']) is int and grant['schema'] == 1
-         and grant['purpose'] == PURPOSE and grant['sourceCommit'] == record['sourceCommit40']
+         and grant['purpose'] == choice['purpose'] and grant['sourceCommit'] == record['sourceCommit40']
          and grant['reviewSha256'] == record['reviewSha256'] and type(grant['parentPid']) is int
          and type(grant['wrapperPid']) is int and grant['parentPid'] > 1
          and grant['wrapperPid'] > 1 and os.getpgid(0) == grant['wrapperPid']
@@ -496,21 +567,23 @@ def execute(reader, choice):
         need(hashlib.sha256(reader.read_owned(reader.FLEET / relative, 256 * 1024)).hexdigest()
              == digest, 'fleet_changed_after_phase_a')
     run = Path(row['runDirectory'])
+    reader.read_owned(reader.review_path(choice['reviewId']), private=True)
+    need(run.parent == reader.BASE / 'runs' and run.parent.resolve(strict=True) == run.parent, 'run_parent')
     os.mkdir(run, 0o700)  # Create-only. Never reuse an interrupted custody run implicitly.
     consumer, terminal, frame, result = None, None, bytearray(), None
     try:
-        consumer = Child([str(NODE), str(CONSUMER), '--assess', '--review', str(ASSESSMENT_REVIEW),
+        consumer = Child([str(NODE), str(CONSUMER), '--fund' if funding(choice) else '--assess', '--review', str(operation_review(choice)),
             '--expect-review', choice['assessmentReviewSha256']], clean_environment(), input_pipe=True)
         ready_matches(public_line(consumer, time.monotonic() + 60), record['sourceCommit40'],
-                      choice['assessmentReviewSha256'])
+                      choice['assessmentReviewSha256'], choice['purpose'])
         frame, custody = read_frame(reader, row, record, consumer, env)
         try:
             revalidate_delivery(reader, choice, row, record)
             deliver(consumer, frame)
         finally: reader.wipe(frame)
-        result = public_line(consumer, time.monotonic() + assessment['maxRunMs'] / 1000 + 120)
+        result = await_owner_result(consumer, choice, record, assessment)
         result_matches(result, record['sourceCommit40'], choice['assessmentReviewSha256'],
-                       Path(assessment['out']) / 'assessment.json')
+                       Path(assessment['out']) / ('result.json' if funding(choice) else 'assessment.json'), choice['purpose'])
         owner_exit = consumer.wait(30)
         need(not consumer.buffers['out'] and not consumer.buffers['err'], 'owner_terminal_output')
         terminal = consumer.retire()
@@ -519,7 +592,7 @@ def execute(reader, choice):
         if result['ok']:
             raw = reader.read_owned(Path(result['resultPath']), 2 * 1024 * 1024, private=True)
             need(hashlib.sha256(raw).hexdigest() == result['resultSha256'], 'assessment_artifact_changed')
-        write_record(run / 'assessment-owner-result.json', {'schema': 1, 'purpose': PURPOSE,
+        write_record(run / 'owner-result.json', {'schema': 1, 'purpose': row['purpose'],
             'result': result, 'custody': custody, 'consumer': terminal, 'financialAuthority': False})
         need(owner_exit == (0 if result['ok'] else 1),
              result['cause'] if not result['ok'] else 'owner_terminal_status')
@@ -528,24 +601,28 @@ def execute(reader, choice):
         reader.wipe(frame)
         if consumer is not None:
             terminal = consumer.retire()
-            write_record(run / 'assessment-owner-retirement.json', {'schema': 1, 'purpose': PURPOSE,
+            write_record(run / 'owner-retirement.json', {'schema': 1, 'purpose': row['purpose'],
                 'consumer': terminal, 'financialAuthority': False})
 
 
 def main(argv=None):
-    choice = selected()  # Closed before loading source, reviews, tools, profile or CLI.
     argv = sys.argv[1:] if argv is None else argv
-    need(argv in (['--assess'], ['--private-reader']), 'arguments')
+    run_id = argv[2] if len(argv) == 3 and argv[1] == '--run-id' else None
+    choice = selected(run_id)  # Source closed before tools, profiles or private reads.
+    need(len(argv) == 3 and argv[0] in ('--assess', '--fund', '--private-reader')
+         and argv[1] == '--run-id', 'arguments')
+    need(argv[0] == '--private-reader' or (argv[0] == '--fund') == funding(choice), 'operation_mode')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     reader = load_reader()
     with cancellation():
-        if argv == ['--private-reader']:
+        if argv[0] == '--private-reader':
             private_reader(reader, choice)
             return
         outcome = execute(reader, choice)
         need(outcome['ok'], outcome['cause'])
-        print(json.dumps({'schema': 1, 'state': 'readonly-assessment-complete',
-              'financialAuthority': False, 'credentialValuesIncluded': False}), flush=True)
+        print(json.dumps({'schema': 1, 'state': 'funding-operation-complete' if funding(choice)
+              else 'readonly-assessment-complete', 'financialAuthority': False,
+              'settlementVerified': False, 'credentialValuesIncluded': False}), flush=True)
 
 
 if __name__ == '__main__':

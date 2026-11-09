@@ -33,7 +33,9 @@ ASSESSMENT_PURPOSE = 'mac-alice-funding-readonly-assessment'
 PURPOSES = frozenset((PURPOSE, ASSESSMENT_PURPOSE))
 TITLE = 'prod/apps/smirk/test-wallet-alice'
 COLLECTION = 'prod/apps/smirk/test-wallet-custody'
-REVIEW_PATH = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109/review.json')
+BASE = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109')
+REVIEW_PATH = BASE / 'review.json'  # Retained legacy review path, never a new run destination.
+RUN_ID = re.compile('[0-9a-f]{32}')
 # Reviewed source selection only. Neither argv nor environment can enable it.
 MAC_ALICE_OUTBOX_SELECTION = None
 HEX = re.compile(r'[0-9a-f]{64}')
@@ -96,13 +98,26 @@ def decode(raw):
                       parse_constant=lambda _: (_ for _ in ()).throw(Refusal('json_number')))
 
 
-def selection():
+def selection(run_id=None):
     value = MAC_ALICE_OUTBOX_SELECTION
-    need(type(value) is dict and set(value) == {'schema', 'purpose', 'reviewSha256'}
+    need(type(value) is dict and set(value) == {'schema', 'operations'}
          and type(value['schema']) is int and value['schema'] == 1
-         and value['purpose'] in PURPOSES and type(value['reviewSha256']) is str
-         and HEX.fullmatch(value['reviewSha256']), 'source_closed')
-    return dict(value)
+         and type(value['operations']) is list and 0 < len(value['operations']) <= 4, 'source_closed')
+    ids = set()
+    for row in value['operations']:
+        need(type(row) is dict and set(row) == {'schema', 'purpose', 'reviewSha256', 'reviewId'}
+             and type(row['schema']) is int and row['schema'] == 1
+             and row['purpose'] in PURPOSES and type(row['reviewSha256']) is str
+             and HEX.fullmatch(row['reviewSha256']) and type(row['reviewId']) is str
+             and RUN_ID.fullmatch(row['reviewId']) and row['reviewId'] not in ids, 'source_closed')
+        ids.add(row['reviewId'])
+    need(type(run_id) is str and run_id in ids, 'source_operation_not_selected')
+    return dict(next(row for row in value['operations'] if row['reviewId'] == run_id))
+
+
+def review_path(run_id):
+    need(type(run_id) is str and RUN_ID.fullmatch(run_id), 'review_id')
+    return BASE / 'reviews' / (run_id + '.json')
 
 
 def validate_review(value, *, platform, home, now):
@@ -110,7 +125,7 @@ def validate_review(value, *, platform, home, now):
     fields = {'schema', 'purpose', 'createdAt', 'expiresAt', 'organizationId', 'collectionId',
               'reviewedAdminIds', 'walletFingerprint', 'cliSha256', 'cliVersion',
               'enrollmentPath', 'enrollmentSha256', 'consumerPath', 'consumerSha256',
-              'controllerPath', 'controllerSha256', 'runDirectory'}
+              'controllerPath', 'controllerSha256', 'runDirectory', 'reviewId'}
     need(type(value) is dict and set(value) == fields and type(value['schema']) is int
          and value['schema'] == 1 and value['purpose'] in PURPOSES, 'review_shape')
     need(type(value['createdAt']) is int and type(value['expiresAt']) is int
@@ -128,9 +143,10 @@ def validate_review(value, *, platform, home, now):
          and value['controllerPath'] == str(ROOT / 'scripts/controlled-browser-stock-funding-controller.py'),
          'review_consumer')
     need(type(value['enrollmentPath']) is str and Path(value['enrollmentPath']).is_absolute()
-         and Path(value['enrollmentPath']).parent == REVIEW_PATH.parent
+         and Path(value['enrollmentPath']).parent == BASE
          and Path(value['enrollmentPath']).name == 'original-enrollment.json'
-         and value['runDirectory'] == str(REVIEW_PATH.parent / 'run'), 'review_paths')
+         and type(value['reviewId']) is str and RUN_ID.fullmatch(value['reviewId'])
+         and value['runDirectory'] == str(BASE / 'runs' / value['reviewId']), 'review_paths')
     return value
 
 
@@ -277,14 +293,14 @@ def validate_enrollment(raw, expected_sha):
     need(len(alice) == 1 and alice[0].get('state') in ('custody-persisted', 'existing-verified'), 'enrollment_alice')
 
 
-def prepare():
+def prepare(run_id=None):
     """Metadata and source only. This does not acquire the CLI profile or values."""
-    selected = selection()
+    selected = selection(run_id)
     need(sys.platform == 'darwin' and Path.home() == Path('/Users/jw'), 'mac_owner_required')
-    raw = read_owned(REVIEW_PATH, private=True)
+    raw = read_owned(review_path(selected['reviewId']), private=True)
     need(hashlib.sha256(raw).hexdigest() == selected['reviewSha256'], 'review_changed')
     row = validate_review(decode(raw), platform=sys.platform, home=Path.home(), now=int(time.time()))
-    need(row['purpose'] == selected['purpose'], 'review_purpose_binding')
+    need(row['purpose'] == selected['purpose'] and row['reviewId'] == selected['reviewId'], 'review_purpose_binding')
     head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
     need(re.fullmatch('[0-9a-f]{40}', head) and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_clean')
     for field in ('consumer', 'controller'):
@@ -309,7 +325,7 @@ def prepare():
 
 def read_in_session(owner, row, record, fd):
     """Private reader half only. Parent must hold the frame until actual Vault retirement."""
-    selected = selection()
+    selected = selection(row.get('reviewId'))
     saved = _PREPARED.pop(owner, None)
     need(saved is not None and saved[0] is row and saved[1] is record
          and saved[2] == json.dumps([row, record], sort_keys=True, separators=(',', ':'))
@@ -341,8 +357,8 @@ def read_in_session(owner, row, record, fd):
             need(owner.decode(call(['status'])).get('status') == 'unlocked', 'session_locked')
             phrase = read_alice_mnemonic(owner, call, row)
             # Reread admitted public bytes, never adopt a successor mid-read.
-            need(selection()['reviewSha256'] == record['reviewSha256']
-                 and hashlib.sha256(read_owned(REVIEW_PATH, private=True)).hexdigest() == record['reviewSha256']
+            need(selection(row['reviewId'])['reviewSha256'] == record['reviewSha256']
+                 and hashlib.sha256(read_owned(review_path(row['reviewId']), private=True)).hexdigest() == record['reviewSha256']
                  and git(ROOT, 'rev-parse', 'HEAD').decode().strip() == record['sourceCommit40']
                  and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_changed')
             owner.require_same_cli(record['cli'])
@@ -371,7 +387,6 @@ def require_retired_delivery(frame, *, wrapper_exit, group_known, group_present,
 
 
 def main(argv=None):
-    selection()  # Closed before argument, platform, source, profile, or private reads.
     # The actual local parent and its final private-frame delivery are not yet qualified.
     # Do not promote a source-selected reader into a standalone mnemonic getter.
     raise Refusal('local_parent_not_qualified')

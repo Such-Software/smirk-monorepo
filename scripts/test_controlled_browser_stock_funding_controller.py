@@ -50,13 +50,13 @@ class ControllerTests(unittest.TestCase):
         for ok in (True, False):
             outcome = dict(result(), ok=ok, cause='none' if ok else 'assessment_wallet_identity')
             output = io.StringIO()
-            with patch.object(m, 'selected', return_value={}), patch.object(m, 'load_reader', return_value=object()), \
+            with patch.object(m, 'selected', return_value={'purpose': m.PURPOSE}), patch.object(m, 'load_reader', return_value=object()), \
                     patch.object(m, 'execute', return_value=outcome), contextlib.redirect_stdout(output):
                 if ok:
-                    m.main(['--assess'])
+                    m.main(['--assess', '--run-id', 'a' * 32])
                     self.assertEqual(json.loads(output.getvalue())['state'], 'readonly-assessment-complete')
                 else:
-                    with self.assertRaises(m.Refusal) as caught: m.main(['--assess'])
+                    with self.assertRaises(m.Refusal) as caught: m.main(['--assess', '--run-id', 'a' * 32])
                     self.assertEqual(caught.exception.cause, 'assessment_wallet_identity')
                     self.assertEqual(output.getvalue(), '')
 
@@ -115,6 +115,69 @@ class ControllerTests(unittest.TestCase):
         m.result_matches(dict(refusal, cause='assessment_http_401'), SOURCE, REVIEW, Path('/tmp/assessment.json'))
         with self.assertRaises(m.Refusal):
             m.result_matches(dict(refusal,cause='raw CLI error'),SOURCE,REVIEW,Path('/tmp/assessment.json'))
+
+    def test_financial_result_requires_public_unique_bound_reports_and_no_settlement_claim(self):
+        value = result()
+        del value['fundingAuthority']
+        value.update(mode='funding', purpose=m.FUNDING_PURPOSE, financialAuthority=False,
+                     reports=[{'operationId': 'd' * 64, 'status': 'submitted_unconfirmed', 'txid': 'e' * 64}],
+                     settlementVerified=False)
+        m.result_matches(value, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE)
+        for changed in (dict(value, settlementVerified=True), dict(value, reports=value['reports'] * 2),
+                        dict(value, reports=[dict(value['reports'][0], txid=None)]),
+                        dict(value, reports=[dict(value['reports'][0], privateKey='forbidden')])):
+            with self.assertRaises(m.Refusal):
+                m.result_matches(changed, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE)
+
+    def test_remote_prompt_progress_binds_source_review_and_dropped_input(self):
+        review = {'remoteReviewSha256': 'f' * 64,
+                  'remoteSourceDirectory': '/home/jw/src/reviewed-source',
+                  'remoteReviewPath': '/home/jw/Build/reviewed-operation/review.json'}
+        value = {'schema':1,'kind':'controlled-stock-funding-owner-progress','mode':'funding',
+                 'purpose':m.FUNDING_PURPOSE,'sourceCommit':SOURCE,'reviewSha256':REVIEW,
+                 'stage':'remote-password-required','remoteReviewSha256':'f'*64,
+                 'privateInputDropped':True,'financialAuthority':False}
+        m.progress_matches(value, SOURCE, REVIEW, review)
+        for field, bad in [('privateInputDropped',False),('remoteReviewSha256','e'*64),
+                           ('command','arbitrary'),('schema',True)]:
+            with self.assertRaises(m.Refusal): m.progress_matches(dict(value, **{field:bad}), SOURCE, REVIEW, review)
+        command=m.remote_unlock_command(review)
+        self.assertIn('--unlock-local',command)
+        self.assertIn('jw@10.42.3.10',command)
+        for field,bad in [('remoteSourceDirectory','/tmp/foreign'),
+                          ('remoteReviewPath','/home/jw/Build/../other.json'),
+                          ('remoteSourceDirectory','/home/jw/src/$(printf bad)')]:
+            with self.assertRaises(m.Refusal): m.remote_unlock_command(dict(review,**{field:bad}))
+
+    def test_financial_local_refusal_does_not_request_a_remote_password(self):
+        value={'schema':1,'kind':'controlled-stock-funding-owner-result','ok':False,'cause':'funding_inventory_changed'}
+        script='import json;print(json.dumps('+repr(value)+'))'
+        child=m.Child([sys.executable,'-I','-B','-c',script],m.clean_environment())
+        try:
+            output=io.StringIO()
+            with contextlib.redirect_stdout(output):
+                got=m.await_owner_result(child,{'purpose':m.FUNDING_PURPOSE,'assessmentReviewSha256':REVIEW},
+                    {'sourceCommit40':SOURCE},{'maxRunMs':1000})
+            self.assertEqual(got,value)
+            self.assertEqual(output.getvalue(),'')
+            self.assertEqual(child.wait(5),0)
+        finally:child.retire()
+
+    def test_source_run_selection_is_finite_unique_and_mode_bound(self):
+        choice={'schema':1,'purpose':m.FUNDING_PURPOSE,'reviewId':'a'*32,
+                'readerReviewSha256':'b'*64,'assessmentReviewSha256':'c'*64,
+                'nodeSha256':'d'*64,'pythonSha256':'e'*64}
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'selection.json'
+            path.write_text(json.dumps({'schema':1,'operations':[choice]}))
+            with patch.object(m,'SELECTION_PATH',path):
+                self.assertEqual(m.selected('a'*32),choice)
+                for invalid in (None,'b'*32,'../run'):
+                    with self.assertRaises(m.Refusal):m.selected(invalid)
+                path.write_text(json.dumps({'schema':1,'operations':[choice,choice]}))
+                with self.assertRaises(m.Refusal):m.selected('a'*32)
+        with patch.object(m,'selected',return_value=choice),patch.object(m,'load_reader',side_effect=AssertionError('loaded')):
+            with self.assertRaises(m.Refusal):m.main(['--assess','--run-id','a'*32])
 
     def test_group_absence_uncertainty_and_reappearance_never_regain_signaling(self):
         values=iter([True,False,True])
@@ -176,7 +239,7 @@ class ControllerTests(unittest.TestCase):
             base=Path(directory).resolve()
             for code in (0,1):
                 run=base/str(code);run.mkdir(mode=0o700)
-                row={'runDirectory':str(run)}
+                row={'runDirectory':str(run),'purpose':m.PURPOSE,'reviewId':'a'*32}
                 record={'sourceCommit40':SOURCE,'reviewSha256':REVIEW}
                 original=m.Child
                 children=[]

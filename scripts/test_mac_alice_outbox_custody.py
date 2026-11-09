@@ -21,13 +21,13 @@ PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abando
 
 
 def review():
-    return {'schema': 1, 'purpose': m.PURPOSE, 'createdAt': 100, 'expiresAt': 200,
+    return {'schema': 1, 'reviewId': 'a' * 32, 'purpose': m.PURPOSE, 'createdAt': 100, 'expiresAt': 200,
             'organizationId': GUID, 'collectionId': GUID, 'reviewedAdminIds': [GUID],
             'walletFingerprint': '1' * 64, 'cliSha256': '2' * 64, 'cliVersion': '2026.1.0',
             'enrollmentPath': str(m.REVIEW_PATH.parent / 'original-enrollment.json'),
             'enrollmentSha256': '3' * 64, 'consumerPath': str(m.ROOT / 'scripts/controlled-browser-stock-funding-owner.mjs'),
             'consumerSha256': '4' * 64, 'controllerPath': str(m.ROOT / 'scripts/controlled-browser-stock-funding-controller.py'),
-            'controllerSha256': '5' * 64, 'runDirectory': str(m.REVIEW_PATH.parent / 'run')}
+            'controllerSha256': '5' * 64, 'runDirectory': str(m.BASE / 'runs' / ('a' * 32))}
 
 
 class ModeledOwner:
@@ -74,7 +74,7 @@ class CustodyTests(unittest.TestCase):
                 with self.assertRaises(m.Refusal): m.main(['--read'])
 
     def test_even_well_shaped_selection_needs_actual_local_parent(self):
-        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', {'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64}), \
+        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', {'schema': 1, 'operations': [{'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64, 'reviewId': 'a' * 32}]}), \
                 patch.object(m, 'read_owned', side_effect=AssertionError('private input')):
             with self.assertRaises(m.Refusal) as caught: m.main([])
             self.assertEqual(caught.exception.cause, 'local_parent_not_qualified')
@@ -95,11 +95,24 @@ class CustodyTests(unittest.TestCase):
     def test_assessment_purpose_is_explicit_and_outbox_is_not_implicitly_reused(self):
         row = dict(review(), purpose=m.ASSESSMENT_PURPOSE)
         self.assertIs(m.validate_review(row, platform='darwin', home=Path('/Users/jw'), now=150), row)
-        chosen = {'schema': 1, 'purpose': m.ASSESSMENT_PURPOSE, 'reviewSha256': '1' * 64}
+        chosen = {'schema': 1, 'operations': [{'schema': 1, 'purpose': m.ASSESSMENT_PURPOSE, 'reviewSha256': '1' * 64, 'reviewId': 'a' * 32}]}
         with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', chosen):
-            self.assertEqual(m.selection()['purpose'], m.ASSESSMENT_PURPOSE)
+            self.assertEqual(m.selection('a' * 32)['purpose'], m.ASSESSMENT_PURPOSE)
         with self.assertRaises(m.Refusal):
             m.validate_review(dict(row, purpose='any-seed-reader'), platform='darwin', home=Path('/Users/jw'), now=150)
+
+    def test_run_identity_selects_only_reviewed_operation_and_never_reuses_legacy_directory(self):
+        rows = [{'schema': 1, 'purpose': purpose, 'reviewSha256': digit * 64, 'reviewId': digit * 32}
+                for digit, purpose in [('a', m.PURPOSE), ('b', m.ASSESSMENT_PURPOSE)]]
+        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', {'schema': 1, 'operations': rows}):
+            for row in rows:
+                self.assertEqual(m.selection(row['reviewId']), row)
+                self.assertEqual(m.review_path(row['reviewId']), m.BASE / 'reviews' / (row['reviewId'] + '.json'))
+            for invalid in (None, 'c' * 32, '../review', 'a' * 31):
+                with self.assertRaises(m.Refusal): m.selection(invalid)
+        for changed in (dict(review(), reviewId='b' * 32), dict(review(), runDirectory=str(m.BASE / 'run'))):
+            with self.assertRaises(m.Refusal):
+                m.validate_review(changed, platform='darwin', home=Path('/Users/jw'), now=150)
 
     def test_exact_getters_preserve_original_enrollment_and_do_not_deliver_password(self):
         owner = ModeledOwner()
@@ -158,9 +171,9 @@ class CustodyTests(unittest.TestCase):
         class Owner:
             def require_protected_profile(self): raise m.Refusal('modeled_foreign_profile')
             def require_same_cli(self, record): self.fail('CLI acquired')
-        selected = {'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64}
+        selected = {'schema': 1, 'operations': [{'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64, 'reviewId': 'a' * 32}]}
         owner, row = Owner(), review()
-        record = {'reviewSha256': selected['reviewSha256'], 'purpose': m.PURPOSE, 'cli': {}}
+        record = {'reviewSha256': selected['operations'][0]['reviewSha256'], 'purpose': m.PURPOSE, 'cli': {}}
         with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', selected):
             with self.assertRaises(m.Refusal) as caught: m.read_in_session(owner, row, record, 21)
             self.assertEqual(caught.exception.cause, 'prepared_owner_required')
