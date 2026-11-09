@@ -23,6 +23,9 @@ def fixture(subaddress=False):
     checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
     addresses={'LTC':codecs['segwit'].encode('ltc',0,list(range(20))),'WOW':codecs['base58'].encode((body+checksum).hex())}
     raw={coin:{'expected_seed':True,'deposit_address':value} for coin,value in addresses.items()}
+    standard=codecs['wowparams'].params['mainnet']['address_prefix'];main=bytes(((standard&0x7f)|0x80,standard>>7))+bytes.fromhex('58'+'66'*31)*2
+    check=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(main)*8,main.hex()),1088,512,256,False))[:4]
+    raw['WOW']['main_address']=codecs['base58'].encode((main+check).hex())
     return codecs,raw,{coin:m.sha(row['deposit_address'].encode()) for coin,row in raw.items()}
 
 class PublicReceiveTests(unittest.TestCase):
@@ -64,6 +67,14 @@ class PublicReceiveTests(unittest.TestCase):
             changed=copy.deepcopy(raw);changed[coin]['expected_seed']=False
             with self.assertRaises(t.Refusal):t.public_receive_targets(changed,expected,codecs)
 
+    def test_primary_is_standard_existing_address_and_does_not_require_deposit_equality(self):
+        codecs,raw,expected=fixture(True);result=t.public_wow_primary_target(raw['WOW'],codecs)
+        self.assertEqual(result['address'],raw['WOW']['main_address']);self.assertEqual(result['addressSha256'],m.sha(raw['WOW']['main_address'].encode()))
+        self.assertNotEqual(result['addressSha256'],expected['WOW'])
+        for mutate in (lambda row:row.pop('main_address'),lambda row:row.update(expected_seed=False),lambda row:row.update(main_address=row['deposit_address']),lambda row:row.update(main_address=row['main_address'][:-1]+('1' if row['main_address'][-1]!='1' else '2'))):
+            changed=copy.deepcopy(raw['WOW']);mutate(changed)
+            with self.assertRaises(t.Refusal):t.public_wow_primary_target(changed,codecs)
+
     def test_checked_codec_bytes_are_executed_without_reopening_replaced_path(self):
         original=m.read_bytes;seen=[]
         with tempfile.TemporaryDirectory() as directory:
@@ -102,7 +113,7 @@ class PublicReceiveTests(unittest.TestCase):
             path=root/'review.json';path.write_bytes(m.canonical(plan));path.chmod(0o600);digest=m.sha(path.read_bytes());frames=[];calls=[]
             class Channel:
                 enabled=True
-                def __init__(self,*args):self.phase='ready';self.receive_targets=self.enabled
+                def __init__(self,*args):self.phase='ready';self.receive_targets=self.enabled;self.wow_primary_target=False
                 def check(self):pass
                 def send(self,value):frames.append(value)
                 def close(self):self.phase='closed'
@@ -117,6 +128,31 @@ class PublicReceiveTests(unittest.TestCase):
                 with self.assertRaises(t.OwnedStockRetirement):t.run_owned_public_inventory(path,digest,plan)
                 self.assertEqual(calls,[])
             self.assertEqual(sorted(p.name for p in root.iterdir()),['plan.json','review.json'])
+
+
+    def test_actual_child_primary_uses_same_four_gets_and_requires_selected_channel(self):
+        codecs,raw,expected=fixture(True)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory).resolve();stock=root/'plan.json';stock.write_bytes(m.canonical({'network':'mainnet','reference':str(REFERENCE),'relays':['ws://127.0.0.1:1234']}));stock.chmod(0o600)
+            sources={'self_sha256':'1'*64,'observer_path':'/public/observer','observer_sha256':'2'*64,'helper_path':'/public/helper','helper_sha256':'3'*64,'stock_plan_path':str(stock),'stock_plan_sha256':m.sha(stock.read_bytes())}
+            plan={'schema':3,'kind':'ordinary-stock-inventory','sources':sources,'peer':'peer-b','engine_pid':123,'valid_until':int(time.time())+3600,'includeWowPrimary':True}
+            path=root/'review.json';path.write_bytes(m.canonical(plan));path.chmod(0o600);digest=m.sha(path.read_bytes());frames=[];calls=[]
+            class Channel:
+                enabled=True
+                def __init__(self,*args):self.phase='ready';self.receive_targets=False;self.wow_primary_target=self.enabled
+                def check(self):pass
+                def send(self,value):frames.append(value)
+                def close(self):self.phase='closed'
+            owner=SimpleNamespace(engine={'pid':123},supervisor={'pid':122},check=lambda:None)
+            def request(method,endpoint):
+                self.assertEqual(method,'GET');calls.append(endpoint);return raw[endpoint.rsplit('/',1)[1]] if endpoint.startswith('/json/wallets/') else {}
+            observer=SimpleNamespace(project_summary=lambda v:{'network':'mainnet'},project_networks=lambda v,relays:{},project_wallet=lambda v,c:{'deposit_address_sha256':expected[c]})
+            with patch.object(m,'check_sources'),patch.object(t,'OwnedStockChannel',Channel),patch.object(m,'_prepare_runtime',return_value=(owner,request,observer)),patch.object(t,'_MV3_PARENT_CHANNEL',None),patch.object(t,'PublicMakerJournal',side_effect=AssertionError('journal created')),patch.object(t,'PublicTakeJournal',side_effect=AssertionError('journal created')):
+                result=t.run_owned_public_inventory(path,digest,plan)
+                self.assertEqual(calls,['/json','/json/networks','/json/wallets/LTC','/json/wallets/WOW']);self.assertEqual(result['wowPrimary'],t.public_wow_primary_target(raw['WOW'],codecs));self.assertNotIn('receiveTargets',result);self.assertFalse(result['financialAuthority'])
+                Channel.enabled=False;calls.clear()
+                with self.assertRaises(t.OwnedStockRetirement):t.run_owned_public_inventory(path,digest,plan)
+                self.assertEqual(calls,[])
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--reference',type=Path,required=True);parser.add_argument('--wallet-package',type=Path);parser.add_argument('--node',default='node');args,remaining=parser.parse_known_args();REFERENCE=args.reference.resolve()

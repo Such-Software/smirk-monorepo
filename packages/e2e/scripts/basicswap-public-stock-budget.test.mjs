@@ -110,6 +110,10 @@ test('inventory admission is exact source scope without fictitious wallet or fun
  assert.equal(validatePublicStockInventory(selected,plan,1000).financialAuthority,false);
  for(const notAfter of [undefined,0,999,1000,1999,Number.NaN])assert.throws(()=>validatePublicStockInventory({...selected,notAfter},plan,1000));
  assert.equal(validatePublicStockInventory({...selected,notAfter:2000},plan,1000).financialAuthority,false);
+ const primaryPlan={...plan,includeWowPrimary:true};assert.throws(()=>validatePublicStockInventory(selected,primaryPlan,1000));
+ const primarySelection={...selected,wowPrimaryTarget:'existing-wow-mainnet-primary-v1'};assert.equal(validatePublicStockInventory(primarySelection,primaryPlan,1000).financialAuthority,false);
+ for(const value of [false,null,'yes'])assert.throws(()=>validatePublicStockInventory(primarySelection,{...plan,includeWowPrimary:value},1000));
+ for(const value of [false,null,'other'])assert.throws(()=>validatePublicStockInventory({...selected,wowPrimaryTarget:value},primaryPlan,1000));
  const targets={...plan,expectedReceiveAddressSha256:{LTC:h(1),WOW:h(2)}};assert.throws(()=>validatePublicStockInventory(selected,targets,1000));
  const disclosure={...selected,receiveTargets:'existing-ltc-wow-mainnet'};assert.equal(validatePublicStockInventory(disclosure,targets,1000).financialAuthority,false);
  for(const mode of [true,'any',null])assert.throws(()=>validatePublicStockInventory({...selected,receiveTargets:mode},targets,1000));

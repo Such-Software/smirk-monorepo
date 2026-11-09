@@ -271,6 +271,21 @@ request into wallet recovery or independent chain proof. First-use and cold-rest
 identity checks are separate operational evidence. The old standalone observer CLI
 still admits only its original plan; never alter its constant to inspect a new one.
 
+
+### Optional existing WOW primary address
+
+A separately reviewed inventory source profile may select the existing WOW
+mainnet primary address projection. The ordinary four owned GET responses are
+unchanged; the existing WOW wallet-status response already contains the cached
+primary address. The child requires the expected-seed assertion and validates
+the address as a canonical standard address with the pinned stock codecs. The
+parent independently hashes the returned public address. The selection is
+absent by default, and an unselected or mismatched channel refuses.
+
+This is a public identity observation, not a private-view-key read, wallet
+custody proof, spend authority or chain confirmation. The existing deposit
+address may be a distinct subaddress; neither address is generated here.
+
 ### Closed stock-leader WOW recipient proof preparation
 
 The stock leader publishes its own WOW sweep. The stock database retains the

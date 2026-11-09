@@ -765,7 +765,7 @@ class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
         need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
-        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
+        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.wow_primary_target=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -822,6 +822,8 @@ class OwnedStockChannel:
             self.stock_plan_sha256=digest
         if phase=='bound-go' and 'receiveTargets' in value:
             keys+=('receiveTargets',);need(self.operation=='inspect' and value['receiveTargets']=='existing-ltc-wow-mainnet', 'owned_receive_target_disclosure_required');self.receive_targets=True
+        if phase=='bound-go' and 'wowPrimaryTarget' in value:
+            keys+=('wowPrimaryTarget',);need(self.operation=='inspect' and value['wowPrimaryTarget']=='existing-wow-mainnet-primary-v1', 'owned_wow_primary_disclosure_required');self.wow_primary_target=True
         if phase=='bound-go' and 'creditNodeSha256' in value:
             keys+=('creditNodeSha256',);digest=value['creditNodeSha256']
             need(self.operation=='inspect' and isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_credit_node_required');self.credit_node_sha256=digest
@@ -854,7 +856,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
@@ -944,6 +946,21 @@ def public_receive_targets(wallets,expected,codecs):
     return result
 
 
+def public_wow_primary_target(wallet,codecs):
+    """Existing public primary only, with exact standard mainnet encoding."""
+    address=wallet.get('main_address') if type(wallet)is dict else None
+    need(type(wallet)is dict and wallet.get('expected_seed') is True and type(address)is str and address.isascii() and len(address)==97, 'wow_primary_address_unknown')
+    try:
+        decoded=bytes.fromhex(codecs['base58'].decode(address));params=codecs['wowparams'].params['mainnet'];prefix=params['address_prefix']
+        need(len(decoded)==70 and decoded[:2]==bytes(((prefix&0x7f)|0x80,prefix>>7)), 'wow_primary_standard_address_required')
+        need(codecs['base58'].encode(decoded.hex())==address, 'wow_primary_address_encoding_unknown')
+        body=decoded[:-4];checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+        need(decoded[-4:]==checksum, 'wow_primary_address_checksum_unknown')
+    except Refusal:raise
+    except BaseException:raise Refusal('wow_primary_address_encoding_unknown') from None
+    return {'coin':'WOW','network':'mainnet','address':address,'addressSha256':m.sha(address.encode('ascii'))}
+
+
 class PublicInventoryScope:
     """Read-only currentness. No journal, reservation or signing method."""
     def __init__(self,channel,refs,deadline):self.channel,self.refs,self.deadline=channel,refs,deadline
@@ -974,7 +991,7 @@ def run_owned_public_credit(path,digest,plan):
     channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
     caught=False;primary=None;cleanup=[];result=None
     try:
-        need(not channel.receive_targets and channel.credit_node_sha256 is not None and channel.credit_selection_sha256 is not None,'stock_credit_owned_parent_required')
+        need(not channel.receive_targets and not channel.wow_primary_target and channel.credit_node_sha256 is not None and channel.credit_selection_sha256 is not None,'stock_credit_owned_parent_required')
         scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
         result=credit.observe_owned_stock_credit(review,scope,plan['candidate'])
         need(channel.phase=='ready','stock_credit_channel_changed');scope.check()
@@ -996,8 +1013,9 @@ def run_owned_public_credit(path,digest,plan):
 
 def run_owned_public_inventory(path,digest,plan):
     global _MV3_PARENT_CHANNEL
-    targets='expectedReceiveAddressSha256' in plan
-    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until')+(('expectedReceiveAddressSha256',) if targets else ()))
+    targets='expectedReceiveAddressSha256' in plan;primary_requested='includeWowPrimary' in plan
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until')+(('expectedReceiveAddressSha256',) if targets else ())+(('includeWowPrimary',) if primary_requested else ()))
+    if primary_requested:need(plan['includeWowPrimary'] is True,'owned_wow_primary_disclosure_required')
     if targets:
         m.exact(plan['expectedReceiveAddressSha256'],('LTC','WOW'))
         need(all(type(v)is str and m.HEX.fullmatch(v) and v!='0'*64 for v in plan['expectedReceiveAddressSha256'].values()), 'owned_receive_target_hashes_required')
@@ -1009,22 +1027,24 @@ def run_owned_public_inventory(path,digest,plan):
     channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
     caught=False;primary=None;cleanup=[];result=None
     try:
-        need(channel.receive_targets==targets, 'owned_receive_target_source_binding')
+        need(channel.receive_targets==targets and channel.wow_primary_target==primary_requested, 'owned_receive_target_source_binding')
         scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
         owner,request,observer=m._prepare_runtime(review,scope,Path(__file__),inventory=True)
         scope.check();before=(copy.deepcopy(owner.engine),copy.deepcopy(owner.supervisor))
         stock_plan=m.decode(m.read_bytes(m.absolute(plan['sources']['stock_plan_path']),private=True))
-        decoders=public_receive_decoders(stock_plan) if targets else None
+        decoders=public_receive_decoders(stock_plan) if targets or primary_requested else None
         summary=observer.project_summary(request('GET','/json'))
         networks=observer.project_networks(request('GET','/json/networks'),stock_plan['relays'])
         raw_wallets={coin:request('GET','/json/wallets/'+coin) for coin in ('LTC','WOW')}
         wallets={coin:observer.project_wallet(raw_wallets[coin],coin) for coin in ('LTC','WOW')}
         receive_targets=public_receive_targets(raw_wallets,plan['expectedReceiveAddressSha256'],decoders) if targets else None
+        wow_primary=public_wow_primary_target(raw_wallets['WOW'],decoders) if primary_requested else None
         owner.check();scope.check();need((owner.engine,owner.supervisor)==before, 'owned_inventory_lifetime_changed')
         result={'schema':1,'phase':'inventory','case32':digest,'reviewSha256':digest,'peer':plan['peer'],'enginePid':owner.engine['pid'],
                 'observedAt':int(time.time()),'summary':summary,'networks':networks,'wallets':wallets,
                 'financialAuthority':False,'settlementConfirmation':'unknown','custodyVerified':False}
         if targets:result['receiveTargets']=receive_targets
+        if primary_requested:result['wowPrimary']=wow_primary
         need(channel.phase=='ready', 'inventory_phase_changed');channel.send(result);channel.phase='completed'
     except BaseException as error:caught=True;primary=error
     if caught:

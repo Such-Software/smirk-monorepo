@@ -131,7 +131,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   value.publicCase.offer={offerId28:'1'.repeat(56)};
   child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
   const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64),nodeSha256:'8'.repeat(64)};
-  if(inventory){if(Object.hasOwn(value.review,'expectedReceiveAddressSha256'))selected.receiveTargets='existing-ltc-wow-mainnet';Object.assign(binding,{inventory:true,inventoryRelays:['ws://127.0.0.1:1234'],operation:'inspect'});value.publicCase.case32=binding.reviewDigest;}
+  if(inventory){if(Object.hasOwn(value.review,'expectedReceiveAddressSha256'))selected.receiveTargets='existing-ltc-wow-mainnet';if(Object.hasOwn(value.review,'includeWowPrimary'))selected.wowPrimaryTarget='existing-wow-mainnet-primary-v1';Object.assign(binding,{inventory:true,inventoryRelays:['ws://127.0.0.1:1234'],operation:'inspect'});value.publicCase.case32=binding.reviewDigest;}
   if(creditSelection)Object.assign(binding,{credit:true,creditSelection,creditSelectionDigest:'9'.repeat(64)});
   if(attempts){
     value.review.controller={sha256:digest(JSON.stringify(ordinary))};
@@ -329,27 +329,28 @@ test('unknown child retirement and changed cutoff cannot create pre-intent retry
 
 
 test('actual parent inventory flow never sends financial GO or changes campaign rows',async()=>{
- for(const bad of [false,true,'stale','future','wall-regression','monotonic-regression','expired','targets-valid','targets-hash','targets-unasked']){
+ for(const bad of [false,true,'stale','future','wall-regression','monotonic-regression','expired','targets-valid','targets-hash','targets-unasked','primary-valid','primary-hash','primary-seed','primary-unasked']){
   const value=syntheticCase(),before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
   value.review.peer='peer-b';value.review.engine_pid=123;
   const addresses={LTC:'ltc1'+'q'.repeat(39),WOW:'W'+'a'.repeat(96)},hashes=Object.fromEntries(Object.entries(addresses).map(([coin,address])=>[coin,digest(address)]));
-  const targets=typeof bad==='string'&&bad.startsWith('targets-');
+  const targets=typeof bad==='string'&&bad.startsWith('targets-'),primary=typeof bad==='string'&&bad.startsWith('primary-');
   if(targets&&bad!=='targets-unasked')value.review.expectedReceiveAddressSha256=hashes;
+  if(primary&&bad!=='primary-unasked')value.review.includeWowPrimary=true;
   try{
    const ordinary={schema:4,sources:{},case:{case_id:caseId},action:{operation:'inspect'}};
    const model=await childModel(value,({message,frame,child,binding})=>{
     if(message.phase==='bound-go'){
      const summary={network:'mainnet',network_evidence:'engine_assertion_only'};
      for(const key of ['num_swapping','num_network_offers','num_sent_offers','num_sent_active_offers','num_recv_bids','num_sent_bids','num_sent_active_bids','num_recv_active_bids','num_available_bids','num_watched_outputs'])summary[key]=0;
-     const wallet=coin=>({coin,balance_native:'0',unconfirmed_native:'0',expected_seed:true,blocks:1,wallet_blocks:coin==='WOW'?1:null,deposit_address_sha256:targets?hashes[coin]:null,evidence:'Peer assertions only; not custody, inclusion, independent chain confirmation or spend authority.'});
+     const wallet=coin=>({coin,balance_native:'0',unconfirmed_native:'0',expected_seed:bad!=='primary-seed'||coin!=='WOW',blocks:1,wallet_blocks:coin==='WOW'?1:null,deposit_address_sha256:targets?hashes[coin]:null,evidence:'Peer assertions only; not custody, inclusion, independent chain confirmation or spend authority.'});
      if(bad==='wall-regression')binding.inventoryClock.lastWall=Date.now()+1000;
      if(bad==='monotonic-regression')binding.inventoryClock.lastMono=Number.MAX_SAFE_INTEGER;
      if(bad==='expired')binding.inventoryClock.monotonicDeadline=0;
-     frame(bad===true?{schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:'8'.repeat(64)}:{schema:1,phase:'inventory',case32:binding.reviewDigest,reviewSha256:binding.reviewDigest,peer:'peer-b',enginePid:123,observedAt:bad==='stale'?1:Math.floor(Date.now()/1000)+(bad==='future'?60:0),summary,networks:{enabled:true,active:true,key_pending_restart:false,restart_required:false,relays_receiving:1,relays:[{url:'ws://127.0.0.1:1234',connected:true,receiving:true}]},wallets:{LTC:wallet('LTC'),WOW:wallet('WOW')},financialAuthority:false,settlementConfirmation:'unknown',custodyVerified:false,...(targets?{receiveTargets:Object.fromEntries(Object.entries(addresses).map(([coin,address])=>[coin,{coin,network:'mainnet',address,addressSha256:bad==='targets-hash'?'7'.repeat(64):hashes[coin]}]))}:{})});
-     if(!bad||bad==='targets-valid')setImmediate(()=>child.stop());
+     frame(bad===true?{schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:'8'.repeat(64)}:{schema:1,phase:'inventory',case32:binding.reviewDigest,reviewSha256:binding.reviewDigest,peer:'peer-b',enginePid:123,observedAt:bad==='stale'?1:Math.floor(Date.now()/1000)+(bad==='future'?60:0),summary,networks:{enabled:true,active:true,key_pending_restart:false,restart_required:false,relays_receiving:1,relays:[{url:'ws://127.0.0.1:1234',connected:true,receiving:true}]},wallets:{LTC:wallet('LTC'),WOW:wallet('WOW')},financialAuthority:false,settlementConfirmation:'unknown',custodyVerified:false,...(targets?{receiveTargets:Object.fromEntries(Object.entries(addresses).map(([coin,address])=>[coin,{coin,network:'mainnet',address,addressSha256:bad==='targets-hash'?'7'.repeat(64):hashes[coin]}]))}:{}),...(primary?{wowPrimary:{coin:'WOW',network:'mainnet',address:'W'+'b'.repeat(96),addressSha256:bad==='primary-hash'?'7'.repeat(64):digest('W'+'b'.repeat(96))}}:{})});
+     if(!bad||bad==='targets-valid'||bad==='primary-valid')setImmediate(()=>child.stop());
     }
    },ordinary,false,true);
-   if(bad&&bad!=='targets-valid')await assert.rejects(model.task);else{const v=await model.task;assert.equal(v.financialAuthority,false);assert.equal(v.custodyVerified,false);assert.equal(v.settlementConfirmation,'unknown');assert.equal(Object.hasOwn(v,'stockAcknowledgementOnly'),false);assert.equal(Object.hasOwn(v,'receiveTargets'),bad==='targets-valid');if(bad==='targets-valid')assert.equal(model.sent[0].receiveTargets,'existing-ltc-wow-mainnet');}
+   if(bad&&bad!=='targets-valid'&&bad!=='primary-valid')await assert.rejects(model.task);else{const v=await model.task;assert.equal(v.financialAuthority,false);assert.equal(v.custodyVerified,false);assert.equal(v.settlementConfirmation,'unknown');assert.equal(Object.hasOwn(v,'stockAcknowledgementOnly'),false);assert.equal(Object.hasOwn(v,'receiveTargets'),bad==='targets-valid');if(bad==='targets-valid')assert.equal(model.sent[0].receiveTargets,'existing-ltc-wow-mainnet');assert.equal(Object.hasOwn(v,'wowPrimary'),bad==='primary-valid');if(bad==='primary-valid')assert.equal(model.sent[0].wowPrimaryTarget,'existing-wow-mainnet-primary-v1');}
    assert.equal(model.sent.some(v=>v.phase==='go'),false);assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
   }finally{value.close();}
  }

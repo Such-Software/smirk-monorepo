@@ -43,7 +43,7 @@ class FreshPlanTests(unittest.TestCase):
             plan={'schema':3,'kind':'ordinary-stock-inventory','sources':sources,'peer':'peer-b','engine_pid':123,'valid_until':int(time.time())+3600}
             path=root/'review.json';path.write_bytes(m.canonical(plan));path.chmod(0o600);digest=m.sha(path.read_bytes());frames=[];calls=[]
             class Channel:
-                def __init__(self,*args):self.phase='ready';self.receive_targets=False
+                def __init__(self,*args):self.phase='ready';self.receive_targets=False;self.wow_primary_target=False
                 def check(self):self.asserted=True
                 def send(self,value):frames.append(value)
                 def close(self):self.phase='closed'
