@@ -99,3 +99,11 @@ test('preparation checks both payloads before placement and installation uses on
  assert.deepEqual(await readFile(join(f.extension,STOCK_FUNDING_MODULE)),moduleBytes);await placement.removeAfterRetirement(true);
  await assert.rejects(installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256,preparedAddon}),/funding_inspection_prepared_addon_mismatch/);
 });
+
+test('a prepared caller inventory cannot replace actual financial wallet compatibility',async t=>{
+ const f=await fixture(t),actual=await fundingArtifactInventory(f.extension),path=join(f.addon,'addon.json'),manifest=JSON.parse(await readFile(path)),wrong='a'.repeat(64);
+ manifest.walletWasmSha256=wrong;await writeFile(path,JSON.stringify(manifest));const expectedAddonManifestSha256=hash(await readFile(path));
+ const forged={...actual,files:actual.files.map(row=>row.path==='wasm/smirk_wasm_bg.wasm'?{...row,sha256:wrong}:row)},preparedAddon=await prepareFundingInspectionAddon({...f,original:forged,expectedAddonManifestSha256});
+ await assert.rejects(installFundingInspectionAddon({...f,expectedOriginalSha256:actual.sha256,expectedAddonManifestSha256,preparedAddon}),/funding_inspection_original_wallet_binary/);
+ assert.deepEqual(await readdir(f.out),[]);assert.equal((await fundingArtifactInventory(f.extension)).sha256,actual.sha256);
+});

@@ -69,6 +69,7 @@ export async function installFundingInspectionAddon({extension,addon,expectedOri
  const prepared=preparedAddon??await prepareFundingInspectionAddon({original,addon,expectedAddonManifestSha256});
  need(preparedAddons.has(prepared)&&prepared.originalSha256===original.sha256&&prepared.manifestSha256===expectedAddonManifestSha256,'funding_inspection_prepared_addon_mismatch');
  const {manifest,manifestBytes,payloads}=preparedAddons.get(prepared);preparedAddons.delete(prepared);
+ validateFundingInspectionAddon(original,manifest);
  const saved=join(out,'retained-extension');await mkdir(saved,{mode:0o700});
  for(const row of original.files){const path=join(saved,row.path);await mkdir(dirname(path),{recursive:true,mode:0o700});await newFile(path,original.bytes.get(row.path));}
  await newFile(join(out,'placement-intent.json'),Buffer.from(canonical({schema:1,kind:'locked-stock-funding-additive-intent',originalArtifactSha256:original.sha256,addonManifestSha256:hash(manifestBytes),files:manifest.files,financialAuthority:false})+'\n'));
