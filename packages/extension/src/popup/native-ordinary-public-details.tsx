@@ -37,10 +37,11 @@ function eligible(props: Props, state = props.view): Role | null {
 export function NativeOrdinaryPublicDetails(props: Props) {
  const latest = useRef(props); latest.current = props;
  const alive = useRef(false), epoch = useRef(0), pending = useRef(false);
+ const inFlight = useRef<{ manager: NativeSwapSession; scope: string; route: string; epoch: number; expiresAt: number } | null>(null);
  const [details, setDetails] = useState<Details | null>(null);
  const [preparing, setPreparing] = useState(false), [status, setStatus] = useState<'read-failed' | 'copied' | 'copy-failed' | null>(null);
  useLayoutEffect(() => {
-  alive.current = true; epoch.current++; pending.current = false;
+  alive.current = true; epoch.current++; pending.current = false; inFlight.current = null;
   setDetails(null); setPreparing(false); setStatus(null);
   return () => { alive.current = false; epoch.current++; };
  }, [props.manager, props.route, props.unlocking, props.walletExpiryMs, props.view?.scopeKey]);
@@ -65,7 +66,7 @@ export function NativeOrdinaryPublicDetails(props: Props) {
   try {
    const before = manager.view(), role = eligible(captured, before);
    if (!role || before.revision !== view.revision || before.scopeKey !== view.scopeKey) return;
-   pending.current = true; setPreparing(true); setDetails(null); setStatus(null);
+   pending.current = true; inFlight.current = { manager, scope: before.scopeKey, route: captured.route, epoch: token, expiresAt: captured.walletExpiryMs! }; setPreparing(true); setDetails(null); setStatus(null);
    const value = await manager.publicOrdinaryStockCase();
    if (!here()) return;
    const after = manager.view(), expiresAt = Math.min(Number(value.offer.validUntil) * 1000, captured.walletExpiryMs!);
@@ -80,7 +81,7 @@ export function NativeOrdinaryPublicDetails(props: Props) {
   } catch {
    if (here()) setStatus('read-failed');
   } finally {
-   if (here()) { pending.current = false; setPreparing(false); }
+   if (here()) { pending.current = false; inFlight.current = null; setPreparing(false); }
   }
  };
  const copy = async () => {
@@ -93,7 +94,15 @@ export function NativeOrdinaryPublicDetails(props: Props) {
    if (bound(value)) setStatus('copy-failed');
   }
  };
- if (!eligible(props)) return null;
+ const reading = inFlight.current;
+ const ownPendingRead = preparing && pending.current && reading && alive.current && epoch.current === reading.epoch
+  && props.manager === reading.manager && props.route === reading.route && props.view?.scopeKey === reading.scope
+  && !props.unlocking && !props.view.closed && !props.view.notice && Date.now() < reading.expiresAt
+  && ![props.view.maker, props.view.taker, props.view.followerRecovery, props.view.reverseMaker, props.view.reverseRequester, props.view.reverseLeader]
+   .some(owner => owner?.foregroundSuspended);
+ // The owned read emits a busy Session view. Retain its expanded shell while
+ // withholding facts, then use the freshly bound result before props catch up.
+ if (!eligible(props) && !ownPendingRead && !displayed) return null;
  return <details data-testid="native-ordinary-public-details" style={{ minWidth: 0 }}>
   <summary>Public swap details</summary>
   <p>Share these public terms and identifiers for counterparty review. They do not confirm payment or settlement.</p>

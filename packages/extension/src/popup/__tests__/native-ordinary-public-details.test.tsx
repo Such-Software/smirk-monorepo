@@ -114,3 +114,14 @@ test('a completed clipboard status disappears with the facts it described', asyn
   assert.equal(text(), undefined); assert(!root.textContent.includes('Public swap details copied.'));
  } finally { reset(); }
 });
+
+test('the expanded details shell survives its own actual pending busy view', async () => {
+ const f = fixture(), finish = f.hold(); show(f.props); await flush();
+ const shell = byTestId(root, 'native-ordinary-public-details')!; shell.setAttribute('open', '');
+ click(byTestId(root, 'native-ordinary-public-show')!); await flush();
+ show(f.props); await flush(); assert.equal(f.view.busy, true);
+ assert.equal(byTestId(root, 'native-ordinary-public-details'), shell); assert(shell.hasAttribute('open')); assert.equal(text(), undefined);
+ finish(); await flush();
+ assert.equal(byTestId(root, 'native-ordinary-public-details'), shell); assert(shell.hasAttribute('open')); assert.deepEqual(JSON.parse(text()!), f.value);
+ show(f.props); await flush(); assert.equal(byTestId(root, 'native-ordinary-public-details'), shell); assert(shell.hasAttribute('open'));
+});
