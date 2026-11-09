@@ -662,7 +662,11 @@ interface FirstMakerCase {
   readonly enrollment:FirstNativeLeaderEnrollment;readonly policy:Readonly<FirstOriginalLeaderAdmission>;
   readonly source:Awaited<ReturnType<typeof settlementBackupArtifact>>;parent?:ProtocolBridgeHost;descriptor?:JournalDescriptor;
 }
-interface OrdinarySourceOwner {
+interface LeaderPresentationSource {
+  readonly initial:Readonly<{limits:Readonly<{ltcPrincipalAtoms:string;ltcFundingFeeAtoms:string}>}>|null;
+  check(initial:boolean):void;
+}
+interface OrdinarySourceOwner extends LeaderPresentationSource {
   readonly initial:Readonly<OrdinaryLeaderAdmission>|null;readonly proposal?:OwnedJournalProposal;
   readonly support:Readonly<OrdinaryLeaderSupport>;
   readonly source:Awaited<ReturnType<typeof settlementBackupArtifact>>;
@@ -671,7 +675,7 @@ interface OrdinarySourceOwner {
 const ordinaryMakerOwners=new WeakMap<Session,OrdinarySourceOwner>();
 const ordinaryMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
 interface OrdinarySettlementOwner {
-  readonly original:boolean; readonly source:OrdinarySourceOwner;
+  readonly original:boolean; readonly source:LeaderPresentationSource;
   phase:OrdinaryFundingPhase|undefined;busy:boolean;
   current():ReturnType<typeof nativeSwapSettlementView>;
   refresh(initialWatchCompleted?:boolean):Promise<void>;
@@ -700,26 +704,30 @@ async function captureOrdinarySource(wallet:UnlockedWallet,initial:Readonly<Ordi
   check(initial!==null);return Object.freeze({initial,support,source,check,...(proposal?{proposal:Object.freeze({...proposal})}:{})});
 }
 /** Display and execution use the same private registration. Copied handles cannot enter it. */
-export function ordinaryLeaderPresentation(maker:NativeMakerCoordinator|undefined,handle?:OwnedSettlementHandle):Readonly<{settlementPreparation:'available'|'unavailable';settlementActions:readonly NativeSwapSettlementActionName[]}>{
-  if(handle){const owner=ordinarySettlementOwners.get(handle);if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
-    owner.source.check(owner.original&&owner.phase==='ReservedUnsigned');const metadata=owner.current();
-    return Object.freeze({settlementPreparation:'available' as const,settlementActions:owner.phase===undefined?Object.freeze([]):ordinaryLeaderActionProjection(metadata,owner.phase,owner.original,handle.readyBackupFileView().phase==='verified')});}
+function leaderSettlementPresentation(owners:WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>,handle:OwnedSettlementHandle):Readonly<{settlementPreparation:'available'|'unavailable';settlementActions:readonly NativeSwapSettlementActionName[]}>{
+  const owner=owners.get(handle);if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
+  owner.source.check(owner.original&&owner.phase==='ReservedUnsigned');const metadata=owner.current();
+  return Object.freeze({settlementPreparation:'available' as const,settlementActions:owner.phase===undefined?Object.freeze([]):ordinaryLeaderActionProjection(metadata,owner.phase,owner.original,handle.readyBackupFileView().phase==='verified')});
+}
+/** Display and execution use the same private forward registration. */
+export function ordinaryLeaderPresentation(maker:NativeMakerCoordinator|undefined,handle?:OwnedSettlementHandle):ReturnType<typeof leaderSettlementPresentation>{
+  if(handle)return leaderSettlementPresentation(ordinarySettlementOwners,handle);
   const session=maker?ordinaryMakerSessions.get(maker):undefined,owner=session?ordinaryMakerOwners.get(session):undefined;
   if(!owner)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
   session!.checkOwner();owner.check(true);return Object.freeze({settlementPreparation:'available' as const,settlementActions:Object.freeze([])});
 }
-export async function refreshOrdinaryLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{
-  const owner=ordinarySettlementOwners.get(handle);if(!owner)return;if(owner.busy)return fail('busy');owner.busy=true;
+async function refreshLeaderPresentation(owners:WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>,handle:OwnedSettlementHandle):Promise<void>{
+  const owner=owners.get(handle);if(!owner)return;if(owner.busy)return fail('busy');owner.busy=true;
   try{owner.phase=undefined;await owner.refresh();}finally{owner.busy=false;}
 }
 /** Normal manager dispatch only. This is not an attestation of arbitrary same-bundle JavaScript. */
-export async function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{
-  const owner=ordinarySettlementOwners.get(handle);if(!owner||owner.busy)return fail('capability');
+async function dispatchLeaderSettlement(owners:WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>,handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{
+  const owner=owners.get(handle);if(!owner||owner.busy)return fail('capability');
   const request=makerSettlementRequest(input),action=request.action==='publish-recovery'?`publish-recovery:${request.kind}` as const:request.action;
   owner.busy=true;
   try{
     owner.phase=undefined;await owner.refresh();owner.source.check(action==='fund-lock');owner.current();
-    if(!ordinaryLeaderPresentation(undefined,handle).settlementActions.includes(action))return fail('capability');
+    if(!leaderSettlementPresentation(owners,handle).settlementActions.includes(action))return fail('capability');
     if('retry'in request){const kind=request.action==='publish-recovery'?request.kind:request.action==='publish-msg4'?'msg4':'msg5';
       const effect=owner.current().effects.find(value=>value.kind===kind);if(!effect||request.retry!==(effect.attempts>0)||effect.attempts>0&&!['intent','unknown'].includes(effect.state))return fail('capability');}
     const initialWatch=request.action==='register-wow-watch'&&owner.original&&owner.phase==='ReservedUnsigned'&&!owner.current().watchAcknowledged;
@@ -740,6 +748,11 @@ export async function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHan
 async function registerOrdinarySettlement(handle:OwnedSettlementHandle,native:NativeSettlement,host:NativeSettlementHost,session:Session,original:boolean):Promise<void>{
   const source=original?ordinaryMakerOwners.get(session):currentHistoricalLeaderSupport()?await captureOrdinarySource(session.wallet,null):undefined;
   if(!source)return;
+  await registerLeaderSettlementIn(ordinarySettlementOwners,handle,native,host,session,source,original);
+}
+async function registerLeaderSettlementIn(owners:WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>,handle:OwnedSettlementHandle,native:NativeSettlement,host:NativeSettlementHost,session:Session,source:LeaderPresentationSource,original:boolean):Promise<void>{
+  if(ordinarySettlementOwners.has(handle)||reverseLeaderOwners.settlements.has(handle))return fail('capability');
+  session.checkOwner();source.check(original);
   const initial=nativeSwapSettlementView(native.metadata());
   let capsuleDigest32=initial.capsuleDigest32,watchAcknowledged=initial.watchAcknowledged;
   let checkpointDigest32=initial.checkpointDigest32,checkpointRevision=initial.checkpointRevision;
@@ -760,8 +773,37 @@ async function registerOrdinarySettlement(handle:OwnedSettlementHandle,native:Na
     capsuleDigest32=after.capsuleDigest32;watchAcknowledged=after.watchAcknowledged;
     checkpointDigest32=after.checkpointDigest32;checkpointRevision=after.checkpointRevision;owner.phase=facts.state;
   }};
-  await owner.refresh();ordinarySettlementOwners.set(handle,owner);
+  await owner.refresh();session.checkOwner();source.check(original);
+  if(ordinarySettlementOwners.has(handle)||reverseLeaderOwners.settlements.has(handle))return fail('capability');
+  owners.set(handle,owner);
 }
+
+/** Private registrations are issued only by the genuine reverse requester continuation. */
+const reverseLeaderOwners={
+  sources:new WeakMap<Session,LeaderPresentationSource>(),
+  continuations:new WeakMap<object,Session>(),
+  settlements:new WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>(),
+  registerContinuation(owner:object,session:Session,source:LeaderPresentationSource):void{
+    if(!owner||typeof owner!=='object'||this.continuations.has(owner)||this.sources.has(session)||ordinaryMakerOwners.has(session))return fail('capability');
+    session.checkOwner();source.check(true);if(!source.initial)return fail('capability');
+    this.sources.set(session,source);this.continuations.set(owner,session);
+  },
+  async registerSettlement(handle:OwnedSettlementHandle,native:NativeSettlement,host:NativeSettlementHost,session:Session,source:LeaderPresentationSource):Promise<void>{
+    if(this.sources.get(session)!==source)return fail('capability');session.checkOwner();source.check(true);
+    await registerLeaderSettlementIn(this.settlements,handle,native,host,session,source,true);
+  },
+};
+export function refreshOrdinaryLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{return refreshLeaderPresentation(ordinarySettlementOwners,handle);}
+export function dispatchOrdinaryLeaderSettlement(handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{return dispatchLeaderSettlement(ordinarySettlementOwners,handle,input);}
+/** Reverse handles never acquire a forward maker registration. */
+export function ordinaryReverseLeaderPresentation(continuation:object|undefined,handle?:OwnedSettlementHandle):ReturnType<typeof leaderSettlementPresentation>{
+  if(handle)return leaderSettlementPresentation(reverseLeaderOwners.settlements,handle);
+  const session=continuation?reverseLeaderOwners.continuations.get(continuation):undefined,source=session?reverseLeaderOwners.sources.get(session):undefined;
+  if(!session||!source)return Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});
+  session.checkOwner();source.check(true);return Object.freeze({settlementPreparation:'available' as const,settlementActions:Object.freeze([])});
+}
+export function refreshOrdinaryReverseLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{return refreshLeaderPresentation(reverseLeaderOwners.settlements,handle);}
+export function dispatchOrdinaryReverseLeaderSettlement(handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{return dispatchLeaderSettlement(reverseLeaderOwners.settlements,handle,input);}
 const firstMakerCases=new WeakMap<Session,FirstMakerCase>();
 const firstMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
 export interface FirstNativeLeaderMakerTerms {
@@ -2215,7 +2257,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     },
     fundLock:()=>own(async()=>{
       if(original.makerPolicy&&!original.syntheticLeaderCreation){if(firstMakerCases.has(original))assertFirstMakerCase(original);else{
-        const owner=ordinarySettlementOwners.get(handle);if(!owner?.original||!owner.source.initial)return assertMakerInitialFundingAdmission();
+        const owner=ordinarySettlementOwners.get(handle)??reverseLeaderOwners.settlements.get(handle);if(!owner?.original||!owner.source.initial)return assertMakerInitialFundingAdmission();
         owner.source.check(true);await owner.refresh();if(owner.phase!=='ReservedUnsigned')return fail('capability');
         const funding=previewLeaderFunding(host),limits=owner.source.initial.limits;
         if(BigInt(funding.amountAtoms)>BigInt(limits.ltcPrincipalAtoms)||BigInt(funding.feeAtoms)>BigInt(limits.ltcFundingFeeAtoms))return fail('capability');

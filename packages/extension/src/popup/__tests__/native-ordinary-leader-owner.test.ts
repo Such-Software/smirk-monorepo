@@ -8,7 +8,7 @@ import {makerSettlementRequest} from '../native-maker-settlement-policy';
 const gate=()=>{let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return{promise,resolve};};
 async function model(){
  const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const names=['ordinaryLeaderPresentation','dispatchOrdinaryLeaderSettlement','refreshOrdinaryLeaderPresentation'];
+ const names=['ordinaryLeaderPresentation','dispatchOrdinaryLeaderSettlement','refreshOrdinaryLeaderPresentation','leaderSettlementPresentation','dispatchLeaderSettlement','refreshLeaderPresentation'];
  const code=ts.transpileModule(tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.includes(n.name?.text??'')).map(n=>n.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const registry=new WeakMap(),calls:string[]=[],wait=gate();let current=true,delayed=false,phase='Unknown';
  const metadata={fundingObserved:true,watchAcknowledged:true,effects:[{kind:'msg4',state:'unknown',attempts:1},{kind:'msg5',state:'prepared',attempts:0},{kind:'refund',state:'prepared',attempts:0},{kind:'refund-spend',state:'prepared',attempts:0}]};
@@ -41,7 +41,7 @@ test('raw ordinary fundLock cannot accept UI flags or copied capability labels',
  const visit=(n:ts.Node)=>{if(ts.isPropertyAssignment(n)&&n.name.getText(tree)==='fundLock')value=n.initializer;ts.forEachChild(n,visit);};visit(tree);assert(value);
  const js=ts.transpileModule('const invoke='+value!.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let funds=0;const handle={approved:true},registry=new WeakMap();
- const invoke=new Function('own','original','firstMakerCases','ordinarySettlementOwners','handle','assertMakerInitialFundingAdmission','withInitialFunding','fail',js+';return invoke;')((work:()=>unknown)=>Promise.resolve().then(work),{makerPolicy:{approved:true}},new WeakMap(),registry,handle,()=>{throw Error('closed');},()=>{funds++;},()=>{throw Error('refused');});
+ const invoke=new Function('own','original','firstMakerCases','ordinarySettlementOwners','reverseLeaderOwners','handle','assertMakerInitialFundingAdmission','withInitialFunding','fail',js+';return invoke;')((work:()=>unknown)=>Promise.resolve().then(work),{makerPolicy:{approved:true}},new WeakMap(),registry,{settlements:new WeakMap()},handle,()=>{throw Error('closed');},()=>{funds++;},()=>{throw Error('refused');});
  await assert.rejects(invoke());registry.set({...handle},{original:true,source:{initial:{}}});await assert.rejects(invoke());assert.equal(funds,0);
 });
 
@@ -64,12 +64,12 @@ test('public ordinary maker refuses null, invalid and stale admission before pro
 
 async function watchTransitionModel(original=true){
  const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='registerOrdinarySettlement')!;
- const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&['registerOrdinarySettlement','registerLeaderSettlementIn'].includes(n.name?.text??''));
+ const code=ts.transpileModule(nodes.map(n=>n.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const initial={session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),unsignedLockTxid:'33'.repeat(32),capsuleDigest32:'44'.repeat(32),checkpointDigest32:'55'.repeat(32),checkpointRevision:'1',watchAcknowledged:false,fundingObserved:false};
- let metadata={...initial},state='ReservedUnsigned',proof=true,between:undefined|(()=>void);const ownerMap=new WeakMap(),session={},source={check(){}},makers=new WeakMap([[session,source]]),handle={metadata:()=>JSON.stringify(metadata)},native={metadata:()=>JSON.stringify(metadata)};
- const invoke=new Function('ordinaryMakerOwners','currentHistoricalLeaderSupport','captureOrdinarySource','nativeSwapSettlementView','readLeaderSettlementFundingPhase','canonicalJson','fail','ordinarySettlementOwners',code+';return registerOrdinarySettlement;')(
-  makers,()=>({}),async()=>source,JSON.parse,async()=>{if(!proof)throw Error('Unqualified checkpoint');between?.();return{state,capsuleDigest32:state==='ReservedUnsigned'?null:metadata.capsuleDigest32};},JSON.stringify,()=>{throw Error('closed');},ownerMap);
+ let metadata={...initial},state='ReservedUnsigned',proof=true,between:undefined|(()=>void);const ownerMap=new WeakMap(),session={checkOwner(){}},source={check(){}},makers=new WeakMap([[session,source]]),handle={metadata:()=>JSON.stringify(metadata)},native={metadata:()=>JSON.stringify(metadata)};
+ const invoke=new Function('ordinaryMakerOwners','currentHistoricalLeaderSupport','captureOrdinarySource','nativeSwapSettlementView','readLeaderSettlementFundingPhase','canonicalJson','fail','ordinarySettlementOwners','reverseLeaderOwners',code+';return registerOrdinarySettlement;')(
+  makers,()=>({}),async()=>source,JSON.parse,async()=>{if(!proof)throw Error('Unqualified checkpoint');between?.();return{state,capsuleDigest32:state==='ReservedUnsigned'?null:metadata.capsuleDigest32};},JSON.stringify,()=>{throw Error('closed');},ownerMap,{settlements:new WeakMap()});
  await invoke(handle,native,{},session,original);const owner=ownerMap.get(handle);
  return {owner,initial,get metadata(){return metadata;},transition(){metadata={...metadata,watchAcknowledged:true,capsuleDigest32:'66'.repeat(32),checkpointDigest32:'77'.repeat(32),checkpointRevision:'2'};},patch(value:object){metadata={...metadata,...value};},setState(value:string){state=value;},denyProof(){proof=false;},during(value:()=>void){between=value;}};
 }
