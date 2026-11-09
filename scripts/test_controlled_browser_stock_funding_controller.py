@@ -413,7 +413,9 @@ class ControllerTests(unittest.TestCase):
                     return child
                 consumer=types.SimpleNamespace(process=types.SimpleNamespace(poll=lambda:None),
                     buffers={'out':bytearray(),'err':bytearray()},poll=lambda:None)
-                with patch.object(m,'Child',actual_wrapper),patch.object(m,'PYTHON',Path(sys.executable)):
+                # Model only the Mac ACL metadata API; real private paths, FIFO,
+                # pipe bytes, wrapper exit and group retirement stay exercised.
+                with patch.object(reader,'no_extended_acl'), patch.object(m,'Child',actual_wrapper),patch.object(m,'PYTHON',Path(sys.executable)):
                     if code==0:
                         frame,terminal=m.read_frame(reader,row,record,consumer,m.clean_environment())
                         self.assertEqual(frame,FRAME)
@@ -427,6 +429,18 @@ class ControllerTests(unittest.TestCase):
                 self.assertFalse((run/'alice-mnemonic.fifo').exists())
                 self.assertTrue((run/'reader-launch.json').is_file())
                 self.assertEqual(children[0].process.returncode,code)
+
+    def test_foreign_platform_cannot_create_fifo_or_start_private_wrapper(self):
+        reader_path=PATH.with_name('mac-alice-outbox-custody.py')
+        spec=importlib.util.spec_from_file_location('foreign_reader_for_parent_test',reader_path)
+        reader=importlib.util.module_from_spec(spec);spec.loader.exec_module(reader)
+        with tempfile.TemporaryDirectory() as directory:
+            run=Path(directory).resolve();run.chmod(0o700)
+            with patch.object(reader.sys,'platform','linux'), patch.object(m,'Child') as child:
+                with self.assertRaises(reader.Refusal):
+                    m.read_frame(reader,{'runDirectory':str(run)},None,None,None)
+                child.assert_not_called()
+            self.assertFalse(any(run.iterdir()))
 
     def test_public_receipt_is_create_only_owner_private_and_contains_no_frame(self):
         with tempfile.TemporaryDirectory() as directory:
