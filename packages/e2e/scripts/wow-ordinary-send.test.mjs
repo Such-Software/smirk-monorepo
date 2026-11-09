@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assertWowOrdinarySendResult, admitWowOrdinarySend, runWowOrdinarySend, wowOrdinaryLedgerFailure, wowOrdinarySendEntryFailure } from './wow-ordinary-ledger.mjs';
+import { assertWowOrdinarySendResult, admitWowOrdinarySend, runWowOrdinarySend, wowOrdinaryLedgerFailure, wowOrdinarySendEntryFailure, wowOrdinarySendErrorClass } from './wow-ordinary-ledger.mjs';
 
 const result = () => ({ ok: true, result: { schema: 1, kind: 'wow-ordinary-send-qualification', inputCount: 30,
   randomRequests: [651, 651], submissionCount: 1, nativeParsed: true, amountAtomic: '29999999999999', feeAtomic: '1',
@@ -33,4 +33,14 @@ test('early fixture failures retain only the fixed source vocabulary', () => {
   assert.equal(wowOrdinarySendEntryFailure({ok:false,refusal:{cause:'private canary'}}).cause, 'qualification_failed');
   let touched=false; const refusal={}; Object.defineProperty(refusal,'cause',{get(){touched=true;throw Error('private canary');}});
   assert.equal(wowOrdinarySendEntryFailure({ok:false,refusal}).cause, 'qualification_failed'); assert.equal(touched,false);
+});
+
+
+test('diagnostics retain only a fixed exception class without invoking accessors', () => {
+  assert.equal(wowOrdinarySendErrorClass(new TypeError('private')), 'TypeError');
+  assert.equal(wowOrdinarySendErrorClass(new Error('private')), 'Error');
+  let touched = false; const value = {};
+  Object.defineProperty(value, 'name', { get() { touched = true; throw Error('private'); } });
+  assert.equal(wowOrdinarySendErrorClass(value), 'unknown'); assert.equal(touched, false);
+  assert.equal(wowOrdinarySendErrorClass({ name: 'private-value' }), 'unknown');
 });

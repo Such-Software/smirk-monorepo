@@ -238,12 +238,25 @@ export function assertWowOrdinarySendResult(envelope) {
     submissionCount: result.submissionCount, nativeParsed: true, journalReadback: true, ledgerReadback: true, amountAndFeeWithinInputs: true });
 }
 
+const SEND_ERROR_NAMES = new Set(['Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'AbortError', 'TimeoutError', 'InvalidStateError', 'SecurityError']);
+/** Fixed error class only; never reads getters, messages, stacks or causes. */
+export function wowOrdinarySendErrorClass(value) {
+  try {
+    if (!value || typeof value !== 'object') return 'unknown';
+    let cursor = value;
+    for (let index = 0; cursor && index < 5; index++, cursor = Object.getPrototypeOf(cursor)) {
+      const field = Object.getOwnPropertyDescriptor(cursor, 'name');
+      if (field) return 'value' in field && typeof field.value === 'string' && SEND_ERROR_NAMES.has(field.value) ? field.value : 'unknown';
+    }
+  } catch { /* Uninspectable values stay withheld. */ }
+  return 'unknown';
+}
 /** Uses the existing browser supervisor; every chain response is fixture-local. */
 export async function runWowOrdinarySend(options) {
   need(admitted.has(options), 'original-admission'); admitted.delete(options);
   const build = readBuild(options.build, options.buildSha256, 'wow-ordinary-send');
   need(JSON.stringify(build) === JSON.stringify(options.artifact), 'build-differs');
-  let owner, caught = false, primary, observed, terminal, entryFailure = null; const cleanup = [], secretBytes = randomBytes(32);
+  let owner, caught = false, primary, observed, terminal, entryFailure = null, diagnostic = null, browserDiagnostic = null; const cleanup = [], secretBytes = randomBytes(32);
   let password = secretBytes.toString('hex'); secretBytes.fill(0);
   const recheck = async () => {
     need(JSON.stringify(readBuild(options.build, options.buildSha256, 'wow-ordinary-send')) === JSON.stringify(build), 'build-differs');
@@ -253,28 +266,48 @@ export async function runWowOrdinarySend(options) {
     await recheck();
     owner = await createNativeSettlementRecoverySupervisor({ caseDirectory: options.caseDirectory, extensionDirectory: build.extensionDirectory, artifactDigest32: build.artifactDigest32 });
     await owner.runPhase('import', async ({ page }) => {
+      let step = 'frame';
+      try {
       const frame = page.mainFrame(), url = page.url();
       need(frame === page.mainFrame() && /^chrome-extension:\/\/[a-p]{32}\/recovery\.html\?phase=import$/.test(url), 'owned-frame');
-      await page.evaluate(async secret => { const entry = await import(chrome.runtime.getURL('recovery.js')); entry.startSyntheticWowSend(secret); }, password);
+      step = 'start';
+      await page.evaluate(async secret => {
+        let substep = 'load-entry';
+        try { const entry = await import(chrome.runtime.getURL('recovery.js')); substep = 'start-entry'; entry.startSyntheticWowSend(secret); }
+        catch (error) {
+          const errorClass = error instanceof ReferenceError ? 'ReferenceError' : error instanceof TypeError ? 'TypeError'
+            : error instanceof SyntaxError ? 'SyntaxError' : error instanceof Error ? 'Error' : 'unknown';
+          globalThis.__syntheticWowDiagnostic = { substep, errorClass }; throw error;
+        }
+      }, password);
       const completion = page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.syntheticWowSendResult(); });
       const waitGesture = async operation => {
         const outcome = await Promise.race([operation.then(() => null), completion.then(value => ({ value }))]);
         if (outcome) { entryFailure = wowOrdinarySendEntryFailure(outcome.value); throw new QualificationRefusal('entry-refused'); }
       };
       const address = page.locator('[data-testid="send-address-input"]');
-      await waitGesture(address.waitFor({ state: 'visible', timeout: 90000 }));
-      const destination = await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.syntheticWowSendDestination(); });
+      step = 'address-ready'; await waitGesture(address.waitFor({ state: 'visible', timeout: 90000 }));
+      step = 'destination'; const destination = await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); return entry.syntheticWowSendDestination(); });
       need(typeof destination === 'string' && destination.length > 0 && destination.length <= 256, 'fixture-destination');
-      await waitGesture(address.fill(destination)); await waitGesture(page.locator('[data-testid="send-address-continue"]').click());
-      await waitGesture(page.locator('[data-testid="send-max-button"]').click()); await waitGesture(page.locator('[data-testid="send-compose-continue"]').click());
-      await waitGesture(page.locator('[data-testid="send-review-submit"]').click());
-      const passwordInput = page.locator('[data-testid="operation-password"]');
+      step = 'address-entry'; await waitGesture(address.fill(destination)); await waitGesture(page.locator('[data-testid="send-address-continue"]').click());
+      step = 'max'; await waitGesture(page.locator('[data-testid="send-max-button"]').click()); await waitGesture(page.locator('[data-testid="send-compose-continue"]').click());
+      step = 'review-submit'; await waitGesture(page.locator('[data-testid="send-review-submit"]').click());
+      step = 'password'; const passwordInput = page.locator('[data-testid="operation-password"]');
       await waitGesture(passwordInput.waitFor({ state: 'visible', timeout: 90000 }));
       await waitGesture(passwordInput.fill(password)); await waitGesture(page.locator('[data-testid="operation-password-confirm"]').click());
-      await waitGesture(page.locator('[data-testid="send-done-txid"]').waitFor({ state: 'visible', timeout: 90000 }));
-      await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); entry.completeSyntheticWowSend(); });
+      step = 'send-completion'; await waitGesture(page.locator('[data-testid="send-done-txid"]').waitFor({ state: 'visible', timeout: 90000 }));
+      step = 'readback'; await page.evaluate(async () => { const entry = await import(chrome.runtime.getURL('recovery.js')); entry.completeSyntheticWowSend(); });
       observed = assertWowOrdinarySendResult(await completion);
       need(frame === page.mainFrame() && page.url() === url, 'owned-frame');
+      } catch (error) {
+        diagnostic = Object.freeze({ step, errorClass: wowOrdinarySendErrorClass(error) });
+        if (step === 'start') try {
+          const raw = await page.evaluate(() => globalThis.__syntheticWowDiagnostic ?? null);
+          const value = closed(raw, ['substep','errorClass']);
+          if (['load-entry','start-entry'].includes(value.substep) && SEND_ERROR_NAMES.has(value.errorClass)) browserDiagnostic = Object.freeze(value);
+        } catch { /* Unavailable browser diagnostics remain withheld. */ }
+        throw error;
+      }
     }, receipt => { terminal = receipt; });
     need(observed && terminal?.ok === true && terminal.pendingTasks === 0 && terminal.profile?.retained === true
       && terminal.profileDeleted === false && terminal.deniedApplicationRequests === 0, 'phase-terminal');
@@ -283,7 +316,7 @@ export async function runWowOrdinarySend(options) {
   try { await owner?.close(); } catch (error) { cleanup.push(error); }
   password = '';
   const report = Object.freeze({ schema: 1, kind: 'wow-ordinary-send-qualification-run', status: caught || cleanup.length ? 'failed' : 'passed',
-    observation: observed ?? null, terminal: terminal ?? null, cause: caught ? wowOrdinaryLedgerFailure(primary) : null, entryFailure,
+    observation: observed ?? null, terminal: terminal ?? null, cause: caught ? wowOrdinaryLedgerFailure(primary) : null, entryFailure, diagnostic, browserDiagnostic,
     retirementFailures: cleanup.map(wowOrdinaryLedgerFailure), financialActivation: false,
     scope: 'Fictional nonchain wallet, local response and submission only; no live chain or release activation.' });
   try { writeFileSync(options.out, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); }
