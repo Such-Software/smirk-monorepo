@@ -134,6 +134,46 @@ export function validatePublicStockInventory(selected,plan,now){
  for(const [name,key]of [['observer','observerSha256'],['helper','helperSha256'],['stock_plan','stockPlanSha256']]){fixedPath(plan.sources[name+'_path']);need(plan.sources[name+'_sha256']===selected[key],'public-stock-inventory-source');}
  return Object.freeze({financialAuthority:false});
 }
+/** A separately selected, read-only stock credit observation. Input facts are
+ * comparison data, not a native Session or financial authority. */
+export function validatePublicStockCredit(selected,plan,now){
+ exact(selected,['inventory','original','creditSource','retirement','worker','support','mainAddressSha256','depositAddressSha256']);
+ need(selected.original&&same(selected.original.campaign,selected.inventory.campaign)&&selected.original.stockPlanSha256===selected.inventory.stockPlanSha256,'public-stock-credit-campaign');
+ for(const key of ['creditSource','retirement','worker'])ref(selected[key]);
+ exact(selected.support,['lifecycle','observer','cached_reader','http_reader']);for(const value of Object.values(selected.support))ref(value);
+ digest(selected.mainAddressSha256);digest(selected.depositAddressSha256);
+ need(!Object.hasOwn(selected.inventory,'receiveTargets'),'public-stock-credit-target-disclosure');
+ exact(plan,['schema','kind','sources','peer','engine_pid','valid_until','candidate','evidence']);
+ exact(plan.evidence,['acceptPlan','publishReview','publishIntent','publishReceipt','acceptIntent','acceptReceipt','claim','acceptedAt']);
+ for(const key of ['acceptPlan','publishReview','publishIntent','publishReceipt','acceptIntent','acceptReceipt','claim'])ref(plan.evidence[key]);
+ need(Number.isSafeInteger(plan.evidence.acceptedAt)&&plan.evidence.acceptedAt>0&&plan.evidence.acceptedAt<=now,'public-stock-credit-case');
+ const {candidate,evidence,...inventory}=plan;validatePublicStockInventory(selected.inventory,{...inventory,kind:'ordinary-stock-inventory'},now);
+ need(plan.kind==='ordinary-stock-credit'&&plan.peer==='peer-b','public-stock-credit-plan');
+ exact(candidate,['case32','offerId28','bidId28','native','ltcAtoms','wowAtoms','maxSweepFeeAtoms']);digest(candidate.case32);
+ need(ID.test(candidate.offerId28)&&/[1-9a-f]/.test(candidate.offerId28)&&ID.test(candidate.bidId28)&&/[1-9a-f]/.test(candidate.bidId28),'public-stock-credit-case');
+ for(const key of ['ltcAtoms','wowAtoms'])atoms(candidate[key],true);atoms(candidate.maxSweepFeeAtoms);
+ const native=candidate.native;exact(native,['role','direction','offerId28','bidId28','session32','depositTransaction32','depositWireDigest32']);
+ need(native.role==='forward-requester-follower'&&native.direction==='LtcForWow'&&native.offerId28===candidate.offerId28&&native.bidId28===candidate.bidId28,'public-stock-credit-case');
+ for(const key of ['session32','depositTransaction32','depositWireDigest32'])digest(native[key]);
+ for(const [name,prefix] of [['lifecycle','helper'],['observer','observer']])need(selected.support[name].path===plan.sources[prefix+'_path']&&selected.support[name].sha256===plan.sources[prefix+'_sha256'],'public-stock-credit-source');
+ return Object.freeze({financialAuthority:false,nativeCausalityVerified:false});
+}
+export function verifyPublicStockCreditResult(message,plan,reviewDigest,selected,startedAtMs,nowMs){
+ exact(message,['schema','phase','case32','reviewSha256','receipt']);
+ need(message.schema===1&&message.phase==='credit'&&message.case32===reviewDigest&&message.reviewSha256===reviewDigest,'public-stock-credit-result');
+ need(Number.isSafeInteger(startedAtMs)&&Number.isSafeInteger(nowMs)&&nowMs>=startedAtMs&&nowMs-startedAtMs<30000&&nowMs<plan.valid_until*1000,'public-stock-credit-time');
+ const r=message.receipt,c=plan.candidate;
+ exact(r,['schema','session32','transaction32','wireDigest32','recipientAddressSha256','receivedAtoms','feeAtoms','principalAtoms','outputs','inclusionHeight','tipHeight','tipHash32','confirmations','recipientOwnershipVerified','ownedAmountCommitmentsVerified','nonOwnedOutputAmountsVerified','unownedOutputCount','wireDigestMatched','canonicalTransactionHashVerified','chainTrust','chainworkVerified','financialAuthority','kind','case32','offerId28','bidId28','daemonWireDigestMatched','stockGraphDataMatched','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified']);
+ need(Array.isArray(r.outputs)&&r.outputs.length>=1&&r.outputs.length<=2,'public-stock-credit-result');
+ for(const output of r.outputs){exact(output,['index','publicKey32','amountAtoms']);need(Number.isSafeInteger(output.index)&&output.index>=0&&output.index<=1,'public-stock-credit-result');digest(output.publicKey32);atoms(output.amountAtoms);}
+ need(Number.isSafeInteger(r.inclusionHeight)&&Number.isSafeInteger(r.tipHeight)&&r.inclusionHeight>=1&&r.tipHeight>=r.inclusionHeight&&r.confirmations===r.tipHeight-r.inclusionHeight+1&&Number.isSafeInteger(r.unownedOutputCount)&&r.unownedOutputCount>=0&&r.unownedOutputCount<=1&&r.outputs.length+r.unownedOutputCount===2&&new Set(r.outputs.map(x=>x.index)).size===r.outputs.length&&new Set(r.outputs.map(x=>x.publicKey32)).size===r.outputs.length&&r.outputs.reduce((sum,x)=>sum+atoms(x.amountAtoms),0n)===atoms(r.receivedAtoms,true),'public-stock-credit-result');
+ need(r.schema===1&&r.kind==='stock-leader-wow-recipient-comparison'&&r.case32===c.case32&&r.offerId28===c.offerId28&&r.bidId28===c.bidId28&&r.session32===c.native.session32&&r.recipientAddressSha256===selected.mainAddressSha256,'public-stock-credit-result');
+ for(const k of ['financialAuthority','chainworkVerified','nonOwnedOutputAmountsVerified','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified'])need(r[k]===false,'public-stock-credit-authority');
+ for(const k of ['recipientOwnershipVerified','ownedAmountCommitmentsVerified','wireDigestMatched','canonicalTransactionHashVerified','daemonWireDigestMatched','stockGraphDataMatched'])need(r[k]===true,'public-stock-credit-result');
+ for(const k of ['transaction32','wireDigest32','tipHash32'])digest(r[k]);
+ need(r.chainTrust==='selected-backend-daemon'&&Number.isSafeInteger(r.confirmations)&&r.confirmations>=10&&r.principalAtoms===c.wowAtoms&&atoms(r.receivedAtoms,true)+atoms(r.feeAtoms)===atoms(c.wowAtoms,true)&&atoms(r.feeAtoms)<=atoms(c.maxSweepFeeAtoms),'public-stock-credit-result');
+ return Object.freeze({...r,financialAuthority:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:false});
+}
 export function verifyPublicStockInventoryResult(value,review,digest32,relays,startedAtMs,nowMs){
  exact(value,['schema','phase','case32','reviewSha256','peer','enginePid','observedAt','summary','networks','wallets','financialAuthority','settlementConfirmation','custodyVerified',...(Object.hasOwn(review,'expectedReceiveAddressSha256')?['receiveTargets']:[])]);
  need(value.schema===1&&value.phase==='inventory'&&value.case32===digest32&&value.reviewSha256===digest32&&value.peer===review.peer&&value.enginePid===review.engine_pid&&value.financialAuthority===false&&value.settlementConfirmation==='unknown'&&value.custodyVerified===false,'public-stock-inventory-result');

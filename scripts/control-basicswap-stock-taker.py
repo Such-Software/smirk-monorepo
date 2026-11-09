@@ -765,7 +765,7 @@ class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
         need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
-        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False
+        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -822,6 +822,12 @@ class OwnedStockChannel:
             self.stock_plan_sha256=digest
         if phase=='bound-go' and 'receiveTargets' in value:
             keys+=('receiveTargets',);need(self.operation=='inspect' and value['receiveTargets']=='existing-ltc-wow-mainnet', 'owned_receive_target_disclosure_required');self.receive_targets=True
+        if phase=='bound-go' and 'creditNodeSha256' in value:
+            keys+=('creditNodeSha256',);digest=value['creditNodeSha256']
+            need(self.operation=='inspect' and isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_credit_node_required');self.credit_node_sha256=digest
+        if phase=='bound-go' and 'creditSelectionSha256' in value:
+            keys+=('creditSelectionSha256',);digest=value['creditSelectionSha256']
+            need(self.operation=='inspect' and isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_credit_selection_required');self.credit_selection_sha256=digest
         m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
         if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
 
@@ -848,7 +854,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','public_receive_decoders','public_receive_targets','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
@@ -860,6 +866,7 @@ def run_owned_mv3_child(argv):
     need(_MV3_PARENT_CHANNEL is None and sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'fixed_owned_child_only')
     path=m.absolute(argv[1]);raw=m.read_bytes(path);need(m.sha(raw)==argv[3], 'fixed_owned_review_changed')
     review=m.decode(raw);need(m.canonical(review)==raw, 'canonical_review_required')
+    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-credit':return run_owned_public_credit(path,argv[3],review)
     if review.get('schema')==3 and review.get('kind')=='ordinary-stock-inventory':return run_owned_public_inventory(path,argv[3],review)
     if review.get('schema')==3 and review.get('kind')=='ordinary-stock-operation':return run_owned_public_child(path,argv[3],review)
     context=mv3_take_context(review,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
@@ -944,6 +951,46 @@ class PublicInventoryScope:
         self.channel.check();self.deadline.check()
         for ref in self.refs:
             need(m.sha(m.read_bytes(m.absolute(ref['path']),private=True))==ref['sha256'], 'owned_inventory_input_changed')
+
+
+# A separate reviewed source selection is required before a read-only credit
+# child can load its private-view verifier. This cannot enable financial actions.
+STOCK_CREDIT_OWNER_SOURCE_SHA = None
+
+def run_owned_public_credit(path,digest,plan):
+    global _MV3_PARENT_CHANNEL
+    need(STOCK_CREDIT_OWNER_SOURCE_SHA is not None, 'stock_credit_owner_source_closed')
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until','candidate','evidence'))
+    need(plan['schema']==3 and plan['kind']=='ordinary-stock-credit' and plan['peer']=='peer-b', 'owned_credit_plan_required')
+    m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
+    m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
+    review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    m.check_sources(review,Path(__file__))
+    source=Path(__file__).resolve().with_name('inspect-basicswap-stock-wow-recipient.py')
+    raw=m.read_bytes(source,private=False,maximum=256*1024);need(m.sha(raw)==STOCK_CREDIT_OWNER_SOURCE_SHA, 'stock_credit_owner_source_changed')
+    spec=importlib.util.spec_from_file_location('owned_stock_credit',source);credit=importlib.util.module_from_spec(spec)
+    exec(compile(raw,str(source),'exec'),credit.__dict__)
+    channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
+    caught=False;primary=None;cleanup=[];result=None
+    try:
+        need(not channel.receive_targets and channel.credit_node_sha256 is not None and channel.credit_selection_sha256 is not None,'stock_credit_owned_parent_required')
+        scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
+        result=credit.observe_owned_stock_credit(review,scope,plan['candidate'])
+        need(channel.phase=='ready','stock_credit_channel_changed');scope.check()
+        channel.send({'schema':1,'phase':'credit','case32':digest,'reviewSha256':digest,'receipt':result});channel.phase='completed'
+    except BaseException as error:caught=True;primary=error
+    if caught:
+        try:
+            frame=owned_child_failure_frame(True,primary,[])
+            known={n.value for n in ast.walk(ast.parse(raw)) if isinstance(n,ast.Constant) and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)} | credit.SAFE_WALLET_CAUSES
+            code=primary.args[0] if len(primary.args)==1 else None
+            if (type(primary) is ValueError or type(primary) is credit._CREDIT_REFUSAL) and type(code)is str and code in known:frame['cause']=code
+            channel.send(frame)
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
 
 
 def run_owned_public_inventory(path,digest,plan):

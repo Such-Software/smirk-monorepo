@@ -271,6 +271,47 @@ request into wallet recovery or independent chain proof. First-use and cold-rest
 identity checks are separate operational evidence. The old standalone observer CLI
 still admits only its original plan; never alter its constant to inspect a new one.
 
+### Closed stock-leader WOW recipient proof preparation
+
+The stock leader publishes its own WOW sweep. The stock database retains the
+sweep transaction ID in the accepted bid's lock transaction row. The existing
+wallet interface does not retain the signed sweep bytes there. A future owner
+must bind the exact accepted case and lock graph, request that transaction from
+its reviewed daemon, and independently verify its canonical hash and block
+membership. The daemon wire digest is not a stock-retained signing receipt.
+
+The account-zero primary recipient is distinct from the wallet's public deposit
+address. Any eventual private view-key query must use the already accepted
+wallet RPC socket, bracket the query with account-zero primary-address checks,
+verify the derived public view key against that same address, and observe the
+expected-seed and engine identity before and after. Wallet RPC can switch its
+open wallet during ordinary stock operation, so a changed or ambiguous scope
+refuses. The key is never returned, logged, stored or passed in arguments or
+JSON. It may cross only a bounded private pipe to the short-lived, core-disabled
+verification process. Clearing byte arrays cannot erase JavaScript or Python
+immutable intermediates, so the private owner and verifier must both retire.
+
+The closed stock credit path joins the existing fixed parent and child, the
+retained campaign lease, current `ConnectedOwner`, unique owned wallet process,
+and accepted-socket `WalletOwner`. It compares the original publication and
+acceptance journals with the retained forward claim. It checks the actual
+stock lock and sweep row, and accepts an explicit stock sweep destination only
+when it equals the verified primary address. It then verifies the selected
+daemon's transaction, block membership and owned output commitments. Foreign
+output amounts remain unknown. The parent retains the lease if the child or its
+whole process group cannot be proven retired.
+
+The connection is SQL query-only. SQLite may open its WAL read/write and perform
+normal shared-memory locking and bookkeeping. The reader checks the actual
+opened database, WAL and SHM objects and their retirement, within the isolated
+cooperative process. It does not claim a general no-write guarantee. Source
+selection remains closed. Synthetic tests do not establish a live wallet,
+stock operation or genuine native Session capture. The receipt retains false
+native-causality, stock-custody, settlement and financial-authority flags. Full
+wallet and outstanding-work checks and explicit reviewed evidence are still
+required. The verifier accepts only its bounded two-output type-8 wire shape;
+other stock sweep shapes remain unknown.
+
 
 ### Optional existing public receive targets
 
@@ -303,34 +344,3 @@ and `--node <node-binary>` to check both formats against the actual production
 wallet WASM. This explicit lane requires the WOW preparation export and records
 both artifact hashes. It verifies the send parser, then deliberately refuses at
 the wrong-change guard before preparation or signing. It is not a funding proof.
-
-### Closed stock-leader WOW recipient proof preparation
-
-The stock leader publishes its own WOW sweep. The stock database retains the
-sweep transaction ID in the accepted bid's lock transaction row. The existing
-wallet interface does not retain the signed sweep bytes there. A future owner
-must bind the exact accepted case and lock graph, request that transaction from
-its reviewed daemon, and independently verify its canonical hash and block
-membership. The daemon wire digest is not a stock-retained signing receipt.
-
-The account-zero primary recipient is distinct from the wallet's public deposit
-address. Any eventual private view-key query must use the already accepted
-wallet RPC socket, bracket the query with account-zero primary-address checks,
-verify the derived public view key against that same address, and observe the
-expected-seed and engine identity before and after. Wallet RPC can switch its
-open wallet during ordinary stock operation, so a changed or ambiguous scope
-refuses. The key is never returned, logged, stored or passed in arguments or
-JSON. It may cross only a bounded private pipe to the short-lived, core-disabled
-verification process. Clearing byte arrays cannot erase JavaScript or Python
-immutable intermediates, so the private owner and verifier must both retire.
-
-`inspect-basicswap-stock-wow-recipient.py` and the adjacent verifier preparation
-remain source closed. Their synthetic tests cover the fixed methods, database
-projection, daemon reads, exact buffered verifier bundle, private pipe and
-failure retirement. They do not authenticate an arbitrary caller's data, bind a
-live `ConnectedOwner` or `WalletOwner`, or supply a genuine retained native
-Session capture. No stock recipient custody, whole-wallet clearance, financial
-authority, settlement or activation follows until those source-owned bindings,
-full wallet and outstanding-work checks, and exact reviewed evidence exist.
-The current Core verifier admits its bounded two-output type-8 wire shape;
-other stock sweep shapes remain unknown.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -135,4 +135,23 @@ test('forward claim comparison binds both journal actions, genuine-shape facts a
 test('forward claim comparison refuses foreign sessions, wrong journal identities, stale or unverified claims and changed ledger',t=>{
  const changes=[x=>x.claim.role='reverse-maker-follower',x=>x.claim.walletFingerprint=h(3),x=>x.claim.backendIdentity32=h(3),x=>x.claim.source.productWasmDigest32=h(9),x=>x.claim.offerEventId32=h(9),x=>x.claim.observation.offerDigest32=h(9),x=>x.claim.observation.bid.frameDigest32=h(9),x=>x.claim.observation.observedAt=1069,x=>x.claim.observation.observedAt=1101,x=>x.claim.observation.claim.receivedAtoms='98',x=>x.claim.observation.claim.state='waiting',x=>x.claim.observation.claim.chainworkVerified=true,x=>x.claim.observation.recovery.graph32='0'.repeat(64),x=>x.claim.completedStockCustody=true,x=>x.acceptance.bid_id=id(7),x=>x.publication.offer_id=id(7),x=>x.accept.body.accept=false,x=>x.publish.review_sha256=h(8),x=>x.b.owner.recordReportedTransaction('stock-'+x.f.controller.case.case_id+'-LTC',h(2))];
  for(const [index,change] of changes.entries()){const x=forwardClaimComparison(t);change(x);assert.throws(x.call,`Mutation ${index} must be refused`);}
+});
+
+
+test('stock credit remains read-only and binds the selected case, recipient, amount and chain observation',()=>{
+ const f=fixture(),inventory=Object.fromEntries(['schema','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign'].map(k=>[k,f.selected[k]]));
+ inventory.kind='ordinary-stock-inventory-profile';inventory.notAfter=3000;
+ const ref=(name,n)=>({path:'/public/'+name,sha256:h(n)}),selected={inventory,original:f.selected,creditSource:ref('credit',1),retirement:ref('retirement',2),worker:ref('worker',3),support:{lifecycle:ref('helper',6),observer:ref('observer',5),cached_reader:ref('cached',4),http_reader:ref('http',8)},mainAddressSha256:h(1),depositAddressSha256:h(2)};
+ const native={role:'forward-requester-follower',direction:'LtcForWow',offerId28:id(5),bidId28:id(6),session32:h(4),depositTransaction32:h(5),depositWireDigest32:h(6)};
+ const candidate={case32:h(7),offerId28:id(5),bidId28:id(6),native,ltcAtoms:'100',wowAtoms:'1000',maxSweepFeeAtoms:'10'};
+ const evidence={acceptPlan:ref('accept-plan',1),publishReview:ref('publish-review',2),publishIntent:ref('publish-intent',3),publishReceipt:ref('publish-receipt',4),acceptIntent:ref('accept-intent',5),acceptReceipt:ref('accept-receipt',6),claim:ref('claim',7),acceptedAt:900};
+ const sources={self_sha256:h(3),observer_path:'/public/observer',observer_sha256:h(5),helper_path:'/public/helper',helper_sha256:h(6),stock_plan_path:'/public/plan',stock_plan_sha256:h(7)};
+ const plan={schema:3,kind:'ordinary-stock-credit',sources,peer:'peer-b',engine_pid:123,valid_until:2000,candidate,evidence};
+ assert.equal(validatePublicStockCredit(selected,plan,1000).financialAuthority,false);
+ const receipt={schema:1,kind:'stock-leader-wow-recipient-comparison',case32:candidate.case32,offerId28:candidate.offerId28,bidId28:candidate.bidId28,session32:native.session32,recipientAddressSha256:selected.mainAddressSha256,financialAuthority:false,chainworkVerified:false,nonOwnedOutputAmountsVerified:false,stockOwnerVerified:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:false,recipientOwnershipVerified:true,ownedAmountCommitmentsVerified:true,wireDigestMatched:true,canonicalTransactionHashVerified:true,daemonWireDigestMatched:true,stockGraphDataMatched:true,transaction32:h(1),wireDigest32:h(2),tipHash32:h(3),chainTrust:'selected-backend-daemon',confirmations:10,inclusionHeight:100,tipHeight:109,unownedOutputCount:1,outputs:[{index:0,publicKey32:h(8),amountAtoms:'995'}],principalAtoms:'1000',receivedAtoms:'995',feeAtoms:'5'};
+ const message={schema:1,phase:'credit',case32:h(9),reviewSha256:h(9),receipt};
+ assert.equal(verifyPublicStockCreditResult(message,plan,h(9),selected,1000000,1000100).settlementVerified,false);
+ for(const change of [v=>v.candidate.native.role='leader',v=>v.candidate.bidId28=id(7),v=>v.peer='peer-a',v=>v.sources.stock_plan_sha256=h(9)]){const value=structuredClone(plan);change(value);assert.throws(()=>validatePublicStockCredit(selected,value,1000));}
+ for(const change of [v=>v.receipt.financialAuthority=true,v=>v.receipt.nativeCausalityVerified=true,v=>v.receipt.recipientAddressSha256=h(9),v=>v.receipt.receivedAtoms='996',v=>v.receipt.confirmations=9]){const value=structuredClone(message);change(value);assert.throws(()=>verifyPublicStockCreditResult(value,plan,h(9),selected,1000000,1000100));}
+ assert.throws(()=>verifyPublicStockCreditResult(message,plan,h(9),selected,1000000,1030000));
 });

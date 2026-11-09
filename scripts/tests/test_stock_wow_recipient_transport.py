@@ -53,7 +53,7 @@ class TransportTests(SelectedFixture):
             self.assertEqual(len(key),32);self.assertEqual([x for x in events if x in ('get_address','query_key')],['get_address','query_key','get_address'])
             for i,value in enumerate(events):
                 if value=='credential':self.assertEqual(events[i-1],'accepted')
-            self.assertEqual(events[-1],'close')
+            self.assertEqual(events[-1],'close');self.assertEqual(rpc.primary_address,'synthetic-primary')
         finally:key[:]=b'\0'*len(key)
 
     def test_wrong_method_parameter_or_unowned_socket_refuse_before_auth(self):
@@ -73,7 +73,7 @@ class TransportTests(SelectedFixture):
                 result=cls(super().fromhex(value));retained.append(result);return result
         with patch.object(module,'bytearray',ObservedBuffer,create=True):
             with self.assertRaises(p.Refusal):rpc.borrow_primary(stock)
-        self.assertEqual(len(retained),1);self.assertTrue(all(value==0 for value in retained[0]))
+        self.assertEqual(len(retained),1);self.assertTrue(all(value==0 for value in retained[0]));self.assertIsNone(rpc.primary_address)
         self.assertEqual(events[-1],'close');self.assertEqual(events.count('query_key'),1)
         rpc,stock,events=self.fixture();stock['main_address_sha256']='0'*64
         with self.assertRaises(p.Refusal):rpc.borrow_primary(stock)
@@ -90,12 +90,13 @@ class ClosedTests(unittest.TestCase):
     def test_source_is_closed_before_wallet_or_daemon_access(self):
         self.assertIsNone(module.STOCK_WOW_CREDIT_ADMISSION)
         rpc=module.ReceiptWalletRpc(p,None,None,None,None,None,None)
+        with self.assertRaisesRegex(ValueError,'stock_credit_source_closed'):module.observe_owned_stock_credit(None,None,None)
         with self.assertRaisesRegex(p.Refusal,'stock_credit_source_closed'):rpc.borrow_primary({})
         with self.assertRaisesRegex(p.Refusal,'stock_credit_source_closed'):rpc._call('get_address',{'account_index':0})
         daemon=module.ReceiptDaemonRpc(p,None,None,None,None)
         with self.assertRaisesRegex(p.Refusal,'stock_credit_source_closed'):daemon.collect('1'*64)
         with self.assertRaisesRegex(p.Refusal,'stock_credit_source_closed'):daemon._request('/get_info',{})
-        with self.assertRaisesRegex(ValueError,'stock_credit_source_closed'):module.read_case_graph(None,'','','','','','',lambda:None)
+        with self.assertRaisesRegex(ValueError,'stock_credit_source_closed'):module.read_case_graph(None,'','','','','','',lambda:None,'synthetic-primary')
         key=bytearray(range(32))
         with self.assertRaisesRegex(ValueError,'stock_credit_source_closed'):
             module.run_fixed_credit_worker(None,'',None,'',None,b'{}',key,time.monotonic()+5,lambda:None)
@@ -111,11 +112,19 @@ class GraphTests(SelectedFixture):
         with tempfile.TemporaryDirectory() as directory:
             db=Path(directory).resolve()/'public.db';con=sqlite3.connect(db);db.chmod(0o600)
             con.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',40),('db_data_version',10);")
-            con.executescript('CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);')
+            con.executescript('CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB,dest_bl TEXT); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);')
             bid,offer,lock,sweep=(bytes.fromhex(x*n) for x,n in [('1',56),('2',56),('3',64),('4',64)])
-            con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));con.execute('INSERT INTO xmr_swaps VALUES (?,?)',(bid,lock));con.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));con.commit();con.close()
-            calls=[];read=lambda:module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),sweep.hex(),'100','1000',lambda:calls.append('guard'))
+            con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));con.execute('INSERT INTO xmr_swaps VALUES (?,?,?)',(bid,lock,None));con.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));con.commit();con.close()
+            calls=[];read=lambda:module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),sweep.hex(),'100','1000',lambda:calls.append('guard'),'synthetic-primary')
             before=db.read_bytes();result=read();self.assertEqual(result['lock']['spend_txid'],sweep.hex());self.assertGreaterEqual(len(calls),2);self.assertEqual(db.read_bytes(),before)
+            observed=module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),None,'100','1000',lambda:None,'synthetic-primary')
+            self.assertEqual(observed['lock']['spend_txid'],sweep.hex())
+            with self.assertRaises(ValueError):module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),'5'*64,'100','1000',lambda:None,'synthetic-primary')
+            for destination in ('synthetic-primary','',None):
+                con=sqlite3.connect(db);con.execute('UPDATE xmr_swaps SET dest_bl=?',(destination,));con.commit();con.close();read()
+            con=sqlite3.connect(db);con.execute('UPDATE xmr_swaps SET dest_bl=?',('other-primary',));con.commit();con.close()
+            with self.assertRaises(ValueError):read()
+            con=sqlite3.connect(db);con.execute('UPDATE xmr_swaps SET dest_bl=NULL');con.commit();con.close()
             for query,values in [('UPDATE bids SET amount=?',(101,)),('UPDATE bids SET was_received=?',(0,)),('UPDATE offers SET coin_from=?',(9,)),('UPDATE transactions SET spend_txid=?',(bytes(32),))]:
                 con=sqlite3.connect(db);con.execute(query,values);con.commit();con.close()
                 with self.assertRaises(ValueError):read()
@@ -137,16 +146,16 @@ class GraphOpenedObjectTests(SelectedFixture):
         writer_code = """import os,sqlite3,sys
 os.umask(0o077)
 c=sqlite3.connect(sys.argv[1]);c.execute('PRAGMA journal_mode=WAL')
-c.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',40),('db_data_version',10); CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);")
+c.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',40),('db_data_version',10); CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB,dest_bl TEXT); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);")
 bid,offer,lock,sweep=(bytes.fromhex(x*n) for x,n in [('1',56),('2',56),('3',64),('4',64)])
-c.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));c.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));c.execute('INSERT INTO xmr_swaps VALUES (?,?)',(bid,lock));c.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));c.commit();print('ready',flush=True);sys.stdin.read();c.close()
+c.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));c.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));c.execute('INSERT INTO xmr_swaps VALUES (?,?,?)',(bid,lock,None));c.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));c.commit();print('ready',flush=True);sys.stdin.read();c.close()
 """
         with tempfile.TemporaryDirectory() as directory:
             db=Path(directory).resolve()/'case.db'
             writer=subprocess.Popen([sys.executable,'-I','-B','-c',writer_code,str(db)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
             try:
                 self.assertEqual(writer.stdout.readline().strip(),'ready')
-                read=lambda:module.read_case_graph(db,'1'*56,'2'*56,'3'*64,'4'*64,'100','1000',lambda:None)
+                read=lambda:module.read_case_graph(db,'1'*56,'2'*56,'3'*64,'4'*64,'100','1000',lambda:None,'synthetic-primary')
                 wal=Path(str(db)+'-wal');wal_before=wal.read_bytes()
                 self.assertEqual(read()['lock']['spend_txid'],'4'*64)
                 self.assertEqual(wal.read_bytes(),wal_before)
@@ -275,11 +284,12 @@ class WorkerTests(SelectedFixture):
         import shutil
         import resource
         import subprocess
+        import os
         resource.setrlimit(resource.RLIMIT_CORE,(0,resource.getrlimit(resource.RLIMIT_CORE)[1]))
         root=Path(__file__).resolve().parents[2];node=Path(shutil.which('node')).resolve();worker=self.worker;digest=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
         key=bytearray(range(32));children=[];calls=[];original=subprocess.Popen
         def spawn(*args,**kwargs):
-            child=original(*args,**kwargs);children.append(child);return child
+            child=original(*args,**kwargs);children.append(child);self.assertEqual(os.getpgid(child.pid),os.getpgrp());return child
         def guard():
             calls.append(1)
             if len(calls)>1:raise ValueError('owner_lost')

@@ -30,7 +30,7 @@ function check(value) { return verifyStockBudgetBinding(value.review, value.publ
 test('null admission refuses before arguments, files or child activity', async () => {
   const denied = new Error('Closed case admission');
   const { SourceTextModule, createContext } = await import('node:vm');
-  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; const PUBLIC_INVENTORY_ADMISSION=null; export ${main.toString()}`, {
+  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; const PUBLIC_INVENTORY_ADMISSION=null; const PUBLIC_CREDIT_ADMISSION=null; export ${main.toString()}`, {
     context: createContext({ need(ok, cause) {
       assert.equal(cause, 'case-admission-unavailable');
       if (!ok) throw denied;
@@ -90,7 +90,7 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false) {
+async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null) {
   const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
@@ -130,8 +130,9 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   }
   value.publicCase.offer={offerId28:'1'.repeat(56)};
   child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
-  const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64)};
+  const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64),nodeSha256:'8'.repeat(64)};
   if(inventory){if(Object.hasOwn(value.review,'expectedReceiveAddressSha256'))selected.receiveTargets='existing-ltc-wow-mainnet';Object.assign(binding,{inventory:true,inventoryRelays:['ws://127.0.0.1:1234'],operation:'inspect'});value.publicCase.case32=binding.reviewDigest;}
+  if(creditSelection)Object.assign(binding,{credit:true,creditSelection,creditSelectionDigest:'9'.repeat(64)});
   if(attempts){
     value.review.controller={sha256:digest(JSON.stringify(ordinary))};
     fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});binding.reviewDigest=digest(fs.readFileSync(reviewPath));
@@ -354,6 +355,25 @@ test('actual parent inventory flow never sends financial GO or changes campaign 
  }
 });
 
+
+
+test('actual parent joins read-only credit without a financial GO or changed campaign rows',async()=>{
+ for(const bad of [false,true]){
+  const value=syntheticCase(),before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+  const h=n=>String(n).repeat(64),id=n=>String(n).repeat(56),candidate={case32:h(7),offerId28:id(5),bidId28:id(6),wowAtoms:'1000',maxSweepFeeAtoms:'10',native:{session32:h(4)}};
+  value.review.candidate=candidate;const selected={mainAddressSha256:h(1)};
+  const ordinary={schema:4,sources:{},case:{case_id:caseId},action:{operation:'inspect'}};
+  try{
+   const model=await childModel(value,({message,frame,child,binding})=>{if(message.phase==='bound-go'){
+    assert.equal(message.creditNodeSha256,'8'.repeat(64));assert.equal(message.creditSelectionSha256,'9'.repeat(64));
+    const receipt={schema:1,kind:'stock-leader-wow-recipient-comparison',case32:candidate.case32,offerId28:candidate.offerId28,bidId28:candidate.bidId28,session32:candidate.native.session32,recipientAddressSha256:selected.mainAddressSha256,financialAuthority:false,chainworkVerified:false,nonOwnedOutputAmountsVerified:false,stockOwnerVerified:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:bad,recipientOwnershipVerified:true,ownedAmountCommitmentsVerified:true,wireDigestMatched:true,canonicalTransactionHashVerified:true,daemonWireDigestMatched:true,stockGraphDataMatched:true,transaction32:h(1),wireDigest32:h(2),tipHash32:h(3),chainTrust:'selected-backend-daemon',confirmations:10,inclusionHeight:100,tipHeight:109,unownedOutputCount:1,outputs:[{index:0,publicKey32:h(8),amountAtoms:'995'}],principalAtoms:'1000',receivedAtoms:'995',feeAtoms:'5'};
+    frame({schema:1,phase:'credit',case32:binding.reviewDigest,reviewSha256:binding.reviewDigest,receipt});if(!bad)setImmediate(()=>child.stop());
+   }},ordinary,false,true,selected);
+   if(bad)await assert.rejects(model.task);else{const result=await model.task;assert.equal(result.settlementVerified,false);assert.equal(result.nativeCausalityVerified,false);}
+   assert.equal(model.sent.some(v=>v.phase==='go'),false);assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+  }finally{value.close();}
+ }
+});
 
 test('expired inventory source refuses before parsing or reading a runtime envelope',async()=>{
  const vm=await import('node:vm'),sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
