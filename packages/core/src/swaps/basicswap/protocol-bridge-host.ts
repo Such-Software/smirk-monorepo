@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import {walletWasmArtifactDigest} from '@smirk/wasm';
+import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission,type OrdinaryFollowerSupport,type OrdinaryFollowerSurface} from '../../internal/native-ordinary-follower-admission';
 import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
@@ -64,6 +65,7 @@ const kinds = new Set<StoreFailure>(['Conflict', 'LeaseLost', 'ConfirmedNotWritt
 export interface ProtocolBridgeHost { readonly type: 'protocol-bridge-host' }
 interface State {
   readonly supervisor: ProtocolStorageSupervisor;
+  host?:ProtocolBridgeHost;
   readonly admission: ProtocolAdmission;
   stopped: boolean;
   leader?: { parent: State; approval: Uint8Array; plan: Uint8Array; trade?: CreatedLeaderTerms };
@@ -73,6 +75,7 @@ interface State {
   recoveryGroup?: { original: State; handedOff?: boolean };
   successor?: { candidate: ProtocolSuccessorCandidate; operation: bigint };
   followerChild?: State;
+  leaderChild?: State;
   committedDigest?: Uint8Array;
   readbackDigest?: Uint8Array;
   createdCompleted?: boolean;
@@ -103,6 +106,7 @@ interface State {
 }
 /** Only the fixed original controller supplies these immutable selection facts. */
 export interface CreatedLeaderTerms {
+  readonly reverseOriginal?:ReverseLeaderOriginalBinding;
   readonly ordinaryInitialTerms?:Readonly<{proposal:OrdinaryLeaderProposal;approvalId32:string;surface?:'browser'|'desktop'}>;
   readonly wallet: UnlockedWallet;
   readonly lease: LtcSpendLease;
@@ -191,12 +195,14 @@ function observeRetirement(state: State): void {
 }
 async function drain(state: State): Promise<void> {
   stop(state);
-  const results = await Promise.allSettled([state.supervisor.quiesceAndRelease(), state.followerCleanup]);
-  if (results.some(result => result.status === 'rejected')) throw refused();
+  const results = await Promise.allSettled([state.supervisor.quiesceAndRelease(), state.followerCleanup,
+    ...(state.followerChild?[drain(state.followerChild)]:[]),...(state.leaderChild?[drain(state.leaderChild)]:[])]);
+  const failures=results.flatMap(result=>result.status==='rejected'?[result.reason]:[]);
+  if(failures.length)throw new AggregateError(failures,'Protocol owner retirement failed.');
 }
 function stop(state: State): void {
   if (state.stopped) return;
-  state.stopped = true;
+  state.stopped = true;retained.add(state);
   // Publish the once-only obligation before child and supervisor callbacks can
   // reenter this host. Its native and SDK work runs after synchronous revocation.
   state.followerCleanup = Promise.resolve().then(async () => {
@@ -212,6 +218,7 @@ function stop(state: State): void {
   });
   void state.followerCleanup.catch(() => {});
   if (state.followerChild) stop(state.followerChild);
+  if (state.leaderChild) stop(state.leaderChild);
   const recovery = state.followerRecovery;
   if (recovery) stop(owner(recovery.host, false));
   state.supervisor.revoke();
@@ -242,9 +249,20 @@ export function createProtocolBridgeHost(namespace: Uint8Array, session: Uint8Ar
       deadline: BigInt(admission.validUntil), get now() { return sample.now; }, set now(value) { sample.now = value; },
       claimed: false, lastOperation: 0n, fence: null };
     const host: ProtocolBridgeHost = Object.freeze({ type: 'protocol-bridge-host' });
-    hosts.set(host, state);
+    state.host=host;hosts.set(host, state);
     return host;
   } catch { throw refused(); }
+}
+
+/** Public identity readback only. This never claims a store or creates an admission. */
+export function protocolReverseParentIdentity(host:ProtocolBridgeHost,claimed:boolean):Readonly<{namespace32:string;session32:string;generation:string;deadline:string;now:number}>{
+  const state=owner(host,claimed);state.admission.assertCurrent();
+  if(state.stopped||state.admission.signal.aborted)throw refused();
+  if(claimed){if(!state.grant||!state.committedDigest||!state.readbackDigest||!sameBytes(state.committedDigest,state.readbackDigest))throw refused();state.supervisor.checkLive(state.grant);}
+  const now=state.admission.now();state.admission.assertCurrent();
+  if(state.stopped||state.admission.signal.aborted||!Number.isSafeInteger(now)||now<0||BigInt(now)>=state.deadline)throw refused();
+  if(claimed)state.supervisor.checkLive(state.grant!);
+  return Object.freeze({namespace32:bytesToHex(state.namespace),session32:bytesToHex(state.session),generation:state.generation.toString(),deadline:state.deadline.toString(),now});
 }
 
 export function claimHost(host: ProtocolBridgeHost) {
@@ -352,18 +370,23 @@ export async function quiesceAndRelease(host: ProtocolBridgeHost, operation: big
   catch (error) { return errorReceipt(state, operation, error, true); }
 }
 
+/** Retirement only, including an allocated child whose native import never returned. */
+export function retireProtocolReverseOwner(host:ProtocolBridgeHost):Promise<void>{
+  const state=owner(host,false);stop(state);return drain(state);
+}
+
 /** Fixed controller continuation. The original claimed outbox grant is mandatory. */
 export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, session: Uint8Array, approval: Uint8Array,
   plan: Uint8Array, admission: ProtocolAdmission, trade?: CreatedLeaderTerms): ProtocolBridgeHost {
-  const parent = owner(parentHost);
+  const parent = owner(parentHost);let childState:State|undefined;
   try {
-    if (!parent.grant || parent.stopped || parent.leader) throw refused();
+    if (!parent.grant || parent.stopped || parent.leader || parent.leaderChild || parent.followerChild) throw refused();
     parent.supervisor.checkLive(parent.grant);
     const identity = copyBytes(session, 32), maker = copyBytes(approval, 32), template = copyBytes(plan, 32);
     if (!identity.some(Boolean) || !maker.some(Boolean) || !template.some(Boolean) || admission.validUntil > Number(parent.deadline)) throw refused();
-    const namespace = sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v3\0'), identity));
+    const namespace = sha256(concatBytes(new TextEncoder().encode(trade?.reverseOriginal?'Smirk/reverse-requester-leader/protocol-namespace/v1\0':'Smirk/protocol-vault/async-namespace/v3\0'), identity));
     const child = createProtocolBridgeHost(namespace, identity, parent.generation, admission);
-    const state = owner(child, false);
+    const state = owner(child, false);childState=state;parent.leaderChild=state;
     if (trade) {
       assertLtcSpendLease(trade.lease, trade.wallet);
       if (trade.lease.mode !== 'ledger') throw refused();
@@ -373,11 +396,15 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
       inputs: Object.freeze(trade.inputs.map(input => Object.freeze({ ...input }))),
       change: trade.change ? Object.freeze({ ...trade.change }) : null,
       ...(trade.ordinaryInitialTerms?{ordinaryInitialTerms:Object.freeze({proposal:ordinaryLeaderProposal(trade.ordinaryInitialTerms.proposal),approvalId32:settlementHash(trade.ordinaryInitialTerms.approvalId32),surface:trade.ordinaryInitialTerms.surface??'browser'})}:{}) }) } : {}) };
+    if(state.leader.trade?.reverseOriginal){
+      const value=state.leader.trade;if(value.ordinaryInitialTerms)throw refused();
+      consumeReverseLeaderOriginal(value.reverseOriginal!,parentHost,value.wallet,bytesToHex(state.session),bytesToHex(maker),bytesToHex(template),state.deadline.toString(),value.amountAtoms,value.maxFeeAtoms);
+    }
     if(state.leader.trade?.ordinaryInitialTerms)captureOrdinaryLeaderWitness(state);
     parent.supervisor.checkLive(parent.grant);
     if (parent.stopped || parent.admission.signal.aborted) { stop(state); throw refused(); }
     return child;
-  } catch (error) { stop(parent); throw error; }
+  } catch (error) { if(childState)stop(childState);stop(parent);throw error; }
 }
 /** Fixed original requester continuation. Admission comes only from its actual parent. */
 export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, session: Uint8Array,
@@ -392,12 +419,12 @@ export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, se
   };
   try {
     current();
-    if (parent.follower || parent.followerChild || parent.leader || !parent.committedDigest || !parent.readbackDigest
+    if (parent.follower || parent.followerChild || parent.leader || parent.leaderChild || !parent.committedDigest || !parent.readbackDigest
       || !sameBytes(parent.committedDigest, parent.readbackDigest) || !u64(deadline)
       || deadline > parent.deadline || deadline > BigInt(Number.MAX_SAFE_INTEGER)) throw refused();
     const identity = copyBytes(session, 32), intent = copyBytes(intentCommitment, 32);
     if (!identity.some(Boolean) || !intent.some(Boolean) || BigInt(parent.admission.now()) >= deadline) throw refused();
-    const namespace = sha256(concatBytes(new TextEncoder().encode('Smirk/protocol-vault/async-namespace/v2\0'), identity));
+    const namespace = sha256(concatBytes(new TextEncoder().encode(terms?.reverseOriginal?'Smirk/reverse-maker-follower/protocol-namespace/v1\0':'Smirk/protocol-vault/async-namespace/v2\0'), identity));
     const child = createProtocolBridgeHost(namespace, identity, parent.generation, {
       signal: parent.admission.signal, validUntil: Number(deadline),
       now() { current(); return parent.admission.now(); },
@@ -405,7 +432,11 @@ export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, se
     });
     childState = owner(child, false);
     childState.follower = { parent, intent, sourceReadback: new Uint8Array(parent.readbackDigest), ...(terms ? { terms: retainFollowerTerms(terms) } : {}) };
-    if (terms) { captureOrdinaryFollowerWitness(childState,origin,parentHost); terms.assertOwner(); if (WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused(); }
+    if (terms) {
+      if(terms.reverseOriginal){if(origin!==undefined)throw refused();consumeReverseFollowerOriginal(terms.reverseOriginal,parentHost,terms.native,terms.wallet,bytesToHex(childState.session),childState.deadline.toString(),terms.source,terms.maxFee,terms.negotiatedFeeRateCeiling);}
+      else captureOrdinaryFollowerWitness(childState,origin,parentHost);
+      terms.assertOwner();if(WalletKeystore.wowSpendGateFor(terms.wallet)!==terms.gate)throw refused();
+    }
     else if(origin!==undefined)throw refused();
     current();
     parent.followerChild = childState;
@@ -649,6 +680,18 @@ function assertOrdinaryInitialRelease(saved:FundingContinuityState,witness:Ordin
     ||descriptor.backendIdentity32!==saved.state.descriptor.backendIdentity32||plan.amountAtoms!==witness.proposal.amount_from
     ||BigInt(plan.feeAtoms)>BigInt(policy.limits.ltcFundingFeeAtoms)||BigInt(validateSettlementPolicy(saved.state.descriptor.policyJson).wowMaxFee)>BigInt(policy.limits.wowSweepFeeAtoms))throw refused();
   witness.continuity=saved;
+}
+/** Reverse requester admission uses its own original witness and WOW-first descriptor. */
+function assertReverseInitialRelease(saved:FundingContinuityState,reference:ReverseLeaderOriginalBinding):void{
+  const original=saved.state.original,trade=original?.leader?.trade,parent=original?.leader?.parent,plan=original?.createdPlan;
+  if(!original||!trade||!parent||!parent.host||!plan||trade.reverseOriginal!==reference||trade.wallet!==saved.state.wallet||!saved.facts.file.flow)throw refused();
+  const witness=reverseLeaderOriginalFacts(reference,parent.host,trade.wallet,true),source={...witness.source,algorithmId:NATIVE_SETTLEMENT_BACKUP_ALGORITHM};
+  if(readyBackupFilePlatform(saved.facts.file.flow)!==witness.surface||canonicalJson(saved.facts.stamp.source)!==canonicalJson(source))throw refused();
+  const descriptor=JSON.parse(validateRecoveryDescriptor(saved.state.descriptor.recoveryDescriptorJson).ownerDescriptorJson) as Record<string,unknown>;
+  if(canonicalJson(descriptor)!==canonicalJson(witness.descriptor)||descriptor.network!=='mainnet'||descriptor.role!=='leader'||descriptor.direction!=='wow-for-ltc'||descriptor.codec!=='owned-reverse-request-v1'
+    ||descriptor.backendIdentity32!==saved.state.descriptor.backendIdentity32||plan.amountAtoms!==witness.proposal.amount_to
+    ||BigInt(plan.feeAtoms)>BigInt(witness.policy.limits.ltcFundingFeeAtoms)||BigInt(validateSettlementPolicy(saved.state.descriptor.policyJson).wowMaxFee)>BigInt(witness.policy.limits.wowSweepFeeAtoms))throw refused();
+  bindReverseLeaderContinuity(reference,saved);
 }
 const firstNativeLeaderOriginals=new WeakMap<State,FirstNativeLeaderOriginal>();
 const firstNativeLeaderHosts=new WeakMap<SettlementHostState,FirstNativeLeaderOriginal>();
@@ -1799,6 +1842,8 @@ function assertInitialFundingRelease(saved:FundingContinuityState):void {
     qualified.continuity=saved;return;
   }
 
+  const reverse=saved.state.original?.leader?.trade?.reverseOriginal;
+  if(reverse){if(firstNativeLeaderHosts.has(saved.state))throw refused();assertReverseInitialRelease(saved,reverse);return;}
   const ordinary=saved.state.original?ordinaryLeaderWitnesses.get(saved.state.original):undefined;
   if(ordinary){if(firstNativeLeaderHosts.has(saved.state))throw refused();assertOrdinaryInitialRelease(saved,ordinary);return;}
   const real=firstNativeLeaderHosts.get(saved.state);
@@ -1989,6 +2034,7 @@ export interface FollowerOriginalNative {
   issueRecovery(capability: unknown, policyJson: string, ackJson: string, rawLtc: string): Promise<FollowerRecoveryIssuedNative>;
 }
 export interface CreatedFollowerTerms {
+  readonly reverseOriginal?:ReverseFollowerOriginalBinding;
   readonly surface:OrdinaryFollowerSurface;
   readonly wallet: UnlockedWallet;
   readonly walletScope32: string;
@@ -2101,12 +2147,14 @@ function captureOrdinaryFollowerWitness(state:State,origin:unknown,parentHost:Pr
   ordinaryFollowerWitnesses.set(state,Object.freeze({initial,historical,wallet:terms.wallet,source}));
 }
 function assertOrdinaryFollowerWitness(state:State):void{
+  const reverse=state.follower?.terms;if(reverse?.reverseOriginal){assertReverseFollowerOriginal(reverse.reverseOriginal,reverse.wallet,reverse.source,false);return;}
   const witness=ordinaryFollowerWitnesses.get(state),terms=state.follower?.terms;if(!witness||!terms||terms.wallet!==witness.wallet)throw refused();
   const historical=currentHistoricalFollowerSupport(terms.surface);
   if(!historical||canonicalJson(historical)!==canonicalJson(witness.historical)||canonicalJson(followerProductSource())!==canonicalJson(witness.source))throw refused();
   followerRuntime(historical,witness.wallet);
 }
 function assertOrdinaryFollowerInitial(state:State):void{
+  const reverse=state.follower?.terms;if(reverse?.reverseOriginal){assertReverseFollowerOriginal(reverse.reverseOriginal,reverse.wallet,reverse.source,true);return;}
   const witness=ordinaryFollowerWitnesses.get(state),terms=state.follower?.terms;if(!witness||!terms)throw refused();
   const initial=currentOrdinaryFollowerAdmission(terms.surface);
   if(!initial||canonicalJson(initial)!==canonicalJson(witness.initial))throw refused();

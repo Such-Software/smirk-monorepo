@@ -9,7 +9,7 @@ async function fixture(){
  const source=await readFile(new URL('../keystore.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('keystore.ts',source,ts.ScriptTarget.Latest,true);
  const owner=tree.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='WalletKeystore') as ts.ClassDeclaration;
  const names=['prepareOrdinaryReverseMakerDesktopContext','prepareOrdinaryReverseRequesterDesktopContext','prepareOrdinaryReverseDesktopContext','captureOrdinaryReverseDesktopContext','assertOrdinaryReverseDesktopContext','assertOrdinaryReverseMakerDesktopContext','assertOrdinaryReverseRequesterDesktopContext'];
- const methods=owner.members.filter(node=>ts.isMethodDeclaration(node)&&ts.isIdentifier(node.name)&&names.includes(node.name.text));assert.equal(methods.length,names.length);
+ const methods=owner.members.filter(node=>ts.isMethodDeclaration(node)&&ts.isIdentifier(node.name)&&names.includes(node.name.text));for(const name of names)assert.ok(methods.some(node=>ts.isMethodDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text===name),`Missing Core context method: ${name}`);
  const unit=ts.createSourceFile('context.ts','export class WalletKeystore{'+methods.map(node=>node.getText(tree)).join('\n')+'}',ts.ScriptTarget.Latest,true);
  const transformed=ts.transform(unit,[context=>{const visit=(node:ts.Node):ts.VisitResult<ts.Node>=>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal((node.arguments[0] as ts.StringLiteral).text,'@smirk/internal/native-ordinary-leader-platform');return context.factory.createCallExpression(context.factory.createPropertyAccessExpression(context.factory.createIdentifier('Promise'),'resolve'),undefined,[context.factory.createIdentifier('testPlatform')]);}
