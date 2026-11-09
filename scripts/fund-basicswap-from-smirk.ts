@@ -300,7 +300,7 @@ export function memoryChrome() {
             map.clear(); } };
 }
 let producer: Promise<any> | undefined;
-export async function loadMemoryProducer() {
+export async function loadMemoryProducer(admittedWalletBytes?: Uint8Array) {
     if (producer)
         return producer;
     need(!('chrome' in globalThis), 'existing_browser_context_refused');
@@ -310,7 +310,7 @@ export async function loadMemoryProducer() {
         const singleton = await import('../packages/extension/src/popup/singletons');
         const { send } = await import('../packages/extension/src/popup/send-handler');
         const wasm = await import('@smirk/wasm');
-        await wasm.initialize(Uint8Array.from(sourceFile(join(ROOT, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'))));
+        await wasm.initialize(admittedWalletBytes?.slice() ?? Uint8Array.from(sourceFile(join(ROOT, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'))));
         return { ...singleton, send, clear: () => memory.clear() };
     })();
     return producer;
