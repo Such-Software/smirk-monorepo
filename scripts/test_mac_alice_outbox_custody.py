@@ -116,6 +116,11 @@ class CustodyTests(unittest.TestCase):
             finally:subprocess.run(['/bin/chmod','-N',str(path)],check=True)
             m.private_path(path)
 
+    def test_private_acl_refuses_foreign_platform_before_metadata_command(self):
+        with patch.object(m.sys, 'platform', 'linux'), patch.object(m.subprocess, 'run') as command:
+            with self.assertRaises(m.Refusal): m.no_extended_acl(Path('/unused-private-path'))
+            command.assert_not_called()
+
     def test_run_identity_selects_only_reviewed_operation_and_never_reuses_legacy_directory(self):
         rows = [{'schema': 1, 'purpose': purpose, 'reviewSha256': digit * 64, 'reviewId': digit * 32}
                 for digit, purpose in [('a', m.PURPOSE), ('b', m.ASSESSMENT_PURPOSE)]]
@@ -185,7 +190,7 @@ class CustodyTests(unittest.TestCase):
     def test_foreign_prepared_owner_and_wrong_profile_never_call_cli(self):
         class Owner:
             def require_protected_profile(self): raise m.Refusal('modeled_foreign_profile')
-            def require_same_cli(self, record): self.fail('CLI acquired')
+            def require_same_cli(self, record): raise AssertionError('CLI acquired before profile refusal')
         selected = {'schema': 1, 'operations': [{'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64, 'reviewId': 'a' * 32}]}
         owner, row = Owner(), review()
         record = {'reviewSha256': selected['operations'][0]['reviewSha256'], 'purpose': m.PURPOSE, 'cli': {}}
@@ -202,7 +207,11 @@ class CustodyTests(unittest.TestCase):
                 try:
                     # Modeled private registration only. No production mint is exposed.
                     m._PREPARED[owner] = (row, record, json.dumps([row, record], sort_keys=True, separators=(',', ':')))
-                    with self.assertRaises(m.Refusal) as caught: m.read_in_session(owner, row, record, write_fd)
+                    # This profile-order fixture models only macOS ACL absence.
+                    # Actual path ownership, modes and FIFO identity remain real.
+                    with patch.object(m, 'no_extended_acl') as acl, self.assertRaises(m.Refusal) as caught:
+                        m.read_in_session(owner, row, record, write_fd)
+                    self.assertTrue(acl.called)
                     self.assertEqual(caught.exception.cause, 'modeled_foreign_profile')
                     self.assertNotIn(owner, m._PREPARED)
                 finally: os.close(read_fd); os.close(write_fd)
