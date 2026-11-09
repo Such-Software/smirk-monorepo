@@ -773,12 +773,9 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
         let mut o = context.observe()?;
         check(&o, locator, o.now, o.until, o.generation)?;
         // Namespace data is checked again against the authenticated capsule below.
-        let mut h = Sha256::new();
-        h.update(b"Smirk/protocol-vault/async-namespace/v2\0");
-        h.update(locator.session);
         let namespaces = [
             Namespace(locator.scope),
-            Namespace(h.finalize().into()),
+            locator.original_namespace(),
             Namespace(locator.namespace),
         ];
         for (i, namespace) in namespaces.iter().enumerate() {
@@ -795,12 +792,7 @@ impl<S: AsyncFencedStore> AuthenticatedRecoveryCandidate<S> {
             staged.bytes[i] = candidate.ciphertext().to_vec();
             staged.candidates[i] = Some(candidate);
         }
-        let key = requester_owner_keys::recovery_protector(
-            root,
-            locator.wallet,
-            locator.scope,
-            locator.session,
-        );
+        let key = locator.recovery_key(root);
         let state = state::State::decode(&staged.bytes[2], &key, locator)?;
         if state.capsule.predecessor_namespaces()? != namespaces {
             return Err(Failure::Identity);
@@ -1060,12 +1052,7 @@ pub(super) fn authenticate_archive(
     locator: &RecoveryLocator,
     checkpoint: &[u8],
 ) -> Result<String> {
-    let key = requester_owner_keys::recovery_protector(
-        &root,
-        locator.wallet,
-        locator.scope,
-        locator.session,
-    );
+    let key = locator.recovery_key(&root);
     let state = state::State::decode(checkpoint, &key, locator)?;
     state.capsule.authenticate_archived(&root)?;
     drop(root);

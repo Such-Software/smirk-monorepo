@@ -113,3 +113,10 @@ pub(super) fn follower_recovery_from_protocol(original:&[u8;32],wallet:[u8;32],s
     let mut info=b"Smirk/reverse-maker-follower/recovery-protector/v1\0".to_vec();
     info.extend_from_slice(&session);hkdf(original,&wallet,&info)
 }
+
+/// Fixed reverse historical locator route. Authentication of the capsule and original records follows.
+#[cfg(feature="basicswap-owned-follower-recovery")]
+pub(super) fn follower_recovery_protector(root:&[u8;32],wallet:[u8;32],scope:[u8;32],session:[u8;32])->Zeroizing<[u8;32]> {
+    let mut info=b"Smirk/reverse-maker-follower/protocol-protector/v1\0".to_vec();info.extend(scope);info.extend(session);
+    let protocol=hkdf(root,&wallet,&info);follower_recovery_from_protocol(&protocol,wallet,session)
+}

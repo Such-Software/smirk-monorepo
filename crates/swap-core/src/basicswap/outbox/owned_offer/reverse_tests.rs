@@ -12,7 +12,9 @@ fn reverse_terms()->b::Offer {
 }
 fn reverse_approval()->ReverseMakerApproval {reverse_approval_until(5000)}
 fn reverse_approval_until(cutoff:u64)->ReverseMakerApproval {
-    ReverseMakerApproval::new([1;32],[2;32],&reverse_terms(),(260000000,1000),[5;20],cutoff).unwrap()
+    let mut terms=reverse_terms();
+    if cfg!(feature="basicswap-funded-leader") && cutoff>=172900 {terms.lock_value=172800;}
+    ReverseMakerApproval::new([1;32],[2;32],&terms,(260000000,1000),[5;20],cutoff).unwrap()
 }
 fn context_for(store:&Store,live:&Rc<Live>,scope:[u8;32],approval:[u8;32]) {
     assert!(store.0.borrow().bytes.is_none());
@@ -37,11 +39,11 @@ fn peers_until(active:bool,cutoff:u64)->Peers {
     assert!(offer.approval().is_err());
     let received=b::receive(offer.bytes(),&discovery,100).unwrap();
     let checked_offer=b::messages::CheckedOffer::from_received(&received,100).unwrap();
-    assert_eq!(checked_offer.advertisement.terms,reverse_terms());
+    assert_eq!(checked_offer.advertisement.terms,approval.terms());
     assert_eq!(received.message.integer(15).unwrap(),approval.economics().wow_fee_rate);
     assert_eq!(received.message.integer(16).unwrap(),approval.economics().ltc_fee_rate);
     let (requester_store,requester_live,_,_)=setup();
-    let requester_approval=ReverseRequesterApproval::new([7;32],[8;32],&reverse_terms(),(260000000,1000),cutoff).unwrap();
+    let requester_approval=ReverseRequesterApproval::new([7;32],[8;32],&approval.terms(),(260000000,1000),cutoff).unwrap();
     let requester_scope=requester_approval.namespace([20;32]).unwrap();
     context_for(&requester_store,&requester_live,requester_scope,requester_approval.commitment());
     let mut requester=run(Outbox::create(requester_store.clone(),requester_approval.protector(&[9;32],[20;32]).unwrap(),
@@ -173,9 +175,15 @@ pub(in crate::basicswap) struct GraphPeers {
         Box<dyn b::protocol_vault_async::leader_materializer::LeaderProtocolMessaging>)>>,
     #[cfg(feature="basicswap-owned-follower-recovery")]
     pub recovery:b::outbox::RecoveryMessagingRecord,
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    pub original_checkpoint:Vec<u8>,
+    pub offer_digest:[u8;32],
 }
 pub(in crate::basicswap) fn actual_reverse_for_graph(active:bool)->GraphPeers {
-    let mut p=peers_active(active);let wire=run(p.requester.commit_intent(&mut p.rng)).unwrap();
+    actual_reverse_for_graph_until(active,5000)
+}
+pub(in crate::basicswap) fn actual_reverse_for_graph_until(active:bool,cutoff:u64)->GraphPeers {
+    let mut p=peers_until(active,cutoff);let wire=run(p.requester.commit_intent(&mut p.rng)).unwrap();
     let (mut bound,admitted)=p.maker.admit(&wire).unwrap();let mut requester=Some(p.requester);
     let admission=b::protocol_vault_async::admission::AdmittedPreBid::from_reverse(admitted);
     #[cfg(feature="basicswap-owned-follower-recovery")]
@@ -183,12 +191,15 @@ pub(in crate::basicswap) fn actual_reverse_for_graph(active:bool)->GraphPeers {
         let before=p.maker_store.0.borrow().bytes.clone();let draws=p.rng.draws.get();
         let record=run(bound.capture_recovery(&admission)).unwrap();
         assert_eq!(p.maker_store.0.borrow().bytes,before);assert_eq!(p.rng.draws.get(),draws);
-        let approval=reverse_approval();
+        let approval=reverse_approval_until(cutoff);
         record.authenticate_archived(&approval.protector(&[4;32],[20;32]).unwrap(),&admission).unwrap();
         assert!(record.authenticate_archived(&approval.protector(&[6;32],[20;32]).unwrap(),&admission).is_err());
         record
     };
-    GraphPeers {admission,messaging:Box::new(bound),offer:p.original_offer,
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    let original_checkpoint=p.maker_store.0.borrow().bytes.clone().unwrap();
+    GraphPeers {admission,messaging:Box::new(bound),offer:p.original_offer,offer_digest:digest(&p.original_offer_wire),
+        #[cfg(feature="basicswap-owned-follower-recovery")] original_checkpoint,
         #[cfg(feature="basicswap-owned-follower-recovery")] recovery,
         requester:Box::new(move |frames,build| {
             let mut owner=requester.take().ok_or(b::Error("reverse fixture owner consumed"))?;

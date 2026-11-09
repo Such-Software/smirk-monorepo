@@ -11,7 +11,7 @@ import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
 import { nativeSwapProductPlugin, freezeFollowerOriginModule, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
+import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, nativeReverseExports, REVERSE_PRODUCT_SELECTOR, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
@@ -445,4 +445,34 @@ test('sealed native class checks refuse copied objects and method shadows withou
  Object.defineProperty(native,'method',{configurable:true,get(){reads++;throw Error('must not run');}});
  assert.throws(()=>check(native,Native,['method']));assert.equal(reads,0);
  class Unsealed {method(){return true;}}assert.throws(()=>check(new Unsealed(),Unsealed,['method']));
+});
+
+
+test('reverse ABI is an exact new profile preserving forward recovery and excluding unknown authority',()=>{
+ const entries=[...full(),...Object.entries({...nativeFollowerExports,...nativeFollowerRecoveryExports,...nativeReverseExports}).map(([name,kind])=>({name,kind}))];
+ assertNativeProductExports(entries,REVERSE_PRODUCT_SELECTOR);
+ for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR,FOLLOWER_RECOVERY_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
+ for(const name of ['platformreversemaker_fromOwner','platformreverserequester_acceptReverseOnce','platformreverseleader_inspectLeaderRecovery','platformreverseleader_prepareFundedLeader',
+   'platformreversefollowerfundingorigin_consumeWithActor','platformreverseleaderfundingorigin_consumeWithActor','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_restore']){
+  assert(entries.some(entry=>entry.name===name));assert.throws(()=>assertNativeProductExports(entries.filter(entry=>entry.name!==name),REVERSE_PRODUCT_SELECTOR));
+ }
+ for(const name of ['platformreverseleader_exportRoot','platformreversemaker_createFromRole','platformfollowerfundingorigin_mint'])assert.throws(()=>assertNativeProductExports([...entries,{name,kind:'function'}],REVERSE_PRODUCT_SELECTOR));
+ assert.throws(()=>assertNativeProductExports(entries,(REVERSE_PRODUCT_SELECTOR+',browser-funded-leader-fixtures') as typeof REVERSE_PRODUCT_SELECTOR));
+});
+
+test('combined product seals distinct reverse origins and all retained follower classes before import',async()=>{
+ const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
+ PlatformReverseMaker:['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'],
+ PlatformReverseRequester:['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close','free','__destroy_into_raw'],
+ PlatformReverseLeader:['preview','completeInitialLeader','materializeLeader','inspectLeaderRecovery','prepareLeaderRecovery','previewFundedLeader','prepareFundedLeader','recoveryCatalogSupported','close','free','__destroy_into_raw'],
+ PlatformReverseFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformReverseLeaderFundingOrigin:['consumeWithActor','free','__destroy_into_raw']};
+ const original=Object.entries(classes).map(([name,methods])=>`export class ${name} { static __wrap(){} ${methods.map(method=>`${method}(){return ${JSON.stringify(name)}}`).join(' ')} }`).join('\n');
+ const transformed=freezeFollowerOriginModule(original,REVERSE_PRODUCT_SELECTOR),product=await import('data:text/javascript;base64,'+Buffer.from(transformed).toString('base64'));
+ for(const [name,methods] of Object.entries(classes)){
+  const cls=product[name];assert(Object.isFrozen(cls));assert(Object.isFrozen(cls.prototype));
+  assert.equal(Reflect.set(cls,'__wrap',()=>null),false);assert.equal(Reflect.set(cls.prototype,methods[0],()=>null),false);assert.equal(new cls()[methods[0]](),name);
+ }
+ const oldProduct=await import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR)).toString('base64'));
+ assert(Object.isFrozen(oldProduct.PlatformOwnedFollower));assert(!Object.isFrozen(oldProduct.PlatformReverseLeader));
+ await assert.rejects(import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule('export const absent=true;',REVERSE_PRODUCT_SELECTOR)).toString('base64')));
 });

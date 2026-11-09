@@ -7,6 +7,11 @@ declare module '@smirk/internal/native-swap-product-config' {
   }>;
   export function loadProduct(): Promise<{
     default(input: { module_or_path: WebAssembly.Module }): Promise<unknown>;
+    PlatformReverseMaker?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseMaker;
+    PlatformReverseRequester?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseRequester;
+    PlatformReverseLeader?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeader;
+    PlatformReverseFollowerFundingOrigin?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseFollowerFundingOrigin;
+    PlatformReverseLeaderFundingOrigin?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeaderFundingOrigin;
     PlatformOwnedFollower?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower;
     PlatformFollowerFundingOrigin?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerFundingOrigin;
     PlatformFollowerRecoveryIssued?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecoveryIssued;

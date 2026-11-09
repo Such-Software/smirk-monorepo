@@ -75,7 +75,7 @@ fn lease(locator: recovery::RecoveryLocator, now: u64) -> Rc<Lease> {
         hook: RefCell::new(None),
     })
 }
-fn chain(
+pub(in crate::basicswap::protocol_vault_async::fixture) fn chain(
     graph: &follower_funding::FixtureGraph,
     refund: Option<&[u8]>,
     spend: Option<&[u8]>,
@@ -207,6 +207,14 @@ pub(super) fn exercise(
     )
     .unwrap();
     let locator = issued.locator().unwrap();
+    // A new reverse routing marker must not alter any original forward archive bytes.
+    #[derive(serde::Serialize)]
+    struct LegacyLocator {wallet32:String,scope32:String,session32:String,capsule32:String,namespace32:String}
+    let legacy_locator=LegacyLocator {wallet32:hex::encode(locator.wallet),scope32:hex::encode(locator.scope),
+        session32:hex::encode(locator.session),capsule32:hex::encode(locator.capsule),namespace32:hex::encode(locator.namespace)};
+    assert_eq!(serde_json::to_vec(&locator).unwrap(),serde_json::to_vec(&legacy_locator).unwrap());
+    let mut namespace_hash=Sha256::new();namespace_hash.update(b"Smirk/protocol-vault/async-namespace/v2\0");namespace_hash.update(locator.session);
+    assert_eq!(locator.original_namespace(),Namespace(namespace_hash.finalize().into()));
     let backend = Rc::new(RefCell::new(Backend::new()));
     let ctx = lease(locator.clone(), 4000);
     let fail_entropy = Rc::new(Cell::new(false));

@@ -846,4 +846,4 @@ mod ltc_funding_tests;
 
 #[cfg(all(test,feature="basicswap-owned-follower-recovery",feature="basicswap-funded-leader"))]
 #[path="follower_recovery_tests.rs"]
-mod recovery_tests;
+pub(super) mod recovery_tests;

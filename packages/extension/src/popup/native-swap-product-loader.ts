@@ -1,7 +1,7 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration, loadProduct } from '@smirk/internal/native-swap-product-config';
-import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
+import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR } from './native-swap-product-policy';
 
 // Live bindings become available only after the verified product initializes.
 export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
@@ -9,6 +9,9 @@ export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-o
 export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
 export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
 export let PlatformFollowerRecovery: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery | undefined;
+export let PlatformReverseMaker: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseMaker | undefined;
+export let PlatformReverseRequester: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseRequester | undefined;
+export let PlatformReverseLeader: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeader | undefined;
 let pending: Promise<void> | undefined;
 let originClass: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerFundingOrigin | undefined;
 let originConsume: ((actor:import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower,parent:unknown)=>string) | undefined;
@@ -34,6 +37,32 @@ export function retireFollowerFundingOrigin(origin:unknown):void {
   assertSealedInstance(origin,originClass,['consumeWithActor','free','__destroy_into_raw']);
   if(!originFree)throw new Error('Native follower origin refused.');Reflect.apply(originFree,origin,[]);
 }
+const reverseMakerMethods=['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'] as const;
+const reverseRequesterMethods=['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close','free','__destroy_into_raw'] as const;
+const reverseLeaderMethods=['preview','completeInitialLeader','materializeLeader','inspectLeaderRecovery','prepareLeaderRecovery','previewFundedLeader','prepareFundedLeader','recoveryCatalogSupported','close','free','__destroy_into_raw'] as const;
+const reverseOriginMethods=['consumeWithActor','free','__destroy_into_raw'] as const;
+interface CapturedReverseOrigin {readonly cls:Function;readonly consume:Function;readonly free:Function}
+let reverseFollowerOrigin:CapturedReverseOrigin|undefined,reverseLeaderOrigin:CapturedReverseOrigin|undefined;
+function captureReverseOrigin(cls:Function|undefined):CapturedReverseOrigin{
+  if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype))throw new Error('Native reverse origin class unavailable.');
+  const consume=Object.getOwnPropertyDescriptor(cls.prototype,'consumeWithActor')?.value,free=Object.getOwnPropertyDescriptor(cls.prototype,'free')?.value;
+  if(typeof consume!=='function'||typeof free!=='function')throw new Error('Native reverse origin methods unavailable.');
+  return Object.freeze({cls,consume,free});
+}
+export function assertNativeReverseMaker(actor:unknown):void{assertSealedInstance(actor,PlatformReverseMaker,reverseMakerMethods);}
+export function assertNativeReverseRequester(actor:unknown):void{assertSealedInstance(actor,PlatformReverseRequester,reverseRequesterMethods);}
+export function assertNativeReverseLeader(actor:unknown):void{assertSealedInstance(actor,PlatformReverseLeader,reverseLeaderMethods);}
+function consumeReverseOrigin(captured:CapturedReverseOrigin|undefined,origin:unknown,actor:unknown,parent:unknown):string{
+  if(!captured)throw new Error('Native reverse origin unavailable.');assertSealedInstance(origin,captured.cls,reverseOriginMethods);
+  return Reflect.apply(captured.consume,origin,[actor,parent]);
+}
+function retireReverseOrigin(captured:CapturedReverseOrigin|undefined,origin:unknown):void{
+  if(!captured)throw new Error('Native reverse origin unavailable.');assertSealedInstance(origin,captured.cls,reverseOriginMethods);Reflect.apply(captured.free,origin,[]);
+}
+export function consumeReverseFollowerFundingOrigin(origin:unknown,actor:unknown,parent:unknown):string{assertNativeFollowerOriginal(actor);return consumeReverseOrigin(reverseFollowerOrigin,origin,actor,parent);}
+export function retireReverseFollowerFundingOrigin(origin:unknown):void{retireReverseOrigin(reverseFollowerOrigin,origin);}
+export function consumeReverseLeaderFundingOrigin(origin:unknown,actor:unknown,parent:unknown):string{assertNativeReverseLeader(actor);return consumeReverseOrigin(reverseLeaderOrigin,origin,actor,parent);}
+export function retireReverseLeaderFundingOrigin(origin:unknown):void{retireReverseOrigin(reverseLeaderOrigin,origin);}
 const sha = async (value: Uint8Array): Promise<string> => Array.from(new Uint8Array(
   await crypto.subtle.digest('SHA-256', new Uint8Array(value).buffer)), byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -77,14 +106,22 @@ async function initializeProduct(): Promise<void> {
     if (Object.keys(product).some(name => !allowed.has(name)) || typeof product.default !== 'function'
         || typeof product.PlatformOwnedJournal !== 'function' || typeof product.PlatformHistoricalPrepared !== 'function'
         || typeof product.PlatformLeaderSettlement !== 'function'
-        || (expected.selector===FOLLOWER_PRODUCT_SELECTOR||expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR) && typeof product.PlatformOwnedFollower!=='function'
-        || expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR && (typeof product.PlatformFollowerFundingOrigin!=='function'||typeof product.PlatformFollowerRecoveryIssued!=='function'||typeof product.PlatformFollowerRecovery!=='function')) throw new Error('Native swap bindings differ from the admitted ABI.');
+        || (expected.selector===FOLLOWER_PRODUCT_SELECTOR||expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR) && typeof product.PlatformOwnedFollower!=='function'
+        || (expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR) && (typeof product.PlatformFollowerFundingOrigin!=='function'||typeof product.PlatformFollowerRecoveryIssued!=='function'||typeof product.PlatformFollowerRecovery!=='function')) throw new Error('Native swap bindings differ from the admitted ABI.');
     await product.default({ module_or_path: module }); check();
-    if(expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR){
+    if(expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR){
       const cls=product.PlatformFollowerFundingOrigin;if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype)||!product.PlatformFollowerRecoveryIssued||!Object.isFrozen(product.PlatformFollowerRecoveryIssued)||!Object.isFrozen(product.PlatformFollowerRecoveryIssued.prototype)||!product.PlatformFollowerRecovery||!Object.isFrozen(product.PlatformFollowerRecovery)||!Object.isFrozen(product.PlatformFollowerRecovery.prototype)||!product.PlatformOwnedFollower||!Object.isFrozen(product.PlatformOwnedFollower)||!Object.isFrozen(product.PlatformOwnedFollower.prototype))throw new Error('Native follower origin class is unavailable.');
       const consume=Object.getOwnPropertyDescriptor(cls.prototype,'consumeWithActor')?.value,free=Object.getOwnPropertyDescriptor(cls.prototype,'free')?.value;
       if(typeof consume!=='function'||typeof free!=='function')throw new Error('Native follower origin methods are unavailable.');
       originClass=cls;originConsume=consume;originFree=free;issuedClass=product.PlatformFollowerRecoveryIssued;
+    }
+    if(expected.selector===REVERSE_PRODUCT_SELECTOR){
+      for(const [cls,methods] of [[product.PlatformReverseMaker,reverseMakerMethods],[product.PlatformReverseRequester,reverseRequesterMethods],[product.PlatformReverseLeader,reverseLeaderMethods]] as const){
+        if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype)||methods.some(name=>typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=='function'))throw new Error('Native reverse owner class unavailable.');
+      }
+      reverseFollowerOrigin=captureReverseOrigin(product.PlatformReverseFollowerFundingOrigin);
+      reverseLeaderOrigin=captureReverseOrigin(product.PlatformReverseLeaderFundingOrigin);
+      PlatformReverseMaker=product.PlatformReverseMaker;PlatformReverseRequester=product.PlatformReverseRequester;PlatformReverseLeader=product.PlatformReverseLeader;
     }
     PlatformOwnedJournal = product.PlatformOwnedJournal;
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;

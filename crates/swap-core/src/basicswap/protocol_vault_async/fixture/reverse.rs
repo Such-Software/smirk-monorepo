@@ -64,13 +64,20 @@ fn reverse_graph(active:bool) {
     }
     let b::outbox::owned_offer::tests::reverse_tests::GraphPeers {admission,messaging,offer,mut requester,
         #[cfg(feature="basicswap-owned-follower-recovery")] recovery:recovery_messages,
-    }=b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph(active);
+        #[cfg(feature="basicswap-owned-follower-recovery")] original_checkpoint,offer_digest,
+    }=if active {b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph_until(true,172900)}
+        else {b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph(false)};
     let follower_session=admission.session.clone();let original_bid=admission.reverse_bid().unwrap();
     let follower_backend=Rc::new(RefCell::new(Backend::new()));
     let live=Rc::new(Live {tick:Cell::new(0),value:Cell::new(LiveObservation {session:follower_session.digest(),generation:1,now:100}),
         reads:Cell::new(0),callback:RefCell::new(None),callback_after:Cell::new(0)});
     let mut follower_rng=Rng::new(Rc::new(Cell::new(0)));follower_rng.counter=100;
-    let follower=Vault::new_follower(FakeStore(Rc::clone(&follower_backend)),live,admission,messaging,1,Zeroizing::new([25;32]),follower_rng);
+    let follower_key=if active {
+        let approval=super::super::reverse_admission::ReverseMakerApproval::new([1;32],[2;32],&admission.terms,
+            (260000000,1000),[5;20],172900).unwrap();
+        super::super::reverse_owner_keys::Descriptor::maker(&approval,[20;32]).unwrap().protocol_protector(&[4;32],&follower_session).unwrap()
+    }else{Zeroizing::new([25;32])};
+    let follower=Vault::new_follower(FakeStore(Rc::clone(&follower_backend)),live,admission,messaging,1,follower_key.clone(),follower_rng);
     run(&follower_backend,follower.begin(Request::CreateV2).unwrap()).unwrap();
     run(&follower_backend,follower.begin(Request::ReserveDleag).unwrap()).unwrap();
     let PublicResult::FollowerCommitted(parent)=run(&follower_backend,follower.begin(Request::MaterializeFollower).unwrap()).unwrap()
@@ -98,13 +105,13 @@ fn reverse_graph(active:bool) {
         let tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&state.graph.lock).unwrap();
         (state.graph.digest,tx.output[0].value.to_sat())};
     assert_eq!(lock_amount,101000);
-    if active {assert_eq!(follower_session.deadline,5000);assert_eq!(session.deadline,5000);assert!(public.admission_valid_until.unwrap()<session.deadline);}
+    if active {assert_eq!(follower_session.deadline,172900);assert_eq!(session.deadline,172900);assert!(public.admission_valid_until.unwrap()<session.deadline);}
     else {assert!(public.admission_valid_until.is_none());}
     let fees=CheckedOfferFeePolicy::from_received(&offer,100).unwrap();
     let (scope,connection,previous,own_key)={let e=follower.0.engine.borrow();let e=e.as_ref().unwrap();
         let StateEngine::ProtocolV2(v)=&e.flavor else {panic!("follower")};
         (v.admission.route.scope,v.admission.route.connection,e.revision.unwrap(),v.state.as_ref().unwrap().public.clone())};
-    let policy=FollowerRefundApproval::new(fees,follower_session.digest(),if active{[2;32]}else{[41;32]},[31;20],graph_digest,if active{5000}else{3600}).unwrap();
+    let policy=FollowerRefundApproval::new(fees,follower_session.digest(),if active{[2;32]}else{[41;32]},[31;20],graph_digest,if active{172900}else{3600}).unwrap();
     let refund_host=Rc::new(RefundHost(RefundHostSnapshot {session:follower_session.digest(),outbox_scope:scope,connection,
         approval:policy.commitment(),generation:1,now:100,active:true}));
     run(&follower_backend,follower.begin(Request::AdmitFollowerRefund {approval:Box::new(policy),host:refund_host,
@@ -125,7 +132,7 @@ fn reverse_graph(active:bool) {
         assert_eq!(restored.session,original.session);assert_eq!(restored.reverse_bid(),Some(original_bid));
         let messages=recovery_messages.restore(&restored).unwrap();
         let raw=follower_backend.borrow().record.clone().unwrap();let writes=follower_backend.borrow().writes.len();
-        let cold=state_refund_bundle::decode_with_messages(&raw,&[25;32],&restored,&messages).unwrap();
+        let cold=state_refund_bundle::decode_with_messages(&raw,&follower_key,&restored,&messages).unwrap();
         assert_eq!(cold.bound.graph,graph_digest);assert_eq!(cold.bound.bid,original_bid);
         assert_eq!(cold.own.public,v.state.own.public);assert_eq!(cold.revision,v.state.revision);
         assert_eq!(follower_backend.borrow().record.as_ref().unwrap(),&raw);assert_eq!(follower_backend.borrow().writes.len(),writes);
@@ -139,7 +146,7 @@ fn reverse_graph(active:bool) {
             changed[member][0]=255.into();let changed:admission::RecoveryAdmission=serde_json::from_value(changed).unwrap();
             assert!(changed.restore().and_then(|a| {
                 let m=recovery_messages.restore(&a)?;
-                state_refund_bundle::decode_with_messages(&raw,&[25;32],&a,&m).map(|_|()).map_err(|_|b::Error("changed reverse checkpoint"))
+                state_refund_bundle::decode_with_messages(&raw,&follower_key,&a,&m).map(|_|()).map_err(|_|b::Error("changed reverse checkpoint"))
             }).is_err(),"changed authenticated admission member");
         }
     }
@@ -176,6 +183,9 @@ fn reverse_graph(active:bool) {
     assert_eq!(metadata["fundingReady"],false);assert_eq!(metadata["session32"],hex::encode(session.digest()));
     assert_eq!(leader_backend.borrow().writes.len(),writes);assert_eq!(leader_backend.borrow().record.as_ref().unwrap(),&raw);
     assert!(super::super::owned_leader_recovery::HistoricalPrepared::open(&descriptor,&ack,&raw,&[41;32],public.maker.wallet()).is_err());
+    #[cfg(feature="basicswap-owned-follower-recovery")]
+    if active { reverse_staged_cold_restore(&leader,&leader_backend,&follower,&follower_backend,recovery_messages,
+        original_checkpoint,offer_digest); }
     assert!(requester(&frames,graph).is_err());
     let mut forward=session.clone();forward.direction=Direction::LtcForWow;
     assert_ne!(state_leader::namespace(&session),state_leader::namespace(&forward));
@@ -232,5 +242,90 @@ fn reverse_owner_failed_or_canceled_handoff_revokes_without_protocol_effects() {
         else {let mut result=None;for _ in 0..4096 {if let Poll::Ready(value)=poll(pending.as_mut()){result=Some(value);break;}}
             assert!(result.expect("bounded failed handoff").is_err());}
         assert!(!context.observe().unwrap().active);assert_eq!(entropy.get(),0);
+    }
+}
+
+/// Actual reverse capsule and all predecessor ciphertexts; only chain/store scheduling is synthetic.
+#[cfg(feature="basicswap-owned-follower-recovery")]
+fn reverse_staged_cold_restore<C:LiveContext+'static>(
+    leader:&AsyncVault<FakeStore,C,Rng>, leader_backend:&Rc<RefCell<Backend>>,
+    follower:&Vault,follower_backend:&Rc<RefCell<Backend>>,
+    messaging:crate::basicswap::outbox::RecoveryMessagingRecord,
+    original_checkpoint:Vec<u8>,offer_digest:[u8;32],
+) {
+    use super::super::{follower_recovery as recovery,owned_follower_recovery as owner};
+    fn run<F:Future>(backends:&[Rc<RefCell<Backend>>],future:F)->F::Output {
+        let mut f=Box::pin(future);for _ in 0..12000 {if let Poll::Ready(v)=poll(f.as_mut()){return v;}
+            for b in backends {b.borrow_mut().advance();}}
+        panic!("bounded reverse staged recovery schedule")
+    }
+    struct Lease {locator:recovery::RecoveryLocator}
+    impl owner::Context for Lease {
+        fn observe(&self)->Result<owner::Observation> {Ok(owner::Observation {wallet:self.locator.wallet,
+            capsule:self.locator.capsule,generation:1,now:100,until:2000,active:true})}
+    }
+    run(&[Rc::clone(leader_backend)],leader.begin(Request::AdmitLockSpend).unwrap()).unwrap();
+    run(&[Rc::clone(leader_backend)],leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
+    let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};
+        v.state.prepared.as_ref().unwrap().frame.clone()};
+    run(&[Rc::clone(follower_backend)],follower.begin(Request::RetainFollowerLockSpend {frame}).unwrap()).unwrap();
+    let graph={let e=follower.0.engine.borrow();let StateEngine::FollowerRefundV4(v)=&e.as_ref().unwrap().flavor else{panic!("V4")};
+        follower_funding::test_graph(&v.state,&v.original.admission)};
+    let initial=super::owned_follower::recovery_tests::chain(&graph,None,None,105,None,false);
+    run(&[Rc::clone(follower_backend)],follower.begin(Request::RetainFollowerLtcLockEvidence {raw:initial.to_string()}).unwrap()).unwrap();
+    let mut fresh=initial.clone();fresh["prior_anchor"]=serde_json::json!({"height":initial["tip"]["height"],"hash":initial["tip"]["hash"],
+        "hex":initial["tip"]["headers"].as_array().unwrap().last().unwrap()["hex"]});
+    fresh["refund_spend"]=serde_json::Value::Null;fresh["swipe"]=serde_json::Value::Null;
+    let policy=recovery::RecoveryPolicy {source:[81;32],artifact:[82;32],wallet:[1;32],
+        wow_destination:follower_funding::test_stock_public_address(),per_weight:1,mask:1,max_fee:1_000_000_000,restore_origin:1};
+    let (watch,scope)={let e=follower.0.engine.borrow();let e=e.as_ref().unwrap();let StateEngine::FollowerRefundV4(v)=&e.flavor else{panic!("V4")};
+        let target=follower_funding::target(&v.state,&v.original.admission).unwrap();
+        (recovery::WatchAcknowledgement {preparation:policy.preparation(v.original.admission.session.digest(),v.state.bound.graph,e.revision.unwrap()).unwrap(),
+            address:target.address,restore_origin:1,start:1,scanned:10,tip:10,tip_hash:[83;32]},v.original.admission.route.scope)};
+    let PublicResult::RecoveryIssued(issued)=run(&[Rc::clone(follower_backend)],follower.begin(Request::CaptureFollowerRecovery(Box::new(recovery::CaptureRequest {
+        policy,watch,messaging,raw:fresh.to_string(),wallet:[1;32],backend:[20;32],offer_digest,scope}))).unwrap()).unwrap()
+        else{panic!("actual reverse recovery capsule")};
+    let locator=issued.capsule.locator();let locator_json=serde_json::to_value(&locator).unwrap();
+    assert_eq!(locator_json["reverseOrigin"],"reverse-maker-follower-v1");
+    let recovery_backend=Rc::new(RefCell::new(Backend::new()));
+    let authenticated_key=issued.key.clone();
+    let mut original=run(&[Rc::clone(&recovery_backend)],owner::Owner::create(FakeStore(Rc::clone(&recovery_backend)),Lease {locator:locator.clone()},
+        issued.capsule,issued.key,Rng::new(Rc::new(Cell::new(0))))).unwrap();
+    let archived=original.archive().unwrap();
+    assert_eq!(owner::authenticate_archive(Zeroizing::new([4;32]),&locator,&archived.checkpoint).unwrap(),archived.metadata_json);
+    assert!(owner::authenticate_archive(Zeroizing::new([5;32]),&locator,&archived.checkpoint).is_err());
+    let mut missing=locator_json.clone();missing.as_object_mut().unwrap().remove("reverseOrigin");
+    let missing:recovery::RecoveryLocator=serde_json::from_value(missing).unwrap();
+    assert!(owner::authenticate_archive(Zeroizing::new([4;32]),&missing,&archived.checkpoint).is_err());
+    // Even a correct decryption key cannot let a changed marker reinterpret the authenticated capsule.
+    assert!(super::super::state_follower_recovery::State::decode(&archived.checkpoint,&authenticated_key,&missing).is_err());
+    drop(authenticated_key);
+    let mut wrong=locator_json;wrong["reverseOrigin"]="reverse-requester-leader-v1".into();
+    assert!(serde_json::from_value::<recovery::RecoveryLocator>(wrong.clone()).is_err());
+    wrong["reverseOrigin"]=serde_json::Value::Null;
+    assert!(serde_json::from_value::<recovery::RecoveryLocator>(wrong).is_err());
+    run(&[Rc::clone(&recovery_backend)],original.close()).unwrap();
+    let protocol_raw=follower_backend.borrow().record.clone().unwrap();
+    run(&[Rc::clone(follower_backend)],FakeStore(Rc::clone(follower_backend)).quiesce_and_release()).unwrap();
+    // Recreate adapters only, preserving exact native-produced ciphertexts and predecessor identities.
+    fn released(namespace:Namespace,raw:Vec<u8>)->Rc<RefCell<Backend>> {
+        let mut b=Backend::new();b.namespace=Some(namespace);b.released_fence=Some([90;32]);b.record=Some(raw);Rc::new(RefCell::new(b))
+    }
+    let snapshots=[original_checkpoint,protocol_raw,archived.checkpoint];
+    let namespaces=[Namespace(locator.scope),locator.original_namespace(),Namespace(locator.namespace)];
+    for (which,root,selected) in [(0,[5;32],locator.clone()),(1,[4;32],missing),(2,[4;32],locator.clone())] {
+        let stores=std::array::from_fn::<_,3,_>(|i|released(namespaces[i],snapshots[i].clone()));
+        let draws=Rc::new(Cell::new(0));let mut rng=Rng::new(Rc::clone(&draws));rng.counter=90000;
+        let result=run(&stores,owner::Owner::restore(stores.each_ref().map(|b|FakeStore(Rc::clone(b))),
+            Lease {locator:selected.clone()},Zeroizing::new(root),selected,rng));
+        if which<2 {
+            assert!(result.is_err());assert_eq!(draws.get(),0);
+            assert!(stores.iter().all(|b|b.borrow().successor_tokens==0));
+        }else{
+            let mut recovered=result.unwrap();assert_eq!(recovered.metadata().unwrap(),archived.metadata_json);
+            assert!(stores.iter().all(|b|b.borrow().successor_confirmed));
+            run(&stores,recovered.close()).unwrap();
+        }
+        for (b,raw) in stores.iter().zip(&snapshots) {assert_eq!(b.borrow().record.as_ref().unwrap(),raw);assert!(b.borrow().writes.is_empty());}
     }
 }

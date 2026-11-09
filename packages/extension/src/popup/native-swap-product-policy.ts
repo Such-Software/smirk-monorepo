@@ -59,7 +59,8 @@ const optional = new Set(['platformownedjournal_inspectConnect',
   'platformownedjournal_inspectLeaderRecovery']);
 export const FOLLOWER_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower' as const;
 export const FOLLOWER_RECOVERY_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower-recovery' as const;
-export type NativeProductSelector = 'browser-funded-leader' | typeof FOLLOWER_PRODUCT_SELECTOR | typeof FOLLOWER_RECOVERY_PRODUCT_SELECTOR;
+export const REVERSE_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse' as const;
+export type NativeProductSelector = 'browser-funded-leader' | typeof FOLLOWER_PRODUCT_SELECTOR | typeof FOLLOWER_RECOVERY_PRODUCT_SELECTOR | typeof REVERSE_PRODUCT_SELECTOR;
 export const nativeFollowerExports:Readonly<Record<string,WebAssembly.ImportExportKind>>=Object.freeze(Object.fromEntries([
   '__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
   'platformownedfollower_observe','platformownedfollower_prepareConnectOnce','platformownedfollower_inspectAck',
@@ -79,16 +80,31 @@ export const nativeFollowerRecoveryExports:Readonly<Record<string,WebAssembly.Im
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close',
 ].map(name=>[name,'function' as const])));
+export const nativeReverseExports:Readonly<Record<string,WebAssembly.ImportExportKind>>=Object.freeze(Object.fromEntries([
+  '__wbg_platformreversemaker_free','platformreversemaker_fromOwner','platformreversemaker_observe',
+  'platformreversemaker_transportBinding','platformreversemaker_prepareOfferOnce','platformreversemaker_inspectConnect',
+  'platformreversemaker_answerConnectOnce','platformreversemaker_inspectIntent','platformreversemaker_acceptIntentOnce',
+  'platformreversemaker_close','__wbg_platformreverserequester_free','platformreverserequester_fromOwner',
+  'platformreverserequester_observe','platformreverserequester_transportBinding','platformreverserequester_inspectOffer',
+  'platformreverserequester_prepareConnectOnce','platformreverserequester_inspectAck','platformreverserequester_acceptAckOnce',
+  'platformreverserequester_prepareIntentOnce','platformreverserequester_inspectReverseAcceptFrame','platformreverserequester_acceptReverseOnce',
+  'platformreverserequester_close','__wbg_platformreverseleader_free','platformreverseleader_preview',
+  'platformreverseleader_completeInitialLeader','platformreverseleader_materializeLeader','platformreverseleader_inspectLeaderRecovery',
+  'platformreverseleader_prepareLeaderRecovery','platformreverseleader_previewFundedLeader','platformreverseleader_prepareFundedLeader',
+  'platformreverseleader_recoveryCatalogSupported','platformreverseleader_close','__wbg_platformreversefollowerfundingorigin_free',
+  'platformreversefollowerfundingorigin_consumeWithActor','__wbg_platformreverseleaderfundingorigin_free','platformreverseleaderfundingorigin_consumeWithActor',
+].map(name=>[name,'function' as const])));
 export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
-  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR&&selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR)policyRefusal('selector');
+  if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR&&selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&selector!==REVERSE_PRODUCT_SELECTOR)policyRefusal('selector');
   return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','initSync','default',
     ...(selector!=='browser-funded-leader'?['PlatformOwnedFollower']:[]),
-    ...(selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?['PlatformFollowerFundingOrigin','PlatformFollowerRecoveryIssued','PlatformFollowerRecovery']:[])];
+    ...((selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||selector===REVERSE_PRODUCT_SELECTOR)?['PlatformFollowerFundingOrigin','PlatformFollowerRecoveryIssued','PlatformFollowerRecovery']:[]),
+    ...(selector===REVERSE_PRODUCT_SELECTOR?['PlatformReverseMaker', 'PlatformReverseRequester', 'PlatformReverseLeader', 'PlatformReverseFollowerFundingOrigin', 'PlatformReverseLeaderFundingOrigin']:[])];
 }
 export function assertNativeProductExports(entries: readonly WebAssembly.ModuleExportDescriptor[],selector:NativeProductSelector='browser-funded-leader'): void {
   nativeProductModuleNames(selector);
   const fixed = Object.fromEntries(Object.entries(nativeProductExports).filter(([name]) => !closureNames.has(name)));
-  const required=selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports}:selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
+  const required=selector===REVERSE_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports,...nativeReverseExports}:selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports}:selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
   const seen = new Set<string>();
   for (const entry of entries) {
     if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !((optional.has(entry.name) || closureNames.has(entry.name)) && entry.kind === 'function')))
