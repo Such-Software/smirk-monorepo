@@ -41,10 +41,14 @@ class ControllerTests(unittest.TestCase):
     def setUp(self): m.CANCELED = False
 
     def test_null_source_refuses_before_args_source_tools_or_private_reads(self):
-        for argv in ([], ['--assess'], ['--private-reader']):
-            with patch.object(m, 'load_reader', side_effect=AssertionError('reader acquired')):
-                with self.assertRaises(m.Refusal) as caught: m.main(argv)
-                self.assertEqual(caught.exception.cause, 'source_closed')
+        with tempfile.TemporaryDirectory() as directory:
+            selection = Path(directory) / 'selection.json'
+            selection.write_text('null\n')
+            for argv in ([], ['--assess'], ['--private-reader']):
+                with patch.object(m, 'SELECTION_PATH', selection), \
+                        patch.object(m, 'load_reader', side_effect=AssertionError('reader acquired')):
+                    with self.assertRaises(m.Refusal) as caught: m.main(argv)
+                    self.assertEqual(caught.exception.cause, 'source_closed')
 
     def test_actual_main_boundary_never_reports_a_refused_assessment_complete(self):
         for ok in (True, False):

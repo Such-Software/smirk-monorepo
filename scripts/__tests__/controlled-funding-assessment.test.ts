@@ -54,11 +54,11 @@ test('private mnemonic framing is one bounded EOF-terminated frame with cancella
  for(const bytes of[Buffer.alloc(3),Buffer.from([255,255,255,255]),Buffer.concat([header,Buffer.alloc(33)])]){const source=new PassThrough(),next=readFundingMnemonicFrame(source,new AbortController().signal);source.end(bytes);await assert.rejects(next);}
  const pending=new PassThrough(),cancel=new AbortController(),wait=readFundingMnemonicFrame(pending,cancel.signal);cancel.abort();await assert.rejects(wait);assert.equal(pending.destroyed,true);
 });
-test('assessment selection is closed and a different public review cannot borrow its activation',()=>{
- assert.equal(readonlyFundingAssessmentAdmission,null);
+test('a different public review cannot borrow a modeled or actual assessment selection',()=>{
  const now=Date.now(),review={schema:1,kind:'controlled-stock-funding-readonly-assessment-review',purpose:'mac-alice-funding-readonly-assessment',wallet:'alice',fundingAuthority:false,reviewedAt:now,validUntil:now+60000,maxRunMs:60000,codeSha256:'1'.repeat(64),walletFingerprint:'2'.repeat(64),publicKeysSha256:'3'.repeat(64),backendReceiptSha256:'4'.repeat(64),targets:{ltc:'1000',wow:'1000'},out:process.env.HOME+'/Build/public-assessment',walletDirectory:'/public/wallet',backendReceiptPath:'/public/backend.json',runtime:{schema:1}};
  const selection=Object.freeze({schema:1,reviewSha256:'5'.repeat(64),codeSha256:review.codeSha256,activationEvidenceSha256:'6'.repeat(64)});
  assert.equal(validateAssessmentReview(review,'5'.repeat(64),selection),review);assert.throws(()=>validateAssessmentReview({...review,unreviewedField:true},'5'.repeat(64),selection));assert.throws(()=>validateAssessmentReview(review,'7'.repeat(64),selection));assert.throws(()=>validateAssessmentReview({...review,validUntil:now-1},'5'.repeat(64),selection));
+ if(readonlyFundingAssessmentAdmission!==null){assert.equal(Object.isFrozen(readonlyFundingAssessmentAdmission),true);assert.throws(()=>validateAssessmentReview(review,'5'.repeat(64),readonlyFundingAssessmentAdmission));}
 });
 
 test('two owned processes join one opaque private frame and native key-image assessment without disclosure',async t=>{
@@ -86,10 +86,11 @@ test('private malformed UTF-8 never reaches effects and known preflight causes s
  assert.equal(fundingOwnerFailureCause(Object.assign(Error('payload text withheld'),{code:'ENOENT'})),'assessment_cause_enoent');assert.equal(fundingOwnerFailureCause(Error('funding_runtime_shadow_modules')),'assessment_funding_runtime_shadow_modules');assert.equal(fundingOwnerFailureCause(new SyntaxError('untrusted payload')),'assessment_public_json_invalid');
 });
 
-test('actual source-closed assessment CLI exits before private-frame or review access',async()=>{
+test('actual missing or unselected assessment review cannot request private-frame readiness',async()=>{
  const {execFile}=await import('node:child_process'),{promisify}=await import('node:util'),entry=new URL('../controlled-browser-stock-funding-owner.mjs',import.meta.url).pathname;
- let failure:any;try{await promisify(execFile)(process.execPath,[entry,'--assess','--review','/nonexistent-public-review','--expect-review','a'.repeat(64)],{timeout:3000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin'}});}catch(error){failure=error;}
- assert.ok(failure);assert.equal(failure.code,1);assert.equal(failure.stdout,'');const result=JSON.parse(failure.stderr);assert.equal(result.fundingAuthority,false);assert.equal(result.cause,process.platform==='darwin'?'assessment_source_closed':'assessment_local_mac_outside_vault');
+ let failure:any;try{await promisify(execFile)('/bin/sh',['-c','ulimit -c 0\nexec "$@"','assessment-test',process.execPath,entry,'--assess','--review','/nonexistent-public-review','--expect-review','a'.repeat(64)],{timeout:3000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin'}});}catch(error){failure=error;}
+ assert.ok(failure);assert.equal(failure.code,1);assert.equal(failure.stdout,'');const result=JSON.parse(failure.stderr);assert.equal(result.fundingAuthority,false);
+ assert.equal(result.cause,process.platform!=='darwin'?'assessment_local_mac_outside_vault':readonlyFundingAssessmentAdmission===null?'assessment_source_closed':'assessment_cause_enoent');
 });
 
 function scopeFor(f:ReturnType<typeof model>,assets:('ltc'|'wow')[]=['ltc','wow']){return{policy:{walletFingerprint:f.scope.walletFingerprint,operations:assets.map(asset=>({asset,sourceAddress:asset==='ltc'?f.material.ltcAddress:f.material.wowAddress,amountAtomic:'1000'}))},reviewedAt:Date.now(),validUntil:Date.now()+60000,backendAdmission:{receiptSha256:f.scope.backendReceiptSha256}};}

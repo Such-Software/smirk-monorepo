@@ -1,1 +1,14 @@
-null
+{
+  "operations": [
+    {
+      "assessmentReviewSha256": "c2855549e2dbd4c11541e2eb7d3fa934993b165c50f1cfe283d733e8d3fbcbcd",
+      "nodeSha256": "27db838bb204ef7c21df2931f5656e4c8fb32e6e947f363a402b49714d32b5b1",
+      "purpose": "mac-alice-funding-readonly-assessment",
+      "pythonSha256": "7ebde552773a4045532637b114d645a313e045ac07b26f5e520bf039f1e34063",
+      "readerReviewSha256": "814ef99ba0816db7a442c0fa9eeae421131d7d8a808a84f24340f54d5b1e7536",
+      "reviewId": "37d8b3f2a41049bdaf0cce3a906dcb84",
+      "schema": 1
+    }
+  ],
+  "schema": 1
+}
