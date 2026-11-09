@@ -79,6 +79,10 @@ export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.Pr
   read(join(value.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024);
   const result = Object.freeze(value); admitted.add(result); return result;
 }
+/** Match the ordinary extension's Preact transform for every consumed TSX module. */
+export function nativeRecoveryJsxOptions(): Readonly<{ jsx: 'automatic'; jsxImportSource: 'preact' }> {
+  return Object.freeze({ jsx: 'automatic', jsxImportSource: 'preact' });
+}
 export function nativeRecoveryBuildPurpose(purpose: string): Readonly<{entry:string;kind:string;scope:string}> {
   need(purpose === 'storage-smoke' || purpose === 'ready-archive' || purpose === 'wow-ordinary-ledger' || purpose === 'wow-ordinary-send', 'fixed build purpose required');
   return Object.freeze(purpose === 'wow-ordinary-send'
@@ -178,7 +182,7 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   const previousPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION, previousDigest = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   process.env.SMIRK_NATIVE_SWAP_ADMISSION = options.admission; process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256 = options.admissionSha256;
   try {
-    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent',
+    const result = await build({ configFile: false, root: ROOT, envDir, publicDir: false, logLevel: 'silent', esbuild: nativeRecoveryJsxOptions(),
       plugins: [nativeSwapProductPlugin(), {
         name: 'native-recovery-fixed-wallet', enforce: 'pre',
         resolveId(id, importer) {

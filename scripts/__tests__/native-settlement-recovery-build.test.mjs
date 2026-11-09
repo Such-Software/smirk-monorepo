@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { tsImport } from 'tsx/esm/api';
-const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose, admitWowLedgerFeatureArtifact }
+const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose, nativeRecoveryJsxOptions, admitWowLedgerFeatureArtifact }
   = await tsImport(pathToFileURL(resolve('packages/extension/scripts/build-native-settlement-recovery.ts')).href, import.meta.url);
 const hash = value => createHash('sha256').update(value).digest('hex');
 function fixture(t) {
@@ -199,13 +199,18 @@ test('the Send qualification loader binds the fixed bridge only in its dedicated
   const inputs=new Map(), observed=new Map();
   const hook=new Function('qualification','qualificationPath','bridgePath','wowInstallPath','options','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
     metadata,qualificationPath,bridgePath,join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js'),{purpose:'wow-ordinary-send'},root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
-  const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',
+  const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',esbuild:nativeRecoveryJsxOptions(),
     plugins:[nativeSwapProductPlugin(),{name:'send-actual-loader-diagnostic',enforce:'pre',...hook,moduleParsed(info){observed.set(info.id,info.code);}}],
     build:{write:false,minify:false,rollupOptions:{input:join(root,'packages/e2e/fixtures/wow-ordinary-send.ts'),preserveEntrySignatures:'strict'}}});
   const outputs=Array.isArray(result)?result.flatMap(v=>v.output):result.output;
   const modules=new Set(outputs.filter(v=>v.type==='chunk').flatMap(v=>Object.keys(v.modules)));
   admitNativeRecoveryCoreIdentity(modules,root,'wow-ordinary-send');
   assert.ok(observed.get(bridgePath)?.includes('wow-ordinary-send-bridge.tsx'));
+  const fixturePath = join(root, 'packages/e2e/fixtures/wow-ordinary-send-bridge.tsx');
+  const dialogPath = join(root, 'packages/extension/src/popup/operation-password-dialog.tsx');
+  for (const path of [fixturePath, dialogPath]) assert.match(observed.get(path) ?? '', /preact\/jsx-runtime/, 'consumed TSX must use the Preact JSX runtime');
+  for (const [path, code] of observed) if (path.startsWith(root + '/') && path.endsWith('.tsx'))
+    assert.doesNotMatch(code, /\bReact\.createElement\s*\(/, 'the dedicated build must not depend on an unbound React global');
   assert.equal(inputs.get(bridgePath),hash(fs.readFileSync(bridgePath)));
   const policyPath=join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js');
   assert.equal(inputs.get(policyPath),hash(fs.readFileSync(policyPath)));
