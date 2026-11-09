@@ -1,15 +1,15 @@
 /** Filled only from the coherent, qualified producer's actual immutable receipts. */
 import assert from 'node:assert/strict';
 export const ORDINARY_SESSION_PROFILE=Object.freeze({
-  "source": "dcecee715d0bc64e9eb21376b4dce6df1f2d8354",
-  "inputs": "87db4740d29b9ad71132b1dfff7e6503aa231451411e27a4bf9392b42b1bc3b0",
-  "qualification": "b23fe258de2ea808125fc0f4ab46b6b08104aed8981dc94b940e0d929a555e85",
+  "source": "86b984669d420ca695f73aa65f9be71793ba1f42",
+  "inputs": "42a090cfa75123b5f40cb95e6d956b9bbd401df108cca7fa322afd32b84bb577",
+  "qualification": "118d4814e873c926621bdc7b5102332c253d2afd56cfcb7693487c440599fae5",
   "selector": "browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse",
   "pins": {
     "productJavaScript": "6bd80c536c075be4a2ce3b5432a8b4ad9e4108a7f8a4b59aed1a8c3aceca344b",
-    "productWasm": "352b26a97160c2f1dd861a248cbdd50a2b6e877c4bc37d1067d2fcdda8b78879",
-    "leaderFixtureJavaScript": "26f86eb589d2ce15be2d6aa472494f0358b05e402a5976b205eed38d018c7994",
-    "leaderFixtureWasm": "b3f5b0b0c059bdaa90eea5acf674fe93a5635f711f7abf5a2886835f20837f97",
+    "productWasm": "bda78efbc0e0223d67d3dc3fee99aa555d424b0b72fb244a29fe7da2a0b23601",
+    "leaderFixtureJavaScript": "906891a9efdafca89aae151436b272d9d07c4569cb322b3aace2e33eacee1f9d",
+    "leaderFixtureWasm": "579f18eff1782df6f791b201622b291a48250b58f83bac8c22327fc9ab3e28f2",
     "walletJavaScript": "3d3fecd9d2fa66f1ef096fb94ea2a597d149f41af6f65175795e486d1533261c",
     "walletWasm": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
   }
