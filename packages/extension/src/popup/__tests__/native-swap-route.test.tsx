@@ -407,3 +407,16 @@ test('follower completion presents verified receipt without a stale pending warn
  show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
  assert.match(root.textContent,/Litecoin received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
 });
+
+test('funded forward follower recovery remains actionable when new taker authoring is closed',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'claim-submitted',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'signed',signedDeposit:{operation32:hash(1),txid32:hash(2),feeAtoms:'1'},depositOutcome:'submitted',economic:null,claimCredit:null}});
+ Object.assign(actual.manager,{requestTaker:async(action:string)=>{actual.calls.push(action);}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:false});await flush();
+ const check=byTestId(root,'native-taker-observe-claim-credit')!;assert.ok(check);assert.equal(isDisabled(check),false);click(check);await flush();assert.ok(actual.calls.includes('observe-claim-credit'));
+});
+test('a signed deposit cannot be broadcast when new taker funding is closed',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'deposit-signed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'signed',signedDeposit:{operation32:hash(1),txid32:hash(2),feeAtoms:'1'},depositOutcome:'none',economic:null,claimCredit:null}});
+ Object.assign(actual.manager,{requestTaker:async(action:string)=>{actual.calls.push(action);}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:false});await flush();
+ const send=byTestId(root,'native-taker-broadcast-deposit')!;assert.ok(send);assert.equal(isDisabled(send),true);click(send);await flush();assert.ok(!actual.calls.includes('broadcast-deposit'));
+});

@@ -245,7 +245,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {...backupActions} onResumeForeground={invoke(manager=>manager.resumeForeground())} onRefresh={invoke(manager=>manager.refreshSettlement())} onCloseView={closeView}/>}
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
