@@ -23,7 +23,10 @@ operator availability, protected source and the named Fleet custody gate outside
 Vaultwarden. It runs the Node owner's public `--check`, then starts that owner with
 `--fund --review ABS --expect-review SHA --password-fd 3`. Node READY proves metadata
 admission and its original owner lock, not a launched browser or observed worker.
-No browser starts while Node waits for the private frame.
+No browser starts while Node waits for the private frame. The public readiness wait is
+bounded to 80 minutes, covering the two existing operator windows. EOF or an unsolicited
+byte on the public connection cancels that wait. The Vault read remains five minutes,
+and browser work remains at most five minutes; no review lifetime is extended.
 
 Only after READY, the operator runs the matching command in a **local Linux terminal**:
 

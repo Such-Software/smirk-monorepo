@@ -113,6 +113,63 @@ class Guards(unittest.TestCase):
         failed['reports']*=2
         with self.assertRaises(m.Refusal):m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64,['operation-1','operation-2'])
 
+    def test_actual_public_pipe_eof_and_early_byte_revoke_wait(self):
+        for data in (b'',b'x'):
+            rd,wr=os.pipe()
+            try:
+                m.quiet_public_bridge(rd)
+                if data:os.write(wr,data)
+                os.close(wr);wr=None
+                with self.assertRaises(m.Refusal)as caught:m.quiet_public_bridge(rd)
+                self.assertEqual(caught.exception.cause,'public_bridge_early_input'if data else'public_bridge_closed_before_handoff')
+            finally:
+                os.close(rd)
+                if wr is not None:os.close(wr)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Actual Linux anonymous-pipe fd3 owner path')
+    def test_actual_parent_eof_or_early_byte_retires_owned_node_group(self):
+        for public_input in (b'',b'x'):
+            with tempfile.TemporaryDirectory()as d:
+                root=Path(d).resolve();driver=root/'driver.py'
+                node_code='import sys,time;print('+repr(json.dumps(ready()))+',flush=True);time.sleep(60)'
+                code="""import importlib.util,json,sys
+from pathlib import Path
+spec=importlib.util.spec_from_file_location('actual_parent',PARENT)
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+record=RECORD_VALUE;choice=CHOICE_VALUE;review={'maxRunMs':1000,'chromiumSha256':'d'*64}
+class Reader:
+ def stock_local_binding(self):return None,None,record
+reader=Reader();path=Path(RUN_ROOT)/'review.json'
+m.bind=lambda *a:(None,None,record,review)
+m.phase_a=lambda *a:None
+m.public_operations=lambda *a:['operation-1']
+m.review_binding=lambda *a:review
+m.process_identity=lambda pid,*a,**k:{'pid':pid}
+m.node_command=lambda *a:[sys.executable,'-I','-B','-c',NODE_CODE]
+try:m.execute(reader,choice,path,REVIEW_VALUE)
+except m.Refusal as error:
+ print(error.cause,file=sys.stderr);raise SystemExit(1)
+raise SystemExit(9)
+"""
+                prefix='PARENT='+repr(str(m.__file__))+'\nRECORD_VALUE='+repr(RECORD)+'\nCHOICE_VALUE='+repr(CHOICE)+'\nRUN_ROOT='+repr(str(root))+'\nNODE_CODE='+repr(node_code)+'\nREVIEW_VALUE='+repr(REVIEW)+'\n'
+                driver.write_text(prefix+code)
+                completed=subprocess.run([sys.executable,'-I','-B',str(driver)],input=public_input,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=m.clean_environment(),timeout=15)
+                self.assertEqual(completed.returncode,1,completed.stderr.decode())
+                self.assertTrue(completed.stdout,completed.stderr.decode())
+                self.assertEqual(json.loads(completed.stdout),ready())
+                self.assertIn(b'public_bridge_',completed.stderr)
+                run=root/'password-parent';launch=json.loads((run/'parent-launch.json').read_text())
+                terminal=json.loads((run/'node-retirement.json').read_text())
+                self.assertTrue(terminal['groupKnown']);self.assertTrue(terminal['groupRetired']);self.assertTrue(terminal['forced'])
+                self.assertTrue(m.group_absent(launch['node']['pid']))
+                self.assertTrue((run/'private-handoff-refused.json').exists())
+                self.assertFalse((run/'password-handoff.json').exists())
+
+    def test_public_wait_covers_both_admitted_windows_without_changing_private_work(self):
+        # Mac private-frame maximum40 minutes, then Linux unlock30/read5/cleanup2.
+        self.assertGreaterEqual(m.PUBLIC_READY_WAIT_SECONDS,40*60+1800+300+120)
+        self.assertLessEqual(m.PUBLIC_READY_WAIT_SECONDS,80*60)
+
     def test_frame_has_exact_bound_and_no_second_value(self):
         m.password_frame(bytearray(FRAME))
         for value in (FRAME+b'x',FRAME+FRAME,struct.pack('>I',0),struct.pack('>I',1)+b'\xff',struct.pack('>I',1)+b'\n'):
@@ -237,17 +294,17 @@ class Guards(unittest.TestCase):
                     {'schema':1,'phase':'reader-retired','reviewSha256':REVIEW,'operator':actor,'wrapper':wrapper,'terminal':terminal}])
                 node=types.SimpleNamespace(poll=lambda:None,process=types.SimpleNamespace(poll=lambda:None),buffers={'out':b'','err':b''})
                 reader=types.SimpleNamespace(stock_local_binding=lambda:(None,None,RECORD))
-                rd,wr=os.pipe()
+                rd,wr=os.pipe();public_rd,public_wr=os.pipe()
                 try:
                     with patch.object(m.Lines,'read',side_effect=lambda *a,**k:next(messages)), \
                             patch.object(m,'process_identity',side_effect=lambda pid,*a,**k:actor if pid==10001 else wrapper), \
                             patch.object(m,'review_binding',return_value={}),patch.object(m,'gone',return_value=True), \
                             patch.object(m,'group_absent',return_value=True):
-                        with self.assertRaises(m.Refusal):m.receive_local(reader,CHOICE,RECORD,{},root/'review',REVIEW,node,wr,run)
+                        with self.assertRaises(m.Refusal):m.receive_local(reader,CHOICE,RECORD,{},root/'review',REVIEW,node,wr,run,public_rd)
                     wr=None;self.assertEqual(os.read(rd,1028),b'')
                     self.assertFalse((run/'password-handoff.json').exists())
                 finally:
-                    os.close(rd)
+                    os.close(rd);os.close(public_rd);os.close(public_wr)
                     if wr is not None:
                         try:os.close(wr)
                         except OSError:pass
@@ -292,7 +349,7 @@ class RealPrivateHandoff(unittest.TestCase):
                         if portable is not None:argv=[sys.executable,'-I','-B',str(portable),'10s',*argv]
                     super().__init__(argv,env,**kwargs)
             node=original_child([sys.executable,'-I','-B','-c','import time;time.sleep(60)'],m.clean_environment())
-            master,slave=pty.openpty();launcher=None;received=bytearray();readfd,writefd=os.pipe()
+            master,slave=pty.openpty();launcher=None;received=bytearray();readfd,writefd=os.pipe();public_rd,public_wr=os.pipe()
             def consume():
                 while True:
                     data=os.read(readfd,2048)
@@ -322,8 +379,8 @@ class RealPrivateHandoff(unittest.TestCase):
                     transfer=writefd;writefd=None
                     if fail_wrapper:
                         with self.assertRaises((m.Refusal,subprocess.CalledProcessError,OSError)):
-                            m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run)
-                    else:m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run)
+                            m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run,public_rd)
+                    else:m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run,public_rd)
                     _,status=os.waitpid(launcher,0);launcher=None
                     self.assertEqual(os.waitstatus_to_exitcode(status),1 if fail_wrapper else 0)
                     sink.join(3);self.assertFalse(sink.is_alive());self.assertEqual(received,b'' if fail_wrapper else FRAME)
@@ -343,7 +400,7 @@ class RealPrivateHandoff(unittest.TestCase):
                     try:os.kill(launcher,signal.SIGTERM)
                     except ProcessLookupError:pass
                     os.waitpid(launcher,0)
-                for fd in (master,slave,writefd):
+                for fd in (master,slave,writefd,public_rd,public_wr):
                     if fd is not None:
                         try:os.close(fd)
                         except OSError:pass

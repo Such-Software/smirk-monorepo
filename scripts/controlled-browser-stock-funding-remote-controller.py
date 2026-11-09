@@ -32,6 +32,7 @@ PURPOSE = 'original-alice-browser-stock-funding'
 BRIDGE_LIMIT = 4 * 1024 * 1024 + 128 * 1024
 LINE_LIMIT = BRIDGE_LIMIT + 4096
 TOTAL_LIMIT = 20 * LINE_LIMIT
+PUBLIC_READY_WAIT_SECONDS = 80 * 60
 CANCELED = False
 PHASE_A = '''set -euo pipefail
 set +x
@@ -578,10 +579,18 @@ def unlock_local(reader,choice,path,expected):
         if terminal is not None:write_record(run/'local-reader-retirement.json',{'schema':1,'purpose':PURPOSE,'reviewSha256':expected,'terminal':terminal,'financialAuthority':False})
 
 
-def receive_local(reader,choice,record,review,path,expected,node,private_fd,run):
+def quiet_public_bridge(fd):
+    # No reply exists before the private handoff. EOF or an early byte cancels it.
+    if select.select([fd], [], [], 0)[0]:
+        value = os.read(fd, 1)
+        raise Refusal('public_bridge_closed_before_handoff' if not value else 'public_bridge_early_input')
+
+
+def receive_local(reader,choice,record,review,path,expected,node,private_fd,run,public_fd):
     control=approval=password=keep=None
     frame=bytearray();operator=None;wrapped=None
     def current():
+        quiet_public_bridge(public_fd)
         node.poll();need(node.process.poll()is None and not node.buffers['out'] and not node.buffers['err'],'node_not_waiting')
         if operator is not None:need(process_identity(operator['pid'],command('--unlock-local',path,expected))==operator,'operator_changed')
         while True:
@@ -596,7 +605,7 @@ def receive_local(reader,choice,record,review,path,expected,node,private_fd,run)
         control=fifo(run/'operator-control.fifo',os.O_RDWR);approval=fifo(run/'operator-ack.fifo',os.O_RDWR)
         password=fifo(run/'password.fifo',os.O_RDONLY);keep=fifo(run/'password.fifo',os.O_WRONLY)
         channel=Lines(control)
-        revalidate();end=time.monotonic()+2400
+        revalidate();end=time.monotonic()+PUBLIC_READY_WAIT_SECONDS
         hello=channel.read(end,current,4096)
         need(type(hello)is dict and set(hello)=={'schema','phase','reviewSha256','operator','wrapper'} and type(hello['schema'])is int and hello['schema']==1 and hello['phase']=='operator-ready' and hello['reviewSha256']==expected,'operator_ready')
         operator=hello['operator'];wrapped=hello['wrapper'];revalidate()
@@ -666,7 +675,7 @@ def execute(reader,choice,path,expected):
                 'reviewPath':str(path),'parent':process_identity(os.getpid(),command('--run',path,expected)),'node':process_identity(node.process.pid,node_command(path,expected),NODE),'phaseAComplete':True}
         write_record(run/'parent-launch.json',launch);public_write(sys.stdout.fileno(),ready,time.monotonic()+5)
         transfer_fd=private_write;private_write=None
-        receive_local(reader,choice,record,review,path,expected,node,transfer_fd,run)
+        receive_local(reader,choice,record,review,path,expected,node,transfer_fd,run,sys.stdin.fileno())
         incoming=Lines(sys.stdin.fileno());sequence=1;deadline=time.monotonic()+review['maxRunMs']/1000+120
         while True:
             value=child_line(node,deadline)
