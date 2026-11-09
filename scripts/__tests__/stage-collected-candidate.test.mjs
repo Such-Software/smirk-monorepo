@@ -118,3 +118,9 @@ test('the fixed staging CLI admits no version, network, upload or alternate acti
  const args=['--activate','stage-collected-v032-v1','--collection','/public/collection.json','--collection-sha256','a'.repeat(64),'--run','42','--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest','/public/staged'];assert.equal(stageOptions(args).run,42);
  for(const extra of [['--version','0.3.1'],['--upload','true'],['--token','public dummy'],['--run','43']])assert.throws(()=>stageOptions(args.concat(extra)),StageRefusal);
 });
+
+test('every required CLI selector, including collection, refuses while still in pure argument admission',()=>{
+ const complete=['--activate','stage-collected-v032-v1','--collection','/public/collection.json','--collection-sha256','a'.repeat(64),'--run','42','--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest','/public/staged'];
+ assert.equal(stageOptions(complete).collection,'/public/collection.json');
+ for(let at=0;at<complete.length;at+=2)assert.throws(()=>stageOptions(complete.slice(0,at).concat(complete.slice(at+2))),StageRefusal);
+});
