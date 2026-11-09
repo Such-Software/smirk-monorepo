@@ -250,7 +250,11 @@ that channel. The legacy schemas retain their original constant comparison.
 A separate `PUBLIC_INVENTORY_ADMISSION = null` in the existing parent owns first-use
 read-only qualification. Its exact runtime envelope has schema 3, kind
 `ordinary-stock-inventory`, source references, peer, engine PID and the original
-bounded cutoff. Same-host wall and monotonic checks bound the child read to 30 seconds;
+bounded cutoff. The source selection also requires an immutable `notAfter` cutoff,
+checked before reading the runtime envelope or acquiring a lease. It can explicitly
+admit both peers of the exact plan and their genuine current owned engine, including
+a restarted PID; each runtime review remains separate and cannot outlive that cutoff.
+Same-host wall and monotonic checks bound the child read to 30 seconds;
 the reported observation must fall within that admitted window. Backward clocks,
 expired reads and stale or future results refuse. It needs no invented trade, principal or wallet identity. With a
 separately reviewed source selection, the parent holds the existing campaign lease

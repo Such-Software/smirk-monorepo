@@ -350,3 +350,14 @@ test('actual parent inventory flow never sends financial GO or changes campaign 
   }finally{value.close();}
  }
 });
+
+
+test('expired inventory source refuses before parsing or reading a runtime envelope',async()=>{
+ const vm=await import('node:vm'),sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
+ const source=fs.readFileSync(sourcePath,'utf8').replace('const PUBLIC_INVENTORY_ADMISSION = null;','const PUBLIC_INVENTORY_ADMISSION = {notAfter:1};');
+ let fileTouched=false;const context=vm.createContext({process:{argv:[]},URL});
+ const module=new vm.SourceTextModule(source,{context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+ await module.link(async name=>{const values=name==='node:fs'?{default:new Proxy({}, {get(){fileTouched=true;throw Error('file access before source admission');}})}:await import(name.startsWith('.')?new URL(name,sourcePath).href:name);
+  return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});
+ await module.evaluate();await assert.rejects(module.namespace.main([]),error=>module.namespace.stockOperatorCause(error)==='inventory-source-window-expired');assert.equal(fileTouched,false);
+});

@@ -117,13 +117,13 @@ export function verifyPublicStockCustodyProof(raw,runtimeRaw,captured,controller
 
 /** Read-only scope is separate from financial admission and needs no wallet facts yet. */
 export function validatePublicStockInventory(selected,plan,now){
- exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign']);
- need(selected.schema===1&&selected.kind==='ordinary-stock-inventory-profile','public-stock-inventory-profile');
+ exact(selected,['schema','kind','notAfter','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign']);
+ need(selected.schema===1&&selected.kind==='ordinary-stock-inventory-profile'&&Number.isSafeInteger(selected.notAfter)&&selected.notAfter>now,'public-stock-inventory-profile');
  for(const key of ['nodeSha256','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256'])digest(selected[key]);
  fixedPath(selected.python);fixedPath(selected.campaignDirectory);
  exact(plan,['schema','kind','sources','peer','engine_pid','valid_until']);
  need(plan.schema===3&&plan.kind==='ordinary-stock-inventory'&&['peer-a','peer-b'].includes(plan.peer),'public-stock-inventory-plan');
- need(Number.isSafeInteger(plan.engine_pid)&&plan.engine_pid>1&&plan.engine_pid<2147483648&&Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400,'public-stock-inventory-bounds');
+ need(Number.isSafeInteger(plan.engine_pid)&&plan.engine_pid>1&&plan.engine_pid<2147483648&&Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400&&plan.valid_until<=selected.notAfter,'public-stock-inventory-bounds');
  exact(plan.sources,['self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256']);
  need(plan.sources.self_sha256===selected.childSha256,'public-stock-inventory-child');
  for(const [name,key]of [['observer','observerSha256'],['helper','helperSha256'],['stock_plan','stockPlanSha256']]){fixedPath(plan.sources[name+'_path']);need(plan.sources[name+'_sha256']===selected[key],'public-stock-inventory-source');}

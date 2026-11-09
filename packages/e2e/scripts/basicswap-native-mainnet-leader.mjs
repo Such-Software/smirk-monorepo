@@ -334,8 +334,11 @@ function assertSelectedRuntime(selection) {
     && hash(readOwned(fs.realpathSync(selection.python),128*1024*1024,false))===selection.pythonSha256,'selected-interpreter-changed');
 }
 
+function assertInventorySelectionWindow(selected){
+ need(Number.isSafeInteger(selected.notAfter)&&selected.notAfter>0&&Date.now()<selected.notAfter*1000,'inventory-source-window-expired');
+}
 async function inventoryMain(args){
- const selection=PUBLIC_INVENTORY_ADMISSION;need(selection!==null&&ADMISSION===null,'inventory-source-admission-unavailable');
+ const selection=PUBLIC_INVENTORY_ADMISSION;need(selection!==null&&ADMISSION===null,'inventory-source-admission-unavailable');assertInventorySelectionWindow(selection);
  need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
  assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
  validatePublicStockInventory(selection,review,Math.floor(Date.now()/1000));
@@ -380,6 +383,7 @@ async function ordinaryMain(args) {
 }
 export async function main(args = process.argv.slice(2)) {
   if(PUBLIC_INVENTORY_ADMISSION!==null){
+    assertInventorySelectionWindow(PUBLIC_INVENTORY_ADMISSION);
     const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');
     if(decodePublicStockJson(raw).kind==='ordinary-stock-inventory')return inventoryMain(args);
   }

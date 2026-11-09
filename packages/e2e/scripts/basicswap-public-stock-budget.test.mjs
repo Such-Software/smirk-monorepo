@@ -105,9 +105,11 @@ test('exact pre-intent accounting reuse neither releases nor appends charged row
 
 
 test('inventory admission is exact source scope without fictitious wallet or funding facts',()=>{
- const f=fixture();const selected=Object.fromEntries(['schema','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign'].map(k=>[k,f.selected[k]]));selected.kind='ordinary-stock-inventory-profile';
+ const f=fixture();const selected=Object.fromEntries(['schema','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign'].map(k=>[k,f.selected[k]]));selected.kind='ordinary-stock-inventory-profile';selected.notAfter=3000;
  const plan={schema:3,kind:'ordinary-stock-inventory',sources:{...f.controller.sources,self_sha256:selected.childSha256},peer:'peer-b',engine_pid:123,valid_until:2000};
  assert.equal(validatePublicStockInventory(selected,plan,1000).financialAuthority,false);
+ for(const notAfter of [undefined,0,999,1000,1999,Number.NaN])assert.throws(()=>validatePublicStockInventory({...selected,notAfter},plan,1000));
+ assert.equal(validatePublicStockInventory({...selected,notAfter:2000},plan,1000).financialAuthority,false);
  for(const mutate of [x=>x.sources.stock_plan_sha256=h(9),x=>x.peer='foreign',x=>x.engine_pid=0,x=>x.valid_until=999,x=>x.kind='ordinary-stock-operation',x=>x.financialAuthority=true]){const v=structuredClone(plan);mutate(v);assert.throws(()=>validatePublicStockInventory(selected,v,1000));}
  let called=false;const v=structuredClone(plan);Object.defineProperty(v,'peer',{get(){called=true;return 'peer-b';}});assert.throws(()=>validatePublicStockInventory(selected,v,1000));assert.equal(called,false);
 });
