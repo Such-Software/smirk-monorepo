@@ -77,8 +77,8 @@ export async function requesterAccept(frames:number[][]){
 }
 export async function makerMsg3(frames:number[][]){check(!!follower&&frames.length===5,'follower_state');phase='maker-msg3';return Array.from((await approved(follower!.prepareRefundOnce(new Uint8Array(frames[0]!),frames.slice(1).map(frame=>new Uint8Array(frame))))).wire);}
 export async function requesterPrepare(wire:number[]){
- check(!!leader&&!!preview,'leader_missing');phase='requester-recovery';leader!.inspectLeaderRecovery(new Uint8Array(wire));recovery=await approved(leader!.prepareLeaderRecovery(new Uint8Array(wire)));
- const page=await(await owner()).listNativeRecoveryLocators();check(page.entries.length===1&&page.next===null,'recovery_catalog');
+ check(!!leader&&!!preview,'leader_missing');phase='requester-inspect-msg3';leader!.inspectLeaderRecovery(new Uint8Array(wire));phase='requester-prepare-v5';recovery=await approved(leader!.prepareLeaderRecovery(new Uint8Array(wire)));
+ phase='requester-list-recovery';const page=await(await owner()).listNativeRecoveryLocators();check(page.entries.length===1&&page.next===null,'recovery_catalog');
  return {recovery,locator:page.entries[0]};
 }
 /** Authenticated original wallet read only after the runner has closed and reopened the actual profile. */

@@ -50,3 +50,10 @@ test('requester ACK diagnostic phases distinguish native inspection, acceptance 
  const text=owner.getText(ast),steps=['requester-ack-inspect','inspectAck(','requester-ack-accept','acceptAckOnce(','requester-ack-view','observe()','transportBinding()'];
  let previous=-1;for(const step of steps){const next=text.indexOf(step);assert.ok(next>previous,'ACK failure phase order changed');previous=next;}
 });
+
+test('requester recovery diagnostic phases distinguish inspection, V5 preparation and catalog read',async()=>{
+ const source=await read('packages/e2e/fixtures/native-reverse-wallet.ts'),ast=ts.createSourceFile('reverse-fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const owner=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='requesterPrepare');assert.ok(owner);
+ const text=owner.getText(ast),steps=['requester-inspect-msg3','inspectLeaderRecovery(','requester-prepare-v5','prepareLeaderRecovery(','requester-list-recovery','listNativeRecoveryLocators('];
+ let previous=-1;for(const step of steps){const next=text.indexOf(step);assert.ok(next>previous,'Recovery failure phase order changed');previous=next;}
+});
