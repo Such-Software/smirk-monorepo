@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fundingArtifactInventory, installFundingInspectionAddon, prepareFundingInspectionAddon, validateFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
-import { STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from '../../packages/e2e/scripts/controlled-browser-funding-addon.mjs';
+import { STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE,STOCK_FUNDING_WALLET_JS_SHA256,STOCK_FUNDING_WALLET_WASM_SHA256 } from '../../packages/e2e/scripts/controlled-browser-funding-addon.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 async function fixture(t){const root=await realpath(await mkdtemp(join(tmpdir(),'funding-additive-')));t.after(()=>rm(root,{recursive:true,force:true}));const extension=join(root,'extension'),addon=join(root,'addon'),out=join(root,'out');for(const path of[extension,addon,out])await mkdir(path,{mode:0o700});await mkdir(join(extension,'wasm'),{mode:0o700});
  const original=Buffer.from('public inert original binary');await writeFile(join(extension,'wasm/smirk_wasm_bg.wasm'),original,{mode:0o600});await writeFile(join(extension,'manifest.json'),'{}',{mode:0o600});
@@ -106,4 +106,11 @@ test('a prepared caller inventory cannot replace actual financial wallet compati
  const forged={...actual,files:actual.files.map(row=>row.path==='wasm/smirk_wasm_bg.wasm'?{...row,sha256:wrong}:row)},preparedAddon=await prepareFundingInspectionAddon({...f,original:forged,expectedAddonManifestSha256});
  await assert.rejects(installFundingInspectionAddon({...f,expectedOriginalSha256:actual.sha256,expectedAddonManifestSha256,preparedAddon}),/funding_inspection_original_wallet_binary/);
  assert.deepEqual(await readdir(f.out),[]);assert.equal((await fundingArtifactInventory(f.extension)).sha256,actual.sha256);
+});
+
+test('inline wallet scope preserves the old financial equality guard and fixes the exact admitted artifact',async t=>{
+ const f=await fixture(t),original=await fundingArtifactInventory(f.extension),manifest=JSON.parse(await readFile(join(f.addon,'addon.json')));
+ Object.assign(manifest,{kind:'controlled-stock-funding-inline-wallet-addon',inlineWallet:true,originalWalletReplacement:false,metadataOnly:false,walletInitialization:true,privateOwnerExports:true,walletJavascriptSha256:STOCK_FUNDING_WALLET_JS_SHA256,walletWasmSha256:STOCK_FUNDING_WALLET_WASM_SHA256});validateFundingInspectionAddon(original,manifest);
+ for(const patch of[{inlineWallet:false},{originalWalletReplacement:true},{walletWasmSha256:'a'.repeat(64)},{walletJavascriptSha256:'a'.repeat(64)},{walletInitialization:false}])assert.throws(()=>validateFundingInspectionAddon(original,{...manifest,...patch}));
+ assert.throws(()=>validateFundingInspectionAddon(original,{...manifest,kind:'controlled-stock-funding-addon'}),/funding_inspection_original_wallet_binary/);
 });

@@ -6,7 +6,8 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { storage, walletKeystore } from '../../extension/src/popup/singletons';
 import { readOperationPolicy } from '../../extension/src/popup/operation-auth';
-import { ensureWasmInit } from '../../extension/src/popup/wasm-init';
+import { initializeControlledFundingWallet } from './controlled-browser-funding-wallet';
+import { readControlledFundingLedgers } from './controlled-browser-funding-ledgers';
 import { send } from '../../extension/src/popup/send-handler';
 import { currentControlledBrowserFundingSelection } from '../../../scripts/lib/controlled-browser-funding-selection';
 import { createInputAssessmentGuard, fundingTransport, FundingRefusal } from '../../../scripts/lib/controlled-funding-network';
@@ -36,6 +37,7 @@ let capturedFetch: typeof fetch | undefined, selected: ReturnType<typeof current
 let sessionSignal: AbortSignal | undefined, generation: number | undefined, end = 0, index = 0, expiry: ReturnType<typeof setTimeout> | undefined;
 let policy: PublicReview | undefined, firstCause = 'none', unlockAttempted = false, backendEpoch: number | undefined;
 let unsubscribeBackend: (() => void) | undefined;
+let ledgerReadback: Awaited<ReturnType<typeof readControlledFundingLedgers>>|undefined;
 const exclusions = { ltc: new Set<string>(), wow: new Set<string>() };
 const reports: Readonly<{ operationId: string; asset: 'ltc'|'wow'; status: 'submitted_unconfirmed'; txid: string }>[] = [];
 const digest = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
@@ -113,7 +115,7 @@ export function unlockControlledStockFunding(publicReview: string, password: str
             'browser_funding_selected_review_required');
         const state = await walletKeystore.getState(); need(!closing, 'browser_funding_revoked');
         need(state.kind === 'locked' && state.keystore.fingerprint === review.policy.walletFingerprint, 'browser_funding_original_locked_wallet_required');
-        await ensureWasmInit(); need(!closing, 'browser_funding_revoked');
+        await initializeControlledFundingWallet(); need(!closing, 'browser_funding_revoked');
         const artifact = walletWasmArtifactDigest();
         need(artifact.state === 'ready' && artifact.digest32 === admission.walletWasmSha256, 'browser_funding_wallet_artifact');
         let owned: UnlockedWallet;
@@ -168,11 +170,6 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
     globalThis.fetch = transport.fetch;
     try {
         current();
-        if (review.policy.operations.some(operation => operation.asset === 'wow')) {
-            const gate = await WalletKeystore.wowSpendGateFor(owned).enter(owned);
-            try { need(gate.mode === 'legacy', 'browser_funding_enrolled_wow_producer_closed'); current(); }
-            finally { await gate.close(); }
-        }
         phase = 'authenticating'; api.setAccessToken(null);
         const identity = nostrIdentityFromPrivkey(owned.keys.nostr.privateKey);
         const auth = await existingWalletSession({ fingerprint: owned.fingerprint, publicNostr: identity.pubkeyHex,
@@ -183,12 +180,16 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
                 current(); need(response.ok, 'browser_funding_existing_auth_http'); return await response.json();
             });
         current(); api.setAccessToken(auth.accessToken);
+        ledgerReadback=await readControlledFundingLedgers(walletKeystore,owned,current);current();
+        if(review.policy.operations.some(operation=>operation.asset==='wow'))need(ledgerReadback.wow.mode==='legacy','browser_funding_enrolled_or_missing_wow_producer_closed');
         panel = document.createElement('section'); panel.dataset.testid = 'controlled-stock-funding'; document.body.append(panel);
         phase = 'ready'; render();
         expiry = setTimeout(() => remember(new FundingRefusal('browser_funding_expired')), Math.max(1, end - performance.now()));
         sessionSignal.addEventListener('abort', () => remember(new FundingRefusal('browser_funding_wallet_revoked')), { once: true });
     } catch (error) { remember(error); throw error; }
 }
+/** Point-in-time facts only, retained after refusal or closure for the owning public artifact. */
+export function controlledStockFundingLedgerReadback(){return ledgerReadback??null;}
 export function controlledStockFundingView() {
     return Object.freeze({ schema: 1, phase, busy: !!pending, cause: firstCause, reports: Object.freeze([...reports]), settlementVerified: false });
 }

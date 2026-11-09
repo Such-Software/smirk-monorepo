@@ -32,3 +32,25 @@ node packages/e2e/scripts/controlled-browser-funding-inspect.mjs --inspect --rev
 ```
 
 The review is canonical JSON with a one-day maximum lifetime, fixed original-profile references, exact artifact/addon/runtime hashes and a fresh private output directory. Source and all referenced public receipts are checked again after awaited browser work and cleanup. No replay, profile substitution, automatic recovery, wallet initialization or financial retry is provided.
+
+The closed Linux remote owner is `scripts/controlled-browser-stock-funding-remote-owner.mjs`.
+Its public `--check --review ABS --expect-review SHA` validates the original profile,
+source, installed runtime, exact addon payloads and selected policy before a password
+can be requested. The fixed Python password parent owns local fd 3; SSH stdin/stdout
+carry only serial `admit`, `prepare` and `outcome` sink messages. READY is public and
+has an 80-minute no-browser/no-password wait. Browser work stays bounded to five
+minutes. Source selection remains NULL. A finite reviewed policy set permits separate
+runs while each page can claim only one policy for its lifetime.
+
+The distinct inline-wallet addon retains two added files and embeds only the admitted
+public wallet bytes. It leaves the original wallet binary unchanged. The owner hashes
+its retained bytes before initialization; the existing popup initializer then joins
+that initialization. Metadata-only and earlier financial wallet-equality checks retain
+their own scope. Authenticated ledger mode observation closes both readonly leases
+before any send. Only the branded WOW enrollment-required refusal reports a missing
+ledger; other errors refuse. It never installs a ledger or enables an ordinary producer.
+
+`controlled-funding-inline-proof.mjs --wallet-pkg ABS --out ABS` exercises public native
+initialization in Chromium and verifies that later popup initialization fetches no old
+artifact. It does not open the original profile, authenticate a wallet, establish a
+process-group retirement proof, or qualify a live financial operation.

@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { readFundingPublicInput, STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from './controlled-browser-funding-addon.mjs';
+import { readFundingPublicInput, STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE, STOCK_FUNDING_WALLET_JS_SHA256, STOCK_FUNDING_WALLET_WASM_SHA256 } from './controlled-browser-funding-addon.mjs';
 import { retainedFundingProfileIdentity, observedFundingBrowserExecutable, withRetainedFundingBrowser, fundingExtensionRequestAllowed } from './controlled-browser-funding-browser.mjs';
 import { sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
 import { fundingRuntimeSnapshot, assertFundingRuntimeArguments } from './controlled-browser-funding-runtime.mjs';
@@ -49,9 +49,10 @@ export async function acquireFundingInspectionOwner(directory){
 }
 /** Complete compatibility is checked before the diagnostic takes any owner or writes intent. */
 export function validateFundingInspectionAddon(original,manifest){
- need(manifest&&['controlled-stock-funding-addon','controlled-stock-funding-metadata-addon'].includes(manifest.kind)&&manifest.financialAuthority===false&&Array.isArray(manifest.files)&&manifest.files.length===2
+ need(manifest&&['controlled-stock-funding-addon','controlled-stock-funding-metadata-addon','controlled-stock-funding-inline-wallet-addon'].includes(manifest.kind)&&manifest.financialAuthority===false&&Array.isArray(manifest.files)&&manifest.files.length===2
   &&manifest.files.every(row=>[STOCK_FUNDING_PAGE,STOCK_FUNDING_MODULE].includes(row.path))&&new Set(manifest.files.map(row=>row.path)).size===2,'funding_inspection_addon_scope');
  if(manifest.kind==='controlled-stock-funding-metadata-addon')need(manifest.metadataOnly===true&&manifest.walletInitialization===false&&manifest.privateOwnerExports===false,'funding_inspection_metadata_only_scope');
+ else if(manifest.kind==='controlled-stock-funding-inline-wallet-addon')need(manifest.inlineWallet===true&&manifest.originalWalletReplacement===false&&manifest.metadataOnly===false&&manifest.walletInitialization===true&&manifest.privateOwnerExports===true&&manifest.walletJavascriptSha256===STOCK_FUNDING_WALLET_JS_SHA256&&manifest.walletWasmSha256===STOCK_FUNDING_WALLET_WASM_SHA256&&Number.isSafeInteger(manifest.walletWasmBytes)&&manifest.walletWasmBytes>0&&manifest.walletWasmBytes<=16*1024*1024,'funding_inspection_inline_wallet_scope');
  else{const wallet=original.files.find(row=>row.path==='wasm/smirk_wasm_bg.wasm');need(wallet&&wallet.sha256===manifest.walletWasmSha256&&wallet.bytes===manifest.walletWasmBytes,'funding_inspection_original_wallet_binary');}
 }
 const preparedAddons=new WeakMap();
