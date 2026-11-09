@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {EventEmitter} from 'node:events';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,chmodSync,symlinkSync} from 'node:fs';
 import {homedir,tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {recordOptions,buildPath,separateRecordingRoots,stagedRecordingProof,boundedTimeline,awaitPublicCase,startPublicRecorder,retirePublicRecording,encodePublicObservation,NativeRecordRefusal} from './native-p2p-public-record.mjs';
+import {recordOptions,buildPath,separateRecordingRoots,stagedRecordingProof,boundedTimeline,awaitPublicCase,startPublicRecorder,publicRecordingControl,retirePublicRecording,encodePublicObservation,NativeRecordRefusal} from './native-p2p-public-record.mjs';
 const options=()=>recordOptions(['--activate','native-p2p-public-v1','--staged','/public/staged','--run','42','--source','a'.repeat(40),'--dist','/public/dist','--profile','/public/profile','--out','/public/out','--case','b'.repeat(64),'--role','ordinary-follower','--seconds','30','--wait-seconds','30']);
 const refuses=action=>assert.throws(action,NativeRecordRefusal);
 
 test('only the explicit recording capability and bounded public selection are accepted',()=>{
  assert.equal(options()['--role'],'ordinary-follower');
- for(const [key,value]of [['--activate','live'],['--role','fixture'],['--source','0'.repeat(40)],['--case','0'.repeat(64)],['--seconds','1801'],['--wait-seconds','901'],['--dist','relative']]){
+ for(const [key,value]of [['--activate','live'],['--role','fixture'],['--role','ordinary-maker'],['--role','reverse-maker'],['--source','0'.repeat(40)],['--case','0'.repeat(64)],['--seconds','1801'],['--wait-seconds','901'],['--dist','relative']]){
   const args=Object.entries(options()).flat();args[args.indexOf(key)+1]=value;refuses(()=>recordOptions(args));
  }
  refuses(()=>recordOptions(Object.entries(options()).flat().concat('--case','c'.repeat(64))));
@@ -61,6 +62,16 @@ test('retirement pauses capture and closes only the owned context, retaining unk
  assert.deepEqual(await retirePublicRecording(recorder,context,{bound:async()=>false}),{browserRetired:false,recorderRetired:false});
  assert.deepEqual(await retirePublicRecording(undefined,undefined,{launchStarted:true}),{browserRetired:false,recorderRetired:true});
  assert.deepEqual(await retirePublicRecording(undefined,undefined),{browserRetired:true,recorderRetired:true});
+});
+test('public finish ends a bounded clip while cancellation remains incomplete',async()=>{
+ const emitter=new EventEmitter(),control=publicRecordingControl(emitter);
+ assert.equal(control.stopped(),false);emitter.emit('SIGUSR1');assert.equal(control.stopped(),true);
+ assert.equal(control.lifecycle({exhausted:false,pageClosed:false}),'operator-finished');
+ assert.equal(control.lifecycle({exhausted:true,pageClosed:false}),'capacity-exhausted');
+ let inspected=false;await assert.rejects(()=>awaitPublicCase({pages:()=>[{}]},{inspect:async()=>{inspected=true;}},{deadline:Date.now()+1000,stopped:control.stopped}),NativeRecordRefusal);assert.equal(inspected,false);
+ emitter.emit('SIGINT');assert.equal(control.lifecycle({exhausted:false,pageClosed:false}),'interrupted');
+ control.dispose();assert.equal(emitter.eventNames().length,0);
+ const fresh=new EventEmitter(),canceled=publicRecordingControl(fresh);fresh.emit('SIGTERM');assert.equal(canceled.lifecycle({exhausted:false,pageClosed:false}),'interrupted');canceled.dispose();
 });
 const encoderAvailable=spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status===0&&spawnSync('ffprobe',['-version'],{stdio:'ignore'}).status===0;
 test('actual synthetic encoding preserves the public interval and withholds the private interval',{skip:!encoderAvailable},()=>{

@@ -40,8 +40,19 @@ FOOTAGE=guarded node --import tsx packages/e2e/scripts/native-p2p-public-record.
   --wait-seconds 900 --seconds 1800
 ```
 
-The other fixed role labels are `ordinary-maker`, `reverse-maker` and
-`reverse-requester`. A role label describes the operator's selected view; the
+The admitted command prints only its process ID and static instructions. After
+the desired public result and its hold, finish the clip from another terminal with
+`kill -USR1 RECORDER_PID`. This requests footage completion, closes only the owned
+browser, and permits encoding after the normal checks. It declares no swap result.
+`Ctrl-C`, `SIGINT` and `SIGTERM` cancel instead, retaining incomplete evidence.
+Finishing before the public case is armed cannot produce footage. The time limit
+is a bounded clip window, not a promise to record every confirmation of a long swap.
+
+The fixed roles are `ordinary-follower` and `reverse-requester`. Their genuine
+peer must have published the selected offer before launch. Fresh maker authoring
+is outside this lane: its generated offer ID and live owner cannot be supplied
+by closing and reopening an authoring session. A role label describes the
+operator's selected view; the
 recorder does not authenticate the participant's protocol role. Use the genuine
 public event ID shared by that case, retained with the qualification evidence.
 No password, seed, key, token or private wallet file is a command input.

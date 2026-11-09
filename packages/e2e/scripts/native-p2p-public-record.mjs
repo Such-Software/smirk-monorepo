@@ -14,7 +14,7 @@ import {storyboard} from './E-swaps-encode.mjs';
 import {assertPrivateCapture} from '../capture-policy.mjs';
 
 const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
-const ROLES=new Set(['ordinary-maker','ordinary-follower','reverse-maker','reverse-requester']);
+const ROLES=new Set(['ordinary-follower','reverse-requester']);
 export const RECORD_LIMITS=Object.freeze({frames:7200,bytes:512*1024*1024,seconds:1800,waitSeconds:900});
 export class NativeRecordRefusal extends Error {}
 const refuse=reason=>{throw new NativeRecordRefusal('Native public recording refused: '+reason+'.');};
@@ -150,6 +150,18 @@ export async function retirePublicRecording(recorder,context,{launchStarted=fals
  return {browserRetired,recorderRetired};
 }
 
+/** Finish footage explicitly, without declaring a protocol or chain result. */
+export function publicRecordingControl(target=process){
+ let canceled=false,finished=false;
+ const cancel=()=>{canceled=true;},finish=()=>{finished=true;};
+ target.on('SIGINT',cancel);target.on('SIGTERM',cancel);target.on('SIGUSR1',finish);
+ return Object.freeze({
+  stopped:()=>canceled||finished,
+  lifecycle:({exhausted,pageClosed})=>canceled?'interrupted':exhausted?'capacity-exhausted':pageClosed?'page-closed':finished?'operator-finished':'observation-completed',
+  dispose(){target.removeListener('SIGINT',cancel);target.removeListener('SIGTERM',cancel);target.removeListener('SIGUSR1',finish);},
+ });
+}
+
 export async function recordNativePublic(options){
  if(!['darwin','linux'].includes(process.platform))refuse('this owned profile lane requires macOS or Linux');
  assertPrivateCapture();if(process.env.FOOTAGE!=='guarded')refuse('FOOTAGE=guarded is required');
@@ -161,8 +173,7 @@ export async function recordNativePublic(options){
  const receipt={schema:1,kind:'native-p2p-public-observation',source:options['--source'],run:options['--run'],wrapper:proof.candidate.buildsWrapper,role:options['--role'],case32:options['--case'],build:proof.build,
   operatorDriven:true,fixtureProjection:false,syntheticChain:false,liveChainVerified:false,protocolResultVerified:false,platformSignaturesVerified:false,releaseQualified:false,published:false,automaticHoldPolicyVerified:false,buildRevalidated:false,visualRedaction:'solid-dark-card',
   lifecycle:'incomplete',browserRetired:false,video:null};
- let context,recorder,timeline,bound,launchStarted=false,stopped=false;const stop=()=>{stopped=true;};
- process.on('SIGINT',stop);process.on('SIGTERM',stop);
+ let context,recorder,timeline,bound,launchStarted=false;const control=publicRecordingControl();
  try{
   const {chromium}=await import('@playwright/test');
   const {PageRecorder,WalletTimeline,Canary}=await import('../fixtures/E-swaps-footage.ts');
@@ -171,19 +182,19 @@ export async function recordNativePublic(options){
   const workerURL=new URL(worker.url()),origin=workerURL.protocol+'//'+workerURL.host;
   if(!/^chrome-extension:\/\/[a-p]{32}$/.test(origin))refuse('loaded extension origin unavailable');
   const page=await context.newPage();await page.goto(origin+'/popup.html');
-  const started=await startPublicRecorder(context,options,origin,{PageRecorder,WalletTimeline,Canary,stopped:()=>stopped});
+  const started=await startPublicRecorder(context,options,origin,{PageRecorder,WalletTimeline,Canary,stopped:control.stopped});
   const {selected}=started;({timeline,bound,recorder}=started);
   const deadline=Date.now()+Number(options['--seconds'])*1000;
-  while(Date.now()<deadline&&!stopped&&!selected.isClosed()&&!bound.status().exhausted)await sleep(100);
-  receipt.lifecycle=stopped?'interrupted':bound.status().exhausted?'capacity-exhausted':selected.isClosed()?'page-closed':'observation-completed';
+  while(Date.now()<deadline&&!control.stopped()&&!selected.isClosed()&&!bound.status().exhausted)await sleep(100);
+  receipt.lifecycle=control.lifecycle({exhausted:bound.status().exhausted,pageClosed:selected.isClosed()});
  }finally{
   const retirement=await retirePublicRecording(recorder,context,{launchStarted});Object.assign(receipt,retirement);timeline?.close();
-  process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);
+  control.dispose();
   receipt.capture=bound?.status()??{frames:0,bytes:0,exhausted:false};
   writeFileSync(join(out,'observation.json'),JSON.stringify(receipt,null,2)+'\n',{mode:0o600,flag:'wx'});
  }
  if(!receipt.browserRetired||!receipt.recorderRetired)refuse('owned browser or recorder retirement is unknown; retain its profile');
- if(receipt.lifecycle!=='observation-completed'||!receipt.capture.frames)refuse('observation interrupted, exhausted or has no public frames');
+ if(!['observation-completed','operator-finished'].includes(receipt.lifecycle)||!receipt.capture.frames)refuse('observation interrupted, exhausted or has no public frames');
  const finalProof=stagedRecordingProof(options);
  if(JSON.stringify(finalProof)!==JSON.stringify(proof))refuse('staged artifact changed during observation');
  receipt.buildRevalidated=true;receipt.video=encodePublicObservation(out,timeline.data);
@@ -191,6 +202,6 @@ export async function recordNativePublic(options){
  return receipt;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{await recordNativePublic(recordOptions(process.argv.slice(2)));console.log('Native public observation retained; protocol and live-chain qualification are separate.');}
+ try{const options=recordOptions(process.argv.slice(2));console.log('Native public recorder PID '+process.pid+'; SIGUSR1 finishes footage, SIGINT cancels.');await recordNativePublic(options);console.log('Native public observation retained; protocol and live-chain qualification are separate.');}
  catch(error){console.error(error instanceof NativeRecordRefusal?error.message:'Native public recording failed during owned preparation/capture; private diagnostics are withheld. Retain the profile and evidence.');process.exitCode=1;}
 }
