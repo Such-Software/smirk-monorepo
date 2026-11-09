@@ -66,7 +66,7 @@ test('actual loader preserves initialization cause and refuses replaced global o
  assert.equal(caught.cause,owner.primary);assert.ok(caught.errors.includes(owner.primary));assert.ok(caught.errors.some(error=>error.message==='modeled clear failure'));assert.equal(owner.realm.chrome,owner.foreign);
 });
 test('successful loader clear removes only its own exact adapter',async()=>{
- const owner=modeledLoader(),runtime=await owner.load(new Uint8Array([1]));assert.equal(owner.realm.chrome,owner.owned);Object.defineProperty(owner.realm,'chrome',{value:owner.foreign,configurable:true});assert.throws(()=>runtime.clear());assert.equal(owner.realm.chrome,owner.foreign);Object.defineProperty(owner.realm,'chrome',{value:owner.owned,configurable:true});runtime.clear();assert.equal(owner.realm.chrome,undefined);
+ const owner=modeledLoader(),runtime=await owner.load(new Uint8Array([1]));assert.equal(owner.realm.chrome,owner.owned);Object.defineProperty(owner.realm,'chrome',{value:owner.foreign,configurable:true});assert.throws(()=>runtime.clear());assert.equal(owner.effects.cleared,1);assert.equal(owner.realm.chrome,owner.foreign);Object.defineProperty(owner.realm,'chrome',{value:owner.owned,configurable:true});runtime.clear();assert.equal(owner.realm.chrome,undefined);
 });
 
 test('Buffer subclass inputs are copied before hashing and private borrowing',async()=>{

@@ -316,8 +316,11 @@ export async function loadMemoryProducer(admittedWalletBytes?: Uint8Array) {
         await wasm.initialize(admittedWalletBytes?.slice() ?? Uint8Array.from(sourceFile(join(ROOT, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'))));
         return { ...singleton, send, clear: () => {
             producerRetired = true;
-            need((globalThis as any).chrome === memory.api, 'memory_chrome_owner_changed');
-            try { memory.clear(); } finally { delete (globalThis as any).chrome; }
+            const failures: unknown[] = [];
+            try { memory.clear(); } catch (error) { failures.push(error); }
+            if ((globalThis as any).chrome === memory.api) delete (globalThis as any).chrome;
+            else failures.push(new FundingRefusal('memory_chrome_owner_changed'));
+            if (failures.length) throw new AggregateError(failures, 'memory_producer_clear_unknown', { cause: failures[0] });
         } };
       } catch (primary) {
         producerRetired = true;
