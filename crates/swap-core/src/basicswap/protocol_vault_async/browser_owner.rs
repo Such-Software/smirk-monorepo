@@ -163,6 +163,7 @@ enum OriginalDescriptor<'a> {
 impl OriginalDescriptor<'_> {
     fn json(&self)->Result<String> {match self {Self::Forward(v)=>v.json(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.json()}}
     fn approval(&self)->[u8;32] {match self {Self::Forward(v)=>v.approval(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.approval()}}
+    #[cfg(feature="browser-funded-leader")]
     fn backend_identity(&self)->[u8;32] {match self {Self::Forward(v)=>v.backend_identity(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.backend_identity()}}
 }
 impl OriginalOwnerBinding {
