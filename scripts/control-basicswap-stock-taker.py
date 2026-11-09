@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """One reviewed stock taker with explicit schema-4 direction, default offline check.
 
-No service, wallet maintenance, native custody, retry or generic RPC interface.
+No service control, address generation, native custody, retry or generic RPC interface.
+Stock wallet GETs can perform their ordinary internal cache maintenance.
 The original maker/archive source stays pinned. Acknowledgement is not receipt
 by the maker, acceptance, chain confirmation or reconciled settlement.
 """
@@ -764,7 +765,7 @@ class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
         need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
-        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None
+        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -819,6 +820,8 @@ class OwnedStockChannel:
             keys+=('stockPlanSha256',)
             digest=value.get('stockPlanSha256');need(isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_parent_plan_required')
             self.stock_plan_sha256=digest
+        if phase=='bound-go' and 'receiveTargets' in value:
+            keys+=('receiveTargets',);need(self.operation=='inspect' and value['receiveTargets']=='existing-ltc-wow-mainnet', 'owned_receive_target_disclosure_required');self.receive_targets=True
         m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
         if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
 
@@ -845,7 +848,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','public_receive_decoders','public_receive_targets','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
@@ -881,6 +884,54 @@ def run_owned_mv3_child(argv):
     return result
 
 
+# Exact pure public-address codecs from the already reviewed BasicSwap PIN.
+# No module imports wallet interfaces, configuration, RPC clients or credential code.
+PUBLIC_RECEIVE_CODECS = (
+    ('segwit','basicswap/contrib/segwit_addr.py','3caeb313dcf911c9cacf275b7d68f0ffe6b798453415ded8e61b1b1e13161b5b'),
+    ('base58','basicswap/contrib/MoneroPy/base58.py','9357a3c048efb74e604f47d68ab1411d1b16cf83d7b648d77c1bb18e3cdc18b7'),
+    ('keccak','basicswap/contrib/Keccak.py','bfe9ab7e36ab3bfc4d3e5753c16db6db620865387bedcaedf8a9563b54ef773d'),
+)
+
+def public_receive_decoders(plan):
+    need(plan['network']=='mainnet', 'receive_target_mainnet_required')
+    root=m.absolute(plan['reference']);result={}
+    for name,relative,digest in PUBLIC_RECEIVE_CODECS:
+        path=root/relative;raw=m.read_bytes(path,maximum=65536)
+        need(m.sha(raw)==digest, 'receive_target_codec_source_changed')
+        spec=importlib.util.spec_from_file_location('reviewed_receive_'+name,path)
+        module=importlib.util.module_from_spec(spec);exec(compile(raw,str(path),'exec'),module.__dict__);result[name]=module
+    return result
+
+
+def public_receive_targets(wallets,expected,codecs):
+    """Existing public receive addresses only, never creation or spending authority."""
+    m.exact(expected,('LTC','WOW'));result={}
+    for coin in ('LTC','WOW'):
+        raw=wallets[coin];address=raw.get('deposit_address')
+        need(raw.get('expected_seed') is True and type(address)is str and address.isascii()
+             and len(address)==(43 if coin=='LTC' else 97), 'receive_target_address_shape')
+        digest=m.sha(address.encode('ascii'))
+        need(type(expected[coin])is str and m.HEX.fullmatch(expected[coin]) and expected[coin]!='0'*64 and digest==expected[coin], 'receive_target_observed_hash_changed')
+        try:
+            if coin=='LTC':
+                version,payload=codecs['segwit'].decode('ltc',address)
+                need(version==0 and payload is not None and len(payload)==20
+                     and codecs['segwit'].encode('ltc',version,payload)==address, 'receive_target_ltc_checksum_or_network')
+            else:
+                decoded=bytes.fromhex(codecs['base58'].decode(address))
+                # Wownero standard mainnet prefix4146, canonical varint b2 20.
+                # The same prefix exists on test networks; the reviewed owner/plan
+                # and mainnet summary establish chain scope, not this prefix alone.
+                need(len(decoded)==70 and decoded[:2]==bytes((0xb2,0x20))
+                     and codecs['base58'].encode(decoded.hex())==address, 'receive_target_wow_prefix_or_shape')
+                body=decoded[:-4];checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
+                need(decoded[-4:]==checksum, 'receive_target_wow_checksum')
+        except Refusal:raise
+        except BaseException:raise Refusal('receive_target_checksum_or_encoding_invalid') from None
+        result[coin]={'coin':coin,'network':'mainnet','address':address,'addressSha256':digest}
+    return result
+
+
 class PublicInventoryScope:
     """Read-only currentness. No journal, reservation or signing method."""
     def __init__(self,channel,refs,deadline):self.channel,self.refs,self.deadline=channel,refs,deadline
@@ -892,7 +943,11 @@ class PublicInventoryScope:
 
 def run_owned_public_inventory(path,digest,plan):
     global _MV3_PARENT_CHANNEL
-    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until'))
+    targets='expectedReceiveAddressSha256' in plan
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until')+(('expectedReceiveAddressSha256',) if targets else ()))
+    if targets:
+        m.exact(plan['expectedReceiveAddressSha256'],('LTC','WOW'))
+        need(all(type(v)is str and m.HEX.fullmatch(v) and v!='0'*64 for v in plan['expectedReceiveAddressSha256'].values()), 'owned_receive_target_hashes_required')
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-inventory' and plan['peer'] in ('peer-a','peer-b'), 'owned_inventory_plan_required')
     m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
     m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
@@ -901,17 +956,22 @@ def run_owned_public_inventory(path,digest,plan):
     channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
     caught=False;primary=None;cleanup=[];result=None
     try:
+        need(channel.receive_targets==targets, 'owned_receive_target_source_binding')
         scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
         owner,request,observer=m._prepare_runtime(review,scope,Path(__file__),inventory=True)
         scope.check();before=(copy.deepcopy(owner.engine),copy.deepcopy(owner.supervisor))
         stock_plan=m.decode(m.read_bytes(m.absolute(plan['sources']['stock_plan_path']),private=True))
+        decoders=public_receive_decoders(stock_plan) if targets else None
         summary=observer.project_summary(request('GET','/json'))
         networks=observer.project_networks(request('GET','/json/networks'),stock_plan['relays'])
-        wallets={coin:observer.project_wallet(request('GET','/json/wallets/'+coin),coin) for coin in ('LTC','WOW')}
+        raw_wallets={coin:request('GET','/json/wallets/'+coin) for coin in ('LTC','WOW')}
+        wallets={coin:observer.project_wallet(raw_wallets[coin],coin) for coin in ('LTC','WOW')}
+        receive_targets=public_receive_targets(raw_wallets,plan['expectedReceiveAddressSha256'],decoders) if targets else None
         owner.check();scope.check();need((owner.engine,owner.supervisor)==before, 'owned_inventory_lifetime_changed')
         result={'schema':1,'phase':'inventory','case32':digest,'reviewSha256':digest,'peer':plan['peer'],'enginePid':owner.engine['pid'],
                 'observedAt':int(time.time()),'summary':summary,'networks':networks,'wallets':wallets,
                 'financialAuthority':False,'settlementConfirmation':'unknown','custodyVerified':False}
+        if targets:result['receiveTargets']=receive_targets
         need(channel.phase=='ready', 'inventory_phase_changed');channel.send(result);channel.phase='completed'
     except BaseException as error:caught=True;primary=error
     if caught:

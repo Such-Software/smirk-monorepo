@@ -227,7 +227,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
           exact(message, ['schema','phase','case32','reviewSha256']);
           need(message.schema === 1 && message.phase === 'bound' && message.case32 === caseValue.case32 && message.reviewSha256 === binding.reviewDigest, 'child-binding');
           ownBoundary(review, caseValue, binding, owner);if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller); channelPhase = 'pre-post';
-          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,...(binding.attempt?{preIntentResume:binding.attempt.resume}: {}),...(binding.ordinary?{stockPlanSha256:selection.stockPlanSha256}: {})})+'\n',error=>error?reject(error):resolve())));return;
+          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,...(binding.attempt?{preIntentResume:binding.attempt.resume}: {}),...(binding.ordinary?{stockPlanSha256:selection.stockPlanSha256}: {}),...(binding.inventory&&Object.hasOwn(review,'expectedReceiveAddressSha256')?{receiveTargets:selection.receiveTargets}: {})})+'\n',error=>error?reject(error):resolve())));return;
         }
         if(binding.inventory){
           need(channelPhase==='pre-post'&&!dispatched,'inventory-cannot-dispatch');

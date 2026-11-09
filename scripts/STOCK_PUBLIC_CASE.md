@@ -270,3 +270,28 @@ hash projections. It explicitly reports `financialAuthority: false`,
 request into wallet recovery or independent chain proof. First-use and cold-restart
 identity checks are separate operational evidence. The old standalone observer CLI
 still admits only its original plan; never alter its constant to inspect a new one.
+
+
+### Optional existing public receive targets
+
+The default inventory envelope and result remain hash-only. A separately reviewed
+inventory source profile may explicitly select `receiveTargets: "existing-ltc-wow-mainnet"`.
+Only then may a runtime envelope include `expectedReceiveAddressSha256` for exactly
+LTC and WOW, copied from the independently observed inventory for that same peer.
+The hashes are comparison inputs, not proof that a caller's JSON authenticates itself.
+
+The same four GET responses supply the existing `deposit_address`; there is no
+additional request, address generation, configuration reader or seed access. The
+actual same-plan `ConnectedOwner` still proves the profile, supervisor, engine and
+accepted socket before the existing credential closure. Each address must match its
+expected bytes hash and the wallet's expected-seed assertion. Exact pure codecs from
+the pinned stock source verify canonical Litecoin mainnet witness-v0 key-hash and
+Wownero standard-prefix/checksum encoding. Wownero uses the same prefix on test
+networks, so mainnet scope also depends on the reviewed plan and engine summary.
+The parent independently compares the bounded coin, network, address bytes and hash.
+
+Only explicit target requests return `receiveTargets`. They retain false financial
+and custody authority and unknown settlement. A wallet GET can perform the stock
+engine's normal cache maintenance; this is not a claim of no internal wallet writes.
+No retry or additional GET is introduced. Target disclosure does not authorize a
+payment, reserve funds or change either financial selector.

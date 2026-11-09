@@ -43,7 +43,7 @@ class FreshPlanTests(unittest.TestCase):
             plan={'schema':3,'kind':'ordinary-stock-inventory','sources':sources,'peer':'peer-b','engine_pid':123,'valid_until':int(time.time())+3600}
             path=root/'review.json';path.write_bytes(m.canonical(plan));path.chmod(0o600);digest=m.sha(path.read_bytes());frames=[];calls=[]
             class Channel:
-                def __init__(self,*args):self.phase='ready'
+                def __init__(self,*args):self.phase='ready';self.receive_targets=False
                 def check(self):self.asserted=True
                 def send(self,value):frames.append(value)
                 def close(self):self.phase='closed'
@@ -51,7 +51,7 @@ class FreshPlanTests(unittest.TestCase):
             def request(method,endpoint):
                 self.assertEqual(method,'GET');calls.append(endpoint);return {'endpoint':endpoint}
             observer=SimpleNamespace(project_summary=lambda v:v,project_networks=lambda v,relays:v,project_wallet=lambda v,coin:v)
-            with patch.object(m,'check_sources'),patch.object(t,'OwnedStockChannel',Channel),patch.object(m,'_prepare_runtime',return_value=(owner,request,observer)) as runtime,patch.object(t,'PublicMakerJournal',side_effect=AssertionError('journal created')),patch.object(t,'PublicTakeJournal',side_effect=AssertionError('journal created')):
+            with patch.object(t,'public_receive_decoders',side_effect=AssertionError('default inventory opened target codecs')),patch.object(m,'check_sources'),patch.object(t,'OwnedStockChannel',Channel),patch.object(m,'_prepare_runtime',return_value=(owner,request,observer)) as runtime,patch.object(t,'PublicMakerJournal',side_effect=AssertionError('journal created')),patch.object(t,'PublicTakeJournal',side_effect=AssertionError('journal created')):
                 try:result=t.run_owned_public_inventory(path,digest,plan)
                 except t.OwnedStockRetirement as error:raise error.primary
             self.assertEqual(calls,['/json','/json/networks','/json/wallets/LTC','/json/wallets/WOW'])

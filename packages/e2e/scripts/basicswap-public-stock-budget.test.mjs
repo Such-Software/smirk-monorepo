@@ -110,6 +110,10 @@ test('inventory admission is exact source scope without fictitious wallet or fun
  assert.equal(validatePublicStockInventory(selected,plan,1000).financialAuthority,false);
  for(const notAfter of [undefined,0,999,1000,1999,Number.NaN])assert.throws(()=>validatePublicStockInventory({...selected,notAfter},plan,1000));
  assert.equal(validatePublicStockInventory({...selected,notAfter:2000},plan,1000).financialAuthority,false);
+ const targets={...plan,expectedReceiveAddressSha256:{LTC:h(1),WOW:h(2)}};assert.throws(()=>validatePublicStockInventory(selected,targets,1000));
+ const disclosure={...selected,receiveTargets:'existing-ltc-wow-mainnet'};assert.equal(validatePublicStockInventory(disclosure,targets,1000).financialAuthority,false);
+ for(const mode of [true,'any',null])assert.throws(()=>validatePublicStockInventory({...selected,receiveTargets:mode},targets,1000));
+ for(const hashes of [{LTC:h(1)},{LTC:h(1),WOW:'0'.repeat(64)},{LTC:h(1),WOW:h(2),XMR:h(3)}])assert.throws(()=>validatePublicStockInventory(disclosure,{...targets,expectedReceiveAddressSha256:hashes},1000));
  for(const mutate of [x=>x.sources.stock_plan_sha256=h(9),x=>x.peer='foreign',x=>x.engine_pid=0,x=>x.valid_until=999,x=>x.kind='ordinary-stock-operation',x=>x.financialAuthority=true]){const v=structuredClone(plan);mutate(v);assert.throws(()=>validatePublicStockInventory(selected,v,1000));}
  let called=false;const v=structuredClone(plan);Object.defineProperty(v,'peer',{get(){called=true;return 'peer-b';}});assert.throws(()=>validatePublicStockInventory(selected,v,1000));assert.equal(called,false);
 });
