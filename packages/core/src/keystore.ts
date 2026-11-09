@@ -1,5 +1,6 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
 import { currentFirstDesktopLeaderAdmission, firstDesktopLeaderRequiresLedger, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 import type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 import { currentFirstNativeLeaderAdmission, firstNativeLeaderRequiresLedger, FirstNativeLeaderRefusal, type FirstNativeLeaderAdmission } from './internal/native-first-leader-admission';
@@ -135,7 +136,7 @@ export interface WalletWowLedgerCodec {
 }
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
-type OrdinaryDesktopContext={readonly owner:WalletKeystore;current():Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>;close():void};
+type OrdinaryDesktopContext={readonly owner:WalletKeystore;current():Readonly<DesktopRuntimeIdentity>;close():void};
 const ordinaryDesktopContexts=new WeakMap<UnlockedWallet,OrdinaryDesktopContext>();
 const ordinaryDesktopAcquisitions=new WeakMap<UnlockedWallet,Promise<void>>();
 const ordinaryFollowerDesktopContexts=new WeakMap<UnlockedWallet,OrdinaryDesktopContext>();
@@ -2051,7 +2052,7 @@ export class WalletKeystore {
   }
 
   /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
-  static assertOrdinaryDesktopContext(wallet:UnlockedWallet,policy:OrdinaryLeaderSupport,storage?:PlatformStorage):Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>{
+  static assertOrdinaryDesktopContext(wallet:UnlockedWallet,policy:OrdinaryLeaderSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
     const state=ordinaryDesktopContexts.get(wallet);
     if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='native-desktop')throw new Error('Ordinary desktop context is unavailable.');
     if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary desktop session uses a different storage adapter.');
@@ -2108,7 +2109,7 @@ export class WalletKeystore {
   }
 
   /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
-  static assertOrdinaryFollowerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryFollowerSupport,storage?:PlatformStorage):Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>{
+  static assertOrdinaryFollowerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryFollowerSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
     const state=ordinaryFollowerDesktopContexts.get(wallet);
     if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='desktop')throw new Error('Ordinary follower desktop context is unavailable.');
     if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary follower desktop session uses a different storage adapter.');
@@ -2166,7 +2167,7 @@ export class WalletKeystore {
   }
 
   /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
-  private static assertOrdinaryReverseDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,participant:ReverseDesktopParticipant,storage?:PlatformStorage):Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>{
+  private static assertOrdinaryReverseDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,participant:ReverseDesktopParticipant,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
     const state=reverseDesktopContexts[participant].get(wallet);
     if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='desktop'||!policy.purpose.endsWith('-'+participant))throw new Error('Ordinary reverse desktop context is unavailable.');
     if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary reverse desktop session uses a different storage adapter.');
@@ -2177,8 +2178,8 @@ export class WalletKeystore {
     }catch(error){try{state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary reverse desktop context retirement refused.');}throw error;}
   }
 
-  static assertOrdinaryReverseMakerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'maker',storage);}
-  static assertOrdinaryReverseRequesterDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<import('@smirk/internal/native-ordinary-leader-platform').DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'requester',storage);}
+  static assertOrdinaryReverseMakerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'maker',storage);}
+  static assertOrdinaryReverseRequesterDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'requester',storage);}
 
   /** Resource leases belong to this exact live session and end on revocation. */
   captureSessionSignal(expectedWallet: UnlockedWallet): AbortSignal {
