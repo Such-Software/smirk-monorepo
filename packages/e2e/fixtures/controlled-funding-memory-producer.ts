@@ -5,6 +5,7 @@ import { btcLtcFreshAddrsEnabled } from '../../core/src/utxo-addressbook';
 const need=(value: unknown,code: string): void=>{if(!value)throw Error(code);};
 const canonical=(value: any): string=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
 let attempted=false;
+const observeRejectedAsync=(value:any):void=>{if(value&&typeof value.then==='function')void Promise.resolve(value).catch(()=>{});};
 export async function withExistingOutboxRoot(mnemonic: string,walletBytes: Uint8Array,expected:{walletFingerprint:string;authenticatedPublicKeysSha256:string;sourceAddresses:{ltc:string;wow:string}},use:(borrowKey:(consume:(key:Uint8Array)=>void)=>void)=>void):Promise<void>{
  need(!attempted,'funding_memory_root_already_attempted');attempted=true;
  need(!btcLtcFreshAddrsEnabled(),'funding_memory_fresh_address_mode');
@@ -23,8 +24,8 @@ export async function withExistingOutboxRoot(mnemonic: string,walletBytes: Uint8
   const loaded=runtime;
   const result=use(consume=>{loaded.walletKeystore.assertUnlockedWallet(wallet);need(!borrowed,'funding_memory_root_already_borrowed');borrowed=true;
    const source=wallet.keys.btc.privateKey;need(source instanceof Uint8Array&&source.length===32&&source.some((value:number)=>value!==0),'funding_memory_btc_key_shape');
-   const key=Uint8Array.from(source);try{const result:any=consume(key);need(result===undefined,'funding_memory_nonvoid_key_borrow');}finally{key.fill(0);}
-  });need(borrowed,'funding_memory_root_not_borrowed');need(result===undefined,'funding_memory_nonvoid_root_owner');
+   const key=Uint8Array.from(source);try{const result:any=consume(key);observeRejectedAsync(result);need(result===undefined,'funding_memory_nonvoid_key_borrow');}finally{key.fill(0);}
+  });observeRejectedAsync(result);need(borrowed,'funding_memory_root_not_borrowed');need(result===undefined,'funding_memory_nonvoid_root_owner');
  }catch(error){failed=true;primary=error;}
  mnemonic='';password='';const cleanup:unknown[]=[];
  if(runtime){try{await runtime.walletKeystore.lock();}catch(error){cleanup.push(error);}try{runtime.clear();}catch(error){cleanup.push(error);}}

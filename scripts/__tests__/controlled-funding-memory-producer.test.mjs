@@ -78,3 +78,10 @@ test('a cleared or failed loader is permanently retired within its process',asyn
  const success=modeledLoader(),runtime=await success.load(new Uint8Array([1]));runtime.clear();await assert.rejects(success.load(new Uint8Array([1])),/memory_producer_retired/);
  const failed=modeledLoader({failAt:1});await assert.rejects(failed.load(new Uint8Array([1])));await assert.rejects(failed.load(new Uint8Array([1])),/memory_producer_retired/);
 });
+
+test('rejecting prohibited async callbacks are observed after immediate key zeroing and cleanup',async()=>{
+ for(const mode of['borrow','owner']){const owner=model();let keyRef;const rejected=async()=>{await new Promise(resolve=>setImmediate(resolve));throw Error('modeled prohibited async failure');};
+  await assert.rejects(owner.withExistingOutboxRoot('fictional',new Uint8Array(1),owner.expected,borrow=>{if(mode==='owner')return rejected();return borrow(key=>{keyRef=key;return rejected();});}));
+  if(keyRef)assert.ok(keyRef.every(value=>value===0));assert.deepEqual(owner.effects,{created:1,locked:1,cleared:1});await new Promise(resolve=>setImmediate(resolve));
+ }
+});
