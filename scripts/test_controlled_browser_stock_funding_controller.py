@@ -99,6 +99,7 @@ class ControllerTests(unittest.TestCase):
                 m.result_matches(dict(result(), **{key:value}), SOURCE, REVIEW, Path('/tmp/assessment.json'))
         refusal = dict(result(), ok=False, cause='assessment_wallet_identity', resultPath=None, resultSha256=None)
         m.result_matches(refusal, SOURCE, REVIEW, Path('/tmp/assessment.json'))
+        m.result_matches(dict(refusal, cause='assessment_http_401'), SOURCE, REVIEW, Path('/tmp/assessment.json'))
         with self.assertRaises(m.Refusal):
             m.result_matches(dict(refusal,cause='raw CLI error'),SOURCE,REVIEW,Path('/tmp/assessment.json'))
 

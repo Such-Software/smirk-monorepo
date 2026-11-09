@@ -280,7 +280,7 @@ def result_matches(value, source, review_sha, result_path):
         need(value['cause'] == 'none' and value['resultPath'] == str(result_path)
              and type(value['resultSha256']) is str and HEX.fullmatch(value['resultSha256']), 'owner_result_binding')
     else:
-        need(type(value['cause']) is str and re.fullmatch('assessment_[a-z_]{1,80}', value['cause'])
+        need(type(value['cause']) is str and re.fullmatch('assessment_[a-z0-9_]{1,80}', value['cause'])
              and value['resultPath'] is None and value['resultSha256'] is None, 'owner_result_binding')
 
 
