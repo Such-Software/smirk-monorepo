@@ -25,13 +25,14 @@ export function boundedFundingAssessmentRequest(fetcher: typeof fetch,deadline: 
   need(!signal.aborted&&performance.now()<deadline&&++calls<=10,'assessment_request_deadline_or_bound');
   if(legacy.has(route))return await original(route as Parameters<typeof original>[0],body,authorization);
   need(['/wallet/heights','/wallet/lws/unspent_outs','/wallet/lws/history'].includes(route),'assessment_endpoint_refused');
-  const heights=route==='/wallet/heights';need(heights?body===undefined:body?.asset==='wow'&&typeof body.address==='string'&&typeof body.view_key==='string'&&authorization?.startsWith('Bearer '),'assessment_request_scope');
+  const heights=route==='/wallet/heights';need(heights?body===undefined&&authorization?.startsWith('Bearer '):body?.asset==='wow'&&typeof body.address==='string'&&typeof body.view_key==='string'&&authorization?.startsWith('Bearer '),'assessment_request_scope');
   const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
   const timer=setTimeout(abort,Math.min(10000,Math.max(1,deadline-performance.now())));
   try{
    const response=await fetcher(BASE+route,{method:heights?'GET':'POST',redirect:'error',cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,
     headers:{'Content-Type':'application/json',...(authorization?{Authorization:authorization}:{})},...(body?{body:JSON.stringify(body)}:{})});
-   need(response.ok&&!response.redirected&&response.url===BASE+route&&response.body,'assessment_response_origin_or_status');
+   need(Number.isInteger(response.status)&&response.status>=100&&response.status<=599,'assessment_http_status_unknown');
+   need(response.ok,'assessment_http_'+response.status);need(!response.redirected&&response.url===BASE+route&&response.body,'assessment_response_origin_or_body');
    const reader=response.body!.getReader(),parts:Uint8Array[]=[];let total=0;
    try{while(true){const next=await reader.read();if(next.done)break;total+=next.value.length;need(total<=2*1024*1024,'assessment_reply_bound');parts.push(next.value);}
     const bytes=Buffer.concat(parts);try{return record(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}catch(error){if(error instanceof AssessmentRefusal)throw error;throw new AssessmentRefusal('assessment_response_json');}finally{bytes.fill(0);}
@@ -54,7 +55,7 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   for(const value of[scope.reviewSha256,scope.sourceSha256,scope.backendReceiptSha256])need(hex.test(value),'assessment_provenance');atoms(scope.targets.ltc);atoms(scope.targets.wow);
   const request: ReadonlyAssessmentRequest=async(...args)=>{current();const result=await effects.request(...args);current();return result;};
   const authenticated=await existingWalletSession(material,request),bearer='Bearer '+authenticated.accessToken;current();
-  const before=record(await request('/wallet/heights')),ltcTip=integer(before.ltc,1),wowTip=integer(before.wow,1);
+  const before=record(await request('/wallet/heights',undefined,bearer)),ltcTip=integer(before.ltc,1),wowTip=integer(before.wow,1);
   const ltcBody={asset:'ltc',address:material.ltcAddress},wowBody={asset:'wow',address:material.wowAddress,view_key:material.viewKey};
   const ltcBalance=record(await request('/wallet/utxo/balance',ltcBody,bearer)),ltcListing=record(await request('/wallet/utxo/utxos',ltcBody,bearer));
   need(ltcBalance.asset==='ltc'&&ltcListing.asset==='ltc'&&ltcBalance.address===material.ltcAddress&&ltcListing.address===material.ltcAddress,'assessment_ltc_account');
@@ -80,7 +81,7 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
    wowCandidates.push({txid,index,globalIndex:integer(row.global_index),amountAtomic,height,subaddress:{major,minor},unlockTime,observedInputSha256,maturity:'explicit-block-unlock-and-age4'});
   }
   need(wowCandidates.length>0&&wowTotal<=BigInt(reconciled.available.atoms),'assessment_wow_inventory_unknown');
-  const after=record(await request('/wallet/heights'));need(after.ltc===ltcTip&&after.wow===wowTip,'assessment_chain_tip_changed');current();
+  const after=record(await request('/wallet/heights',undefined,bearer));need(after.ltc===ltcTip&&after.wow===wowTip,'assessment_chain_tip_changed');current();
   const report={schema:1,kind:'smirk-existing-account-funding-assessment',wallet:'alice',checkedAt:Date.now(),reviewSha256:scope.reviewSha256,sourceSha256:scope.sourceSha256,backendReceiptSha256:scope.backendReceiptSha256,walletFingerprint:material.fingerprint,network:'mainnet',fundingAuthority:false,
    ltc:{asset:'LTC',sourceAddress:material.ltcAddress,planning:{targetAtomic:scope.targets.ltc,feeEstimateOnly:true},fundingAuthority:false,tipHeight:ltcTip,candidateInputs:ltcCandidates},
    wow:{asset:'WOW',sourceAddress:material.wowAddress,planning:{targetAtomic:scope.targets.wow,feeEstimateOnly:true},fundingAuthority:false,blockchainHeight:wowTip,candidateInputs:wowCandidates,observedInventory:inventory,

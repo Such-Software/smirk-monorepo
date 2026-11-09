@@ -18,7 +18,7 @@ try{
   switch(path){
    case '/auth/check-restore':value={exists:true,keys_valid:true,wow_start_height:1};break;
    case '/auth/nostr':value={is_new:false,user:{id:'fictional-owned-account',nostr_pubkey:scope.publicNostr},access_token:session};break;
-   case '/wallet/heights':value={ltc:200,wow:200};break;
+   case '/wallet/heights':if(init.headers.Authorization!=='Bearer '+session)throw Error('proof_height_auth');value={ltc:200,wow:200};break;
    case '/wallet/utxo/balance':value={asset:'ltc',address:body.address,confirmed:1000000};break;
    case '/wallet/utxo/utxos':value={asset:'ltc',address:body.address,utxos:[{txid:'6'.repeat(64),vout:0,value:1000000,height:1}]};break;
    case '/wallet/lws/balance':value={asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:200,blockchain_height:200,spent_outputs:[]};break;

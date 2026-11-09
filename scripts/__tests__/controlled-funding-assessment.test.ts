@@ -12,10 +12,10 @@ function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean
  const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[]};
  const ltcRows=[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1}];
  const calls:string[]=[];
- const request=async(route:string,body?:any)=>{calls.push(route);switch(route){
+ const request=async(route:string,body?:any,authorization?:string)=>{calls.push(route);switch(route){
   case '/auth/check-restore':return {exists:!options.failAuth,keys_valid:true,wow_start_height:1};
   case '/auth/nostr':return {is_new:false,user:{id:'public-user',nostr_pubkey:material.publicNostr},access_token:'synthetic-private-session'};
-  case '/wallet/heights':return {ltc:200,wow:options.tipChanged&&heights++?201:200};
+  case '/wallet/heights':assert.equal(authorization,'Bearer synthetic-private-session');return {ltc:200,wow:options.tipChanged&&heights++?201:200};
   case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:1000000};
   case '/wallet/utxo/utxos':return {asset:'ltc',address:material.ltcAddress,utxos:options.duplicate?[...ltcRows,...ltcRows]:ltcRows};
   case '/wallet/lws/balance':assert.equal(body.view_key,privateView);return {asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:200,blockchain_height:200,spent_outputs:[]};
@@ -41,6 +41,7 @@ test('unknown wallet auth, maturity, unlock metadata, duplicate inputs or changi
 });
 test('the real bounded request wrapper refuses economic and registration paths before fetch',async()=>{
  let calls=0;const transport=boundedFundingAssessmentRequest(async()=>{calls++;throw Error('must remain uncalled');},performance.now()+10000,new AbortController().signal);
+ await assert.rejects(transport('/wallet/heights'));
  for(const route of['/wallet/lws/submit_tx','/wallet/utxo/broadcast','/wallet/lws/register','/wallet/lws/random_outs'])await assert.rejects(transport(route as any,{}));assert.equal(calls,0);
 });
 test('private mnemonic framing is one bounded EOF-terminated frame with cancellation cleanup',async()=>{
