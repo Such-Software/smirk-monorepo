@@ -21,6 +21,7 @@
 import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeControlledResult, preparedSend, submitControlled, utxoTransactionId, type AdmittedSend, type ControlledSend } from './send-broadcast-checkpoint';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
+import { enterOrdinaryWowSpend, WowEnrollmentConfirmationRefusal } from './ordinary-wow-enrollment';
 import {
   WalletKeystore,
   createLtcSpendPlan,
@@ -633,7 +634,7 @@ async function sendXmrWow(
   excludeInputs: Set<string>, sweep: boolean, memo?: string, controlled?: AdmittedSend,
 ): Promise<SendSubmitResult> {
   if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled);
-  const admission = await WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
+  const admission = await enterOrdinaryWowSpend(wallet);
   try {
     if (admission.mode === 'ledger') {
       if (memo !== undefined) return { ok: false, error: 'WOW payments with a swap memo are unavailable.' };
@@ -1078,7 +1079,7 @@ export async function send(
   } catch (error) {
     if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
       ? 'Saved WOW payment history has reached its limit. New WOW payments are unavailable; unfinished saved payments can still be reviewed.'
-      : error instanceof WowLedgerRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
+      : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
     if (fields.fromAssetId !== 'ltc') throw error;
     return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : 'LTC spend refused: wallet_or_storage_unavailable' };
   } finally { await lease?.close(); }

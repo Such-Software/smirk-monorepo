@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { UnlockedWallet } from '@smirk/core';
+import { WowLedgerRefusal } from '@smirk/core/internal/wallet-authority';
 import { formatAmountWithTicker } from '@smirk/ui';
 import { actOnWowRecovery, readWowRecovery, type WowRecoveryAction, type WowRecoveryRow } from './wow-payment-recovery';
 
@@ -14,7 +15,9 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
     if(!mounted.current||currentWallet.current!==wallet||active.current||document.visibilityState!=='visible')return;
     const controller=new AbortController(),epoch=generation.current;active.current=controller;setBusy(true);setMessage('');
     try {const result=await work(controller.signal);if(!controller.signal.aborted&&epoch===generation.current)setSnapshot({wallet,rows:result});}
-    catch {if(!controller.signal.aborted&&epoch===generation.current){setSnapshot(null);setMessage('Payment recovery is unavailable. Unlock the same wallet and check the selected server.');}}
+    catch(error) {if(!controller.signal.aborted&&epoch===generation.current){setSnapshot(null);setMessage(error instanceof WowLedgerRefusal && error.cause==='ledger_enrollment_required'
+      ? 'Protected WOW payment records have not been set up on this device. They can be set up when you make a WOW payment.'
+      : 'Payment recovery is unavailable. Unlock the same wallet and check the selected server.');}}
     finally {if(active.current===controller)active.current=null;if(epoch===generation.current)setBusy(false);}
   };
   const action=(row:WowRecoveryRow,kind:WowRecoveryAction,label:string)=>{
