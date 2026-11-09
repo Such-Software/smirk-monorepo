@@ -54,3 +54,13 @@ ledger; other errors refuse. It never installs a ledger or enables an ordinary p
 initialization in Chromium and verifies that later popup initialization fetches no old
 artifact. It does not open the original profile, authenticate a wallet, establish a
 process-group retirement proof, or qualify a live financial operation.
+
+Readonly input observation retains every bounded LTC row, including unconfirmed rows
+and rows below the conservative 101-confirmation floor. Each row retains its exact
+observed hash and a fixed candidacy reason; unknown coinbase classification is explicit.
+Empty eligible inventories remain useful readonly facts and grant no financial authority.
+A financial policy still needs eligible inputs for its selected asset and adequate value.
+The listing guard rechecks the complete observed inventory, including noncandidates,
+before exposing only eligible rows. Missing, changed, extra, duplicate or malformed rows
+refuse. Retained candidate-only assessments continue to require their exact complete
+candidate-only listing. This does not admit own change or relax the 101-confirmation floor.

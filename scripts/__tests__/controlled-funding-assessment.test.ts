@@ -6,20 +6,20 @@ import { assessExistingFundingInputs,assessmentCanonical,boundedFundingAssessmen
 import { createInputAssessmentGuard } from '../lib/controlled-funding-network';
 import { readFundingMnemonicFrame,withFundingMnemonicFrame,readonlyFundingAssessmentAdmission,validateAssessmentReview,fundingOwnerFailureCause } from '../controlled-browser-stock-funding-owner.mjs';
 const hash=(value: unknown)=>createHash('sha256').update(assessmentCanonical(value)).digest('hex');
-function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean;invalidKeys?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
+function model(options: {immature?:boolean;mixedLtc?:boolean;emptyLtc?:boolean;emptyWow?:boolean;tipChanged?:boolean;failAuth?:boolean;invalidKeys?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
  const fingerprint='1'.repeat(64),privateView=randomBytes(32).toString('hex'),privateSpend=randomBytes(32).toString('hex'),publicKeys=[{asset:'btc',public_key:'2'.repeat(66)}];let erased=false,heights=0;
  const material={fingerprint,publicKeys,ltcAddress:'PublicLtcSource',wowAddress:'PublicWowSource',publicNostr:'3'.repeat(64),viewKey:privateView,spendKey:privateSpend,loginHeader:()=> 'Nostr synthetic-private-header',erase(){erased=true;}};
  const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[]};
- const ltcRows=[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1}];
+ const ltcRows=options.emptyLtc?[]:[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1},...(options.mixedLtc?[{txid:'7'.repeat(64),vout:1,value:100000,height:199},{txid:'8'.repeat(64),vout:2,value:100000,height:0}]:[])];
  const calls:string[]=[];
  const request=async(route:string,body?:any,authorization?:string)=>{calls.push(route);switch(route){
   case '/auth/check-restore':return {exists:!options.failAuth,keys_valid:!options.invalidKeys,wow_start_height:1};
   case '/auth/nostr':return {is_new:false,user:{id:'public-user',nostr_pubkey:material.publicNostr},access_token:'synthetic-private-session'};
   case '/wallet/heights':assert.equal(authorization,'Bearer synthetic-private-session');return {ltc:200,wow:options.tipChanged&&heights++?201:200};
-  case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:1000000};
+  case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:ltcRows.filter(row=>row.height>0).reduce((sum,row)=>sum+row.value,0)};
   case '/wallet/utxo/utxos':return {asset:'ltc',address:material.ltcAddress,utxos:options.duplicate?[...ltcRows,...ltcRows]:ltcRows};
   case '/wallet/lws/balance':assert.equal(body.view_key,privateView);return {asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:200,blockchain_height:200,spent_outputs:[]};
-  case '/wallet/lws/unspent_outs':return {asset:'wow',outputs:[output],per_byte_fee:1,fee_mask:1,fork_version:16};
+  case '/wallet/lws/unspent_outs':return {asset:'wow',outputs:options.emptyWow?[]:[output],per_byte_fee:1,fee_mask:1,fork_version:16};
   case '/wallet/lws/history':return {asset:'wow',transactions:[{hash:output.tx_hash,height:1,mempool:false,...(options.unlockedUnknown?{}:{unlock_time:0})}]};
   default:throw Error('Unexpected readonly endpoint');
  }};
@@ -35,8 +35,8 @@ test('readonly effects produce a public assessment consumed by the existing exac
  assert.deepEqual(guard.filter('/wallet/lws/unspent_outs',{asset:'wow',outputs:[f.output],per_byte_fee:1,fee_mask:1,fork_version:16}).outputs,[f.output]);
  assert.ok(f.calls.every(path=>!/(register|restore-scan|random_outs|submit|broadcast)/.test(path)));assert.ok(f.calls.includes('/auth/nostr'));
 });
-test('unknown wallet auth, maturity, unlock metadata, duplicate inputs or changing tips refuse and drop material',async()=>{
- for(const options of[{failAuth:true},{invalidKeys:true},{immature:true},{unlockedUnknown:true},{duplicate:true},{tipChanged:true}]){const f=model(options);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
+test('unknown wallet auth, unlock metadata, duplicate inputs or changing tips refuse and drop material',async()=>{
+ for(const options of[{failAuth:true},{invalidKeys:true},{unlockedUnknown:true},{duplicate:true},{tipChanged:true}]){const f=model(options);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
  const f=model();await assert.rejects(assessExistingFundingInputs('inert fictional input',{...f.scope,walletFingerprint:'b'.repeat(64)},f.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_original_wallet_binding');assert.equal(f.calls.length,0);assert.equal(f.erased(),true);
 });
 test('unknown public-key digest is explicit and only authenticated keys become later review facts',async()=>{
@@ -90,4 +90,16 @@ test('actual source-closed assessment CLI exits before private-frame or review a
  const {execFile}=await import('node:child_process'),{promisify}=await import('node:util'),entry=new URL('../controlled-browser-stock-funding-owner.mjs',import.meta.url).pathname;
  let failure:any;try{await promisify(execFile)(process.execPath,[entry,'--assess','--review','/nonexistent-public-review','--expect-review','a'.repeat(64)],{timeout:3000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin'}});}catch(error){failure=error;}
  assert.ok(failure);assert.equal(failure.code,1);assert.equal(failure.stdout,'');const result=JSON.parse(failure.stderr);assert.equal(result.fundingAuthority,false);assert.equal(result.cause,process.platform==='darwin'?'assessment_source_closed':'assessment_local_mac_outside_vault');
+});
+
+function scopeFor(f:ReturnType<typeof model>,assets:('ltc'|'wow')[]=['ltc','wow']){return{policy:{walletFingerprint:f.scope.walletFingerprint,operations:assets.map(asset=>({asset,sourceAddress:asset==='ltc'?f.material.ltcAddress:f.material.wowAddress,amountAtomic:'1000'}))},reviewedAt:Date.now(),validUntil:Date.now()+60000,backendAdmission:{receiptSha256:f.scope.backendReceiptSha256}};}
+test('readonly facts retain immature/unconfirmed LTC rows but never promote them into candidates',async()=>{
+ const f=model({mixedLtc:true}),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);assert.equal(report.ltc.candidateInputs.length,1);assert.deepEqual(report.ltc.observedInventory.map(row=>row.reason),['conservative-depth-101','below-conservative-depth-101','unconfirmed']);assert.ok(report.ltc.observedInventory.every(row=>row.coinbaseClassification==='unknown'));
+ const guard=createInputAssessmentGuard(report,scopeFor(f));assert.deepEqual(guard.filter('/wallet/utxo/utxos',{asset:'ltc',address:f.material.ltcAddress,utxos:f.ltcRows}).utxos,[f.ltcRows[0]]);
+ for(const rows of[f.ltcRows.slice(0,2),[...f.ltcRows,{...f.ltcRows[2],vout:5}],f.ltcRows.map((row,index)=>index===2?{...row,value:row.value+1}:row),[...f.ltcRows,f.ltcRows[0]]])assert.throws(()=>guard.filter('/wallet/utxo/utxos',{asset:'ltc',address:f.material.ltcAddress,utxos:rows}));
+ for(const patch of[{candidacy:'candidate'},{reason:'conservative-depth-101'},{height:1,confirmations:200},{observedInputSha256:'f'.repeat(64)}]){const bad=structuredClone(report);Object.assign(bad.ltc.observedInventory[2],patch);if(patch.observedInputSha256){const changed=createInputAssessmentGuard(bad,scopeFor(f));assert.throws(()=>changed.filter('/wallet/utxo/utxos',{asset:'ltc',address:f.material.ltcAddress,utxos:f.ltcRows}));}else assert.throws(()=>createInputAssessmentGuard(bad,scopeFor(f)));}
+});
+test('readonly observations do not require both assets to be fundable but selected financial assets do',async()=>{
+ for(const options of[{immature:true},{emptyLtc:true},{emptyWow:true}]){const f=model(options),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);assert.equal(report.financialAuthority,false);assert.equal(f.erased(),true);if(options.emptyWow)assert.throws(()=>createInputAssessmentGuard(report,scopeFor(f,['wow'])));else{assert.equal(report.ltc.candidateInputs.length,0);assert.throws(()=>createInputAssessmentGuard(report,scopeFor(f,['ltc'])));createInputAssessmentGuard(report,scopeFor(f,['wow']));}}
+ const f=model(),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);const policy=scopeFor(f,['ltc']);policy.policy.operations[0].amountAtomic='1000001';report.ltc.planning.targetAtomic='1000001';assert.throws(()=>createInputAssessmentGuard(report,policy));
 });

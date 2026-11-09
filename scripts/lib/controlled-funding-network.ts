@@ -63,12 +63,12 @@ export function createInputAssessmentGuard(value: unknown, scope: AssessmentScop
         need(atomic(record(item.planning).targetAtomic) === target && record(item.planning).feeEstimateOnly === true, 'input_assessment_target_mismatch');
         const tip = wow ? item.blockchainHeight : item.tipHeight;
         integer(tip, 1, Number.MAX_SAFE_INTEGER);
-        const candidates = new Map<string, string>(), candidateFields = new Map<string, string>();
+        const candidates = new Map<string, string>(), candidateFields = new Map<string, string>();let candidateTotal=0n;
         for (const raw of rowList(item.candidateInputs)) {
             const r = record(raw), id = identifierRow(wow ? { tx_hash: r.txid, index: r.index } : r, wow);
             need(!candidates.has(id) && typeof r.observedInputSha256 === 'string' && HEX.test(r.observedInputSha256), 'input_assessment_duplicate_or_unknown_candidate');
             integer(r.height, 1, tip);
-            need(atomic(wow ? r.amountAtomic : r.valueAtomic) > 0n, 'input_assessment_zero_input');
+            const value=atomic(wow ? r.amountAtomic : r.valueAtomic);need(value>0n, 'input_assessment_zero_input');candidateTotal+=value;
             if (wow) {
                 integer(r.globalIndex, 0, Number.MAX_SAFE_INTEGER);
                 const sub = record(r.subaddress); integer(sub.major, 0, 0xffffffff); integer(sub.minor, 0, 0xffffffff);
@@ -81,7 +81,7 @@ export function createInputAssessmentGuard(value: unknown, scope: AssessmentScop
             candidates.set(id, r.observedInputSha256);
             candidateFields.set(id, canonical(wow ? { height: r.height, amount: r.amountAtomic, globalIndex: r.globalIndex, subaddress: { major: r.subaddress.major, minor: r.subaddress.minor } } : { height: r.height, valueAtomic: r.valueAtomic }));
         }
-        need(candidates.size > 0, 'input_assessment_candidates_missing');
+        need(candidates.size > 0, 'input_assessment_candidates_missing');need(candidateTotal>=target&&candidateTotal<=(1n<<64n)-1n,'input_assessment_candidate_value_insufficient');
         const rows = new Map<string, { digest: string; candidate: boolean }>();
         if (wow) {
             for (const raw of rowList(item.observedInventory)) {
@@ -97,7 +97,21 @@ export function createInputAssessmentGuard(value: unknown, scope: AssessmentScop
             integer(f.forkVersion, 0, 255);
             maps.set(asset, { sourceAddress: item.sourceAddress, rows, candidateFields, fees: { perByte, mask, fork: f.forkVersion } });
         } else {
-            for (const [id, digest] of candidates) rows.set(id, { digest, candidate: true });
+            if(item.observedInventory!==undefined){
+                for(const raw of rowList(item.observedInventory)){
+                    const r=record(raw),id=identifierRow(r,false);need(!rows.has(id)&&typeof r.observedInputSha256==='string'&&HEX.test(r.observedInputSha256),'input_assessment_inventory_invalid');
+                    integer(r.height,0,tip);integer(r.confirmations,0,Number.MAX_SAFE_INTEGER);need(atomic(r.valueAtomic)>0n&&r.coinbaseClassification==='unknown','input_assessment_ltc_inventory_metadata');
+                    const confirmations=r.height===0?0:tip-r.height+1,candidate=confirmations>=101,reason=r.height===0?'unconfirmed':candidate?'conservative-depth-101':'below-conservative-depth-101';
+                    need(r.confirmations===confirmations&&r.candidacy===(candidate?'candidate':'noncandidate')&&r.reason===reason,'input_assessment_ltc_inventory_classification');
+                    const fields=canonical({height:r.height,valueAtomic:r.valueAtomic});
+                    need(candidate?candidates.get(id)===r.observedInputSha256&&candidateFields.get(id)===fields:!candidates.has(id),'input_assessment_candidacy_mismatch');
+                    candidateFields.set(id,fields);rows.set(id,{digest:r.observedInputSha256,candidate});
+                }
+                need([...candidates.keys()].every(id=>rows.get(id)?.candidate),'input_assessment_inventory_incomplete');
+            }else{
+                // Retained candidate-only assessments still require that exact complete candidate listing.
+                for (const [id, digest] of candidates) rows.set(id, { digest, candidate: true });
+            }
             maps.set(asset, { sourceAddress: item.sourceAddress, rows, candidateFields });
         }
     }
@@ -119,8 +133,8 @@ export function createInputAssessmentGuard(value: unknown, scope: AssessmentScop
                 const id = identifierRow(row, wow), prior = expected.rows.get(id);
                 need(!seen.has(id) && prior && hash(canonical(row)) === prior.digest, 'input_listing_new_changed_or_duplicate');
                 seen.add(id);
+                if(!wow){integer(row.value,1,Number.MAX_SAFE_INTEGER);need(canonical({height:row.height,valueAtomic:String(row.value)})===expected.candidateFields.get(id),'input_listing_candidate_metadata_changed');}
                 if (prior.candidate) {
-                    if (!wow) integer(row.value, 1, Number.MAX_SAFE_INTEGER);
                     const fields = wow ? { height: row.height, amount: row.amount, globalIndex: row.global_index, subaddress: { major: row.subaddr_index?.major, minor: row.subaddr_index?.minor } } : { height: row.height, valueAtomic: String(row.value) };
                     need(canonical(fields) === expected.candidateFields.get(id), 'input_listing_candidate_metadata_changed');
                     kept.push(row);

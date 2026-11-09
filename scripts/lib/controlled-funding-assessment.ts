@@ -60,11 +60,16 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   const ltcBody={asset:'ltc',address:material.ltcAddress},wowBody={asset:'wow',address:material.wowAddress,view_key:material.viewKey};
   const ltcBalance=record(await request('/wallet/utxo/balance',ltcBody,bearer)),ltcListing=record(await request('/wallet/utxo/utxos',ltcBody,bearer));
   need(ltcBalance.asset==='ltc'&&ltcListing.asset==='ltc'&&ltcBalance.address===material.ltcAddress&&ltcListing.address===material.ltcAddress,'assessment_ltc_account');
-  const ids=new Set<string>();let ltcTotal=0n;
-  const ltcCandidates=rows(ltcListing.utxos).map(raw=>{const row=record(raw),txid=point(row.txid),vout=integer(row.vout,0,0xffffffff),height=integer(row.height,1,ltcTip),value=integer(row.value,1),id=txid+':'+vout;
-   need(!ids.has(id),'assessment_duplicate_input');ids.add(id);const confirmations=ltcTip-height+1;need(confirmations>=101,'assessment_ltc_maturity_unknown');ltcTotal+=BigInt(value);
-   return{txid,vout,valueAtomic:String(value),height,confirmations,observedInputSha256:hash(row),maturity:'conservative-depth-101',coinbaseClassification:'unknown'};});
-  need(ltcCandidates.length>0&&ltcTotal<=BigInt(integer(ltcBalance.confirmed)),'assessment_ltc_inventory_unknown');
+  const ids=new Set<string>();let ltcTotal=0n,confirmedObserved=0n;
+  const ltcCandidates:any[]=[],ltcInventory:any[]=[];
+  for(const raw of rows(ltcListing.utxos)){
+   const row=record(raw),txid=point(row.txid),vout=integer(row.vout,0,0xffffffff),height=integer(row.height,0,ltcTip),value=integer(row.value,1),id=txid+':'+vout;
+   need(!ids.has(id),'assessment_duplicate_input');ids.add(id);const confirmations=height===0?0:ltcTip-height+1,observedInputSha256=hash(row),candidate=confirmations>=101;
+   if(height>0)confirmedObserved+=BigInt(value);
+   ltcInventory.push({txid,vout,valueAtomic:String(value),height,confirmations,observedInputSha256,candidacy:candidate?'candidate':'noncandidate',reason:height===0?'unconfirmed':candidate?'conservative-depth-101':'below-conservative-depth-101',coinbaseClassification:'unknown'});
+   if(candidate){ltcTotal+=BigInt(value);ltcCandidates.push({txid,vout,valueAtomic:String(value),height,confirmations,observedInputSha256,maturity:'conservative-depth-101',coinbaseClassification:'unknown'});}
+  }
+  need(ltcTotal<=confirmedObserved&&confirmedObserved<=BigInt(integer(ltcBalance.confirmed)),'assessment_ltc_inventory_unknown');
   const wowBalance=record(await request('/wallet/lws/balance',wowBody,bearer)),wowListing=record(await request('/wallet/lws/unspent_outs',wowBody,bearer)),history=record(await request('/wallet/lws/history',wowBody,bearer));
   need(wowBalance.asset==='wow'&&wowListing.asset==='wow'&&history.asset==='wow'&&wowBalance.blockchain_height===wowTip,'assessment_wow_account_or_tip');
   const reconciled=reconcileWow(wowBalance,material,typeof authenticated.wowStartHeight==='number'?authenticated.wowStartHeight:0,effects.keyImage,deadline);
@@ -81,10 +86,10 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
    const amountAtomic=atoms(row.amount);need(BigInt(amountAtomic)>0n,'assessment_zero_input');wowTotal+=BigInt(amountAtomic);
    wowCandidates.push({txid,index,globalIndex:integer(row.global_index),amountAtomic,height,subaddress:{major,minor},unlockTime,observedInputSha256,maturity:'explicit-block-unlock-and-age4'});
   }
-  need(wowCandidates.length>0&&wowTotal<=BigInt(reconciled.available.atoms),'assessment_wow_inventory_unknown');
+  need(wowTotal<=BigInt(reconciled.available.atoms),'assessment_wow_inventory_unknown');
   const after=record(await request('/wallet/heights',undefined,bearer));need(after.ltc===ltcTip&&after.wow===wowTip,'assessment_chain_tip_changed');current();
   const report={schema:1,kind:'smirk-existing-account-funding-assessment',wallet:'alice',checkedAt:Date.now(),reviewSha256:scope.reviewSha256,sourceSha256:scope.sourceSha256,backendReceiptSha256:scope.backendReceiptSha256,walletFingerprint:material.fingerprint,network:'mainnet',fundingAuthority:false,financialAuthority:false,derivationVersion:3,authenticatedPublicKeysSha256,
-   ltc:{asset:'LTC',sourceAddress:material.ltcAddress,planning:{targetAtomic:scope.targets.ltc,feeEstimateOnly:true},fundingAuthority:false,tipHeight:ltcTip,candidateInputs:ltcCandidates},
+   ltc:{asset:'LTC',sourceAddress:material.ltcAddress,planning:{targetAtomic:scope.targets.ltc,feeEstimateOnly:true},fundingAuthority:false,tipHeight:ltcTip,candidateInputs:ltcCandidates,observedInventory:ltcInventory},
    wow:{asset:'WOW',sourceAddress:material.wowAddress,planning:{targetAtomic:scope.targets.wow,feeEstimateOnly:true},fundingAuthority:false,blockchainHeight:wowTip,candidateInputs:wowCandidates,observedInventory:inventory,
     feeParameters:{perByteAtomic:String(integer(wowListing.per_byte_fee,1)),maskAtomic:String(integer(wowListing.fee_mask,1)),forkVersion:integer(wowListing.fork_version,0,255)}}};
   need(Buffer.byteLength(assessmentCanonical(report))<=2*1024*1024,'assessment_projection_bound');return report;
