@@ -78,7 +78,7 @@ import {
   wowAddress,
   xmrAddress,
 } from './address';
-import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
+import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
@@ -1632,7 +1632,7 @@ export class WalletKeystore {
             if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
             authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check();
             // Header always comes from the actual captured encrypted wallet record, never caller data.
-            const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40), aad = backupAad(header);
+            const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40,nativeSettlementBackupDirection(bundle)), aad = backupAad(header);
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
             return use(key => encodeNativeBackup(header, encryptWithAad(body, key, aad)));
           } finally { body.fill(0); }
@@ -1648,7 +1648,9 @@ export class WalletKeystore {
             try {
               const bundle = decodeBackupBody(bytes);
               if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
-              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check(); return bundle;
+              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement);
+              if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
+              check(); return bundle;
             } finally { bytes.fill(0); }
           });
         },

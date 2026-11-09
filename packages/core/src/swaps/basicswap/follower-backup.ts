@@ -73,6 +73,25 @@ function prewalk(input: unknown): void {
     if (units > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
   }; visit(input, 0);
 }
+export interface NativeFollowerRecoveryLocator {
+  readonly wallet32: string; readonly scope32: string; readonly session32: string;
+  readonly capsule32: string; readonly namespace32: string;
+  readonly reverseOrigin?: 'reverse-maker-follower-v1';
+}
+/** Provisional routing only. The native owner authenticates this exact locator against its capsule. */
+export function nativeFollowerRecoveryLocator(input: unknown): NativeFollowerRecoveryLocator {
+  const reverse = !!input && typeof input === 'object' && Object.hasOwn(input, 'reverseOrigin');
+  const keys = ['wallet32', 'scope32', 'session32', 'capsule32', 'namespace32'] as const;
+  const v = object(input, [...keys, ...(reverse ? ['reverseOrigin'] : [])]);
+  if (reverse && v.reverseOrigin !== 'reverse-maker-follower-v1') return followerBackupFail('recovery_origin');
+  return Object.freeze({ ...Object.fromEntries(keys.map(key => [key, digest(v[key])])),
+    ...(reverse ? { reverseOrigin: 'reverse-maker-follower-v1' as const } : {}) }) as unknown as NativeFollowerRecoveryLocator;
+}
+export function nativeFollowerOriginalNamespace(input: unknown): string {
+  const locator = nativeFollowerRecoveryLocator(input);
+  return domainHash(locator.reverseOrigin ? 'Smirk/reverse-maker-follower/protocol-namespace/v1'
+    : 'Smirk/protocol-vault/async-namespace/v2', hexToBytes(locator.session32));
+}
 export interface NativeFollowerBackupSource {
   readonly sourceCommit40: string; readonly nativeInputsDigest32: string; readonly productWasmDigest32: string;
   readonly productGlueDigest32: string; readonly walletWasmDigest32: string; readonly algorithmId: typeof NATIVE_FOLLOWER_BACKUP_ALGORITHM;
@@ -137,8 +156,7 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   const fingerprint = digest(v.fingerprint), facts = source(v.source), identity = nativeFollowerBackupSourceFacts(facts);
   const n = object(v.native, ['schema', 'locatorJson', 'checkpointHex', 'metadataJson']);
   if (n.schema !== 1) return followerBackupFail('schema');
-  const locator = object(json(n.locatorJson, 4096), ['wallet32', 'scope32', 'session32', 'capsule32', 'namespace32']);
-  for (const key of Object.keys(locator)) digest(locator[key]);
+  const locator = nativeFollowerRecoveryLocator(json(n.locatorJson, 4096));
   const meta = nativeFollowerRecoveryMetadata(json(n.metadataJson, 16384));
   const checkpointHex = ciphertext(n.checkpointHex, 2 * 1024 * 1024);
   const wallet32 = domainHash('Smirk/native-wallet-scope/v1', concatBytes(hexToBytes(fingerprint), new Uint8Array([1])));
@@ -162,9 +180,7 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
       return followerBackupFail('backend');
     backend = Object.freeze({ url: selected.url, apiStyle: selected.apiStyle as 'flat' | 'namespaced' });
     if (!Array.isArray(v.protocol) || v.protocol.length !== 3) return followerBackupFail('protocol_inventory');
-    const session = hexToBytes(locator.session32 as string);
-    const expected = [locator.scope32,
-      domainHash('Smirk/protocol-vault/async-namespace/v2', session), locator.namespace32];
+    const expected = [locator.scope32, nativeFollowerOriginalNamespace(locator), locator.namespace32];
     if (new Set(expected).size !== 3) return followerBackupFail('protocol_inventory');
     const roles = ['outbox', 'original', 'recovery'] as const;
     protocol = Object.freeze(v.protocol.map((entry, index) => {

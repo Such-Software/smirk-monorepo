@@ -15,13 +15,13 @@ const digest=(value:Uint8Array)=>bytesToHex(sha256(value));
 const jd=(value:unknown)=>digest(enc.encode(JSON.stringify(value)));
 const cd=(value:unknown)=>digest(enc.encode(canonicalJson(value)));
 /** Synthetic public bindings and opaque child bytes, not a native capsule or a completed backup proof. */
-export async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
+export async function fixture(storage: PlatformStorage = new InMemoryStorage(), reverse=false) {
   const ks = new WalletKeystore(storage);
   const wallet = await ks.createWallet({ mnemonic: generateMnemonic(wordlist), password: crypto.randomUUID(), iterations: 1000 });
   const lc = await ks.captureLtcLedgerCodec(wallet), cc = await ks.captureNativeRecoveryCatalogCodec(wallet);
   const sc = await ks.captureSettlementCodec(wallet), codec = await ks.captureNativeSettlementBackupCodec(wallet);
   const scope = digest(concatBytes(enc.encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(wallet.fingerprint), new Uint8Array([1])));
-  const session = h(11), graph = h(12), namespace = digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(session)));
+  const session = h(11), graph = h(12), namespace = digest(concatBytes(enc.encode(reverse?'Smirk/reverse-requester-leader/protocol-namespace/v1\0':'Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(session)));
   const plan = validateLtcSpendPlan({ schema: 1, version: 2, lockTime: 0,
     inputs: [{ txid: h(17), vout: 0, valueAtoms: '1100', ownerScript: '0014' + h(18).slice(0, 40), sequence: 0xfffffffd }],
     outputs: [{ script: '0020' + h(19), valueAtoms: '1000' }], amountAtoms: '1000', feeAtoms: '100', feeRate: 1 });
@@ -32,11 +32,11 @@ export async function fixture(storage: PlatformStorage = new InMemoryStorage()) 
     dialect: 'namespaced' as const, fence: h(21), reservationRevision: 1, validUntil: 2000000000000 };
   const association = { ownerScope: h(13), makerApproval: h(14), session, graph, template: h(16), namespace, checkpoint: h(22), checkpointRevision: '1' };
   const protocol = { association, adoptions: [] }, op = h(23), planDigest = jd(plan), history = jd({ authority, protocol });
-  const ownerDescriptorJson = JSON.stringify({ schema: 1, kdfVersion: 1, codec: 'owned-offer-v2', network: 'mainnet', role: 'leader', direction: 'ltc-for-wow',
+  const ownerDescriptorJson = JSON.stringify({ schema: 1, kdfVersion: 1, codec: reverse?'owned-reverse-request-v1':'owned-offer-v2', network: 'mainnet', role: 'leader', direction: reverse?'wow-for-ltc':'ltc-for-wow',
     walletScope32: scope, approvalID32: h(24), approvalCommitment32: h(14), backendIdentity32: h(15), storeNamespace32: h(13) });
-  const descriptor = JSON.stringify({ schema: 1, ownerDescriptorJson,
+  const descriptor = JSON.stringify({ schema: reverse?2:1, ownerDescriptorJson,
     session: { walletScope32: scope, scope32: h(25), offerId28: '01'.repeat(28), leaderMessaging33: '02' + h(26), followerMessaging33: '03' + h(27),
-      leaderRoute32: h(28), followerRoute32: h(29), deadline: '2000000000' }, publicContextJson: '{}', session32: session, protocolNamespace32: namespace,
+      leaderRoute32: h(28), followerRoute32: h(29), deadline: '2000000000',...(reverse?{reverseOrigin:'reverse-requester-leader-v1'}:{}) }, publicContextJson: '{}', session32: session, protocolNamespace32: namespace,
     graphDigest32: graph, templateCommitment32: h(16), peerViewCommitment32: h(30), createdCheckpointDigest32: h(22), createdCheckpointRevision: '1',
     sourceV3Digest32: h(31), sourceV3Revision: '1', msg3Digest32: h(32), reservation: { operationId: op, planDigest, authorityHistory: history } });
   const locatorId = nativeRecoveryLocatorId(descriptor);
