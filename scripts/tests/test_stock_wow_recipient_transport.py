@@ -113,18 +113,120 @@ class GraphTests(SelectedFixture):
             con.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',40),('db_data_version',10);")
             con.executescript('CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);')
             bid,offer,lock,sweep=(bytes.fromhex(x*n) for x,n in [('1',56),('2',56),('3',64),('4',64)])
-            con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));con.execute('INSERT INTO xmr_swaps VALUES (?,?)',(bid,lock));con.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));con.commit()
+            con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));con.execute('INSERT INTO xmr_swaps VALUES (?,?)',(bid,lock));con.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));con.commit();con.close()
             calls=[];read=lambda:module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),sweep.hex(),'100','1000',lambda:calls.append('guard'))
             before=db.read_bytes();result=read();self.assertEqual(result['lock']['spend_txid'],sweep.hex());self.assertGreaterEqual(len(calls),2);self.assertEqual(db.read_bytes(),before)
             for query,values in [('UPDATE bids SET amount=?',(101,)),('UPDATE bids SET was_received=?',(0,)),('UPDATE offers SET coin_from=?',(9,)),('UPDATE transactions SET spend_txid=?',(bytes(32),))]:
-                con.execute('SAVEPOINT mutation');con.execute(query,values);con.commit()
+                con=sqlite3.connect(db);con.execute(query,values);con.commit();con.close()
                 with self.assertRaises(ValueError):read()
+                con=sqlite3.connect(db)
                 if 'amount=' in query:con.execute('UPDATE bids SET amount=100')
                 elif 'was_received=' in query:con.execute('UPDATE bids SET was_received=1')
                 elif 'coin_from=' in query:con.execute('UPDATE offers SET coin_from=3')
                 else:con.execute('UPDATE transactions SET spend_txid=?',(sweep,))
-                con.commit()
-            con.close()
+                con.commit();con.close()
+
+class GraphOpenedObjectTests(SelectedFixture):
+    def test_live_wal_and_replaced_database_objects(self):
+        import os
+        import shutil
+        import sqlite3
+        import subprocess
+        import sys
+        import tempfile
+        writer_code = """import os,sqlite3,sys
+os.umask(0o077)
+c=sqlite3.connect(sys.argv[1]);c.execute('PRAGMA journal_mode=WAL')
+c.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',40),('db_data_version',10); CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);")
+bid,offer,lock,sweep=(bytes.fromhex(x*n) for x,n in [('1',56),('2',56),('3',64),('4',64)])
+c.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,7,3,9,100,1000,0));c.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));c.execute('INSERT INTO xmr_swaps VALUES (?,?)',(bid,lock));c.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));c.commit();print('ready',flush=True);sys.stdin.read();c.close()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            db=Path(directory).resolve()/'case.db'
+            writer=subprocess.Popen([sys.executable,'-I','-B','-c',writer_code,str(db)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+            try:
+                self.assertEqual(writer.stdout.readline().strip(),'ready')
+                read=lambda:module.read_case_graph(db,'1'*56,'2'*56,'3'*64,'4'*64,'100','1000',lambda:None)
+                wal=Path(str(db)+'-wal');wal_before=wal.read_bytes()
+                self.assertEqual(read()['lock']['spend_txid'],'4'*64)
+                self.assertEqual(wal.read_bytes(),wal_before)
+                original_connect=sqlite3.connect
+                leaked=[]
+                def leaking_connect(*args,**kwargs):
+                    connection=original_connect(*args,**kwargs)
+                    class Wrapped:
+                        def __getattr__(self,name):return getattr(connection,name)
+                        def close(self):
+                            wanted=db.stat()
+                            for fd,identity in module._descriptor_snapshot().items():
+                                if identity==(wanted.st_dev,wanted.st_ino):
+                                    leaked.append(os.dup(fd));break
+                            connection.close()
+                    return Wrapped()
+                try:
+                    with patch.object(sqlite3,'connect',side_effect=leaking_connect):
+                        with self.assertRaises(ValueError):read()
+                    self.assertTrue(leaked)
+                finally:
+                    for fd in leaked:os.close(fd)
+                for suffix in ('','-wal','-shm'):
+                    target=Path(str(db)+suffix);saved=Path(str(target)+'.saved');fake=Path(str(target)+'.fake')
+                    shutil.copyfile(target,fake);fake.chmod(0o600)
+                    def swapped_connect(*args,**kwargs):
+                        target.rename(saved);fake.rename(target)
+                        try:
+                            connection=original_connect(*args,**kwargs)
+                            if suffix=='':
+                                target.unlink();saved.rename(target)
+                                return connection
+                            class Wrapped:
+                                def __getattr__(self,name):return getattr(connection,name)
+                                def execute(self,sql,*params):
+                                    try:return connection.execute(sql,*params)
+                                    finally:
+                                        if sql.startswith('SELECT key,value') and saved.exists():
+                                            target.unlink();saved.rename(target)
+                            return Wrapped()
+                        except BaseException:
+                            if saved.exists():
+                                target.unlink(missing_ok=True);saved.rename(target)
+                            raise
+                    try:
+                        with patch.object(sqlite3,'connect',side_effect=swapped_connect):
+                            with self.assertRaises((ValueError,sqlite3.Error)):read()
+                    finally:
+                        if saved.exists():target.unlink(missing_ok=True);saved.rename(target)
+                        fake.unlink(missing_ok=True)
+            finally:
+                writer.stdin.close();writer.wait(timeout=5);writer.stdout.close()
+
+class CheckedSourceTests(unittest.TestCase):
+    def test_bounded_source_refuses_growth_truncation_expiry_and_oversize(self):
+        import hashlib
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory).resolve()/'source';original=b'a'*(1048576+32)
+            digest=hashlib.sha256(original).hexdigest()
+            path.write_bytes(original)
+            identity,raw=module._checked_source(path,digest,len(original),time.monotonic()+5,True)
+            self.assertEqual(raw,original);self.assertEqual(identity[1],path.stat().st_ino)
+            with self.assertRaises(ValueError):module._checked_source(path,digest,len(original)-1,time.monotonic()+5)
+            with self.assertRaises(ValueError):module._checked_source(path,digest,len(original),time.monotonic()-1)
+            for mutation in ('grow','truncate'):
+                path.write_bytes(original);real_read=os.read;changed=[]
+                def read(fd,size):
+                    result=real_read(fd,size)
+                    if not changed:
+                        changed.append(True)
+                        if mutation=='grow':
+                            with path.open('ab') as stream:stream.write(b'x')
+                        else:
+                            with path.open('r+b') as stream:stream.truncate(1)
+                    return result
+                with patch.object(module.os,'read',side_effect=read):
+                    with self.assertRaises(ValueError):module._checked_source(path,digest,len(original),time.monotonic()+5)
+                self.assertTrue(changed)
 
 class WorkerTests(SelectedFixture):
     def setUp(self):

@@ -1,5 +1,5 @@
 /** Lab labels wrap the product verifier; receipt verification has one Core owner. */
-import {verifyNativeWowCredit,type NativeWowSweepIdentity as ProductSweepIdentity} from '../../core/src/swaps/basicswap/native-wow-recipient-credit';
+import {verifyNativeWowCredit,verifyStockWowRecipientCredit,type NativeWowSweepIdentity as ProductSweepIdentity} from '../../core/src/swaps/basicswap/native-wow-recipient-credit';
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
 export {nativeWowCreditFailure,inspectWowneroCreditBlock,verifyHistoricalNativeWowCredit} from '../../core/src/swaps/basicswap/native-wow-recipient-credit';
@@ -44,12 +44,11 @@ export function verifyStockLeaderWowCredit(input:Readonly<{
    ||!Number.isSafeInteger(before.height)||before.height!==after.height||before.height!==input.evidence.tip_height+1
    ||!hex.test(before.top_block_hash)||before.top_block_hash!==after.top_block_hash||before.top_block_hash!==input.evidence.tip_hash)throw Error('stock-credit-daemon');
   const identity={schema:1 as const,session32:n.session32,transaction32:s.sweepTransaction32,wireDigest32:s.sweepWireDigest32,destination:s.primaryBefore.address,principalAtoms:s.principalAtoms,maxFeeAtoms:s.maxSweepFeeAtoms};
-  const verified=verifyNativeWowCredit(identity,input.evidence,{privateViewKey,publicViewKey:input.publicViewKey,publicSpendKey:input.publicSpendKey});
+  const verified=verifyStockWowRecipientCredit(identity,input.evidence,{privateViewKey,publicViewKey:input.publicViewKey,publicSpendKey:input.publicSpendKey});
   // Omit the Core label that presumes a native-signed transaction: this sweep is
   // constructed by stock. Matching its actual native causal origin remains the
   // responsibility of the admitted owner, not this pure comparison.
-  const {nativeSignedWireMatched:_nativeLabel,...publicCredit}=verified;
-  return Object.freeze({...publicCredit,kind:'stock-leader-wow-recipient-comparison' as const,case32:input.case32,offerId28:input.offerId28,bidId28:input.bidId28,
+  return Object.freeze({...verified,kind:'stock-leader-wow-recipient-comparison' as const,case32:input.case32,offerId28:input.offerId28,bidId28:input.bidId28,
    daemonWireDigestMatched:true as const,stockGraphDataMatched:true as const,stockOwnerVerified:false as const,nativeCausalityVerified:false as const,stockCustodyVerified:false as const,settlementVerified:false as const});
  }catch{throw Error('Stock WOW recipient comparison refused.');}
  finally{if(privateViewKey instanceof Uint8Array)privateViewKey.fill(0);}

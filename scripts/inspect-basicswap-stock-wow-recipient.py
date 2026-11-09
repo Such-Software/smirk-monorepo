@@ -115,97 +115,134 @@ class ReceiptWalletRpc:
             raise p.Refusal(wallet_failure(p,error)) from None
 
 
-def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wow_atoms, guard):
-    """Read one fixed stock graph from a read-only SQLite snapshot.
+def _descriptor_snapshot():
+    """Bounded descriptor identities for the isolated, single-threaded owner."""
+    result={};names=os.listdir('/dev/fd')
+    if len(names)>4096:raise ValueError('stock_graph_descriptor_bound')
+    for name in names:
+        if not name.isdecimal():continue
+        fd=int(name)
+        try:info=os.fstat(fd)
+        except OSError:continue
+        result[fd]=(info.st_dev,info.st_ino)
+    return result
 
-    The owning caller must derive the path from its admitted profile, bind the
-    genuine owner and retained native case, and keep that owner current in guard.
-    This projection alone cannot authenticate those prerequisites.
+
+def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wow_atoms, guard):
+    """Read a fixed graph with SQLite DB/WAL/SHM fds bound to anchored objects.
+
+    SQL is query-only and the main database descriptor is read-only. SQLite may
+    open WAL read/write and perform shared-memory locking and index bookkeeping,
+    including recreation if SHM vanishes during open.
+    The caller must own the genuine process/profile and run in an isolated,
+    single-threaded process with no other in-process descriptor openers.
+    This cooperative check is not a defense against hostile in-process code.
     """
+    import fcntl
     import sqlite3
+    import threading
     import time
     from urllib.parse import quote
     require_credit_admission()
+    if threading.active_count()!=1:raise ValueError('stock_graph_process_not_isolated')
     if any(type(value) is not str or re.fullmatch(pattern, value) is None or not any(c != '0' for c in value)
            for value, pattern in ((bid_id, '[0-9a-f]{56}'), (offer_id, '[0-9a-f]{56}'), (lock_id, '[0-9a-f]{64}'), (sweep_id, '[0-9a-f]{64}'))):
         raise ValueError('stock_graph_identity_unknown')
     if any(type(value) is not str or re.fullmatch('[1-9][0-9]{0,18}', value) is None or int(value) >= 2**63 for value in (ltc_atoms, wow_atoms)):
         raise ValueError('stock_graph_amount_unknown')
-    path = Path(database)
-    if not path.is_absolute() or path.resolve() != path:
-        raise ValueError('stock_graph_path_unknown')
-    guard(); before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) != 0o600 or before.st_nlink != 1 or before.st_size > 512*1024*1024:
-        raise ValueError('stock_graph_file_unknown')
-    if os.path.lexists(str(path)+'-journal') or (os.path.lexists(str(path)+'-wal') and not os.path.lexists(str(path)+'-shm')):
-        raise ValueError('stock_graph_sidecar_unknown')
-    for suffix in ('-wal','-shm'):
-        side=Path(str(path)+suffix)
-        if os.path.lexists(side):
-            info=side.lstat()
-            if side.resolve()!=side or not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1 or info.st_size>512*1024*1024:
-                raise ValueError('stock_graph_sidecar_unknown')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    path=Path(database)
+    if not path.is_absolute() or path.resolve()!=path:raise ValueError('stock_graph_path_unknown')
+    guard();wal=Path(str(path)+'-wal');shm=Path(str(path)+'-shm');journal=Path(str(path)+'-journal')
+    if os.path.lexists(journal) or os.path.lexists(wal)!=os.path.lexists(shm):raise ValueError('stock_graph_sidecar_unknown')
+    paths=[path]+([wal,shm] if os.path.lexists(wal) else []);anchors={};sqlite_fds={};connection=None;result=None
     try:
-        opened = os.fstat(fd)
-        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
-            raise ValueError('stock_graph_file_changed')
-        connection = sqlite3.connect('file:' + quote(str(path), safe='/') + '?mode=ro', uri=True, timeout=2, isolation_level=None)
-        try:
-            connection.execute('PRAGMA query_only=ON')
-            until=time.monotonic()+2;connection.set_progress_handler(lambda:int(time.monotonic()>until),1000)
-            allowed={'kv_int':{'key','value'},'offers':{'offer_id','protocol_version','coin_from','coin_to','amount_from','amount_to','bid_reversed'},'bids':{'bid_id','offer_id','amount','amount_to','was_sent','was_received'},'xmr_swaps':{'bid_id','b_lock_tx_id'},'transactions':{'bid_id','tx_type','txid','spend_txid'}}
-            def authorize(action,table,column,database,source):
-                if action==sqlite3.SQLITE_READ:return sqlite3.SQLITE_OK if table in allowed and (column=='' or column in allowed[table]) else sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_TRANSACTION) else sqlite3.SQLITE_DENY
-            connection.set_authorizer(authorize);connection.execute('BEGIN')
-            versions=connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
-            if len(versions)!=2 or dict(versions)!={'db_version':40,'db_data_version':10}:raise ValueError('stock_graph_schema_unknown')
-            offers = connection.execute('SELECT offer_id,protocol_version,coin_from,coin_to,amount_from,amount_to,bid_reversed FROM offers WHERE offer_id=? LIMIT 2', (bytes.fromhex(offer_id),)).fetchall()
-            bids = connection.execute('SELECT bid_id,offer_id,amount,amount_to,was_sent,was_received FROM bids WHERE bid_id=? LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
-            swaps = connection.execute('SELECT bid_id,b_lock_tx_id FROM xmr_swaps WHERE bid_id=? LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
-            locks = connection.execute('SELECT bid_id,tx_type,txid,spend_txid FROM transactions WHERE bid_id=? AND tx_type=12 LIMIT 2', (bytes.fromhex(bid_id),)).fetchall()
-            if offers != [(bytes.fromhex(offer_id),7,3,9,int(ltc_atoms),int(wow_atoms),0)] or len(bids) != 1 or bids[0][:4] != (bytes.fromhex(bid_id),bytes.fromhex(offer_id),int(ltc_atoms),int(wow_atoms)) or bids[0][4] not in (None,0) or bids[0][5] != 1 or swaps != [(bytes.fromhex(bid_id),bytes.fromhex(lock_id))] or locks != [(bytes.fromhex(bid_id),12,bytes.fromhex(lock_id),bytes.fromhex(sweep_id))]:
-                raise ValueError('stock_graph_case_unknown')
-            guard(); after = path.lstat()
-            if (opened.st_dev, opened.st_ino) != (after.st_dev, after.st_ino):
-                raise ValueError('stock_graph_file_changed')
-            return {'bid':{'bid_id':bid_id,'offer_id':offer_id},'swap':{'bid_id':bid_id,'b_lock_tx_id':lock_id},
-                    'lock':{'bid_id':bid_id,'tx_type':12,'txid':lock_id,'spend_txid':sweep_id}}
-        finally:connection.close()
+        for item in paths:
+            before=item.lstat()
+            if item.resolve()!=item or not stat.S_ISREG(before.st_mode) or before.st_uid!=os.getuid() or stat.S_IMODE(before.st_mode)!=0o600 or before.st_nlink!=1 or before.st_size>512*1024*1024:
+                raise ValueError('stock_graph_file_unknown')
+            fd=os.open(item,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK);opened=os.fstat(fd)
+            if (opened.st_dev,opened.st_ino)!=(before.st_dev,before.st_ino):os.close(fd);raise ValueError('stock_graph_file_changed')
+            anchors[item]=(fd,(opened.st_dev,opened.st_ino))
+        guard();before_fds=_descriptor_snapshot()
+        for fd,identity in anchors.values():
+            if sum(value==identity for value in before_fds.values())!=1 or before_fds.get(fd)!=identity:raise ValueError('stock_graph_descriptor_ambiguous')
+        connection=sqlite3.connect('file:'+quote(str(path),safe='/')+'?mode=ro',uri=True,timeout=2,isolation_level=None)
+        def bind_opened(item):
+            now=_descriptor_snapshot();identity=anchors[item][1]
+            found=[fd for fd,value in now.items() if fd not in before_fds and value==identity]
+            if len(found)!=1:raise ValueError('stock_graph_opened_object_unknown')
+            sqlite_fds[item]=found[0]
+        bind_opened(path)
+        connection.execute('PRAGMA query_only=ON')
+        until=time.monotonic()+2;connection.set_progress_handler(lambda:int(time.monotonic()>until),1000)
+        allowed={'kv_int':{'key','value'},'offers':{'offer_id','protocol_version','coin_from','coin_to','amount_from','amount_to','bid_reversed'},'bids':{'bid_id','offer_id','amount','amount_to','was_sent','was_received'},'xmr_swaps':{'bid_id','b_lock_tx_id'},'transactions':{'bid_id','tx_type','txid','spend_txid'}}
+        def authorize(action,table,column,database,source):
+            if action==sqlite3.SQLITE_READ:return sqlite3.SQLITE_OK if table in allowed and (column=='' or column in allowed[table]) else sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK if action in (sqlite3.SQLITE_SELECT,sqlite3.SQLITE_TRANSACTION) else sqlite3.SQLITE_DENY
+        connection.set_authorizer(authorize);connection.execute('BEGIN')
+        versions=connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+        for item in paths[1:]:bind_opened(item)
+        def audit():
+            if threading.active_count()!=1:raise ValueError('stock_graph_process_not_isolated')
+            if os.path.lexists(journal) or os.path.lexists(wal)!=(wal in anchors) or os.path.lexists(shm)!=(shm in anchors):raise ValueError('stock_graph_sidecar_unknown')
+            for item,(anchor,identity) in anchors.items():
+                try:current=item.lstat();a=os.fstat(anchor);opened=os.fstat(sqlite_fds[item])
+                except OSError:raise ValueError('stock_graph_opened_object_unknown') from None
+                if any((v.st_dev,v.st_ino)!=identity for v in (current,a,opened)) or not stat.S_ISREG(current.st_mode) or current.st_uid!=os.getuid() or stat.S_IMODE(current.st_mode)!=0o600 or current.st_nlink!=1:
+                    raise ValueError('stock_graph_opened_object_changed')
+                if item==path and fcntl.fcntl(sqlite_fds[item],fcntl.F_GETFL)&os.O_ACCMODE!=os.O_RDONLY:raise ValueError('stock_graph_sql_write_unknown')
+            guard()
+        audit()
+        if len(versions)!=2 or dict(versions)!={'db_version':40,'db_data_version':10}:raise ValueError('stock_graph_schema_unknown')
+        offers=connection.execute('SELECT offer_id,protocol_version,coin_from,coin_to,amount_from,amount_to,bid_reversed FROM offers WHERE offer_id=? LIMIT 2',(bytes.fromhex(offer_id),)).fetchall()
+        bids=connection.execute('SELECT bid_id,offer_id,amount,amount_to,was_sent,was_received FROM bids WHERE bid_id=? LIMIT 2',(bytes.fromhex(bid_id),)).fetchall()
+        swaps=connection.execute('SELECT bid_id,b_lock_tx_id FROM xmr_swaps WHERE bid_id=? LIMIT 2',(bytes.fromhex(bid_id),)).fetchall()
+        locks=connection.execute('SELECT bid_id,tx_type,txid,spend_txid FROM transactions WHERE bid_id=? AND tx_type=12 LIMIT 2',(bytes.fromhex(bid_id),)).fetchall()
+        if offers!=[(bytes.fromhex(offer_id),7,3,9,int(ltc_atoms),int(wow_atoms),0)] or len(bids)!=1 or bids[0][:4]!=(bytes.fromhex(bid_id),bytes.fromhex(offer_id),int(ltc_atoms),int(wow_atoms)) or bids[0][4] not in (None,0) or bids[0][5]!=1 or swaps!=[(bytes.fromhex(bid_id),bytes.fromhex(lock_id))] or locks!=[(bytes.fromhex(bid_id),12,bytes.fromhex(lock_id),bytes.fromhex(sweep_id))]:raise ValueError('stock_graph_case_unknown')
+        audit();result={'bid':{'bid_id':bid_id,'offer_id':offer_id},'swap':{'bid_id':bid_id,'b_lock_tx_id':lock_id},'lock':{'bid_id':bid_id,'tx_type':12,'txid':lock_id,'spend_txid':sweep_id}}
+        connection.close();connection=None
+        after_fds=_descriptor_snapshot()
+        identities={identity for _,identity in anchors.values()}
+        if any(fd not in before_fds and identity in identities for fd,identity in after_fds.items()):
+            raise ValueError('stock_graph_descriptor_retirement_unknown')
+        guard();return result
+    finally:
+        if connection is not None:connection.close()
+        for fd,_ in anchors.values():os.close(fd)
+
+
+def _checked_source(path, expected, limit, deadline, retain=False):
+    """Read at most the original bounded size plus one EOF byte.
+
+    The short-lived owning process must also enforce its outer alarm: per-chunk
+    checks alone cannot interrupt a stalled filesystem syscall.
+    """
+    import time
+    path=Path(path)
+    if not path.is_absolute() or path.resolve()!=path or type(expected)is not str or re.fullmatch('[0-9a-f]{64}',expected) is None:
+        raise ValueError('worker_source_unknown')
+    before=path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size<=0 or before.st_size>limit:raise ValueError('worker_source_unknown')
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        opened=os.fstat(fd);identity=lambda row:(row.st_dev,row.st_ino,row.st_mode,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
+        if identity(before)!=identity(opened):raise ValueError('worker_source_changed')
+        remaining=opened.st_size;digest=hashlib.sha256();chunks=[]
+        while remaining:
+            if time.monotonic()>=deadline:raise ValueError('worker_deadline_unknown')
+            part=os.read(fd,min(1048576,remaining))
+            if not part:raise ValueError('worker_source_changed')
+            digest.update(part);remaining-=len(part)
+            if retain:chunks.append(part)
+        if time.monotonic()>=deadline:raise ValueError('worker_deadline_unknown')
+        if os.read(fd,1) or identity(opened)!=identity(os.fstat(fd)) or identity(opened)!=identity(path.lstat()) or digest.hexdigest()!=expected:
+            raise ValueError('worker_source_changed')
+        return identity(opened),b''.join(chunks) if retain else None
     finally:os.close(fd)
 
 
-def _checked_file(path, expected, limit):
-    path = Path(path)
-    if not path.is_absolute() or path.resolve() != path or re.fullmatch('[0-9a-f]{64}', expected) is None:
-        raise ValueError('worker_source_unknown')
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
-        raise ValueError('worker_source_unknown')
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        opened = os.fstat(stream.fileno()); digest = hashlib.sha256()
-        while True:
-            part = stream.read(1048576)
-            if not part: break
-            digest.update(part)
-        after = os.fstat(stream.fileno())
-    identity = lambda row: (row.st_dev,row.st_ino,row.st_mode,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
-    if not (identity(before) == identity(opened) == identity(after) == identity(path.lstat())) or digest.hexdigest() != expected:
-        raise ValueError('worker_source_changed')
-    return identity(before)
-
-
-def _checked_bundle(path, expected):
-    identity = _checked_file(path,expected,2*1024*1024)
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-    with os.fdopen(fd,'rb') as stream:
-        before=os.fstat(stream.fileno());raw=stream.read(2*1024*1024+1);after=os.fstat(stream.fileno())
-    fingerprint=lambda row:(row.st_dev,row.st_ino,row.st_mode,row.st_size,row.st_mtime_ns,row.st_ctime_ns)
-    if not (fingerprint(before)==fingerprint(after)==identity) or len(raw)>2*1024*1024 or hashlib.sha256(raw).hexdigest()!=expected:
-        raise ValueError('worker_source_changed')
-    return identity,raw
+def _checked_file(path,expected,limit,deadline):return _checked_source(path,expected,limit,deadline)[0]
+def _checked_bundle(path,expected,deadline):return _checked_source(path,expected,2*1024*1024,deadline,True)
 
 def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, public_json, view_key, deadline, guard):
     """Private bounded pipe to one retired verifier. No active admission is provided.
@@ -228,7 +265,7 @@ def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, publi
             raise ValueError('worker_private_boundary_unknown')
         if not isinstance(deadline, (int,float)) or not time.monotonic() < deadline <= time.monotonic()+30:
             raise ValueError('worker_deadline_unknown')
-        guard(); node_identity = _checked_file(node,node_sha256,256*1024*1024); worker_identity,worker_bytes = _checked_bundle(worker,worker_sha256)
+        guard(); node_identity = _checked_file(node,node_sha256,256*1024*1024,deadline); worker_identity,worker_bytes = _checked_bundle(worker,worker_sha256,deadline)
         base = Path(cwd)
         if not base.is_absolute() or base.resolve() != base:
             raise ValueError('worker_source_unknown')
@@ -265,17 +302,17 @@ def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, publi
         finally:
             selector.close()
             if source_write is not None:os.close(source_write)
-        if status!=0 or _checked_file(node,node_sha256,256*1024*1024)!=node_identity or _checked_file(worker,worker_sha256,2*1024*1024)!=worker_identity:
+        if status!=0 or _checked_file(node,node_sha256,256*1024*1024,deadline)!=node_identity or _checked_file(worker,worker_sha256,2*1024*1024,deadline)!=worker_identity:
             raise ValueError('worker_result_unknown')
         try:result=json.loads(output)
         except (ValueError,UnicodeError):raise ValueError('worker_result_unknown') from None
         if type(result) is not dict or set(result)!={'ok','receipt'} or result['ok'] is not True or type(result['receipt']) is not dict:
             raise ValueError('worker_result_unknown')
         receipt=result['receipt']
-        keys={'schema','session32','transaction32','wireDigest32','recipientAddressSha256','receivedAtoms','feeAtoms','principalAtoms','outputs','inclusionHeight','tipHeight','tipHash32','confirmations','recipientOwnershipVerified','amountCommitmentsVerified','canonicalTransactionHashVerified','chainTrust','chainworkVerified','financialAuthority','kind','case32','offerId28','bidId28','daemonWireDigestMatched','stockGraphDataMatched','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified'}
+        keys={'schema','session32','transaction32','wireDigest32','recipientAddressSha256','receivedAtoms','feeAtoms','principalAtoms','outputs','inclusionHeight','tipHeight','tipHash32','confirmations','recipientOwnershipVerified','ownedAmountCommitmentsVerified','nonOwnedOutputAmountsVerified','unownedOutputCount','wireDigestMatched','canonicalTransactionHashVerified','chainTrust','chainworkVerified','financialAuthority','kind','case32','offerId28','bidId28','daemonWireDigestMatched','stockGraphDataMatched','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified'}
         if set(receipt)!=keys or receipt['schema']!=1 or receipt['kind']!='stock-leader-wow-recipient-comparison' or receipt['chainTrust']!='selected-backend-daemon':
             raise ValueError('worker_result_unknown')
-        if any(receipt.get(key) is not False for key in ('financialAuthority','chainworkVerified','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified')) or any(receipt.get(key) is not True for key in ('recipientOwnershipVerified','amountCommitmentsVerified','canonicalTransactionHashVerified','daemonWireDigestMatched','stockGraphDataMatched')):
+        if any(receipt.get(key) is not False for key in ('financialAuthority','chainworkVerified','nonOwnedOutputAmountsVerified','stockOwnerVerified','nativeCausalityVerified','stockCustodyVerified','settlementVerified')) or any(receipt.get(key) is not True for key in ('recipientOwnershipVerified','ownedAmountCommitmentsVerified','wireDigestMatched','canonicalTransactionHashVerified','daemonWireDigestMatched','stockGraphDataMatched')):
             raise ValueError('worker_result_unknown')
         for key in ('session32','transaction32','wireDigest32','recipientAddressSha256','tipHash32','case32'):
             if type(receipt[key]) is not str or re.fullmatch('[0-9a-f]{64}',receipt[key]) is None:raise ValueError('worker_result_unknown')
@@ -283,8 +320,9 @@ def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, publi
             if type(receipt[key]) is not str or re.fullmatch('[0-9a-f]{56}',receipt[key]) is None:raise ValueError('worker_result_unknown')
         for key in ('receivedAtoms','feeAtoms','principalAtoms'):
             if type(receipt[key]) is not str or re.fullmatch('0|[1-9][0-9]{0,19}',receipt[key]) is None:raise ValueError('worker_result_unknown')
-        if any(type(receipt[key]) is not int or receipt[key]<0 or receipt[key]>2**53-1 for key in ('inclusionHeight','tipHeight','confirmations')) or type(receipt['outputs']) is not list or not 1<=len(receipt['outputs'])<=2:
+        if any(type(receipt[key]) is not int or receipt[key]<0 or receipt[key]>2**53-1 for key in ('inclusionHeight','tipHeight','confirmations','unownedOutputCount')) or type(receipt['outputs']) is not list or not 1<=len(receipt['outputs'])<=2:
             raise ValueError('worker_result_unknown')
+        if receipt['unownedOutputCount'] not in (0,1):raise ValueError('worker_result_unknown')
         for row in receipt['outputs']:
             if type(row) is not dict or set(row)!={'index','publicKey32','amountAtoms'} or type(row['index']) is not int or row['index'] not in (0,1) or type(row['publicKey32']) is not str or re.fullmatch('[0-9a-f]{64}',row['publicKey32']) is None or type(row['amountAtoms']) is not str or re.fullmatch('0|[1-9][0-9]{0,19}',row['amountAtoms']) is None:
                 raise ValueError('worker_result_unknown')

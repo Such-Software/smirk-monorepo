@@ -7,7 +7,7 @@ import {verifyStockLeaderWowCredit} from './native-first-leader-credit';
 
 /** Disposable unsigned synthetic stock/wallet/daemon shapes. No live RPC. */
 function fixture(){
- const f=firstNativeCreditFixture(),offer='1'.repeat(56),bid='2'.repeat(56),lock='3'.repeat(64),addr=f.identity.destination;
+ const f=firstNativeCreditFixture({stockDummy:true}),offer='1'.repeat(56),bid='2'.repeat(56),lock='3'.repeat(64),addr=f.identity.destination;
  const daemon={status:'OK',nettype:'mainnet',untrusted:false,height:f.evidence.tip_height+1,top_block_hash:f.evidence.tip_hash};
  const input={case32:'a'.repeat(64),offerId28:offer,bidId28:bid,
   native:{role:'forward-requester-follower' as const,direction:'LtcForWow' as const,offerId28:offer,bidId28:bid,session32:f.identity.session32,depositTransaction32:lock,depositWireDigest32:'4'.repeat(64)},
@@ -17,9 +17,9 @@ function fixture(){
 }
 test('stock leader receipt uses the real Core wire, block and recipient verifier without claiming native signing',()=>{
  const {input,key}=fixture(),receipt=verifyStockLeaderWowCredit(input,key);
- assert.ok(key.every(v=>v===0));assert.equal(receipt.daemonWireDigestMatched,true);assert.equal(receipt.recipientOwnershipVerified,true);assert.equal(receipt.amountCommitmentsVerified,true);
+ assert.ok(key.every(v=>v===0));assert.equal(receipt.daemonWireDigestMatched,true);assert.equal(receipt.recipientOwnershipVerified,true);assert.equal(receipt.ownedAmountCommitmentsVerified,true);
  assert.equal(receipt.chainTrust,'selected-backend-daemon');assert.equal(receipt.chainworkVerified,false);assert.equal(receipt.financialAuthority,false);
- assert.equal(receipt.stockOwnerVerified,false);assert.equal(receipt.nativeCausalityVerified,false);assert.equal(receipt.stockCustodyVerified,false);assert.equal(receipt.settlementVerified,false);
+ assert.equal(receipt.unownedOutputCount,1);assert.equal(receipt.nonOwnedOutputAmountsVerified,false);assert.equal(receipt.stockOwnerVerified,false);assert.equal(receipt.nativeCausalityVerified,false);assert.equal(receipt.stockCustodyVerified,false);assert.equal(receipt.settlementVerified,false);
  assert.equal('nativeSignedWireMatched' in receipt,false);assert.equal('privateViewKey' in receipt,false);
 });
 test('wallet, native causal IDs, stock sweep, daemon, block membership and fee mismatches refuse and clear the borrowed bytes',()=>{
