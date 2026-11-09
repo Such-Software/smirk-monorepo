@@ -1718,50 +1718,54 @@ async function runQualification(password: string, signal: AbortSignal, create: b
   if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
   return Object.freeze({ ...result, resourcesRetired: true });
 }
+let syntheticSendStage: string | null = null;
+/** Fixed synthetic-only execution stage, never a wallet or payment authority. */
+export function wowOrdinarySendQualificationStage(): string | null { return syntheticSendStage; }
 /** Dedicated build only: a fixed fixture owns the singleton and the rendered Send gesture. */
 export async function runWowOrdinarySendQualification(password: string, signal: AbortSignal): Promise<Readonly<{
   schema: 1; kind: 'wow-ordinary-send-qualification'; inputCount: number; randomRequests: readonly number[];
   submissionCount: number; nativeParsed: boolean; amountAtomic: string; feeAtomic: string; txid32: string;
   journalReadback: boolean; ledgerReadback: true; resourcesRetired: true; financialActivation: false;
 }>> {
+  syntheticSendStage = 'admission';
   if (qualificationAttempted) return qualificationRefuse('qualification_attempt');
   qualificationAttempted = true;
-  const module = qualificationBuild(), loadBridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
+  syntheticSendStage = 'qualification-module'; const module = qualificationBuild(), loadBridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
   if (!loadBridge || typeof loadBridge !== 'function') return qualificationRefuse('qualification_closed');
   if (typeof password !== 'string' || password.length < 16 || password.length > 256 || !(signal instanceof AbortSignal) || signal.aborted)
     return qualificationRefuse('qualification_attempt');
-  const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage();
-  const bridge = await loadBridge();
+  syntheticSendStage = 'platform'; const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage();
+  syntheticSendStage = 'bridge-load'; const bridge = await loadBridge();
   if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
   if (!bridge || !Object.isFrozen(bridge) || typeof bridge.owner !== 'function' || typeof bridge.run !== 'function') return qualificationRefuse('qualification_closed');
-  const owner = bridge.owner();
+  syntheticSendStage = 'bridge-owner'; const owner = bridge.owner();
   let wallet: UnlockedWallet | undefined, q: QualificationOwner | undefined, inventoryLock: LockLease | undefined, admission: WowSpendAdmission | undefined;
   let primaryCaught = false, primary: unknown, result: Awaited<ReturnType<typeof bridge.run>> | undefined;
   const aborted = () => { if (q) q.active = false; };
   signal.addEventListener('abort', aborted, { once: true });
   try {
-    inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    syntheticSendStage = 'empty-inventory'; inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
     await qualificationInventory(chrome, true);
     if (signal.aborted) return qualificationRefuse('qualification_revoked');
     await inventoryLock.close(); inventoryLock = undefined;
-    wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password });
+    syntheticSendStage = 'create-wallet'; wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password });
     inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
-    const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
+    syntheticSendStage = 'created-inventory'; const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
     if (!local || !session || Object.keys(local).length !== 1 || !Object.hasOwn(local, 'smirk_keystore_v1')
       || Object.keys(session).length || localStorage.length || sessionStorage.length || typeof indexedDB.databases !== 'function'
       || (await indexedDB.databases()).length !== 0 || state.kind !== 'unlocked' || state.wallet !== wallet
       || state.keystore.fingerprint !== wallet.fingerprint || signal.aborted) return qualificationRefuse('qualification_inventory');
-    const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
+    syntheticSendStage = 'wallet-codec'; const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
     WalletKeystore.assertWowLedgerCodec(codec, wallet);
     q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
       case: 'primary', began: performance.now(), interruptedWire32: null, events: [], fault: null, faultObserved: false };
     qualificationCurrent(q); await inventoryLock.close(); inventoryLock = undefined;
     qualificationWallets.set(wallet, q);
     const selected = { url: 'http://127.0.0.1:1/api/v1', apiStyle: 'namespaced' as const, chosenAt: Date.now() };
-    applyBackendConfig(selected); await writeBackendConfig(storage, selected); qualificationCurrent(q);
+    syntheticSendStage = 'backend'; applyBackendConfig(selected); await writeBackendConfig(storage, selected); qualificationCurrent(q);
     // The rendered first Send must exercise the real installation owner itself.
     const outputs: import('../chain/types').LwsUnspentOutput[] = [], decoys: import('../chain/types').LwsRandomOutput[] = [];
-    for (let i = 0; i < 30; i++) {
+    syntheticSendStage = 'synthetic-outputs'; for (let i = 0; i < 30; i++) {
       const plan = qualificationPlan(q, false), input = plan.inputs[0]!;
       outputs.push({ amount: input.amount, public_key: input.publicKey32, tx_pub_key: input.transactionPublicKey32,
         index: input.outputIndex, global_index: 1000 + i, height: 1, rct: input.commitment32, spend_key_images: [], subaddr_index: { major: 0, minor: 0 } });
@@ -1770,8 +1774,8 @@ export async function runWowOrdinarySendQualification(password: string, signal: 
       qualificationCurrent(q);
     }
     if (decoys.length !== 630) return qualificationRefuse('qualification_inventory');
-    result = await bridge.run(wallet, Object.freeze(outputs), Object.freeze(decoys), signal); qualificationCurrent(q);
-    admission = await owner.beginWowSpend(wallet); qualificationCurrent(q);
+    syntheticSendStage = 'rendered-send'; result = await bridge.run(wallet, Object.freeze(outputs), Object.freeze(decoys), signal); qualificationCurrent(q);
+    syntheticSendStage = 'ledger-reopen'; admission = await owner.beginWowSpend(wallet); qualificationCurrent(q);
     const ledgerSession = sessions.get(admission), row = ledgerSession?.snapshot.operations[0];
     if (!ledgerSession || ledgerSession.snapshot.operations.length !== 1 || !row || row.kind !== 'OrdinaryWow' || row.phase !== 'Signed'
       || row.plan.inputs.length !== outputs.length || row.plan.recipient.address !== wallet.addresses.wow
@@ -1782,7 +1786,7 @@ export async function runWowOrdinarySendQualification(password: string, signal: 
       || result.inputCount !== outputs.length || result.randomRequests.length < 2 || result.randomRequests.length > 3
       || result.randomRequests.some(count => count !== 651) || result.submissionCount !== 1 || result.nativeParsed !== true || result.journalReadback !== true)
       return qualificationRefuse('qualification_result');
-    await ledgerSession.database.onlyNamespace(ledgerSession.codec.namespace); ledgerSession.current();
+    syntheticSendStage = 'ledger-readback'; await ledgerSession.database.onlyNamespace(ledgerSession.codec.namespace); ledgerSession.current();
   } catch (error) { primaryCaught = true; primary = error; }
   const cleanup: unknown[] = [];
   if (q) q.active = false;

@@ -28,13 +28,18 @@ test('the Send runner rejects arbitrary options and copied authority before brow
   await assert.rejects(runWowOrdinarySend({}), error => wowOrdinaryLedgerFailure(error).cause === 'original-admission');
 });
 
-test('early fixture failures retain only the fixed source vocabulary', () => {
-  assert.equal(wowOrdinarySendEntryFailure({ok:false,refusal:{cause:'follower_decoy_capacity'}}).cause, 'follower_decoy_capacity');
-  assert.equal(wowOrdinarySendEntryFailure({ok:false,refusal:{cause:'private canary'}}).cause, 'qualification_failed');
+test('early fixture failures retain only fixed source stages and causes', () => {
+  const detail={step:'owner',ownerStage:'create-wallet',bridgeStage:'not-started',errorClass:'Error',wasmCause:null,nestedCauses:['wallet_changed']};
+  const value={ok:false,refusal:{cause:'follower_decoy_capacity'},diagnostic:detail};
+  assert.equal(wowOrdinarySendEntryFailure(value).cause, 'follower_decoy_capacity');
+  assert.equal(wowOrdinarySendEntryFailure(value).diagnostic.ownerStage, 'create-wallet');
+  assert.equal(wowOrdinarySendEntryFailure({...value,refusal:{cause:'private canary'}}).cause, 'qualification_failed');
   let touched=false; const refusal={}; Object.defineProperty(refusal,'cause',{get(){touched=true;throw Error('private canary');}});
-  assert.equal(wowOrdinarySendEntryFailure({ok:false,refusal}).cause, 'qualification_failed'); assert.equal(touched,false);
+  assert.equal(wowOrdinarySendEntryFailure({...value,refusal}).cause, 'qualification_failed'); assert.equal(touched,false);
+  const nested=[]; Object.defineProperty(nested,'0',{get(){touched=true;throw Error('private canary');}}); nested.length=1;
+  assert.equal(wowOrdinarySendEntryFailure({...value,diagnostic:{...detail,nestedCauses:nested}}).cause, 'qualification_failed'); assert.equal(touched,false);
+  assert.equal(wowOrdinarySendEntryFailure({...value,diagnostic:{...detail,ownerStage:'private'}}).cause, 'qualification_failed');
 });
-
 
 test('diagnostics retain only a fixed exception class without invoking accessors', () => {
   assert.equal(wowOrdinarySendErrorClass(new TypeError('private')), 'TypeError');

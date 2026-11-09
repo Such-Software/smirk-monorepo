@@ -15,12 +15,14 @@ import { parseAmount } from '../../extension/src/popup/format';
 
 const BASE = 'http://127.0.0.1:1/api/v1';
 let active: { destination: string; finish: () => void } | undefined;
+let syntheticBridgeStage = 'not-started';
+export function syntheticWowBridgeStage(): string { return syntheticBridgeStage; }
 function need(value: unknown): asserts value { if (!value) throw new Error('Synthetic WOW send qualification refused.'); }
 export function syntheticWowDestination(): string { need(active); return active.destination; }
 export function finishSyntheticWowSend(): void { need(active); active.finish(); }
 
 async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[], decoys: readonly LwsRandomOutput[], signal: AbortSignal) {
-  need(!active && !signal.aborted && outputs.length === 30 && decoys.length === 630);
+  syntheticBridgeStage = 'admission'; need(!active && !signal.aborted && outputs.length === 30 && decoys.length === 630);
   walletKeystore.assertUnlockedWallet(wallet);
   const destination = wallet.addresses.wow, total = outputs.reduce((sum, row) => sum + BigInt(row.amount), 0n);
   need(typeof destination === 'string' && !!destination && total > 0n);
@@ -31,18 +33,18 @@ async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[],
   let scopeSet = false, listenerAdded = false, fetchInstalled = false, tokenSet = false;
   let primaryCaught = false, primary: unknown;
   try {
-  journalKey = sendJournalKey(wallet.keys.btc.privateKey);
+  syntheticBridgeStage = 'journal'; journalKey = sendJournalKey(wallet.keys.btc.privateKey);
   setSendJournalScope(wallet.fingerprint); scopeSet = true;
   let submissions = 0, parsed = false, result: Awaited<ReturnType<typeof send>> | undefined, finish!: () => void;
   let sendFailed = false, sendFailure: unknown;
   const completed = new Promise<void>(resolve => { finish = resolve; });
   aborted = () => finish(); signal.addEventListener('abort', aborted, { once: true }); listenerAdded = true;
-  root = document.createElement('div'); document.body.appendChild(root);
+  syntheticBridgeStage = 'dom'; root = document.createElement('div'); document.body.appendChild(root);
   active = { destination, finish: () => {
     need(!closed && result?.ok === true && submissions === 1 && parsed && !!root?.querySelector('[data-testid="send-done-txid"]'));
     closed = true; finish();
   } };
-  fixtureFetch = async (input, init) => {
+  syntheticBridgeStage = 'transport'; fixtureFetch = async (input, init) => {
     need(!signal.aborted && typeof input === 'string' && input.startsWith(BASE + '/') && init?.method === 'POST' && typeof init.body === 'string');
     const path = input.slice(BASE.length), body = JSON.parse(init.body) as Record<string, unknown>;
     need(body.asset === 'wow'); let value: unknown;
@@ -63,7 +65,7 @@ async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[],
   };
   globalThis.fetch = fixtureFetch; fetchInstalled = true;
   api.setAccessToken(crypto.randomUUID()); tokenSet = true;
-    render(<StateProvider store={store} router={router}><SendWizard initialAssetId="wow" assetIds={['wow']}
+    syntheticBridgeStage = 'render'; render(<StateProvider store={store} router={router}><SendWizard initialAssetId="wow" assetIds={['wow']}
       validateAddress={validateSendRecipient} parseAmount={parseAmount} resolveBalance={() => total}
       resolveFeeRates={async () => ({ fast: null, normal: null, slow: null })}
       resolveSendFeeEstimate={async (_asset, options) => {
@@ -75,11 +77,11 @@ async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[],
       }}
       onSubmit={async fields => {
         need(!signal.aborted && fields.fromAssetId === 'wow' && fields.sweep && fields.toAddress === destination && !pendingSend && !result);
-        pendingSend = send(wallet, fields);
+        syntheticBridgeStage = 'send'; pendingSend = send(wallet, fields);
         try { result = await pendingSend; if (!result.ok) { closed = true; finish(); } return result; }
         catch (error) { sendFailed = true; sendFailure = error; closed = true; finish(); return { ok: false, error: 'Synthetic send failed.' }; }
       }} onExit={() => {}} /></StateProvider>, root);
-    await completed;
+    syntheticBridgeStage = 'gesture'; await completed;
     if (sendFailed) throw sendFailure;
     if (result && !result.ok) {
       const allowed = ['ordinary_query_unavailable', 'ordinary_inputs_unavailable', 'follower_decoy_capacity', 'follower_decoy_conflict',
@@ -90,7 +92,7 @@ async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[],
     need(!signal.aborted && closed && result?.ok === true && result.feeAtomic !== undefined && result.amountAtomic !== undefined
       && result.amountAtomic + result.feeAtomic <= total && /^[0-9a-f]{64}$/.test(result.txid)
       && randomRequests.length > 1 && randomRequests.every(count => count === 651) && submissions === 1 && parsed);
-    const txid = result.txid, journal = await readSendJournal(journalKey);
+    syntheticBridgeStage = 'journal-readback'; const txid = result.txid, journal = await readSendJournal(journalKey);
     need(journal.some(row => row.txid === txid));
     return Object.freeze({ inputCount: outputs.length, randomRequests: Object.freeze([...randomRequests]), submissionCount: submissions,
       nativeParsed: parsed, amountAtomic: result.amountAtomic.toString(), feeAtomic: result.feeAtomic.toString(), txid32: result.txid, journalReadback: true });

@@ -212,13 +212,35 @@ const SEND_FAILURE_CAUSES = new Set(['qualification_closed','qualification_modul
   'qualification_inventory','qualification_attempt','qualification_input_ownership','qualification_result','qualification_send_refused',
   'ordinary_query_unavailable','ordinary_inputs_unavailable','follower_decoy_capacity','follower_decoy_conflict',
   'operation_lifetime_or_module_changed','native_preparation_result','native_signed_result','wallet_module_unqualified']);
+const SEND_OWNER_STAGES = new Set(['admission','qualification-module','platform','bridge-load','bridge-owner','empty-inventory','create-wallet',
+  'created-inventory','wallet-codec','backend','synthetic-outputs','rendered-send','ledger-reopen','ledger-readback']);
+const SEND_BRIDGE_STAGES = new Set(['not-started','admission','journal','dom','transport','render','gesture','send','journal-readback']);
+const SEND_DIAGNOSTIC_CLASSES = new Set(['AggregateError','ReferenceError','TypeError','SyntaxError','Error','unknown']);
+function safeSyntheticCause(cause) {
+  if (typeof cause !== 'string') return false;
+  if (SEND_FAILURE_CAUSES.has(cause)) return true;
+  try { assertWowOrdinaryLedgerResult({ ok:false, refusal:{cause} }, 'create'); }
+  catch (error) { return wowOrdinaryLedgerFailure(error).cause === cause && cause !== 'entry-refused'; }
+  return false;
+}
 export function wowOrdinarySendEntryFailure(value) {
   try {
-    const envelope = closed(value, ['ok','refusal']), refusal = closed(envelope.refusal, ['cause']);
-    if (envelope.ok === false && typeof refusal.cause === 'string' && SEND_FAILURE_CAUSES.has(refusal.cause)) return Object.freeze({ cause: refusal.cause });
+    const envelope = closed(value, ['ok','refusal','diagnostic']), refusal = closed(envelope.refusal, ['cause']);
+    const detail = closed(envelope.diagnostic, ['step','ownerStage','bridgeStage','errorClass','wasmCause','nestedCauses']);
+    need(envelope.ok === false && safeSyntheticCause(refusal.cause)
+      && ['wasm-init','owner'].includes(detail.step) && (detail.ownerStage === null || SEND_OWNER_STAGES.has(detail.ownerStage))
+      && SEND_BRIDGE_STAGES.has(detail.bridgeStage) && SEND_DIAGNOSTIC_CLASSES.has(detail.errorClass)
+      && (detail.wasmCause === null || ['timeout','response','bounds','body','length','transport','retirement'].includes(detail.wasmCause))
+      && Array.isArray(detail.nestedCauses), 'entry-diagnostic');
+    const fields = Object.getOwnPropertyDescriptors(detail.nestedCauses), length = fields.length?.value;
+    need(Number.isSafeInteger(length) && length >= 0 && length <= 4 && Reflect.ownKeys(fields).length === length + 1, 'entry-diagnostic');
+    const nested = Array.from({length}, (_, index) => { const field = fields[String(index)]; need(field && 'value' in field && safeSyntheticCause(field.value), 'entry-diagnostic'); return field.value; });
+    return Object.freeze({ cause: refusal.cause, diagnostic: Object.freeze({ step: detail.step, ownerStage: detail.ownerStage,
+      bridgeStage: detail.bridgeStage, errorClass: detail.errorClass, wasmCause: detail.wasmCause, nestedCauses: Object.freeze(nested) }) });
   } catch { /* Unknown values disclose no properties. */ }
   return Object.freeze({ cause: 'qualification_failed' });
 }
+
 export function assertWowOrdinarySendResult(envelope) {
   const value = closed(envelope, ['ok','result']);
   need(value.ok === true, 'entry-refused');

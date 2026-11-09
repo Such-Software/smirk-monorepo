@@ -17,7 +17,7 @@ function harness(options: { createFails?: boolean } = {}) {
   const outputs = Array.from({ length: 30 }, () => ({ amount: '1' }));
   const decoys = Array.from({ length: 630 }, () => ({}));
   const deps: Record<string, unknown> = {
-    active: undefined, walletKeystore: { assertUnlockedWallet: (value: unknown) => assert.equal(value, wallet) },
+    active: undefined, syntheticBridgeStage: 'not-started', walletKeystore: { assertUnlockedWallet: (value: unknown) => assert.equal(value, wallet) },
     need: (value: unknown) => { if (!value) throw Error('refused'); }, sendJournalKey: () => key,
     setSendJournalScope: (value: unknown) => events.push(value === null ? 'scope-cleared' : 'scope-set'),
     document: { createElement: () => { if (options.createFails) throw Error('create-failed'); return node; }, body: { appendChild: () => events.push('added') } },
