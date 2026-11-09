@@ -10,7 +10,7 @@ Keep separate qualification evidence for each actual peer, backend, role, chain
 transaction, confirmation, fee and recovery result.
 
 Use a clean isolated source checkout at the candidate's exact protected source.
-First collect all four platforms from one fresh admitted Builds dispatch, run the
+First [stage all four platforms from one fresh admitted Builds dispatch](../../scripts/stage-collected-candidate.md), run the
 app artifact/provenance and platform signature checks, and retain that evidence.
 The recorder independently uses the owning staged-release verifier, binds the
 source/run/wrapper, and compares every unpacked extension file with the staged

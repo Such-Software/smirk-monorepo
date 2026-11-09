@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createHash,randomInt} from 'node:crypto';
+import {chmodSync,closeSync,existsSync,linkSync,mkdirSync,mkdtempSync,openSync,readFileSync,readSync,readdirSync,truncateSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {crc32,gzipSync,gunzipSync} from 'node:zlib';
+import {collectionPolicy,strictStageJson,readDeclaredBytes,zipMembers,tarMembers,stageOptions,stageCollectedCandidate,StageRefusal,STAGE_LIMITS} from '../stage-collected-candidate.mjs';
+import {spawnSync} from 'node:child_process';
+import {recordArtifacts,verifyArtifacts} from '../release-artifacts.mjs';
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),source='a'.repeat(40),wrapper='b'.repeat(40),tree='c'.repeat(40),ingressBase='d'.repeat(40),version='0.3.2';
+const workflow='286a56fe11738b3d45cd43490ad83bf8c2fa1bc1528c70445b91504f1d268573';
+const jobs=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
+const roles=['native','macos','linux','windows','extension'];
+function zip(entries){
+ const locals=[],central=[];let offset=0;
+ for(const {name,data=Buffer.alloc(0),mode=0o100600,descriptor=false}of entries){const raw=Buffer.from(name),local=Buffer.alloc(30),header=Buffer.alloc(46);local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt32LE(crc32(data),14);local.writeUInt32LE(data.length,18);local.writeUInt32LE(data.length,22);local.writeUInt16LE(raw.length,26);if(descriptor){local.writeUInt16LE(8,6);local.writeUInt32LE(0,14);local.writeUInt32LE(0,18);local.writeUInt32LE(0,22);}locals.push(local,raw,data);const tail=descriptor?Buffer.alloc(16):Buffer.alloc(0);if(descriptor){tail.writeUInt32LE(0x08074b50);tail.writeUInt32LE(crc32(data),4);tail.writeUInt32LE(data.length,8);tail.writeUInt32LE(data.length,12);locals.push(tail);}
+  header.writeUInt32LE(0x02014b50);header.writeUInt16LE(0x0314,4);header.writeUInt16LE(20,6);if(descriptor)header.writeUInt16LE(8,8);header.writeUInt32LE(crc32(data),16);header.writeUInt32LE(data.length,20);header.writeUInt32LE(data.length,24);header.writeUInt16LE(raw.length,28);header.writeUInt32LE((mode<<16)>>>0,38);header.writeUInt32LE(offset,42);central.push(header,raw);offset+=local.length+raw.length+data.length+tail.length;}
+ const directory=Buffer.concat(central),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...locals,directory,end]);
+}
+function tar(entries){
+ const out=[];for(const {name,data=Buffer.alloc(0),type='0',link=''}of entries){const header=Buffer.alloc(512);header.write(name,0,100);header.write('0000600\0',100);header.write('0000000\0',108);header.write('0000000\0',116);header.write(data.length.toString(8).padStart(11,'0')+'\0',124);header.fill(32,148,156);header.write(type,156);header.write(link,157,100);header.write('ustar\0',257);const sum=header.reduce((n,b)=>n+b,0);header.write(sum.toString(8).padStart(6,'0')+'\0 ',148);out.push(header,data,Buffer.alloc((512-data.length%512)%512));}out.push(Buffer.alloc(1024));return gzipSync(Buffer.concat(out));
+}
+const memberRows=map=>[...map].map(([name,data])=>({name,data}));
+function native(){
+ const selector='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',directory='/public/producer/product',members=new Map(),product=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'].map(name=>({name,data:Buffer.from('public inert '+name)}));
+ const sourceManifest=Buffer.from('[]\n'),qualification=Buffer.from(JSON.stringify({schema:1,status:'passed-build-and-export-closure',sourceCommit:wrapper,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:directory+'/'+row.name,bytes:row.data.length,sha256:hash(row.data)}))}]}));
+ const admission=Buffer.from(JSON.stringify({schema:1,selector,bindingsVersion:'0.2.121',buildSourceCommit:wrapper,directory,moduleSha256:hash(product[0].data),wasmSha256:hash(product[1].data),sourceManifest:{path:'/public/source.json',sha256:hash(sourceManifest)},qualification:{path:'/public/qualification.json',sha256:hash(qualification)}}));
+ members.set('original/admission.json',admission);members.set('original/source-manifest.json',sourceManifest);members.set('original/qualification.json',qualification);for(const row of product)members.set('product/'+row.name,row.data);
+ const rows=[...members].map(([path,data])=>({path,bytes:data.length,sha256:hash(data)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);members.set('manifest.json',Buffer.from(JSON.stringify({schema:1,kind:'native-release-product-bundle',buildCommit40:wrapper,selector,originalAdmissionSha256:hash(admission),files:rows})));return members;
+}
+function fixture(t){
+ const build=join(homedir(),'Build');mkdirSync(build,{recursive:true});const root=mkdtempSync(join(build,'smirk-stage-test-'));chmodSync(root,0o700);const collection=join(root,'collection');mkdirSync(collection,{mode:0o700});
+ const run=randomInt(1000000000,9999999999),parent=join(build,'smirk-release','v'+version+'-run-'+run);mkdirSync(parent,{recursive:true,mode:0o700});chmodSync(parent,0o700);
+ t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(parent,{recursive:true,force:true});});
+ const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-0.3.2.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};
+ const members={native:native()};
+ for(const role of roles.filter(role=>role!=='native')){const folder=join(raw,role);mkdirSync(folder);for(const name of names[role])writeFileSync(join(folder,name),'public inert '+name);if(role==='extension'){writeFileSync(join(folder,'TOOLCHAIN-v'+version+'.txt'),'# commit: '+wrapper+'\n');for(const name of ['TOOLCHAIN-v0.3.0.txt','SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+version+'.txt'])writeFileSync(join(folder,name),'public source-owned metadata');}recordArtifacts(folder,role,version,wrapper,tree,{approvedSourceCommit:source,ingressBaseCommit:ingressBase});members[role]=new Map(readdirSync(folder).map(name=>[name,readFileSync(join(folder,name))]));}
+ const receipt={schema_version:2,state:'complete-candidate-archives-collected',run_id:run,source_commit:source,build_commit:wrapper,source_tree:tree,whole_run_success:true,macos_available:true,signatures_verified:false,release_qualified:false,published:false,credential_values_included:false,review_sha256:'e'.repeat(64),workflow_sha256:workflow,completed_outcome:'success',job_outcomes:Object.fromEntries(jobs.map(name=>[name,'success'])),collected_roles:roles,observed_job_ids:Object.fromEntries(jobs.map((name,i)=>[name,i+1])),platform_verification_required:{macos:['artifact-provenance','code-signature','notarization','update-payload-signature'],windows:['artifact-provenance','authenticode','update-payload-signature'],linux:['artifact-provenance','update-payload-signature'],extension:['artifact-provenance','deterministic-packaging']},dispatch_selection:{result_sha256:'f'.repeat(64),plan_sha256:'e'.repeat(64)},receipt_origin_authenticated:false,files:{}};
+ const options={collection:join(collection,'collection.json'),run,source,wrapper,ingressBase,dest:join(parent,'staged')};
+ function save(){for(const role of roles){const contents=role==='native'||role==='extension'?zip(memberRows(members[role])):zip([{name:'smirk-desktop-'+role+'-v'+version+'-'+wrapper+'.tar.gz',data:tar(memberRows(members[role]))}]);writeFileSync(join(collection,role+'.zip'),contents,{mode:0o600});receipt.files[role]={archive:role+'.zip',artifact_id:100+roles.indexOf(role),archive_sha256:hash(contents),archive_bytes:contents.length};}const bytes=Buffer.from(JSON.stringify(receipt));writeFileSync(options.collection,bytes,{mode:0o600});options.collectionSha256=hash(bytes);}
+ save();return {root,collection,receipt,options,members,save};
+}
+
+test('reviewed JSON rejects recursive and escaped duplicate keys before typed admission',()=>{
+ assert.deepEqual(strictStageJson(Buffer.from('{"nested":{"value":1},"array":[null,true,"text"]}')),{nested:{value:1},array:[null,true,'text']});
+ for(const raw of ['{"a":1,"a":2}','{"nested":{"a":1,"a":1}}','{"array":[{"a":1,"\\u0061":2}]}','{"a":1} trailing','{"number":1e999}'])assert.throws(()=>strictStageJson(Buffer.from(raw)),StageRefusal);
+ assert.throws(()=>strictStageJson(Buffer.from([0xff])),StageRefusal);
+ assert.throws(()=>strictStageJson(Buffer.from('{invalid')),StageRefusal);
+});
+test('declared reads handle partial reads and refuse real growth or truncation within a small bound',t=>{
+ const f=fixture(t),file=join(f.root,'bounded-public');
+ for(const mode of ['partial','growth','short']){writeFileSync(file,'abc',{mode:0o600});const fd=openSync(file,'r');try{
+  if(mode==='growth')writeFileSync(file,'abcdef');if(mode==='short')truncateSync(file,2);
+  if(mode==='partial')assert.equal(readDeclaredBytes(fd,3,{read:(handle,bytes,offset,length,position)=>readSync(handle,bytes,offset,Math.min(1,length),position)}).toString(),'abc');
+  else assert.throws(()=>readDeclaredBytes(fd,3),StageRefusal);
+ }finally{closeSync(fd);}}
+});
+test('schema 2 requires all exact successful roles, jobs and dispatch/source identities',t=>{
+ const f=fixture(t);assert.equal(collectionPolicy(f.receipt,f.options),f.receipt);
+ for(const mutate of [r=>{r.schema_version=1;},r=>{r.whole_run_success=false;},r=>{r.source_commit=wrapper;},r=>{r.job_outcomes['macos build']='failure';},r=>{r.observed_job_ids['macos build']=r.observed_job_ids['linux build'];},r=>{r.files.macos.archive='../macos.zip';},r=>{r.files.native.archive_bytes=STAGE_LIMITS.archive+1;},r=>{r.extra=true;},r=>{delete r.dispatch_selection;}]){const clone=structuredClone(f.receipt);mutate(clone);assert.throws(()=>collectionPolicy(clone,f.options),StageRefusal);}
+});
+test('ZIP admission rejects traversal, absolute names, aliases, links, corruption and inflation bounds',()=>{
+ const data=Buffer.from('public');assert.equal(zipMembers(zip([{name:'safe.zip',data}])).get('safe.zip').toString(),'public');
+ assert.equal(zipMembers(zip([{name:'streamed.zip',data,descriptor:true}])).get('streamed.zip').toString(),'public');
+ const badDescriptor=zip([{name:'streamed.zip',data,descriptor:true}]);badDescriptor[30+Buffer.byteLength('streamed.zip')+data.length+4]^=1;assert.throws(()=>zipMembers(badDescriptor));
+ for(const name of ['../escape','/escape','C:/escape','safe/../escape','safe\\escape','././escape'])assert.throws(()=>zipMembers(zip([{name,data}])));
+ for(const mode of [0o120777,0o010600,0o060600])assert.throws(()=>zipMembers(zip([{name:'unsafe',data,mode}])));
+ assert.throws(()=>zipMembers(zip([{name:'same',data},{name:'./same',data}])));
+ assert.throws(()=>zipMembers(zip([{name:'Case',data},{name:'case',data}])));
+ const corrupted=zip([{name:'safe',data}]);corrupted[30+4]^=1;assert.throws(()=>zipMembers(corrupted));
+ assert.throws(()=>zipMembers(zip([{name:'large',data}]),{maxBytes:1}));
+});
+test('TAR admission rejects links, traversal, duplicate targets, devices and truncated/checksum data',()=>{
+ const data=Buffer.from('public');assert.equal(tarMembers(tar([{name:'./',type:'5'},{name:'./safe',data}])).get('safe').toString(),'public');
+ for(const name of ['../escape','/escape','C:/escape','folder/file','././escape'])assert.throws(()=>tarMembers(tar([{name,data}])));
+ for(const type of ['1','2','3','4','6','L'])assert.throws(()=>tarMembers(tar([{name:'unsafe',data,type,link:'outside'}])));
+ assert.throws(()=>tarMembers(tar([{name:'same',data},{name:'./same',data}])));
+ assert.throws(()=>tarMembers(tar([{name:'Case',data},{name:'case',data}])));
+ assert.throws(()=>tarMembers(tar([{name:'safe',data,link:'unexpected'}])));
+ assert.throws(()=>tarMembers(gzipSync(Buffer.alloc(512))));
+ const corrupt=gunzipSync(tar([{name:'safe',data}]));corrupt[100]^=1;assert.throws(()=>tarMembers(gzipSync(corrupt)));
+});
+test('safe PAX paths and attached AppleDouble metadata do not create metadata files',()=>{
+ const data=Buffer.from('public'),record='path=./safe\n';let length=record.length+2;while(String(length).length+1+record.length!==length)length=String(length).length+1+record.length;
+ const sidecar=Buffer.alloc(8);sidecar.writeUInt32BE(0x00051607);
+ const members=tarMembers(tar([{name:'PaxHeader',type:'x',data:Buffer.from(length+' '+record)},{name:'ignored',data},{name:'./._safe',data:sidecar}]));assert.equal(members.get('safe').toString(),'public');assert.equal(members.has('._safe'),false);
+ assert.throws(()=>tarMembers(tar([{name:'./._orphan',data:sidecar}])));
+ assert.equal(tarMembers(tar([{name:'./',type:'5'},{name:'./._.',data:sidecar},{name:'./safe',data}])).get('safe').toString(),'public');
+});
+test('the real platform tar format remains accepted for flat regular public files',t=>{
+ const f=fixture(t),folder=join(f.root,'system-tar');mkdirSync(folder);writeFileSync(join(folder,'Public Artifact.dmg'),'public synthetic');const archive=join(f.root,'system.tar.gz');
+ assert.equal(spawnSync('/usr/bin/tar',['-czf',archive,'-C',folder,'.'],{stdio:'ignore'}).status,0);assert.equal(tarMembers(readFileSync(archive)).get('Public Artifact.dmg').toString(),'public synthetic');
+});
+test('actual staging safely writes and verifies one complete synthetic candidate without qualification',t=>{
+ const f=fixture(t),result=stageCollectedCandidate(f.options);assert.equal(result.state,'staged-and-provenance-verified');assert.equal(result.signaturesVerified,false);assert.equal(result.releaseQualified,false);assert.equal(result.published,false);
+ assert.equal(verifyArtifacts(f.options.dest,version,wrapper).approvedSourceCommit,source);assert.ok(existsSync(join(f.options.dest,'native-bundle','manifest.json')));assert.ok(existsSync(join(f.collection,'native.zip')));
+ assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);
+});
+test('changed archive bytes, unknown collection members and linked input refuse before destination creation',t=>{
+ for(const mode of ['changed','extra','symlink','hardlink']){const f=fixture(t),file=join(f.collection,'linux.zip');if(mode==='changed')writeFileSync(file,'changed public');if(mode==='extra')writeFileSync(join(f.collection,'extra'),'public');if(mode==='symlink'){rmSync(file);symlinkSync(join(f.collection,'macos.zip'),file);}if(mode==='hardlink'){rmSync(file);linkSync(join(f.collection,'macos.zip'),file);}assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
+});
+test('native producer drift and unrecorded platform content refuse before destination creation',t=>{
+ for(const mode of ['native','unknown','provenance']){const f=fixture(t);if(mode==='native')f.members.native.set('product/swap_core.js',Buffer.from('different public bytes'));if(mode==='unknown')f.members.linux.set('unknown-private-file.txt',Buffer.from('public sentinel'));if(mode==='provenance'){const key='RELEASE-PROVENANCE-linux-v'+version+'.json',receipt=JSON.parse(f.members.linux.get(key));receipt.approved_source_commit='f'.repeat(40);f.members.linux.set(key,Buffer.from(JSON.stringify(receipt)));}f.save();assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
+});
+test('actual duplicate-key collection, platform and native metadata refuse before destination creation',t=>{
+ for(const mode of ['collection','platform','native']){const f=fixture(t);
+  if(mode==='collection'){const text=readFileSync(f.options.collection,'utf8').replace('"run_id":','"run_id":'+f.options.run+',"run_id":');writeFileSync(f.options.collection,text);f.options.collectionSha256=hash(text);}
+  if(mode==='platform'){const name='RELEASE-PROVENANCE-linux-v'+version+'.json';f.members.linux.set(name,Buffer.from(f.members.linux.get(name).toString().replace('"sha256":','"sha256":"'+'e'.repeat(64)+'","sha256":')));f.save();}
+  if(mode==='native'){f.members.native.set('manifest.json',Buffer.from(f.members.native.get('manifest.json').toString().replace('"path":','"path":"duplicate-public-path","path":')));f.save();}
+  assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);
+ }
+});
+test('recorded cross-platform artifacts cannot cross a role boundary',t=>{
+ for(const [role,name]of [['linux','foreign-portable.exe'],['macos','foreign.deb'],['windows','foreign.AppImage'],['extension','foreign.dmg']]){const f=fixture(t),data=Buffer.from('public cross-role sentinel');f.members[role].set(name,data);const key='RELEASE-PROVENANCE-'+role+'-v'+version+'.json',provenance=JSON.parse(f.members[role].get(key));provenance.artifacts.push({name,sha256:hash(data)});f.members[role].set(key,Buffer.from(JSON.stringify(provenance)));f.save();assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
+});
+test('the fixed staging CLI admits no version, network, upload or alternate activation selector',()=>{
+ const args=['--activate','stage-collected-v032-v1','--collection','/public/collection.json','--collection-sha256','a'.repeat(64),'--run','42','--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest','/public/staged'];assert.equal(stageOptions(args).run,42);
+ for(const extra of [['--version','0.3.1'],['--upload','true'],['--token','public dummy'],['--run','43']])assert.throws(()=>stageOptions(args.concat(extra)),StageRefusal);
+});
