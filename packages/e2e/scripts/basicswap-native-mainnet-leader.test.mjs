@@ -402,7 +402,7 @@ for(const fault of ['none','missing-digest','changed-summary'])test('actual pare
     fs.writeFileSync(path.join(c.directory,'runtime-owner.json'),runtimeRaw,{mode:0o600});
     const proof={schema:1,kind:'ordinary-stock-completed-history-custody',case_id:caseId,operation:'publish',baseline_sha256:digest(canonical(baseline)),independent_review_sha256:digest(canonical(approval)),runtime_sha256:digest(runtimeRaw),snapshot_sha256:h(7),prior_case_ids:[h(5)],prior_offer_ids:[id(8)],stage:'publish',expected_summary:{num_sent_offers:1,num_sent_bids:0,num_recv_bids:1,num_network_offers:0,num_sent_active_offers:0,num_sent_active_bids:0,num_recv_active_bids:0,num_available_bids:0,num_swapping:0,num_watched_outputs:0},financial_authority:false,reservations_released:false};
     if(fault==='changed-summary')proof.expected_summary.num_sent_bids++;
-    const bytes=Buffer.from(canonical(proof));fs.writeFileSync(path.join(c.directory,'publish.history.json'),bytes,{mode:0o600});
+    const bytes=Buffer.from(canonical(proof));fs.writeFileSync(path.join(c.directory,'publish.custody.json'),bytes,{mode:0o600});
     frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32,...(fault==='missing-digest'?{}:{custodyDigest32:digest(bytes)})});
    }else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation:'publish',offerId28:'1'.repeat(56),bidId28:null});setImmediate(()=>child.stop());}
   },controller);
