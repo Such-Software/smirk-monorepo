@@ -120,6 +120,18 @@ test('ordinary WOW purpose is literal and requires its own complete compiled own
   const modules = new Set(names.map(path => join(root,path))); admitNativeRecoveryCoreIdentity(modules, root, selected.purpose);
   for (const path of names) { const changed = new Set(modules); changed.delete(join(root,path)); assert.throws(() => admitNativeRecoveryCoreIdentity(changed, root, selected.purpose)); }
 });
+test('synthetic ordinary Send purpose requires its fixed bridge and real popup owners', t => {
+  const f = fixture(t), selected = admitNativeRecoveryBuild([...f.args,'--purpose','wow-ordinary-send'], {});
+  assert.equal(nativeRecoveryBuildPurpose(selected.purpose).entry, 'packages/e2e/fixtures/wow-ordinary-send.ts');
+  const root = '/owned/send', names = ['packages/core/dist/state/platform.js','packages/wasm/dist/index.js',
+    'packages/core/dist/payments/wow-spend-ledger.js','packages/core/dist/payments/wow-spend-ledger-qualification.js',
+    'packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js',
+    'packages/e2e/fixtures/wow-ordinary-send-bridge.tsx',
+    'packages/extension/src/popup/send-handler.ts','packages/extension/src/popup/ordinary-wow-enrollment.ts',
+    'packages/extension/src/popup/operation-auth.ts','packages/extension/src/popup/singletons.ts'];
+  const modules = new Set(names.map(path => join(root,path))); admitNativeRecoveryCoreIdentity(modules, root, selected.purpose);
+  for (const path of names) { const changed = new Set(modules); changed.delete(join(root,path)); assert.throws(() => admitNativeRecoveryCoreIdentity(changed, root, selected.purpose)); }
+});
 test('ordinary WOW feature preflight refuses default and malformed WASM without initialization', () => {
   assert.throws(() => admitWowLedgerFeatureArtifact(new Uint8Array([0,97,115,109,1,0,0,0])));
   assert.throws(() => admitWowLedgerFeatureArtifact(new Uint8Array([1,2,3])));
@@ -153,8 +165,8 @@ test('actual dedicated loader binds only its own compiled qualification module i
   for(const qualification of [null,metadata]){
     const inputs=new Map(),observed=new Map();
     // Only the actual two methods are extracted. The supplied metadata carries no native admission.
-    const hook=new Function('qualification','qualificationPath','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
-      qualification,qualificationPath,root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
+    const hook=new Function('qualification','qualificationPath','bridgePath','wowInstallPath','options','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
+      qualification,qualificationPath,join(root,'packages/core/dist/payments/wow-ordinary-send-qualification-bridge.js'),join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js'),{purpose:'wow-ordinary-ledger'},root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
     const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',
       plugins:[nativeSwapProductPlugin(),{name:'c1-actual-loader-diagnostic',enforce:'pre',...hook,moduleParsed(info){observed.set(info.id,info.code);}}],
       build:{write:false,minify:false,rollupOptions:{input:join(root,'packages/e2e/fixtures/wow-ordinary-ledger.ts'),preserveEntrySignatures:'strict'}}});
@@ -165,4 +177,38 @@ test('actual dedicated loader binds only its own compiled qualification module i
     assert.deepEqual(module.WOW_LEDGER_QUALIFICATION_BUILD,qualification);
     if(qualification){assert.equal(inputs.get(qualificationPath),hash(fs.readFileSync(qualificationPath)));assert.ok(Object.isFrozen(module.WOW_LEDGER_QUALIFICATION_BUILD));}
   }
+});
+
+test('the Send qualification loader binds the fixed bridge only in its dedicated source closure', async t => {
+  const ts = (await import('typescript')).default, { build } = await import('vite');
+  const root = resolve('.'), source = fs.readFileSync(join(root,'packages/extension/scripts/build-native-settlement-recovery.ts'),'utf8');
+  const ast = ts.createSourceFile('builder.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  let object;
+  const walk = node => {
+    if (ts.isObjectLiteralExpression(node) && node.properties.some(p=>ts.isPropertyAssignment(p)&&p.name.getText(ast)==='name'&&ts.isStringLiteral(p.initializer)&&p.initializer.text==='native-recovery-fixed-wallet')) object=node;
+    ts.forEachChild(node,walk);
+  }; walk(ast); assert.ok(object);
+  const methods=object.properties.filter(p=>ts.isMethodDeclaration(p)&&['resolveId','load'].includes(p.name.getText(ast)));
+  const body=ts.transpileModule('const hook = {'+methods.map(p=>p.getText(ast)).join(',')+'};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  const qualificationPath=join(root,'packages/core/dist/payments/wow-spend-ledger-qualification.js');
+  const bridgePath=join(root,'packages/core/dist/payments/wow-ordinary-send-qualification-bridge.js');
+  const walletJs=Buffer.from('export const wasm_bindgen = () => { throw new Error("Inert metadata-only glue"); };');
+  const metadata={schema:1,sourceCommit:'1'.repeat(40),walletJavascript32:hash('glue'),walletWasm32:hash('module'),nativeAdmission32:hash('admission')};
+  const { nativeSwapProductPlugin }=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
+  const inputs=new Map(), observed=new Map();
+  const hook=new Function('qualification','qualificationPath','bridgePath','wowInstallPath','options','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
+    metadata,qualificationPath,bridgePath,join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js'),{purpose:'wow-ordinary-send'},root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
+  const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',
+    plugins:[nativeSwapProductPlugin(),{name:'send-actual-loader-diagnostic',enforce:'pre',...hook,moduleParsed(info){observed.set(info.id,info.code);}}],
+    build:{write:false,minify:false,rollupOptions:{input:join(root,'packages/e2e/fixtures/wow-ordinary-send.ts'),preserveEntrySignatures:'strict'}}});
+  const outputs=Array.isArray(result)?result.flatMap(v=>v.output):result.output;
+  const modules=new Set(outputs.filter(v=>v.type==='chunk').flatMap(v=>Object.keys(v.modules)));
+  admitNativeRecoveryCoreIdentity(modules,root,'wow-ordinary-send');
+  assert.ok(observed.get(bridgePath)?.includes('wow-ordinary-send-bridge.tsx'));
+  assert.equal(inputs.get(bridgePath),hash(fs.readFileSync(bridgePath)));
+  const policyPath=join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js');
+  assert.equal(inputs.get(policyPath),hash(fs.readFileSync(policyPath)));
+  assert.match(observed.get(policyPath) ?? '', /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*true/);
+  assert.match(fs.readFileSync(policyPath,'utf8'), /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*false/);
+  assert.ok(outputs.some(row=>row.type==='chunk'&&row.isEntry&&row.exports.includes('startSyntheticWowSend')));
 });

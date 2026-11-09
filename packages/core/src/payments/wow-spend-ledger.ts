@@ -25,6 +25,9 @@ import { generateMnemonicPhrase } from '../hd';
 import { applyBackendConfig, writeBackendConfig } from '../api/backend-config';
 import { assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend } from './send-broadcast-checkpoint';
 import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification';
+import { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
+export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
+import { WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE } from './wow-ordinary-send-qualification-bridge';
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
   WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_INPUTS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
@@ -32,8 +35,6 @@ import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedger
   validateWowFollowerPurpose, type WowFollowerPurpose,
   type WowSpendPlan, type WowSpendRecord, type WowRoutingAuthority, type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './wow-spend-ledger-record';
 
-/** Activation requires separate source, storage, signer and recovery qualification. */
-export const WOW_SPEND_LEDGER_INSTALLATION_ENABLED = false;
 export const WOW_LEDGER_DB = 'smirk-wallet-wow-spend-ledger-v1';
 const STORE = 'wallets';
 export const wowLedgerLatchKey = (fingerprint: string): string => `smirk_wow_spend_required_v1:${fingerprint}`;
@@ -1354,6 +1355,7 @@ const QUALIFICATION_LEDGER_CAUSES = new Set([
   'observer_retirement_failed', 'operation_binding', 'operation_capacity', 'operation_identity',
   'operation_lifetime_or_module_changed', 'operation_missing', 'operation_phase', 'operation_queue_unavailable',
   'operation_reference_required', 'operation_scope', 'operation_transition', 'ordinary_operation_source_closed',
+  'ordinary_query_unavailable', 'ordinary_inputs_unavailable', 'follower_decoy_capacity', 'follower_decoy_conflict', 'qualification_send_refused',
   'original_operation_route', 'orphan_ledger', 'persistent_storage_required', 'phase',
   'plan_balance', 'plan_digest', 'plan_scope', 'preparation_binding',
   'preparation_missing', 'preparation_not_replayable', 'preparation_transition', 'profile_lock_retirement_failed',
@@ -1716,6 +1718,84 @@ async function runQualification(password: string, signal: AbortSignal, create: b
   if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
   return Object.freeze({ ...result, resourcesRetired: true });
 }
+/** Dedicated build only: a fixed fixture owns the singleton and the rendered Send gesture. */
+export async function runWowOrdinarySendQualification(password: string, signal: AbortSignal): Promise<Readonly<{
+  schema: 1; kind: 'wow-ordinary-send-qualification'; inputCount: number; randomRequests: readonly number[];
+  submissionCount: number; nativeParsed: boolean; amountAtomic: string; feeAtomic: string; txid32: string;
+  journalReadback: boolean; ledgerReadback: true; resourcesRetired: true; financialActivation: false;
+}>> {
+  if (qualificationAttempted) return qualificationRefuse('qualification_attempt');
+  qualificationAttempted = true;
+  const module = qualificationBuild(), bridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
+  if (!bridge || !Object.isFrozen(bridge) || typeof bridge.owner !== 'function' || typeof bridge.run !== 'function') return qualificationRefuse('qualification_closed');
+  if (typeof password !== 'string' || password.length < 16 || password.length > 256 || !(signal instanceof AbortSignal) || signal.aborted)
+    return qualificationRefuse('qualification_attempt');
+  const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage(), owner = bridge.owner();
+  let wallet: UnlockedWallet | undefined, q: QualificationOwner | undefined, inventoryLock: LockLease | undefined, admission: WowSpendAdmission | undefined;
+  let primaryCaught = false, primary: unknown, result: Awaited<ReturnType<typeof bridge.run>> | undefined;
+  const aborted = () => { if (q) q.active = false; };
+  signal.addEventListener('abort', aborted, { once: true });
+  try {
+    inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    await qualificationInventory(chrome, true);
+    if (signal.aborted) return qualificationRefuse('qualification_revoked');
+    await inventoryLock.close(); inventoryLock = undefined;
+    wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password });
+    inventoryLock = await lock(WALLET_SPEND_PROFILE_LOCK, 'exclusive', signal);
+    const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null), state = await owner.getState();
+    if (!local || !session || Object.keys(local).length !== 1 || !Object.hasOwn(local, 'smirk_keystore_v1')
+      || Object.keys(session).length || localStorage.length || sessionStorage.length || typeof indexedDB.databases !== 'function'
+      || (await indexedDB.databases()).length !== 0 || state.kind !== 'unlocked' || state.wallet !== wallet
+      || state.keystore.fingerprint !== wallet.fingerprint || signal.aborted) return qualificationRefuse('qualification_inventory');
+    const gate = WalletKeystore.wowSpendGateFor(wallet), codec = await owner.captureWowLedgerCodec(wallet);
+    WalletKeystore.assertWowLedgerCodec(codec, wallet);
+    q = { owner, wallet, gate, signal, module, generation: owner.captureSessionGeneration(), active: true,
+      case: 'primary', began: performance.now(), interruptedWire32: null, events: [], fault: null, faultObserved: false };
+    qualificationCurrent(q); await inventoryLock.close(); inventoryLock = undefined;
+    qualificationWallets.set(wallet, q);
+    const selected = { url: 'http://127.0.0.1:1/api/v1', apiStyle: 'namespaced' as const, chosenAt: Date.now() };
+    applyBackendConfig(selected); await writeBackendConfig(storage, selected); qualificationCurrent(q);
+    // The rendered first Send must exercise the real installation owner itself.
+    const outputs: import('../chain/types').LwsUnspentOutput[] = [], decoys: import('../chain/types').LwsRandomOutput[] = [];
+    for (let i = 0; i < 30; i++) {
+      const plan = qualificationPlan(q, false), input = plan.inputs[0]!;
+      outputs.push({ amount: input.amount, public_key: input.publicKey32, tx_pub_key: input.transactionPublicKey32,
+        index: input.outputIndex, global_index: 1000 + i, height: 1, rct: input.commitment32, spend_key_images: [], subaddr_index: { major: 0, minor: 0 } });
+      for (const member of input.ring) if (member.globalIndex !== input.globalIndex)
+        decoys.push({ global_index: 9000 + decoys.length, public_key: member.key32, rct: member.commitment32 });
+      qualificationCurrent(q);
+    }
+    if (decoys.length !== 630) return qualificationRefuse('qualification_inventory');
+    result = await bridge.run(wallet, Object.freeze(outputs), Object.freeze(decoys), signal); qualificationCurrent(q);
+    admission = await owner.beginWowSpend(wallet); qualificationCurrent(q);
+    const ledgerSession = sessions.get(admission), row = ledgerSession?.snapshot.operations[0];
+    if (!ledgerSession || ledgerSession.snapshot.operations.length !== 1 || !row || row.kind !== 'OrdinaryWow' || row.phase !== 'Signed'
+      || row.plan.inputs.length !== outputs.length || row.plan.recipient.address !== wallet.addresses.wow
+      || row.plan.change.address !== wallet.addresses.wow || !row.preparation || !row.signed
+      || row.signed.txid !== result.txid32 || row.preparation.feeAtoms !== result.feeAtomic || row.plan.recipient.amount !== result.amountAtomic
+      || BigInt(row.plan.recipient.amount) + BigInt(row.plan.maxFee) !== 30000000000000n || BigInt(row.preparation.feeAtoms) > BigInt(row.plan.maxFee)
+      || row.signed.attempts.length !== 1 || row.signed.attempts[0]?.state !== 'submitted'
+      || result.inputCount !== outputs.length || result.randomRequests.length < 2 || result.randomRequests.length > 3
+      || result.randomRequests.some(count => count !== 651) || result.submissionCount !== 1 || result.nativeParsed !== true || result.journalReadback !== true)
+      return qualificationRefuse('qualification_result');
+    await ledgerSession.database.onlyNamespace(ledgerSession.codec.namespace); ledgerSession.current();
+  } catch (error) { primaryCaught = true; primary = error; }
+  const cleanup: unknown[] = [];
+  if (q) q.active = false;
+  try { signal.removeEventListener('abort', aborted); } catch (error) { cleanup.push(error); }
+  try { await admission?.close(); } catch (error) { cleanup.push(error); }
+  try { await inventoryLock?.close(); } catch (error) { cleanup.push(error); }
+  try { await owner.lock(); } catch (error) { cleanup.push(error); }
+  if (wallet) qualificationWallets.delete(wallet);
+  if (primaryCaught || cleanup.length) {
+    if (cleanup.length) throw new AggregateError(primaryCaught ? [primary, ...cleanup] : cleanup, 'Synthetic WOW owner retirement failed.');
+    throw primary;
+  }
+  if (!result || signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
+  return Object.freeze({ schema: 1, kind: 'wow-ordinary-send-qualification', ...result,
+    ledgerReadback: true, resourcesRetired: true, financialActivation: false });
+}
+
 export function createWowOrdinaryLedgerQualification(password: string, signal: AbortSignal): Promise<WowLedgerQualificationResult> {
   return runQualification(password, signal, true);
 }
