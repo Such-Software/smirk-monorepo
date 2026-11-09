@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { readFundingPublicInput, STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from './controlled-browser-funding-addon.mjs';
 import { retainedFundingProfileIdentity, observedFundingBrowserExecutable, withRetainedFundingBrowser, fundingExtensionRequestAllowed } from './controlled-browser-funding-browser.mjs';
 import { sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
-import { fundingRuntimeSnapshot } from './controlled-browser-funding-runtime.mjs';
+import { fundingRuntimeSnapshot, assertFundingRuntimeArguments } from './controlled-browser-funding-runtime.mjs';
 import { lockedFundingStorageInspectionAdmission } from './controlled-browser-funding-inspection-selection.mjs';
 export { lockedFundingStorageInspectionAdmission } from './controlled-browser-funding-inspection-selection.mjs';
 export const INSPECTION_SOURCE_INPUTS=Object.freeze([
@@ -87,6 +87,7 @@ async function source(base,inputs){
  return head;
 }
 export async function runFundingStorageInspection(args){
+ assertFundingRuntimeArguments(); // Cheap guard before operational filesystem/profile observation.
  need(args.length===6&&['--plan','--inspect'].includes(args[0])&&args[1]==='--review'&&args[3]==='--expect-review'&&args[5]==='--locked-storage-readback-v1','funding_inspection_explicit_arguments');
  need(absolute(args[2])&&/^[0-9a-f]{64}$/.test(args[4])&&/[1-9a-f]/.test(args[4]),'funding_inspection_exact_public_review');
  need(process.platform==='linux'&&homedir()==='/home/jw'&&!process.env.BW_SESSION&&!process.env.SUCH_FLEET_OPERATOR_CONTEXT,'funding_inspection_linux_outside_credentials');

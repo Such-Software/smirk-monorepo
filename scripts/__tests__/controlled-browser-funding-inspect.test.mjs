@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, lstat, readdir, rename, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fundingArtifactInventory, installFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
 import { STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from '../../packages/e2e/scripts/controlled-browser-funding-addon.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
@@ -56,4 +58,14 @@ test('extension page routing binds protocol and exact host despite Node opaque o
  assert.equal(new URL('chrome-extension://'+id+'/page.html').origin,'null');
  assert.equal(fundingExtensionRequestAllowed('chrome-extension://'+id+'/page.html',id),true);
  for(const url of['https://'+id+'/page.html','chrome-extension://'+'b'.repeat(32)+'/page.html','file:///private/page.html','data:text/html,public','invalid'])assert.equal(fundingExtensionRequestAllowed(url,id),false);
+});
+
+
+test('inspection entry refuses preload and environment overrides before review or profile observation',async()=>{
+ const entry=new URL('../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs',import.meta.url).pathname;
+ const args=['--inspect','--review','/nonexistent-public-review-before-profile','--expect-review','a'.repeat(64),'--locked-storage-readback-v1'];
+ for(const fixture of[{flags:['--import','data:text/javascript,void 0'],env:{},cause:'funding_runtime_node_arguments'},{flags:[],env:{NODE_OPTIONS:'--no-warnings'},cause:'funding_runtime_environment_override'},{flags:[],env:{NODE_PATH:'/nonexistent-public-dependencies'},cause:'funding_runtime_environment_override'}]){
+  let caught;try{await promisify(execFile)(process.execPath,[...fixture.flags,entry,...args],{timeout:5000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',...fixture.env}});}catch(error){caught=error;}
+  assert.ok(caught);assert.equal(caught.code,1);const result=JSON.parse(caught.stderr);assert.equal(result.cause,fixture.cause);assert.equal(result.financialAuthority,false);assert.equal(caught.stdout,'');
+ }
 });
