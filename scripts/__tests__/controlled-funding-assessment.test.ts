@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createHash,randomBytes } from 'node:crypto';
+import { PassThrough } from 'node:stream';
+import { assessExistingFundingInputs,assessmentCanonical,boundedFundingAssessmentRequest,AssessmentRefusal } from '../lib/controlled-funding-assessment';
+import { createInputAssessmentGuard } from '../lib/controlled-funding-network';
+import { readFundingMnemonicFrame,readonlyFundingAssessmentAdmission,validateAssessmentReview } from '../controlled-browser-stock-funding-owner.mjs';
+const hash=(value: unknown)=>createHash('sha256').update(assessmentCanonical(value)).digest('hex');
+function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
+ const fingerprint='1'.repeat(64),privateView=randomBytes(32).toString('hex'),privateSpend=randomBytes(32).toString('hex'),publicKeys=[{asset:'btc',public_key:'2'.repeat(66)}];let erased=false,heights=0;
+ const material={fingerprint,publicKeys,ltcAddress:'PublicLtcSource',wowAddress:'PublicWowSource',publicNostr:'3'.repeat(64),viewKey:privateView,spendKey:privateSpend,loginHeader:()=> 'Nostr synthetic-private-header',erase(){erased=true;}};
+ const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[]};
+ const ltcRows=[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1}];
+ const calls:string[]=[];
+ const request=async(route:string,body?:any)=>{calls.push(route);switch(route){
+  case '/auth/check-restore':return {exists:!options.failAuth,keys_valid:true,wow_start_height:1};
+  case '/auth/nostr':return {is_new:false,user:{id:'public-user',nostr_pubkey:material.publicNostr},access_token:'synthetic-private-session'};
+  case '/wallet/heights':return {ltc:200,wow:options.tipChanged&&heights++?201:200};
+  case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:1000000};
+  case '/wallet/utxo/utxos':return {asset:'ltc',address:material.ltcAddress,utxos:options.duplicate?[...ltcRows,...ltcRows]:ltcRows};
+  case '/wallet/lws/balance':assert.equal(body.view_key,privateView);return {asset:'wow',total_received:'1000000',locked_balance:'0',pending_balance:'0',start_height:1,scanned_height:200,blockchain_height:200,spent_outputs:[]};
+  case '/wallet/lws/unspent_outs':return {asset:'wow',outputs:[output],per_byte_fee:1,fee_mask:1,fork_version:16};
+  case '/wallet/lws/history':return {asset:'wow',transactions:[{hash:output.tx_hash,height:1,mempool:false,...(options.unlockedUnknown?{}:{unlock_time:0})}]};
+  default:throw Error('Unexpected readonly endpoint');
+ }};
+ const scope={walletFingerprint:fingerprint,publicKeysSha256:hash(publicKeys),reviewSha256:'7'.repeat(64),sourceSha256:'8'.repeat(64),backendReceiptSha256:'9'.repeat(64),targets:{ltc:'1000',wow:'1000'}};
+ return{scope,material,calls,privateView,privateSpend,erased:()=>erased,ltcRows,output,effects:{request,derive:()=>material,keyImage:()=> 'a'.repeat(64),assertCurrent(){}}};
+}
+test('readonly effects produce a public assessment consumed by the existing exact-input guard',async()=>{
+ const f=model(),result=await assessExistingFundingInputs('inert fictional derivation input',f.scope,f.effects);
+ assert.equal(result.fundingAuthority,false);assert.equal(result.walletFingerprint,f.scope.walletFingerprint);assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');
+ const serialized=assessmentCanonical(result);for(const value of[f.privateView,f.privateSpend,'synthetic-private-session','synthetic-private-header'])assert.ok(!serialized.includes(value));
+ const guard=createInputAssessmentGuard(result,{policy:{walletFingerprint:f.scope.walletFingerprint,operations:[{asset:'ltc',sourceAddress:'PublicLtcSource',amountAtomic:'1000'},{asset:'wow',sourceAddress:'PublicWowSource',amountAtomic:'1000'}]},reviewedAt:Date.now(),validUntil:Date.now()+60000,backendAdmission:{receiptSha256:f.scope.backendReceiptSha256}});
+ assert.deepEqual(guard.filter('/wallet/utxo/utxos',{asset:'ltc',address:'PublicLtcSource',utxos:f.ltcRows}),{asset:'ltc',address:'PublicLtcSource',utxos:f.ltcRows});
+ assert.deepEqual(guard.filter('/wallet/lws/unspent_outs',{asset:'wow',outputs:[f.output],per_byte_fee:1,fee_mask:1,fork_version:16}).outputs,[f.output]);
+ assert.ok(f.calls.every(path=>!/(register|restore-scan|random_outs|submit|broadcast)/.test(path)));assert.ok(f.calls.includes('/auth/nostr'));
+});
+test('unknown wallet auth, maturity, unlock metadata, duplicate inputs or changing tips refuse and drop material',async()=>{
+ for(const options of[{failAuth:true},{immature:true},{unlockedUnknown:true},{duplicate:true},{tipChanged:true}]){const f=model(options);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
+ const f=model();await assert.rejects(assessExistingFundingInputs('inert fictional input',{...f.scope,walletFingerprint:'b'.repeat(64)},f.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_original_wallet_binding');assert.equal(f.calls.length,0);assert.equal(f.erased(),true);
+});
+test('the real bounded request wrapper refuses economic and registration paths before fetch',async()=>{
+ let calls=0;const transport=boundedFundingAssessmentRequest(async()=>{calls++;throw Error('must remain uncalled');},performance.now()+10000,new AbortController().signal);
+ for(const route of['/wallet/lws/submit_tx','/wallet/utxo/broadcast','/wallet/lws/register','/wallet/lws/random_outs'])await assert.rejects(transport(route as any,{}));assert.equal(calls,0);
+});
+test('private mnemonic framing is one bounded EOF-terminated frame with cancellation cleanup',async()=>{
+ const stream=new PassThrough(),controller=new AbortController(),payload=randomBytes(32),header=Buffer.alloc(4);header.writeUInt32BE(payload.length);const before=Buffer.from(payload),task=readFundingMnemonicFrame(stream,controller.signal);stream.end(Buffer.concat([header,payload]));const frame=await task;assert.deepEqual(frame,before);frame.fill(0);payload.fill(0);before.fill(0);
+ for(const bytes of[Buffer.alloc(3),Buffer.from([255,255,255,255]),Buffer.concat([header,Buffer.alloc(33)])]){const source=new PassThrough(),next=readFundingMnemonicFrame(source,new AbortController().signal);source.end(bytes);await assert.rejects(next);}
+ const pending=new PassThrough(),cancel=new AbortController(),wait=readFundingMnemonicFrame(pending,cancel.signal);cancel.abort();await assert.rejects(wait);assert.equal(pending.destroyed,true);
+});
+test('assessment selection is closed and a different public review cannot borrow its activation',()=>{
+ assert.equal(readonlyFundingAssessmentAdmission,null);
+ const now=Date.now(),review={schema:1,kind:'controlled-stock-funding-readonly-assessment-review',purpose:'mac-alice-funding-readonly-assessment',wallet:'alice',fundingAuthority:false,reviewedAt:now,validUntil:now+60000,maxRunMs:60000,codeSha256:'1'.repeat(64),walletFingerprint:'2'.repeat(64),publicKeysSha256:'3'.repeat(64),backendReceiptSha256:'4'.repeat(64),targets:{ltc:'1000',wow:'1000'},out:process.env.HOME+'/Build/public-assessment',walletDirectory:'/public/wallet',backendReceiptPath:'/public/backend.json',runtime:{schema:1}};
+ const selection=Object.freeze({schema:1,reviewSha256:'5'.repeat(64),codeSha256:review.codeSha256,activationEvidenceSha256:'6'.repeat(64)});
+ assert.equal(validateAssessmentReview(review,'5'.repeat(64),selection),review);assert.throws(()=>validateAssessmentReview(review,'7'.repeat(64),selection));assert.throws(()=>validateAssessmentReview({...review,validUntil:now-1},'5'.repeat(64),selection));
+});
+
+test('two owned processes join one opaque private frame and native key-image assessment without disclosure',async t=>{
+ const {spawn}=await import('node:child_process'),{mkdtemp,writeFile,rm,realpath}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os');
+ const {generateMnemonicPhrase}=await import('../../packages/core/src/hd'),{deriveMaterial}=await import('../observe-demo-balances');
+ const wallet=process.env.SMIRK_FUNDING_SYNTHETIC_WALLET;
+ if(!wallet){t.skip('Exact admitted native wallet path is required for this separate synthetic integration proof.');return;}
+ const root=await realpath(await mkdtemp(join(tmpdir(),'funding-two-process-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ let mnemonic=generateMnemonicPhrase();const material=deriveMaterial(mnemonic),privateView=material.viewKey,privateSpend=material.spendKey;
+ const scope={walletFingerprint:material.fingerprint,publicKeysSha256:hash(material.publicKeys),publicNostr:material.publicNostr,reviewSha256:'7'.repeat(64),sourceSha256:'8'.repeat(64),backendReceiptSha256:'9'.repeat(64),targets:{ltc:'1000',wow:'1000'}};material.erase();material.viewKey='';material.spendKey='';
+ const scopePath=join(root,'public-scope.json');await writeFile(scopePath,JSON.stringify(scope),{mode:0o600});
+ const entry=new URL('./fixtures/controlled-funding-assessment-child.mjs',import.meta.url).pathname;
+ const child=spawn(process.execPath,[entry,scopePath,wallet],{detached:true,stdio:['pipe','pipe','pipe'],env:{PATH:'/usr/bin:/bin'}});
+ let stdout='',stderr='',sent=false,overflow=false;const timeout=setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{}},15000);
+ child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');child.stdout.on('data',chunk=>{stdout+=chunk;if(stdout.length>2*1024*1024){overflow=true;child.stdout.destroy();}if(!sent&&stdout.includes('\n')){const ready=JSON.parse(stdout.slice(0,stdout.indexOf('\n')));assert.equal(ready.purpose,'mac-alice-funding-readonly-assessment');const bytes=Buffer.from(mnemonic),frame=Buffer.alloc(4+bytes.length);frame.writeUInt32BE(bytes.length);bytes.copy(frame,4);bytes.fill(0);sent=true;child.stdin.end(frame,()=>frame.fill(0));}});child.stderr.on('data',chunk=>{stderr+=chunk;if(stderr.length>4096){overflow=true;child.stderr.destroy();}});
+ const status=await new Promise<{code:number|null;signal:NodeJS.Signals|null}>((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});clearTimeout(timeout);
+ assert.equal(status.code,0);assert.equal(status.signal,null);assert.equal(overflow,false);assert.equal(sent,true);assert.ok(!stdout.includes(mnemonic)&&!stderr.includes(mnemonic)&&!stdout.includes(privateView)&&!stdout.includes(privateSpend));mnemonic='';
+ const result=JSON.parse(stdout.trim().split('\n').at(-1)!);assert.equal(result.ok,true);assert.equal(result.nativeKeyImage,true);assert.equal(result.financialAuthority,false);assert.equal(result.liveBackend,false);assert.equal(result.assessment.walletFingerprint,scope.walletFingerprint);assert.equal(stderr,'');
+ let groupAbsent=false;try{process.kill(-child.pid!,0);}catch(error){groupAbsent=(error as NodeJS.ErrnoException).code==='ESRCH';}assert.equal(groupAbsent,true);
+});
