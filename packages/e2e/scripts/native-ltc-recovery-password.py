@@ -295,7 +295,7 @@ def deliver(fd, password, owner):
 
 def read_in_session(owner, row, record, fd, *, stock=False):
     if stock:
-        current_owner, current_row, current_record = stock_local_binding()
+        current_owner, current_row, current_record = stock_local_binding(record['selection']['remoteReviewSha256'])
         need(owner is current_owner and row == current_row and record == current_record, 'stock_read_binding')
     fifo_identity(fd)  # Refuse stdout, files, and foreign pipes before touching the CLI profile.
     os.set_inheritable(fd, False)  # Only this reader may write the channel, never a CLI exec.
@@ -331,7 +331,7 @@ def read_in_session(owner, row, record, fd, *, stock=False):
             progress('source-revalidation')
             owner.require_same_cli(cli)
             if stock:
-                current_owner, current_row, current_record = stock_local_binding()
+                current_owner, current_row, current_record = stock_local_binding(record['selection']['remoteReviewSha256'])
                 need(owner is current_owner and row == current_row and record == current_record, 'stock_read_binding')
             else:
                 current_network, current_pins = source_selection()
@@ -369,16 +369,33 @@ STOCK_FILES = {
 _STOCK_OWNER = None
 
 
-def stock_selection():
+def stock_selections():
     value = decode(read_owned(STOCK_SELECTION, 16384))
+    rows = value if type(value) is list else [value]
+    need(0 < len(rows) <= 4, 'stock_source_closed')
     keys = {'schema', 'purpose', 'remoteReviewSha256', 'walletFingerprint', 'nodeSha256',
             'pythonSha256', 'readerSha256', 'consumerSha256', 'extensionId', 'profileIdentitySha256'}
-    need(type(value) is dict and set(value) == keys and type(value['schema']) is int
-         and value['schema'] == 1 and value['purpose'] == STOCK_PURPOSE, 'stock_source_closed')
-    need(type(value['extensionId']) is str and re.fullmatch('[a-p]{32}', value['extensionId'])
-         and all(type(value[k]) is str and HEX32.fullmatch(value[k]) and value[k] != '0' * 64
-                 for k in keys - {'schema', 'purpose', 'extensionId'}), 'stock_source_selection')
-    return value
+    seen = set()
+    for row in rows:
+        need(type(row) is dict and set(row) == keys and type(row['schema']) is int
+             and row['schema'] == 1 and row['purpose'] == STOCK_PURPOSE, 'stock_source_closed')
+        need(type(row['extensionId']) is str and re.fullmatch('[a-p]{32}', row['extensionId'])
+             and all(type(row[k]) is str and HEX32.fullmatch(row[k]) and row[k] != '0' * 64
+                     for k in keys - {'schema', 'purpose', 'extensionId'}), 'stock_source_selection')
+        need(row['remoteReviewSha256'] not in seen, 'stock_source_duplicate_review')
+        seen.add(row['remoteReviewSha256'])
+    return rows
+
+
+def stock_selection(expected=None):
+    rows = stock_selections()
+    if expected is None:
+        need(len(rows) == 1, 'stock_explicit_review_required')
+        return rows[0]
+    need(type(expected) is str and HEX32.fullmatch(expected), 'stock_review_reference')
+    matches = [row for row in rows if row['remoteReviewSha256'] == expected]
+    need(len(matches) == 1, 'stock_review_not_selected')
+    return matches[0]
 
 
 def stock_image(path, limit):
@@ -455,8 +472,8 @@ def stock_owner():
     return _STOCK_OWNER
 
 
-def stock_local_binding():
-    selection = stock_selection()  # NULL refuses before platform, profile or CLI access.
+def stock_local_binding(expected=None):
+    selection = stock_selection(expected)  # NULL refuses before platform, profile or CLI access.
     pins = stock_source_pins(selection)
     owner = stock_owner()
     owner.require_no_core_dumps()
@@ -517,7 +534,7 @@ def _stock_bound_fifo(controller, preflight_path, channel_path, record):
 
 
 def stock_main(argv):
-    stock_selection()
+    stock_selections()
     parser = argparse.ArgumentParser(description='Fixed original Alice browser password read.')
     parser.add_argument('--stock-read', action='store_true', required=True)
     parser.add_argument('--preflight-file', type=Path, required=True)
@@ -527,8 +544,12 @@ def stock_main(argv):
     need(type(args.preflight_sha256) is str and HEX32.fullmatch(args.preflight_sha256), 'stock_preflight_reference')
     raw = read_owned(args.preflight_file, private=True)
     need(digest(raw) == args.preflight_sha256, 'stock_preflight_changed')
-    owner, row, record = stock_local_binding()
-    need(decode(raw) == record, 'stock_preflight_changed')
+    retained = decode(raw)
+    need(type(retained) is dict and type(retained.get('selection')) is dict, 'stock_preflight_changed')
+    expected = retained['selection'].get('remoteReviewSha256')
+    need(type(expected) is str and HEX32.fullmatch(expected), 'stock_preflight_review')
+    owner, row, record = stock_local_binding(expected)
+    need(retained == record, 'stock_preflight_changed')
     fd = stock_channel(args.preflight_file, args.password_fifo, record)
     try: read_in_session(owner, row, record, fd, stock=True)
     finally: os.close(fd)

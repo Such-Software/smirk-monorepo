@@ -125,16 +125,33 @@ def read_source(path, limit):
         os.close(fd)
 
 
-def selected_reader():
-    # Read only the source selector before loading any owner or inspecting a profile.
-    raw=read_source(SELECTION_PATH,16384)
-    choice=decode(raw)
-    need(type(choice)is dict and choice.get('purpose')==PURPOSE,'source_closed')
-    source=read_source(READER,128*1024);need( hashlib.sha256(source).hexdigest()==choice.get('readerSha256'),'reader_source')
+def selected_choices():
+    # NULL and malformed sets refuse before importing any owner or inspecting a profile.
+    value=decode(read_source(SELECTION_PATH,16384))
+    rows=value if type(value)is list else [value]
+    need(0<len(rows)<=4,'source_closed')
+    seen=set()
+    for choice in rows:
+        need(type(choice)is dict and choice.get('purpose')==PURPOSE
+             and all(type(choice.get(key))is str and re.fullmatch('[0-9a-f]{64}',choice[key])
+                     and choice[key]!='0'*64 for key in ('readerSha256','remoteReviewSha256')),'source_closed')
+        need(choice['remoteReviewSha256']not in seen,'source_duplicate_review')
+        seen.add(choice['remoteReviewSha256'])
+    return rows
+
+
+def selected_reader(expected=None):
+    rows=selected_choices()
+    if expected is None:
+        need(len(rows)==1,'explicit_review_required');choice=rows[0]
+    else:
+        matches=[row for row in rows if row['remoteReviewSha256']==expected]
+        need(len(matches)==1,'review_not_selected');choice=matches[0]
+    source=read_source(READER,128*1024);need(hashlib.sha256(source).hexdigest()==choice['readerSha256'],'reader_source')
     spec=importlib.util.spec_from_file_location('fixed_remote_password_reader',READER)
     reader=importlib.util.module_from_spec(spec);sys.modules[spec.name]=reader
     exec(compile(source,str(READER),'exec'),reader.__dict__)
-    need(reader.stock_selection()==choice,'reader_selection')
+    need(reader.stock_selection(expected)==choice,'reader_selection')
     return reader,choice
 
 def decode(raw):
@@ -368,7 +385,7 @@ def bind(reader,choice,path,expected):
     need(not os.environ.get('BW_SESSION') and not os.environ.get('NODE_OPTIONS') and not os.environ.get('NODE_PATH'),'outside_session_required')
     need(sys.platform.startswith('linux') and Path.home()==Path('/home/jw'),'linux_owner_required')
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    owner,row,record=reader.stock_local_binding()
+    owner,row,record=reader.stock_local_binding(expected)
     need(record['selection']==choice and record['purpose']==PURPOSE,'reader_purpose')
     review=review_binding(reader,choice,path,expected)
     need(review['reviewedAt']<=int(time.time()*1000)<review['validUntil'],'review_expired')
@@ -445,13 +462,14 @@ def result_matches(v,choice,record,review_sha,chromium_sha,operation_ids):
         need(not v['ok'],'browser_retirement_unknown');return
     if t=={'schema':1,'kind':'retained-funding-browser-not-started','browserAttempted':False,'terminal':True}:
         need(not v['ok'] and not v['reports'] and type(t['schema'])is int,'browser_not_started_scope');return
-    fields={'schema','kind','directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','signals','executableSha256','retirementErrors','terminal'}
+    fields={'schema','kind','directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','signals','executableSha256','retirementErrors','terminal','processGroup'}
     need(type(t)is dict and set(t)==fields and type(t['schema'])is int and t['schema']==1 and t['kind']=='retained-funding-browser-retirement'
+         and (t['processGroup'] is None or type(t['processGroup'])is int and 1<t['processGroup']<=2147483647)
          and t['executableSha256']==chromium_sha and type(t['retirementErrors'])is int and t['retirementErrors']>=0,'browser_retirement_shape')
     for key in ('directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','terminal'):need(type(t[key])is bool,'browser_retirement_shape')
     need(type(t['signals'])is list and len(t['signals'])<=3 and all(x in ('SIGINT','SIGTERM','SIGKILL')for x in t['signals']),'browser_retirement_shape')
     if v['ok']:need(all(t[k] for k in ('directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','terminal'))
-         and not t['retirementErrors'] and not t['signals'],'browser_retirement_unknown')
+         and t['processGroup'] is not None and not t['retirementErrors'] and not t['signals'],'browser_retirement_unknown')
 
 
 def public_write(fd,value,deadline):
@@ -572,7 +590,7 @@ def unlock_local(reader,choice,path,expected):
         need(process_identity(parent_pid,command('--run',path,expected))==launch['parent'] and process_identity(launch['node']['pid'],node_command(path,expected),NODE)==launch['node'],'local_parent_changed')
     def revalidate():
         check()
-        need(reader.stock_local_binding()[2]==record and review_binding(reader,choice,path,expected)==review,'local_source_changed')
+        need(reader.stock_local_binding(expected)[2]==record and review_binding(reader,choice,path,expected)==review,'local_source_changed')
     revalidate();control=approval=None;wrapper=None;terminal=None
     try:
         control=fifo(run/'operator-control.fifo',os.O_RDWR);approval=fifo(run/'operator-ack.fifo',os.O_RDWR)
@@ -623,7 +641,7 @@ def receive_local(reader,choice,record,review,path,expected,node,private_fd,run,
             frame.extend(raw);need(len(frame)<=1028,'password_frame_bound')
     def revalidate():
         current()
-        need(reader.stock_local_binding()[2]==record and review_binding(reader,choice,path,expected)==review,'delivery_source_changed')
+        need(reader.stock_local_binding(expected)[2]==record and review_binding(reader,choice,path,expected)==review,'delivery_source_changed')
     try:
         control=fifo(run/'operator-control.fifo',os.O_RDWR);approval=fifo(run/'operator-ack.fifo',os.O_RDWR)
         password=fifo(run/'password.fifo',os.O_RDONLY);keep=fifo(run/'password.fifo',os.O_WRONLY)
@@ -655,7 +673,7 @@ def receive_local(reader,choice,record,review,path,expected,node,private_fd,run,
         end=time.monotonic()+45
         while not gone(operator['pid']) or not group_absent(operator['group']):
             need(time.monotonic()<end,'local_owner_retirement_unknown');time.sleep(.05)
-        need(reader.stock_local_binding()[2]==record and review_binding(reader,choice,path,expected)==review,'post_delivery_source_changed')
+        need(reader.stock_local_binding(expected)[2]==record and review_binding(reader,choice,path,expected)==review,'post_delivery_source_changed')
         write_record(run/'password-handoff.json',{'schema':1,'reviewSha256':expected,'wrapperRetirement':terminal,'operatorRetired':True,'oneFrameDelivered':True,'passwordIncluded':False})
     except BaseException:
         try:
@@ -712,7 +730,7 @@ def execute(reader,choice,path,expected):
             need(not incoming.buffer,'bridge_parallel_reply');no_extra();public_write(node.process.stdin.fileno(),reply,deadline);sequence+=1
         code=node.wait(30);need(not node.buffers['out'] and not node.buffers['err'],'node_terminal_output');terminal=node.retire();node=None
         need(terminal['groupKnown'] and terminal['groupRetired'] and not terminal['forced'] and code==(0 if result['ok']else 1),'node_retirement_unknown')
-        need(reader.stock_local_binding()[2]==record and review_binding(reader,choice,path,expected)==review,'final_source_changed')
+        need(reader.stock_local_binding(expected)[2]==record and review_binding(reader,choice,path,expected)==review,'final_source_changed')
         write_record(run/'remote-parent-result.json',{'schema':1,'reviewSha256':expected,'result':result,'nodeRetirement':terminal,'financialAuthority':False})
         public_write(sys.stdout.fileno(),result,time.monotonic()+5)
     except BaseException as error:caught=error
@@ -728,12 +746,13 @@ def execute(reader,choice,path,expected):
 
 
 def main(argv=None):
-    reader,choice=selected_reader()  # NULL before platform, runtime, profile, gate or directory access.
+    selected_choices()  # NULL before arguments, platform, runtime, profile, gate or directory access.
     need(sys.argv[0]==str(Path(__file__).resolve()),'fixed_controller_path_required')
     parser=argparse.ArgumentParser(description=__doc__);mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--run',action='store_true');mode.add_argument('--unlock-local',action='store_true')
     parser.add_argument('--review',type=Path,required=True);parser.add_argument('--expect-review',required=True);args=parser.parse_args(argv)
     need(re.fullmatch('[0-9a-f]{64}',args.expect_review),'review_digest')
+    reader,choice=selected_reader(args.expect_review)
     with cancellation():
         if args.unlock_local:return local_session(lambda: unlock_local(reader,choice,args.review,args.expect_review))
         return execute(reader,choice,args.review,args.expect_review)

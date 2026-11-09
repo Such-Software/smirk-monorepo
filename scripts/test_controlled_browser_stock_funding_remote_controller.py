@@ -39,7 +39,7 @@ def result():
         'settlementVerified':False,'financialAuthority':False,'retirement':{'schema':1,
         'kind':'retained-funding-browser-retirement','directChildTerminal':True,'groupAbsent':True,
         'cdpDisconnected':True,'callbackTerminal':True,'originalProfileRetained':True,'normalExit':True,
-        'signals':[],'executableSha256':'d'*64,'retirementErrors':0,'terminal':True}}
+        'signals':[],'executableSha256':'d'*64,'retirementErrors':0,'terminal':True,'processGroup':4321}}
 
 class Guards(unittest.TestCase):
     def setUp(self):m.CANCELED=False
@@ -53,12 +53,67 @@ class Guards(unittest.TestCase):
         for value in (None,{}, {'purpose':'native-ltc-cancellation'}, {'schema':1,'purpose':r.STOCK_PURPOSE}):
             with patch.object(r,'read_owned',return_value=json.dumps(value).encode()):
                 with self.assertRaises(r.Refusal):r.stock_selection()
+    def selection_row(self, review=REVIEW):
+        return {'schema':1,'purpose':r.STOCK_PURPOSE,'remoteReviewSha256':review,
+                'walletFingerprint':'1'*64,'nodeSha256':'2'*64,'pythonSha256':'3'*64,
+                'readerSha256':m.digest(r.Path(r.__file__).read_bytes()),'consumerSha256':'5'*64,
+                'extensionId':'a'*32,'profileIdentitySha256':'6'*64}
+    def test_finite_selection_requires_exact_unique_review_and_validates_every_entry(self):
+        rows=[self.selection_row(digit*64) for digit in ('a','b','c','d')]
+        with patch.object(r,'read_owned',return_value=json.dumps(rows).encode()):
+            for row in rows:self.assertEqual(r.stock_selection(row['remoteReviewSha256']),row)
+            for missing in (None,'f'*64,'bad'):
+                with self.assertRaises(r.Refusal):r.stock_selection(missing)
+        with patch.object(r,'read_owned',return_value=json.dumps(rows[0]).encode()):
+            self.assertEqual(r.stock_selection(),rows[0])
+            self.assertEqual(r.stock_selection(rows[0]['remoteReviewSha256']),rows[0])
+            with self.assertRaises(r.Refusal):r.stock_selection(rows[1]['remoteReviewSha256'])
+        bads=[[],rows+[self.selection_row('e'*64)],[rows[0],rows[0]],
+              [rows[0],dict(rows[1],purpose='native-ltc-cancellation')],
+              [rows[0],dict(rows[1],walletFingerprint='bad')],
+              [rows[0],dict(rows[1],extra='grant')], [rows[0],None]]
+        for bad in bads:
+            with self.subTest(value=bad),patch.object(r,'read_owned',return_value=json.dumps(bad).encode()), \
+                    patch.object(r,'stock_source_pins',side_effect=AssertionError('source acquired')):
+                with self.assertRaises(r.Refusal):r.stock_local_binding(rows[0]['remoteReviewSha256'])
+    def test_actual_reader_loader_selects_review_without_owner_or_profile_access(self):
+        with tempfile.TemporaryDirectory()as directory:
+            root=Path(directory).resolve();reader=root/'packages/e2e/scripts/native-ltc-recovery-password.py'
+            reader.parent.mkdir(parents=True);reader.write_bytes(Path(r.__file__).read_bytes())
+            selection=root/'scripts/controlled-browser-stock-funding-password-selection.json'
+            selection.parent.mkdir();rows=[self.selection_row(digit*64)for digit in ('a','b','c')]
+            selection.write_text(json.dumps(rows))
+            with patch.object(m,'SELECTION_PATH',selection),patch.object(m,'READER',reader):
+                for row in rows:
+                    loaded,chosen=m.selected_reader(row['remoteReviewSha256'])
+                    self.assertEqual(chosen,row)
+                    self.assertIsNone(loaded._STOCK_OWNER)
+                    self.assertEqual(loaded.stock_selection(row['remoteReviewSha256']),row)
+                with patch.object(m.importlib.util,'spec_from_file_location',side_effect=AssertionError('reader loaded')):
+                    for missing in (None,'f'*64):
+                        with self.assertRaises(m.Refusal):m.selected_reader(missing)
+                    selection.write_text(json.dumps([rows[0],rows[0]]))
+                    with self.assertRaises(m.Refusal):m.selected_reader(rows[0]['remoteReviewSha256'])
+    def test_private_getter_rebinds_the_exact_retained_review_not_first_row(self):
+        rows=[self.selection_row('a'*64),self.selection_row('b'*64)]
+        retained={'selection':rows[1]};raw=json.dumps(retained).encode()
+        def read(path,*_args,**_kwargs):return json.dumps(rows).encode() if path==r.STOCK_SELECTION else raw
+        with patch.object(r,'read_owned',side_effect=read), \
+                patch.object(r,'stock_local_binding',return_value=(object(),{},retained))as binding, \
+                patch.object(r,'stock_channel',side_effect=r.Refusal('synthetic_channel_closed')):
+            with self.assertRaises(r.Refusal):r.stock_main(['--stock-read','--preflight-file','/tmp/public.json',
+                '--preflight-sha256',m.digest(raw),'--password-fifo','/tmp/public.fifo'])
+            binding.assert_called_once_with(rows[1]['remoteReviewSha256'])
+        with patch.object(r,'stock_local_binding',side_effect=r.Refusal('synthetic_currentness'))as binding:
+            with self.assertRaises(r.Refusal):r.read_in_session(object(),{},retained,1,stock=True)
+            binding.assert_called_once_with(rows[1]['remoteReviewSha256'])
+
     def test_stock_platform_refuses_before_source_and_profile(self):
         with patch.object(r.sys,'platform','darwin'),patch.object(r,'git',side_effect=AssertionError('source')):
             with self.assertRaises(r.Refusal):r.stock_source_pins({})
     def test_stock_wrong_channel_precedes_profile_and_cli(self):
         owner=types.SimpleNamespace(require_protected_profile=lambda:self.fail('profile'))
-        record={};row={}
+        record={'selection':{'remoteReviewSha256':REVIEW}};row={}
         with patch.object(r,'stock_local_binding',return_value=(owner,row,record)):
             with self.assertRaises(r.Refusal):r.read_in_session(owner,row,record,1,stock=True)
     def test_named_gate_actual_argument_is_fixed_commit_not_python(self):
@@ -146,6 +201,17 @@ class Guards(unittest.TestCase):
             value=result();value['retirement'][key]=False
             with self.subTest(key=key),self.assertRaises(m.Refusal):m.result_matches(value,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
 
+    def test_browser_process_group_is_typed_and_success_requires_owned_group(self):
+        for group in (None,True,False,0,1,-2,2.5,'4321',2147483648):
+            value=result();value['retirement']['processGroup']=group
+            with self.subTest(group=group),self.assertRaises(m.Refusal):
+                m.result_matches(value,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+        value=result();del value['retirement']['processGroup']
+        with self.assertRaises(m.Refusal):m.result_matches(value,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+        value=result();value.update(ok=False,cause='launch_refused',reports=[])
+        value['retirement'].update(processGroup=None,normalExit=False,terminal=False)
+        m.result_matches(value,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+
     def test_result_success_and_failure_are_bound_to_original_operation_order(self):
         for change in ({'cause':'some_failure'},{'reports':[]},
                 {'reports':[{'operationId':'foreign','status':'submitted_unconfirmed','txid':'e'*64}]},
@@ -181,7 +247,7 @@ spec=importlib.util.spec_from_file_location('actual_parent',PARENT)
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 record=RECORD_VALUE;choice=CHOICE_VALUE;review={'maxRunMs':1000,'chromiumSha256':'d'*64}
 class Reader:
- def stock_local_binding(self):return None,None,record
+ def stock_local_binding(self,expected=None):return None,None,record
 reader=Reader();path=Path(RUN_ROOT)/'review.json'
 m.bind=lambda *a:(None,None,record,review)
 m.phase_a=lambda *a:None
@@ -336,7 +402,7 @@ raise SystemExit(9)
                 messages=iter([{'schema':1,'phase':'operator-ready','reviewSha256':REVIEW,'operator':actor,'wrapper':wrapper},
                     {'schema':1,'phase':'reader-retired','reviewSha256':REVIEW,'operator':actor,'wrapper':wrapper,'terminal':terminal}])
                 node=types.SimpleNamespace(poll=lambda:None,process=types.SimpleNamespace(poll=lambda:None),buffers={'out':b'','err':b''})
-                reader=types.SimpleNamespace(stock_local_binding=lambda:(None,None,RECORD))
+                reader=types.SimpleNamespace(stock_local_binding=lambda expected=None:(None,None,RECORD))
                 rd,wr=os.pipe();public_rd,public_wr=os.pipe()
                 try:
                     with patch.object(m.Lines,'read',side_effect=lambda *a,**k:next(messages)), \
@@ -380,7 +446,7 @@ class RealPrivateHandoff(unittest.TestCase):
                 m.need(len(value)>=7,'synthetic_process_absent')
                 return {'pid':pid,'ppid':int(value[0]),'group':int(value[1]),'session':os.getsid(pid),
                         'startTicks':' '.join(value[2:]),'image':str(Path(sys.executable).resolve())}
-            reader=types.SimpleNamespace(read_owned=lambda p,*a,**k:p.read_bytes(),stock_local_binding=lambda:(None,None,RECORD),
+            reader=types.SimpleNamespace(read_owned=lambda p,*a,**k:p.read_bytes(),stock_local_binding=lambda expected=None:(None,None,RECORD),
                 STOCK_FLEET=root,progress_phase_valid=lambda p:p=='password-frame-written')
             original_child=m.Child
             wrapper_code="import os,struct,sys; assert sys.stdin.isatty(); assert sys.stdin.buffer.readline()==b'public-pty-input\\n'; v=b'synthetic-public-password';fd=os.open(sys.argv[1],os.O_WRONLY|os.O_NOFOLLOW);os.write(fd,struct.pack('>I',len(v))+v);os.close(fd);print('{\"schema\":1,\"state\":\"reader-progress\",\"phase\":\"password-frame-written\"}',flush=True)"
