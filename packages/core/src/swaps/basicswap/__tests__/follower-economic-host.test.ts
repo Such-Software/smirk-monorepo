@@ -93,7 +93,9 @@ async function model(kind: Action = 'dispatch-claim') {
   };
   const recovery: any = { original, host: childHost, native, signed: hash(3), busy: false };
   original.followerRecovery = recovery;
+  const issuedObjects=new WeakSet<object>();
   const dependencies = {
+    followerOriginVerifier:{issued(value:object){assert.ok(issuedObjects.has(value),'Only registered fixture issuance may reach cleanup work');}},
     owner(value: object) { const state = states.get(value); if (!state) throw new Error('foreign host'); return state; },
     followerTerms(state: object) { assert.equal(state, original); checkWallet(); return terms; },
     refused: () => new ProtocolStoreError('ConfirmedNotWritten', 1n, 'arguments', 'NotSubmitted'), ProtocolStoreError,
@@ -121,6 +123,7 @@ async function model(kind: Action = 'dispatch-claim') {
   const start = () => { const prepared = capture(); const p: Promise<string> = api.executeFollowerRecoveryAction(originalHost, prepared.reference); void p.catch(() => {}); return p; };
   return { api, original, child, recovery, native, terms, action, originalHost, childHost, wire, wireDigest, localId,
     start, capture, terminal, entered, parentTerminals, copies, actionAbort, walletAbort,
+    issued<T extends object>(value:T):T{issuedObjects.add(value);return value;},
     counts: () => ({ posts, reads }), requestSignal: () => requestSignal,
     final(work: () => void) { finalHook = work; }, childCallback(work: () => void) { childHook = work; },
     revokeChild() { live = false; }, advance() { wall = 31000; mono = 31000; },
@@ -214,22 +217,28 @@ test('issued wrapper cleanup preserves issue, late-return, locator and create fa
   assert.equal(freed, 0); assert.equal(used, 0);
   for (const phase of ['late', 'locator', 'create'] as const) {
     freed = 0; const issued = { free() { freed++; }, locator() { if (phase === 'locator') throw primary; return 'fixed'; }, async create() { throw primary; } };
-    await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => issued, async (value: typeof issued) => {
+    await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => f.issued(issued), async (value: typeof issued) => {
       if (phase === 'late') throw primary; value.locator(); return value.create();
     }), error => error === primary); assert.equal(freed, 1);
   }
-  await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => ({ free() { throw cleanup; } }), async () => { throw primary; }), (error: any) => {
+  await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => f.issued({ free() { throw cleanup; } }), async () => { throw primary; }), (error: any) => {
     assert.ok(error instanceof AggregateError); assert.deepEqual(error.errors, [primary, cleanup]); return true;
   });
 });
 
 test('successful issuance returns its exact native result and reports a free failure separately', async () => {
   const f = await model(); const created = {}, cleanup = new Error('CLEANUP'); let freed = 0;
-  assert.equal(await f.api.consumeFollowerRecoveryIssued(async () => ({ free() { freed++; } }), async () => created), created);
+  assert.equal(await f.api.consumeFollowerRecoveryIssued(async () => f.issued({ free() { freed++; } }), async () => created), created);
   assert.equal(freed, 1);
-  await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => ({ free() { throw cleanup; } }), async () => created), (error: any) => {
+  await assert.rejects(f.api.consumeFollowerRecoveryIssued(async () => f.issued({ free() { throw cleanup; } }), async () => created), (error: any) => {
     assert.ok(error instanceof AggregateError); assert.deepEqual(error.errors, [cleanup]); return true;
   });
+});
+
+test('foreign issuance never reaches use or a caller-provided native free method',async()=>{
+ const f=await model();let used=false,freed=false;
+ await assert.rejects(f.api.consumeFollowerRecoveryIssued(async()=>({free(){freed=true;}}),async()=>{used=true;}));
+ assert.equal(used,false);assert.equal(freed,false);
 });
 
 test('actual follower host derives a claim result only from its captured native owner without dispatch',async()=>{
