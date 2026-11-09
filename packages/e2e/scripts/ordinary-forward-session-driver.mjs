@@ -1,0 +1,146 @@
+/** Real rendered follower controls, without direct owner/native operation calls. */
+import assert from 'node:assert/strict';
+const consentIds=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
+const observations=new WeakMap();
+const delay=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+export function createOrdinarySessionDriver({state,relay,raw}){
+ const passwords=new WeakMap();
+ const view=page=>page.evaluate(()=>globalThis.followerFixture.sessionView());
+ async function settle(page,predicate,{seconds=120,allowNotice=false}={}){
+  const until=Date.now()+seconds*1000;
+  while(Date.now()<until){
+   const password=page.getByTestId('operation-password');
+   if(await password.isVisible()){
+    assert.ok(passwords.has(page),'Disposable wallet approval context missing');
+    await password.fill(passwords.get(page));await page.getByTestId('operation-password-confirm').click();
+   }else for(const id of consentIds){const button=page.getByTestId(id);if(await button.isVisible()&&await button.isEnabled()){await button.click();break;}}
+   const current=await view(page);
+   if(!allowNotice&&(current.closed||current.notice))throw Object.assign(Error('Actual public Session refused or closed'),{ordinaryUiCause:current.closed?'closed':['canceled','changed','expired','locked','unavailable','outcome-unknown'].includes(current.notice)?current.notice:'unknown'});
+   if(predicate(current))return current;
+   await delay(40);
+  }
+  throw Object.assign(Error('Bounded public Session/UI stage did not complete'),{ordinaryUiCause:'deadline'});
+ }
+ async function resume(page){
+  await settle(page,current=>!current.busy&&!current.taker?.busy);
+  const button=page.getByTestId('native-taker-resume');
+  if(await button.isVisible()&&await button.isEnabled()){
+   await button.click();await settle(page,current=>!current.busy&&!current.taker?.foregroundSuspended);
+  }
+ }
+ async function click(page,id,predicate){
+  await resume(page);const button=page.getByTestId(id).first();
+  await button.waitFor({state:'visible'});await button.click();return settle(page,current=>!current.busy&&!current.taker?.busy&&predicate(current));
+ }
+ async function listen(page,predicate){
+  await resume(page);const before=await view(page);if(predicate(before))return before;
+  const button=page.getByTestId('native-taker-listen');
+  if(await button.isVisible()&&await button.isEnabled())await button.click();
+  const found=await settle(page,current=>!current.busy&&!current.taker?.busy&&predicate(current));
+  const stop=page.getByTestId('native-taker-stop-listening');
+  if(await stop.isVisible()&&await stop.isEnabled()){await stop.click();await settle(page,current=>!current.busy&&!current.taker?.listening);}
+  return found;
+ }
+ const phase=value=>current=>current.taker?.phase===value;
+ const events=()=>state().events;
+ const actualEvent=(offset=1)=>Array.from(Buffer.from(events().at(-offset),'utf8'));
+ async function fileView(page){return raw(page,'fileView')}
+ return Object.freeze({
+  async perform(page,name,args){
+   if(name==='initializeRole'){
+    assert.equal(args[0]?.role,'follower');passwords.set(page,args[0].password);
+    const result=await raw(page,name,...args);const current=await view(page);
+    assert.equal(current.takerAvailability,'available');assert.equal(current.taker,null);
+    observations.set(page,{ui:true,discovery:false,productGeneratedClaim:false});return result;
+   }
+   if(name==='followerConnect'){
+    await page.getByTestId('native-taker-fee').fill('0.01');
+    assert.equal(await page.getByTestId('native-taker-relays').inputValue(),relay);
+    await page.getByTestId('native-taker-scan').click();await settle(page,current=>current.offers.length===1);
+    const stop=page.getByRole('button',{name:'Stop scan',exact:true});if(await stop.isEnabled())await stop.click();
+    await settle(page,current=>!current.busy&&current.offers.length===1);
+    await click(page,'native-taker-select',current=>Boolean(current.taker));
+    await click(page,'native-taker-prepare-connect',phase('connect-prepared'));
+    const before=events().length;await click(page,'native-taker-publish-connect',phase('awaiting-ack'));
+    assert.equal(events().length,before+1);observations.get(page).discovery=true;return actualEvent();
+   }
+   if(name==='followerBid'){
+    await listen(page,current=>current.taker?.acks.length===1);
+    await click(page,'native-taker-accept-ack',phase('ack-accepted'));
+    await click(page,'native-taker-prepare-bid',phase('bid-prepared'));
+    const before=events().length;await click(page,'native-taker-publish-bid',phase('awaiting-accept'));
+    assert.equal(events().length,before+5);return events().slice(-5).map(text=>Array.from(Buffer.from(text,'utf8')));
+   }
+   if(name==='followerMsg3'){
+    await listen(page,current=>current.taker?.accepts.some(row=>row.state==='complete-unverified'));
+    await click(page,'native-taker-verify-accept',current=>current.taker?.accepts.some(row=>row.state==='verified'));
+    await click(page,'native-taker-prepare-msg3',phase('msg3-prepared'));
+    const before=events().length;await click(page,'native-taker-publish-msg3',phase('awaiting-msg4'));
+    assert.equal(events().length,before+1);return actualEvent();
+   }
+   if(name==='followerRetain'){
+    await listen(page,current=>current.taker?.messages.some(row=>row.stage==='lock'));
+    await click(page,'native-taker-retain-lock',phase('lock-retained'));return {retained:true};
+   }
+   if(name==='followerRecovery'){await click(page,'native-taker-prepare-recovery',phase('recovery-ready'));return {prepared:true};}
+   if(name==='prepareFile'){await click(page,'native-taker-prepare-file',current=>current.taker?.backupFile.phase==='save');return fileView(page);}
+   if(name==='finishFileInteraction'){await settle(page,current=>!current.busy&&['reopen','verify'].includes(current.taker?.backupFile.phase));return {finished:true};}
+   if(name==='fileView')return fileView(page);
+   if(name==='verifyFile'){await click(page,'native-taker-verify-file',current=>current.taker?.backupFile.phase==='verified');return fileView(page);}
+   if(name==='prepareDeposit'){
+    const current=await click(page,'native-taker-prepare-deposit',phase('deposit-signed'));
+    return {phase:'Signed',operation32:current.taker.signedDeposit.operation32};
+   }
+   if(name==='broadcastDeposit'){
+    const current=await click(page,'native-taker-broadcast-deposit',current=>['deposit-submitted','deposit-unknown'].includes(current.taker?.phase));
+    return {state:current.taker.phase==='deposit-submitted'?'submitted':'unknown'};
+   }
+   if(name==='followerObserveDeposit'){
+    const current=await click(page,'native-taker-observe-deposit',phase('deposit-observed'));return {metadata:current.taker.economic.metadata};
+   }
+   if(name==='followerClaim'){
+    await listen(page,current=>current.taker?.messages.some(row=>row.stage==='claim'));
+    const prepared=await click(page,'native-taker-prepare-claim',phase('claim-ready'));
+    const dispatched=await click(page,'native-taker-dispatch-claim',phase('claim-submitted'));
+    assert.equal(dispatched.taker.economic.effect.kind,'claim');observations.get(page).productGeneratedClaim=true;
+    return {prepared:prepared.taker.economic.metadata,dispatched:{effect:dispatched.taker.economic.effect}};
+   }
+   if(name==='rejectRepeatClaim'||name==='rejectRepeatBroadcast'){
+    const id=name==='rejectRepeatClaim'?'native-taker-dispatch-claim':'native-taker-broadcast-deposit',button=page.getByTestId(id);
+    assert.ok(!await button.count()||!await button.isEnabled(),'Consumed action is still exposed');return {refused:true,scope:'rendered-UI'};
+   }
+   if(name==='observeClaimCredit'){
+    const before=state().ltcReads;
+    const current=await click(page,'native-taker-observe-claim-credit',current=>Boolean(current.taker?.claimCredit));
+    assert.ok(state().ltcReads>before,'Claim credit did not read the selected source');
+    const value=current.taker.claimCredit;assert.ok(['unknown','waiting','verified'].includes(value.state));
+    const facts={state:value.state,phase:current.taker.phase,completed:current.taker.phase==='completed',transaction32:value.transaction32??null,receivedAtoms:value.receivedAtoms??null,feeAtoms:value.feeAtoms??null,confirmations:value.confirmations??null,minimumConfirmations:value.minimumConfirmations??null,chainworkVerified:value.chainworkVerified??false,financialAuthority:value.financialAuthority??false};
+    assert.equal(facts.completed,value.state==='verified');return facts;
+   }
+   if(name==='uiFacts')return {...observations.get(page),productInstrumentation:false,counterpartyInstrumentation:true,syntheticChain:true,twoOrdinaryProductRolesQualified:false};
+   if(['ledgerFacts','sessionView','retireRole','closeRole'].includes(name))return raw(page,name,...args);
+   throw Error('Unadmitted public Session/UI operation');
+  }
+ });
+}
+
+/** Public UI checks against deliberately synthetic selected-source observations. */
+export async function exerciseOrdinaryClaimCredit(perform,page,state,installClaimSource){
+ const initialPosts=state.claimPosts, stages=[];
+ const observe=async(expected)=>{const value=await perform(page,'observeClaimCredit');assert.equal(value.state,expected);assert.equal(value.completed,expected==='verified');assert.equal(state.claimPosts,initialPosts,'Read-only credit check broadcast another claim');stages.push(value);return value;};
+ await observe('waiting');
+ state.claimSourceMode='unavailable';try{await observe('unknown');}finally{state.claimSourceMode='normal';}
+ await installClaimSource();
+ const verified=await observe('verified');assert.equal(verified.minimumConfirmations,6);assert.ok(verified.confirmations>=6);assert.ok(BigInt(verified.receivedAtoms)>0n&&BigInt(verified.feeAtoms)>0n);
+ assert.equal(verified.chainworkVerified,false);assert.equal(verified.financialAuthority,false);
+ state.claimSourceMode='reported-anchor-change';try{await observe('unknown');}finally{state.claimSourceMode='normal';}
+ const restored=await observe('verified');assert.equal(restored.transaction32,verified.transaction32);
+ return {stages,syntheticSource:true,reportedAnchorChangeDowngraded:true,liveReorgQualified:false,claimPostsUnchanged:true};
+}
+
+/** Fixed stage and cause vocabulary only. Raw errors and public payloads stay inside the page. */
+export function ordinaryUiFailure(error,stage){
+ const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
+ const cause=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'ordinaryUiCause')?.value:undefined;
+ return {uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
+}

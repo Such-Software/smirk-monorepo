@@ -379,6 +379,35 @@ packaged wallet behavior or standalone recovery after losing the wallet profile.
 Required CI runs the source guards and fixture type checks; a completed browser
 run requires its separate artifact-bound result.
 
+### Ordinary forward follower Session and UI
+
+`basicswap-ordinary-follower-session.mjs` uses the same fixed CLI as the follower
+funding runner. Its artifact association remains closed in
+`ordinary-forward-session-profile.mjs` until the coherent producer's exact
+product, fixture and wallet receipts are reviewed. It accepts no runtime pin,
+selector or browser override.
+
+The follower mounts the actual `NativeSwapSession`, route and panel. The driver
+scans the selected relay, selects the real offer and uses rendered controls for
+consent, protocol messages, encrypted recovery-file save/reopen/verification,
+WOW deposit signing and LTC claim submission. The admitted product glue is
+unchanged before its normal production seal; the new follower fixture installs
+no native, wallet or storage-write hooks. Read-only ledger facts bind the actual
+WOW POST to its retained signing and submission intent.
+
+The counterparty deliberately retains the instrumented synthetic maker and its
+authenticated evidence fixture. Credit checks exercise waiting, unavailable,
+verified and a synthetic reported-anchor change that removes completion, then
+restore valid evidence without another claim POST. These are synthetic selected
+source observations. They do not qualify live chainwork or a live reorganization,
+two ordinary product roles, packaged clients, production activation or release
+video. Reports retain those boundaries and each source projection explicitly.
+
+Offline guards run with `node --test packages/e2e/scripts/ordinary-forward-session.test.mjs`.
+After the workspace libraries are built, typecheck the fixture with
+`npx tsc -p packages/e2e/tsconfig.ordinary-follower.json`. The artifact-bound Linux
+Chromium execution remains a separate result from those source checks.
+
 ### Required before native swaps are enabled
 
 The following release scenarios are planned and are not implemented by the
