@@ -6,13 +6,14 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { CONTINUATION_BID_DIAGNOSTIC, continuationJobMs } from './basicswap-continuation-peer-worker.mjs';
 import { validatePublicPeerJob, validatePublicPeerFrames, PUBLIC_PEER_LIMITS as PEER } from './basicswap-owned-peer-worker.mjs';
 import ts from 'typescript';
-import { boundedContinuationDiagnostic, recoveryFailureProjection, continuationScenarios, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, stockPacket, legacyOwnerConfigurationExternal, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
+import { boundedContinuationDiagnostic, recoveryFailureProjection, continuationScenarios, ownerCaseDeadline, ownerFailureProjection, ownerExecutionPlan, preserveOwnerRetirement, admit, allowedRequest, artifacts, bundle, stockPacket, boundedOwnerRefusal, createOwnerPhaseTracker, installOwnerPhaseSink } from './basicswap-protocol-owner.mjs';
 import { bounded, withProfile } from './basicswap-protocol-storage.mjs';
 
 const canary = 'PRIVATE_CANARY';
@@ -245,40 +246,50 @@ test('acknowledged phase survives an unresolved browser evaluation without anoth
 });
 
 
-test('legacy real bundle keeps unused product configuration external and preserves the distinct fixture route', async () => {
-  const controller = fileURLToPath(new URL('../../extension/src/popup/protocol-owner.tsx', import.meta.url));
-  const configuration = '@smirk/internal/native-swap-product-config'; let fixtureResolutions = 0;
-  const result = await build({ stdin: { contents: `export const ordinary = 'legacy';
-    export const loadUnsupportedConfiguration = () => import(${JSON.stringify(configuration)});
-    export const fixtureRoute = async () => (await import('@smirk/internal/protocol-owner-wasm')).routingCanary;`,
-    sourcefile: controller, resolveDir: fileURLToPath(new URL('../../extension/src/popup/', import.meta.url)), loader: 'ts' },
-    bundle: true, write: false, format: 'esm', platform: 'browser', metafile: true, logLevel: 'silent',
-    plugins: [{ name: 'legacy-exact-configuration-boundary', setup(builder) {
-      builder.onResolve({ filter: /^@smirk\/internal\/native-swap-product-config$/ }, legacyOwnerConfigurationExternal);
-      // This inert namespace marker proves routing only, never native behavior or authority.
-      builder.onResolve({ filter: /^@smirk\/internal\/protocol-owner-wasm$/ }, () => { fixtureResolutions++; return { path: 'fixture-route', namespace: 'routing-unit' }; });
-      builder.onLoad({ filter: /.*/, namespace: 'routing-unit' }, () => ({ contents: "export const routingCanary = 'native-fixture-route';", loader: 'js' }));
-    } }] });
-  const output = Object.values(result.metafile.outputs)[0];
-  assert.ok(output.imports.some(value => value.path === configuration && value.kind === 'dynamic-import' && value.external));
-  assert.ok(!output.imports.some(value => value.path === '@smirk/internal/protocol-owner-wasm'));
-  assert.equal(fixtureResolutions, 1);
-  const api = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
-  assert.equal(api.ordinary, 'legacy'); assert.equal(await api.fixtureRoute(), 'native-fixture-route');
-  await assert.rejects(api.loadUnsupportedConfiguration());
+test('legacy bundle closes configuration from both actual owner importers and retains its explicit fixture route', async () => {
+  const root=fileURLToPath(new URL('../../../',import.meta.url));
+  for(const name of ['protocol-owner.tsx','native-reverse-historical-source.ts']){
+    const importer=join(root,'packages/extension/src/popup',name);let fixtureResolutions=0;
+    const result=await nativeWalletBundle(root,{stdin:{contents:`export const configuration=()=>import('@smirk/internal/native-swap-product-config');
+      export const fixture=async()=>(await import('@smirk/internal/protocol-owner-wasm')).routingCanary;
+      export {ORDINARY_LEADER_BUILD_SURFACE as surface} from '@smirk/internal/native-ordinary-leader-platform';`,sourcefile:importer,resolveDir:root,loader:'ts'},
+      bundle:true,write:false,format:'esm',platform:'browser',metafile:true,logLevel:'silent',
+      plugins:[{name:'admitted-legacy-fixture-route',setup(builder){
+        builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>{fixtureResolutions++;return {path:'fixture',namespace:'legacy-routing'};});
+        builder.onLoad({filter:/.*/,namespace:'legacy-routing'},()=>({contents:"export const routingCanary='native-fixture-route';",loader:'js'}));
+      }}]});
+    assert.equal(fixtureResolutions,1);
+    const inputs=Object.keys(result.metafile.inputs);
+    assert.ok(inputs.some(p=>p.endsWith(':native-product-disabled')));
+    assert.ok(inputs.some(p=>p.endsWith('/native-ordinary-leader-platform.ts')));
+    assert.ok(Object.values(result.metafile.outputs).every(o=>o.imports.every(i=>!i.path.startsWith('@smirk/internal/'))));
+    const api=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+    const config=await api.configuration();assert.deepEqual(config.configuration,{enabled:false});await assert.rejects(config.loadProduct());
+    assert.equal(api.surface,'browser');assert.equal(await api.fixture(),'native-fixture-route');
+  }
 });
-
-test('legacy configuration boundary refuses static, foreign and near-match imports rather than supplying a configuration', async () => {
-  const controller = fileURLToPath(new URL('../../extension/src/popup/protocol-owner.tsx', import.meta.url));
-  const configuration = '@smirk/internal/native-swap-product-config';
-  for (const [sourcefile, contents] of [
-    [controller, `export { configuration } from ${JSON.stringify(configuration)};`],
-    [join(tmpdir(), 'foreign-owner.ts'), `export const read = () => import(${JSON.stringify(configuration)});`],
-    [controller, `export const read = () => import(${JSON.stringify(configuration + '/extra')});`],
-  ]) await assert.rejects(build({ stdin: { contents, sourcefile, loader: 'ts', resolveDir: tmpdir() }, bundle: true, write: false, format: 'esm', logLevel: 'silent',
-    plugins: [{ name: 'legacy-exact-configuration-boundary', setup(builder) {
-      builder.onResolve({ filter: /^@smirk\/internal\/native-swap-product-config$/ }, legacyOwnerConfigurationExternal);
-    } }] }));
+test('actual legacy owner builder closes its full current source graph with inert artifact bindings',async()=>{
+ await directory(async pkg=>{
+  const leb=n=>{const bytes=[];do{let part=n&127;n>>>=7;if(n)part|=128;bytes.push(part);}while(n);return bytes;};
+  const section=(id,body)=>[id,...leb(body.length),...body];
+  const wasm=names=>new Uint8Array([0,97,115,109,1,0,0,0,...section(1,[1,96,0,0]),...section(3,[1,0]),
+    ...section(7,[...leb(names.length),...names.flatMap(name=>[...leb(name.length),...Buffer.from(name),0,0])]),...section(10,[1,2,0,11])]);
+  await writeFile(join(pkg,'swap_core.js'),"export default async function initialize() {};");
+  await writeFile(join(pkg,'swap_core_bg.wasm'),wasm(['platformownedjournal_new','platformownedjournal_initialize','platformownedjournal_observe','platformownedjournal_close','protocol_owner_hkdf_fixture','protocol_owner_transfer_checks']));
+  await writeFile(join(pkg,'smirk_wasm.js'),"export const wasm_bindgen = () => {};");
+  await writeFile(join(pkg,'smirk_wasm_bg.wasm'),wasm(['grin_derive_extended_key','grin_slatepack_address']));
+  // Empty functions prove only bundling and source identity, never native behavior.
+  const result=await bundle(pkg,pkg,await artifacts(pkg,pkg));
+  for(const suffix of ['/popup/protocol-owner.tsx','/popup/native-reverse-historical-source.ts','/popup/native-ordinary-leader-platform.ts','/core/src/swaps/basicswap/protocol-bridge-host.ts'])
+    assert.ok(result.inputs.some(row=>row.path.endsWith(suffix)),suffix);
+  assert.ok(result.inputs.every(row=>!row.path.includes('/core/dist/')));
+  assert.ok(result.script.length>0);
+ });
+});
+test('legacy closed builder refuses unknown private and reverse-owner imports without an explicit admitted binding',async()=>{
+ const root=fileURLToPath(new URL('../../../',import.meta.url));
+ for(const name of ['@smirk/internal/native-swap-product-config/extra','@smirk/internal/unreviewed-fixture-module','@smirk/internal/protocol-reverse-owner'])
+  await assert.rejects(nativeWalletBundle(root,{stdin:{contents:`import ${JSON.stringify(name)};`,resolveDir:root,loader:'js'},bundle:true,write:false,format:'esm',platform:'browser',logLevel:'silent'}));
 });
 
 
@@ -353,7 +364,7 @@ async function privatePeerSource(){
  const sourcePath=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url));
  let source=await readFile(sourcePath,'utf8');
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
- for(const name of ['./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-runner-diagnostics.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
+ for(const name of ['./basicswap-native-maker-session.mjs','./basicswap-browser-builders.mjs','./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-runner-diagnostics.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
  await writeFile(path,source+'\nexport {admitOwnerChild as __childOptions,ownerChildInvocations as __childInvocations,withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations,continuationPeerMetadata as __peerMetadata};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}

@@ -10,6 +10,8 @@ import { open, lstat } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
+import { nativeMakerPrivateBindings } from './basicswap-native-maker-session.mjs';
 import ts from 'typescript';
 import { chromium, firefox } from '@playwright/test';
 import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
@@ -301,14 +303,6 @@ export function admitOwnerExports(names,options) {
   if(options.leaderPreparation){for(const name of leader)if(!names.has(name))throw new Error('Leader preparation fixture exports absent.');}
   else if([...names].some(name=>name.includes('owned_leader_')||name.includes('prepareLeaderOnce')||name.includes('observeLeaderPreparation')))throw new Error('Existing artifact exposes leader preparation.');
 }
-/** Legacy lanes have no product-admission configuration and never qualify backup readiness. */
-export function legacyOwnerConfigurationExternal(args) {
-  const path = '@smirk/internal/native-swap-product-config';
-  if (args.path !== path || args.kind !== 'dynamic-import'
-    || resolve(args.importer) !== join(root, 'packages/extension/src/popup/protocol-owner.tsx'))
-    throw new Error('Legacy owner configuration requires its fixed dynamic controller import.');
-  return { path, external: true };
-}
 export async function bundle(pkg, walletPkg, admitted, options={}) {
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
@@ -317,12 +311,11 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
-  const result=await build({absWorkingDir:root,stdin:{contents:source,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+  const result=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:source,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
     jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
     alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
       '@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':controller},
-    plugins:[{name:'admitted-owner-and-wallet',setup(builder){
-      builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},legacyOwnerConfigurationExternal);
+    plugins:[nativeMakerPrivateBindings(root),{name:'admitted-owner-and-wallet',setup(builder){
       if(activation)builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{if(resolve(args.path)!==ledger)throw new Error('Unexpected ledger fixture input.');return {contents:activation.source,loader:'ts'};});
       builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
       builder.onResolve({filter:/smirk_wasm\.js$/},args=>{
@@ -332,6 +325,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
       builder.onLoad({filter:/^(owner|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:walletPkg}));
     }}]});
   assert.deepEqual((await artifacts(pkg,walletPkg)).manifest,admitted.manifest,'Owner artifacts changed during bundle.');
+  if(Object.values(result.metafile.outputs).some(output=>output.imports.some(entry=>entry.path.startsWith('@smirk/internal/'))))throw new Error('Legacy owner bundle retains an unresolved private import.');
   const inputs=[];
   for(const path of Object.keys(result.metafile.inputs)) {
     if(path.startsWith('admitted:')||path.startsWith('<'))continue;
