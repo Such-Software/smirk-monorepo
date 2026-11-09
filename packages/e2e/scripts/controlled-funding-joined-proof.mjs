@@ -27,7 +27,7 @@ const need=(ok,cause)=>{if(!ok)throw Error(cause);};
 async function publicFile(path,value){const raw=canonical(value);JSON.parse(raw);await writeFile(path,raw+'\n',{flag:'wx',mode:0o600});}
 function frame(value){const bytes=Buffer.from(value),raw=Buffer.alloc(bytes.length+4);raw.writeUInt32BE(bytes.length);bytes.copy(raw,4);bytes.fill(0);return raw;}
 function astFunction(text,name){const ast=ts.createSourceFile(name+'.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(fn?.body);return{ast,fn};}
-const urls=['scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/controlled-browser-stock-funding-ssh.mjs','packages/e2e/fixtures/controlled-browser-stock-funding.ts','packages/e2e/fixtures/controlled-browser-funding.ts','scripts/lib/controlled-browser-funding-selection.ts','scripts/controlled-browser-stock-funding-financial.mjs','scripts/controlled-browser-stock-funding-owner.mjs','scripts/lib/controlled-funding-owner-bindings.ts','scripts/basicswap-funding-outbox.ts','packages/e2e/fixtures/basicswap-mainnet-budget.mjs','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/controlled-browser-funding-inspect.mjs','packages/e2e/scripts/controlled-browser-funding-addon.mjs','packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/controlled-funding-joined-proof.mjs','packages/e2e/scripts/controlled-funding-joined-proxy.py'];
+const urls=['scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-ssh.mjs','packages/e2e/fixtures/controlled-browser-stock-funding.ts','packages/e2e/fixtures/controlled-browser-funding.ts','scripts/lib/controlled-browser-funding-selection.ts','scripts/controlled-browser-stock-funding-financial.mjs','scripts/controlled-browser-stock-funding-owner.mjs','scripts/lib/controlled-funding-owner-bindings.ts','scripts/basicswap-funding-outbox.ts','packages/e2e/fixtures/basicswap-mainnet-budget.mjs','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/controlled-browser-funding-inspect.mjs','packages/e2e/scripts/controlled-browser-funding-addon.mjs','packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/controlled-funding-joined-proof.mjs','packages/e2e/scripts/controlled-funding-joined-proxy.py'];
 async function sourceHashes(){return Object.fromEntries(await Promise.all(urls.map(async name=>[name,hash(await readFile(join(ROOT,name)))])))}
 async function graphHashes(metafiles){const names=[...new Set(metafiles.flatMap(meta=>Object.keys(meta.inputs)).filter(name=>!name.includes(':')&&!name.startsWith('<')).map(name=>resolve(ROOT,name)))].sort();assert.ok(names.every(name=>name.startsWith(ROOT+'/')));return Object.fromEntries(await Promise.all(names.map(async name=>[name,hash(await readFile(name))])));}
 
@@ -114,7 +114,7 @@ async function main(wallet,out){
  const reviewPath=join(out,'remote-review.json');await publicFile(reviewPath,remoteReview);const reviewHash=hash(await readFile(reviewPath));
  const config={out,sourceHashes:sourceBefore,original:{profile:profilePath,extension,ownerDirectory:owner,extensionId},binding,review:remoteReview,reviewPath,reviewHash,source:{sourceCommit,codeSha256:hash(canonical(sourceBefore))},runtime:{schema:1,explicitSyntheticAdmission:true},profile,publicRaw,assessmentRaw,operationIds:[review.operationId]};
  const configPath=join(out,'public-config.json');await publicFile(configPath,config);
- const parentSource=execFileSync('/usr/bin/git',['-C',ROOT,'show','920046e9:scripts/controlled-browser-stock-funding-remote-controller.py']);await writeFile(join(out,'reviewed-parent.py'),parentSource,{flag:'wx',mode:0o600});
+ const parentSource=await readFile(join(ROOT,'scripts/controlled-browser-stock-funding-remote-controller.py'));assert.equal(hash(parentSource),sourceBefore['scripts/controlled-browser-stock-funding-remote-controller.py']);await writeFile(join(out,'reviewed-parent.py'),parentSource,{flag:'wx',mode:0o600});
  const proxyPath=join(ROOT,'packages/e2e/scripts/controlled-funding-joined-proxy.py');
  const sshPath=join(ROOT,'scripts/controlled-browser-stock-funding-ssh.mjs');let ssh=await readFile(sshPath,'utf8');const token='joined'+randomUUID().replaceAll('-','');let child;
  globalThis[token]=value=>{child=value;};
@@ -139,12 +139,12 @@ async function main(wallet,out){
   dispatcher=financial.fixedRemoteDispatcher(outbox,policyHash,[review.operationId],()=>remote.assertCurrent(),decodeFundingBridgeRequest);
   const privateFrame=frame(password);child.stdio[3].end(privateFrame,()=>privateFrame.fill(0));password='';
   for(;;){const value=await remote.next(until);if(value.kind==='controlled-stock-funding-remote-result'){remoteResult=value;break;}const reply=await dispatcher.dispatch(value.request);await remote.reply(value.id,reply);}
-  sshRetirement=await remote.retire();assert.ok(financial.knownRemoteRetirement(remoteResult,image.sha256));assert.ok(sshRetirement.terminal&&sshRetirement.exitCode===0&&!sshRetirement.signals.length);assert.equal(remoteResult.ok,true,remoteResult.cause);
+  sshRetirement=await remote.retire();assert.ok(financial.knownRemoteRetirement(remoteResult,image.sha256));assert.ok(sshRetirement.protocolClean===true&&sshRetirement.terminal&&sshRetirement.exitCode===0&&!sshRetirement.signals.length);assert.equal(remoteResult.ok,true,remoteResult.cause);
   dispatcher.retired();financial.assertOutboxReports(outbox.inspect(),policyHash,remoteResult.reports,[review.operationId]);assert.equal(budget.snapshot().cumulativeReserved.WOW,'100001000000');assert.equal(budget.snapshot().cumulativeReserved.LTC,'110');
   await publicFile(join(out,'outbox-public-result.json'),outbox.inspect());
  }finally{
   mnemonic='';password='';dispatcher?.revoke();if(!sshRetirement)sshRetirement=await remote.retire();
-  if(memoryRetired&&financial.knownRemoteRetirement(remoteResult,image.sha256)&&sshRetirement.terminal&&!sshRetirement.signals.length){outbox?.close();budget?.close();}
+  if(memoryRetired&&financial.knownRemoteRetirement(remoteResult,image.sha256)&&sshRetirement.protocolClean===true&&sshRetirement.terminal&&!sshRetirement.signals.length){outbox?.close();budget?.close();}
   if(feeder&&feeder.exitCode===null){feeder.stdin.destroy();feeder.kill('SIGTERM');await feederDone;}
   delete globalThis[token];
  }
