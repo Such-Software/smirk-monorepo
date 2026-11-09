@@ -1,4 +1,4 @@
-/** Fixed local Mac owner. The only implemented operation is readonly input assessment. */
+/** Fixed local Mac owner. Readonly assessment and separately closed funding composition. */
 import { createHash } from 'node:crypto';
 import { constants, fstatSync } from 'node:fs';
 import { lstat,mkdir,open,readFile,realpath } from 'node:fs/promises';
@@ -27,10 +27,11 @@ export function fundingOwnerFailureCause(error){
  return 'assessment_owner_preflight_unknown';
 }
 const git=args=>execFileSync('/usr/bin/git',['-C',ROOT,...args],{env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_GRAFT_FILE:'/dev/null'},timeout:10000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']});
-export async function fundingAssessmentSource(){
+export async function fundingAssessmentSource(scope=SOURCE){
  need(!git(['status','--porcelain','--untracked-files=all']).toString().trim()&&git(['remote','get-url','such-gitea']).toString().trim()==='ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git','assessment_canonical_clean_source');
  const head=git(['rev-parse','HEAD']).toString().trim(),flags=git(['ls-files','-v','-z']).toString().split('\0').filter(Boolean);need(flags.every(row=>row.startsWith('H ')),'assessment_hidden_index_flags');
- const names=git(['ls-files','-z','--',...SOURCE]).toString().split('\0').filter(Boolean).sort(),inputs={};need(names.length>0&&names.length<=4096,'assessment_source_bound');
+ const names=git(['ls-files','-z','--',...scope]).toString().split('\0').filter(Boolean).sort(),inputs={};need(names.length>0&&names.length<=4096,'assessment_source_bound');
+ for(const expected of scope){const entry=await lstat(join(ROOT,expected));need(!entry.isSymbolicLink()&&(entry.isFile()?names.includes(expected):entry.isDirectory()&&names.some(name=>name.startsWith(expected+'/'))),'assessment_source_closure_missing');}
  for(const name of names){need(!/[\r\n]/.test(name),'assessment_source_name');const bytes=await readFundingPublicInput(join(ROOT,name),4*1024*1024);need(hash(bytes)===hash(git(['show',head+':'+name])),'assessment_source_bytes_changed');inputs[name]=hash(bytes);}
  const selector='scripts/lib/controlled-funding-assessment-selection.mjs';need(hash(await readFundingPublicInput(join(ROOT,selector),65536))===hash(git(['show',head+':'+selector])),'assessment_selector_bytes_changed');
  return{sourceCommit:head,codeSha256:hash(canonical(inputs))};
@@ -93,4 +94,19 @@ export async function runReadonlyFundingOwner(args){
  const result={schema:1,kind:'controlled-stock-funding-owner-result',mode:'readonly-assessment',purpose:PURPOSE,sourceCommit:source.sourceCommit,reviewSha256:args[4],ok:cause==='none',cause,resultPath,resultSha256,fundingAuthority:false,privateInputDropped:true,privateProcessExitRequired:true};
  await newPublicFile(join(review.out,'owner-result.json'),Buffer.from(canonical(result)+'\n'));process.stdout.write(JSON.stringify(result)+'\n');return result;
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runReadonlyFundingOwner(process.argv.slice(2)).then(result=>{if(result?.mode==='check')console.log(JSON.stringify(result));if(result?.ok===false)process.exitCode=1;},error=>{console.error(JSON.stringify({ok:false,cause:fundingOwnerFailureCause(error),fundingAuthority:false}));process.exitCode=1;});
+/** Inert source and public artifact helpers shared by the closed financial composition. */
+export const fundingOwnerPublicSupport = Object.freeze({ROOT,JS,WASM,BACKEND,need,hash,canonical,digest,absolute,git,newPublicFile});
+export async function runFundingOwner(args){
+ if(['--fund','--check-funding'].includes(args[0])){
+  const {runFinancialFundingOwner}=await import('./controlled-browser-stock-funding-financial.mjs');
+  return runFinancialFundingOwner(args);
+ }
+ return runReadonlyFundingOwner(args);
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runFundingOwner(process.argv.slice(2)).then(result=>{
+ if(result?.mode==='check')console.log(JSON.stringify(result));if(result?.ok===false)process.exitCode=1;
+},async error=>{
+ const financial=['--fund','--check-funding'].includes(process.argv[2]);
+ const cause=financial?(await import('./controlled-browser-stock-funding-financial.mjs')).financialOwnerFailureCause(error):fundingOwnerFailureCause(error);
+ console.error(JSON.stringify({ok:false,cause,...(financial?{financialAuthority:false}:{fundingAuthority:false})}));process.exitCode=1;
+});
