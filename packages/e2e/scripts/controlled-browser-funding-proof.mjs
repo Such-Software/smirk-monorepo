@@ -87,6 +87,8 @@ async function main() {
  const pending = first.page.evaluate(review => globalThis.controlledFundingFixture.operate(review), review);
  await first.page.getByTestId('operation-password').fill(password); await first.page.getByTestId('operation-password-confirm').click();
  const result = await bounded(pending, 60000); assert.equal(result.ok, true); assert.equal(result.sharedAssessmentAndWirePermit, true); assert.equal(result.posts, 1); assert.match(result.txid, /^[0-9a-f]{64}$/);
+ assert.ok(result.vector&&result.vector.transaction32===result.txid&&/^(?:[0-9a-f]{2})+$/.test(result.vector.wireHex)&&result.vector.keyImages32.every(value=>/^[0-9a-f]{64}$/.test(value)));
+ await writeFile(join(out,'public-wow-native-vector.json'),JSON.stringify({schema:1,kind:'fictional-native-wow-wire',...result.vector,financialAuthority:false})+'\n',{flag:'wx',mode:0o600});
  const retained = outbox.inspect(); assert.equal(retained.operations[0].reportedOutcome, 'submitted'); assert.equal(retained.operations[0].txid, result.txid);
  phase = 'first-owner-retirement'; await first.page.evaluate(() => globalThis.controlledFundingFixture.lock()); await close();
  // Reopen while no browser remains, preserving the actual original campaign.

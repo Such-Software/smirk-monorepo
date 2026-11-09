@@ -150,6 +150,7 @@ export interface WalletLwsMethods {
     asset: 'xmr' | 'wow',
     address: string,
     viewKey: string,
+    boundedRead?: BoundedReadOptions,
   ): Promise<
     ApiResponse<{
       asset: string;
@@ -439,7 +440,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       return { ...response, data: { success: true, status: 'OK' } };
     },
 
-    async getLwsHistory(asset, address, viewKey) {
+    async getLwsHistory(asset, address, viewKey, boundedRead) {
       // Field-name normalization across dialects. Namespaced smirk-backend-core's
       // TxDto serializes the tx id as `hash` and the mempool flag as `mempool`;
       // the legacy flat backend used `txid` / `is_pending`. Map both to txid /
@@ -470,6 +471,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
         scanned_height?: number;
         blockchain_height?: number;
       }>('/wallet/lws/history', {
+        ...boundedTransport(boundedRead),
         method: 'POST',
         body: JSON.stringify({ asset, address, view_key: viewKey }),
       });

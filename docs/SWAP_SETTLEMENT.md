@@ -202,6 +202,21 @@ reservation acknowledgements, current owned-input evidence, production storage
 qualification and complete recovery remain separate requirements. The synthetic
 case establishes neither mainnet input ownership nor consensus inclusion.
 
+The closed ordinary recovery path lists authenticated wallet rows and requires an
+explicit gesture before releasing an unsigned reservation, continuing exact
+preparation or signing, broadcasting a cached signed wire, or checking a prior
+submission. A preparation interrupted before the durable signing phase may be
+released only for an ordinary wallet row. A submitted or conflicting wire must
+match locally parsed transaction and block membership data from the selected
+backend. Each later admission checks that source again; missing evidence or a
+changed chain view remains unknown. This does not verify network chainwork or
+independently validate a conflicting transaction's ring signature. Controlled
+unsigned rows still require their original owner. The ledger retains at most 256
+operations and has no qualified compaction path; once full it refuses new payments
+without discarding saved history. Production storage qualification and actual
+crash-reopen testing remain required before enabling ordinary WOW ledger
+installation or the ordinary producer.
+
 ### Chain-view trust
 
 Native settlement relies on the selected backend's honest chain view. The wallet

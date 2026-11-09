@@ -58,3 +58,12 @@ test('unknown controlled WOW outcome retains intent and skips a send receipt', a
   assert.equal(result.ok, false);
   assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'controlled-broadcast', 'close']);
 });
+test('a full WOW ledger reports the history limit and preserves review of saved payments', async () => {
+  const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
+  const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  class Refusal extends Error { constructor(readonly cause:string){super(cause);} }
+  const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal);
+  const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
+  assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
+});

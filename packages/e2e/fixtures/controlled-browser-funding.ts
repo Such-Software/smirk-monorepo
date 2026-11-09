@@ -19,7 +19,7 @@ import type { ControlledSendReview } from '../../core/src/payments/send-broadcas
 const BASE = 'https://api.smirk.cash/api/v1';
 let syntheticFetch: typeof fetch, fictional: ReturnType<typeof fictionalInputs>;
 const digest = (value: unknown) => bytesToHex(sha256(new TextEncoder().encode(fundingBridgeCanonical(value))));
-let wallet: UnlockedWallet | undefined, posts = 0, queries = 0, storageMode: string | undefined;
+let wallet: UnlockedWallet | undefined, posts = 0, queries = 0, storageMode: string | undefined, fictionalWire: string | undefined;
 function need(value: unknown): asserts value { if (!value) throw Error('Fundless browser funding proof refused.'); }
 function fictionalInputs(owned: UnlockedWallet) {
  // Reuse the self-consistent nonchain output/ring construction from the
@@ -68,7 +68,7 @@ async function bootstrap(input: { password: string; create: boolean; expectedWal
   else {
    need(path === '/wallet/lws/submit_tx' && posts === 0 && typeof body.tx_hex === 'string');
    const parsed = JSON.parse(monero.parseTx(body.tx_hex)); need(parsed.success === true && parsed.data.inputs === 1 && parsed.data.outputs === 2 && parsed.data.version === 2);
-   posts++; value = { ok: true };
+   fictionalWire=body.tx_hex;posts++; value = { ok: true };
   }
   const result = new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } });
   Object.defineProperty(result, 'url', { value: input }); return result;
@@ -92,7 +92,13 @@ async function operate(review: ControlledSendReview) {
  let result; try { result = await send(owned, { fromAssetId: 'wow', amountAtomic: 100000000000n, toAddress: owned.addresses.wow, feeRateSatPerVb: 1.1, sweep: false },
   new Set(), { mode: 'durable-required', review, sink: transport.wrapSink(browserFundingSink(binding)) });
  } finally { controller.abort(); transport.close(); globalThis.fetch = priorFetch; }
+ let vector: {wireHex:string;transaction32:string;keyImages32:string[]}|null=null;
+ if(result.ok&&fictionalWire){
+  const image=JSON.parse(monero.deriveOutputKeyImage(bytesToHex(owned.keys.wow.privateViewKey),bytesToHex(owned.keys.wow.privateSpendKey),output.tx_pub_key,output.index,output.public_key,0,0));
+  need(image.success===true&&typeof image.data==='string'&&/^[0-9a-f]{64}$/.test(image.data));
+  vector={wireHex:fictionalWire,transaction32:result.txid,keyImages32:[image.data]};
+ }
  return { ok: result.ok, txid: result.ok ? result.txid : null, feeAtoms: result.ok ? result.feeAtomic?.toString() : null,
-  posts, queries, storageMode, sharedAssessmentAndWirePermit: true, syntheticChain: true, financialActivation: false };
+  posts, queries, storageMode, vector, sharedAssessmentAndWirePermit: true, syntheticChain: true, financialActivation: false };
 }
 Object.assign(globalThis, { controlledFundingFixture: Object.freeze({ bootstrap, operate, async lock() { await walletKeystore.lock(); wallet = undefined; api.setAccessToken(null); } }) });

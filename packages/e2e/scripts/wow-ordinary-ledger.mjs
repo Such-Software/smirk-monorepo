@@ -84,7 +84,7 @@ export function admitWowOrdinaryLedger(args, env = process.env) {
 }
 const BOUNDARIES = new Set(['write','readback','prepare','validate-preparation','sign','validate-signed','returned-prepare','returned-validate-preparation','returned-sign','returned-validate-signed']);
 const CASES = new Set(['conflict','released','reserved','preparing','prepare-returned','prepared','sign-returned','signed-readback','primary','subaddress']);
-const PHASES = new Set(['Reserved','ReleasedBeforePreparation','PreparingStarted','Prepared','SigningStarted','Signed']);
+const PHASES = new Set(['Reserved','ReleasedBeforePreparation','ReleasedBeforeSigning','PreparingStarted','Prepared','SigningStarted','Signed']);
 export function assertWowOrdinaryLedgerResult(input, phase) {
   if (input && typeof input === 'object' && Object.getOwnPropertyDescriptor(input, 'ok')?.value === false) {
     const denied = closed(input, ['ok','refusal']), refusal = closed(denied.refusal, ['cause']);

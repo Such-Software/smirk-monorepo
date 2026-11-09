@@ -1076,7 +1076,9 @@ export async function send(
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
   } catch (error) {
-    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
+    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
+      ? 'Saved WOW payment history has reached its limit. New WOW payments are unavailable; unfinished saved payments can still be reviewed.'
+      : error instanceof WowLedgerRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
     if (fields.fromAssetId !== 'ltc') throw error;
     return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : 'LTC spend refused: wallet_or_storage_unavailable' };
   } finally { await lease?.close(); }
