@@ -68,7 +68,7 @@ jobs:
         with:
           toolchain: '1.97.1'
           targets: wasm32-unknown-unknown
-      - name: Build and qualify the fixed recovery product
+      - name: Build and qualify the fixed settlement product
         env:
           CC_wasm32_unknown_unknown: clang
         run: |
@@ -83,7 +83,7 @@ jobs:
           wasm-bindgen --target web --out-dir "$RUNNER_TEMP/native-release-prior" \
             "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/swap_core.wasm"
           node --import tsx packages/extension/scripts/build-native-swap-product.ts \
-            --profile follower-recovery --out "$RUNNER_TEMP/native-release-producer" \
+            --profile reverse-settlement --out "$RUNNER_TEMP/native-release-producer" \
             --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
             --target-dir "$CARGO_TARGET_DIR" --prior-product "$RUNNER_TEMP/native-release-prior/swap_core_bg.wasm"
       - name: Seal the portable native bundle
