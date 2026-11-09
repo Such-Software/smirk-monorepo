@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {finalizeEvent,generateSecretKey} from 'nostr-tools';
 import {WebSocket} from 'ws';
 import {createRequire} from 'node:module';
 import {projectReversePresentationRuntime,projectReverseHistoricalRuntime} from './basicswap-native-reverse-wallet.mjs';
-import {allowedOrdinaryReverseRequest,blockedOrdinaryReverseCategory,isEconomicPost,installOrdinaryReverseRelay} from './basicswap-ordinary-reverse-session.mjs';
+import {allowedOrdinaryReverseRequest,blockedOrdinaryReverseCategory,isEconomicPost,installOrdinaryReverseRelay,syntheticUnknownLtcEvidence} from './basicswap-ordinary-reverse-session.mjs';
 import {createOrdinaryReverseSessionDriver,ordinaryReverseUiFailure} from './ordinary-reverse-session-driver.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url),read=path=>readFile(new URL(path,root),'utf8');
 test('UI presentation projection is confined to the fixed browser identity and preserves historical storage custody',async()=>{
@@ -26,6 +27,15 @@ test('loopback UI permits only fixed paths and counts economic POSTs for refusal
  for(const path of ['/api/v1/wallet/utxo/broadcast','/api/v1/wallet/lws/submit_tx']){assert.equal(isEconomicPost('POST',path),true);assert.equal(isEconomicPost('GET',path),false);}
  assert.equal(isEconomicPost('POST','/api/v1/wallet/lws/wow_watch'),false);
  assert.equal(blockedOrdinaryReverseCategory('blob:'+origin+'/1234','GET',origin),'same-origin-blob');assert.equal(blockedOrdinaryReverseCategory(origin+'/unexpected?private=value','GET',origin),'same-origin-get');assert.equal(blockedOrdinaryReverseCategory('https://example.invalid/path?private=value','GET',origin),'external');assert.equal(blockedOrdinaryReverseCategory('not a URL','GET',origin),'invalid');
+ assert.equal(blockedOrdinaryReverseCategory(origin+'/api/v1/wallet/utxo/ltc_evidence','POST',origin),'ltc-evidence');assert.equal(blockedOrdinaryReverseCategory(origin+'/api/v1/wallet/utxo/ltc_evidence?private=value','POST',origin),'same-origin-post');assert.equal(blockedOrdinaryReverseCategory(origin+'/api/v1/wallet/lws/wow_evidence','POST',origin),'wow-evidence');
+ assert.equal(allowedOrdinaryReverseRequest(origin+'/api/v1/wallet/utxo/ltc_evidence',origin,'POST'),true);assert.equal(allowedOrdinaryReverseRequest(origin+'/api/v1/wallet/utxo/ltc_evidence',origin,'GET'),false);assert.equal(allowedOrdinaryReverseRequest(origin+'/api/v1/wallet/utxo/ltc_evidence?x=1',origin,'POST'),false);
+});
+test('synthetic LTC preflight preserves unknown transactions and validates exact retained anchors',()=>{
+ const h=n=>n.toString(16).padStart(2,'0').repeat(32),request={lock_txid:h(1),refund_txid:h(2),claim_txid:h(3),lock_script_pubkey:'0020'+h(4),refund_script_pubkey:'0020'+h(5)},response=syntheticUnknownLtcEvidence(request);
+ assert.equal(response.lock,null);assert.equal(response.refund,null);assert.equal(response.claim,null);assert.deepEqual(response.unspent.lock.rows,[]);assert.deepEqual(response.unspent.refund.rows,[]);assert.equal(response.tip.headers.length,11);assert.equal(response.prior_anchor,null);
+ let previous;for(const row of response.tip.headers){const header=Buffer.from(row.hex,'hex');assert.equal(header.length,80);if(previous)assert.deepEqual(header.subarray(4,36),previous);previous=createHash('sha256').update(createHash('sha256').update(header).digest()).digest();}assert.equal(Buffer.from(previous).reverse().toString('hex'),response.tip.hash);
+ const anchored=syntheticUnknownLtcEvidence({...request,prior_tip_height:response.tip.height,prior_tip_hash:response.tip.hash});assert.equal(anchored.prior_anchor.hash,response.tip.hash);assert.equal(anchored.prior_anchor.hex,response.tip.headers.at(-1).hex);
+ for(const changed of [{...request,prior_tip_height:'104',prior_tip_hash:response.tip.hash},{...request,prior_tip_height:'105',prior_tip_hash:h(9)},{...request,prior_tip_height:'105'},{...request,claim_txid:request.lock_txid},{...request,refund_script_pubkey:request.lock_script_pubkey},{...request,extra:'unreviewed'}])assert.throws(()=>syntheticUnknownLtcEvidence(changed));
 });
 test('fixture binds actual Session and route without direct native or owner methods',async()=>{
  const source=await read('packages/e2e/fixtures/ordinary-reverse-session.tsx'),tree=ts.createSourceFile('fixture.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
