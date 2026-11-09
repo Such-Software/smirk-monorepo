@@ -102,3 +102,14 @@ test('bid diagnostics expose only bounded public state and author equality',()=>
  assert.equal(ordinaryBidObservation(view,'PRIVATE_CANARY',['bad'],NaN).lastEventAgeSeconds,null);
  let accessed=false;const result=ordinaryUiFailure({get ordinaryBidObservation(){accessed=true;throw Error(privateMarker)}},'followerBid');assert.equal(accessed,false);assert.equal(result.uiBidObservation,null);
 });
+
+
+test('bid diagnostics preserve the original frozen failure and unavailable state',async()=>{
+ for(const stateUnavailable of [false,true]){
+  const original=Object.freeze(new Error('original operation failure'));let views=0;
+  const absent={isVisible:async()=>false};
+  const page={getByTestId:()=>absent,evaluate:async()=>{if(views++===0)throw original;return {taker:{phase:'awaiting-ack'}}}};
+  const driver=createOrdinarySessionDriver({state:()=>{if(stateUnavailable)throw Error('retired state');return {events:[]}},relay:'ws://127.0.0.1:9000/relay',raw:async()=>{}});
+  await assert.rejects(driver.perform(page,'followerBid',[]),error=>error===original);
+ }
+});

@@ -145,10 +145,10 @@ export function createOrdinarySessionDriver({state,relay,raw}){
    if(['ledgerFacts','sessionView','retireRole','closeRole'].includes(name))return raw(page,name,...args);
    throw Error('Unadmitted public Session/UI operation');
    }catch(error){
-    if(name==='followerBid'&&error&&typeof error==='object'){
+    if(name==='followerBid'&&error&&typeof error==='object')try{
      let current;try{current=await view(page)}catch{/* Closed page state remains unknown. */}
      Object.defineProperty(error,'ordinaryBidObservation',{value:ordinaryBidObservation(current,bidCheckpoint,events(),Math.floor(Date.now()/1000))});
-    }
+    }catch{/* Diagnostics never replace the original operation failure. */}
     throw error;
    }
   }
