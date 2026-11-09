@@ -135,6 +135,17 @@ or signing. A compiled frontend or modeled native IPC test does not qualify a
 signed desktop artifact. Each platform still requires actual packaged lifecycle,
 backup, cold recovery and complete role/direction qualification before activation.
 
+The forward WOW-paying follower has distinct browser and desktop initial and
+historical source selectors, all closed. Core accepts funding only after its
+actual native requester consumes a one-use origin tied to that exact actor and
+protocol parent. Core rechecks the retained wallet, backend, artifact and initial
+limits before new signing. The original owner's continuation uses separately
+selected historical support without new-trade limits. Cold recovery retains its
+own existing source admission. Desktop follower custody has its own
+wallet-bound context and uses the fixed desktop storage and runtime adapter.
+Runtime identity routes to a reviewed source row; it does not prove package
+signing, packaging, a complete swap or a particular chain's accumulated work.
+
 ### Encrypted recovery snapshots
 
 The original settlement handle can export an encrypted prefunding archive of at

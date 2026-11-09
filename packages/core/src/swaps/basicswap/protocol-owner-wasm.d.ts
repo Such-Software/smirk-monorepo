@@ -23,6 +23,15 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     close():Promise<void>;
     free():void;
   }
+  export class PlatformFollowerFundingOrigin {
+    consumeWithActor(actor:PlatformOwnedFollower,parent:unknown):string;
+    free():void;
+  }
+  export function consumeFollowerFundingOrigin(origin:unknown,actor:unknown,parent:unknown):string;
+  export function retireFollowerFundingOrigin(origin:unknown):void;
+  export function assertNativeFollowerOriginal(actor:unknown):void;
+  export function assertNativeFollowerIssued(issued:unknown):void;
+  export function assertNativeFollowerRecovery(recovery:unknown):void;
   export class PlatformFollowerRecoveryIssued {
     locator():string;
     create(host:object):Promise<PlatformFollowerRecovery>;

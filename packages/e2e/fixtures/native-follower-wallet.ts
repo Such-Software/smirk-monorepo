@@ -32,17 +32,30 @@ let heldWatch:{entered:Promise<void>;release:()=>void;restore:()=>void}|undefine
 const costs=new Map<string,{calls:number;totalMs:number;maxMs:number}>();
 function cost(name:string,start:number){const elapsed=Math.max(0,Math.floor(performance.now()-start)),row=costs.get(name)??{calls:0,totalMs:0,maxMs:0};row.calls=Math.min(4096,row.calls+1);row.totalMs=Math.min(2000000,row.totalMs+Math.min(240000,elapsed));row.maxMs=Math.max(row.maxMs,Math.min(240000,elapsed));costs.set(name,row);}
 export const costObservation=()=>Object.fromEntries(costs);
-function observeNativeCosts(prototype:Record<string,unknown>,names:readonly string[]){for(const name of names){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){const start=performance.now();try{return Reflect.apply(original,this,args)}finally{cost(name,start)}}}}
+function observeNativeCosts(prototype:Record<string,unknown>,names:readonly string[]){if(Object.isFrozen(prototype))return;for(const name of names){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){const start=performance.now();try{return Reflect.apply(original,this,args)}finally{cost(name,start)}}}}
 function observeWalletGate(gate:import('../../core/src/payments/wow-spend-ledger').WalletWowSpendGate){
  for(const [name,label]of [['reserveFollower','follower_reserve'],['prepareFollowerAndSignExact','follower_sign']] as const){const original=gate[name];Object.defineProperty(gate,name,{configurable:true,enumerable:true,writable:true,value:function(this:unknown,...args:unknown[]){phase=label;const start=performance.now();try{const result=Reflect.apply(original,this,args) as Promise<unknown>;return result.catch((error:unknown)=>{walletFailure=error;phase=label+'_refused';throw error;}).finally(()=>cost(name,start));}catch(error){cost(name,start);walletFailure=error;phase=label+'_refused';throw error;}}});}
 }
 function observeColdRestore(Recovery:{restore:(...args:any[])=>Promise<unknown>}){
+ if(Object.isFrozen(Recovery))return;
  const restore=Recovery.restore;Recovery.restore=function(this:unknown,...args:unknown[]){
   phase='cold_native_restore';const result=Reflect.apply(restore,this,args) as Promise<unknown>;
   return result.then(value=>{coldNativeConstructed=true;phase='cold_native_restore_returned';return value},error=>{phase='cold_native_restore_refused';throw error});
  };
 }
-function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
+function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;if(Object.isFrozen(prototype))continue;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
+/** Fixture-only delegation is installed before the production seal; no arguments leave the page. */
+(globalThis as typeof globalThis & {__smirkFollowerFixtureInvoke?:(owner:string,name:string,method:Function,receiver:unknown,args:unknown[])=>unknown}).__smirkFollowerFixtureInvoke=
+ (owner,name,method,receiver,args)=>{
+  if(name==='close')nativeCloses++;if(name==='free')nativeFrees++;
+  const start=performance.now();
+  try{
+   if(owner==='recovery'&&name==='restore'){phase='cold_native_restore';const result=Reflect.apply(method,receiver,args) as Promise<unknown>;
+    return result.then(value=>{coldNativeConstructed=true;phase='cold_native_restore_returned';return value},error=>{phase='cold_native_restore_refused';throw error});}
+   if(nativeErrorObservationInstalled&&owner==='recovery'&&['previewAction','prepareClaim'].includes(name))return observedNativeErrorCall(method,receiver,args);
+   return Reflect.apply(method,receiver,args);
+  }finally{if(owner==='recovery'&&['fundingCurrent','fundingMetadata','metadata'].includes(name))cost(name,start);}
+ };
 export const currentPhase=()=>phase;
 function memoryChrome(portable=false){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
@@ -311,6 +324,7 @@ export async function installNativeErrorObservation(){
  check(role==='follower'&&!nativeErrorObservationInstalled&&!!follower,'native_error_observation_state');nativeErrorObservationInstalled=true;
  const {loadProduct}=await import('@smirk/internal/native-swap-product-config'),native=await loadProduct();
  const prototype=native.PlatformFollowerRecovery!.prototype as unknown as Record<string,unknown>;
+ if(Object.isFrozen(prototype))return {installed:true};
  for(const name of ['previewAction','prepareClaim']){const original=prototype[name];check(typeof original==='function','native_error_method_missing');prototype[name]=function(this:unknown,...args:unknown[]){return observedNativeErrorCall(original as Function,this,args);};}
  return {installed:true};
 }

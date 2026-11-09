@@ -10,6 +10,8 @@ export function closedPrivateNativeModule(root: string): Plugin {
         return { path: resolve(root, 'packages/extension/src/popup/native-swap-product-loader.ts') };
       if (args.path === '@smirk/internal/native-first-leader-platform')
         return { path: resolve(root, 'packages/extension/src/popup/native-first-leader-platform.ts') };
+      if (args.path === '@smirk/internal/native-ordinary-leader-platform')
+        return { path: resolve(root, 'packages/extension/src/popup/native-ordinary-leader-platform.ts') };
       if (args.path === '@smirk/internal/ready-backup-file-platform')
         return { path: resolve(root, 'packages/extension/src/popup/native-ready-backup-file-platform.ts') };
       if (args.path === '@smirk/internal/native-swap-product-config')

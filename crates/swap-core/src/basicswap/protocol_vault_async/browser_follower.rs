@@ -40,6 +40,7 @@ extern "C" {
         namespace: &str,
         intent: &str,
         deadline: &str,
+        origin: &JsValue,
     ) -> std::result::Result<JsValue, JsValue>;
 }
 pub(super) struct ImportedFollowerClaim {
@@ -563,6 +564,47 @@ impl Control {
 pub struct PlatformOwnedFollower {
     control: Rc<Control>,
 }
+/// One-use native proof for the actual forward requester and its committed protocol child.
+/// JavaScript cannot construct this object or substitute a different native owner.
+#[cfg(feature = "browser-owned-follower-recovery")]
+#[wasm_bindgen]
+pub struct PlatformFollowerFundingOrigin {
+    control: Rc<Control>,
+    child: [u8; 32],
+    deadline: u64,
+    consumed: bool,
+}
+#[cfg(feature = "browser-owned-follower-recovery")]
+#[wasm_bindgen]
+impl PlatformFollowerFundingOrigin {
+    #[wasm_bindgen(js_name=consumeWithActor)]
+    pub fn consume_with_actor(&mut self, actor: &PlatformOwnedFollower, parent: &JsValue) -> std::result::Result<String, JsValue> {
+        if self.consumed || !Rc::ptr_eq(&self.control, &actor.control) || !js_sys::Object::is(&self.control.life.host, parent) { return Err(refused("follower origin refused")); }
+        self.control.life.observe().map_err(|error| failure(Failure::Protocol(error)))?;
+        let binding = &self.control.life.binding;
+        let active = binding.active_policy_commitment().ok_or_else(|| refused("follower origin refused"))?;
+        let terms = binding.terms();
+        let (fee_from, fee_to) = binding.fees();
+        self.consumed = true;
+        Ok(serde_json::json!({
+            "schema":1,"kind":"forward-requester","codec":"owned-request-active-v1",
+            "wallet32":hex::encode(binding.descriptor().wallet()),
+            "approvalId32":hex::encode(binding.descriptor().approval_id()),
+            "approval32":hex::encode(binding.descriptor().approval()),
+            "backend32":hex::encode(binding.backend().map_err(|error| failure(Failure::Protocol(error)))?),
+            "parentNamespace32":hex::encode(binding.namespace()),
+            "parentSession32":hex::encode(binding.session()),
+            "childSession32":hex::encode(self.child),
+            "intent32":hex::encode(binding.intent_commitment()),
+            "activePolicy32":hex::encode(active),"offerDigest32":hex::encode(binding.offer_digest()),
+            "generation":binding.generation().to_string(),"deadline":self.deadline.to_string(),
+            "protocol_version":terms.protocol_version.to_string(),"coin_from":terms.coin_from.to_string(),
+            "coin_to":terms.coin_to.to_string(),"swap_type":terms.swap_type.to_string(),
+            "amount_from":terms.amount_from.to_string(),"amount_to":terms.amount_to.to_string(),
+            "fee_from":fee_from.to_string(),"fee_to":fee_to.to_string()
+        }).to_string())
+    }
+}
 #[wasm_bindgen]
 impl PlatformOwnedFollower {
     #[wasm_bindgen(constructor)]
@@ -703,12 +745,20 @@ impl PlatformOwnedFollower {
         c.run(capability, "prepare-bid", digest, Exposure::Ordinary, async move {
             let handoff = work.owner.accept_ack(&bytes).await?;
             let binding = &work.life.binding;
+            #[cfg(feature = "browser-owned-follower-recovery")]
+            let origin = if binding.active_policy_commitment().is_some() {
+                JsValue::from(PlatformFollowerFundingOrigin { control: Rc::clone(&work),
+                    child: handoff.session().digest(), deadline: handoff.session().deadline, consumed: false })
+            } else { JsValue::UNDEFINED };
+            #[cfg(not(feature = "browser-owned-follower-recovery"))]
+            let origin = JsValue::UNDEFINED;
             let host = claim_sibling(
                 &work.life.host,
                 &hex::encode(handoff.session().digest()),
                 &hex::encode(handoff.namespace()),
                 &hex::encode(binding.intent_commitment()),
                 &handoff.session().deadline.to_string(),
+                &origin,
             )
             .map_err(|_| Failure::Identity)?;
             #[cfg(feature = "browser-owned-follower-recovery")]

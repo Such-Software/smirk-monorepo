@@ -12,6 +12,7 @@ import type { NativeSettlementAcknowledgement } from '../protocol-bridge-host';
 import type { SettlementDescriptor } from '../settlement-record';
 import { sha256 } from '@noble/hashes/sha256';
 import { ProtocolDatabase, ProtocolStoreError } from '../protocol-indexeddb';
+import { api } from '../../../api';
 import { createProtocolBridgeHost, createProtocolFollowerSibling, claimHost, liveSnapshot, acquireCreate, loadUnderGrant,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport, prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile, closeLeaderReadyBackupFile, leaderReadyBackupFileView, collectLeaderSettlementBackupComponents, leaderSettlementBackupComponents, leaderSettlementBackupSnapshot, registerLeaderRecovery, completeLeaderRecovery, captureNativeRecoveryCatalog, completeLeaderCreated, completeLeaderInitialAdmission, consumeCreatedLeaderBinding, compareReplace, readbackUnderGrant, checkLive, revoke, quiesceAndRelease } from '../protocol-bridge-host';
 
@@ -260,6 +261,21 @@ test('follower child requires the original terminal readback and cannot be creat
     await quiesceAndRelease(child,0n);await quiesceAndRelease(f.host,3n);
   });
 });
+test('a genuine parent plus copied follower terms cannot mint funding while native origin support is closed',async()=>{
+ await inert(async()=>{
+  const f=make();claimHost(f.host);const grant=await acquireCreate(f.host,1n,bytes());
+  await compareReplace(f.host,2n,bytes(),grant.fence!,null,new Uint8Array(64).fill(7));await readbackUnderGrant(f.host,3n,bytes(),grant.fence!);
+  let callbacks=0;const hostile=()=>{callbacks++;throw Error('PRIVATE_CANARY');};
+  const source={sourceCommit40:'12'.repeat(20),nativeInputsDigest32:'23'.repeat(32),productWasmDigest32:'34'.repeat(32),productGlueDigest32:'45'.repeat(32),walletWasmDigest32:'56'.repeat(32),algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'};
+  const terms={surface:'browser',wallet:{fingerprint:'11'.repeat(32)},walletScope32:'22'.repeat(32),gate:{},source,
+   native:{recoveryPreparation:hostile,recoveryLtcRequest:hostile,recoveryWatchRequest:hostile,issueRecovery:hostile},
+   transport:{client:api,signal:new AbortController().signal,assertCurrent:hostile,trackTerminal:hostile},
+   policyJson:'{}',negotiatedFeeRateCeiling:'1',maxFee:'1',feeMask:'1',assertOwner:hostile,action:hostile,claimRecoveryAction:hostile,captureBackupCodec:hostile};
+  assert.throws(()=>createProtocolFollowerSibling(f.host,bytes(8),bytes(9),900n,terms as never,{type:'copied-origin'}),canary);
+  assert.equal(callbacks,0);await quiesceAndRelease(f.host,3n);
+ });
+});
+
 test('follower child keeps the original parent clock and cannot widen its deadline', async () => {
   for(const wide of [false,true])await inert(async()=>{
     const f=make();claimHost(f.host);
@@ -665,8 +681,8 @@ async function followerFundingConsumerModel() {
   const valid=()=>state;
   const meta=(_state:unknown,read?:()=>string)=>{if(read){metadataReads++;assert.equal(read(),'combined-native-metadata')}return {c1:associated?{operation32:row.operation32,planDigest32:row.planDigest32,purposeDigest32:'88'.repeat(32)}:null,
     signedDeposit:associated?{transaction32:row.txid32,wireDigest32:row.wireDigest32}:null}};
-  const factory=new Function('followerActionPins','actualFollowerBinding','followerTerms','assertOwnedOperation','validateFollowerRow','recoveryMetadata','actualRecovery','nativeFollowerPurposeDigest','canonicalJson','refused','stop','Date','performance','bytesToHex','sha256','concatBytes',compiled.code);
-  const api=factory(new WeakMap(),valid,()=>terms,()=>row,()=>{},meta,()=>recovery,()=> '88'.repeat(32),JSON.stringify,()=>new Error('refused'),()=>{}, {now:()=>clock},{now:()=>mono},bytesToHex,sha256,concatBytes);
+  const factory=new Function('assertOrdinaryFollowerInitial','followerActionPins','actualFollowerBinding','followerTerms','assertOwnedOperation','validateFollowerRow','recoveryMetadata','actualRecovery','nativeFollowerPurposeDigest','canonicalJson','refused','stop','Date','performance','bytesToHex','sha256','concatBytes',compiled.code);
+  const api=factory(()=>{},new WeakMap(),valid,()=>terms,()=>row,()=>{},meta,()=>recovery,()=> '88'.repeat(32),JSON.stringify,()=>new Error('refused'),()=>{}, {now:()=>clock},{now:()=>mono},bytesToHex,sha256,concatBytes);
   return {api,state,recovery,row:()=>row,replace:(next:any)=>{row=next},action,reference,wallet,admission,nativeCalls:()=>nativeCalls,legacyCalls:()=>legacyCalls,metadataReads:()=>metadataReads,
     advance(){clock+=30001;mono+=30001},terms};
 }

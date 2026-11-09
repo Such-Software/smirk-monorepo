@@ -2,6 +2,7 @@
 import { configuration } from '@smirk/internal/native-swap-product-config';
 import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport } from './native-ordinary-leader-source';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
+import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
 import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
@@ -23,7 +24,9 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
   let ordinary=false;
   try{ordinary=maker&&currentOrdinaryLeaderAdmission()!==null&&currentHistoricalLeaderSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
-  const taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED&&INITIAL_ACTIVE_FOLLOWER_ENABLED;
+  let taker=false;
+  try{taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&INITIAL_ACTIVE_FOLLOWER_ENABLED
+    &&currentOrdinaryFollowerAdmission()!==null&&currentHistoricalFollowerSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
   return Object.freeze({ productAvailable, makerAuthoring: ordinary ? 'available' : 'unavailable',
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:ordinary?'available':'unavailable',
     // General funding requires qualified source admission.

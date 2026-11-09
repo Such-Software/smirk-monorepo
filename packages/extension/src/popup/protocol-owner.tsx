@@ -4,6 +4,7 @@ import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observ
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
+import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
 import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
 import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
@@ -12,7 +13,7 @@ import { makerSettlementRequest } from './native-maker-settlement-policy';
 import type { NativeSwapSettlementRequest,NativeSwapSettlementActionName } from '@smirk/ui';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { observeFollowerClaimCredit, refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
-  captureFollowerRecoveryAction, executeFollowerRecoveryAction,
+  captureFollowerRecoveryAction, executeFollowerRecoveryAction, prepareNativeFollowerOriginVerifier, retireNativeFollowerFundingOrigin,
   prepareFollowerRecovery as prepareFixedFollowerRecovery, prepareFollowerRecoveryBackupFile, saveFollowerRecoveryBackupFile,
   reopenFollowerRecoveryBackupFile, verifyFollowerRecoveryBackupFile, closeFollowerRecoveryBackupFile, followerRecoveryBackupFileView,
   type FollowerClaimCredit, type CreatedFollowerTerms, type FollowerFundingActionScope, type FollowerEconomicAction, type FollowerRecoveryBackupFile } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -2761,14 +2762,17 @@ export function observeFollowerStage(scope:unknown) {
   return {schema:1,session32:stage.owner.ownerSession32,generation:stage.owner.session.generation,action:stage.action,
     inputDigest32:stage.binding,now:BigInt(now),monotonicMs:BigInt(Math.floor(mono)),deadline:BigInt(stage.deadline)};
 }
-export function claimFollowerSibling(parent:ProtocolBridgeHost,session32:string,namespace32:string,intent32:string,deadline:string):ProtocolBridgeHost {
+export function claimFollowerSibling(parent:ProtocolBridgeHost,session32:string,namespace32:string,intent32:string,deadline:string,origin?:unknown):ProtocolBridgeHost {
+  let ownedOrigin=false;try {
   const state=parent&&typeof parent==='object'?followerParents.get(parent):undefined;
   if(!state||!state.claimed||state.sibling||!state.active||state.active.action!=='prepare-bid'||intent32!==state.intent32)return fail('capability');
+  if(state.initialActive){if(origin===undefined)return fail('capability');ownedOrigin=true;}else if(origin!==undefined)return fail('capability');
   checkFollowerStage(state.active);
   const identity=h32(session32),expected=sha256(concatBytes(d('Smirk/protocol-vault/async-namespace/v2'),identity)),until=uint(deadline);
   if(bytesToHex(expected)!==namespace32||until>BigInt(state.session.deadline)||until<=BigInt(state.session.checkOwner()))return fail('capability');
-  const sibling=createProtocolFollowerSibling(parent,identity,h32(intent32),until,state.initialActive?state.recoveryTerms:undefined);
+  const sibling=createProtocolFollowerSibling(parent,identity,h32(intent32),until,state.initialActive?state.recoveryTerms:undefined,origin);
   state.sibling=sibling;state.protocolSession32=session32;checkFollowerStage(state.active);return sibling;
+  } finally { if(ownedOrigin)retireNativeFollowerFundingOrigin(origin); }
 }
 function parseFollowerOffer(value:unknown,wire:Uint8Array):NativeFollowerOffer {
   const v=plain(value,['schema','kind','digest32','eventId32','offerId28','sender33','route32','validUntil','proposal']);
@@ -2786,8 +2790,8 @@ export async function inspectNativeFollowerOffer(input:Uint8Array):Promise<Nativ
   const wire=followerWire(input),wasm=await artifact();if(typeof wasm.PlatformOwnedFollower!=='function')return fail('artifact');
   return followerRead(()=>parseFollowerOffer(followerJson(wasm.PlatformOwnedFollower!.inspectOffer(wire)),wire));
 }
-function followerBinding(s:Session,p:OwnedJournalProposal,offer:NativeFollowerOffer,wire:Uint8Array,destination:Uint8Array,initialActive=false):FollowerOwner {
-  s.checkOwner();const seed=s.wallet.seed!;
+function followerBinding(s:Session,p:OwnedJournalProposal,offer:NativeFollowerOffer,wire:Uint8Array,destination:Uint8Array,initialActive=false,assertSource:()=>void=()=>{}):FollowerOwner {
+  s.checkOwner();assertSource();const seed=s.wallet.seed!;
   if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==s.wallet.fingerprint)return fail('wallet');
   const wallet=sha256(concatBytes(d('Smirk/native-wallet-scope/v1'),sha256(sha256(seed)),new Uint8Array([1])));
   if(issued.size>=64)return fail('capability');let id:Uint8Array;try{id=crypto.getRandomValues(new Uint8Array(32));}catch{return fail('entropy');}
@@ -2806,7 +2810,7 @@ function followerBinding(s:Session,p:OwnedJournalProposal,offer:NativeFollowerOf
   const desc:FollowerDescriptor=Object.freeze({schema:1,kdfVersion:1,codec:initialActive?'owned-request-active-v1':'owned-request-v1',network:'mainnet',role:'follower',direction:'ltc-for-wow',
     walletScope32:bytesToHex(wallet),approvalID32:idHex,approvalCommitment32:bytesToHex(approved),backendIdentity32:bytesToHex(s.backend),storeNamespace32:bytesToHex(ns)});
   const identity=sourceSession??sha256(concatBytes(d('Smirk/native-follower/owner-session/v1'),wallet,id,approved,s.backend,u64(s.generation),u64(BigInt(s.deadline))));
-  const parent=createProtocolBridgeHost(ns,identity,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.checkOwner(),assertCurrent:()=>{s.checkOwner();}});
+  const parent=createProtocolBridgeHost(ns,identity,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.checkOwner(),assertCurrent:()=>{s.checkOwner();assertSource();}});
   const claim=JSON.stringify({schema:1,mode:'create-request',walletScope32:desc.walletScope32,approvalId32:idHex,backendIdentity32:desc.backendIdentity32,
     session32:bytesToHex(identity),generation:String(s.generation),deadline:String(s.deadline),offerDigest32:offer.digest32,offerWireHex:bytesToHex(wire),destination20:bytesToHex(destination),proposal:p});
   if(encoder.encode(claim).length>160*1024)return fail('arguments');
@@ -2850,6 +2854,12 @@ function initialActiveFollowerCutoff(wallet:UnlockedWallet,sampled:number):numbe
   const now=Math.floor(sampled/1000),cutoff=Math.min(Math.floor(expiry/1000),now+172800);
   if(!Number.isSafeInteger(cutoff)||cutoff-now<=FOLLOWER_COMPLETION_SECONDS)return fail('clock');return cutoff;
 }
+/** Recheck the exact protocol UI adapter under the wallet-owned desktop context. */
+function assertFollowerDesktopSession(wallet:UnlockedWallet,identity:string):void {
+  const support=currentHistoricalFollowerSupport();
+  if(!support||support.surface!=='desktop'||canonicalJson(support)!==identity)return fail('capability');
+  WalletKeystore.assertOrdinaryFollowerDesktopContext(wallet,support,storage);
+}
 function followerPartsDigest(parts:readonly Uint8Array[]):string {
   return bytesToHex(sha256(concatBytes(...parts.map(part=>concatBytes(u64(BigInt(part.length)),part)))));
 }
@@ -2864,7 +2874,7 @@ export async function createOwnedFollower(input:Uint8Array,cancelSignal?:AbortSi
 }
 /** Fresh original construction only; activation requires separately reviewed source. */
 export async function createInitialActiveOwnedFollower(input:Uint8Array,cancelSignal?:AbortSignal):Promise<OwnedInitialActiveFollowerHandle> {
-  if(!INITIAL_ACTIVE_FOLLOWER_ENABLED)return fail('capability');
+  if(!INITIAL_ACTIVE_FOLLOWER_ENABLED||!currentOrdinaryFollowerAdmission()||!currentHistoricalFollowerSupport())return fail('capability');
   return createFollower(input,cancelSignal,true);
 }
 async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefined,initialActive:boolean):Promise<OwnedInitialActiveFollowerHandle> {
@@ -2875,9 +2885,15 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
   const activeCutoff=capturedWallet?initialActiveFollowerCutoff(capturedWallet,activeSample!):undefined;
   const capturedExpiry=capturedWallet?.sessionExpiresAtMs;
   const wasm=await artifact();if(typeof wasm.PlatformOwnedFollower!=='function'||initialActive&&typeof wasm.PlatformOwnedFollower.createInitialActive!=='function')return fail('artifact');
+  if(initialActive)await prepareNativeFollowerOriginVerifier();
   const offer=followerRead(()=>parseFollowerOffer(followerJson(wasm.PlatformOwnedFollower!.inspectOffer(wire)),wire));
   const wallet=walletKeystore.getUnlocked();walletKeystore.assertUnlockedWallet(wallet);
   if(!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||capturedWallet&&capturedWallet!==wallet)return fail('wallet');
+  let desktopIdentity:string|undefined;
+  if(initialActive){const support=currentHistoricalFollowerSupport();if(!support)return fail('capability');
+    if(support.surface==='desktop'){desktopIdentity=canonicalJson(support);await walletKeystore.prepareOrdinaryFollowerDesktopContext(wallet);assertFollowerDesktopSession(wallet,desktopIdentity);}
+    walletKeystore.assertUnlockedWallet(wallet);if(walletKeystore.getUnlocked()!==wallet)return fail('wallet');}
+  const assertFollowerSource=()=>{if(desktopIdentity!==undefined)assertFollowerDesktopSession(wallet,desktopIdentity);};
   const sampled=clock();if(!Number.isSafeInteger(sampled)||sampled<0)return fail('clock');const originalTtl=wallet.sessionExpiresAtMs;
   if(originalTtl!==undefined&&(!Number.isSafeInteger(originalTtl)||originalTtl<=sampled))return fail('clock');
   if(initialActive&&(originalTtl!==capturedExpiry||sampled<activeSample!||activeCutoff!-Math.floor(sampled/1000)<=FOLLOWER_COMPLETION_SECONDS))return fail('clock');
@@ -2888,7 +2904,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
   try{
     cancelSignal?.addEventListener('abort',cancel,{once:true});
     s.controller.signal.addEventListener('abort',detach,{once:true});
-    if(cancelSignal?.aborted||s.wallet!==wallet)return fail('canceled');
+    if(cancelSignal?.aborted||s.wallet!==wallet)return fail('canceled');assertFollowerSource();
     const captured=clock();if(!Number.isSafeInteger(captured)||captured<sampled||s.checkOwner()<Math.floor(sampled/1000))return fail('clock');
     const key=deriveBip84KeyAt(deriveBip84AccountXpub(wallet.seed,2),0,0);if(key.privateKey!==undefined)return fail('wallet');
     const target=p2wpkh(key.publicKey,LTC);
@@ -2903,10 +2919,10 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     await authorizeOperation('send',s.wallet,initialActive&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED?
       'Set up protected Litecoin and WOW spending records and prepare this swap.':'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
     if(initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED){
-      await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();});
+      await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();assertFollowerSource();});
     }
-    foreground();s.checkOwner();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
-    state=followerBinding(s,p,offer,wire,new Uint8Array(target.script.slice(2)),initialActive);
+    foreground();s.checkOwner();assertFollowerSource();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
+    state=followerBinding(s,p,offer,wire,new Uint8Array(target.script.slice(2)),initialActive,assertFollowerSource);
     const capability=Object.freeze({type:'foreground-follower-owner-capability'});followerOwners.set(capability,state);
     try{actor=initialActive?wasm.PlatformOwnedFollower.createInitialActive(capability):new wasm.PlatformOwnedFollower(capability);}finally{state.root.fill(0);followerOwners.delete(capability);}
     life=manage(actor,s);const native=actor,current=state,managed=life,observe=()=>followerRead(()=>followerMetadata(native.observe(),current));observe();
@@ -3062,7 +3078,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
         const policyJson='{"source":'+JSON.stringify([...h32(facts.source32)])+',"artifact":'+JSON.stringify([...h32(facts.artifact32)])+
           ',"wallet":'+JSON.stringify([...h32(current.descriptor.walletScope32)])+',"wow_destination":'+JSON.stringify(wowDestination)+
           ',"per_weight":'+quote.feePerWeight+',"mask":'+quote.feeMask+',"max_fee":'+maximum+',"restore_origin":'+String(origin)+'}';
-        const terms:CreatedFollowerTerms=Object.freeze({wallet:s.wallet,walletScope32:current.descriptor.walletScope32,gate:WalletKeystore.wowSpendGateFor(s.wallet),source,native,
+        const terms:CreatedFollowerTerms=Object.freeze({surface:ORDINARY_LEADER_BUILD_SURFACE,wallet:s.wallet,walletScope32:current.descriptor.walletScope32,gate:WalletKeystore.wowSpendGateFor(s.wallet),source,native,
           transport:Object.freeze({client:api,signal:s.controller.signal,assertCurrent(){s.checkOwner();artifact.assertCurrent();},trackTerminal:(terminal:Promise<void>)=>s.trackTerminal(terminal)}),
           policyJson,negotiatedFeeRateCeiling:p.fee_to,maxFee:maximum,feeMask:quote.feeMask,
           assertOwner(){s.checkOwner();artifact.assertCurrent();if(current.recoveryTerms!==terms||s.wallet!==wallet||!current.initialActive)return fail('capability');},

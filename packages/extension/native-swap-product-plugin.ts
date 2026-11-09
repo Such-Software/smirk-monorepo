@@ -10,6 +10,19 @@ import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTI
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
+/** Freeze the generated origin entry before the evaluated product module can escape. */
+export function freezeFollowerOriginModule(source:string,selector:string):string {
+  if(selector!=='browser-funded-leader,browser-owned-follower-recovery')return source;
+  return source+`
+;for(const [cls,required] of [
+  [PlatformFollowerFundingOrigin,["consumeWithActor","free","__destroy_into_raw"]],
+  [PlatformOwnedFollower,["recoveryPreparation","recoveryLtcRequest","recoveryWatchRequest","issueRecovery"]],
+  [PlatformFollowerRecoveryIssued,["locator","create","free","__destroy_into_raw"]],
+  [PlatformFollowerRecovery,["metadata","archive","authenticateArchive","fundingCurrent","fundingMetadata","reserveOnce","signedDepositOnce","close","free","__destroy_into_raw"]]
+]){for(const name of required)if(typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=="function")throw new Error("Native follower class ABI refused.");Object.freeze(cls.prototype);Object.freeze(cls);}
+`;
+}
+
 const ordinaryProductIdentity=(metadata:NativeProductMetadata)=>JSON.stringify({sourceCommit40:metadata.buildSourceCommit,nativeInputsDigest32:metadata.sourceManifestSha256,productWasmDigest32:metadata.wasmSha256,productGlueDigest32:metadata.moduleSha256});
 const CLIENT_SOURCE_DEFINE = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -242,7 +255,7 @@ export function nativeSwapProductPlugin(): Plugin {
       if (id === '\0ready-backup-continuity-qualification') return DISABLED_READY_BACKUP_CONTINUITY_MODULE;
       if (id === PRODUCT) {
         need(admitted, 'Native product was not admitted.');
-        return { code: admitted.module.toString('utf8'), map: null };
+        return { code: freezeFollowerOriginModule(admitted.module.toString('utf8'),admitted.metadata.selector), map: null };
       }
       if (id === CONFIG) {
         if (admitted) { need(clientSource, 'Client source identity is missing.');

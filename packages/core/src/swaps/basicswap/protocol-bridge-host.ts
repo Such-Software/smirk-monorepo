@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import {walletWasmArtifactDigest} from '@smirk/wasm';
+import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission,type OrdinaryFollowerSupport,type OrdinaryFollowerSurface} from '../../internal/native-ordinary-follower-admission';
 import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
@@ -380,7 +381,7 @@ export function createProtocolLeaderSibling(parentHost: ProtocolBridgeHost, sess
 }
 /** Fixed original requester continuation. Admission comes only from its actual parent. */
 export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, session: Uint8Array,
-  intentCommitment: Uint8Array, deadline: bigint, terms?: CreatedFollowerTerms): ProtocolBridgeHost {
+  intentCommitment: Uint8Array, deadline: bigint, terms?: CreatedFollowerTerms, origin?:unknown): ProtocolBridgeHost {
   const parent = owner(parentHost);
   let childState: State | undefined;
   const current = () => {
@@ -404,7 +405,8 @@ export function createProtocolFollowerSibling(parentHost: ProtocolBridgeHost, se
     });
     childState = owner(child, false);
     childState.follower = { parent, intent, sourceReadback: new Uint8Array(parent.readbackDigest), ...(terms ? { terms: retainFollowerTerms(terms) } : {}) };
-    if (terms) { terms.assertOwner(); if (WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused(); }
+    if (terms) { captureOrdinaryFollowerWitness(childState,origin,parentHost); terms.assertOwner(); if (WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused(); }
+    else if(origin!==undefined)throw refused();
     current();
     parent.followerChild = childState;
     return child;
@@ -1987,6 +1989,7 @@ export interface FollowerOriginalNative {
   issueRecovery(capability: unknown, policyJson: string, ackJson: string, rawLtc: string): Promise<FollowerRecoveryIssuedNative>;
 }
 export interface CreatedFollowerTerms {
+  readonly surface:OrdinaryFollowerSurface;
   readonly wallet: UnlockedWallet;
   readonly walletScope32: string;
   readonly gate: import('../../payments/wow-spend-ledger').WalletWowSpendGate;
@@ -2025,6 +2028,7 @@ function retainFollowerTerms(input: CreatedFollowerTerms): CreatedFollowerTerms 
     if (!/^[1-9][0-9]{0,19}$/.test(rate) || BigInt(rate) > MAX_U64) throw refused();
   if (input.transport.client !== api || input.transport.signal.aborted || input.policyJson.length > 16384) throw refused();
   nativeFollowerBackupSourceFacts(input.source);
+  if(!followerOriginVerifier)throw refused();followerOriginVerifier.owner(input.native);
   if (input.walletScope32 !== bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(input.wallet.fingerprint), new Uint8Array([1]))))) throw refused();
   const value = Object.freeze({ ...input, source: Object.freeze({ ...input.source }) });
   const nativeMethods = [value.native.recoveryPreparation,value.native.recoveryLtcRequest,value.native.recoveryWatchRequest,value.native.issueRecovery];
@@ -2035,6 +2039,78 @@ function retainFollowerTerms(input: CreatedFollowerTerms): CreatedFollowerTerms 
       || client.request !== request || nativeMethods.some((fn,index) => fn !== [value.native.recoveryPreparation,value.native.recoveryLtcRequest,value.native.recoveryWatchRequest,value.native.issueRecovery][index])) throw refused();
     value.transport.assertCurrent();
   }); return value;
+}
+
+type FollowerOriginVerifier=Readonly<{consume(origin:unknown,actor:unknown,parent:unknown):string;retire(origin:unknown):void;owner(actor:unknown):void;issued(issued:unknown):void;recovery(recovery:unknown):void}>;
+let followerOriginVerifier:FollowerOriginVerifier|undefined;
+/** Initialize only the fixed product module; no caller can supply a verifier. */
+export async function prepareNativeFollowerOriginVerifier():Promise<void>{
+  const product=await import('@smirk/internal/protocol-owner-wasm');await product.default();
+  if(typeof product.consumeFollowerFundingOrigin!=='function'||typeof product.retireFollowerFundingOrigin!=='function'||typeof product.assertNativeFollowerOriginal!=='function'||typeof product.assertNativeFollowerIssued!=='function'||typeof product.assertNativeFollowerRecovery!=='function')throw refused();
+  followerOriginVerifier??=Object.freeze({consume:product.consumeFollowerFundingOrigin,retire:product.retireFollowerFundingOrigin,owner:product.assertNativeFollowerOriginal,issued:product.assertNativeFollowerIssued,recovery:product.assertNativeFollowerRecovery});
+}
+/** The owning callback always retires its native one-use wrapper, including refusal. */
+export function retireNativeFollowerFundingOrigin(origin:unknown):void{
+  if(origin===undefined)return;if(!followerOriginVerifier)throw refused();followerOriginVerifier.retire(origin);
+}
+type OrdinaryFollowerWitness=Readonly<{initial:Readonly<OrdinaryFollowerAdmission>;historical:Readonly<OrdinaryFollowerSupport>;wallet:UnlockedWallet;source:NativeFollowerBackupSource}>;
+const ordinaryFollowerWitnesses=new WeakMap<State,OrdinaryFollowerWitness>();
+function followerRuntime(policy:OrdinaryFollowerSupport,wallet:UnlockedWallet):void{
+  if(policy.surface==='desktop'){WalletKeystore.assertOrdinaryFollowerDesktopContext(wallet,policy);return;}
+  const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
+  if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId
+    ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
+}
+function followerProductSource():NativeFollowerBackupSource{
+  const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
+  const wallet=walletWasmArtifactDigest();if(wallet.state!=='ready')throw refused();
+  return Object.freeze({...tuple,walletWasmDigest32:wallet.digest32,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'}) as unknown as NativeFollowerBackupSource;
+}
+function followerBackendIdentity():string{
+  const url=api.getBaseUrl(),style=api.getWalletApiStyle();let parsed:URL;try{parsed=new URL(url);}catch{throw refused();}
+  const text=new TextEncoder().encode(url),length=new Uint8Array(4);
+  if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password||parsed.search||parsed.hash||!text.length||text.length>2048||!['namespaced','flat'].includes(style))throw refused();
+  new DataView(length.buffer).setUint32(0,text.length,false);
+  return bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-backend-binding/v1\0'),length,text,new Uint8Array([style==='namespaced'?1:2]))));
+}
+function followerU64(value:unknown):Uint8Array{
+  if(typeof value!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(value)||BigInt(value)>MAX_U64)throw refused();
+  const bytes=new Uint8Array(8);new DataView(bytes.buffer).setBigUint64(0,BigInt(value),false);return bytes;
+}
+function captureOrdinaryFollowerWitness(state:State,origin:unknown,parentHost:ProtocolBridgeHost):void{
+  const linked=state.follower,terms=linked?.terms,verify=followerOriginVerifier;
+  if(!linked||!terms||!verify||!origin||ordinaryFollowerWitnesses.has(state))throw refused();
+  const initial=currentOrdinaryFollowerAdmission(terms.surface),historical=currentHistoricalFollowerSupport(terms.surface);
+  if(!initial||!historical||canonicalJson(initial.source)!==canonicalJson(historical.source))throw refused();
+  followerRuntime(initial,terms.wallet);followerRuntime(historical,terms.wallet);
+  const source=followerProductSource();
+  const {sourceCommit40,...content}=source;
+  if(!/^[0-9a-f]{40}$/.test(sourceCommit40)||!/[1-9a-f]/.test(sourceCommit40)||canonicalJson(content)!==canonicalJson(initial.source)||canonicalJson(terms.source)!==canonicalJson(source))throw refused();
+  const raw=verify.consume(origin,terms.native,parentHost);if(typeof raw!=='string'||raw.length>4096)throw refused();
+  const facts=settlementObject(JSON.parse(raw),['schema','kind','codec','wallet32','approvalId32','approval32','backend32','parentNamespace32','parentSession32','childSession32','intent32','activePolicy32','offerDigest32','generation','deadline','protocol_version','coin_from','coin_to','swap_type','amount_from','amount_to','fee_from','fee_to']);
+  const wallet=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(terms.wallet.fingerprint),new Uint8Array([1]))));
+  for(const key of ['wallet32','approvalId32','approval32','backend32','parentNamespace32','parentSession32','childSession32','intent32','activePolicy32','offerDigest32'])followerHash(facts[key]);
+  if(facts.schema!==1||facts.kind!=='forward-requester'||facts.codec!=='owned-request-active-v1'||facts.wallet32!==wallet||terms.walletScope32!==wallet
+    ||facts.backend32!==followerBackendIdentity()||facts.parentNamespace32!==bytesToHex(linked.parent.namespace)||facts.parentSession32!==bytesToHex(linked.parent.session)
+    ||facts.childSession32!==bytesToHex(state.session)||facts.intent32!==bytesToHex(linked.intent)||facts.generation!==state.generation.toString()
+    ||facts.deadline!==state.deadline.toString()||facts.fee_to!==terms.negotiatedFeeRateCeiling)throw refused();
+  const approval=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-active-follower/owner-approval/v1\0'),hexToBytes(String(facts.intent32)),hexToBytes(String(facts.offerDigest32)),followerU64(facts.fee_from),followerU64(facts.fee_to))));
+  const namespace=bytesToHex(sha256(concatBytes(new TextEncoder().encode('Smirk/native-active-follower-outbox-namespace/v1\0'),hexToBytes(wallet),hexToBytes(String(facts.approvalId32)),hexToBytes(approval),hexToBytes(String(facts.backend32)))));
+  if(facts.approval32!==approval||facts.parentNamespace32!==namespace)throw refused();
+  assertOrdinaryFollowerTerms(initial,facts as Record<string,string>,terms.maxFee);
+  ordinaryFollowerWitnesses.set(state,Object.freeze({initial,historical,wallet:terms.wallet,source}));
+}
+function assertOrdinaryFollowerWitness(state:State):void{
+  const witness=ordinaryFollowerWitnesses.get(state),terms=state.follower?.terms;if(!witness||!terms||terms.wallet!==witness.wallet)throw refused();
+  const historical=currentHistoricalFollowerSupport(terms.surface);
+  if(!historical||canonicalJson(historical)!==canonicalJson(witness.historical)||canonicalJson(followerProductSource())!==canonicalJson(witness.source))throw refused();
+  followerRuntime(historical,witness.wallet);
+}
+function assertOrdinaryFollowerInitial(state:State):void{
+  const witness=ordinaryFollowerWitnesses.get(state),terms=state.follower?.terms;if(!witness||!terms)throw refused();
+  const initial=currentOrdinaryFollowerAdmission(terms.surface);
+  if(!initial||canonicalJson(initial)!==canonicalJson(witness.initial))throw refused();
+  followerRuntime(initial,witness.wallet);
 }
 
 export interface NativeFollowerWowFundingBinding { readonly type: 'native-follower-wow-funding' }
@@ -2060,6 +2136,7 @@ function followerTerms(state: State): CreatedFollowerTerms {
   if (!linked.parent.committedDigest || !linked.parent.readbackDigest || !sameBytes(linked.sourceReadback, linked.parent.readbackDigest)
     || !sameBytes(linked.parent.committedDigest, linked.parent.readbackDigest) || !state.committedDigest || !state.readbackDigest
     || !sameBytes(state.committedDigest, state.readbackDigest)) throw refused();
+  assertOrdinaryFollowerWitness(state);
   const pin = followerTermPins.get(terms); if (!pin) throw refused(); pin(); terms.assertOwner(); state.admission.assertCurrent();
   pin();
   if (state.admission.signal.aborted || linked.parent.admission.signal.aborted || WalletKeystore.wowSpendGateFor(terms.wallet) !== terms.gate) throw refused();
@@ -2071,6 +2148,7 @@ function followerAction(state: State, action: FollowerFundingActionScope): Creat
   const saved = pin;
   try {
     const terms = followerTerms(state), scope = saved.scope;
+    if(scope.kind==='fund-wow')assertOrdinaryFollowerInitial(state);
     const same = () => { if (saved.failed || action.signal !== scope.signal || action.deadline !== scope.deadline || action.monotonicDeadline !== scope.monotonicDeadline
       || action.kind !== scope.kind || action.assertCurrent !== scope.assertCurrent || terms.action() !== action) throw refused(); };
     same();
@@ -2104,10 +2182,10 @@ function followerInputDigest(parts: readonly string[]): string {
 }
 /** The consumed native issuance wrapper is retired after every create attempt. */
 async function consumeFollowerRecoveryIssued<T>(issue:()=>Promise<FollowerRecoveryIssuedNative>,use:(issued:FollowerRecoveryIssuedNative)=>Promise<T>):Promise<T> {
-  let issued:FollowerRecoveryIssuedNative|undefined,result:T|undefined,failed=false,primary:unknown;
+  let issued:FollowerRecoveryIssuedNative|undefined,result:T|undefined,verified=false,failed=false,primary:unknown;
   const cleanup:unknown[]=[];
-  try{issued=await issue();result=await use(issued);}catch(error){failed=true;primary=error;}
-  if(issued)try{issued.free();}catch(error){cleanup.push(error);}
+  try{issued=await issue();if(!followerOriginVerifier)throw refused();followerOriginVerifier.issued(issued);verified=true;result=await use(issued);}catch(error){failed=true;primary=error;}
+  if(issued&&verified)try{issued.free();}catch(error){cleanup.push(error);}
   if(failed){if(cleanup.length)throw new AggregateError([primary,...cleanup],'Follower issuance and retirement failed');throw primary;}
   if(cleanup.length)throw new AggregateError(cleanup,'Follower issuance retirement failed');
   return result as T;
@@ -2131,7 +2209,7 @@ async function prepareFollowerRecoveryWork(host: ProtocolBridgeHost): Promise<Re
       async issued => {
         followerAction(state, action);
         recoveryHost = createOriginalFollowerRecoveryHost(host, issued.locator());
-        const created = await issued.create(recoveryHost); acquiredNative = created; followerAction(state, action);
+        const created = await issued.create(recoveryHost);if(!followerOriginVerifier)throw refused();followerOriginVerifier.recovery(created);acquiredNative = created; followerAction(state, action);
         return created;
       });
     if(!recoveryHost)throw refused();

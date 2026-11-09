@@ -13,6 +13,18 @@ const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url))),require=
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const SOURCE='5e430b552f2e0199803ef516a1668b040f05d976';
 export const ARTIFACT_PINS=Object.freeze({productJavaScript:'a604bf8951264b90c779e6bf8dc7df5337ceca9b27bf2cd3fae90252daee503f',productWasm:'ef04b5d4464779770460fc7fae14d487fe19a71f220f88b7452e3d3c29a1faf5',leaderFixtureJavaScript:'c580065aa4a8dbdb66eaba06c4e79b88d42b5dc79baf1668053615eb57da1c26',leaderFixtureWasm:'5ab0a5a2f42588b9c891d8bb189788db52bb7c169447b962f34241932b0ac03c',walletJavaScript:'3d3fecd9d2fa66f1ef096fb94ea2a597d149f41af6f65175795e486d1533261c',walletWasm:'7f673aedc9527447d8dc5018efbc65ce2025f226c11ddde954ae65120867c9fb'});
+/** Synthetic-only method observation, applied before the production class seal. */
+export function instrumentFollowerFixtureModule(source){
+ assert.equal(typeof source,'string');
+ return source+`
+;for(const [owner,cls,names] of [
+ ["owner",PlatformOwnedFollower,["close","free"]],
+ ["issued",PlatformFollowerRecoveryIssued,["free"]],
+ ["recovery",PlatformFollowerRecovery,["close","free","fundingCurrent","fundingMetadata","metadata","previewAction","prepareClaim"]]
+]){for(const name of names){const original=cls.prototype[name];if(typeof original!=="function")throw new Error("Fixture native method absent.");cls.prototype[name]=function(...args){return globalThis.__smirkFollowerFixtureInvoke(owner,name,original,this,args);};}}
+{const original=PlatformFollowerRecovery.restore;if(typeof original!=="function")throw new Error("Fixture restore absent.");PlatformFollowerRecovery.restore=function(...args){return globalThis.__smirkFollowerFixtureInvoke("recovery","restore",original,this,args);};}
+`;
+}
 export function assertArtifactPins(observed){for(const [name,digest]of Object.entries(ARTIFACT_PINS))assert.equal(observed[name],digest,'Fixed artifact digest differs');}
 export function admitEncryptedBackupSize(bytes){assert.ok(Number.isSafeInteger(bytes)&&bytes>=40&&bytes<=MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,'Encrypted backup exceeds the source-owned product bounds');return bytes;}
 export const ECONOMIC_CASES=Object.freeze(['follower-economic-live','follower-economic-cold']);
@@ -77,6 +89,26 @@ export async function exerciseNativeErrorRetirement(perform,page,msg5,state){
  assert.equal(state.claimPosts,0);assert.equal(state.wowSweepPosts,0);assert.equal(state.fundingPosts,funding);assert.equal(state.wowPosts,deposit);
  return {actualNativeRejection:true,nativeCalls:native.calls,nativeRefusals:native.refusals,rejectedReleasePreservedCiphertext:true,stoppedBeforeRedemption:true,claimPosts:0,wowSweepPosts:0};
 }
+/** Fixed synthetic source projection, never an application admission. */
+export function projectFollowerFixtureAdmission(source,facts){
+ const ts=require('typescript'),tree=ts.createSourceFile('follower-admission.ts',source,ts.ScriptTarget.Latest,true),wanted=new Map([['reviewedOrdinaryBrowserFollowerAdmission',false],['reviewedHistoricalBrowserFollowerSupport',true]]),edits=[];
+ const content={nativeInputsDigest32:facts.nativeInputsDigest32,productWasmDigest32:facts.productWasmDigest32,productGlueDigest32:facts.productGlueDigest32,walletWasmDigest32:facts.walletWasmDigest32,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'};
+ for(const digest of Object.values(content).slice(0,4))assert.match(digest,/^[0-9a-f]{64}$/);
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&wanted.has(node.name.text)){assert.equal(node.initializer?.kind,ts.SyntaxKind.NullKeyword);const historical=wanted.get(node.name.text);
+  const row={schema:1,purpose:historical?'historical-forward-follower':'ordinary-forward-follower',reviewSha256:'ab'.repeat(32),surface:'browser',extensionId:'a'.repeat(32),source:content,...(!historical?{limits:{ltcPrincipalAtoms:'101000',wowPrincipalAtoms:'50000000000',wowDepositFeeAtoms:'1000000000'}}:{})};
+  edits.push({start:node.initializer.getStart(tree),end:node.initializer.end,text:'Object.freeze('+JSON.stringify(row)+')'});wanted.delete(node.name.text);}ts.forEachChild(node,visit)};visit(tree);assert.equal(wanted.size,0);
+ let projected=source;for(const edit of edits.sort((a,b)=>b.start-a.start))projected=projected.slice(0,edit.start)+edit.text+projected.slice(edit.end);
+ return {source:projected,provenance:{name:'synthetic-forward-follower-admission',sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true}};
+}
+/** The fixed loopback fixture has no extension identity; production browser checks remain untouched. */
+export function projectFollowerFixtureRuntime(source,path,origin){
+ const expected=new URL(origin);assert.equal(expected.protocol,'http:');assert.equal(expected.hostname,'127.0.0.1');assert.ok(expected.port);assert.equal(expected.origin,origin);
+ const ts=require('typescript'),tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true),name=path.endsWith('protocol-bridge-host.ts')?'followerRuntime':path.endsWith('native-ordinary-follower-source.ts')?'available':null;assert.ok(name);
+ const matches=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert.equal(matches.length,1);const node=matches[0];assert.ok(node.body);
+ const body=name==='followerRuntime'?`{if(policy.surface!=="browser"||location.origin!==${JSON.stringify(origin)})throw refused();}`:`{return Boolean(policy&&policy.surface==="browser"&&ORDINARY_LEADER_BUILD_SURFACE==="browser"&&location.origin===${JSON.stringify(origin)});}`;
+ const start=node.body.getStart(tree),end=node.body.end,projected=source.slice(0,start)+body+source.slice(end);
+ return {source:projected,provenance:{name:'synthetic-follower-loopback-runtime',path,sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true}};
+}
 /** Only the three reviewed closed initializers may differ in a synthetic bundle. */
 export function activateFixtureSource(source,path,name){
  const ts=require('typescript'),allowed=new Map([['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]);
@@ -121,7 +153,7 @@ export function activateFundingQualificationSource(source,configuration){
  assert.equal(projected.slice(0,start)+'null'+projected.slice(start+replacement.length),source);
  return {source:projected,provenance:{kind:'fresh-synthetic-follower-funding-configuration',path:'packages/core/src/internal/native-leader-funding-qualification.ts',start,end,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,syntheticOnly:true}};
 }
-export function admitExports(product,fixture,wallet){for(const name of ['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'])assert.ok(product.includes(name),'Actual product follower export absent');
+export function admitExports(product,fixture,wallet){for(const name of ['platformownedfollower_createInitialActive','__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'])assert.ok(product.includes(name),'Actual product follower export absent');
  for(const name of ['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'])assert.ok(fixture.includes(name),'Actual leader fixture evidence export absent');
  for(const name of ['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'])assert.ok(wallet.includes(name),'Actual feature-wallet export absent');
  for(const name of [...product,...fixture])assert.ok(!/get_?(private|spend)_?key|raw_?share|secret_?share|recovery_?pair/i.test(name),'Private export refused');
@@ -140,7 +172,7 @@ function readSandboxStatus(){const selected={};for(const label of ['Layer 1 Sand
 export async function prepare(options){
  const {tsImport}=require('tsx/esm/api'),{build}=require('esbuild');
  const qualificationOrigin=new URL(options.qualificationOrigin);assert.equal(qualificationOrigin.protocol,'http:');assert.equal(qualificationOrigin.hostname,'127.0.0.1');assert.ok(qualificationOrigin.port);assert.equal(qualificationOrigin.origin,options.qualificationOrigin);
- const {readNativeProductAdmission}=await tsImport(pathToFileURL(join(ROOT,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
+ const {readNativeProductAdmission,freezeFollowerOriginModule}=await tsImport(pathToFileURL(join(ROOT,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
  const native=readNativeProductAdmission(options.admission,options.admissionSha);assert.equal(native.metadata.buildSourceCommit,SOURCE);assert.equal(native.metadata.selector,'browser-funded-leader,browser-owned-follower-recovery');
  assert.equal(native.metadata.moduleSha256,'a604bf8951264b90c779e6bf8dc7df5337ceca9b27bf2cd3fae90252daee503f');assert.equal(native.metadata.wasmSha256,'ef04b5d4464779770460fc7fae14d487fe19a71f220f88b7452e3d3c29a1faf5');
  assert.equal(native.metadata.sourceManifestSha256,'ac9a89e436bafc74a48779378990fd2596b0eb1ff28393f26dfc36e89d32bb52');assert.equal(native.metadata.qualificationSha256,'61019928566b7b48f0d599f46c70b91b3d47b5b54a4616e974b5d0c9cef052b1');
@@ -153,14 +185,25 @@ export async function prepare(options){
  const fixtureTree=ts.createSourceFile(fixture,await readFile(fixture,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);const collect=node=>{if(ts.isCallExpression(node)&&node.expression.getText(fixtureTree)==='check'&&node.arguments[1]&&ts.isStringLiteral(node.arguments[1]))fixtureCauseVocabulary.add(node.arguments[1].text);ts.forEachChild(node,collect)};collect(fixtureTree);
  for(const relative of ['packages/core/src/payments/wow-spend-ledger.ts','packages/core/src/payments/wow-spend-ledger-record.ts','packages/core/src/payments/wow-follower-plan.ts','packages/core/src/keystore.ts','packages/core/src/swaps/basicswap/follower-backup.ts']){const source=await readFile(join(ROOT,relative),'utf8'),tree=ts.createSourceFile(relative,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);const collect=node=>{if(ts.isCallExpression(node)&&['fail','wowLedgerFail','followerBackupFail'].includes(node.expression.getText(tree))&&ts.isStringLiteral(node.arguments[0]))walletCauseVocabulary.add(node.arguments[0].text);ts.forEachChild(node,collect)};collect(tree);}
  const client=execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),bundles={},closures={},projections=[];
+ const rawProduct=native.module.toString('utf8'),instrumentedProduct=instrumentFollowerFixtureModule(rawProduct);
+ projections.push({role:'follower',name:'native-fixture-delegation-before-seal',sourceSha256:hash(native.module),projectedSha256:hash(Buffer.from(instrumentedProduct)),syntheticOnly:true});
  for(const role of ['leader','follower']){
-  const built=await build({absWorkingDir:ROOT,stdin:{contents:`import*as fixture from ${JSON.stringify(fixture)};const normalize=${common.boundedOwnerRefusal.toString()},projectFailure=${normalizedFixtureFailure.toString()},nativeProjection=${closedNativeRefusal.toString()};const nativeCauses=new Set(${JSON.stringify([...nativeCauseVocabulary])}),fixtureCauses=new Set(${JSON.stringify([...fixtureCauseVocabulary])}),walletCauses=new Set(${JSON.stringify([...walletCauseVocabulary])});let failure,primaryCaught=false,primary;globalThis.followerFixture={...fixture,failure:()=>failure,async perform(name,args){try{return await fixture[name](...args)}catch(error){if(!primaryCaught){primaryCaught=true;primary=error;}failure=projectFailure(error,normalize);const own=name=>Object.getOwnPropertyDescriptor(error,name)?.value;const m=own('message');Object.assign(failure,nativeProjection(error,nativeCauses));if(fixtureCauses.has(m))failure.fixtureCause=m;const walletCode=fixture.walletFailureCause();if(walletCauses.has(walletCode))failure.walletCause=walletCode;failure.costs=fixture.costObservation();throw new Error('Closed follower fixture refusal')}}};`,loader:'ts',resolveDir:ROOT},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
-   alias:{'@smirk/internal/protocol-bridge-host':join(ROOT,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(ROOT,'packages/extension/src/popup/protocol-owner.tsx'),'@smirk/core/internal/wallet-authority':join(ROOT,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(ROOT,'packages/core/src/index.ts'),'@smirk/wasm':join(ROOT,'packages/wasm/src/index.ts'),'@smirk/assets':join(ROOT,'packages/assets/src/index.ts'),'@smirk/ui':join(ROOT,'packages/ui/src/index.ts'),'@smirk/internal/ready-backup-file-platform':join(ROOT,'packages/extension/src/popup/native-ready-backup-file-platform.ts')},
+  const built=await build({absWorkingDir:ROOT,stdin:{contents:`import*as fixture from ${JSON.stringify(fixture)};const normalize=${common.boundedOwnerRefusal.toString()},projectFailure=${normalizedFixtureFailure.toString()},nativeProjection=${closedNativeRefusal.toString()};const nativeCauses=new Set(${JSON.stringify([...nativeCauseVocabulary])}),fixtureCauses=new Set(${JSON.stringify([...fixtureCauseVocabulary])}),walletCauses=new Set(${JSON.stringify([...walletCauseVocabulary])});let failure,primaryCaught=false,primary;globalThis.followerFixture={...fixture,failure:()=>failure,async perform(name,args){try{return await fixture[name](...args)}catch(error){if(!primaryCaught){primaryCaught=true;primary=error;}failure=projectFailure(error,normalize);const own=name=>Object.getOwnPropertyDescriptor(error,name)?.value;const m=own('message');Object.assign(failure,nativeProjection(error,nativeCauses));if(fixtureCauses.has(m))failure.fixtureCause=m;const walletCode=fixture.walletFailureCause();if(walletCauses.has(walletCode))failure.walletCause=walletCode;failure.costs=fixture.costObservation();throw new Error('Closed follower fixture refusal')}}};`,loader:'ts',resolveDir:ROOT},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__':JSON.stringify({sourceCommit40:native.metadata.buildSourceCommit,nativeInputsDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256})},
+   alias:{'@smirk/internal/protocol-bridge-host':join(ROOT,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(ROOT,'packages/extension/src/popup/protocol-owner.tsx'),'@smirk/core/internal/wallet-authority':join(ROOT,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(ROOT,'packages/core/src/index.ts'),'@smirk/wasm':join(ROOT,'packages/wasm/src/index.ts'),'@smirk/assets':join(ROOT,'packages/assets/src/index.ts'),'@smirk/ui':join(ROOT,'packages/ui/src/index.ts'),'@smirk/internal/ready-backup-file-platform':join(ROOT,'packages/extension/src/popup/native-ready-backup-file-platform.ts'),'@smirk/internal/native-ordinary-leader-platform':join(ROOT,'packages/extension/src/popup/native-ordinary-leader-platform.ts'),'@smirk/internal/native-first-leader-platform':join(ROOT,'packages/extension/src/popup/native-first-leader-platform.ts')},
    plugins:[{name:'fixed-original-follower-qualification',setup(builder){
     builder.onResolve({filter:/core\/dist\/.+\.js$/},args=>{const path=resolve(dirname(args.importer),args.path);assert.ok(path.startsWith(join(ROOT,'packages/core/dist/')));return {path:path.replace('/core/dist/','/core/src/').replace(/\.js$/,'.ts')}});
     builder.onLoad({filter:/protocol-bridge-host\.ts$/},async args=>{
-     if(!options.portable||role!=='follower')return;assert.equal(args.path,join(ROOT,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
-     const projected=observePortableCaptureSource(await readFile(args.path,'utf8'));projections.push({role,...projected.provenance});return {contents:projected.source,loader:'ts'};
+     if(role!=='follower')return;assert.equal(args.path,join(ROOT,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
+     let source=await readFile(args.path,'utf8');const runtime=projectFollowerFixtureRuntime(source,args.path,options.qualificationOrigin);projections.push({role,...runtime.provenance});source=runtime.source;
+     if(options.portable){const projected=observePortableCaptureSource(source);projections.push({role,...projected.provenance});source=projected.source;}return {contents:source,loader:'ts'};
+    });
+    builder.onLoad({filter:/native-ordinary-follower-admission\.ts$/},async args=>{
+     if(role!=='follower')return;const projected=projectFollowerFixtureAdmission(await readFile(args.path,'utf8'),{nativeInputsDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(art.walletWasm)});
+     projections.push({role,...projected.provenance});return {contents:projected.source,loader:'ts'};
+    });
+    builder.onLoad({filter:/native-ordinary-follower-source\.ts$/},async args=>{
+     if(role!=='follower')return;const projected=projectFollowerFixtureRuntime(await readFile(args.path,'utf8'),args.path,options.qualificationOrigin);
+     projections.push({role,...projected.provenance});return {contents:projected.source,loader:'ts'};
     });
     builder.onLoad({filter:/portable-follower-import-source\.ts$/},async args=>{
      if(!options.portable||role!=='follower')return;assert.equal(args.path,join(ROOT,'packages/core/src/internal/portable-follower-import-source.ts'));
@@ -177,7 +220,7 @@ export async function prepare(options){
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'config',namespace:'admitted'}));
     builder.onResolve({filter:/^qualified-product$/},()=>({path:'product-native',namespace:'admitted'}));
     builder.onResolve({filter:/smirk_wasm\.js$/},args=>{assert.equal(resolve(args.importer),join(ROOT,'packages/wasm/src/index.ts'));return {path:'wallet',namespace:'admitted'}});
-    builder.onLoad({filter:/.*/,namespace:'admitted'},args=>({loader:'js',resolveDir:ROOT,contents:args.path==='leader-native'?art.js:args.path==='product-native'?native.module:args.path==='wallet'?art.walletJs:`export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(client)},metadata:Object.freeze(${JSON.stringify(native.metadata)}),wasmUrl:'/follower/native-product.wasm'});export const loadProduct=()=>import('qualified-product');`}));
+    builder.onLoad({filter:/.*/,namespace:'admitted'},args=>({loader:'js',resolveDir:ROOT,contents:args.path==='leader-native'?art.js:args.path==='product-native'?freezeFollowerOriginModule(instrumentedProduct,native.metadata.selector):args.path==='wallet'?art.walletJs:`export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(client)},metadata:Object.freeze(${JSON.stringify(native.metadata)}),wasmUrl:'/follower/native-product.wasm'});export const loadProduct=()=>import('qualified-product');`}));
    }}]});bundles[role]=built.outputFiles[0].contents;
   const paths=Object.keys(built.metafile.inputs).filter(path=>!path.startsWith('admitted:')&&!path.startsWith('<')).map(path=>resolve(ROOT,path));
   assert.ok(!paths.some(path=>path.includes('/packages/core/dist/')),'Duplicate compiled Core cohort refused');
