@@ -1220,9 +1220,9 @@ def run_owned_public_child(path,digest,plan):
             facts=unsigned_check();proof_digest=None
             if completed is not None:
                 proof=completed_ready(operation if case['stock_side']=='Maker' else 'new_offer')
-                journal.write(operation+'.history.json',proof)
-                proof_digest=m.sha(m.read_bytes(journal.path/(operation+'.history.json'),private=True))
-                journal.public_refs.append({'path':str(journal.path/(operation+'.history.json')),'sha256':proof_digest})
+                journal.write(operation+'.custody.json',proof)
+                proof_digest=m.sha(m.read_bytes(journal.path/(operation+'.custody.json'),private=True))
+                journal.public_refs.append({'path':str(journal.path/(operation+'.custody.json')),'sha256':proof_digest})
             if facts is not None:
                 proof={'schema':1,'kind':'ordinary-stock-unsigned-custody','case_id':case['case_id'],'operation':operation,
                        'retained_sha256':m.sha(m.canonical(plan['retired'])),'runtime_sha256':m.sha(m.canonical(runtime)),

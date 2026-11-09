@@ -127,7 +127,7 @@ class PublicHistoryTests(unittest.TestCase):
                 class Channel:
                     def __init__(self,*args):pass
                     def before_post(self,journal,proof):
-                        self.proof=proof;trace.append('go');assert (root/(operation+'.history.json')).exists()
+                        self.proof=proof;trace.append('go');assert (root/(operation+'.custody.json')).exists()
                     def complete(self,result):trace.append('complete')
                     def close(self):pass
                 facts=root/'facts.json';facts.write_bytes(t.m.canonical({'relayUrls':[]}));facts.chmod(0o600)
@@ -145,13 +145,36 @@ class PublicHistoryTests(unittest.TestCase):
                      patch.object(t,'execute_public_take',side_effect=take_action),patch.object(t,'post_bid',side_effect=lambda *args:request('POST','/modeled-bid',{})), \
                      patch.object(t,'mv3_relay_urls_match',return_value=True):
                     t.run_owned_public_child(root/'plan.json','a'*64,plan)
-                proof=t.m.decode((root/(operation+'.history.json')).read_bytes())
+                proof=t.m.decode((root/(operation+'.custody.json')).read_bytes())
                 self.assertEqual(proof['stage'],'accept'if own else'new_offer')
                 self.assertFalse(proof['financial_authority']);self.assertFalse(proof['reservations_released'])
                 self.assertEqual(proof['prior_case_ids'],[body['prior'][0]['case_id']])
                 self.assertLess(trace.index('wallets'),trace.index('go'));self.assertLess(trace.index('go'),trace.index('post'))
                 if not own:self.assertGreater(trace.index('new_sent_bid'),trace.index('post'))
                 self.assertEqual(trace[-1],'complete')
+
+    def test_real_maker_journal_retains_completed_proof_through_publication_and_acceptance(self):
+        spec=importlib.util.spec_from_file_location('public_case_journal_model',ROOT/'scripts/tests/test_basicswap_stock_public_case.py')
+        source=importlib.util.module_from_spec(spec);spec.loader.exec_module(source);t=source.t
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory).resolve();(home/'Library/Application Support').mkdir(parents=True)
+            review=source.review(home,'Maker',True);case=review['case'];channel=types.SimpleNamespace(check=lambda:None)
+            proof={'schema':1,'kind':'ordinary-stock-completed-history-custody','financial_authority':False,'reservations_released':False}
+            journal=t.PublicMakerJournal(review,channel,[])
+            journal.write('publish.custody.json',proof)
+            journal.begin('publish','/json/offers/new',t.m.offer_body(case,int(time.time())),'a'*64)
+            journal.finish('publish',{'offer_id':'e'*56});journal.close()
+            publication=Path(case['directory'])/'publish.custody.json';before=publication.read_bytes()
+            review['action']={'operation':'accept','offer_id':'e'*56,'bid_id':'f'*56}
+            journal=t.PublicMakerJournal(review,channel,[])
+            self.assertEqual(journal.read('publish.custody.json'),proof)
+            journal.write('accept.custody.json',proof)
+            journal.begin('accept','/json/bids/'+'f'*56,{'accept':True},'b'*64)
+            journal.finish('accept',{'offer_id':'e'*56,'bid_id':'f'*56});journal.close()
+            self.assertEqual(publication.read_bytes(),before)
+            self.assertFalse((Path(case['directory'])/'author.lease').exists())
+            journal=t.PublicMakerJournal(review,channel,[])
+            self.assertEqual(journal.read('accept.custody.json'),proof);journal.close()
 
     def test_actual_owned_context_refuses_unselected_history_before_sources_or_runtime(self):
         spec=importlib.util.spec_from_file_location('public_case_model',ROOT/'scripts/tests/test_basicswap_stock_public_case.py')
