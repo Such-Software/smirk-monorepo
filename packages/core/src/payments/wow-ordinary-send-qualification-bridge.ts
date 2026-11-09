@@ -9,4 +9,4 @@ export interface WowOrdinarySendQualificationBridge {
     amountAtomic: string; feeAtomic: string; txid32: string; journalReadback: boolean;
   }>>;
 }
-export const WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE: WowOrdinarySendQualificationBridge | null = null;
+export const WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE: (() => Promise<WowOrdinarySendQualificationBridge>) | null = null;

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { tsImport } from 'tsx/esm/api';
 const { admitNativeRecoveryBuild, admitNativeRecoveryCoreIdentity, nativeRecoveryInventoryDigest, buildNativeSettlementRecovery, nativeRecoveryBuildFailure, nativeRecoveryBuildPurpose, admitWowLedgerFeatureArtifact }
   = await tsImport(pathToFileURL(resolve('packages/extension/scripts/build-native-settlement-recovery.ts')).href, import.meta.url);
@@ -211,4 +212,27 @@ test('the Send qualification loader binds the fixed bridge only in its dedicated
   assert.match(observed.get(policyPath) ?? '', /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*true/);
   assert.match(fs.readFileSync(policyPath,'utf8'), /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*false/);
   assert.ok(outputs.some(row=>row.type==='chunk'&&row.isEntry&&row.exports.includes('startSyntheticWowSend')));
+  // Import the generated singleton chunk and its actual relative dependency graph.
+  // A valid Rollup chunk split must not change this initialization property.
+  const owner = outputs.find(row => row.type === 'chunk'
+    && Object.keys(row.modules).includes(join(root, 'packages/extension/src/popup/singletons.ts')));
+  assert.ok(owner, 'the popup singleton must appear in the generated graph');
+  const graphDir = join(fixture(t).root, 'graph'); fs.mkdirSync(graphDir);
+  fs.writeFileSync(join(graphDir, 'package.json'), '{"type":"module"}');
+  for (const chunk of outputs.filter(row => row.type === 'chunk')) {
+    const target = resolve(graphDir, chunk.fileName);
+    assert.ok(target.startsWith(graphDir + sep));
+    fs.mkdirSync(dirname(target), { recursive: true }); fs.writeFileSync(target, chunk.code);
+  }
+  const probe = `
+    globalThis.chrome={storage:{local:{get(){},set(){},remove(){}},session:{get(){},set(){},remove(){}},onChanged:{addListener(){},removeListener(){}}},runtime:{id:'fictional'}};
+    try { await import(process.argv[1]); process.stdout.write('initialized'); }
+    catch(error) { const message=typeof error?.message==='string'?error.message:'';
+      process.stdout.write(JSON.stringify({name:error instanceof ReferenceError?'ReferenceError':error instanceof TypeError?'TypeError':'other',
+        beforeInitialization:message.includes('before initialization')})); process.exitCode=1; }
+  `;
+  const ownerUrl = pathToFileURL(resolve(graphDir, owner.fileName)).href;
+  const initialized = spawnSync(process.execPath, ['--input-type=module','-e',probe,ownerUrl], { encoding:'utf8', timeout:15000, maxBuffer:4096 });
+  assert.equal(initialized.status, 0, `modeled owner initialization refused: ${initialized.stdout}`);
+  assert.equal(initialized.stdout, 'initialized');
 });

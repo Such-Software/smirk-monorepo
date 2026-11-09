@@ -193,7 +193,7 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
           }
           if (options.purpose === 'wow-ordinary-send' && id === bridgePath) {
             inputs.set(id, hash(read(id, 16384)));
-            return 'export { WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE } from ' + JSON.stringify(join(ROOT, 'packages/e2e/fixtures/wow-ordinary-send-bridge.tsx')) + ';';
+            return 'export const WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE = () => import(' + JSON.stringify(join(ROOT, 'packages/e2e/fixtures/wow-ordinary-send-bridge.tsx')) + ').then(module => module.WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE);';
           }
           if (qualification && id === qualificationPath) {
             inputs.set(id, hash(read(id, 16384)));

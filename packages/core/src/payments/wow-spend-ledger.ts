@@ -1726,11 +1726,15 @@ export async function runWowOrdinarySendQualification(password: string, signal: 
 }>> {
   if (qualificationAttempted) return qualificationRefuse('qualification_attempt');
   qualificationAttempted = true;
-  const module = qualificationBuild(), bridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
-  if (!bridge || !Object.isFrozen(bridge) || typeof bridge.owner !== 'function' || typeof bridge.run !== 'function') return qualificationRefuse('qualification_closed');
+  const module = qualificationBuild(), loadBridge = WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE;
+  if (!loadBridge || typeof loadBridge !== 'function') return qualificationRefuse('qualification_closed');
   if (typeof password !== 'string' || password.length < 16 || password.length > 256 || !(signal instanceof AbortSignal) || signal.aborted)
     return qualificationRefuse('qualification_attempt');
-  const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage(), owner = bridge.owner();
+  const chrome = qualificationPlatform('import'), storage = new ChromeLocalStorage();
+  const bridge = await loadBridge();
+  if (signal.aborted || qualificationBuild() !== module) return qualificationRefuse('qualification_revoked');
+  if (!bridge || !Object.isFrozen(bridge) || typeof bridge.owner !== 'function' || typeof bridge.run !== 'function') return qualificationRefuse('qualification_closed');
+  const owner = bridge.owner();
   let wallet: UnlockedWallet | undefined, q: QualificationOwner | undefined, inventoryLock: LockLease | undefined, admission: WowSpendAdmission | undefined;
   let primaryCaught = false, primary: unknown, result: Awaited<ReturnType<typeof bridge.run>> | undefined;
   const aborted = () => { if (q) q.active = false; };
