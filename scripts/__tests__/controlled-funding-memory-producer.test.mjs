@@ -54,7 +54,7 @@ function modeledLoader({failAt=0,replaceAt=0,clearError=false}={}){
  const transformed=ts.transform(fn,[context=>root=>{const visit=node=>ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?context.factory.createCallExpression(context.factory.createIdentifier('importForMemoryTest'),undefined,node.arguments):ts.visitEachChild(node,visit,context);return ts.visitNode(root,visit);}]);
  const emitted=ts.transpileModule('let producer;'+ts.createPrinter().printNode(ts.EmitHint.Unspecified,transformed.transformed[0],file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;transformed.dispose();
  const owned={},foreign={},realm={},effects={cleared:0},primary=Error('modeled initialization failure');let calls=0;const exports={};
- const importer=async()=>{calls++;if(calls===replaceAt)realm.chrome=foreign;if(calls===failAt)throw primary;return{initialize:async()=>{},send:()=>{}};};
+ const importer=async()=>{calls++;if(calls===replaceAt)Object.defineProperty(realm,'chrome',{value:foreign,configurable:true});if(calls===failAt)throw primary;return{initialize:async()=>{},send:()=>{}};};
  new Function('exports','memoryChrome','globalThis','need','importForMemoryTest','ROOT','join','sourceFile','FundingRefusal',emitted)(exports,()=>({api:owned,clear:()=>{effects.cleared++;if(clearError)throw Error('modeled clear failure');}}),realm,(ok,cause)=>{if(!ok)throw Error(cause);},importer,'/unused',()=>'',()=>{throw Error('unadmitted default bytes');},Error);
  return{load:exports.loadMemoryProducer,realm,owned,foreign,effects,primary};
 }
@@ -66,7 +66,7 @@ test('actual loader preserves initialization cause and refuses replaced global o
  assert.equal(caught.cause,owner.primary);assert.ok(caught.errors.includes(owner.primary));assert.ok(caught.errors.some(error=>error.message==='modeled clear failure'));assert.equal(owner.realm.chrome,owner.foreign);
 });
 test('successful loader clear removes only its own exact adapter',async()=>{
- const owner=modeledLoader(),runtime=await owner.load(new Uint8Array([1]));assert.equal(owner.realm.chrome,owner.owned);owner.realm.chrome=owner.foreign;assert.throws(()=>runtime.clear());assert.equal(owner.realm.chrome,owner.foreign);owner.realm.chrome=owner.owned;runtime.clear();assert.equal(owner.realm.chrome,undefined);
+ const owner=modeledLoader(),runtime=await owner.load(new Uint8Array([1]));assert.equal(owner.realm.chrome,owner.owned);Object.defineProperty(owner.realm,'chrome',{value:owner.foreign,configurable:true});assert.throws(()=>runtime.clear());assert.equal(owner.realm.chrome,owner.foreign);Object.defineProperty(owner.realm,'chrome',{value:owner.owned,configurable:true});runtime.clear();assert.equal(owner.realm.chrome,undefined);
 });
 
 test('Buffer subclass inputs are copied before hashing and private borrowing',async()=>{
