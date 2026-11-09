@@ -9,6 +9,7 @@ export function grinSessionBuildOptions(root: string): BrowserFixtureBuildOption
     write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', metafile: true,
     alias: {
       '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
+      '@smirk/core/internal/send-broadcast-checkpoint': resolve(root, 'packages/core/src/payments/send-broadcast-checkpoint.ts'),
       ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
         .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
     }, plugins: [closedPrivateNativeModule(root)] };

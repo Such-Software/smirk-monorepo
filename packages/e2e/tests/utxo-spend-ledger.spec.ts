@@ -230,6 +230,7 @@ test.beforeAll(async () => {
   for (const [name, input] of [['closed', source], ['synthetic-activated', activated]] as const) {
     const result = await build({ stdin: { contents: fixture, resolveDir: root, loader: 'ts' }, write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', alias: {
       '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
+      '@smirk/core/internal/send-broadcast-checkpoint': resolve(root, 'packages/core/src/payments/send-broadcast-checkpoint.ts'),
       ...Object.fromEntries(['core', 'assets', 'wasm', 'ui', 'dapp-browser']
         .map(name => [`@smirk/${name}`, resolve(root, `packages/${name}/src/index.ts`)])),
     }, plugins: [closedPrivateNativeModule(root), { name: 'fixed-installation-fixture', setup(builder) { builder.onLoad({ filter: /utxo-spend-ledger\.ts$/ }, async (args) => { if (resolve(args.path) !== ledgerPath)
@@ -259,7 +260,9 @@ test.beforeAll(async () => {
     throw new Error('Fixture server unavailable');
   base = `http://127.0.0.1:${address.port}`;
 });
-test.afterAll(async () => { await new Promise<void>(resolve => server?.close(() => resolve())); });
+test.afterAll(async () => {
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+});
 async function call<T = unknown>(page: Page, method: string, ...args: unknown[]): Promise<T> {
   return page.evaluate(async ({ method, args }) => { const fixture = (window as unknown as {
     ledgerFixture: Record<string, (...args: unknown[]) => unknown>;

@@ -141,7 +141,8 @@ for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts', 
         '@smirk/internal/protocol-bridge-host': resolve(root, 'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),
         '@smirk/internal/protocol-owner': resolve(root, 'packages/extension/src/popup/protocol-owner.tsx'),
       },
-      plugins: [driver === 'native-settlement-wallet.ts' ? nativeSettlementPrivateBindings(root) : nativeMakerPrivateBindings(root), { name: 'compile-only-artifact-boundary', setup(builder) {
+      plugins: [...(driver === 'native-settlement-wallet.ts' ? [nativeSettlementPrivateBindings(root)] : []),
+        nativeMakerPrivateBindings(root), { name: 'compile-only-artifact-boundary', setup(builder) {
         builder.onResolve({ filter: /^@smirk\/internal\/protocol-owner-(wasm|counterparty|counterparty-next)$/ }, args =>
           ({ path: args.path, namespace: 'compile-only-artifact' }));
         builder.onResolve({ filter: /smirk_wasm\.js$/ }, args => {
@@ -155,6 +156,8 @@ for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts', 
       } }],
     });
     const inputs = Object.keys(result.metafile.inputs);
+    assert.ok(inputs.some(path => path.endsWith('/payments/send-broadcast-checkpoint.ts')));
+    assert.ok(!inputs.some(path => path.endsWith('/payments/send-broadcast-checkpoint.js')));
     assert.ok(inputs.some(path => path.endsWith('/popup/protocol-owner.tsx')));
     assert.ok(inputs.some(path => path.endsWith(':native-product-disabled')));
     assert.ok(inputs.includes('compile-only-artifact:@smirk/internal/protocol-owner-wasm'));
@@ -162,3 +165,12 @@ for (const driver of ['native-settlement-wallet.ts', 'native-maker-session.ts', 
       output.imports.every(entry => !entry.path.startsWith('@smirk/internal/'))));
   });
 }
+
+test('source wallet fixtures refuse a checkpoint from another Core authority', async () => {
+  await assert.rejects(nativeWalletBundle(root, {
+    stdin: { contents: 'export const publicFixture = true;', resolveDir: root },
+    bundle: true, write: false,
+    alias: { '@smirk/core': resolve(root, 'packages/core/src/index.ts'),
+      '@smirk/core/internal/send-broadcast-checkpoint': resolve(root, 'packages/core/dist/payments/send-broadcast-checkpoint.js') },
+  }), /checkpoint.*Core authority/);
+});
