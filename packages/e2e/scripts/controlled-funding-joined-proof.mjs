@@ -24,7 +24,7 @@ const hash=raw=>createHash('sha256').update(raw).digest('hex'),canonical=financi
 const WASM='6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0',JS='3d3fecd9d2fa66f1ef096fb94ea2a597d149f41af6f65175795e486d1533261c';
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 const need=(ok,cause)=>{if(!ok)throw Error(cause);};
-async function publicFile(path,value){await writeFile(path,canonical(value)+'\n',{flag:'wx',mode:0o600});}
+async function publicFile(path,value){const raw=canonical(value);JSON.parse(raw);await writeFile(path,raw+'\n',{flag:'wx',mode:0o600});}
 function frame(value){const bytes=Buffer.from(value),raw=Buffer.alloc(bytes.length+4);raw.writeUInt32BE(bytes.length);bytes.copy(raw,4);bytes.fill(0);return raw;}
 function astFunction(text,name){const ast=ts.createSourceFile(name+'.mjs',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert.ok(fn?.body);return{ast,fn};}
 const urls=['scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/controlled-browser-stock-funding-ssh.mjs','packages/e2e/fixtures/controlled-browser-stock-funding.ts','packages/e2e/fixtures/controlled-browser-funding.ts','scripts/lib/controlled-browser-funding-selection.ts','scripts/controlled-browser-stock-funding-financial.mjs','scripts/controlled-browser-stock-funding-owner.mjs','scripts/lib/controlled-funding-owner-bindings.ts','scripts/basicswap-funding-outbox.ts','packages/e2e/fixtures/basicswap-mainnet-budget.mjs','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/controlled-browser-funding-inspect.mjs','packages/e2e/scripts/controlled-browser-funding-addon.mjs','packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/controlled-funding-joined-proof.mjs','packages/e2e/scripts/controlled-funding-joined-proxy.py'];
@@ -40,7 +40,7 @@ async function remoteChild(configPath){
  const digestDeclaration=ast.statements.filter(ts.isVariableStatement).flatMap(node=>[...node.declarationList.declarations]).find(node=>node.name.getText(ast)==='digest');assert.ok(digestDeclaration?.initializer);const digest=new Function('return ('+digestDeclaration.initializer.getText(ast)+')')();
  const statements=[...fn.body.statements],first=statements.findIndex(n=>n.getText(ast).startsWith('await mkdir(review.out'));
  assert.ok(first>0);const body=text.slice(statements[first].getStart(ast),fn.body.end-1);
- let posts=0,auth=0,queries=0,blocked=0,retirement,diagnostic;
+ let posts=0,auth=0,queries=0,blocked=0,retirement,diagnostic=null;
  const chain=async route=>{
   const request=route.request(),url=new URL(request.url());
   if(url.origin!=='https://api.smirk.cash'){if(fundingExtensionRequestAllowed(request.url(),original.extensionId))return route.continue();blocked++;return route.abort();}
