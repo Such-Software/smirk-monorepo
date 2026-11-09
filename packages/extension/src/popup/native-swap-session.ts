@@ -645,15 +645,16 @@ export class NativeSwapSession {
     });
   }
   /** Historical continuity requires this Session's genuine funded follower and the original source. */
-  #forwardFollowerHistorical(taker:NativeFollowerCoordinator):boolean {
+  #forwardFollowerHistorical(taker:NativeFollowerCoordinator,allowSuspended=false):boolean {
     try {
       const capture=this.#forwardTakerCapture;if(this.#closing||this.#taker!==taker||!capture||capture.coordinator!==taker||this.#hasReverse())return false;
       this.#check();const view=taker.view(),historical=currentHistoricalFollowerSupport();
       if(!historical||JSON.stringify(historical)!==capture.historicalIdentity||readNativeSwapSourcePolicy().followerRecovery!=='available'
-        ||view.phase==='closed'||!view.signedDeposit||!['submitted','unknown'].includes(view.depositOutcome))return false;
+        ||view.phase==='closed'||view.foregroundSuspended&&!allowSuspended||!view.signedDeposit||!['submitted','unknown'].includes(view.depositOutcome))return false;
       capture.source.assertCurrent();
       if((['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'] as const).some(key=>historical.source[key]!==capture.source.source[key])
-        ||capture.owner.observe().offerDigest32!==capture.digest32||taker.captureOfferEvent(capture.digest32,capture.eventId32)!==capture.eventId32)return false;
+        ||capture.owner.observe().offerDigest32!==capture.digest32
+        ||!view.foregroundSuspended&&taker.captureOfferEvent(capture.digest32,capture.eventId32)!==capture.eventId32)return false;
       this.#check();capture.source.assertCurrent();return this.#taker===taker&&this.#forwardTakerCapture===capture
         &&JSON.stringify(currentHistoricalFollowerSupport())===capture.historicalIdentity;
     }catch{return false;}
@@ -899,7 +900,7 @@ export class NativeSwapSession {
     this.#takerContext(expected);const taker=this.#taker,reverse=this.#reverseMaker;
     const historicalActions:readonly NativeTakerAction[]=['listen','stop-listening','reconcile-deposit','observe-deposit','prepare-claim','dispatch-claim','observe-claim-credit','prepare-swipe','dispatch-swipe','prepare-sweep','sign-sweep','dispatch-wow-sweep','prepare-file','verify-file','resume'];
     const allowed=()=>reverse?readNativeReverseSourcePolicy().historicalMaker&&(action!=='prepare-deposit'||this.#reverseCurrent('maker')):
-      readNativeSwapSourcePolicy().takerAuthoring==='available'||Boolean(taker&&historicalActions.includes(action)&&this.#forwardFollowerHistorical(taker));
+      readNativeSwapSourcePolicy().takerAuthoring==='available'||Boolean(taker&&historicalActions.includes(action)&&this.#forwardFollowerHistorical(taker,action==='resume'));
     if(!taker||!allowed()||!takerActions.has(action))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const candidate=['accept-ack','verify-accept','prepare-msg3','retain-lock','prepare-claim'].includes(action);
     if(candidate?(typeof id!=='string'||!(/^[0-9a-f]{64}$/.test(id)||/^[0-9a-f]{56}$/.test(id))):id!==undefined)return Promise.reject(new NativeSwapSessionRefusal('record'));

@@ -9,17 +9,17 @@ const artifact={nativeInputsDigest32:digest,productWasmDigest32:digest,productGl
 class SessionRefusal extends Error {constructor(readonly cause:string){super(cause);}}
 const refuse=(cause:string):never=>{throw new SessionRefusal(cause);};
 function fixture(){
- let initial=false,historical=true,product=true,source=true,wallet=true,owner=true,reverse=false,funded=true,historyVersion=1;
+ let initial=false,historical=true,product=true,source=true,wallet=true,owner=true,reverse=false,funded=true,suspended=false,historyVersion=1;
  let releaseGesture:(()=>void)|undefined,onEmit=()=>{};const calls:string[]=[];
  const native={observe(){if(!owner)throw Error('owner revoked');return {offerDigest32:digest};}};
- const taker:any={view:()=>({phase:'deposit-observed',signedDeposit:funded?{txid32:digest}:null,depositOutcome:funded?'submitted':'none'}),
-  captureOfferEvent:(d:string,e:string)=>{if(!owner||d!==digest||e!==event)throw Error('owner mismatch');return e;},
+ const taker:any={view:()=>({phase:'deposit-observed',foregroundSuspended:suspended,signedDeposit:funded?{txid32:digest}:null,depositOutcome:funded?'submitted':'none'}),
+  captureOfferEvent:(d:string,e:string)=>{if(!owner||suspended||d!==digest||e!==event)throw Error('owner mismatch');return e;},
   fileGesture:()=>{calls.push('file');return new Promise<void>(resolve=>{releaseGesture=resolve;});}};
  for(const name of ['prepareConnect','acceptAck','prepareBid','verifyAccept','prepareMsg3','retainLock','prepareRecovery','prepareFile','verifyFile','prepareDeposit','broadcastDeposit','reconcileDeposit','observeDeposit','prepareClaim','observeClaimCredit','prepareSwipe','prepareSweep','signSweep','resumeForeground','stopListening'])taker[name]=async()=>{calls.push(name);};
- taker.listen=()=>{calls.push('listen');};taker.publish=async()=>{calls.push('publish');};taker.dispatch=async()=>{calls.push('dispatch');};
+ taker.resumeForeground=async()=>{calls.push('resumeForeground');suspended=false;};taker.listen=()=>{calls.push('listen');};taker.publish=async()=>{calls.push('publish');};taker.dispatch=async()=>{calls.push('dispatch');};
  const policy=()=>historical?{source:artifact,version:historyVersion}:null;
  const f={taker,native,calls,policy,initial:()=>initial,product:()=>product,source:()=>source,wallet:()=>wallet,reverse:()=>reverse,
-  emit:()=>onEmit(),setOnEmit:(fn:()=>void)=>{onEmit=fn;},setInitial:(v:boolean)=>{initial=v;},setHistory:(v:boolean)=>{historical=v;},setProduct:(v:boolean)=>{product=v;},setSource:(v:boolean)=>{source=v;},setWallet:(v:boolean)=>{wallet=v;},setOwner:(v:boolean)=>{owner=v;},setReverse:(v:boolean)=>{reverse=v;},setFunded:(v:boolean)=>{funded=v;},changeHistory:()=>{historyVersion++;},releaseGesture:()=>releaseGesture?.()};
+  emit:()=>onEmit(),setOnEmit:(fn:()=>void)=>{onEmit=fn;},setInitial:(v:boolean)=>{initial=v;},setHistory:(v:boolean)=>{historical=v;},setProduct:(v:boolean)=>{product=v;},setSource:(v:boolean)=>{source=v;},setWallet:(v:boolean)=>{wallet=v;},setOwner:(v:boolean)=>{owner=v;},setReverse:(v:boolean)=>{reverse=v;},setSuspended:(v:boolean)=>{suspended=v;},setFunded:(v:boolean)=>{funded=v;},changeHistory:()=>{historyVersion++;},releaseGesture:()=>releaseGesture?.()};
  return f;
 }
 async function model(f:ReturnType<typeof fixture>){
@@ -72,4 +72,12 @@ test('an observation whose source changes while pending is not returned as curre
  f.taker.observeClaimCredit=()=>{f.calls.push('observeClaimCredit');return new Promise<void>(resolve=>{release=resolve;});};
  const pending=s.requestTaker('observe-claim-credit',s.context());await new Promise<void>(resolve=>setImmediate(resolve));
  f.setSource(false);release();await assert.rejects(pending);assert.deepEqual(f.calls,['observeClaimCredit']);
+});
+
+
+test('historical-only suspended follower can resume but cannot run recovery before resumption',async()=>{
+ const f=fixture(),s=await model(f);f.setSuspended(true);
+ await assert.rejects(s.requestTaker('observe-claim-credit',s.context()),{cause:'unavailable'});assert.deepEqual(f.calls,[]);
+ await s.requestTaker('resume',s.context());assert.deepEqual(f.calls,['resumeForeground']);
+ await s.requestTaker('observe-claim-credit',s.context());assert.deepEqual(f.calls,['resumeForeground','observeClaimCredit']);
 });
