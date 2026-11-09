@@ -41,7 +41,7 @@ test('the actual reverse offer selection wipes its wire and retires a late reque
  const source=`class Model {
   #revision=0;#busy=false;#notice=null;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
   #reverseOffers=new Map([['${digest}',{offer:fixtureOffer,wire:new Uint8Array([1,2,3])}]]);#relays=['wss://selected.invalid/'];
-  #reverseRequester;#reverseRequesterOwner;#removeReverseRequesterListener;revoked=false;
+  #reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#removeReverseRequesterListener;revoked=false;
   #check(){if(this.revoked)throw Error('revoked');} #recordFailure(){} #emit(){return ++this.#revision;}
   #takerContext(){} #reverseReady(){return !this.revoked;} #reverseFree(){return !this.#reverseRequester;} async #stopDiscovery(){} #takerForeground(){this.#check();} #reverseScope(){return {};}
   revoke(){this.revoked=true;this.#controller.abort();}
