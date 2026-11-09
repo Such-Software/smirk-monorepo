@@ -1,7 +1,7 @@
 /** Assessment and financial activation are separate. A selected review requires the fixed local parent. */
 export const readonlyFundingAssessmentAdmission = Object.freeze({
-  "activationEvidenceSha256": "5fc1556d1d20e2b0a37f14e3d4aedd4201a4ba79e6a3cc4d519c9339fd148cba",
-  "codeSha256": "178aebcdd8d1c7cdd5a45e43da9de697b002161ba0df0346061d4040d19f559b",
-  "reviewSha256": "c2855549e2dbd4c11541e2eb7d3fa934993b165c50f1cfe283d733e8d3fbcbcd",
+  "activationEvidenceSha256": "244c3844d74d3dfcb287f7e566512b7792c99bc7bb47f99ae73ce0f1eb276c27",
+  "codeSha256": "f20977455262590d707d23b3c3ff5859ab12012d5811de1f530f7e7b8e8e544f",
+  "reviewSha256": "d5c7677c67f5a6a8b08acab4af5497dca2717d70296573b5be6f47243fc8dcd1",
   "schema": 1
 });
