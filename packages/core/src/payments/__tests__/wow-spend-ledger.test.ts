@@ -829,3 +829,12 @@ test('actual read-only snapshot body joins failed retirement and retains a falsy
   await assert.rejects(pending,(error:unknown)=>{assert.ok(error instanceof AggregateError);assert.equal(error.errors[0],undefined);assert.equal(error.errors[1].message,'retirement');return true});
   assert.equal(retired,true);
 });
+
+test('external cancellation revokes the genuine WOW admission and releases its locks', async () => {
+  const env=syntheticAbsence(),{owner,wallet,storage}=await fixture(),controller=new AbortController();
+  try {
+    await writeBackendConfig(storage,{url:api.getBaseUrl(),apiStyle:api.getWalletApiStyle(),chosenAt:Date.now()});
+    const admission=await owner.beginWowSpend(wallet,controller.signal);admission.assertCurrent();controller.abort();
+    assert.throws(()=>admission.assertCurrent());await admission.close();assert.equal(env.held(),0);owner.assertUnlockedWallet(wallet);
+  } finally {await owner.lock();env.restore();}
+});

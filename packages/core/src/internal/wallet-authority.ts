@@ -77,3 +77,5 @@ export type {InitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bri
 
 // Pure recipient verification; the wallet owner supplies authenticated native identity and RAM-only keys.
 export {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '../swaps/basicswap/native-wow-recipient-credit';
+
+export { currentForwardFollowerCampaign, type ForwardFollowerCampaign } from './native-forward-follower-campaign';

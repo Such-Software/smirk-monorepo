@@ -8,7 +8,7 @@ test('taker presentation requires the exact recovery product and every actual so
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeSwapSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery';
- const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean,initial=true,historical=true)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',()=>({}),()=>({}),()=>initial?{}:null,()=>historical?{}:null);
+ const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean,initial=true,historical=true,campaign=false)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentForwardFollowerCampaign',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',()=>({}),()=>({}),()=>initial?{}:null,()=>historical?{}:null,()=>campaign?{}:null);
  assert.equal(read({enabled:true,metadata:{selector}},true,true,true)().takerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,true,false)().makerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,false,false)().makerAuthoring,'unavailable');
@@ -16,6 +16,9 @@ test('taker presentation requires the exact recovery product and every actual so
  const combined='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',config={enabled:true,metadata:{selector:combined}};
  assert.equal(read(config,true,true,true)().takerAuthoring,'available');assert.equal(read(config,true,true,false)().takerAuthoring,'unavailable');
  assert.equal(read(config,true,true,true,false,true)().takerAuthoring,'unavailable');assert.equal(read(config,true,true,true,true,false)().takerAuthoring,'unavailable');
+ assert.equal(read(config,false,false,false,true,true,true)().takerAuthoring,'available');
+ assert.equal(read(config,false,false,false,false,true,true)().takerAuthoring,'unavailable');
+ assert.equal(read(config,false,false,false,true,false,true)().takerAuthoring,'unavailable');
  assert.equal(read({enabled:true,metadata:{selector:combined+',other'}},true,true,true)().takerAuthoring,'unavailable');
 });
 

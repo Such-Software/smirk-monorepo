@@ -502,3 +502,11 @@ test('historical recipient funding uses authenticated exact signed ledger state 
     live=false;assert.throws(()=>read(inventory,f.descriptor));assert.equal(f.signs,1);assert.equal(f.posts,1);
   }finally{await f.close();}
 });
+
+test('external cancellation revokes the genuine LTC lease without changing wallet ownership', async () => {
+  const {owner,wallet}=await fixture(),controller=new AbortController();
+  try {
+    const lease=await owner.beginLtcSpend(wallet,controller.signal);lease.assertCurrent();controller.abort();
+    assert.throws(()=>lease.assertCurrent());await lease.close();owner.assertUnlockedWallet(wallet);
+  } finally {await owner.lock();}
+});

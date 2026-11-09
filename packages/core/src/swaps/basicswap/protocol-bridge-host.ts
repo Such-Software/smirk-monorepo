@@ -2,6 +2,7 @@
 import {walletWasmArtifactDigest} from '@smirk/wasm';
 import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission,type OrdinaryFollowerSupport,type OrdinaryFollowerSurface} from '../../internal/native-ordinary-follower-admission';
+import type {ForwardFollowerCampaign} from '../../internal/native-forward-follower-campaign';
 import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
@@ -2111,6 +2112,11 @@ function followerProductSource():NativeFollowerBackupSource{
   const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
   const wallet=walletWasmArtifactDigest();if(wallet.state!=='ready')throw refused();
   return Object.freeze({...tuple,walletWasmDigest32:wallet.digest32,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'}) as unknown as NativeFollowerBackupSource;
+}
+/** Binds campaign enrollment to the same genuine product identity as the follower bridge. */
+export function assertForwardFollowerCampaignProduct(policy:Readonly<ForwardFollowerCampaign>):void {
+  const source=followerProductSource(),{sourceCommit40,...content}=source;
+  if(!/^[0-9a-f]{40}$/.test(sourceCommit40)||!/[1-9a-f]/.test(sourceCommit40)||canonicalJson(content)!==canonicalJson(policy.source))throw refused();
 }
 function followerBackendIdentity():string{
   const url=api.getBaseUrl(),style=api.getWalletApiStyle();let parsed:URL;try{parsed=new URL(url);}catch{throw refused();}

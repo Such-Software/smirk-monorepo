@@ -10,6 +10,7 @@ import { canonicalJson } from './state/session-state';
 import {currentHistoricalReverseMakerSupport,currentHistoricalReverseRequesterSupport,type OrdinaryReverseSupport} from './internal/native-ordinary-reverse-admission';
 import { currentHistoricalLeaderSupport,type OrdinaryLeaderSupport } from './internal/native-ordinary-leader-admission';
 import { currentHistoricalFollowerSupport,type OrdinaryFollowerSupport } from './internal/native-ordinary-follower-admission';
+import { currentForwardFollowerCampaign } from './internal/native-forward-follower-campaign';
 /**
  * Wallet keystore: encrypted seed storage + unlock state machine.
  *
@@ -88,7 +89,7 @@ import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHe
 import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported,
   authenticateNativeSettlementRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
-import { ChromeLocalStorage } from './state/platform';
+import { ChromeLocalStorage, capturedChromeLocalStorageMatches } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, sameNativeBackupStorageRecord } from './swaps/basicswap/settlement-backup-format';
 import { HDKey } from '@scure/bip32';
@@ -136,6 +137,9 @@ export interface WalletWowLedgerCodec {
 }
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
+interface ForwardCampaignEnrollment {readonly owner:WalletKeystore;readonly storage:PlatformStorage;readonly wallet:UnlockedWallet;readonly current:()=>void;readonly signal:AbortSignal;readonly used:Set<'ltc'|'wow'>}
+const forwardCampaignEnrollments=new WeakMap<UnlockedWallet,ForwardCampaignEnrollment>();
+const forwardCampaignAttempts=new WeakSet<WalletKeystore>();
 type OrdinaryDesktopContext={readonly owner:WalletKeystore;current():Readonly<DesktopRuntimeIdentity>;close():void};
 const ordinaryDesktopContexts=new WeakMap<UnlockedWallet,OrdinaryDesktopContext>();
 const ordinaryDesktopAcquisitions=new WeakMap<UnlockedWallet,Promise<void>>();
@@ -1067,11 +1071,83 @@ export class WalletKeystore {
     codec.assertCurrent();
   }
 
-  beginWowSpend(wallet: UnlockedWallet): Promise<WowSpendAdmission> {
+  /** Password-confirmed installation for the fixed forward campaign wallet only. */
+  async enrollForwardFollowerCampaign(wallet:UnlockedWallet,password:string,signal:AbortSignal):Promise<void> {
+    const policy=currentForwardFollowerCampaign();
+    if(!policy||typeof password!=='string'||!password.length||password.length>1024||!(signal instanceof AbortSignal)||signal.aborted
+      ||forwardCampaignAttempts.has(this)||this.syntheticLeaderOrigin||this.followerOnly||this.nativeRestoreTarget||this.nativeRestartActive)
+      throw new Error('Forward campaign enrollment refused.');
+    const storage=this.storage,generation=this.lockGeneration,resources=this.sessionResources.signal,expiry=wallet.sessionExpiresAtMs;
+    const started=Date.now(),startedMono=performance.now(),backendGeneration=api.getBackendGeneration();
+    if(!Number.isSafeInteger(started)||!Number.isFinite(startedMono)||startedMono<0||expiry!==undefined&&(!Number.isSafeInteger(expiry)||expiry<=started))throw new Error('Forward campaign clock refused.');
+    forwardCampaignAttempts.add(this);
+    let bridge:typeof import('./swaps/basicswap/protocol-bridge-host');
+    try{bridge=await import('./swaps/basicswap/protocol-bridge-host');}catch(error){forwardCampaignAttempts.delete(this);throw error;}
+    const duration=Math.max(1,Math.min(120000,policy.expiresAtMs-started,expiry===undefined?120000:expiry-started));
+    const operationSignal=AbortSignal.any([signal,resources,AbortSignal.timeout(duration)]);
+    let last=started,lastMono=startedMono,revoked=false,detach:(()=>void)|undefined,attempted=false,completed=false,failed=false,primary:unknown;
+    const current=()=>{
+      const now=Date.now(),mono=performance.now(),chrome=(globalThis as {chrome?:{runtime?:{id?:unknown;getManifest?:()=>{manifest_version?:unknown}};storage?:{local?:object;onChanged?:object}}}).chrome,host=chrome?.runtime;
+      if(revoked||operationSignal.aborted||signal.aborted||resources.aborted||this.storage!==storage||this.cached!==wallet||ltcWalletOwners.get(wallet)!==this
+        ||this.lockGeneration!==generation||this.sessionResources.signal!==resources||wallet.fingerprint!==policy.walletFingerprint||wallet.sessionExpiresAtMs!==expiry
+        ||WalletKeystore.firstNativeLeaderRequiresLedger(wallet)
+        ||!chrome?.storage?.local||!chrome.storage.onChanged||!capturedChromeLocalStorageMatches(storage,chrome.storage.local,chrome.storage.onChanged)
+        ||typeof location==='undefined'||location.protocol!=='chrome-extension:'
+        ||location.hostname!==policy.extensionId||host?.id!==policy.extensionId||host.getManifest?.().manifest_version!==3
+        ||typeof window==='undefined'||window.top!==window||currentForwardFollowerCampaign()!==policy
+        ||api.getBaseUrl()!==policy.backend.url||api.getWalletApiStyle()!==policy.backend.dialect||api.getBackendGeneration()!==backendGeneration
+        ||!Number.isSafeInteger(now)||now<last||now>=policy.expiresAtMs||!Number.isFinite(mono)||mono<lastMono||mono-startedMono>=120000
+        ||now-started>=120000)throw new Error('Forward campaign enrollment changed.');
+      this.assertUnlockedWallet(wallet);bridge.assertForwardFollowerCampaignProduct(policy);last=now;lastMono=mono;
+    };
+    try {
+      current();detach=storage.subscribe(key=>{if(key===KEYSTORE_KEY)revoked=true;});current();
+      const before=await this.loadKeystore();current();if(!before||before.fingerprint!==wallet.fingerprint)throw new Error('Forward campaign wallet refused.');
+      const header=canonicalJson(before);await this.verifyPassword(password,wallet);current();
+      const after=await this.loadKeystore();current();if(!after||canonicalJson(after)!==header)throw new Error('Forward campaign wallet changed.');
+      const state:ForwardCampaignEnrollment={owner:this,storage,wallet,current,signal:operationSignal,used:new Set()};forwardCampaignEnrollments.set(wallet,state);
+      const inspect=async(chain:'ltc'|'wow'):Promise<'ledger'|'legacy'>=>{
+        let lease:Awaited<ReturnType<WalletKeystore['beginLtcSpend']>>|Awaited<ReturnType<WalletKeystore['beginWowSpend']>>;
+        try{lease=chain==='ltc'?await this.beginLtcSpend(wallet,operationSignal):await this.beginWowSpend(wallet,operationSignal);}
+        catch(error){if(chain==='wow'&&error instanceof WowLedgerRefusal&&error.cause==='ledger_enrollment_required'){current();return 'legacy';}throw error;}
+        let mode:'ledger'|'legacy'|undefined,failed=false,primary:unknown;
+        try{current();lease.assertCurrent();mode=lease.mode;}catch(error){failed=true;primary=error;}
+        try{await lease.close();}catch(cleanup){throw failed?new AggregateError([primary,cleanup],'Forward campaign ledger inspection and retirement failed.'):cleanup;}
+        if(failed)throw primary;current();if(mode!=='ledger'&&mode!=='legacy')throw new Error('Forward campaign ledger mode unavailable.');return mode;
+      };
+      const ltcMissing=await inspect('ltc')==='legacy',wowMissing=await inspect('wow')==='legacy';current();
+      if(ltcMissing){attempted=true;await this.installLtcSpendLedger(wallet);current();}
+      if(wowMissing){attempted=true;await this.installWowSpendLedger(wallet);current();}
+      if(await inspect('ltc')!=='ledger')throw new Error('Forward campaign LTC ledger unavailable.');
+      if(await inspect('wow')!=='ledger')throw new Error('Forward campaign WOW ledger unavailable.');current();completed=true;
+    } catch(error){failed=true;primary=error;}
+    finally {
+      revoked=true;forwardCampaignEnrollments.delete(wallet);
+      let cleanup:unknown,cleanupFailed=false;try{detach?.();}catch(error){cleanupFailed=true;cleanup=error;}
+      if(!attempted&&!completed&&!cleanupFailed)forwardCampaignAttempts.delete(this);
+      if(cleanupFailed)throw failed?new AggregateError([primary,cleanup],'Forward campaign enrollment and retirement failed.'):cleanup;
+    }
+    if(failed)throw primary;
+  }
+
+  static consumeForwardCampaignInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage,chain:'ltc'|'wow'):boolean {
+    const state=forwardCampaignEnrollments.get(wallet);if(!state)return false;
+    if(state.owner!==owner||state.storage!==storage||state.used.has(chain))throw new Error('Forward campaign installation refused.');
+    state.current();state.used.add(chain);return true;
+  }
+  static forwardCampaignInstallationSignal(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage,chain:'ltc'|'wow'):AbortSignal {
+    WalletKeystore.assertForwardCampaignInstallation(wallet,owner,storage,chain);return forwardCampaignEnrollments.get(wallet)!.signal;
+  }
+  static assertForwardCampaignInstallation(wallet:UnlockedWallet,owner:WalletKeystore,storage:PlatformStorage,chain:'ltc'|'wow'):void {
+    const state=forwardCampaignEnrollments.get(wallet);
+    if(!state||state.owner!==owner||state.storage!==storage||!state.used.has(chain))throw new Error('Forward campaign installation revoked.');state.current();
+  }
+
+  beginWowSpend(wallet: UnlockedWallet, cancelSignal?:AbortSignal): Promise<WowSpendAdmission> {
     if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this) throw new WowLedgerRefusal('custodian_admission_required');
-    return WalletKeystore.wowSpendGateFor(wallet).enter(wallet);
+    return WalletKeystore.wowSpendGateFor(wallet).enter(wallet,cancelSignal);
   }
 
   installWowSpendLedger(wallet: UnlockedWallet): Promise<void> {
@@ -1149,12 +1225,12 @@ export class WalletKeystore {
     return owner.ltcLedger ??= (new WalletLtcSpendGate(owner, owner.storage));
   }
 
-  beginLtcSpend(wallet: UnlockedWallet): Promise<LtcSpendLease> {
+  beginLtcSpend(wallet: UnlockedWallet, cancelSignal?:AbortSignal): Promise<LtcSpendLease> {
     if (this.followerOnly) return Promise.reject(new LtcLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this)
       throw new LtcLedgerRefusal('custodian_admission_required');
-    return WalletKeystore.ltcSpendGateFor(wallet).enter(wallet);
+    return WalletKeystore.ltcSpendGateFor(wallet).enter(wallet,cancelSignal);
   }
 
   installLtcSpendLedger(wallet: UnlockedWallet): Promise<void> {

@@ -5,7 +5,7 @@ import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
 import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';
-import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
+import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED, currentForwardFollowerCampaign } from '@smirk/core/internal/wallet-authority';
 
 export interface NativeSwapSourcePolicy {
   readonly productAvailable: boolean;
@@ -27,8 +27,8 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   let ordinary=false;
   try{ordinary=maker&&currentOrdinaryLeaderAdmission()!==null&&currentHistoricalLeaderSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
   let taker=false;
-  try{taker=maker&&followerProduct&&INITIAL_ACTIVE_FOLLOWER_ENABLED
-    &&currentOrdinaryFollowerAdmission()!==null&&currentHistoricalFollowerSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
+  try{const campaign=currentForwardFollowerCampaign();taker=followerProduct&&(INITIAL_ACTIVE_FOLLOWER_ENABLED||campaign!==null)
+    &&(maker||campaign!==null)&&currentOrdinaryFollowerAdmission()!==null&&currentHistoricalFollowerSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
   return Object.freeze({ productAvailable, makerAuthoring: ordinary ? 'available' : 'unavailable',
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:ordinary?'available':'unavailable',
     // General funding requires qualified source admission.

@@ -874,7 +874,7 @@ export class NativeSwapSession {
     return this.#run(async revision=>{let owner:OwnedInitialActiveFollowerHandle|undefined,io:NativeFollowerIo|undefined,coordinator:NativeFollowerCoordinator|undefined;
       try{if(this.#revision!==revision)return refuse('changed');await this.#stopDiscovery();this.#takerForeground();const current=await inspectNativeFollowerOffer(wire);this.#check();
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
-        owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal);this.#check();
+        owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal,{relayUrls:relays,maxWowFeeAtoms});this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();
         io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
           assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},relays);
