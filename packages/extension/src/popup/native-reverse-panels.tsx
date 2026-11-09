@@ -1,0 +1,55 @@
+/** Public reverse negotiation presentation. Every transition returns to the captured coordinator. */
+import {Button} from '@smirk/ui';
+import {useEffect,useRef} from 'preact/hooks';
+import {atomicToText} from './format';
+import type {NativeReverseMakerView,NativeReverseRequesterView} from './native-reverse-coordinators';
+
+export type ReverseMakerAction='prepare-offer'|'publish-offer'|'listen'|'stop-listening'|'answer-connect'|'publish-ack'|'accept-intent'|'take-handoff'|'resume';
+export type ReverseRequesterAction='prepare-connect'|'publish-connect'|'listen'|'stop-listening'|'accept-ack'|'prepare-intent'|'publish-intent'|'accept-reverse'|'take-handoff'|'resume';
+export interface NativeReverseMakerPanelProps {readonly sourceAvailable:boolean;readonly view:NativeReverseMakerView;readonly onAction:(action:ReverseMakerAction,id?:string)=>void}
+export interface NativeReverseRequesterPanelProps {readonly sourceAvailable:boolean;readonly view:NativeReverseRequesterView;readonly onAction:(action:ReverseRequesterAction,id?:string)=>void}
+function useCurrentView<T extends {readonly phase:string;readonly busy:boolean;readonly foregroundSuspended:boolean}>(sourceAvailable:boolean,view:T,action:unknown,allowSuspended=false){
+ const alive=useRef(true),latest=useRef({sourceAvailable,view,action});latest.current={sourceAvailable,view,action};
+ useEffect(()=>()=>{alive.current=false;},[]);
+ return ()=>alive.current&&latest.current.sourceAvailable&&latest.current.view===view&&latest.current.action===action&&!view.busy&&(allowSuspended||!view.foregroundSuspended)&&view.phase!=='closed';
+}
+export function NativeReverseMakerPanel({sourceAvailable,view,onAction}:NativeReverseMakerPanelProps){
+ const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
+ const button=(action:ReverseMakerAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-maker-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
+ return <section data-testid="native-reverse-maker-panel"><h2>Offer WOW for LTC</h2>
+  <p>Give {atomicToText(view.economicAmounts.wowAtoms,'wow')} WOW and receive {atomicToText(view.economicAmounts.ltcAtoms,'ltc')} LTC.</p>
+  <p>Offer order: WOW to LTC. Your protocol role is follower.</p>
+  {!sourceAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
+  {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
+  {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}
+  {view.foregroundSuspended&&<Button testid="reverse-maker-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(currentResume())onAction('resume');}}>Resume swap</Button>}
+  {view.phase==='local'&&button('prepare-offer','Prepare offer')}
+  {view.phase==='offer-prepared'&&button('publish-offer','Publish offer')}
+  {view.phase==='awaiting-connect'&&<>{button('publish-offer','Resend cached offer')}{view.connects.map(row=><div key={row.digest32}>{button('answer-connect','Review and answer connection',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {view.phase==='ack-prepared'&&button('publish-ack','Send connection reply')}
+  {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{button('listen','Listen for peer',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
+  {view.phase==='handoff-ready'&&button('take-handoff','Continue as WOW-paying follower')}
+ </section>;
+}
+export function NativeReverseRequesterPanel({sourceAvailable,view,onAction}:NativeReverseRequesterPanelProps){
+ const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
+ const button=(action:ReverseRequesterAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-requester-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
+ return <section data-testid="native-reverse-requester-panel"><h2>Take a WOW offer</h2>
+  <p>Receive {atomicToText(view.economicAmounts.wowAtoms,'wow')} WOW and pay {atomicToText(view.economicAmounts.ltcAtoms,'ltc')} LTC.</p>
+  <p>Offer order: WOW to LTC. Your protocol role is leader.</p>
+  {!sourceAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
+  {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
+  {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}
+  {view.foregroundSuspended&&<Button testid="reverse-requester-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(currentResume())onAction('resume');}}>Resume swap</Button>}
+  {view.phase==='local'&&button('prepare-connect','Prepare connection')}
+  {view.phase==='connect-prepared'&&button('publish-connect','Send connection')}
+  {view.phase==='awaiting-ack'&&<>{button('publish-connect','Resend cached connection')}{view.acks.map(row=><div key={row.digest32}>{button('accept-ack','Accept maker reply',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {view.phase==='ack-accepted'&&button('prepare-intent','Prepare swap request')}
+  {view.phase==='intent-prepared'&&button('publish-intent','Send swap request')}
+  {view.phase==='awaiting-accept'&&<>{button('publish-intent','Resend cached request')}{view.accepts.map(row=><article key={row.parentId28}><p>{row.state==='conflict'?'Conflicting maker responses':row.state==='incomplete'?'Waiting for the complete maker response':'Maker response ready for verification'}.</p>
+   {button('accept-reverse','Verify response and continue',row.state==='complete-unverified'&&!view.inboxLimited,row.parentId28)}</article>)}</>}
+  {['awaiting-ack','awaiting-accept'].includes(view.phase)&&<div>{button('listen','Listen for maker',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
+  {view.phase==='handoff-ready'&&button('take-handoff','Continue as LTC-paying leader')}
+ </section>;
+}
