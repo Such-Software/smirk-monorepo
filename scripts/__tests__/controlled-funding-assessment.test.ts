@@ -103,3 +103,8 @@ test('readonly observations do not require both assets to be fundable but select
  for(const options of[{immature:true},{emptyLtc:true},{emptyWow:true}]){const f=model(options),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);assert.equal(report.financialAuthority,false);assert.equal(f.erased(),true);if(options.emptyWow)assert.throws(()=>createInputAssessmentGuard(report,scopeFor(f,['wow'])));else{assert.equal(report.ltc.candidateInputs.length,0);assert.throws(()=>createInputAssessmentGuard(report,scopeFor(f,['ltc'])));createInputAssessmentGuard(report,scopeFor(f,['wow']));}}
  const f=model(),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects);const policy=scopeFor(f,['ltc']);policy.policy.operations[0].amountAtomic='1000001';report.ltc.planning.targetAtomic='1000001';assert.throws(()=>createInputAssessmentGuard(report,policy));
 });
+
+test('unadvertised LTC spent/coinbase fields remain unknown instead of becoming eligibility',async()=>{
+ for(const extra of[{spent:true},{coinbase:false},{unexpected:'metadata'}]){const f=model();Object.assign(f.ltcRows[0],extra);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_ltc_row_fields_unknown');assert.equal(f.erased(),true);}
+ const f=model({mixedLtc:true}),report=await assessExistingFundingInputs('inert fictional input',f.scope,f.effects),guard=createInputAssessmentGuard(report,scopeFor(f));assert.throws(()=>guard.filter('/wallet/utxo/utxos',{asset:'ltc',address:f.material.ltcAddress,utxos:f.ltcRows.map(row=>({...row,spent:false}))}));
+});

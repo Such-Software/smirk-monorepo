@@ -63,7 +63,7 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   const ids=new Set<string>();let ltcTotal=0n,confirmedObserved=0n;
   const ltcCandidates:any[]=[],ltcInventory:any[]=[];
   for(const raw of rows(ltcListing.utxos)){
-   const row=record(raw),txid=point(row.txid),vout=integer(row.vout,0,0xffffffff),height=integer(row.height,0,ltcTip),value=integer(row.value,1),id=txid+':'+vout;
+   const row=record(raw);need(Object.keys(row).sort().join('|')==='height|txid|value|vout','assessment_ltc_row_fields_unknown');const txid=point(row.txid),vout=integer(row.vout,0,0xffffffff),height=integer(row.height,0,ltcTip),value=integer(row.value,1),id=txid+':'+vout;
    need(!ids.has(id),'assessment_duplicate_input');ids.add(id);const confirmations=height===0?0:ltcTip-height+1,observedInputSha256=hash(row),candidate=confirmations>=101;
    if(height>0)confirmedObserved+=BigInt(value);
    ltcInventory.push({txid,vout,valueAtomic:String(value),height,confirmations,observedInputSha256,candidacy:candidate?'candidate':'noncandidate',reason:height===0?'unconfirmed':candidate?'conservative-depth-101':'below-conservative-depth-101',coinbaseClassification:'unknown'});

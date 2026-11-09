@@ -130,6 +130,7 @@ export function createInputAssessmentGuard(value: unknown, scope: AssessmentScop
             }
             const seen = new Set<string>(), kept: unknown[] = [];
             for (const row of rowList(wow ? reply.outputs : reply.utxos)) {
+                if(!wow)need(Object.keys(record(row)).sort().join('|')==='height|txid|value|vout','input_listing_ltc_fields_unknown');
                 const id = identifierRow(row, wow), prior = expected.rows.get(id);
                 need(!seen.has(id) && prior && hash(canonical(row)) === prior.digest, 'input_listing_new_changed_or_duplicate');
                 seen.add(id);
