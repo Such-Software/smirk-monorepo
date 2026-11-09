@@ -2524,7 +2524,7 @@ export class WalletKeystore {
   }
   static claimSyntheticLeaderHost(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):void {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||!state.installationUsed||state.host)throw new Error('Synthetic leader host refused.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||!state.installationUsed||state.host)throw new Error('Synthetic leader host refused.');
     state.host=host;
   }
   static observeSyntheticLeaderFunding(wallet:UnlockedWallet,label:'signer-entered'|'intent-readback'|'post-entered'|'outcome-readback'):void {
@@ -2541,12 +2541,12 @@ export class WalletKeystore {
   }
   static assertSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||!state.fundingUsed)throw new Error('Synthetic leader funding is not claimed.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||state.host!==host||!state.fundingUsed)throw new Error('Synthetic leader funding is not claimed.');
     return state.configuration;
   }
   static consumeSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||state.fundingUsed)throw new Error('Synthetic leader funding refused.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||state.host!==host||state.fundingUsed)throw new Error('Synthetic leader funding refused.');
     state.fundingUsed=true;return state.configuration;
   }
 
