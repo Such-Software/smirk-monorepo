@@ -329,9 +329,24 @@ def snapshot_public_rows(candidate, connected_owner, review, plan, maker):
     original = namespace['public_rows']
     def complete_rows(connection):
         rows = original(connection)
-        for table in ('wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
+        for table in ('wallet_locked_utxos', 'automationlinks'):
             need(connection.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] == 0,
                  'public_history_pending_wallet_work')
+        # The pinned wallet manager retains confirmed cache entries for one day.
+        # They remain untouched and confer no settlement or spending authority.
+        pending = connection.execute('SELECT coin_type,txid,confirmed_at FROM wallet_pending_txs LIMIT 65').fetchall()
+        need(len(pending) <= 64, 'public_history_pending_cache_bound')
+        allowed = {3: set(), 9: set()}
+        for old in candidate['prior']:
+            allowed[3].update(old['transactions'][key] for key in ('ltc_lock', 'ltc_redeem'))
+            allowed[9].update(old['transactions'][key] for key in ('wow_lock', 'wow_claim'))
+        seen = set()
+        for coin, transaction, confirmed in pending:
+            need(type(coin) is int and coin in allowed and type(transaction) is str
+                 and transaction in allowed[coin] and (coin, transaction) not in seen
+                 and type(confirmed) is int and 0 < confirmed <= int(time.time()),
+                 'public_history_pending_cache_unknown')
+            seen.add((coin, transaction))
         return rows
     namespace['public_rows'] = complete_rows
     connected_owner.check()

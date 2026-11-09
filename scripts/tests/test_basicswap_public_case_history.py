@@ -187,8 +187,9 @@ class PublicHistoryTests(unittest.TestCase):
             database=profile/'db.sqlite';connection=sqlite3.connect(database)
             connection.execute('CREATE TABLE kv_int (key TEXT,value INTEGER)')
             connection.executemany('INSERT INTO kv_int VALUES (?,?)',[('db_version',40),('db_data_version',10)])
-            for table in ('actions','prefunded_transactions','wallet_locked_utxos','wallet_pending_txs','automationlinks'):
+            for table in ('actions','prefunded_transactions','wallet_locked_utxos','automationlinks'):
                 connection.execute('CREATE TABLE '+table+' (value INTEGER)')
+            connection.execute('CREATE TABLE wallet_pending_txs (coin_type INTEGER,txid TEXT,confirmed_at INTEGER)')
             for table,fields in COLUMNS.items():
                 extra=',omitted_private_column TEXT'if table=='bids'else''
                 connection.execute('CREATE TABLE '+table+' ('+','.join(name+' BLOB'for name in fields)+extra+')')
@@ -203,6 +204,14 @@ class PublicHistoryTests(unittest.TestCase):
             review={'schema':4,'case':case,'sources':{'stock_plan_sha256':body['stock']['plan_sha256']}}
             observed=m.snapshot_public_rows(body,owner,review,{'directory':str(parent)},maker)
             self.assertEqual(observed,body['rows']);self.assertNotIn('fictional_omitted_value',m.canonical(observed).decode())
+            known=body['prior'][0]['transactions']['ltc_lock'];confirmed=int(time.time())
+            connection.execute('INSERT INTO wallet_pending_txs VALUES (?,?,?)',(3,known,confirmed));connection.commit()
+            self.assertEqual(m.snapshot_public_rows(body,owner,review,{'directory':str(parent)},maker),body['rows'])
+            self.assertEqual(connection.execute('SELECT coin_type,txid,confirmed_at FROM wallet_pending_txs').fetchall(),[(3,known,confirmed)])
+            for coin,txid,at in ((3,'f'*64,confirmed),(3,known,0),(3,known,None),(1,known,confirmed),(3,known,confirmed+600)):
+                connection.execute('UPDATE wallet_pending_txs SET coin_type=?,txid=?,confirmed_at=?',(coin,txid,at));connection.commit()
+                with self.assertRaises(m.Refusal):m.snapshot_public_rows(body,owner,review,{'directory':str(parent)},maker)
+            connection.execute('UPDATE wallet_pending_txs SET coin_type=3,txid=?,confirmed_at=?',(known,confirmed));connection.commit()
             connection.execute('INSERT INTO wallet_locked_utxos VALUES (1)');connection.commit()
             with self.assertRaises(m.Refusal):m.snapshot_public_rows(body,owner,review,{'directory':str(parent)},maker)
             connection.close()
