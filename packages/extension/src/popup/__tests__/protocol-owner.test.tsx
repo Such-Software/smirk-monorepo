@@ -87,19 +87,20 @@ test('copied historical labels cannot import custody and malformed locator refus
  await assert.rejects(openHistoricalPrepared('PRIVATE_CANARY'),check('arguments'));
  assert.equal(body.childNodes.length,0);
 });
-test('maker factory rejects noncanonical relay and recipient input before wallet capture or a prompt',async()=>{
+test('closed maker refuses before caller arguments, wallet prompts or cancellation listeners are inspected',async()=>{
+ let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
+ await assert.rejects(createNativeMaker(poison as never,poison as never,poison as never,poison as never),check('capability'));
  for(const relays of [[],['https://relay.example.invalid'],['wss://relay.example.invalid','wss://relay.example.invalid']])
-   await assert.rejects(createNativeMaker(p(),relays,'02'+'11'.repeat(32)));
- await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'PRIVATE_CANARY'),check('arguments'));
- assert.equal(body.childNodes.length,0);
+  await assert.rejects(createNativeMaker(p(),relays,'02'+'11'.repeat(32)),check('capability'));
+ assert.equal(reads,0);assert.equal(body.childNodes.length,0);
 });
-test('maker factory uses the original saved backend and actual pending wallet confirmation',async()=>{
- await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+test('trade journal uses the original saved backend and actual pending wallet confirmation',async()=>{
+ await select();const opening=createTradeOwnedJournal(p());
  const refused=assert.rejects(opening,check('canceled'));const cancel=await prompt();click(cancel);await refused;
  assert.equal(body.childNodes.length,0);
 });
-test('maker confirmation cannot revive the original backend after an A-B-A generation change',async()=>{
- await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+test('trade journal confirmation cannot revive the original backend after an A-B-A generation change',async()=>{
+ await select();const opening=createTradeOwnedJournal(p());
  const refused=assert.rejects(opening,check('backend'));await prompt();advanceBackendGeneration();
  const confirm=byTestId(body,'protocol-owner-confirm');assert.ok(confirm);click(confirm);await refused;
 });
@@ -108,7 +109,7 @@ test('blur cancels pending native confirmation without renewing or locking the w
  Object.defineProperty(globalThis,'window',{configurable:true,value:surface});
  try{
   const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
-  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const pending=createTradeOwnedJournal(p());
   const refused=assert.rejects(pending,check('canceled'));await prompt();surface.dispatchEvent(new Event('blur'));await refused;
   assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
   assert.equal(walletKeystore.captureSessionGeneration(),generation);
@@ -124,7 +125,7 @@ test('blur cancels the actual native password wait before any actor is created',
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
  try{
   const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
-  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const pending=createTradeOwnedJournal(p());
   const refused=assert.rejects(pending,check('password'));await prompt();
   const approve=byTestId(body,'protocol-owner-confirm');assert.ok(approve);click(approve);
   let password:ReturnType<typeof byTestId>=null;
@@ -139,24 +140,19 @@ test('blur cancels the actual native password wait before any actor is created',
   if(previousFocus)Object.defineProperty(MiniElement.prototype,'focus',previousFocus);else Reflect.deleteProperty(MiniElement.prototype,'focus');
  }
 });
-test('manager cancellation retires an initial factory before exposing native custody',async()=>{
+test('closed maker never exposes initial custody for either canceled or live manager signals',async()=>{
  await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
- const canceled=new AbortController();canceled.abort();
- await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),canceled.signal),check('canceled'));
- assert.equal(body.childNodes.length,0);
- const active=new AbortController();
- const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),active.signal);
- const refused=assert.rejects(pending,check('canceled'));await prompt();active.abort();await refused;
- assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
- assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ const canceled=new AbortController();canceled.abort();const active=new AbortController();
+ for(const signal of [canceled.signal,active.signal])await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),signal),check('capability'));
+ assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);assert.equal(walletKeystore.captureSessionGeneration(),generation);
 });
-test('failed factory detaches its manager cancellation listener',async context=>{
- await select();const controller=new AbortController();let detached=false;
- const remove=controller.signal.removeEventListener.bind(controller.signal);
+test('closed maker does not attach a manager cancellation listener or require later detachment',async context=>{
+ await select();const controller=new AbortController();let attached=false,detached=false;
+ const add=controller.signal.addEventListener.bind(controller.signal),remove=controller.signal.removeEventListener.bind(controller.signal);
+ context.mock.method(controller.signal,'addEventListener',(...args:Parameters<AbortSignal['addEventListener']>)=>{attached=true;add(...args);});
  context.mock.method(controller.signal,'removeEventListener',(...args:Parameters<AbortSignal['removeEventListener']>)=>{detached=true;remove(...args);});
- const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal);
- const refused=assert.rejects(pending,check('canceled'));const cancel=await prompt();click(cancel);await refused;
- assert.equal(detached,true);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
+ await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal),check('capability'));
+ assert.equal(attached,false);assert.equal(detached,false);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
 });
 test('manager cancellation retires historical opening without waiting for a hidden prompt',async()=>{
  for(const open of [openNativeSettlement,openNativeFundedSettlement]){
