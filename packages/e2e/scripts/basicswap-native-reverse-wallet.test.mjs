@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse} from './basicswap-native-reverse-wallet.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
+const read=path=>readFile(new URL(path,root),'utf8');
+function declarations(source){const ast=ts.createSourceFile('policy.ts',source,ts.ScriptTarget.Latest,true),rows=new Map();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer)rows.set(node.name.text,node.initializer.getText(ast));ts.forEachChild(node,visit)};visit(ast);return rows;}
+test('fixed browser role rows change while desktop and unrelated authority remain byte-identical',async()=>{
+ const source=await read('packages/core/src/internal/native-ordinary-reverse-admission.ts'),result=projectReversePolicies(source),before=declarations(source),after=declarations(result.source);
+ for(const[name,value]of before){if(name.startsWith('reviewed')&&name.includes('Browser')){assert.equal(value,'null');const row=JSON.parse(after.get(name).slice('Object.freeze('.length,-1));assert.equal(row.surface,'browser');assert.equal(row.source.algorithmId,'BasicSwap/LTC-WOW/reverse-settlement/v1');assert.equal(typeof row.limits,name.includes('Ordinary')?'object':'undefined');}else assert.equal(after.get(name),value);}
+ assert.equal(result.provenance.financialAuthority,false);assert.equal(result.provenance.syntheticOnly,true);assert.throws(()=>projectReversePolicies(result.source));
+});
+test('runtime projection changes only the browser-origin expression in each named owner',async()=>{
+ for(const path of ['packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','packages/extension/src/popup/protocol-owner.tsx']){
+  const source=await read(path),result=projectReverseRuntime(source,path,'http://127.0.0.1:12345');assert.notEqual(result.source,source);assert.equal(result.provenance.financialAuthority,false);
+  const original=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,path.endsWith('tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS),updated=ts.createSourceFile(path,result.source,ts.ScriptTarget.Latest,true,path.endsWith('tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS);
+  const name=path.endsWith('protocol-owner.tsx')?'reverseSource':'runtime';
+  for(const statement of original.statements){if(ts.isFunctionDeclaration(statement)&&statement.name?.text===name)continue;const actual=updated.statements[original.statements.indexOf(statement)];assert.equal(actual.getText(updated),statement.getText(original));}
+  assert.throws(()=>projectReverseRuntime(result.source,path,'http://127.0.0.1:12345'));
+ }
+ for(const origin of ['https://127.0.0.1:1','http://localhost:1','http://example.com:1','http://127.0.0.1:1/path','http://127.0.0.1:1?secret=x'])assert.throws(()=>projectReverseRuntime('', 'packages/core/src/swaps/basicswap/protocol-reverse-owner.ts',origin));
+});
+test('network permits only fixed loopback paths and admits forbidden economic arrivals for explicit refusal',()=>{
+ const origin='http://127.0.0.1:12345';for(const path of ['/maker/','/requester/','/fixture.js','/api/v1/wallet/utxo/utxos','/api/v1/wallet/utxo/broadcast'])assert.equal(allowedReverseRequest(origin+path,origin),true);
+ for(const url of ['https://example.com/','http://127.0.0.1:9999/fixture.js',origin+'/fixture.js?token=x',origin+'/arbitrary',origin.replace('http://','http://user:pw@')+'/fixture.js'])assert.equal(allowedReverseRequest(url,origin),false);
+});
+test('fundless admission refuses Vault sessions and browser/debug/source overrides',()=>{
+ const args=['--admission','/tmp/admission.json','--admission-sha256','ab'.repeat(32),'--fixture-pkg','/tmp/fixture','--wallet-pkg','/tmp/wallet','--out','/tmp/new-run'];assert.equal(admitReverse(args,{}).out,'/tmp/new-run');
+ for(const env of [{BW_SESSION:'synthetic-refusal-test'},{NODE_OPTIONS:'--inspect'},{VITE_ANY:'1'},{PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:'/tmp/browser'}])assert.throws(()=>admitReverse(args,env));assert.throws(()=>admitReverse([...args,'--activate'],{}));
+});
