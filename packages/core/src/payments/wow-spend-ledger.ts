@@ -1,6 +1,7 @@
 /** Wallet-wide WOW admission and encrypted state. Fixed operation producers remain source-closed. */
 import { assertNativeFollowerWowFundingBinding, associateNativeFollowerWowFundingOperation, type NativeFollowerWowFundingBinding, type NativeFollowerWowFundingPhase } from '../swaps/basicswap/protocol-bridge-host';
-import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan } from './wow-follower-plan';
+import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from './wow-follower-plan';
+import { fetchDecoyRings } from '../decoy-ring';
 import { verifyWowOrdinaryInclusion } from './wow-ordinary-inclusion';
 import { verifyWowOrdinaryConflict } from './wow-ordinary-conflict';
 import type { NativeFollowerBackupBundle } from '../swaps/basicswap/follower-backup';
@@ -517,7 +518,23 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     }
     if (!selection || !stable) return fail('ordinary_fee_unavailable');
     session.current();
-    const random = await ordinaryQuery(session, 'decoys', '', 21 * (selection.inputs.length + 1)) as LwsRandomOuts;
+    // Reuse the same bounded replenishment as the legacy sender. Validate all
+    // returned rows, including duplicates, before they enter the shared pool.
+    const seen = new Map<number, { public_key: string; rct: string }>();
+    const rings = await fetchDecoyRings(async count => {
+      const response = await ordinaryQuery(session, 'decoys', '', count) as LwsRandomOuts;
+      session.current();
+      const outputs = normalizeFollowerWowDecoys(response);
+      for (const row of outputs) {
+        const prior = seen.get(row.global_index);
+        if (prior && (prior.public_key !== row.public_key || prior.rct !== row.rct)) return fail('follower_decoy_conflict');
+        seen.set(row.global_index, row);
+      }
+      return { data: { outputs } };
+    }, selection.inputs.map(row => Number(row.globalIndex)), 21);
+    session.current();
+    if (!rings.ok) return fail('follower_decoy_capacity');
+    const random: LwsRandomOuts = { outputs: rings.rings.flat() };
     const payment = { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() };
     const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys.wow.publicSpendKey),
       walletPublicView32: bytesToHex(session.wallet.keys.wow.publicViewKey), changeAddress: session.wallet.addresses.wow }, payment);

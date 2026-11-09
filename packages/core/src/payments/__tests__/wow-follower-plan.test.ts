@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { LwsUnspent, LwsRandomOuts } from '../../chain/types';
-import { selectFollowerWowInputs, buildFollowerWowPlan } from '../wow-follower-plan';
+import { selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from '../wow-follower-plan';
+import { fetchDecoyRings } from '../../decoy-ring';
 import { WowLedgerRefusal, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
 const point=(n:number)=>bytesToHex(ed25519.ExtendedPoint.BASE.multiply(BigInt(n)).toRawBytes());
 function fixture(){
@@ -62,7 +63,7 @@ test('fixed ordinary wallet planner holds follower inputs and builds exact ordin
   ordinaryQuery:async (_session:unknown,kind:string)=>{events.push(kind);return kind==='outputs'?f.source:f.random;},
   followerWowSourceOutputs: (await import('../wow-follower-plan')).followerWowSourceOutputs,
   monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+30)})},
-  selectFollowerWowInputs,buildFollowerWowPlan,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+  selectFollowerWowInputs,buildFollowerWowPlan,normalizeFollowerWowDecoys,fetchDecoyRings,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
   ordinaryFee:(count:number)=>BigInt(count*1000),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
  });
  const normal=await query(session,'XX',15000n,false,new Set<string>());
@@ -74,6 +75,60 @@ test('fixed ordinary wallet planner holds follower inputs and builds exact ordin
  session.excluded.clear();
  const sweep=await query(session,'XX',0n,true,new Set<string>());
  assert.equal(sweep.inputs.length,2);assert.equal(sweep.recipient.amount,'18000');
+});
+
+
+test('actual ordinary planner replenishes duplicate-heavy samples for a 30-input Max and normal send', async () => {
+ const source:LwsUnspent={per_byte_fee:10,fee_mask:100,outputs:Array.from({length:30},(_,i)=>({
+  amount:'1322',public_key:point(i+1),tx_pub_key:point(i+100),index:i,global_index:1000+i,height:100,
+  rct:point(i+200),spend_key_images:[],subaddr_index:{major:0,minor:0}}))};
+ const decoyKey=point(900),decoyCommitment=point(901);
+ const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(800)),publicViewKey:hexToBytes(point(801))}},addresses:{wow:'WW'}};
+ for(const sweep of [true,false]){
+  const requests:number[]=[];let revoked=false;
+  const session={wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
+  const query=await actualLedgerFunction('queryOrdinaryPlan',{
+   ordinaryQuery:async (_session:unknown,kind:string,_view:string,count:number)=>{
+    if(kind==='outputs')return source;requests.push(count);
+    return {outputs:Array.from({length:count},(_,i)=>({global_index:requests.length===1?9000+i%400:10400+i,public_key:decoyKey,rct:decoyCommitment}))};
+   },followerWowSourceOutputs:(await import('../wow-follower-plan')).followerWowSourceOutputs,
+   monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+300)})},
+   selectFollowerWowInputs,buildFollowerWowPlan,normalizeFollowerWowDecoys,fetchDecoyRings,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+   ordinaryFee:(count:number)=>BigInt(count),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
+  });
+  const plan=await query(session,'XX',sweep?0n:39000n,sweep,new Set<string>());
+  assert.equal(plan.inputs.length,source.outputs.length);assert.ok(requests.length>1&&requests.length<=3);
+  assert.ok(requests.every(count=>count===21*(source.outputs.length+1)));
+  const real=new Set(source.outputs.map(row=>String(row.global_index))),used=new Set<string>();
+  for(const input of plan.inputs){assert.equal(input.ring.length,22);
+   for(const row of input.ring)if(row.globalIndex!==input.globalIndex){assert.ok(!real.has(row.globalIndex));assert.ok(!used.has(row.globalIndex));used.add(row.globalIndex);}}
+  revoked=true;assert.throws(()=>session.current(),(error:unknown)=>error instanceof WowLedgerRefusal&&error.cause==='routing_changed');
+ }
+});
+
+test('ordinary planner never retries malformed, conflicting, unavailable or stale decoy evidence', async () => {
+ const f=fixture();
+ const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(80)),publicViewKey:hexToBytes(point(81))}},addresses:{wow:'WW'}};
+ for(const kind of ['malformed','conflicting','conflicting_retry','unavailable','stale','stale_retry','deficient'] as const){
+  let calls=0,revoked=false;const session={wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
+  const query=await actualLedgerFunction('queryOrdinaryPlan',{
+   ordinaryQuery:async (_session:unknown,which:string)=>{
+    if(which==='outputs')return f.source;calls++;
+    if(kind==='unavailable')throw new WowLedgerRefusal('ordinary_query_unavailable');
+    if(kind==='stale'||kind==='stale_retry'&&calls===2){revoked=true;return f.random;}
+    if(kind==='stale_retry')return {outputs:[f.random.outputs[0]!]};
+    if(kind==='conflicting_retry')return {outputs:[calls===1?f.random.outputs[0]!:{...f.random.outputs[0]!,public_key:point(900)}]};
+    if(kind==='malformed')return {outputs:[{...f.random.outputs[0]!,public_key:'00'.repeat(32)}]};
+    if(kind==='conflicting')return {outputs:[f.random.outputs[0]!,{...f.random.outputs[0]!,public_key:point(900)}]};
+    return {outputs:[f.random.outputs[0]!]};
+   },followerWowSourceOutputs:(await import('../wow-follower-plan')).followerWowSourceOutputs,
+   monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+30)})},
+   selectFollowerWowInputs,buildFollowerWowPlan,normalizeFollowerWowDecoys,fetchDecoyRings,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+   ordinaryFee:(count:number)=>BigInt(count*1000),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
+  });
+  await assert.rejects(query(session,'XX',15000n,false,new Set<string>()),WowLedgerRefusal);
+  assert.equal(calls,kind==='deficient'?3:kind==='stale_retry'||kind==='conflicting_retry'?2:1);
+ }
 });
 
 

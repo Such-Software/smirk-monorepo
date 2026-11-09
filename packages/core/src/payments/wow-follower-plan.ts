@@ -91,12 +91,17 @@ export function selectFollowerWowInputs(source: LwsUnspent, keyImages: ReadonlyM
   return Object.freeze({ inputs: Object.freeze(selected), feeRate: feeRate.toString(), feeMask: feeMask.toString(),
     sourceDigest32: wowLedgerDigest(new TextEncoder().encode(canonicalJson({ outputs: normalized, feeRate: feeRate.toString(), feeMask: feeMask.toString() }))) });
 }
-export function buildFollowerWowPlan(selection: FollowerWowSelection, random: LwsRandomOuts, identity: FollowerWowPlanIdentity, payment: FollowerWowPayment): Readonly<{ plan: WowSpendPlan; queryDigest32: string }> {
-  paymentScope(payment); data(random); data(identity);
-  const real = selection.inputs.map(row => integer(Number(row.globalIndex))), realSet = new Set(real);
-  const pool = list(random.outputs, 21 * (WOW_LEDGER_MAX_INPUTS + 1)).map(raw => {
-    data(raw); return { global_index: integer(raw.global_index), key32: point(raw.public_key), commitment32: commitment(raw.rct) };
+/** Validate every sampled decoy before it can enter a bounded shared pool. */
+export function normalizeFollowerWowDecoys(random: LwsRandomOuts): LwsRandomOuts['outputs'] {
+  data(random);
+  return list(random.outputs, 21 * (WOW_LEDGER_MAX_INPUTS + 1)).map(raw => {
+    data(raw); return { global_index: integer(raw.global_index), public_key: point(raw.public_key), rct: commitment(raw.rct) };
   });
+}
+export function buildFollowerWowPlan(selection: FollowerWowSelection, random: LwsRandomOuts, identity: FollowerWowPlanIdentity, payment: FollowerWowPayment): Readonly<{ plan: WowSpendPlan; queryDigest32: string }> {
+  paymentScope(payment); data(identity);
+  const real = selection.inputs.map(row => integer(Number(row.globalIndex))), realSet = new Set(real);
+  const pool = normalizeFollowerWowDecoys(random).map(row => ({ global_index: row.global_index, key32: row.public_key, commitment32: row.rct }));
   const unique = new Map<number, (typeof pool)[number]>();
   for (const member of pool) {
     const prior = unique.get(member.global_index);
