@@ -347,3 +347,14 @@ test('forward follower source projections remain bounded to synthetic loopback a
  assert.throws(()=>projectFollowerFixtureRuntime(host,'protocol-bridge-host.ts','https://example.invalid'));
  assert.throws(()=>projectFollowerFixtureRuntime(host,'unrelated.ts','http://127.0.0.1:9080'));
 });
+
+
+test('synthetic LTC projection names absent requested recovery roles without fabricating transactions',async()=>{
+ const {requestedLtcEvidence}=await import('./basicswap-native-follower-wallet.mjs');
+ const source={schema_version:1,claim:{transaction:'PUBLIC_DUMMY_AUTHENTICATED_CLAIM'}};
+ const projected=requestedLtcEvidence(source,{refund_spend_txid:'PUBLIC_DUMMY',swipe_txid:'PUBLIC_DUMMY'});
+ assert.equal(projected.refund_spend,null);assert.equal(projected.swipe,null);assert.deepEqual(projected.claim,source.claim);assert.equal(Object.hasOwn(source,'refund_spend'),false);
+ const present={...source,refund_spend:{transaction:'PUBLIC_DUMMY_REFUND'},swipe:{transaction:'PUBLIC_DUMMY_SWIPE'}};
+ assert.deepEqual(requestedLtcEvidence(present,{refund_spend_txid:'PUBLIC_DUMMY'}),present);
+ const ordinary=requestedLtcEvidence(present,{});assert.equal(Object.hasOwn(ordinary,'refund_spend'),false);assert.equal(Object.hasOwn(ordinary,'swipe'),false);assert.deepEqual(ordinary.claim,source.claim);
+});

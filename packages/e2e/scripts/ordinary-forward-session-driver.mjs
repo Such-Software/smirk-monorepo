@@ -138,7 +138,7 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     const current=await click(page,'native-taker-observe-claim-credit',current=>Boolean(current.taker?.claimCredit));
     assert.ok(state().ltcReads>before,'Claim credit did not read the selected source');
     const value=current.taker.claimCredit;assert.ok(['unknown','waiting','verified'].includes(value.state));
-    const facts={state:value.state,phase:current.taker.phase,completed:current.taker.phase==='completed',transaction32:value.transaction32??null,receivedAtoms:value.receivedAtoms??null,feeAtoms:value.feeAtoms??null,confirmations:value.confirmations??null,minimumConfirmations:value.minimumConfirmations??null,chainworkVerified:value.chainworkVerified??false,financialAuthority:value.financialAuthority??false};
+    const facts={reason:['evidence-unavailable','verification-refused'].includes(value.reason)?value.reason:null,state:value.state,phase:current.taker.phase,completed:current.taker.phase==='completed',transaction32:value.transaction32??null,receivedAtoms:value.receivedAtoms??null,feeAtoms:value.feeAtoms??null,confirmations:value.confirmations??null,minimumConfirmations:value.minimumConfirmations??null,chainworkVerified:value.chainworkVerified??false,financialAuthority:value.financialAuthority??false};
     assert.equal(facts.completed,value.state==='verified');return facts;
    }
    if(name==='uiFacts')return {...observations.get(page),productInstrumentation:false,counterpartyInstrumentation:true,syntheticChain:true,twoOrdinaryProductRolesQualified:false};
@@ -158,7 +158,10 @@ export function createOrdinarySessionDriver({state,relay,raw}){
 /** Public UI checks against deliberately synthetic selected-source observations. */
 export async function exerciseOrdinaryClaimCredit(perform,page,state,installClaimSource){
  const initialPosts=state.claimPosts, stages=[];
- const observe=async(expected)=>{const value=await perform(page,'observeClaimCredit');assert.equal(value.state,expected);assert.equal(value.completed,expected==='verified');assert.equal(state.claimPosts,initialPosts,'Read-only credit check broadcast another claim');stages.push(value);return value;};
+ const observe=async(expected)=>{const value=await perform(page,'observeClaimCredit');try{
+  assert.equal(value.state,expected);assert.equal(value.completed,expected==='verified');assert.equal(state.claimPosts,initialPosts,'Read-only credit check broadcast another claim');
+ }catch(error){try{Object.defineProperty(error,'ordinaryCreditObservation',{value:{expected,observed:value.state,reason:value.reason,phase:value.phase,completed:value.completed,claimPostsUnchanged:state.claimPosts===initialPosts}})}catch{/* Diagnostics preserve the original assertion. */}throw error;}
+ stages.push(value);return value;};
  await observe('waiting');
  state.claimSourceMode='unavailable';try{await observe('unknown');}finally{state.claimSourceMode='normal';}
  await installClaimSource();
@@ -174,4 +177,12 @@ export function ordinaryUiFailure(error,stage){
  const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
  const cause=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'ordinaryUiCause')?.value:undefined;
  return {uiBidObservation:retainedBidObservation(own(error,'ordinaryBidObservation')),uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
+}
+
+
+/** A failed credit assertion retains only its public state transition and fixed reason. */
+export function ordinaryCreditFailure(error){
+ const value=own(error,'ordinaryCreditObservation');if(!value||typeof value!=='object')return {};
+ const states=new Set(['unknown','waiting','verified']);return {uiCreditObservation:{expected:states.has(own(value,'expected'))?own(value,'expected'):null,observed:states.has(own(value,'observed'))?own(value,'observed'):null,
+  reason:['evidence-unavailable','verification-refused'].includes(own(value,'reason'))?own(value,'reason'):null,phase:followerPhases.has(own(value,'phase'))?own(value,'phase'):'unknown',completed:own(value,'completed')===true,claimPostsUnchanged:own(value,'claimPostsUnchanged')===true}};
 }

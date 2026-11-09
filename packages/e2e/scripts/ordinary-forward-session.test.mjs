@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
-import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure,ordinaryBidObservation} from './ordinary-forward-session-driver.mjs';
+import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure,ordinaryBidObservation,ordinaryCreditFailure} from './ordinary-forward-session-driver.mjs';
 import {followerQualificationModule,runOrdinarySessionQualification,closedForwardReverseModule} from './basicswap-native-follower-wallet.mjs';
 import {ordinarySessionProfile,ORDINARY_SESSION_PROFILE} from './ordinary-forward-session-profile.mjs';
 
@@ -112,4 +112,12 @@ test('bid diagnostics preserve the original frozen failure and unavailable state
   const driver=createOrdinarySessionDriver({state:()=>{if(stateUnavailable)throw Error('retired state');return {events:[]}},relay:'ws://127.0.0.1:9000/relay',raw:async()=>{}});
   await assert.rejects(driver.perform(page,'followerBid',[]),error=>error===original);
  }
+});
+
+
+test('credit mismatch diagnostics retain public states without payloads or getters',async()=>{
+ const state={claimPosts:1};let caught;
+ try{await exerciseOrdinaryClaimCredit(async()=>({state:'unknown',reason:'verification-refused',phase:'claim-submitted',completed:false,privateKey:'PRIVATE_CANARY'}),{},state,async()=>{})}catch(error){caught=error}
+ assert.ok(caught);const value=ordinaryCreditFailure(caught);assert.equal(value.uiCreditObservation.expected,'waiting');assert.equal(value.uiCreditObservation.observed,'unknown');assert.equal(value.uiCreditObservation.reason,'verification-refused');assert.equal(value.uiCreditObservation.claimPostsUnchanged,true);assert.ok(!JSON.stringify(value).includes('PRIVATE_CANARY'));
+ let accessed=false;assert.deepEqual(ordinaryCreditFailure({get ordinaryCreditObservation(){accessed=true;throw Error('PRIVATE_CANARY')}}),{});assert.equal(accessed,false);
 });
