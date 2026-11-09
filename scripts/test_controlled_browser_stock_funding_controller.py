@@ -1,0 +1,199 @@
+"""Actual local pipes/groups with public synthetic input, never Vault or wallet access."""
+import contextlib
+import io
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+PATH = Path(__file__).with_name('controlled-browser-stock-funding-controller.py')
+spec = importlib.util.spec_from_file_location('controlled_mac_assessment_test', PATH)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+SOURCE = 'a' * 40
+REVIEW = 'b' * 64
+PHRASE = b'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+FRAME = struct.pack('>I', len(PHRASE)) + PHRASE
+
+
+def ready():
+    return {'schema': 1, 'kind': 'controlled-stock-funding-owner-ready', 'mode': 'readonly-assessment',
+            'purpose': m.PURPOSE, 'sourceCommit': SOURCE, 'reviewSha256': REVIEW,
+            'privateFrame': 'be32-utf8-mnemonic-v1', 'financialAuthority': False}
+
+
+def result():
+    return {'schema': 1, 'kind': 'controlled-stock-funding-owner-result', 'mode': 'readonly-assessment',
+            'purpose': m.PURPOSE, 'sourceCommit': SOURCE, 'reviewSha256': REVIEW,
+            'ok': True, 'cause': 'none', 'resultPath': '/tmp/assessment.json',
+            'resultSha256': 'c' * 64, 'fundingAuthority': False,
+            'privateInputDropped': True, 'privateProcessExitRequired': True}
+
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self): m.CANCELED = False
+
+    def test_null_source_refuses_before_args_source_tools_or_private_reads(self):
+        for argv in ([], ['--assess'], ['--private-reader']):
+            with patch.object(m, 'load_reader', side_effect=AssertionError('reader acquired')):
+                with self.assertRaises(m.Refusal) as caught: m.main(argv)
+                self.assertEqual(caught.exception.cause, 'source_closed')
+
+    def test_actual_main_boundary_never_reports_a_refused_assessment_complete(self):
+        for ok in (True, False):
+            outcome = dict(result(), ok=ok, cause='none' if ok else 'assessment_wallet_identity')
+            output = io.StringIO()
+            with patch.object(m, 'selected', return_value={}), patch.object(m, 'load_reader', return_value=object()), \
+                    patch.object(m, 'execute', return_value=outcome), contextlib.redirect_stdout(output):
+                if ok:
+                    m.main(['--assess'])
+                    self.assertEqual(json.loads(output.getvalue())['state'], 'readonly-assessment-complete')
+                else:
+                    with self.assertRaises(m.Refusal) as caught: m.main(['--assess'])
+                    self.assertEqual(caught.exception.cause, 'assessment_wallet_identity')
+                    self.assertEqual(output.getvalue(), '')
+
+    def test_child_setup_failure_retires_the_actual_started_process_and_group(self):
+        children=[]
+        popen=m.subprocess.Popen
+        def capture(*args, **kwargs):
+            child=popen(*args, **kwargs);children.append(child);return child
+        with patch.object(m.subprocess, 'Popen', side_effect=capture), \
+                patch.object(m.selectors, 'DefaultSelector', side_effect=OSError('public synthetic selector fault')):
+            with self.assertRaises(m.Refusal) as caught:
+                m.Child([sys.executable, '-I', '-B', '-c', 'import time;time.sleep(30)'], m.clean_environment())
+            self.assertEqual(caught.exception.cause, 'child_setup_refused')
+        self.assertIsNotNone(children[0].poll())
+        with self.assertRaises(ProcessLookupError): os.killpg(children[0].pid, 0)
+
+    def test_clean_environment_discards_session_preloads_and_ssh_by_default(self):
+        with patch.dict(os.environ, {'BW_SESSION': 'public-synthetic-session', 'NODE_OPTIONS': '--import bogus',
+                'PYTHONPATH': '/tmp/bogus', 'SSH_AUTH_SOCK': '/tmp/public-synthetic-agent'}, clear=True):
+            env = m.clean_environment()
+            self.assertFalse(any(key in env for key in ('BW_SESSION','NODE_OPTIONS','PYTHONPATH','SSH_AUTH_SOCK')))
+            self.assertEqual(m.clean_environment(include_ssh=True)['SSH_AUTH_SOCK'], '/tmp/public-synthetic-agent')
+
+    def test_ready_binds_exact_purpose_source_review_mode_and_no_extra_fields(self):
+        m.ready_matches(ready(), SOURCE, REVIEW)
+        for key, value in [('purpose', 'mac-alice-funding-outbox-key'), ('schema', True),
+                ('sourceCommit', 'd' * 40), ('reviewSha256', 'e' * 64), ('financialAuthority', True),
+                ('privateFrame', 'json-seed'), ('extra', 'unexpected')]:
+            with self.subTest(key=key), self.assertRaises(m.Refusal):
+                m.ready_matches(dict(ready(), **{key:value}), SOURCE, REVIEW)
+
+    def test_result_binds_only_public_output_and_requires_drop_and_process_exit(self):
+        m.result_matches(result(), SOURCE, REVIEW, Path('/tmp/assessment.json'))
+        bads = [('purpose','mac-alice-funding-outbox-key'), ('fundingAuthority',True),
+                ('privateInputDropped',False), ('privateProcessExitRequired',False),
+                ('resultPath','/tmp/foreign.json'), ('resultSha256','bad'), ('schema',True), ('extra','untyped')]
+        for key,value in bads:
+            with self.subTest(key=key), self.assertRaises(m.Refusal):
+                m.result_matches(dict(result(), **{key:value}), SOURCE, REVIEW, Path('/tmp/assessment.json'))
+        refusal = dict(result(), ok=False, cause='assessment_wallet_identity', resultPath=None, resultSha256=None)
+        m.result_matches(refusal, SOURCE, REVIEW, Path('/tmp/assessment.json'))
+        with self.assertRaises(m.Refusal):
+            m.result_matches(dict(refusal,cause='raw CLI error'),SOURCE,REVIEW,Path('/tmp/assessment.json'))
+
+    def test_group_absence_uncertainty_and_reappearance_never_regain_signaling(self):
+        values=iter([True,False,True])
+        observer=m.GroupObservation(lambda:next(values))
+        self.assertTrue(observer.observe()['maySignal'])
+        self.assertFalse(observer.observe()['present'])
+        self.assertFalse(observer.observe()['known'])
+        unknown=m.GroupObservation(lambda: (_ for _ in ()).throw(PermissionError()))
+        self.assertFalse(unknown.observe()['maySignal'])
+        unknown.probe=lambda:True
+        self.assertFalse(unknown.observe()['known'])
+
+    def test_real_fast_public_child_line_survives_terminal_and_retires_normally(self):
+        child=m.Child([sys.executable,'-I','-B','-c','import sys;sys.stdout.write(\'{"schema":1}\\n\')'],m.clean_environment())
+        try:
+            time.sleep(.1)
+            self.assertEqual(m.public_line(child,time.monotonic()+5),{'schema':1})
+            self.assertEqual(child.wait(5),0)
+        finally: terminal=child.retire()
+        self.assertTrue(terminal['groupRetired'])
+        self.assertFalse(terminal['forced'])
+
+    def test_duplicate_or_overbound_public_fields_refuse_without_emission(self):
+        for body in ('{"schema":1,"schema":2}\n', 'x'*4097):
+            child=m.Child([sys.executable,'-I','-B','-c','import sys;sys.stdout.write('+repr(body)+')'],m.clean_environment())
+            try:
+                with self.assertRaises(m.Refusal): m.public_line(child,time.monotonic()+5)
+                child.wait(5)
+            finally: child.retire()
+
+    def test_real_private_stdin_delivers_exact_frame_and_closes_before_result(self):
+        script='import sys,struct,json; raw=sys.stdin.buffer.read(1029); assert raw == '+repr(FRAME)+'; print(json.dumps({"received":True}))'
+        child=m.Child([sys.executable,'-I','-B','-c',script],m.clean_environment(),input_pipe=True)
+        try:
+            m.deliver(child,bytearray(FRAME))
+            self.assertEqual(m.public_line(child,time.monotonic()+5),{'received':True})
+            self.assertEqual(child.wait(5),0)
+        finally: terminal=child.retire()
+        self.assertTrue(terminal['groupRetired'])
+        self.assertFalse(terminal['forced'])
+
+    def test_cancellation_never_delivers_private_input(self):
+        child=m.Child([sys.executable,'-I','-B','-c','import sys;sys.stdin.buffer.read()'],m.clean_environment(),input_pipe=True)
+        try:
+            m.CANCELED=True
+            with self.assertRaises(m.Refusal): m.deliver(child,bytearray(FRAME))
+            self.assertIsNone(child.process.poll())
+        finally:
+            m.CANCELED=False
+            child.process.stdin.close()
+            child.wait(5)
+            child.retire()
+
+    def test_actual_fifo_is_held_until_normal_wrapper_exit_and_failed_lock_refuses(self):
+        reader_path=PATH.with_name('mac-alice-outbox-custody.py')
+        spec=importlib.util.spec_from_file_location('modeled_reader_for_parent_test',reader_path)
+        reader=importlib.util.module_from_spec(spec);spec.loader.exec_module(reader)
+        with tempfile.TemporaryDirectory() as directory:
+            base=Path(directory).resolve()
+            for code in (0,1):
+                run=base/str(code);run.mkdir(mode=0o700)
+                row={'runDirectory':str(run)}
+                record={'sourceCommit40':SOURCE,'reviewSha256':REVIEW}
+                original=m.Child
+                children=[]
+                def actual_wrapper(_argv,env,**kwargs):
+                    script='import os,time; p='+repr(str(run/'alice-mnemonic.fifo'))+'; fd=os.open(p,os.O_WRONLY|os.O_NONBLOCK);os.write(fd,'+repr(FRAME)+');os.close(fd);time.sleep(.05);raise SystemExit('+str(code)+')'
+                    child=original([sys.executable,'-I','-B','-c',script],env,**kwargs)
+                    children.append(child)
+                    return child
+                consumer=types.SimpleNamespace(process=types.SimpleNamespace(poll=lambda:None),
+                    buffers={'out':bytearray(),'err':bytearray()},poll=lambda:None)
+                with patch.object(m,'Child',actual_wrapper),patch.object(m,'PYTHON',Path(sys.executable)):
+                    if code==0:
+                        frame,terminal=m.read_frame(reader,row,record,consumer,m.clean_environment())
+                        self.assertEqual(frame,FRAME)
+                        self.assertTrue(terminal['groupRetired'])
+                        self.assertFalse(terminal['forced'])
+                        reader.wipe(frame)
+                        self.assertFalse(any(frame))
+                    else:
+                        with self.assertRaises(reader.Refusal):
+                            m.read_frame(reader,row,record,consumer,m.clean_environment())
+                self.assertFalse((run/'alice-mnemonic.fifo').exists())
+                self.assertTrue((run/'reader-launch.json').is_file())
+                self.assertEqual(children[0].process.returncode,code)
+
+    def test_public_receipt_is_create_only_owner_private_and_contains_no_frame(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target=Path(directory)/'result.json'
+            m.write_record(target,{'schema':1,'financialAuthority':False})
+            self.assertEqual(target.stat().st_mode & 0o777,0o600)
+            self.assertNotIn(PHRASE,target.read_bytes())
+            with self.assertRaises(FileExistsError): m.write_record(target,{'schema':2})
+
+
+if __name__=='__main__': unittest.main()

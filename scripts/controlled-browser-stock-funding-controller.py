@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""Closed Mac parent for one bounded Alice readonly assessment in RAM."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+READER = ROOT / 'scripts/mac-alice-outbox-custody.py'
+CONSUMER = ROOT / 'scripts/controlled-browser-stock-funding-owner.mjs'
+NODE = Path('/Users/jw/.local/node-v24.19.0-darwin-arm64/bin/node')
+PYTHON = Path('/Users/jw/src/such-fleet/.venv/bin/python')
+PURPOSE = 'mac-alice-funding-readonly-assessment'
+ASSESSMENT_REVIEW = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109/assessment-review.json')
+# Source selection, never argv or environment activation.
+SELECTION_PATH = ROOT / 'scripts/controlled-browser-stock-funding-selection.json'
+HEX = re.compile('[0-9a-f]{64}')
+CANCELED = False
+PHASE_A = '''set -euo pipefail
+set +x
+source "$1/scripts/lib/reviewed-production-preflight.sh"
+such_fleet_run_reviewed_smirk_test_wallet_custody_phase_a "$1" such-gitea master "$1/scripts/enroll-smirk-test-wallet-custody.py" "$2"
+'''
+GATE = '''import os,sys
+fd=int(sys.argv[1])
+value=os.read(fd,2)
+os.close(fd)
+if value != b'1': raise SystemExit(125)
+os.execvpe(sys.argv[2],sys.argv[2:],os.environ)
+'''
+
+
+class Refusal(Exception):
+    def __init__(self, cause):
+        super().__init__('Mac assessment coordination refused.')
+        self.cause = cause
+
+
+def need(condition, cause):
+    if not condition:
+        raise Refusal(cause)
+
+
+def check_canceled():
+    need(not CANCELED, 'operator_canceled')
+
+
+@contextlib.contextmanager
+def cancellation():
+    global CANCELED
+    CANCELED = False
+    old = {}
+    def stop(_number, _frame):
+        global CANCELED
+        CANCELED = True
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            old[number] = signal.signal(number, stop)
+        yield
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
+
+
+def clean_environment(*, include_ssh=False):
+    keep = ('HOME', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SSL_CERT_FILE')
+    env = {k: os.environ[k] for k in keep if k in os.environ}
+    env.update(PATH='/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
+               PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+    if include_ssh and 'SSH_AUTH_SOCK' in os.environ:
+        env['SSH_AUTH_SOCK'] = os.environ['SSH_AUTH_SOCK']
+    return env
+
+
+def selected():
+    try:
+        fd = os.open(SELECTION_PATH, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            raw = os.read(fd, 4097)
+            need(len(raw) <= 4096 and not os.read(fd, 1), 'source_selection_bound')
+        finally: os.close(fd)
+        row = json.loads(raw)
+    except (OSError, ValueError, UnicodeError): raise Refusal('source_selection_invalid') from None
+    need(type(row) is dict and set(row) == {'schema', 'purpose', 'readerReviewSha256',
+         'assessmentReviewSha256', 'nodeSha256', 'pythonSha256'} and type(row['schema']) is int
+         and row['schema'] == 1 and row['purpose'] == PURPOSE and all(type(row[k]) is str
+         and HEX.fullmatch(row[k]) for k in ('readerReviewSha256', 'assessmentReviewSha256',
+                                             'nodeSha256', 'pythonSha256')), 'source_closed')
+    return dict(row)
+
+
+def load_reader():
+    spec = importlib.util.spec_from_file_location('fixed_mac_assessment_reader', READER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class GroupObservation:
+    """A vanished or uncertain group never regains signal authority."""
+    def __init__(self, probe):
+        self.probe, self.absent, self.uncertain, self.reappeared = probe, False, False, False
+    def observe(self):
+        try:
+            present = self.probe()
+            if type(present) is not bool:
+                raise ValueError()
+        except BaseException:
+            self.uncertain = True
+            return {'known': False, 'present': True, 'maySignal': False}
+        if not present:
+            self.absent = True
+        elif self.absent:
+            self.reappeared = True
+        known = not self.uncertain and not self.reappeared
+        return {'known': known, 'present': present,
+                'maySignal': present and known and not self.absent}
+
+
+class Child:
+    """Reuse the recovery owner's bounded direct process-group lifecycle."""
+    def __init__(self, argv, env, *, terminal=False, input_pipe=False, gated=False):
+        gate_read = gate_write = None
+        try:
+            if gated:
+                gate_read, gate_write = os.pipe()
+                argv = [str(PYTHON), '-I', '-B', '-c', GATE, str(gate_read), *argv]
+            self.process = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE if input_pipe
+                else (None if terminal else subprocess.DEVNULL), stdout=subprocess.PIPE,
+                stderr=None if terminal else subprocess.PIPE, start_new_session=True,
+                pass_fds=() if gate_read is None else (gate_read,))
+        except BaseException:
+            if gate_write is not None: os.close(gate_write)
+            raise
+        finally:
+            if gate_read is not None: os.close(gate_read)
+        self.gate_write = gate_write
+        def probe():
+            try: os.killpg(self.process.pid, 0)
+            except ProcessLookupError: return False
+            return True
+        self.group = GroupObservation(probe)
+        self.group.observe()
+        self.selector = None
+        self.buffers = {'out': bytearray(), 'err': bytearray()}
+        self.total = 0
+        try:
+            self.selector = selectors.DefaultSelector()
+            for stream, label in ((self.process.stdout, 'out'), (self.process.stderr, 'err')):
+                if stream:
+                    os.set_blocking(stream.fileno(), False)
+                    self.selector.register(stream, selectors.EVENT_READ, label)
+        except BaseException:
+            terminal = self.retire()
+            raise Refusal('child_setup_refused' if terminal['groupRetired']
+                          else 'child_setup_retirement_unknown') from None
+    def release(self):
+        need(self.gate_write is not None, 'child_gate')
+        try: need(os.write(self.gate_write, b'1') == 1, 'child_gate')
+        finally:
+            os.close(self.gate_write)
+            self.gate_write = None
+    def poll(self, wait=0.05):
+        if self.selector is None:
+            time.sleep(min(wait, 0.05))
+            return
+        for key, _ in self.selector.select(wait):
+            raw = os.read(key.fd, 8192)
+            if not raw:
+                self.selector.unregister(key.fileobj)
+                continue
+            self.total += len(raw)
+            need(self.total <= 65536, 'child_output_bound')
+            self.buffers[key.data].extend(raw)
+    def drained(self):
+        return self.process.poll() is not None and (self.selector is None or not self.selector.get_map())
+    def group_gone(self):
+        self.process.poll()
+        row = self.group.observe()
+        return row['known'] and not row['present']
+    def signal_owned(self, number):
+        self.process.poll()
+        row = self.group.observe()
+        if not row['maySignal']: return False
+        try: os.killpg(self.process.pid, number)
+        except ProcessLookupError: self.group.absent = True
+        except OSError:
+            self.group.uncertain = True
+            return False
+        return True
+    def wait(self, seconds):
+        end = time.monotonic() + seconds
+        while not self.drained():
+            check_canceled()
+            need(time.monotonic() < end, 'child_deadline')
+            self.poll()
+        need(self.group_gone(), 'child_group_retained')
+        return self.process.returncode
+    def retire(self):
+        if self.gate_write is not None:
+            os.close(self.gate_write)
+            self.gate_write = None
+        forced = self.process.poll() is None or not self.group_gone()
+        if forced: self.signal_owned(signal.SIGTERM)
+        end = time.monotonic() + 40
+        while (self.process.poll() is None or not self.group_gone()) and time.monotonic() < end:
+            if self.group.uncertain or self.group.reappeared: break
+            try: self.poll()
+            except BaseException: break
+        if self.process.poll() is None or not self.group_gone():
+            self.signal_owned(signal.SIGKILL)
+            try: self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired: pass
+        gone = self.process.poll() is not None and self.group_gone()
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            if stream:
+                try: stream.close()
+                except OSError: gone = False
+        if self.selector is not None: self.selector.close()
+        for raw in self.buffers.values(): raw[:] = b'\0' * len(raw)
+        return {'exit': self.process.returncode, 'groupKnown': not self.group.uncertain
+                and not self.group.reappeared, 'groupRetired': gone, 'forced': forced}
+
+
+def public_line(child, deadline):
+    while b'\n' not in child.buffers['out']:
+        check_canceled()
+        need(time.monotonic() < deadline, 'public_frame_deadline')
+        child.poll()
+        need(len(child.buffers['out']) <= 4096, 'public_frame_bound')
+        need(not child.drained() or b'\n' in child.buffers['out'], 'public_frame_eof')
+    line, _, rest = child.buffers['out'].partition(b'\n')
+    child.buffers['out'][:] = rest
+    need(0 < len(line) <= 4096, 'public_frame_bound')
+    try:
+        def pairs(rows):
+            result = {}
+            for key, value in rows:
+                need(key not in result and key != '__proto__', 'public_frame_fields')
+                result[key] = value
+            return result
+        value = json.loads(line, object_pairs_hook=pairs,
+            parse_constant=lambda _: (_ for _ in ()).throw(Refusal('public_frame_number')))
+    except (ValueError, UnicodeError): raise Refusal('public_frame_invalid') from None
+    need(type(value) is dict, 'public_frame_shape')
+    return value
+
+
+def ready_matches(value, source, review_sha):
+    need(value == {'schema': 1, 'kind': 'controlled-stock-funding-owner-ready',
+        'mode': 'readonly-assessment', 'purpose': PURPOSE, 'sourceCommit': source,
+        'reviewSha256': review_sha, 'privateFrame': 'be32-utf8-mnemonic-v1',
+        'financialAuthority': False} and type(value.get('schema')) is int, 'owner_ready_binding')
+
+
+def result_matches(value, source, review_sha, result_path):
+    fields = {'schema', 'kind', 'mode', 'purpose', 'sourceCommit', 'reviewSha256', 'ok', 'cause',
+              'resultPath', 'resultSha256', 'fundingAuthority', 'privateInputDropped', 'privateProcessExitRequired'}
+    need(set(value) == fields and type(value['schema']) is int and value['schema'] == 1
+         and value['kind'] == 'controlled-stock-funding-owner-result'
+         and value['mode'] == 'readonly-assessment' and value['purpose'] == PURPOSE
+         and value['sourceCommit'] == source and value['reviewSha256'] == review_sha
+         and type(value['ok']) is bool and value['fundingAuthority'] is False
+         and value['privateInputDropped'] is True and value['privateProcessExitRequired'] is True,
+         'owner_result_binding')
+    if value['ok']:
+        need(value['cause'] == 'none' and value['resultPath'] == str(result_path)
+             and type(value['resultSha256']) is str and HEX.fullmatch(value['resultSha256']), 'owner_result_binding')
+    else:
+        need(type(value['cause']) is str and re.fullmatch('assessment_[a-z_]{1,80}', value['cause'])
+             and value['resultPath'] is None and value['resultSha256'] is None, 'owner_result_binding')
+
+
+def write_record(path, value):
+    raw = (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        need(os.write(fd, raw) == len(raw), 'public_record_write')
+        os.fsync(fd)
+    finally: os.close(fd)
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try: os.fsync(parent)
+    finally: os.close(parent)
+
+
+def selection_binding(reader, choice, record):
+    raw = reader.read_owned(SELECTION_PATH, 4096)
+    need(reader.decode(raw) == choice and reader.git(ROOT, 'show',
+         record['sourceCommit40'] + ':scripts/controlled-browser-stock-funding-selection.json')
+         == raw, 'source_selection_changed')
+
+
+def source_preflight(reader, choice):
+    need(not os.environ.get('BW_SESSION'), 'outside_session_required')
+    need(sys.platform == 'darwin' and Path.home() == Path('/Users/jw'), 'mac_owner_required')
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    owner, row, record = reader.prepare()  # Source, tools and enrollment metadata only.
+    selection_binding(reader, choice, record)
+    need(row['purpose'] == PURPOSE and record['purpose'] == PURPOSE
+         and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
+    raw = reader.read_owned(ASSESSMENT_REVIEW, private=True)
+    need(hashlib.sha256(raw).hexdigest() == choice['assessmentReviewSha256'], 'assessment_review_changed')
+    assessment = reader.decode(raw)
+    need(type(assessment) is dict and assessment.get('purpose') == PURPOSE
+         and type(assessment.get('out')) is str and Path(assessment['out']).is_absolute()
+         and Path(assessment['out']).parent == reader.REVIEW_PATH.parent
+         and Path(assessment['out']).name == 'assessment'
+         and type(assessment.get('maxRunMs')) is int
+         and 1000 <= assessment['maxRunMs'] <= 300000, 'assessment_review_binding')
+    for path, field in ((NODE, 'nodeSha256'), (PYTHON.resolve(strict=True), 'pythonSha256')):
+        need(hashlib.sha256(reader.read_owned(path, 128 * 1024 * 1024)).hexdigest() == choice[field], 'runtime_image')
+    return row, record, assessment
+
+
+def preflight_child(argv, env, seconds):
+    child, caught = Child(argv, env), None
+    try: need(child.wait(seconds) == 0, 'preflight_exit')
+    except BaseException as error: caught = error
+    terminal = child.retire()
+    need(caught is None and terminal['groupRetired'] and not terminal['forced'],
+         caught.cause if type(caught) is Refusal else 'preflight_retirement')
+
+
+def process_identity(pid, *, include_image=True):
+    need(type(pid) is int and pid > 1, 'process_identity')
+    fields = 'pid=,uid=,lstart=,comm=' if include_image else 'pid=,uid=,lstart='
+    result = subprocess.run(['/bin/ps', '-p', str(pid), '-o', fields],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=clean_environment(), timeout=5)
+    need(result.returncode == 0 and 0 < len(result.stdout) <= 4096
+         and not result.stderr, 'process_identity')
+    text = result.stdout.decode('utf-8').strip()
+    parts = text.split(None, 2)
+    need(len(parts) == 3 and parts[0] == str(pid) and parts[1] == str(os.getuid()), 'process_identity')
+    return text
+
+
+def revalidate_delivery(reader, choice, row, record):
+    selection_binding(reader, choice, record)
+    need(reader.git(ROOT, 'rev-parse', 'HEAD').decode().strip() == record['sourceCommit40']
+         and not reader.git(ROOT, 'status', '--porcelain', '--untracked-files=all')
+         and hashlib.sha256(reader.read_owned(reader.REVIEW_PATH, private=True)).hexdigest()
+         == choice['readerReviewSha256']
+         and hashlib.sha256(reader.read_owned(ASSESSMENT_REVIEW, private=True)).hexdigest()
+         == choice['assessmentReviewSha256'], 'delivery_source_changed')
+    for path, digest, maximum in ((NODE, choice['nodeSha256'], 128 * 1024 * 1024),
+            (CONSUMER, row['consumerSha256'], 512 * 1024),
+            (Path(__file__).resolve(), row['controllerSha256'], 512 * 1024),
+            (READER, record['readerSha256'], 128 * 1024)):
+        need(hashlib.sha256(reader.read_owned(path, maximum)).hexdigest() == digest, 'delivery_source_changed')
+
+
+def read_frame(reader, row, record, consumer, env):
+    """Keep the only mnemonic frame private until the real wrapper has retired."""
+    run = Path(row['runDirectory'])
+    fifo = run / 'alice-mnemonic.fifo'
+    os.mkfifo(fifo, 0o600)
+    read_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    # This keepalive prevents premature EOF; the private child opens its own descriptor.
+    keepalive = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    wrapper, frame, terminal = None, bytearray(), None
+    try:
+        argv = [str(reader.FLEET / 'scripts/vaultwarden-ops-session.sh'), '--existing-account-only',
+            '--minutes', '5', '--', str(PYTHON), '-I', '-B', str(Path(__file__).resolve()), '--private-reader']
+        wrapper = Child(argv, env, terminal=True, gated=True)
+        grant = {'schema': 1, 'purpose': PURPOSE, 'parentPid': os.getpid(),
+                 'wrapperPid': wrapper.process.pid, 'sourceCommit': record['sourceCommit40'],
+                 'reviewSha256': record['reviewSha256'], 'parentIdentity': process_identity(os.getpid()),
+                 'wrapperIdentity': process_identity(wrapper.process.pid, include_image=False)}
+        write_record(run / 'reader-launch.json', grant)
+        wrapper.release()
+        # The pinned wrapper grants 30 minutes for hidden unlock, then five for the read.
+        deadline = time.monotonic() + 30 * 60 + 300 + 120
+        while not wrapper.drained():
+            check_canceled()
+            need(time.monotonic() < deadline, 'reader_wrapper_deadline')
+            consumer.poll()
+            need(consumer.process.poll() is None and not consumer.buffers['out']
+                 and not consumer.buffers['err'], 'owner_not_waiting')
+            wrapper.poll()
+            try: raw = os.read(read_fd, 1029)
+            except BlockingIOError: raw = b''
+            frame.extend(raw)
+            need(len(frame) <= 1028, 'private_frame_bound')
+        os.close(keepalive)
+        keepalive = None
+        while True:
+            try: raw = os.read(read_fd, 1029)
+            except BlockingIOError: raise Refusal('private_writer_retained') from None
+            if not raw: break
+            frame.extend(raw)
+            need(len(frame) <= 1028, 'private_frame_bound')
+        need(not wrapper.buffers['out'], 'reader_stdout_refused')
+        terminal = wrapper.retire()
+        wrapper = None
+        reader.require_retired_delivery(frame, wrapper_exit=terminal['exit'],
+            group_known=terminal['groupKnown'], group_present=not terminal['groupRetired'],
+            forced=terminal['forced'], canceled=CANCELED)
+        return frame, terminal
+    except BaseException:
+        reader.wipe(frame)
+        raise
+    finally:
+        if wrapper is not None: terminal = wrapper.retire()
+        os.close(read_fd)
+        if keepalive is not None: os.close(keepalive)
+        if terminal is not None:
+            write_record(run / 'reader-retirement.json', {'schema': 1, 'purpose': PURPOSE,
+                'wrapper': terminal, 'cliRetirementProvenByReader': terminal['exit'] == 0
+                    and terminal['groupRetired'] and not terminal['forced']})
+        # Keep launch evidence and FIFO on uncertain retirement; never silently reconcile it.
+        if terminal and terminal['groupRetired'] and not terminal['forced']:
+            fifo.unlink()
+
+
+def deliver(consumer, frame):
+    need(consumer.process.poll() is None and not consumer.buffers['out']
+         and not consumer.buffers['err'], 'owner_not_waiting')
+    stream = consumer.process.stdin
+    need(stream is not None, 'owner_private_input')
+    os.set_blocking(stream.fileno(), False)
+    end, offset = time.monotonic() + 10, 0
+    while offset < len(frame):
+        check_canceled()
+        need(time.monotonic() < end, 'private_delivery_deadline')
+        consumer.poll()
+        need(consumer.process.poll() is None and not consumer.buffers['out']
+             and not consumer.buffers['err'], 'owner_not_waiting')
+        try: offset += os.write(stream.fileno(), memoryview(frame)[offset:])
+        except BlockingIOError: continue
+    stream.close()
+
+
+def private_reader(reader, choice):
+    # Re-mint only this process-local cheap source/tool binding; no gate or build inside Vault.
+    owner, row, record = reader.prepare()
+    selection_binding(reader, choice, record)
+    need(row['purpose'] == PURPOSE and record['purpose'] == PURPOSE
+         and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
+    grant = reader.decode(reader.read_owned(Path(row['runDirectory']) / 'reader-launch.json', private=True))
+    need(type(grant) is dict and set(grant) == {'schema', 'purpose', 'parentPid', 'wrapperPid',
+         'sourceCommit', 'reviewSha256', 'parentIdentity', 'wrapperIdentity'} and type(grant['schema']) is int and grant['schema'] == 1
+         and grant['purpose'] == PURPOSE and grant['sourceCommit'] == record['sourceCommit40']
+         and grant['reviewSha256'] == record['reviewSha256'] and type(grant['parentPid']) is int
+         and type(grant['wrapperPid']) is int and grant['parentPid'] > 1
+         and grant['wrapperPid'] > 1 and os.getpgid(0) == grant['wrapperPid']
+         and os.getpgid(grant['wrapperPid']) == grant['wrapperPid']
+         and process_identity(grant['parentPid']) == grant['parentIdentity']
+         and process_identity(grant['wrapperPid'], include_image=False) == grant['wrapperIdentity'], 'reader_parent_binding')
+    # This is cooperative same-owner process custody, not an anti-hostile-user claim.
+    os.kill(grant['parentPid'], 0)
+    fd = os.open(Path(row['runDirectory']) / 'alice-mnemonic.fifo',
+                 os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try: reader.read_in_session(owner, row, record, fd)
+    finally: os.close(fd)
+
+
+def execute(reader, choice):
+    row, record, assessment = source_preflight(reader, choice)
+    need(sys.stdin.isatty() and sys.stderr.isatty(), 'operator_terminal_required')
+    env = clean_environment()
+    env['APP_TENANT_BW'] = record['cli']['selection']
+    preflight_child([str(reader.FLEET / 'scripts/vaultwarden-ops-session.sh'),
+        '--check-available', '--existing-account-only'], env, 30)
+    gate_env = clean_environment(include_ssh=True)
+    preflight_child([str(reader.FLEET / 'scripts/verify-protected-green-ssh.sh'), '--target',
+        'such-gitea/smirk-monorepo', '--commit', record['sourceCommit40'], '--source-repo', str(ROOT)], gate_env, 120)
+    gate_env['APP_TENANT_BW'] = record['cli']['selection']
+    preflight_child(['/bin/bash', '-c', PHASE_A, 'smirk-custody-phase-a', str(reader.FLEET), str(PYTHON)], gate_env, 600)
+    run = Path(row['runDirectory'])
+    os.mkdir(run, 0o700)  # Create-only. Never reuse an interrupted custody run implicitly.
+    consumer, terminal, frame, result = None, None, bytearray(), None
+    try:
+        consumer = Child([str(NODE), str(CONSUMER), '--assess', '--review', str(ASSESSMENT_REVIEW),
+            '--expect-review', choice['assessmentReviewSha256']], clean_environment(), input_pipe=True)
+        ready_matches(public_line(consumer, time.monotonic() + 60), record['sourceCommit40'],
+                      choice['assessmentReviewSha256'])
+        frame, custody = read_frame(reader, row, record, consumer, env)
+        try:
+            revalidate_delivery(reader, choice, row, record)
+            deliver(consumer, frame)
+        finally: reader.wipe(frame)
+        result = public_line(consumer, time.monotonic() + assessment['maxRunMs'] / 1000 + 120)
+        result_matches(result, record['sourceCommit40'], choice['assessmentReviewSha256'],
+                       Path(assessment['out']) / 'assessment.json')
+        owner_exit = consumer.wait(30)
+        need(not consumer.buffers['out'] and not consumer.buffers['err'], 'owner_terminal_output')
+        terminal = consumer.retire()
+        consumer = None
+        need(terminal['groupRetired'] and not terminal['forced'], 'owner_retirement')
+        if result['ok']:
+            raw = reader.read_owned(Path(result['resultPath']), 1024 * 1024, private=True)
+            need(hashlib.sha256(raw).hexdigest() == result['resultSha256'], 'assessment_artifact_changed')
+        write_record(run / 'assessment-owner-result.json', {'schema': 1, 'purpose': PURPOSE,
+            'result': result, 'custody': custody, 'consumer': terminal, 'financialAuthority': False})
+        need(owner_exit == (0 if result['ok'] else 1),
+             result['cause'] if not result['ok'] else 'owner_terminal_status')
+        return result
+    finally:
+        reader.wipe(frame)
+        if consumer is not None:
+            terminal = consumer.retire()
+            write_record(run / 'assessment-owner-retirement.json', {'schema': 1, 'purpose': PURPOSE,
+                'consumer': terminal, 'financialAuthority': False})
+
+
+def main(argv=None):
+    choice = selected()  # Closed before loading source, reviews, tools, profile or CLI.
+    argv = sys.argv[1:] if argv is None else argv
+    need(argv in (['--assess'], ['--private-reader']), 'arguments')
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    reader = load_reader()
+    with cancellation():
+        if argv == ['--private-reader']:
+            private_reader(reader, choice)
+            return
+        outcome = execute(reader, choice)
+        need(outcome['ok'], outcome['cause'])
+        print(json.dumps({'schema': 1, 'state': 'readonly-assessment-complete',
+              'financialAuthority': False, 'credentialValuesIncluded': False}), flush=True)
+
+
+if __name__ == '__main__':
+    try: main()
+    except BaseException as error:
+        cause = error.cause if isinstance(error, Refusal) else 'coordination_or_custody_refused'
+        print(json.dumps({'schema': 1, 'state': 'refused', 'cause': cause,
+              'financialAuthority': False, 'credentialValuesIncluded': False}), file=sys.stderr)
+        raise SystemExit(1) from None

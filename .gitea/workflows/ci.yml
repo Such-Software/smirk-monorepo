@@ -607,6 +607,8 @@ jobs:
             packages/e2e/scripts/basicswap-public-stock-budget.test.mjs
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_wow_recipient_transport.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_wow_owned_credit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_mac_alice_outbox_custody.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_controlled_browser_stock_funding_controller.py
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the

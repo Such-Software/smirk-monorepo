@@ -92,6 +92,15 @@ class CustodyTests(unittest.TestCase):
         for platform, home in [('linux', Path('/Users/jw')), ('darwin', Path('/tmp/other'))]:
             with self.assertRaises(m.Refusal): m.validate_review(row, platform=platform, home=home, now=150)
 
+    def test_assessment_purpose_is_explicit_and_outbox_is_not_implicitly_reused(self):
+        row = dict(review(), purpose=m.ASSESSMENT_PURPOSE)
+        self.assertIs(m.validate_review(row, platform='darwin', home=Path('/Users/jw'), now=150), row)
+        chosen = {'schema': 1, 'purpose': m.ASSESSMENT_PURPOSE, 'reviewSha256': '1' * 64}
+        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', chosen):
+            self.assertEqual(m.selection()['purpose'], m.ASSESSMENT_PURPOSE)
+        with self.assertRaises(m.Refusal):
+            m.validate_review(dict(row, purpose='any-seed-reader'), platform='darwin', home=Path('/Users/jw'), now=150)
+
     def test_exact_getters_preserve_original_enrollment_and_do_not_deliver_password(self):
         owner = ModeledOwner()
         raw = m.read_alice_mnemonic(owner, owner.call, review())
@@ -151,7 +160,7 @@ class CustodyTests(unittest.TestCase):
             def require_same_cli(self, record): self.fail('CLI acquired')
         selected = {'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64}
         owner, row = Owner(), review()
-        record = {'reviewSha256': selected['reviewSha256'], 'cli': {}}
+        record = {'reviewSha256': selected['reviewSha256'], 'purpose': m.PURPOSE, 'cli': {}}
         with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', selected):
             with self.assertRaises(m.Refusal) as caught: m.read_in_session(owner, row, record, 21)
             self.assertEqual(caught.exception.cause, 'prepared_owner_required')

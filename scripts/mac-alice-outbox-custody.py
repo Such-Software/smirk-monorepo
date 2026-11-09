@@ -29,6 +29,8 @@ FLEET_FILES = {
     'scripts/lib/vaultwarden-session.sh': '765c37d635693bfdfcd5e0d136ae5444bda00c4557bbadf97d84cef3f78f3a95',
 }
 PURPOSE = 'mac-alice-funding-outbox-key'
+ASSESSMENT_PURPOSE = 'mac-alice-funding-readonly-assessment'
+PURPOSES = frozenset((PURPOSE, ASSESSMENT_PURPOSE))
 TITLE = 'prod/apps/smirk/test-wallet-alice'
 COLLECTION = 'prod/apps/smirk/test-wallet-custody'
 REVIEW_PATH = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109/review.json')
@@ -98,7 +100,7 @@ def selection():
     value = MAC_ALICE_OUTBOX_SELECTION
     need(type(value) is dict and set(value) == {'schema', 'purpose', 'reviewSha256'}
          and type(value['schema']) is int and value['schema'] == 1
-         and value['purpose'] == PURPOSE and type(value['reviewSha256']) is str
+         and value['purpose'] in PURPOSES and type(value['reviewSha256']) is str
          and HEX.fullmatch(value['reviewSha256']), 'source_closed')
     return dict(value)
 
@@ -110,7 +112,7 @@ def validate_review(value, *, platform, home, now):
               'enrollmentPath', 'enrollmentSha256', 'consumerPath', 'consumerSha256',
               'controllerPath', 'controllerSha256', 'runDirectory'}
     need(type(value) is dict and set(value) == fields and type(value['schema']) is int
-         and value['schema'] == 1 and value['purpose'] == PURPOSE, 'review_shape')
+         and value['schema'] == 1 and value['purpose'] in PURPOSES, 'review_shape')
     need(type(value['createdAt']) is int and type(value['expiresAt']) is int
          and 0 < value['expiresAt'] - value['createdAt'] <= 86400
          and value['createdAt'] <= now < value['expiresAt'], 'review_expired')
@@ -282,6 +284,7 @@ def prepare():
     raw = read_owned(REVIEW_PATH, private=True)
     need(hashlib.sha256(raw).hexdigest() == selected['reviewSha256'], 'review_changed')
     row = validate_review(decode(raw), platform=sys.platform, home=Path.home(), now=int(time.time()))
+    need(row['purpose'] == selected['purpose'], 'review_purpose_binding')
     head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
     need(re.fullmatch('[0-9a-f]{40}', head) and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_clean')
     for field in ('consumer', 'controller'):
@@ -296,7 +299,7 @@ def prepare():
     validate_enrollment(read_owned(Path(row['enrollmentPath']), private=True), row['enrollmentSha256'])
     cli = owner.cli_snapshot()
     need(cli['sha256'] == row['cliSha256'], 'cli_binding')
-    record = {'schema': 1, 'purpose': PURPOSE, 'sourceCommit40': head,
+    record = {'schema': 1, 'purpose': row['purpose'], 'sourceCommit40': head,
               'readerSha256': hashlib.sha256(source).hexdigest(),
               'reviewSha256': selected['reviewSha256'], 'cli': cli,
               'financialAuthority': False, 'credentialValuesIncluded': False}
@@ -310,7 +313,8 @@ def read_in_session(owner, row, record, fd):
     saved = _PREPARED.pop(owner, None)
     need(saved is not None and saved[0] is row and saved[1] is record
          and saved[2] == json.dumps([row, record], sort_keys=True, separators=(',', ':'))
-         and selected['reviewSha256'] == record['reviewSha256'], 'prepared_owner_required')
+         and selected['reviewSha256'] == record['reviewSha256']
+         and selected['purpose'] == row['purpose'] == record['purpose'], 'prepared_owner_required')
     path = Path(row['runDirectory']) / 'alice-mnemonic.fifo'
     frame_identity(fd, path)  # Files, stdout and foreign channels fail before profile access.
     os.set_inheritable(fd, False)
