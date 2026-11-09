@@ -365,6 +365,7 @@ test('real memory-backed WalletKeystore, production WASM, actual send producer a
         budget.close();
         await runtime.walletKeystore.lock();
         runtime.clear();
+        await assert.rejects(loadMemoryProducer(), (error: any) => error.code === 'memory_producer_retired');
         rmSync(directory, { recursive: true, force: true });
     }
 });
@@ -479,6 +480,7 @@ test('real WOW producer signs a self-consistent fictional owned output, parser a
         budget.close();
         await runtime.walletKeystore.lock();
         runtime.clear();
+        await assert.rejects(loadMemoryProducer(), (error: any) => error.code === 'memory_producer_retired');
         rmSync(directory, { recursive: true, force: true });
     }
 });

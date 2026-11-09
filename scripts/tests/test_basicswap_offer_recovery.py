@@ -22,7 +22,13 @@ def load(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-r = load('recovery', ROOT / 'recover-basicswap-stock-offer.py')
+_helper_name = 'smirk_historical_stock_fixture'
+if _helper_name not in sys.modules:
+    _helper_spec = importlib.util.spec_from_file_location(_helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+    _helper = importlib.util.module_from_spec(_helper_spec)
+    sys.modules[_helper_name] = _helper
+    _helper_spec.loader.exec_module(_helper)
+r = load('recovery', sys.modules[_helper_name].historical_source('recover-basicswap-stock-offer.py'))
 m = r.m
 fixtures = load('maker_fixtures', ROOT / 'tests/test_basicswap_stock_maker.py')
 

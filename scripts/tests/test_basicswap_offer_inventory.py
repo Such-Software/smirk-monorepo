@@ -88,7 +88,7 @@ def public_fixture_family():
         if helper_name not in sys.modules:
             helper_spec=importlib.util.spec_from_file_location(helper_name,Path(__file__).with_name('historical_stock_fixture.py'))
             helper=importlib.util.module_from_spec(helper_spec);sys.modules[helper_name]=helper;helper_spec.loader.exec_module(helper)
-        for name in ('scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py'):
+        for name in ('scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/retire-basicswap-unstarted-case.py'):
             raw[name]=sys.modules[helper_name].historical_source(name).read_bytes()
         generated = dict(raw)
         generated['scripts/observe-basicswap-offer-inventory.py'] = with_digest_literals(

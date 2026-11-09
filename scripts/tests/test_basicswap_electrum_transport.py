@@ -1,6 +1,7 @@
 """Inert streams exercise actual framing, notifications, bounds and refusal."""
 import hashlib
 import importlib.util
+import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -135,7 +136,13 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(budget.calls,0);self.assertEqual(client.stream.sent,b'')
 
     def test_same_public_notification_stream_reproduces_legacy_refusal(self):
-        path=P.parent.parent/'observe-basicswap-wallet-inventory.py'
+        helper_name = 'smirk_historical_stock_fixture'
+        if helper_name not in sys.modules:
+            helper_spec = importlib.util.spec_from_file_location(helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+            helper = importlib.util.module_from_spec(helper_spec)
+            sys.modules[helper_name] = helper
+            helper_spec.loader.exec_module(helper)
+        path = sys.modules[helper_name].historical_source('observe-basicswap-wallet-inventory.py')
         spec=importlib.util.spec_from_file_location('frozen_inventory_transport_test',path)
         old=importlib.util.module_from_spec(spec);spec.loader.exec_module(old)
         data=wire(NOTICE,{'id':1,'result':HEADER})

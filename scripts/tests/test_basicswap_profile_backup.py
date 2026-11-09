@@ -249,7 +249,14 @@ class FundedTests(unittest.TestCase):
         ctx=self.funded()
         other=self.parent/'peer-b';other.mkdir(mode=0o700)
         ctx.current_peers['peer-b']['profile_node']=b.root_id(other.stat())
-        inventory_path=SOURCE.with_name('observe-basicswap-wallet-inventory.py')
+        # Use the unchanged historical closure, including its original source pins.
+        helper_name = 'smirk_historical_stock_fixture'
+        if helper_name not in sys.modules:
+            helper_spec = importlib.util.spec_from_file_location(helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+            helper = importlib.util.module_from_spec(helper_spec)
+            sys.modules[helper_name] = helper
+            helper_spec.loader.exec_module(helper)
+        inventory_path = sys.modules[helper_name].historical_source('observe-basicswap-wallet-inventory.py')
         inventory=b.public_dependency(inventory_path,b.digest(inventory_path.read_bytes()),'backup_test_inventory')
         for directory in (self.profile,other):
             database=directory/'db.sqlite'

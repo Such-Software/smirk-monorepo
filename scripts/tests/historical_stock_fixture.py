@@ -7,7 +7,9 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[2]
 FIXTURE=Path(__file__).resolve().parent/'fixtures/historical-stock-maker'
-PINS = {'scripts/control-basicswap-stock-maker.py': '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d',
+PINS = {'scripts/prepare-basicswap-messaging.py': 'e19b044fcce320cc3991db9da7b3b7fff761cc6e3c23159006c0576ca52020db',
+ 'scripts/recover-basicswap-stock-offer.py': '656662aa8b899ff8851427e944b48d0018964e043f112eb6e7bef1054d49f5eb',
+ 'scripts/control-basicswap-stock-maker.py': '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d',
  'scripts/control-basicswap-stock-taker.py': '7bcd9c743dd3ec4b2b7359a986fcc63433fb776b3deb9e7b85ab7096b76bafb1',
  'scripts/retire-basicswap-unstarted-case.py': '333c5c6d4323557b79ac04a0a383fc74b62a68fa913f7c13363e42a7c7a939f2',
  'scripts/archive-basicswap-completed-case.py': 'b9036d03e2454d7f26f16ac2d240c8c17643afbf4b54e53d8d1144cb91a5e1c5',
