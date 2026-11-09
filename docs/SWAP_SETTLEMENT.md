@@ -558,6 +558,12 @@ Engine restart invalidates its sealed process lifetime; enrollment resume cannot
 rebind that process. Native UI recovery after engine restart and routine case
 replacement require separate implementation and qualification.
 
+A stock maker can publish an offer before a native wallet has received it. At that
+point there is no native trade case. Ordinary public-case facts become available only
+from the retained native owner and its verified offer, and do not admit a budget,
+signature, publication or financial action. A later stock acceptance still needs the
+separately admitted intent bound to the actual native bid and owner.
+
 The separate default-off `local-swap-operator` feature composes enrollment and
 engine control in that same executable. Its named `operator take` action binds
 one exact reviewed stock offer and retains the controller while observing the

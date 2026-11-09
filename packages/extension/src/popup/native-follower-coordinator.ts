@@ -52,6 +52,7 @@ const future=(v:string,now:number)=>/^[1-9][0-9]{0,15}$/.test(v)&&Number.isSafeI
 export class NativeFollowerCoordinator {
   readonly #owner:OwnedInitialActiveFollowerHandle; readonly #io:NativeFollowerIo; readonly #inbox:NativeFollowerInbox;
   readonly #frames=new Map<NativeFollowerPublication,readonly NativeMakerCachedFrame[]>();
+  #publicBid:Readonly<{id28:string;eventId32:string;frameDigest32:string}>|undefined;
   readonly #acks=new Map<string,{wire:Uint8Array;validUntil:string}>();
   readonly #messages=new Map<string,{wire:Uint8Array;stage:'lock'|'claim'}>();
   readonly #deliveries=new Map<string,{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>();
@@ -136,7 +137,14 @@ export class NativeFollowerCoordinator {
       if(hash(wire)!==digest32||JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire)).pubkey!==author||!future(checked.validUntil,this.#check())||this.#io.peerAuthor()!==null)return refuse('candidate');
       this.#io.pinPeer(author);this.#check();if(this.#io.peerAuthor()!==author)return refuse('candidate');this.#phase='ack-accepted';
     }finally{wire.fill(0);}});}
-  prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
+  prepareBid():Promise<void>{this.#require('ack-accepted');return this.#run(async()=>{const result=await this.#owner.materializeBid();try{this.#check();this.#remember('bid',result.frames);
+    const bid=result.frames[0];if(!bid||bid.tag!=='bid'||!/^[0-9a-f]{56}$/.test(bid.id)||!validDigest(bid.eventId))return refuse('owner');
+    this.#publicBid=Object.freeze({id28:bid.id,eventId32:bid.eventId,frameDigest32:hash(bid.wire)});this.#phase='bid-prepared';}finally{for(const frame of result.frames)frame.wire.fill(0);}});}
+  /** Exact native bid identity, only after the relay reported submission. */
+  publicSubmittedBid():Readonly<{id28:string;eventId32:string;frameDigest32:string}>|null{
+    this.#check();if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');const bid=this.#publicBid;
+    return bid&&this.#deliveries.get(bid.eventId32)?.outcome==='submitted'?bid:null;
+  }
   verifyAccept(parentId28:string):void{this.#require('awaiting-accept');if(this.#busy||this.#receiving||this.#emitting)return refuse('busy');this.#receiving=true;try{this.#inbox.verify(parentId28);this.#check();}finally{this.#receiving=false;this.#emit();}}
   prepareMsg3(parentId28:string):Promise<void>{this.#require('awaiting-accept');return this.#run(async()=>{const bundle=this.#inbox.verifiedBundle(parentId28);try{const frame=await this.#owner.prepareRefundOnce(bundle.accept,bundle.splits);try{this.#check();this.#remember('msg3',[frame]);this.#phase='msg3-prepared';}finally{frame.wire.fill(0);}}finally{bundle.accept.fill(0);for(const frame of bundle.splits)frame.fill(0);}});}
   publish(stage:NativeFollowerPublication):Promise<void>{

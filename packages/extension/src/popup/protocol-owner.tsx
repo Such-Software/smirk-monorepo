@@ -1962,6 +1962,15 @@ async function settlementBackupArtifact():Promise<Readonly<{value:NativeSettleme
   const value=read(),identity=canonicalJson(value);
   return Object.freeze({value,assertCurrent(){if(canonicalJson(read())!==identity)return fail('artifact');}});
 }
+/** Read-only evidence of the loaded native product. This grants no trade authority. */
+export async function ordinaryPublicNativeSource() {
+  const source=await settlementBackupArtifact(),{configuration}=await import('@smirk/internal/native-swap-product-config');
+  if(!configuration.enabled)return fail('artifact');
+  const commit=configuration.clientSourceCommit40;
+  if(typeof commit!=='string'||!/^[0-9a-f]{40}$/.test(commit)||!/[1-9a-f]/.test(commit))return fail('artifact');
+  const assertCurrent=()=>{source.assertCurrent();if(!configuration.enabled||configuration.clientSourceCommit40!==commit)return fail('artifact');};
+  assertCurrent();return Object.freeze({source:source.value,clientSourceCommit40:commit,assertCurrent});
+}
 type NativeSettlement=InstanceType<(Awaited<ReturnType<typeof artifact>>)['PlatformLeaderSettlement']>;
 export interface OwnedSettlementHandle {
   metadata():string;

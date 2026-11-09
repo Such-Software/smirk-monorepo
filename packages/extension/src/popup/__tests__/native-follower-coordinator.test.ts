@@ -107,3 +107,12 @@ test('claim completion requires explicit verified observation and downgrades whe
  await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit?.state,'unknown');
  assert.equal(f.calls.dispatchClaim,1);assert.equal(f.calls.postDeposit,1);await f.coordinator.close();
 });
+
+test('public bid identity stays absent for unknown delivery and uses the exact submitted native frame',async()=>{
+ const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);
+ await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();assert.equal(f.coordinator.publicSubmittedBid(),null);
+ await f.coordinator.publish('bid');assert.equal(f.coordinator.publicSubmittedBid(),null);
+ f.io.publish=async frames=>frames.map(frame=>({eventId:frame.eventId,outcome:'submitted' as const,relayAcknowledgements:1}));
+ await f.coordinator.publish('bid');const facts=f.coordinator.publicSubmittedBid();assert.equal(facts?.id28,h('idbid').slice(0,56));assert.equal(facts?.eventId32,f.frame('bid').eventId);
+ const before={...f.calls};f.coordinator.publicSubmittedBid();assert.deepEqual(f.calls,before);await f.coordinator.close();assert.throws(()=>f.coordinator.publicSubmittedBid());
+});
