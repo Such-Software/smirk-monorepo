@@ -77,7 +77,8 @@ def cancellation():
 def clean_environment(*, include_ssh=False):
     keep = ('HOME', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SSL_CERT_FILE')
     env = {k: os.environ[k] for k in keep if k in os.environ}
-    env.update(PATH='/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
+    env.update(PATH=str(NODE.parent) + ':' + str(PYTHON.parent)
+               + ':/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
                PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
     if include_ssh and 'SSH_AUTH_SOCK' in os.environ:
         env['SSH_AUTH_SOCK'] = os.environ['SSH_AUTH_SOCK']
@@ -321,6 +322,8 @@ def source_preflight(reader, choice):
          and 1000 <= assessment['maxRunMs'] <= 300000, 'assessment_review_binding')
     for path, field in ((NODE, 'nodeSha256'), (PYTHON.resolve(strict=True), 'pythonSha256')):
         need(hashlib.sha256(reader.read_owned(path, 128 * 1024 * 1024)).hexdigest() == choice[field], 'runtime_image')
+    version = owner.bounded_cli(Path(record['cli']['path']), ['--version'], clean_environment())
+    need(version.decode('ascii').strip() == row['cliVersion'], 'cli_version_preflight')
     return row, record, assessment
 
 
@@ -501,7 +504,7 @@ def execute(reader, choice):
         consumer = None
         need(terminal['groupRetired'] and not terminal['forced'], 'owner_retirement')
         if result['ok']:
-            raw = reader.read_owned(Path(result['resultPath']), 1024 * 1024, private=True)
+            raw = reader.read_owned(Path(result['resultPath']), 2 * 1024 * 1024, private=True)
             need(hashlib.sha256(raw).hexdigest() == result['resultSha256'], 'assessment_artifact_changed')
         write_record(run / 'assessment-owner-result.json', {'schema': 1, 'purpose': PURPOSE,
             'result': result, 'custody': custody, 'consumer': terminal, 'financialAuthority': False})

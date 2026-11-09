@@ -80,3 +80,9 @@ cover the cooperative pinned owners and their known groups, not hostile same-use
 process injection or exhaustive transient-process discovery. Tests run actual
 local pipes, FIFOs and owned groups using public BIP39 vectors and a modeled
 wrapper; they do not exercise a real Vault or unlock the original profile.
+
+The sanitized runtime PATH starts with the exact reviewed Node and Fleet Python
+directories. The installed CLI is a Node shebang script; a system-only PATH on
+this Mac has no Node and would refuse before unlock. Its exact `--version` probe
+therefore runs in cheap preflight with that same environment. Assessment output
+is bounded at the consumer's existing 2 MiB limit.
