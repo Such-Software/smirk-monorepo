@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '50ab39f8b26f9b0ea66827a3971e7eef42d78000f051775a1e38c66a3ab9adbb'
+MAKER_SHA = '612655b5b070489353b42b0e2b107ddcecf96a716c21faa7db2be5b774d6b3f0'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -52,6 +52,8 @@ PEERS = ('peer-a', 'peer-b')
 PUBLIC_CAUSES = {'stock_taker_slot_already_exists', 'stock_post_deadline', 'invalid_public_arguments','mv3_fixed_budget_operator_required'}
 _HISTORY = None
 _MV3_MODULE = None
+_PUBLIC_RETIREMENT = None
+_PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
 MAKER_CAUSES = {node.value for node in ast.walk(ast.parse(_source))
@@ -68,6 +70,9 @@ def need(value, code):
 
 
 def public_cause(error, history=None):
+    if _PUBLIC_RETIREMENT is not None and type(error) is _PUBLIC_RETIREMENT.Refusal:
+        code=error.args[0] if len(error.args)==1 else None
+        return code if type(code) is str and code in _PUBLIC_RETIREMENT_CAUSES else "unsigned_retirement_guard_refused"
     if _MV3_MODULE is not None:
         public_owner=_MV3_MODULE._MV3_PUBLIC_OWNER
         if type(error)is _MV3_MODULE.Refusal or public_owner is not None and (type(error)is public_owner.Refusal or any(type(error)is kind for kind,_ in public_owner.SUPPORT_CAUSES)):
@@ -759,7 +764,7 @@ class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
         need(operation in (None,'publish','accept','take'), 'fixed_owned_operation_required')
-        self.operation=operation
+        self.operation=operation;self.pre_intent_resume=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -806,14 +811,18 @@ class OwnedStockChannel:
             need(len(self.buffer)<=4096, 'owned_parent_frame_bound')
         raw,self.buffer=self.buffer.split(b'\n',1);need(not self.buffer, 'owned_parent_overlap')
         value=m.decode(raw);keys=('schema','phase','case32','reviewSha256')+(('intentDigest32',)if intent_digest is not None else ())
+        if phase=='bound-go' and self.operation is not None and 'preIntentResume' in value:
+            keys+=('preIntentResume',)
+            resume=value['preIntentResume'];need(resume is None or isinstance(resume,str) and m.HEX.fullmatch(resume), 'owned_pre_intent_resume_shape')
+            self.pre_intent_resume=resume
         m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
         if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
 
-    def before_post(self,journal):
+    def before_post(self,journal,custody_digest=None):
         need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
         raw=m.read_bytes(journal.path/((self.operation or 'take')+'.intent.json'),private=True);digest=m.sha(raw)
         if self.operation is None or self.operation=='take':need(journal.take_intent_digest==digest, 'owned_durable_intent_changed')
-        self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest})
+        self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest} | ({'custodyDigest32':custody_digest} if custody_digest is not None else {}))
         self.receive('go',digest);self.check()
 
     def complete(self,result):
@@ -867,8 +876,28 @@ def run_owned_mv3_child(argv):
     return result
 
 
+def public_custody_support(plan):
+    global _PUBLIC_RETIREMENT, _PUBLIC_RETIREMENT_CAUSES
+    value = plan.get('retired')
+    if value is None:
+        return None
+    m.exact(value, ('source', 'prior'))
+    m.exact(value['source'], ('path', 'sha256'))
+    path = Path(__file__).resolve().with_name('retire-basicswap-unstarted-case.py')
+    source=m.read_bytes(path,maximum=128*1024)
+    need(value['source']['path'] == str(path) and m.sha(source) == value['source']['sha256'], 'fixed_unsigned_retirement_source_required')
+    need(isinstance(value['prior'], list) and len(value['prior']) <= 8, 'bounded_unsigned_prior_cases_required')
+    spec=importlib.util.spec_from_file_location('ordinary_owned_unsigned_retirement',path)
+    module=importlib.util.module_from_spec(spec)
+    exec(compile(source,str(path),'exec'),module.__dict__)
+    module._public_support()
+    _PUBLIC_RETIREMENT=module
+    _PUBLIC_RETIREMENT_CAUSES={n.value for n in ast.walk(ast.parse(source)) if isinstance(n,ast.Constant) and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
+    return module
+
+
 def public_owned_context(plan):
-    m.exact(plan,('schema','kind','controller','nativeFacts','valid_until'))
+    m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()))
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-operation', 'owned_public_plan_required')
     ref=plan['controller'];m.exact(ref,('path','sha256'));raw=m.read_bytes(m.absolute(ref['path']),private=True)
     need(m.sha(raw)==ref['sha256'], 'owned_public_review_changed');review=m.decode(raw)
@@ -883,6 +912,7 @@ def public_owned_context(plan):
         need(m.sha(m.read_bytes(m.absolute(facts['path']),private=True))==facts['sha256'], 'owned_native_facts_changed')
     m.check_sources(review,Path(__file__) if side=='Taker' else None)
     need(m.sha(m.read_bytes(MAKER_PATH))==MAKER_SHA, 'fixed_maker_support_changed')
+    public_custody_support(plan)
     return review
 
 
@@ -904,7 +934,21 @@ class PublicMakerJournal(PublicOwnedJournal,m.Journal):
 class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
     def __init__(self,review,digest,home,channel,refs):
         self.channel,self.public_refs=channel,refs
-        super().__init__(review['case']['case_id'],digest,home)
+        target=home/'Library'/'Application Support'/('Smirk-stock-taker-'+review['case']['case_id'])
+        if getattr(channel,'pre_intent_resume',None) is None or not target.exists():
+            super().__init__(review['case']['case_id'],digest,home)
+            return
+        # Only the authenticated parent channel can select this exact pre-intent reopen.
+        channel.check();m.no_links(target);info=target.lstat()
+        need(stat.S_ISDIR(info.st_mode) and info.st_uid==os.getuid() and stat.S_IMODE(info.st_mode)==0o700, 'private_stock_taker_parent_required')
+        self.path=target;self.identity=(info.st_dev,info.st_ino);self.leased=False;self.uncertain=False
+        self.fd=os.open(target,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            self.binding={'schema':1,'case_id':review['case']['case_id'],'review_sha256':digest}
+            need(set(os.listdir(self.fd)) <= {'binding.json','runtime-owner.json'} and self.read('binding.json')==self.binding, 'public_take_pre_intent_resume_required')
+            self.lease_identity=self.write('author.lease',{'pid':os.getpid()});self.leased=True;self.check()
+        except BaseException:
+            os.close(self.fd);self.fd=None;raise
 
 
 def run_owned_public_child(path,digest,plan):
@@ -913,23 +957,60 @@ def run_owned_public_child(path,digest,plan):
     channel=OwnedStockChannel(path,digest,case['case_id'],operation);_MV3_PARENT_CHANNEL=channel
     journal=None;caught=False;primary=None;cleanup=[];result=None
     try:
+        custody=public_custody_support(plan)
         refs=[{'path':str(path),'sha256':digest},plan['controller']]+([] if plan['nativeFacts'] is None else [plan['nativeFacts']])
         if case['stock_side']=='Maker':journal=PublicMakerJournal(review,channel,refs)
         else:journal=PublicTakeJournal(review,digest,Path(pwd.getpwuid(os.getuid()).pw_dir),channel,refs)
         owner,request,ready,deadline,authorization,project,relays=m._prepare_runtime(review,journal,Path(__file__) if case['stock_side']=='Taker' else None)
+        retained=[];current_bid=None;original_request=request;runtime=None
+        if custody is not None:
+            stock_plan=m.decode(m.read_bytes(m.absolute(review['sources']['stock_plan_path']),private=True))
+            runtime=custody.public_runtime_owner(owner,review,stock_plan)
+            if journal.exists('runtime-owner.json'):
+                need(journal.read('runtime-owner.json')==runtime, 'retained_runtime_owner_changed')
+            else:journal.write('runtime-owner.json',runtime)
+            journal.public_refs.append({'path':str(journal.path/'runtime-owner.json'),'sha256':m.sha(m.canonical(runtime))})
+        def unsigned_check():
+            if custody is None or not plan['retired']['prior']:return None
+            need(custody.public_runtime_owner(owner,review,stock_plan)==runtime, 'current_runtime_owner_changed')
+            retained=custody.public_unsigned_inputs(plan['retired']['prior'],review,Path(pwd.getpwuid(os.getuid()).pw_dir))
+            facts=custody.public_unsigned_database(Path(owner.profile),retained,review,owner,current_bid)
+            return facts
+        def checked_request(method,endpoint,body=None):
+            value=original_request(method,endpoint) if body is None else original_request(method,endpoint,body)
+            if method=='GET' and endpoint=='/json' and custody is not None and plan['retired']['prior']:
+                unsigned_check()
+                need(isinstance(value,dict) and type(value.get('num_sent_offers')) is int and value['num_sent_offers']>=len(plan['retired']['prior']), 'retained_offer_summary_unknown')
+                value=dict(value);value['num_sent_offers']-=len(plan['retired']['prior'])
+            return value
+        request=checked_request
+        def before_post():
+            facts=unsigned_check();proof_digest=None
+            if facts is not None:
+                proof={'schema':1,'kind':'ordinary-stock-unsigned-custody','case_id':case['case_id'],'operation':operation,
+                       'retained_sha256':m.sha(m.canonical(plan['retired'])),'runtime_sha256':m.sha(m.canonical(runtime)),
+                       **facts,'financial_authority':False,'reservations_released':False}
+                journal.write(operation+'.custody.json',proof)
+                proof_digest=m.sha(m.read_bytes(journal.path/(operation+'.custody.json'),private=True))
+                journal.public_refs.append({'path':str(journal.path/(operation+'.custody.json')),'sha256':proof_digest})
+            channel.before_post(journal,proof_digest) if proof_digest is not None else channel.before_post(journal)
         # Exact network selection is public plan evidence, independently rechecked by the parent.
         if plan['nativeFacts'] is not None:
             facts=m.decode(m.read_bytes(m.absolute(plan['nativeFacts']['path']),private=True))
             need(mv3_relay_urls_match(relays,facts['relayUrls']), 'owned_public_relays_changed')
         if case['stock_side']=='Maker':
+            if custody is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
             def guarded_request(method,endpoint,body=None):
-                if method=='POST':channel.before_post(journal)
+                if method=='POST':before_post()
                 return request(method,endpoint,body)
             result=m.execute_action(review,digest,journal,guarded_request,ready,deadline)
         else:
             def post(body):
-                channel.before_post(journal)
-                return post_bid(owner,authorization,deadline,body,journal.check,case['direction'])
+                nonlocal current_bid
+                before_post()
+                value=post_bid(owner,authorization,deadline,body,journal.check,case['direction'])
+                if isinstance(value,dict) and isinstance(value.get('bid_id'),str) and m.ID.fullmatch(value['bid_id']):current_bid=value['bid_id']
+                return value
             ready=lambda stage:public_taker_readiness(case,stage,request,project,relays)
             result=execute_public_take(review,journal,request,post,ready,deadline)
         channel.complete(result)

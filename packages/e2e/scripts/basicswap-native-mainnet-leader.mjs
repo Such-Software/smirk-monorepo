@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof} from './basicswap-public-stock-budget.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
 const ADMISSION = null;
@@ -124,6 +124,66 @@ function ownBoundary(review, caseValue, binding, owner) {
   need(Date.now() < review.valid_until * 1000, 'review-expired');
 }
 
+// Private lifecycle evidence. Local files alone cannot authorize a child or a POST.
+function privateDirectory(dir) {
+  const node=fs.lstatSync(dir,{bigint:true});
+  need(node.isDirectory()&&node.uid===BigInt(process.getuid())&&(node.mode&0o7777n)===0o700n,'pre-intent-directory-custody');
+  return [node.dev,node.ino,node.uid,node.mode].map(String).join(':');
+}
+function syncDirectory(dir){const fd=fs.openSync(dir,fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
+function createPrivateRecord(dir,name,value){
+  const prior=privateDirectory(dir),bytes=Buffer.from(stable(value));need(bytes.length<=256*1024,'pre-intent-record-bound');
+  const file=path.join(dir,name),fd=fs.openSync(file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_NOFOLLOW,0o600);
+  try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+  syncDirectory(dir);need(privateDirectory(dir)===prior&&readOwned(file).equals(bytes),'pre-intent-record-readback');return hash(bytes);
+}
+function preIntentJournal(controller){
+  const dir=controller.case.directory,operation=controller.action.operation;
+  let node;try{node=privateDirectory(dir);}catch(error){if(error?.code==='ENOENT')return null;throw error;}
+  const names=fs.readdirSync(dir).sort(),allowed=['binding.json','runtime-owner.json',...(operation==='accept'?['publish.intent.json','publish.receipt.json','publish.custody.json']:[])];
+  need(names.length>0&&names.includes('binding.json')&&names.every(name=>allowed.includes(name)),'pre-intent-journal-not-unsigned');
+  const files=Object.fromEntries(names.map(name=>[name,hash(readOwned(path.join(dir,name)))]));
+  need(privateDirectory(dir)===node&&same(fs.readdirSync(dir).sort(),names),'pre-intent-journal-drift');return {node,files};
+}
+function inspectPreIntentAttempt(selection,review,controller,input,owner){
+  const dir=controller.case.directory+'.owner-'+controller.action.operation;
+  const binding={schema:1,kind:'ordinary-stock-pre-intent-owner',case32:controller.case.case_id,operation:controller.action.operation,
+    reviewPath:input.file,reviewDigest:input.digest,validUntil:review.valid_until,controllerDigest:review.controller.sha256,
+    sourceDigest:hash(readOwned(fileURLToPath(import.meta.url),256*1024,false)),selectionDigest:hash(Buffer.from(stable(selection))),campaign:owner.snapshot().campaign};
+  let exists=true;try{privateDirectory(dir);}catch(error){if(error?.code==='ENOENT')exists=false;else throw error;}
+  if(!exists)return {dir,binding,index:0,resume:null,refs:[]};
+  const names=fs.readdirSync(dir).sort();need(names.length>=3&&names.length<=513&&names.includes('binding.json'),'pre-intent-retirement-proof-required');
+  need(same(decodePublicStockJson(readOwned(path.join(dir,'binding.json'))),binding),'pre-intent-owner-binding-changed');
+  const count=(names.length-1)/2;need(Number.isSafeInteger(count)&&count>0&&count<=256,'pre-intent-attempt-incomplete');
+  let previous=null;const refs=[];
+  for(let i=0;i<count;i++){
+    const prefix=String(i).padStart(3,'0'),intentName=prefix+'.intent.json',doneName=prefix+'.retired.json';
+    need(names.includes(intentName)&&names.includes(doneName),'pre-intent-retirement-proof-required');
+    const raw=readOwned(path.join(dir,intentName)),doneRaw=readOwned(path.join(dir,doneName)),intent=decodePublicStockJson(raw),done=decodePublicStockJson(doneRaw);
+    exact(intent,['schema','bindingDigest','previousDigest','journal','rows']);exact(done,['schema','intentDigest','childPid','journal','retirement','dispatched']);
+    need(intent.schema===1&&intent.bindingDigest===hash(Buffer.from(stable(binding)))&&intent.previousDigest===previous&&done.schema===1&&done.intentDigest===hash(raw)
+      &&Number.isSafeInteger(done.childPid)&&done.childPid>1&&done.retirement==='joined-group-absent-clean'&&done.dispatched===false,'pre-intent-retirement-binding');
+    need(same(intent.rows,owner.snapshot().reservations.filter(row=>row.intent.caseId===controller.case.case_id)),'pre-intent-charged-rows-changed');
+    previous=hash(doneRaw);refs.push({value:{path:path.join(dir,intentName),sha256:hash(raw)},privateFile:true},{value:{path:path.join(dir,doneName),sha256:previous},privateFile:true});
+    if(i===count-1)need(same(done.journal,preIntentJournal(controller)),'pre-intent-journal-changed');
+  }
+  refs.push({value:{path:path.join(dir,'binding.json'),sha256:hash(readOwned(path.join(dir,'binding.json')))},privateFile:true});
+  need(count<256,'pre-intent-attempt-bound');return {dir,binding,index:count,resume:previous,refs};
+}
+function beginPreIntentAttempt(attempt,controller,exposure){
+  if(attempt.index===0){
+    for(let dir=path.dirname(attempt.dir);;dir=path.dirname(dir)){const node=fs.lstatSync(dir);need(node.isDirectory()&&(!(node.mode&0o022)||node.uid===0&&Boolean(node.mode&0o1000)),'pre-intent-parent-custody');if(dir===path.dirname(dir))break;}
+    fs.mkdirSync(attempt.dir,{mode:0o700});syncDirectory(path.dirname(attempt.dir));createPrivateRecord(attempt.dir,'binding.json',attempt.binding);}
+  const value={schema:1,bindingDigest:hash(Buffer.from(stable(attempt.binding))),previousDigest:attempt.resume,journal:preIntentJournal(controller),rows:exposure.snapshot.reservations.filter(row=>row.intent.caseId===controller.case.case_id)};
+  attempt.node=privateDirectory(attempt.dir);attempt.intentDigest=createPrivateRecord(attempt.dir,String(attempt.index).padStart(3,'0')+'.intent.json',value);
+  attempt.journal=value.journal;return attempt;
+}
+function checkPreIntentAttempt(attempt,controller){
+  need(privateDirectory(attempt.dir)===attempt.node,'pre-intent-owner-directory-changed');
+  need(hash(readOwned(path.join(attempt.dir,String(attempt.index).padStart(3,'0')+'.intent.json')))===attempt.intentDigest,'pre-intent-attempt-changed');
+  need(same(preIntentJournal(controller),attempt.journal),'pre-intent-journal-changed');
+}
+
 async function runOwnedStockChild(selection, review, caseValue, binding, owner) {
   let child, terminal, timer, primary, primaryCaught = false, dispatched = false, result, channelPhase = 'binding', terminalKnown=false, rejectFailure, childCleanupFailed=null, childFailureDelivered=false;
   const failure=new Promise((_,reject)=>{rejectFailure=reject;});failure.catch(()=>{});
@@ -135,6 +195,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
   const childArgs = ['-I','-B',CHILD,'--owned-mv3-child',binding.reviewPath,'--expect-review',binding.reviewDigest];
   try {
     ownBoundary(review, caseValue, binding, owner);
+    if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller);
     need(!primaryCaught,'owner-canceled-before-child');
     child = spawn(selection.python, childArgs, { cwd: ROOT, detached: true, shell: false,
       env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['ignore','pipe','pipe','pipe','pipe'] });
@@ -148,16 +209,17 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
         if (channelPhase === 'binding') {
           exact(message, ['schema','phase','case32','reviewSha256']);
           need(message.schema === 1 && message.phase === 'bound' && message.case32 === caseValue.case32 && message.reviewSha256 === binding.reviewDigest, 'child-binding');
-          ownBoundary(review, caseValue, binding, owner); channelPhase = 'pre-post';
-          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest})+'\n',error=>error?reject(error):resolve())));return;
+          ownBoundary(review, caseValue, binding, owner);if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller); channelPhase = 'pre-post';
+          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,...(binding.attempt?{preIntentResume:binding.attempt.resume}: {})})+'\n',error=>error?reject(error):resolve())));return;
         }
         if (channelPhase === 'pre-post') {
-          exact(message, ['schema','phase','case32','reviewSha256','intentDigest32']);
+          exact(message, ['schema','phase','case32','reviewSha256','intentDigest32',...(binding.ordinary&&binding.exposure.pendingCustody.length?['custodyDigest32']:[])]);
           need(message.schema === 1 && message.phase === 'pre-post' && message.case32 === caseValue.case32 && message.reviewSha256 === binding.reviewDigest
             && typeof message.intentDigest32 === 'string' && HASH.test(message.intentDigest32) && !dispatched, 'child-pre-post');
           if(binding.ordinary){
             const raw=readOwned(path.join(binding.controller.case.directory,binding.operation+'.intent.json'));
             need(hash(raw)===message.intentDigest32,'durable-intent-digest');verifyPublicStockIntent(raw,binding.controller,binding.reviewDigest);
+            if(binding.exposure.pendingCustody.length){const proof=readOwned(path.join(binding.controller.case.directory,binding.operation+'.custody.json')),runtime=readOwned(path.join(binding.controller.case.directory,'runtime-owner.json'));need(hash(proof)===message.custodyDigest32,'custody-proof-digest');verifyPublicStockCustodyProof(proof,runtime,binding.exposure,binding.controller);}
             ownBoundary(review,caseValue,binding,owner);dispatched=true;channelPhase='result';
             await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,intentDigest32:message.intentDigest32})+'\n',error=>error?reject(error):resolve())));return;
           }
@@ -220,6 +282,16 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     if(!drained){unknown=true;try{refuse('child-pipe-retirement-unknown');}catch(error){cleanup.push(error);}}
     if(child.pid)try {process.kill(-child.pid,0);unknown=true;refuse('child-group-still-visible');}catch(error){if(error?.code!=='ESRCH'){unknown=true;cleanup.push(error);}}
   }
+  if(binding.attempt&&primaryCaught&&!dispatched&&!unknown&&cleanup.length===0&&childCleanupFailed===false&&terminalKnown&&child?.pid){
+    try{
+      ownBoundary(review,caseValue,binding,owner);
+      need(privateDirectory(binding.attempt.dir)===binding.attempt.node,'pre-intent-owner-directory-changed');
+      need(hash(readOwned(path.join(binding.attempt.dir,String(binding.attempt.index).padStart(3,'0')+'.intent.json')))===binding.attempt.intentDigest,'pre-intent-attempt-changed');
+      const journal=preIntentJournal(binding.controller);
+      createPrivateRecord(binding.attempt.dir,String(binding.attempt.index).padStart(3,'0')+'.retired.json',{
+        schema:1,intentDigest:binding.attempt.intentDigest,childPid:child.pid,journal,retirement:'joined-group-absent-clean',dispatched:false});
+    }catch(error){cleanup.push(error);}
+  }
   if (primaryCaught || cleanup.length) throw retired(primaryCaught,primary,cleanup,unknown,childCleanupFailed);
   return Object.freeze({ ...(binding.ordinary?{operation:binding.operation}:{}),schema: 1, kind: binding.ordinary?'ordinary-stock-acknowledgement':'stock-native-leader-bid', offerId28: result.offerId28, bidId28: result.bidId28,
     stockAcknowledgementOnly: true, makerReceiptVerified: false, settlementVerified: false, financialAuthority: false });
@@ -242,17 +314,22 @@ async function ordinaryMain(args) {
   const selection=PUBLIC_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
   assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
-  exact(review,['schema','kind','controller','nativeFacts','valid_until']);
+  exact(review,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(review,'retired')?['retired']:[])]);
   const controller=decodePublicStockJson(reference(review.controller)),facts=review.nativeFacts===null?null:decodePublicStockJson(reference(review.nativeFacts));
   const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir());
   const refs=[{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
     {value:{path:CHILD,sha256:selection.childSha256},privateFile:false},{value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
     ...['observer','helper','stock_plan'].map(name=>({value:{path:controller.sources[name+'_path'],sha256:controller.sources[name+'_sha256']},privateFile:name==='stock_plan'}))];
+  const prior=[],offerIds=[];if(review.retired){need(review.retired.source.path===path.join(ROOT,'scripts/retire-basicswap-unstarted-case.py'),'fixed-retirement-owner-required');refs.push({value:review.retired.source,privateFile:false});for(const retired of review.retired.prior){const original=decodePublicStockJson(reference(retired.controller));need(original.schema===4&&original.case&&HASH.test(original.case.case_id)&&original.case.directory===path.join(os.homedir(),'Library/Application Support','Smirk-stock-maker-'+original.case.case_id)&&original.sources?.self_sha256===selection.makerSha256,'retained-maker-journal-scope');prior.push(original);offerIds.push(decodePublicStockJson(reference({path:path.join(original.case.directory,'publish.receipt.json'),sha256:retired.files['publish.receipt.json']})).offer_id);refs.push({value:retired.controller,privateFile:true},{value:retired.envelope,privateFile:true});for(const [name,sha256]of Object.entries(retired.files))refs.push({value:{path:path.join(original.case.directory,name),sha256},privateFile:true});}}
   for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
   let owner,value,primary,caught=false;const cleanup=[];
   try{owner=MainnetCampaignBudget.open(selection.campaignDirectory,selection.campaign);
-    const exposure=reservePublicStockExposure(owner,selection,controller),binding={ordinary:true,operation:cell.operation,controller,exposure,refs,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
+    const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner);
+    for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
+    const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds}:null,attempt.resume?owner.snapshot():null);
+    beginPreIntentAttempt(attempt,controller,exposure);
+    const binding={ordinary:true,operation:cell.operation,controller,exposure,refs,attempt,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
     value=await runOwnedStockChild(selection,review,{case32:controller.case.case_id},binding,owner);
   }catch(error){caught=true;primary=error;}
   const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;

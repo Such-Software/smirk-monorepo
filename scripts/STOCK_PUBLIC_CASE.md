@@ -38,7 +38,7 @@ exact bid intent before the only POST; this helper is exercised fundlessly and
 is unreachable from the closed schema-4 CLI execution entry. Failed or ambiguous submission retains that intent and
 cannot replay. Source, accepted socket ownership, deadline and exact review
 remain checked before credential borrowing and request bytes. No generic RPC,
-wallet maintenance, refund, balance return or historical reuse is added.
+wallet maintenance, refund, balance return or generic terminal reuse is added.
 
 Each chain's current unlocked dedicated-wallet balance must be at most its
 explicit reviewed exposure cap, with zero locked or unconfirmed balance. The
@@ -117,14 +117,15 @@ third-party donations nor claims a lifetime bound on all future wallet receipts.
 ## Required custody reconciliation before live activation
 
 A different case that shares either stock wallet identity or the reviewed engine
-plan currently refuses `public-stock-custody-reconciliation-required`. This is
-missing qualified custody evidence, not released campaign capacity. Reopening a
+plan refuses `public-stock-custody-reconciliation-required` unless its exact
+strictly unsigned predecessor is qualified through the successor below. This
+clears only continuation custody, not charged campaign capacity. Reopening a
 campaign, reporting a transaction, a stock acknowledgement, a process exit, or an
-HTTP health response cannot clear it. Neither profile replacement nor a new
-campaign directory is the supported remedy. Positive schema-4 reuse remains an
-explicit dependency before activating this lane.
+HTTP health response cannot clear it. Profile replacement and a new campaign
+directory are not supported remedies. Terminal or ambiguous predecessors still
+need their separate positive reconciliation implementation before live reuse.
 
-The narrow successor belongs to the existing stock retirement/completed-case
+Reconciliation belongs to the existing stock retirement/completed-case
 owners, not a new spending proxy. Its reviewed check must bind the predecessor's
 exact controller review, case binding, all retained operation intents/receipts,
 wallet addresses, engine/profile identity and original campaign rows. It must
@@ -132,13 +133,13 @@ perform the owners' existing bounded, query-only SQLite snapshot plus matching
 public summary, including full pending-action and prefunded-transaction tables.
 An API summary of only active rows is insufficient.
 
-Two positive proof kinds can clear only the wallet/engine exclusion:
+The two proof categories are distinct:
 
 1. Strictly unsigned/unbid retirement: no accept/take submission intent, no bid,
    transaction, swap, prefunded transaction or pending action for the case; the
    exact non-auto-accept offer is demonstrably revoked or past the reviewed expiry
    margin. Unknown publication, signing or submission is not this proof.
-2. Confirmed terminal reconciliation: exact predecessor bid and role/direction,
+2. Confirmed terminal reconciliation, not implemented for schema 4: exact predecessor bid and role/direction,
    terminal state with no continuation work, all recorded transaction identities
    and the qualified chain/recipient evidence required by that terminal outcome.
    A terminal label alone is insufficient. Refund variants need their own
@@ -153,7 +154,81 @@ uncontrolled external writers remain outside this local custody fence.
 
 Existing `archive-basicswap-completed-case.py` and
 `retire-basicswap-unstarted-case.py` already implement the bounded historical
-snapshot/readback patterns, but their fixed old case/source bindings do not
-admit this new schema. We do not relabel those receipts or silently turn them
-into a generic terminal verifier. No positive custody-clearance API is exposed
-by this tranche.
+snapshot/readback patterns. Their old case/source bindings remain unchanged;
+the unsigned successor below is separate and never relabels those receipts or
+turns the completed-case owner into a generic terminal verifier.
+
+
+## Strictly unsigned custody successor
+
+The source-selected parent may additionally pin `retirementSha256`. Its runtime
+operation envelope must then contain `retired: {source, prior}`. The source path
+is the existing `retire-basicswap-unstarted-case.py`, not an arbitrary verifier.
+Use `prior: []` on the original publication to retain `runtime-owner.json` before
+any POST. Missing original runtime evidence cannot be reconstructed from a later
+caller assertion. This source remains closed until the parent profile and exact
+runtime scope receive independent review.
+
+A prior entry references the exact original controller and parent envelope,
+original journal node and every retained journal file hash. The positive case is
+only an acknowledged maker publication with no accept, take, lease or unknown
+file. It requires the same wallets, source-pinned stock plan and profile, the
+exact expired offer, and complete query-only SQLite history. Every old bid,
+action, swap continuation, transaction, pending wallet transaction or locked
+output refuses. Only the current operation's exact offer and bid may coexist.
+There is no terminal-success or uncertain-submission clearance in this tranche.
+
+The actual owned child captures the engine and supervisor metadata and their
+three groups from the selected supervisor's child PID list. The fixed lifecycle
+starts engine, wallet RPC and inhibitor as session leaders. At the next case all
+captured groups and old engine/supervisor must be absent; the genuine successor
+engine and supervisor must have started after the old offer expired plus the
+600-second margin. The pinned stock receivers reject expired offers, but a live
+quiet snapshot alone cannot exclude work admitted earlier. This successor does
+not stop, restart or take over any process. Use the owning reviewed lifecycle.
+Unknown retirement refuses.
+
+The group fence relies on the exact pinned lifecycle and stock reference. Stock's
+prepared PART configuration contains `daemon=0`, retained by the lifecycle;
+only PART is engine-managed, and its normal child inherits the engine group.
+WOW RPC has its separate owned group, with daemon management disabled. Existing
+runtime checks validate the retained configuration. Arbitrary external writers,
+configuration replacement and escaped processes outside this cooperative owner
+are not claimed to be fenced.
+
+Before GO, the existing source/PID/socket-bound child rechecks the complete old
+journal and DB, writes a create-only `<operation>.custody.json`, and sends its
+exact digest with the existing durable intent. The parent compares the proof,
+actual campaign snapshot, all prior rows and immutable input bytes under its
+held lease. Parsed proof JSON is not a bearer permission and cannot authorize a
+standalone controller. The readiness projection subtracts only the exact proven
+expired sent offers; all other current counters and current offer/bid checks
+remain strict.
+
+New reservations may be charged while this reconciliation is pending, but GO is
+withheld until it passes. Prior reservations never decrease, including on failed
+reconciliation. Original one-attempt intents and receipts remain intact. Known
+unsigned reuse requires the new owning child and process/snapshot qualification;
+source tests, a quiet endpoint, a claimed terminal label or an old receipt alone
+are insufficient. Accepted/take/terminal variants remain separate reviewed work.
+
+### Exact case retry before any operation intent
+
+The ordinary parent retains a separate private, create-only attempt directory for each
+case and operation. It binds the unchanged review, original cutoff, source selection,
+campaign and both charged reservation rows. A retry requires its latest fsynced,
+read-back retirement record: the previous actual child was joined, its entire process
+group was absent, child cleanup was clean, no GO was sent, and the operation journal
+contained no operation intent or author lease. The exact journal identity and bytes
+must still match under the next actual budget lease. A missing writer lock or an
+absent intent alone proves none of these facts.
+
+The retry consumes that proof with a new retained attempt intent before spawning a
+child. It neither appends nor releases reservations, extends a cutoff, nor retries a
+financial operation. Any operation intent, incomplete marker, unknown retirement,
+changed source/review, or changed journal refuses. A parent crash before durable
+retirement requires separately reviewed recovery. The original maker one-attempt
+journal remains the POST barrier; only the authenticated ordinary parent channel can
+allow the equivalent strictly unsigned taker journal reopen. Historical taker and
+maker runtime bindings remain unchanged. These cooperative local custody records do
+not protect against an arbitrary same-UID writer deleting or replacing all history.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,publicStockCanonical,publicStockCause} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -76,4 +76,29 @@ test('the actual six-field native artifact source cannot be omitted or weakened 
 test('native relay facts use the actual normalized bounded public selection',()=>{
  const f=fixture();f.accept();for(const urls of [['wss://public.invalid/'],['ws://127.0.0.1:1234/','ws://[::1]:1234/']]){f.facts.relayUrls=urls;f.validate();}
  for(const urls of [[],['wss://public.invalid'],['ws://public.invalid/'],['wss://user:pass@public.invalid/'],['wss://public.invalid/?'],['wss://public.invalid/#'],['wss://public.invalid/','wss://public.invalid/'],Array.from({length:4},(_,i)=>`wss://r${i}.invalid/`),[{}]]){f.facts.relayUrls=urls;assert.throws(f.validate);}
+});
+
+
+test('pending unsigned reuse charges new exposure without clearing old rows; only exact child proof compares',t=>{
+ const f=fixture(),b=budget(t,f),old=structuredClone(f.controller);reservePublicStockExposure(b.owner,f.selected,f.controller);const oldRows=b.owner.snapshot().reservations;
+ f.controller.case.case_id=h(2);f.controller.case.engine_pid=222;const retired={source:{path:'/public/retirement',sha256:h(4)},prior:[{controller:{path:'/public/old',sha256:h(3)}}]};
+ const pending=reservePublicStockExposure(b.owner,f.selected,f.controller,{retired,prior:[old],offerIds:[id(3)]});assert.deepEqual(b.owner.snapshot().cumulativeReserved,{LTC:'1000',WOW:'10000'});assert.deepEqual(b.owner.snapshot().reservations.slice(0,2),oldRows);assert.deepEqual(pending.pendingCustody,[old.case.case_id]);
+ const runtime={schema:1,kind:'ordinary-stock-runtime-owner',case_id:f.controller.case.case_id,case_sha256:hash(publicStockCanonical({case:f.controller.case,sources:f.controller.sources})),engine:{pid:222,ppid:220},supervisor:{pid:220},groups:[222,223,224],profile_node:{device:'1',inode:'2'},stock_plan_sha256:f.selected.stockPlanSha256};
+ const runtimeRaw=Buffer.from(publicStockCanonical(runtime)),proof={schema:1,kind:'ordinary-stock-unsigned-custody',case_id:f.controller.case.case_id,operation:'publish',retained_sha256:hash(publicStockCanonical(retired)),runtime_sha256:hash(runtimeRaw),retired_case_ids:[old.case.case_id],retired_offer_ids:[id(3)],financial_authority:false,reservations_released:false};
+ const verify=()=>verifyPublicStockCustodyProof(Buffer.from(publicStockCanonical(proof)),runtimeRaw,pending,f.controller);
+ assert.equal(verify().financialAuthority,false);for(const field of ['case_id','retained_sha256','runtime_sha256']){const saved=proof[field];proof[field]=h(9);assert.throws(verify);proof[field]=saved;}
+ proof.retired_offer_ids=[id(4)];assert.throws(verify);proof.retired_offer_ids=[id(3)];proof.reservations_released=true;assert.throws(verify);proof.reservations_released=false;proof.retired_case_ids=[h(8)];assert.throws(verify);assert.deepEqual(b.owner.snapshot(),pending.snapshot);
+});
+test('retired reservations cannot hide reported transactions, changed wallet scope, or a missing asset',t=>{
+ const f=fixture(),b=budget(t,f),old=structuredClone(f.controller),captured=reservePublicStockExposure(b.owner,f.selected,f.controller);f.controller.case.case_id=h(2);
+ const verify=()=>reservePublicStockExposure(b.owner,f.selected,f.controller,{retired:{prior:[{}]},prior:[old],offerIds:[id(3)]});old.case.max_ltc_exposure_atoms='499';assert.throws(verify);old.case.max_ltc_exposure_atoms='500';b.owner.recordReportedTransaction(captured.rows[0].intentId,h(7));assert.throws(verify);assert.equal(b.owner.snapshot().reservations.length,2);
+});
+
+
+test('exact pre-intent accounting reuse neither releases nor appends charged rows',t=>{
+ const f=fixture(),b=budget(t,f);reservePublicStockExposure(b.owner,f.selected,f.controller);const snapshot=b.owner.snapshot(),before=b.bytes();
+ const captured=reservePublicStockExposure(b.owner,f.selected,f.controller,null,snapshot);checkPublicStockExposure(b.owner,captured);assert.deepEqual(b.bytes(),before);
+ const changed=structuredClone(snapshot);changed.reservations[0].intent.amount='1';assert.throws(()=>reservePublicStockExposure(b.owner,f.selected,f.controller,null,changed));
+ f.controller.case.max_ltc_exposure_atoms='499';assert.throws(()=>reservePublicStockExposure(b.owner,f.selected,f.controller,null,snapshot));
+ assert.deepEqual(b.bytes(),before);
 });

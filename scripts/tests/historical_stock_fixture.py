@@ -26,7 +26,7 @@ def historical_source(name):
     if _temp is None:
         manifest=json.loads((FIXTURE/'manifest.json').read_bytes())
         if manifest['sourceCommit']!='71f44a34e5842b92f7cb0e90ddd744d4a7b7d00d' or manifest['gitBlob']!='ae6f4606c6143c0f179e7af739c7b9f435ffaee6' or manifest['sha256']!=PINS['scripts/control-basicswap-stock-maker.py']:raise RuntimeError('Historical fixture provenance differs')
-        raw={key:((FIXTURE/'maker.py.txt') if key=='scripts/control-basicswap-stock-maker.py' else (FIXTURE/'taker.py.txt') if key=='scripts/control-basicswap-stock-taker.py' else ROOT/key).read_bytes() for key in PINS}
+        raw={key:((FIXTURE/'maker.py.txt') if key=='scripts/control-basicswap-stock-maker.py' else (FIXTURE/'taker.py.txt') if key=='scripts/control-basicswap-stock-taker.py' else (FIXTURE/'retirement.py.txt') if key=='scripts/retire-basicswap-unstarted-case.py' else ROOT/key).read_bytes() for key in PINS}
         if any(hashlib.sha256(value).hexdigest()!=PINS[key] for key,value in raw.items()):raise RuntimeError('Historical source bytes differ')
         _temp=tempfile.TemporaryDirectory(prefix='smirk-inert-historical-source-');atexit.register(_temp.cleanup)
         for key,value in raw.items():

@@ -427,6 +427,8 @@ class Journal:
         try:
             self.check()
             known = {'binding.json', 'publish.intent.json', 'publish.receipt.json', 'accept.intent.json', 'accept.receipt.json', 'author.lease'}
+            if review['schema'] == 4:
+                known |= {'runtime-owner.json', 'publish.custody.json', 'accept.custody.json'}
             need(set(os.listdir(self.fd)) <= known, 'unknown_case_files_require_reconciliation')
             self.binding = {'schema': 1, 'case_sha256': sha(canonical({'case': review['case'], 'sources': review['sources']}))}
             if created:
