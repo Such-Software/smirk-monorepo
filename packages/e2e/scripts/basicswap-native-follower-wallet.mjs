@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { WOW_INSTALL_POLICY_SOURCE, projectSyntheticWowProducer, projectSyntheticWowInstallation } from './synthetic-wow-installation.mjs';
 import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
-import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
+import {selectOrdinarySessionProfile} from './ordinary-current-session-profile.mjs';
 import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure,ordinaryCreditFailure} from './ordinary-forward-session-driver.mjs';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../core/src/swaps/basicswap/settlement-backup-format.ts';
 import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
@@ -190,15 +190,17 @@ export function admitEconomicExports(product,fixture){
 }
 function readSandboxStatus(){const selected={};for(const label of ['Layer 1 Sandbox','Seccomp-BPF sandbox']){const rows=Array.from(document.querySelectorAll('tr')).filter(row=>row.cells[0]?.textContent?.trim().toLowerCase()===label.toLowerCase());const value=rows.length===1?rows[0].cells[1]?.textContent?.trim():null;selected[label]={unique:rows.length===1,value:typeof value==='string'&&value.length<=64?value:null}}return {namespace:selected['Layer 1 Sandbox'].unique&&selected['Layer 1 Sandbox'].value==='Namespace',seccomp:selected['Seccomp-BPF sandbox'].unique&&selected['Seccomp-BPF sandbox'].value?.toLowerCase()==='yes'}};
 export async function prepare(options){
- const profile=options.sessionUi?ordinarySessionProfile():null;
  const {tsImport}=require('tsx/esm/api'),{build}=require('esbuild');
  const qualificationOrigin=new URL(options.qualificationOrigin);assert.equal(qualificationOrigin.protocol,'http:');assert.equal(qualificationOrigin.hostname,'127.0.0.1');assert.ok(qualificationOrigin.port);assert.equal(qualificationOrigin.origin,options.qualificationOrigin);
  const {readNativeProductAdmission,freezeFollowerOriginModule}=await tsImport(pathToFileURL(join(ROOT,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
- const native=readNativeProductAdmission(options.admission,options.admissionSha);assert.equal(native.metadata.buildSourceCommit,profile?.source??SOURCE);assert.equal(native.metadata.selector,profile?.selector??'browser-funded-leader,browser-owned-follower-recovery');
- assert.equal(native.metadata.moduleSha256,profile?.pins.productJavaScript??'a604bf8951264b90c779e6bf8dc7df5337ceca9b27bf2cd3fae90252daee503f');assert.equal(native.metadata.wasmSha256,profile?.pins.productWasm??'ef04b5d4464779770460fc7fae14d487fe19a71f220f88b7452e3d3c29a1faf5');
- assert.equal(native.metadata.sourceManifestSha256,profile?.inputs??'ac9a89e436bafc74a48779378990fd2596b0eb1ff28393f26dfc36e89d32bb52');assert.equal(native.metadata.qualificationSha256,profile?.qualification??'61019928566b7b48f0d599f46c70b91b3d47b5b54a4616e974b5d0c9cef052b1');
+ const native=readNativeProductAdmission(options.admission,options.admissionSha);
  const common=await import('./basicswap-protocol-owner.mjs'),art=await common.artifacts(options.fixturePkg,options.walletPkg);
- assertArtifactPins({productJavaScript:hash(native.module),productWasm:hash(native.wasm),leaderFixtureJavaScript:hash(art.js),leaderFixtureWasm:hash(art.wasm),walletJavaScript:hash(art.walletJs),walletWasm:hash(art.walletWasm)},profile?.pins??ARTIFACT_PINS);
+ const observed={productJavaScript:hash(native.module),productWasm:hash(native.wasm),leaderFixtureJavaScript:hash(art.js),leaderFixtureWasm:hash(art.wasm),walletJavaScript:hash(art.walletJs),walletWasm:hash(art.walletWasm)};
+ const profile=options.sessionUi?await selectOrdinarySessionProfile(native,observed,options.admission):null;
+ if(!profile){assert.equal(native.metadata.buildSourceCommit,SOURCE);assert.equal(native.metadata.selector,'browser-funded-leader,browser-owned-follower-recovery');
+  assert.equal(native.metadata.moduleSha256,ARTIFACT_PINS.productJavaScript);assert.equal(native.metadata.wasmSha256,ARTIFACT_PINS.productWasm);
+  assert.equal(native.metadata.sourceManifestSha256,'ac9a89e436bafc74a48779378990fd2596b0eb1ff28393f26dfc36e89d32bb52');assert.equal(native.metadata.qualificationSha256,'61019928566b7b48f0d599f46c70b91b3d47b5b54a4616e974b5d0c9cef052b1');assertArtifactPins(observed);}
+
  const names=async bytes=>WebAssembly.Module.exports(await WebAssembly.compile(bytes)).map(v=>v.name);admitExports(await names(native.wasm),await names(art.wasm),await names(art.walletWasm));
  const legacyFixture=join(ROOT,'packages/e2e/fixtures/native-follower-wallet.ts');
  const fixture=legacyFixture;
@@ -253,11 +255,11 @@ export async function prepare(options){
   closures[role]=await Promise.all(paths.map(async path=>({path,scope:path.startsWith(ROOT+'/packages/')?'canonical-source':'public-dependency',sha256:hash(await readFile(path))})));
   for(const row of closures[role])assert.equal(hash(await readFile(row.path)),row.sha256,'Bundle input changed during source qualification');
  }
- native.check();return {native,art,bundles,closures,projections,client};
+ native.check();return {native,art,bundles,closures,projections,client,profile};
 }
 async function runQualification(args,env,cases){
  assert.ok(cases===CASES||cases===ECONOMIC_CASES||cases===COLD_CASES||cases===PORTABLE_CASES||cases===NATIVE_ERROR_CASES||cases===ORDINARY_SESSION_CASES,'Fixed workload required');
- const sessionUi=cases===ORDINARY_SESSION_CASES;const selectedProfile=sessionUi?ordinarySessionProfile():null;
+ const sessionUi=cases===ORDINARY_SESSION_CASES;let selectedProfile=null;
  const nativeError=cases===NATIVE_ERROR_CASES,portable=cases===PORTABLE_CASES,economic=sessionUi||cases===ECONOMIC_CASES||cases===COLD_CASES||portable||nativeError;
  runnerObservation={schema:1,ok:false,stage:'admission',failure:null,cleanupFailures:0};
  const options=admit(args,env);assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=normal'],{cwd:ROOT,encoding:'utf8'}).trim(),'','Runtime requires a frozen clean canonical checkout');runnerObservation.stage='source-preparation';await mkdir(options.out,{mode:0o700});const report=(name,value)=>writeFile(join(options.out,name),JSON.stringify(value,null,2)+'\n',{flag:'wx',mode:0o600});
@@ -298,12 +300,12 @@ async function runQualification(args,env,cases){
   assert.equal(frame[0],'EVENT');assert.equal(frame[1].kind,4859);assert.ok(state.events.length<32);assert.ok(require('nostr-tools').verifyEvent(frame[1]));state.events.push(JSON.stringify(frame[1]));socket.send(JSON.stringify(['OK',frame[1].id,true,'']));for(const client of ws.clients)for(const [id,filter]of subscriptions.get(client)??[])if(matches(frame[1],filter))client.send(JSON.stringify(['EVENT',id,frame[1]]));
  }catch{socket.close()}})});
  await bounded(new Promise((yes,no)=>{server.once('error',no);server.listen(0,'127.0.0.1',yes)}),'fixed loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=origin.replace('http:','ws:')+'/relay',results=[];
- try{runnerObservation.stage='source-preparation';prepared=await prepare({...options,qualificationOrigin:origin,portable,sessionUi});if(economic){const names=async bytes=>WebAssembly.Module.exports(await WebAssembly.compile(bytes)).map(row=>row.name);admitEconomicExports(await names(prepared.native.wasm),await names(prepared.art.wasm));}}
+ try{runnerObservation.stage='source-preparation';prepared=await prepare({...options,qualificationOrigin:origin,portable,sessionUi});selectedProfile=prepared.profile;if(economic){const names=async bytes=>WebAssembly.Module.exports(await WebAssembly.compile(bytes)).map(row=>row.name);admitEconomicExports(await names(prepared.native.wasm),await names(prepared.art.wasm));}}
  catch(error){for(const socket of ws.clients)socket.terminate();await new Promise(yes=>ws.close(yes));server.closeAllConnections();await new Promise(yes=>server.close(yes));throw error;}
  await report('inputs.json',{schema:1,nativeArtifactSource:selectedProfile?.source??SOURCE,nativeProduct:prepared.native.metadata,leaderFixture:prepared.art.manifest,roleBinding:{follower:sessionUi?'unchanged-product-public-Session-UI':'admitted-product',leader:'explicitly-instrumented-synthetic-fixture-and-evidence-oracle'},walletFeatureReceipt:sessionUi?null:{name:'wallet-wow-feature-receipt-r1.json',sha256:'ba69b979ecbf42ff7d8a9257d103d8fee7445be782ec76dbb8d8ce8f13517b95',sourceEvidenceLimit:'After inventory matches prior fixed inventory; no new pre-execution bracket claimed'},clientSource:prepared.client,backupCapacity:{name:'MAX_NATIVE_SETTLEMENT_BACKUP_BYTES',maxBytes:MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,sourceSha256:hash(await readFile(join(ROOT,'packages/core/src/swaps/basicswap/settlement-backup-format.ts')))},portableFixtureStorage:portable?'durable-dom-localStorage-fixture':'indexeddb-chrome-fixture',privilegedChromeStorage:false,closures:prepared.closures,projections:prepared.projections,tools:{node:{path:process.execPath,sha256:hash(await readFile(process.execPath)),version:process.version},chromium:{path:executable,sha256:hash(await readFile(executable))}},bundleDigests:Object.fromEntries(Object.entries(prepared.bundles).map(([k,v])=>[k,hash(v)]))});
  const setup=async(context,role)=>{let blocked=0;await context.routeWebSocket('**/*',route=>{if(route.url()===relay)return route.connectToServer();blocked++;route.close()});await context.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort()});const page=await context.newPage();await page.exposeFunction('_recordFollowerCaptureStage',label=>{assert.ok(CAPTURE_PHASES.includes(label));lastCapturePhase=label;});await page.goto('chrome://sandbox');const sandbox=await page.evaluate(readSandboxStatus);assert.equal(sandbox.namespace,true);assert.equal(sandbox.seccomp,true);await page.goto(origin+'/'+role+'/');await page.waitForFunction(()=>!!globalThis.followerFixture);return {page,sandbox,blocked:()=>blocked}};
  const rawPerform=async(page,name,...args)=>{if(interrupted)throw Error('Qualification interrupted');runnerObservation.stage='case:'+name;lastCapturePhase=null;const started=performance.now();console.log(JSON.stringify({schema:1,state:'checkpoint',phase:name}));await page.bringToFront();try{const result=await bounded(page.evaluate(({name,args})=>globalThis.followerFixture.perform(name,args),{name,args}),'fixed follower phase '+name,name==='leaderAccept'||name==='followerBid'?120000:90000);if(interrupted)throw Error('Qualification interrupted');return result}catch(error){let snapshot={phase:'unknown'};try{snapshot=await bounded(page.evaluate(()=>({phase:globalThis.followerFixture.currentPhase(),failure:globalThis.followerFixture.failure()})),'closed first failure',1500)}catch{}if(error&&typeof error==='object'&&!caseFailures.has(error))caseFailures.set(error,{...closedFailure(snapshot),phase:lastCapturePhase??closedFailure(snapshot).phase,elapsedMs:Math.round(performance.now()-started),runnerDeadline:(()=>{const message=Object.getOwnPropertyDescriptor(error,'message')?.value;return typeof message==='string'&&message.endsWith(': deadline exceeded.');})()});throw error}};
- const sessionDriver=sessionUi?createOrdinarySessionDriver({state:()=>state,relay,raw:rawPerform}):null;
+ const sessionDriver=sessionUi?createOrdinarySessionDriver({state:()=>state,relay,raw:rawPerform,association:selectedProfile}):null;
  const perform=async(page,name,...args)=>{
   if(sessionUi&&page===state?.followerPage){await page.bringToFront();runnerObservation.stage='ui:'+name;console.log(JSON.stringify({schema:1,state:'ui-checkpoint',phase:name}));try{return await bounded(sessionDriver.perform(page,name,args),'fixed ordinary Session/UI phase',180000)}catch(error){if(error&&typeof error==='object'&&!caseFailures.has(error))caseFailures.set(error,{...closedFailure({phase:'unknown'}),...ordinaryUiFailure(error,name)});throw error}}
   if(sessionUi&&name==='leaderAck')return rawPerform(page,'leaderAckFromRelay');

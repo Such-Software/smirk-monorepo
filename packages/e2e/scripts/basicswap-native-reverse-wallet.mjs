@@ -8,13 +8,14 @@ import {readFile,writeFile,mkdir} from 'node:fs/promises';
 import {resolve,join,dirname} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {admit,activateFixtureSource,assertArtifactPins} from './basicswap-native-follower-wallet.mjs';
+import {admit,activateFixtureSource} from './basicswap-native-follower-wallet.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
+import {assertFixedOrdinarySessionProfile,selectOrdinarySessionProfile} from './ordinary-current-session-profile.mjs';
 import {bounded,withProfile} from './basicswap-protocol-storage.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url))),require=createRequire(import.meta.url);
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const FIXTURE_SPEC=Object.freeze({schema:1,purpose:'fundless-two-product-reverse-handshake-and-cold-v5',financialAuthority:false,limits:{ltcPrincipalAtoms:'200000',wowPrincipalAtoms:'100000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'1000000000',wowSweepFeeAtoms:'1000000000'}});
-const review=hash(JSON.stringify({spec:FIXTURE_SPEC,profile:ordinarySessionProfile()}));
+const fixtureReview=profile=>hash(JSON.stringify({spec:FIXTURE_SPEC,profile:assertFixedOrdinarySessionProfile(profile)}));
 const ts=require('typescript');
 function tree(path,source){return ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,path.endsWith('.tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS);}
 function edit(source,edits){let result=source;for(const row of edits.sort((a,b)=>b.start-a.start))result=result.slice(0,row.start)+row.value+result.slice(row.end);return result;}
@@ -48,8 +49,9 @@ export function publicDiscoveryRecipient(source){
  const value=matches[0].text;assert.match(value,/^(02|03)[0-9a-f]{64}$/,'Public discovery point differs');return value;
 }
 /** Four source-owned browser rows only. Shipping rows and desktop support remain closed. */
-export function projectReversePolicies(source){
- const path='packages/core/src/internal/native-ordinary-reverse-admission.ts',ast=tree(path,source),profile=ordinarySessionProfile(),edits=[];
+export function projectReversePolicies(source,profile=ordinarySessionProfile()){
+ assertFixedOrdinarySessionProfile(profile);const review=fixtureReview(profile);
+ const path='packages/core/src/internal/native-ordinary-reverse-admission.ts',ast=tree(path,source),edits=[];
  const names=new Map([['reviewedOrdinaryBrowserReverseMakerAdmission','ordinary-reverse-maker'],['reviewedHistoricalBrowserReverseMakerSupport','historical-reverse-maker'],['reviewedOrdinaryBrowserReverseRequesterAdmission','ordinary-reverse-requester'],['reviewedHistoricalBrowserReverseRequesterSupport','historical-reverse-requester']]);
  const content={nativeInputsDigest32:profile.inputs,productWasmDigest32:profile.pins.productWasm,productGlueDigest32:profile.pins.productJavaScript,walletWasmDigest32:profile.pins.walletWasm,algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'};
  const seen=new Set();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&names.has(node.name.text)){
@@ -90,13 +92,14 @@ export async function prepareReverse(options,origin){return prepareReverseBundle
 /** Fixed ordinary Session/UI workload; native product bytes and sealing remain unchanged. */
 export async function prepareOrdinaryReverseSession(options,origin){return prepareReverseBundle(options,origin,true);}
 async function prepareReverseBundle(options,origin,sessionUi){
- const {tsImport}=require('tsx/esm/api'),{build}=require('esbuild'),profile=ordinarySessionProfile();
+ const {tsImport}=require('tsx/esm/api'),{build}=require('esbuild');
  const discoveryPath=join(ROOT,'packages/extension/src/popup/native-swap-policy.ts'),discoverySource=await readFile(discoveryPath,'utf8'),discovery=publicDiscoveryRecipient(discoverySource);
  const {readNativeProductAdmission,freezeFollowerOriginModule}=await tsImport(pathToFileURL(join(ROOT,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
  const native=readNativeProductAdmission(options.admission,options.admissionSha);
- for(const[field,value]of Object.entries({buildSourceCommit:profile.source,selector:profile.selector,moduleSha256:profile.pins.productJavaScript,wasmSha256:profile.pins.productWasm,sourceManifestSha256:profile.inputs,qualificationSha256:profile.qualification}))assert.equal(native.metadata[field],value,'Combined native admission differs');
  const {artifacts}=await import('./basicswap-protocol-owner.mjs'),art=await artifacts(options.fixturePkg,options.walletPkg);
- assertArtifactPins({productJavaScript:hash(native.module),productWasm:hash(native.wasm),leaderFixtureJavaScript:hash(art.js),leaderFixtureWasm:hash(art.wasm),walletJavaScript:hash(art.walletJs),walletWasm:hash(art.walletWasm)},profile.pins);
+ const observed={productJavaScript:hash(native.module),productWasm:hash(native.wasm),leaderFixtureJavaScript:hash(art.js),leaderFixtureWasm:hash(art.wasm),walletJavaScript:hash(art.walletJs),walletWasm:hash(art.walletWasm)};
+ const profile=await selectOrdinarySessionProfile(native,observed,options.admission),review=fixtureReview(profile);
+
  const client=execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),projections=[];
  const fixture=join(ROOT,sessionUi?'packages/e2e/fixtures/ordinary-reverse-session.tsx':'packages/e2e/fixtures/native-reverse-wallet.ts'),fixtureText=await readFile(fixture,'utf8'),failureCodes=new Set();
  const collect=(ast,node)=>{if(ts.isCallExpression(node)&&node.expression.getText(ast)==='check'&&node.arguments[1]&&ts.isStringLiteral(node.arguments[1]))failureCodes.add(node.arguments[1].text);ts.forEachChild(node,child=>collect(ast,child))};collect(tree(fixture,fixtureText),tree(fixture,fixtureText));
@@ -107,7 +110,7 @@ async function prepareReverseBundle(options,origin,sessionUi){
  alias:Object.fromEntries(Object.entries({'@smirk/core':'packages/core/src/index.ts','@smirk/core/internal/wallet-authority':'packages/core/src/internal/wallet-authority.ts','@smirk/core/internal/send-broadcast-checkpoint':'packages/core/src/payments/send-broadcast-checkpoint.ts','@smirk/wasm':'packages/wasm/src/index.ts','@smirk/assets':'packages/assets/src/index.ts','@smirk/ui':'packages/ui/src/index.ts','@smirk/internal/protocol-bridge-host':'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','@smirk/internal/protocol-owner':'packages/extension/src/popup/protocol-owner.tsx','@smirk/internal/protocol-reverse-owner':'packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','@smirk/internal/ready-backup-file-platform':'packages/extension/src/popup/native-ready-backup-file-platform.ts','@smirk/internal/native-ordinary-leader-platform':'packages/extension/src/popup/native-ordinary-leader-platform.ts','@smirk/internal/native-first-leader-platform':'packages/extension/src/popup/native-first-leader-platform.ts'}).map(([key,path])=>[key,join(ROOT,path)])),
  plugins:[{name:'fixed-fundless-reverse-product',setup(builder){
   builder.onResolve({filter:/core\/dist\/.+\.js$/},args=>{const path=resolve(dirname(args.importer),args.path);assert.ok(path.startsWith(join(ROOT,'packages/core/dist/')));return {path:path.replace('/core/dist/','/core/src/').replace(/\.js$/,'.ts')}});
-  builder.onLoad({filter:/native-ordinary-reverse-admission\.ts$/},async args=>{assert.equal(args.path,join(ROOT,'packages/core/src/internal/native-ordinary-reverse-admission.ts'));const projected=projectReversePolicies(await readFile(args.path,'utf8'));projections.push(projected.provenance);return {contents:projected.source,loader:'ts'}});
+  builder.onLoad({filter:/native-ordinary-reverse-admission\.ts$/},async args=>{assert.equal(args.path,join(ROOT,'packages/core/src/internal/native-ordinary-reverse-admission.ts'));const projected=projectReversePolicies(await readFile(args.path,'utf8'),profile);projections.push(projected.provenance);return {contents:projected.source,loader:'ts'}});
   builder.onLoad({filter:/(protocol-reverse-owner\.ts|protocol-owner\.tsx)$/},async args=>{const relative=args.path.slice(ROOT.length+1),projected=projectReverseRuntime(await readFile(args.path,'utf8'),relative,origin);projections.push(projected.provenance);return {contents:projected.source,loader:relative.endsWith('.tsx')?'tsx':'ts'}});
   builder.onLoad({filter:/native-reverse-historical-source\.ts$/},async args=>{if(!sessionUi)return;assert.equal(args.path,join(ROOT,'packages/extension/src/popup/native-reverse-historical-source.ts'));const projected=projectReverseHistoricalRuntime(await readFile(args.path,'utf8'),origin);projections.push(projected.provenance);return {contents:projected.source,loader:'ts'}});
   builder.onLoad({filter:/native-reverse-source\.ts$/},async args=>{if(!sessionUi)return;assert.equal(args.path,join(ROOT,'packages/extension/src/popup/native-reverse-source.ts'));const projected=projectReversePresentationRuntime(await readFile(args.path,'utf8'),origin);projections.push(projected.provenance);return {contents:projected.source,loader:'ts'}});
@@ -122,7 +125,7 @@ async function prepareReverseBundle(options,origin,sessionUi){
  const paths=Object.keys(buildResult.metafile.inputs).filter(path=>!path.includes('reverse-admitted:')&&!path.startsWith('<')).map(path=>resolve(ROOT,path));assert.ok(!paths.some(path=>path.includes('/packages/core/dist/')),'Duplicate Core cohort refused');
  for(const path of [WOW_INSTALL_POLICY_SOURCE,'packages/core/src/payments/wow-spend-ledger.ts','packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','packages/core/src/keystore.ts','packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/native-swap-product-loader.ts',...(sessionUi?['packages/extension/src/popup/native-swap-session.ts','packages/extension/src/popup/routes/native-swap.tsx','packages/extension/src/popup/native-reverse-source.ts','packages/extension/src/popup/native-reverse-historical-source.ts']:[])])assert.ok(paths.includes(join(ROOT,path)),'Actual owner absent from bundle');
  const closure=await Promise.all(paths.map(async path=>({path,sha256:hash(await readFile(path))})));if(!closure.some(row=>row.path===discoveryPath))closure.push({path:discoveryPath,sha256:hash(discoverySource)});for(const row of closure)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during bundle');assert.equal(hash(await readFile(discoveryPath)),hash(discoverySource),'Public discovery source changed during bundle');native.check();
- return {native,art,client,projections,closure,discovery,failureVocabulary:Object.freeze([...failureCodes]),bundle:buildResult.outputFiles[0].contents,fixtureReviewSha256:review};
+ return {native,art,client,profile,projections,closure,discovery,failureVocabulary:Object.freeze([...failureCodes]),bundle:buildResult.outputFiles[0].contents,fixtureReviewSha256:review};
 }
 function sandboxFacts(){const value={};for(const[label,key]of [['Layer 1 Sandbox','namespace'],['Seccomp-BPF sandbox','seccomp']]){const rows=Array.from(document.querySelectorAll('tr')).filter(row=>row.cells[0]?.textContent?.trim().toLowerCase()===label.toLowerCase());value[key]=rows.length===1&&(key==='namespace'?rows[0].cells[1]?.textContent?.trim()==='Namespace':rows[0].cells[1]?.textContent?.trim().toLowerCase()==='yes')}return value;}
 /** V5 recovery operation and unsigned ledger reservation are distinct native identities. */

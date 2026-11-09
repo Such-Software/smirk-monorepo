@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import {ORDINARY_CURRENT_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
 import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient,assertColdReversePrepared} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
 const read=path=>readFile(new URL(path,root),'utf8');
@@ -10,6 +11,7 @@ test('fixed browser role rows change while desktop and unrelated authority remai
  const source=await read('packages/core/src/internal/native-ordinary-reverse-admission.ts'),result=projectReversePolicies(source),before=declarations(source),after=declarations(result.source);
  for(const[name,value]of before){if(name.startsWith('reviewed')&&name.includes('Browser')){assert.equal(value,'null');const row=JSON.parse(after.get(name).slice('Object.freeze('.length,-1));assert.equal(row.surface,'browser');assert.equal(row.source.algorithmId,'BasicSwap/LTC-WOW/reverse-settlement/v1');assert.equal(typeof row.limits,name.includes('Ordinary')?'object':'undefined');}else assert.equal(after.get(name),value);}
  assert.equal(result.provenance.financialAuthority,false);assert.equal(result.provenance.syntheticOnly,true);assert.throws(()=>projectReversePolicies(result.source));
+ const current=projectReversePolicies(source,ORDINARY_CURRENT_SESSION_PROFILE);assert.ok(current.source.includes(ORDINARY_CURRENT_SESSION_PROFILE.pins.productWasm));assert.notEqual(current.provenance.projectedSha256,result.provenance.projectedSha256);assert.throws(()=>projectReversePolicies(source,structuredClone(ORDINARY_CURRENT_SESSION_PROFILE)));
 });
 test('runtime projection changes only the browser-origin expression in each named owner',async()=>{
  for(const path of ['packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','packages/extension/src/popup/protocol-owner.tsx']){
