@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {mkdtemp,readFile,writeFile,rm,chmod} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -14,7 +15,8 @@ test('final archive signature accepts the real Tauri format and rejects changed 
  const generated=spawnSync(cli,['signer','generate','--ci','--write-keys',secret],{encoding:'utf8',timeout:30000});assert.equal(generated.status,0,'Owned synthetic Tauri key generation failed');await chmod(secret,0o600);
  const key=await readFile(secret,'utf8'),publicKey=(await readFile(secret+'.pub','utf8')).trim();await writeFile(archive,'PUBLIC_DUMMY_FINAL_STAPLED_BYTES',{mode:0o600});
  const args=['signer','sign',archive];assert.ok(args.every(value=>!value.includes(key)));
- const signed=spawnSync(cli,args,{env:{...process.env,TAURI_SIGNING_PRIVATE_KEY:key,TAURI_SIGNING_PRIVATE_KEY_PASSWORD:''},encoding:'utf8',timeout:30000});assert.equal(signed.status,0,'Owned synthetic Tauri signing failed');
+ const signed=spawnSync(cli,args,{env:{...process.env,TAURI_SIGNING_PRIVATE_KEY:key,TAURI_SIGNING_PRIVATE_KEY_PASSWORD:''},encoding:'utf8',timeout:30000});assert.equal(signed.status,0,'Owned synthetic Tauri signing failed');assert.ok(!signed.stdout.includes(key)&&!signed.stderr.includes(key),'Signer disclosed the owned private key');
+ const rejectedPassword=randomBytes(32).toString('hex');const refused=spawnSync(cli,args,{env:{...process.env,TAURI_SIGNING_PRIVATE_KEY:key,TAURI_SIGNING_PRIVATE_KEY_PASSWORD:rejectedPassword},encoding:'utf8',timeout:30000});assert.notEqual(refused.status,0,'Wrong encrypted-key password was admitted');for(const value of [key,rejectedPassword])assert.ok(!refused.stdout.includes(value)&&!refused.stderr.includes(value),'Signer disclosed protected input on refusal');
  const signature=await readFile(archive+'.sig','utf8');assert.equal(await verifyMacosUpdater(archive,signature,publicKey),true);
  await writeFile(archive,'PUBLIC_DUMMY_PRE_STAPLE_BYTES');await assert.rejects(verifyMacosUpdater(archive,signature,publicKey));await writeFile(archive,'PUBLIC_DUMMY_FINAL_STAPLED_BYTES');
  const decoded=Buffer.from(signature,'base64').toString('utf8').replace('timestamp:','timestamp:9');await assert.rejects(verifyMacosUpdater(archive,Buffer.from(decoded).toString('base64'),publicKey));
