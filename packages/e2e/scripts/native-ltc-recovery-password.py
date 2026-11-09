@@ -471,22 +471,67 @@ def stock_local_binding():
         'originalProfile': str(STOCK_PROFILE), 'credentialValuesIncluded': False}
 
 
+def stock_channel(preflight_path, channel_path, record):
+    # The wrapper may use portable-timeout, which deliberately closes inherited FDs.
+    # Reopen only the fixed FIFO after authenticating this live owned invocation.
+    source = read_owned(STOCK_CONTROLLER, 128 * 1024)
+    need(digest(source) == record['pins']['files'][str(STOCK_CONTROLLER)], 'stock_parent_source')
+    controller = types.ModuleType('fixed_stock_password_parent')
+    controller.__file__ = str(STOCK_CONTROLLER)
+    exec(compile(source, str(STOCK_CONTROLLER), 'exec'), vars(controller))
+    return _stock_bound_fifo(controller, preflight_path, channel_path, record)
+
+
+def _stock_bound_fifo(controller, preflight_path, channel_path, record):
+    run = preflight_path.parent
+    need(preflight_path.name == 'password-preflight.json' and run.name == 'password-parent'
+         and run.resolve(strict=True) == run and run.stat().st_uid == os.getuid()
+         and stat.S_IMODE(run.stat().st_mode) == 0o700
+         and channel_path == run / 'password.fifo', 'stock_channel_path')
+    launch = decode(read_owned(run / 'parent-launch.json', private=True))
+    binding = decode(read_owned(run / 'local-owner-binding.json', private=True))
+    expected = record['selection']['remoteReviewSha256']
+    need(type(launch) is dict and set(launch) == {'schema','purpose','reviewSha256','sourceCommit',
+         'reviewPath','parent','node','phaseAComplete'} and type(launch['schema']) is int
+         and launch['schema'] == 1 and launch['purpose'] == STOCK_PURPOSE
+         and launch['reviewSha256'] == expected and launch['sourceCommit'] == record['pins']['sourceCommit40']
+         and launch['phaseAComplete'] is True, 'stock_parent_launch')
+    review_path = Path(launch['reviewPath'])
+    need(review_path.is_absolute() and Path('/home/jw/Build') in review_path.parents
+         and review_path.parent / 'password-parent' == run
+         and digest(read_owned(review_path, 128 * 1024, private=True)) == expected, 'stock_review_changed')
+    need(type(binding) is dict and set(binding) == {'schema','phase','reviewSha256','operator','wrapper'}
+         and type(binding['schema']) is int and binding['schema'] == 1
+         and binding['phase'] == 'operator-ready' and binding['reviewSha256'] == expected, 'stock_local_binding')
+    operator, wrapper = binding['operator'], binding['wrapper']
+    need(controller.process_identity(launch['parent']['pid'], controller.command('--run', review_path, expected)) == launch['parent']
+         and controller.process_identity(launch['node']['pid'], controller.node_command(review_path, expected), STOCK_NODE) == launch['node']
+         and controller.process_identity(operator['pid'], controller.command('--unlock-local', review_path, expected)) == operator
+         and operator['pid'] == operator['group'] == operator['session']
+         and wrapper['ppid'] == operator['pid'] and wrapper['pid'] == wrapper['group'] == wrapper['session']
+         and os.getpgrp() == wrapper['group'], 'stock_live_owners')
+    actual = controller.process_identity(wrapper['pid'], expected_image=False)
+    need({k:v for k,v in actual.items() if k != 'image'}
+         == {k:v for k,v in wrapper.items() if k != 'image'}, 'stock_wrapper_changed')
+    return controller.fifo(channel_path, os.O_WRONLY)
+
+
 def stock_main(argv):
     stock_selection()
     parser = argparse.ArgumentParser(description='Fixed original Alice browser password read.')
     parser.add_argument('--stock-read', action='store_true', required=True)
     parser.add_argument('--preflight-file', type=Path, required=True)
     parser.add_argument('--preflight-sha256', required=True)
-    parser.add_argument('--password-fd', type=int, required=True)
+    parser.add_argument('--password-fifo', type=Path, required=True)
     args = parser.parse_args(argv)
-    fifo_identity(args.password_fd)
-    os.set_inheritable(args.password_fd, False)
     need(type(args.preflight_sha256) is str and HEX32.fullmatch(args.preflight_sha256), 'stock_preflight_reference')
     raw = read_owned(args.preflight_file, private=True)
     need(digest(raw) == args.preflight_sha256, 'stock_preflight_changed')
     owner, row, record = stock_local_binding()
     need(decode(raw) == record, 'stock_preflight_changed')
-    read_in_session(owner, row, record, args.password_fd, stock=True)
+    fd = stock_channel(args.preflight_file, args.password_fifo, record)
+    try: read_in_session(owner, row, record, fd, stock=True)
+    finally: os.close(fd)
 
 def main(argv=None):
     values = sys.argv[1:] if argv is None else argv

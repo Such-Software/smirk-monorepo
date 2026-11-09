@@ -40,8 +40,10 @@ The parent captures the local actor and wrapper PID, start identity and group be
 releasing that gate. The operator then uses the existing hidden Vaultwarden prompt.
 No gate, build or full preflight runs inside the Vault session.
 
-The getter writes one bounded BE32 length plus UTF-8 password frame to an owner-only
-FIFO. The parent withholds it until the exact wrapper exits zero, the pinned wrapper's
+The getter rechecks the captured live parent, Node, local operator and wrapper group,
+then reopens only the fixed owner-only FIFO. This survives the existing portable
+timeout closing nonstandard inherited descriptors. It writes one bounded BE32 length
+plus UTF-8 password frame to that FIFO. The parent withholds it until the exact wrapper exits zero, the pinned wrapper's
 cleanup has proven relock, and the parent independently observes its whole group gone.
 Forced cleanup, an unknown group, a changed source or an extra writer refuses delivery.
 The local actor remains live through the private delivery acknowledgement. Its launcher

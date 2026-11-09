@@ -32,7 +32,6 @@ PURPOSE = 'original-alice-browser-stock-funding'
 BRIDGE_LIMIT = 4 * 1024 * 1024 + 128 * 1024
 LINE_LIMIT = BRIDGE_LIMIT + 4096
 TOTAL_LIMIT = 20 * LINE_LIMIT
-PASSWORD_FD = 21
 CANCELED = False
 PHASE_A = '''set -euo pipefail
 set +x
@@ -262,6 +261,11 @@ class Child:
 
 
 def process_identity(pid, expected_argv=None, expected_image=None):
+    try: return _process_identity(pid, expected_argv, expected_image)
+    except (OSError, ValueError): raise Refusal('process_retired_or_changed') from None
+
+
+def _process_identity(pid, expected_argv=None, expected_image=None):
     need(type(pid)is int and pid>1,'process_identity')
     root=Path('/proc')/str(pid)
     def read(name,maximum):
@@ -270,7 +274,7 @@ def process_identity(pid, expected_argv=None, expected_image=None):
     before=read('stat',8192);parts=before[before.rfind(b')')+2:].split()
     need(len(parts)>19 and int(before.split(b' ',1)[0])==pid,'process_metadata')
     info=(root/'stat').stat();need(info.st_uid==os.getuid(),'process_owner')
-    image=os.readlink(root/'exe');need(image==str((expected_image or PYTHON).resolve(strict=True)),'process_image')
+    image=os.readlink(root/'exe');need(expected_image is False or image==str((expected_image or PYTHON).resolve(strict=True)),'process_image')
     if expected_argv is not None:
         need(read('cmdline',16384)==b'\0'.join(str(x).encode()for x in expected_argv)+b'\0','process_arguments')
     after=read('stat',8192);later=after[after.rfind(b')')+2:].split()
@@ -299,6 +303,26 @@ def command(mode,review,review_sha):
     return [str(PYTHON),'-I','-B',str(Path(__file__).resolve()),mode,'--review',str(review),'--expect-review',review_sha]
 
 
+def public_operations(reader, review):
+    path = Path(review['publicReviewPath'])
+    need(path.is_absolute() and Path('/home/jw/Build') in path.parents, 'public_review_path')
+    raw = reader.read_owned(path, 65536, private=True)
+    need(digest(raw) == review['publicReviewSha256'], 'public_review_changed')
+    value = decode(raw)
+    need(canonical(value) == raw and type(value) is dict and type(value.get('policy')) is dict,
+         'public_review_shape')
+    rows = value['policy'].get('operations')
+    need(type(rows) is list and 0 < len(rows) <= 2, 'public_operation_scope')
+    ids = []
+    for row in rows:
+        need(type(row) is dict and type(row.get('review')) is dict, 'public_operation_scope')
+        identity = row['review'].get('operationId')
+        need(type(identity) is str and re.fullmatch('[A-Za-z0-9._:-]{1,128}', identity), 'public_operation_identity')
+        ids.append(identity)
+    need(len(set(ids)) == len(ids), 'public_operation_duplicate')
+    return ids
+
+
 def review_binding(reader,choice,path,expected):
     need(path.is_absolute() and Path('/home/jw/Build') in path.parents,'review_path')
     raw=reader.read_owned(path,128*1024,private=True)
@@ -312,6 +336,7 @@ def review_binding(reader,choice,path,expected):
     need(type(review['maxRunMs'])is int and 1000<=review['maxRunMs']<=300000,'review_work_bound')
     need(Path(review['out'])==path.parent/'browser','review_output_scope')
     need(digest(canonical(review['profileIdentity']))==choice['profileIdentitySha256'],'review_profile_binding')
+    public_operations(reader,review)
     return review
 
 
@@ -375,7 +400,7 @@ def reply_matches(v,sequence):
     if not row['ok']:need(type(row['cause'])is str and re.fullmatch('[a-z0-9_]{1,100}',row['cause']),'bridge_reply_cause')
 
 
-def result_matches(v,choice,record,review_sha,chromium_sha):
+def result_matches(v,choice,record,review_sha,chromium_sha,operation_ids):
     fields={'schema','kind','mode','purpose','sourceCommit','reviewSha256','ok','cause','reports','retirement','settlementVerified','financialAuthority'}
     need(type(v)is dict and set(v)==fields and type(v['schema'])is int and v['schema']==1 and v['kind']=='controlled-stock-funding-remote-result'
         and v['mode']=='funding' and v['purpose']==PURPOSE and v['sourceCommit']==record['pins']['sourceCommit40']
@@ -386,6 +411,11 @@ def result_matches(v,choice,record,review_sha,chromium_sha):
         need(type(row)is dict and set(row)=={'operationId','status','txid'} and type(row['operationId'])is str
              and re.fullmatch('[A-Za-z0-9._:-]{1,128}',row['operationId']) and row['status']in ('submitted_unconfirmed','refused_or_unknown')
              and (row['txid']is None or type(row['txid'])is str and re.fullmatch('[0-9a-f]{64}',row['txid'])),'node_report_scope')
+    need([row['operationId'] for row in v['reports']]==operation_ids[:len(v['reports'])],'node_report_order')
+    if v['ok']:
+        need(v['cause']=='none' and len(v['reports'])==len(operation_ids)>0
+             and all(row['status']=='submitted_unconfirmed' and row['txid'] is not None for row in v['reports']),'node_success_reports')
+    else:need(v['cause']!='none','node_failure_cause')
     t=v['retirement']
     if t is None:
         need(not v['ok'],'browser_retirement_unknown');return
@@ -396,7 +426,8 @@ def result_matches(v,choice,record,review_sha,chromium_sha):
          and t['executableSha256']==chromium_sha and type(t['retirementErrors'])is int and t['retirementErrors']>=0,'browser_retirement_shape')
     for key in ('directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','terminal'):need(type(t[key])is bool,'browser_retirement_shape')
     need(type(t['signals'])is list and len(t['signals'])<=3 and all(x in ('SIGINT','SIGTERM','SIGKILL')for x in t['signals']),'browser_retirement_shape')
-    if v['ok']:need(t['terminal'] and t['normalExit'] and not t['retirementErrors'] and not t['signals'],'browser_retirement_unknown')
+    if v['ok']:need(all(t[k] for k in ('directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit','terminal'))
+         and not t['retirementErrors'] and not t['signals'],'browser_retirement_unknown')
 
 
 def public_write(fd,value,deadline):
@@ -429,6 +460,7 @@ def child_line(child,deadline,maximum=LINE_LIMIT):
 
 
 def fifo(path,flags):
+    need(path.resolve(strict=True)==path,'private_fifo_path')
     before=path.lstat();need(stat.S_ISFIFO(before.st_mode) and before.st_uid==os.getuid() and stat.S_IMODE(before.st_mode)==0o600,'private_fifo')
     fd=os.open(path,flags|os.O_NOFOLLOW|os.O_NONBLOCK)
     try:
@@ -508,26 +540,21 @@ def unlock_local(reader,choice,path,expected):
     need(sys.stdin.isatty() and sys.stderr.isatty(),'local_operator_terminal_required')
     owner,row,record,review=bind(reader,choice,path,expected);run=run_directory(path)
     launch=decode(reader.read_owned(run/'parent-launch.json',private=True))
-    need(type(launch)is dict and set(launch)=={'schema','purpose','reviewSha256','sourceCommit','parent','node','phaseAComplete'}
+    need(type(launch)is dict and set(launch)=={'schema','purpose','reviewSha256','sourceCommit','parent','node','reviewPath','phaseAComplete'}
          and type(launch['schema'])is int and launch['schema']==1 and launch['purpose']==PURPOSE and launch['reviewSha256']==expected
-         and launch['sourceCommit']==record['pins']['sourceCommit40'] and launch['phaseAComplete']is True,'local_launch_binding')
+         and launch['reviewPath']==str(path) and launch['sourceCommit']==record['pins']['sourceCommit40'] and launch['phaseAComplete']is True,'local_launch_binding')
     parent_pid=launch['parent']['pid']
     def check():
         need(process_identity(parent_pid,command('--run',path,expected))==launch['parent'] and process_identity(launch['node']['pid'],node_command(path,expected),NODE)==launch['node'],'local_parent_changed')
     def revalidate():
         check()
         need(reader.stock_local_binding()[2]==record and review_binding(reader,choice,path,expected)==review,'local_source_changed')
-    revalidate();control=approval=writer=None;wrapper=None;terminal=None;claimed_fd=False
+    revalidate();control=approval=None;wrapper=None;terminal=None
     try:
         control=fifo(run/'operator-control.fifo',os.O_RDWR);approval=fifo(run/'operator-ack.fifo',os.O_RDWR)
-        writer=fifo(run/'password.fifo',os.O_WRONLY)
-        try:os.fstat(PASSWORD_FD)
-        except OSError:pass
-        else:raise Refusal('password_fd_in_use')
-        os.dup2(writer,PASSWORD_FD,inheritable=True);os.close(writer);writer=None;claimed_fd=True
         preflight_path=run/'password-preflight.json';saved=reader.read_owned(preflight_path,private=True);need(decode(saved)==record,'local_preflight_changed')
-        argv=[str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--existing-account-only','--minutes','5','--',str(PYTHON),'-I','-B',str(READER),'--stock-read','--preflight-file',str(preflight_path),'--preflight-sha256',digest(saved),'--password-fd',str(PASSWORD_FD)]
-        wrapper=Child(argv,clean_environment(cli=record['cli']['selection']),terminal=True,gated=True,pass_fds=(PASSWORD_FD,));os.close(PASSWORD_FD);claimed_fd=False
+        argv=[str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--existing-account-only','--minutes','5','--',str(PYTHON),'-I','-B',str(READER),'--stock-read','--preflight-file',str(preflight_path),'--preflight-sha256',digest(saved),'--password-fifo',str(run/'password.fifo')]
+        wrapper=Child(argv,clean_environment(cli=record['cli']['selection']),terminal=True,gated=True)
         own=process_identity(os.getpid(),command('--unlock-local',path,expected));wrapped=process_identity(wrapper.process.pid)
         need(own['group']==own['pid']==own['session'] and wrapped['ppid']==os.getpid() and wrapped['group']==wrapped['pid'],'wrapper_ownership')
         public_write(control,{'schema':1,'phase':'operator-ready','reviewSha256':expected,'operator':own,'wrapper':wrapped},time.monotonic()+5)
@@ -544,7 +571,7 @@ def unlock_local(reader,choice,path,expected):
         await_ack(approval,time.monotonic()+60,check)
     finally:
         if wrapper is not None:terminal=wrapper.retire()
-        for fd in (control,approval,writer,PASSWORD_FD if claimed_fd else None):
+        for fd in (control,approval):
             if fd is not None:
                 try:os.close(fd)
                 except OSError:pass
@@ -621,6 +648,7 @@ def receive_local(reader,choice,record,review,path,expected,node,private_fd,run)
 
 def execute(reader,choice,path,expected):
     owner,row,record,review=bind(reader,choice,path,expected)
+    operation_ids=public_operations(reader,review)
     need(not sys.stdin.isatty(),'public_bridge_requires_pipe')
     phase_a(reader,record,path,expected)
     need(bind(reader,choice,path,expected)[2:]==(record,review),'source_changed_after_gate')
@@ -635,14 +663,14 @@ def execute(reader,choice,path,expected):
         node=Child(node_command(path,expected),clean_environment(),input_pipe=True,pass_fds=(3,),output_limit=TOTAL_LIMIT);os.close(private_read);private_read=None
         ready=child_line(node,time.monotonic()+60,4096);ready_matches(ready,choice,record,expected)
         launch={'schema':1,'purpose':PURPOSE,'reviewSha256':expected,'sourceCommit':record['pins']['sourceCommit40'],
-                'parent':process_identity(os.getpid(),command('--run',path,expected)),'node':process_identity(node.process.pid,node_command(path,expected),NODE),'phaseAComplete':True}
+                'reviewPath':str(path),'parent':process_identity(os.getpid(),command('--run',path,expected)),'node':process_identity(node.process.pid,node_command(path,expected),NODE),'phaseAComplete':True}
         write_record(run/'parent-launch.json',launch);public_write(sys.stdout.fileno(),ready,time.monotonic()+5)
         transfer_fd=private_write;private_write=None
         receive_local(reader,choice,record,review,path,expected,node,transfer_fd,run)
         incoming=Lines(sys.stdin.fileno());sequence=1;deadline=time.monotonic()+review['maxRunMs']/1000+120
         while True:
             value=child_line(node,deadline)
-            if value.get('kind')=='controlled-stock-funding-remote-result':result_matches(value,choice,record,expected,review['chromiumSha256']);result=value;break
+            if value.get('kind')=='controlled-stock-funding-remote-result':result_matches(value,choice,record,expected,review['chromiumSha256'],operation_ids);result=value;break
             request_matches(value,sequence)
             need(not incoming.buffer and not select.select([sys.stdin.fileno()],[],[],0)[0],'bridge_unsolicited_reply')
             public_write(sys.stdout.fileno(),value,deadline)

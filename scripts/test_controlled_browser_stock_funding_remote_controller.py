@@ -34,7 +34,7 @@ def ready():
 
 def result():
     return {'schema':1,'kind':'controlled-stock-funding-remote-result','mode':'funding','purpose':m.PURPOSE,
-        'sourceCommit':SOURCE,'reviewSha256':REVIEW,'ok':True,'cause':'none','reports':[],
+        'sourceCommit':SOURCE,'reviewSha256':REVIEW,'ok':True,'cause':'none','reports':[{'operationId':'operation-1','status':'submitted_unconfirmed','txid':'e'*64}],
         'settlementVerified':False,'financialAuthority':False,'retirement':{'schema':1,
         'kind':'retained-funding-browser-retirement','directChildTerminal':True,'groupAbsent':True,
         'cdpDisconnected':True,'callbackTerminal':True,'originalProfileRetained':True,'normalExit':True,
@@ -90,20 +90,36 @@ class Guards(unittest.TestCase):
     def test_reply_and_result_cannot_claim_authority_or_unknown_retirement_success(self):
         m.reply_matches({'schema':1,'kind':'funding-bridge-reply','id':1,'reply':{'ok':False,'cause':'refused'}},1)
         with self.assertRaises(m.Refusal):m.reply_matches({'schema':1,'kind':'funding-bridge-reply','id':2,'reply':{'ok':True,'value':{}}},1)
-        m.result_matches(result(),CHOICE,RECORD,REVIEW,'d'*64)
+        m.result_matches(result(),CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
         for change in ({'financialAuthority':True},{'retirement':None},{'reports':[{'operationId':'one','status':'confirmed','txid':None}]}):
-            with self.assertRaises(m.Refusal):m.result_matches(dict(result(),**change),CHOICE,RECORD,REVIEW,'d'*64)
+            with self.assertRaises(m.Refusal):m.result_matches(dict(result(),**change),CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
         failed=dict(result(),ok=False,cause='frame_refused',retirement=None)
-        m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64)
+        m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+        failed['reports']=[]
         failed['retirement']={'schema':1,'kind':'retained-funding-browser-not-started','browserAttempted':False,'terminal':True}
-        m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64)
+        m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+    def test_success_rejects_each_inconsistent_browser_retirement_constituent(self):
+        for key in ('directChildTerminal','groupAbsent','cdpDisconnected','callbackTerminal','originalProfileRetained','normalExit'):
+            value=result();value['retirement'][key]=False
+            with self.subTest(key=key),self.assertRaises(m.Refusal):m.result_matches(value,CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+
+    def test_result_success_and_failure_are_bound_to_original_operation_order(self):
+        for change in ({'cause':'some_failure'},{'reports':[]},
+                {'reports':[{'operationId':'foreign','status':'submitted_unconfirmed','txid':'e'*64}]},
+                {'reports':[{'operationId':'operation-1','status':'refused_or_unknown','txid':None}]}):
+            with self.assertRaises(m.Refusal):m.result_matches(dict(result(),**change),CHOICE,RECORD,REVIEW,'d'*64,['operation-1'])
+        failed=dict(result(),ok=False,cause='partial_unknown')
+        m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64,['operation-1','operation-2'])
+        failed['reports']*=2
+        with self.assertRaises(m.Refusal):m.result_matches(failed,CHOICE,RECORD,REVIEW,'d'*64,['operation-1','operation-2'])
+
     def test_frame_has_exact_bound_and_no_second_value(self):
         m.password_frame(bytearray(FRAME))
         for value in (FRAME+b'x',FRAME+FRAME,struct.pack('>I',0),struct.pack('>I',1)+b'\xff',struct.pack('>I',1)+b'\n'):
             with self.assertRaises(m.Refusal):m.password_frame(bytearray(value))
     def test_actual_fifo_mode_and_regular_file_refusal(self):
         with tempfile.TemporaryDirectory()as d:
-            path=Path(d)/'channel';path.write_text('public')
+            path=Path(d).resolve()/'channel';path.write_text('public')
             with self.assertRaises(m.Refusal):m.fifo(path,os.O_RDONLY)
             path.unlink();os.mkfifo(path,0o600);fd=m.fifo(path,os.O_RDWR);os.close(fd)
             os.chmod(path,0o644)
@@ -139,6 +155,36 @@ class Guards(unittest.TestCase):
             self.assertEqual(m.process_identity(os.getpid()),first)
             with self.assertRaises(m.Refusal):m.process_identity(os.getpid(),['not-this-command'])
             with self.assertRaises(m.Refusal):m.process_identity(os.getpid(),expected_image=Path('/bin/sh'))
+
+    def test_reopened_channel_requires_the_exact_live_parent_node_and_wrapper_group(self):
+        with tempfile.TemporaryDirectory()as d:
+            root=Path(d).resolve();run=root/'password-parent';run.mkdir(mode=0o700)
+            path=root/'review.json';path.write_bytes(b'{}');path.chmod(0o600);expected=m.digest(b'{}')
+            preflight=run/'password-preflight.json';channel=run/'password.fifo';os.mkfifo(channel,0o600)
+            keep=os.open(channel,os.O_RDONLY|os.O_NONBLOCK)
+            parent={'pid':10001};node={'pid':10002};operator={'pid':10003,'group':10003,'session':10003}
+            wrapper={'pid':10004,'ppid':10003,'group':10004,'session':10004,'image':'gate-python'}
+            launch={'schema':1,'purpose':r.STOCK_PURPOSE,'reviewSha256':expected,'sourceCommit':SOURCE,
+                'reviewPath':str(path),'parent':parent,'node':node,'phaseAComplete':True}
+            binding={'schema':1,'phase':'operator-ready','reviewSha256':expected,'operator':operator,'wrapper':wrapper}
+            m.write_record(run/'parent-launch.json',launch);m.write_record(run/'local-owner-binding.json',binding)
+            record={'selection':{'remoteReviewSha256':expected},'pins':{'sourceCommit40':SOURCE}}
+            identities={10001:parent,10002:node,10003:operator,10004:dict(wrapper,image='wrapper-shell')}
+            ctl=types.SimpleNamespace(command=lambda *a:[],node_command=lambda *a:[],fifo=m.fifo,
+                process_identity=lambda pid,*a,**k:identities[pid])
+            def paths(value):return root if value=='/home/jw/Build' else Path(value)
+            try:
+                with patch.object(r,'Path',side_effect=paths),patch.object(r.os,'getpgrp',return_value=10004):
+                    fd=r._stock_bound_fifo(ctl,preflight,channel,record);os.close(fd)
+                    for pid in (10001,10002,10003,10004):
+                        old=identities[pid];identities[pid]=dict(old,startTicks='changed')
+                        with self.subTest(pid=pid),self.assertRaises(r.Refusal):r._stock_bound_fifo(ctl,preflight,channel,record)
+                        identities[pid]=old
+                    with self.assertRaises(r.Refusal):r._stock_bound_fifo(ctl,preflight,root/'other.fifo',record)
+                    with self.assertRaises(r.Refusal):r._stock_bound_fifo(ctl,preflight,channel,dict(record,selection={'remoteReviewSha256':'0'*64}))
+                with patch.object(r,'Path',side_effect=paths),patch.object(r.os,'getpgrp',return_value=999):
+                    with self.assertRaises(r.Refusal):r._stock_bound_fifo(ctl,preflight,channel,record)
+            finally:os.close(keep)
 
     def test_legacy_cancellation_still_owns_its_selection_and_fixed_custody(self):
         with patch.object(r,'source_selection',side_effect=r.Refusal('legacy_closed'))as legacy, \
@@ -215,7 +261,12 @@ class RealPrivateHandoff(unittest.TestCase):
         self.handoff(False)
     def test_frame_written_before_failed_wrapper_is_never_delivered(self):
         self.handoff(True)
-    def handoff(self, fail_wrapper):
+    def test_pinned_portable_timeout_fifo_reopen_preserves_real_handoff(self):
+        portable=Path('/Users/jw/src/such-fleet-macos-owned-build-execution-20261109/scripts/lib/portable-timeout.py') if sys.platform=='darwin' else Path('/home/jw/src/such-fleet-controlled-browser-funding-20261109/scripts/lib/portable-timeout.py')
+        if not portable.is_file():self.skipTest('Exact separately owned Fleet timeout fixture is not installed')
+        self.assertEqual(m.digest(portable.read_bytes()),'ad76798c71a6cfe30bfec789f1d4a62796defe0a39c5ae7c9a87bc2af4cd1630')
+        self.handoff(False,portable)
+    def handoff(self, fail_wrapper, portable=None):
         # Product admission is modeled; actual local launcher, owned actor, gated wrapper,
         # PTY, three FIFOs and private consumer pipe execute the production lifecycle.
         with tempfile.TemporaryDirectory()as d:
@@ -232,11 +283,13 @@ class RealPrivateHandoff(unittest.TestCase):
             reader=types.SimpleNamespace(read_owned=lambda p,*a,**k:p.read_bytes(),stock_local_binding=lambda:(None,None,RECORD),
                 STOCK_FLEET=root,progress_phase_valid=lambda p:p=='password-frame-written')
             original_child=m.Child
-            wrapper_code="import os,struct,sys; assert sys.stdin.isatty(); assert sys.stdin.buffer.readline()==b'public-pty-input\\n'; v=b'synthetic-public-password';os.write(21,struct.pack('>I',len(v))+v);os.close(21);print('{\"schema\":1,\"state\":\"reader-progress\",\"phase\":\"password-frame-written\"}',flush=True)"
+            wrapper_code="import os,struct,sys; assert sys.stdin.isatty(); assert sys.stdin.buffer.readline()==b'public-pty-input\\n'; v=b'synthetic-public-password';fd=os.open(sys.argv[1],os.O_WRONLY|os.O_NOFOLLOW);os.write(fd,struct.pack('>I',len(v))+v);os.close(fd);print('{\"schema\":1,\"state\":\"reader-progress\",\"phase\":\"password-frame-written\"}',flush=True)"
             if fail_wrapper: wrapper_code+=';raise SystemExit(7)'
             class TestChild(original_child):
                 def __init__(self,argv,env,**kwargs):
-                    if str(argv[0]).endswith('vaultwarden-ops-session.sh'):argv=[sys.executable,'-I','-B','-c',wrapper_code]
+                    if str(argv[0]).endswith('vaultwarden-ops-session.sh'):
+                        argv=[sys.executable,'-I','-B','-c',wrapper_code,str(run/'password.fifo')]
+                        if portable is not None:argv=[sys.executable,'-I','-B',str(portable),'10s',*argv]
                     super().__init__(argv,env,**kwargs)
             node=original_child([sys.executable,'-I','-B','-c','import time;time.sleep(60)'],m.clean_environment())
             master,slave=pty.openpty();launcher=None;received=bytearray();readfd,writefd=os.pipe()
@@ -252,7 +305,7 @@ class RealPrivateHandoff(unittest.TestCase):
                         patch.object(m,'bind',return_value=(None,None,RECORD,review)),patch.object(m,'review_binding',return_value=review),\
                         patch.object(m,'Child',TestChild):
                     launch={'schema':1,'purpose':m.PURPOSE,'reviewSha256':REVIEW,'sourceCommit':SOURCE,
-                        'parent':identity(os.getpid()),'node':identity(node.process.pid),'phaseAComplete':True}
+                        'reviewPath':str(path),'parent':identity(os.getpid()),'node':identity(node.process.pid),'phaseAComplete':True}
                     m.write_record(run/'parent-launch.json',launch)
                     launcher=os.fork()
                     if launcher==0:
@@ -268,7 +321,7 @@ class RealPrivateHandoff(unittest.TestCase):
                     os.close(slave);slave=None;sink.start();os.write(master,b'public-pty-input\n')
                     transfer=writefd;writefd=None
                     if fail_wrapper:
-                        with self.assertRaises((m.Refusal,subprocess.CalledProcessError)):
+                        with self.assertRaises((m.Refusal,subprocess.CalledProcessError,OSError)):
                             m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run)
                     else:m.receive_local(reader,CHOICE,RECORD,review,path,REVIEW,node,transfer,run)
                     _,status=os.waitpid(launcher,0);launcher=None
