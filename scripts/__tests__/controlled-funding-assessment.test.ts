@@ -58,7 +58,7 @@ test('assessment selection is closed and a different public review cannot borrow
  assert.equal(readonlyFundingAssessmentAdmission,null);
  const now=Date.now(),review={schema:1,kind:'controlled-stock-funding-readonly-assessment-review',purpose:'mac-alice-funding-readonly-assessment',wallet:'alice',fundingAuthority:false,reviewedAt:now,validUntil:now+60000,maxRunMs:60000,codeSha256:'1'.repeat(64),walletFingerprint:'2'.repeat(64),publicKeysSha256:'3'.repeat(64),backendReceiptSha256:'4'.repeat(64),targets:{ltc:'1000',wow:'1000'},out:process.env.HOME+'/Build/public-assessment',walletDirectory:'/public/wallet',backendReceiptPath:'/public/backend.json',runtime:{schema:1}};
  const selection=Object.freeze({schema:1,reviewSha256:'5'.repeat(64),codeSha256:review.codeSha256,activationEvidenceSha256:'6'.repeat(64)});
- assert.equal(validateAssessmentReview(review,'5'.repeat(64),selection),review);assert.throws(()=>validateAssessmentReview(review,'7'.repeat(64),selection));assert.throws(()=>validateAssessmentReview({...review,validUntil:now-1},'5'.repeat(64),selection));
+ assert.equal(validateAssessmentReview(review,'5'.repeat(64),selection),review);assert.throws(()=>validateAssessmentReview({...review,unreviewedField:true},'5'.repeat(64),selection));assert.throws(()=>validateAssessmentReview(review,'7'.repeat(64),selection));assert.throws(()=>validateAssessmentReview({...review,validUntil:now-1},'5'.repeat(64),selection));
 });
 
 test('two owned processes join one opaque private frame and native key-image assessment without disclosure',async t=>{

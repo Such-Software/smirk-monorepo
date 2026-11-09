@@ -36,6 +36,8 @@ export async function fundingAssessmentSource(){
  return{sourceCommit:head,codeSha256:hash(canonical(inputs))};
 }
 export function validateAssessmentReview(value,reviewSha256,selection,now=Date.now()){
+ const keys=['schema','kind','purpose','wallet','fundingAuthority','reviewedAt','validUntil','maxRunMs','codeSha256','walletFingerprint','publicKeysSha256','backendReceiptSha256','backendReceiptPath','targets','out','walletDirectory','runtime'];
+ need(value&&Object.keys(value).sort().join('|')===keys.sort().join('|'),'assessment_review_fields');
  need(value?.schema===1&&value.kind==='controlled-stock-funding-readonly-assessment-review'&&value.purpose===PURPOSE&&value.wallet==='alice'&&value.fundingAuthority===false,'assessment_review_scope');
  need(Number.isSafeInteger(value.reviewedAt)&&Number.isSafeInteger(value.validUntil)&&value.reviewedAt<=now&&now<value.validUntil&&value.validUntil<=value.reviewedAt+86400000&&Number.isSafeInteger(value.maxRunMs)&&value.maxRunMs>=1000&&value.maxRunMs<=300000,'assessment_review_lifetime');
  need([value.codeSha256,value.walletFingerprint,value.backendReceiptSha256].every(digest)&&(value.publicKeysSha256===null||digest(value.publicKeysSha256))&&value.targets&&Object.keys(value.targets).sort().join('|')==='ltc|wow'&&Object.values(value.targets).every(atom),'assessment_review_binding');
