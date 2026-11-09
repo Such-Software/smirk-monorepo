@@ -20,5 +20,5 @@ export async function withExistingOutboxRoot<T>(mnemonic: string,walletBytes: Ui
   const result=use(consume=>{runtime.walletKeystore.assertUnlockedWallet(wallet);need(!borrowed,'funding_memory_root_already_borrowed');borrowed=true;
    const key=wallet.keys.btc.privateKey.slice();try{const result:any=consume(key);need(!result||typeof result.then!=='function','funding_memory_async_key_borrow');}finally{key.fill(0);}
   });need(borrowed,'funding_memory_root_not_borrowed');need(!result||typeof (result as any).then!=='function','funding_memory_async_root_owner');return result;
- }finally{mnemonic='';password='';await runtime.walletKeystore.lock();runtime.clear();wallet=undefined;delete (globalThis as any).chrome;}
+ }finally{mnemonic='';password='';try{await runtime.walletKeystore.lock();}finally{try{runtime.clear();}finally{wallet=undefined;delete (globalThis as any).chrome;}}}
 }
