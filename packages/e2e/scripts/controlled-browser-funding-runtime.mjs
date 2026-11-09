@@ -40,6 +40,7 @@ export async function fundingInstalledDependencySnapshot(root){
  rows.sort((a,b)=>a[0].localeCompare(b[0]));return Object.freeze({sha256:hash(JSON.stringify(rows)),files:rows.length,bytes:total});
 }
 export async function fundingRuntimeSnapshot(root){
+ need(process.execArgv.length===0,'funding_runtime_node_arguments');
  for(const [key,value]of Object.entries(process.env))if(value&&['NODE_OPTIONS','NODE_PATH','DEBUG','PWDEBUG'].includes(key))throw Error('funding_runtime_environment_override');
  const path=await realpath(process.execPath),node=await fileDigest(path,512*1024*1024);need(node.info.nlink===1n,'funding_runtime_node_hardlink');
  return Object.freeze({schema:1,node:Object.freeze({path,version:process.version,sha256:node.sha256}),dependencies:await fundingInstalledDependencySnapshot(resolve(root))});
