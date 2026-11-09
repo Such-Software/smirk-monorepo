@@ -502,6 +502,10 @@ enroll custody, authorize funding or establish any swap result. Service capabili
 stays closed. Offline policy tests run through `scripts/__tests__/*.test.mjs`;
 required CI does not perform the dependency build by default.
 
+The separately opted-in [native public UI recorder](NATIVE_PUBLIC_RECORDING.md)
+observes the genuine staged Chromium extension after unlock, with fixed case and
+per-frame secret restrictions. Its footage does not establish a swap result.
+
 ### Mainnet native-swap matrix
 
 Qualify WOW/LTC under both offer directions and both participant roles against
