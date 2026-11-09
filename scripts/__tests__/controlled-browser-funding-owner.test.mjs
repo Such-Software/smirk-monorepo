@@ -11,15 +11,15 @@ const text = readFileSync(new URL('../../packages/e2e/fixtures/controlled-browse
 const parsed = ts.createSourceFile('entry.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 // Execute the actual module body against explicit modeled browser owners.
 // This is lifecycle coverage, not native signing, storage or source activation.
-const body = parsed.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(parsed)).join('\n');
+const body = parsed.statements.filter(node => !ts.isImportDeclaration(node) && !(ts.isExportDeclaration(node) && node.moduleSpecifier)).map(node => node.getText(parsed)).join('\n');
 const emitted = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
-function model({ selection = currentControlledBrowserFundingSelection, readPolicy = async () => ({ requirePasswordForSends: true }), url = '/popup.html' } = {}) {
+function model({ selection = currentControlledBrowserFundingSelection, readPolicy = async () => ({ requirePasswordForSends: true }), url = '/controlled-stock-funding.html' } = {}) {
  const effects = { storageReads: 0, walletReads: 0, locks: 0, auth: 0, fetches: 0 };
- const api = { setAccessToken() { effects.auth++; } };
- const bindings = { exports: {}, FundingRefusal, currentControlledBrowserFundingSelection: selection,
+ const api = { setBaseUrl() {}, setWalletApiStyle() {}, getBackendGeneration: () => 1, setAccessToken() { effects.auth++; } };
+ const bindings = { BACKEND_CONFIG_KEY: 'smirk_backend_v1', readBackendConfig: async () => ({ url: 'https://api.smirk.cash/api/v1', apiStyle: 'namespaced' }), exports: {}, FundingRefusal, currentControlledBrowserFundingSelection: selection,
   readOperationPolicy: async () => { effects.storageReads++; return readPolicy(); },
   fundingBridgeCanonical: JSON.stringify, sha256: () => new Uint8Array(32), bytesToHex: () => 'a'.repeat(64),
-  ChromeLocalStorage: class {}, walletKeystore: { getUnlocked() { effects.walletReads++; throw Error('must not reach wallet'); }, async lock() { effects.locks++; } },
+  ChromeLocalStorage: class { subscribe() { return () => {}; } }, walletKeystore: { getUnlocked() { effects.walletReads++; throw Error('must not reach wallet'); }, async lock() { effects.locks++; } },
   globalThis: Object.create(null, { fetch: { get() { effects.fetches++; throw Error('modeled network must remain unused'); } } }),
   btcLtcFreshAddrsEnabled: () => false, api, location: { protocol: 'chrome-extension:', hostname: 'b'.repeat(32), pathname: url, search: '', hash: '' },
   chrome: { runtime: { id: 'b'.repeat(32), getManifest: () => ({ manifest_version: 3 }) } },
@@ -33,6 +33,7 @@ const review = JSON.stringify({ policy: { backendUrl: 'https://api.smirk.cash/ap
  inputAssessment: { sha256: 'a'.repeat(64) }, backendAdmission: { receiptSha256: 'a'.repeat(64) }, validUntil: Date.now() + 60000, maxRunMs: 60000 });
 test('actual source-null entry refuses before storage wallet auth or child effects', () => {
  const owner = model();
+ assert.throws(() => owner.unlockControlledStockFunding('unread', 'unread'), error => error.message === 'controlled_browser_funding_source_closed');
  assert.throws(() => owner.prepareControlledStockFunding('unread', 'unread'), error => error.message === 'controlled_browser_funding_source_closed');
  assert.deepEqual(owner.effects, { storageReads: 0, walletReads: 0, locks: 0, auth: 0, fetches: 0 });
 });

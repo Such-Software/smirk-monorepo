@@ -16,7 +16,7 @@ export interface FundingBridgeOwner {
 /** Caller remains responsible for the original profile and positive retirement.
  * Revocation never closes a book, outbox, profile or lease. */
 export function fixedBrowserFundingBridge(owner: FundingBridgeOwner) {
-  if (!(owner.outbox instanceof FundingOutbox) || !/^chrome-extension:\/\/[a-p]{32}\/popup\.html$/.test(owner.popupUrl))
+  if (!(owner.outbox instanceof FundingOutbox) || !/^chrome-extension:\/\/[a-p]{32}\/(?:popup|controlled-stock-funding)\.html$/.test(owner.popupUrl))
     throw new FundingBridgeRefusal('bridge_owner_scope');
   const page = owner.page, frame = page.mainFrame(), popupUrl = owner.popupUrl, outbox = owner.outbox;
   const assertCurrent = owner.assertCurrent, policySha256 = fundingPolicySha256(owner.policy);

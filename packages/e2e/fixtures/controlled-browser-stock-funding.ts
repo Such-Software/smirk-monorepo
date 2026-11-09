@@ -1,11 +1,12 @@
 /** Fixed existing-wallet operator entry. No create, import, restore or key export. */
 import { api, ChromeLocalStorage, WalletKeystore, btcLtcFreshAddrsEnabled, nostrIdentityFromPrivkey,
-    buildNip98Event, nip98AuthHeader, type UnlockedWallet } from '@smirk/core';
+    buildNip98Event, nip98AuthHeader, readBackendConfig, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { walletWasmArtifactDigest } from '@smirk/wasm';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { storage, walletKeystore } from '../../extension/src/popup/singletons';
 import { readOperationPolicy } from '../../extension/src/popup/operation-auth';
+import { ensureWasmInit } from '../../extension/src/popup/wasm-init';
 import { send } from '../../extension/src/popup/send-handler';
 import { currentControlledBrowserFundingSelection } from '../../../scripts/lib/controlled-browser-funding-selection';
 import { createInputAssessmentGuard, fundingTransport, FundingRefusal } from '../../../scripts/lib/controlled-funding-network';
@@ -19,12 +20,13 @@ interface PublicReview {
     inputAssessment: { sha256: string }; backendAdmission: { receiptSha256: string };
     reviewedAt: number; validUntil: number; maxRunMs: number; ltcFeeRateSatPerVb: number;
 }
-let phase: 'not-started'|'authenticating'|'ready'|'sending'|'reported'|'failed'|'closed' = 'not-started';
+let phase: 'not-started'|'unlocking'|'authenticating'|'ready'|'sending'|'reported'|'failed'|'closed' = 'not-started';
 let panel: HTMLElement | undefined, pending: Promise<unknown> | undefined, closing: Promise<void> | undefined;
 let wallet: UnlockedWallet | undefined, controller: AbortController | undefined, transport: ReturnType<typeof fundingTransport> | undefined;
 let capturedFetch: typeof fetch | undefined, selected: ReturnType<typeof currentControlledBrowserFundingSelection> | undefined;
 let sessionSignal: AbortSignal | undefined, generation: number | undefined, end = 0, index = 0, expiry: ReturnType<typeof setTimeout> | undefined;
-let policy: PublicReview | undefined, firstCause = 'none';
+let policy: PublicReview | undefined, firstCause = 'none', unlockAttempted = false, backendEpoch: number | undefined;
+let unsubscribeBackend: (() => void) | undefined;
 const exclusions = { ltc: new Set<string>(), wow: new Set<string>() };
 const reports: Readonly<{ operationId: string; asset: 'ltc'|'wow'; status: 'submitted_unconfirmed'; txid: string }>[] = [];
 const digest = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
@@ -34,9 +36,10 @@ function remember(error: unknown) {
     if (firstCause === 'none') firstCause = error instanceof FundingRefusal && /^[a-z][a-z0-9_]{0,95}$/.test(error.code) ? error.code : 'browser_funding_refused_or_unknown';
     phase = 'failed'; controller?.abort(); transport?.close(); render();
 }
+function openPreparation() { need(!closing && phase !== 'failed', 'browser_funding_revoked'); }
 function surface(admission: ReturnType<typeof currentControlledBrowserFundingSelection>) {
     need(Object.getPrototypeOf(storage) === ChromeLocalStorage.prototype && location.protocol === 'chrome-extension:'
-        && location.hostname === admission.extensionId && chrome.runtime.id === admission.extensionId && location.pathname === '/popup.html'
+        && location.hostname === admission.extensionId && chrome.runtime.id === admission.extensionId && location.pathname === '/controlled-stock-funding.html'
         && !location.search && !location.hash && chrome.runtime.getManifest().manifest_version === 3, 'browser_funding_original_surface');
 }
 function current() {
@@ -46,7 +49,7 @@ function current() {
     need(owned === walletKeystore.getUnlocked() && owned.fingerprint === policy.policy.walletFingerprint
         && walletKeystore.captureSessionSignal(owned) === sessionSignal && !sessionSignal?.aborted
         && walletKeystore.captureSessionGeneration() === generation, 'browser_funding_wallet_changed');
-    need(api.getBaseUrl() === BASE && api.getWalletApiStyle() === 'namespaced' && globalThis.fetch === transport?.fetch
+    need(api.getBaseUrl() === BASE && api.getWalletApiStyle() === 'namespaced' && api.getBackendGeneration() === backendEpoch && globalThis.fetch === transport?.fetch
         && Date.now() < policy.validUntil && performance.now() < end, 'browser_funding_backend_or_lifetime');
     need(policy.policy.operations.every(operation => owned.addresses[operation.asset] === operation.sourceAddress), 'browser_funding_source_address');
     const artifact = walletWasmArtifactDigest();
@@ -86,6 +89,33 @@ async function perform(operation: Operation) {
     reports.push(Object.freeze({ operationId: operation.review.operationId, asset: operation.asset, status: 'submitted_unconfirmed', txid: result.txid }));
     index++; phase = index === review.policy.operations.length ? 'reported' : 'ready';
 }
+/** Existing encrypted profile only. The password arrives through the existing private owner. */
+export function unlockControlledStockFunding(publicReview: string, password: string): Promise<Readonly<Record<string, unknown>>> {
+    const admission = currentControlledBrowserFundingSelection(); surface(admission);
+    need(!unlockAttempted && phase === 'not-started' && !pending && !closing, 'browser_funding_unlock_already_attempted');
+    unlockAttempted = true; phase = 'unlocking';
+    const task = Promise.resolve().then(async () => {
+        need(typeof publicReview === 'string' && publicReview.length <= 65536 && typeof password === 'string'
+            && password.length > 0 && password.length <= 1024, 'browser_funding_private_input_bound');
+        const review = JSON.parse(publicReview) as PublicReview;
+        need(digest('smirk-basicswap-funding-outbox-v1\0policy\0' + fundingBridgeCanonical(review.policy)) === admission.policySha256,
+            'browser_funding_selected_review_required');
+        const state = await walletKeystore.getState(); need(!closing, 'browser_funding_revoked');
+        need(state.kind === 'locked' && state.keystore.fingerprint === review.policy.walletFingerprint, 'browser_funding_original_locked_wallet_required');
+        await ensureWasmInit(); need(!closing, 'browser_funding_revoked');
+        const artifact = walletWasmArtifactDigest();
+        need(artifact.state === 'ready' && artifact.digest32 === admission.walletWasmSha256, 'browser_funding_wallet_artifact');
+        let owned: UnlockedWallet;
+        try { owned = await walletKeystore.unlock(password); } finally { password = ''; }
+        need(!closing, 'browser_funding_revoked'); walletKeystore.assertUnlockedWallet(owned);
+        need(owned.fingerprint === review.policy.walletFingerprint && review.policy.operations.every(operation => owned.addresses[operation.asset] === operation.sourceAddress), 'browser_funding_loaded_wallet_binding');
+        phase = 'not-started';
+        return Object.freeze({ walletFingerprint: owned.fingerprint, sourceAddresses: Object.freeze({ ltc: owned.addresses.ltc, wow: owned.addresses.wow }),
+            walletWasmSha256: artifact.digest32, initializedWallet: false, financialAuthority: false });
+    });
+    pending = task;
+    return task.catch(error => { remember(error); throw error; }).finally(() => { password = ''; pending = undefined; render(); });
+}
 /** The fixed Node owner validates complete public manifest/backend/target/profile evidence first.
  * This entry independently binds its exact source-selected policy and assessment bytes. */
 export function prepareControlledStockFunding(publicReview: string, assessment: string): Promise<void> {
@@ -110,7 +140,12 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
     surface(admission);
     need(!btcLtcFreshAddrsEnabled(), 'browser_funding_fresh_address_mode');
     const passwordPolicy = await readOperationPolicy();
-    need(!closing, 'browser_funding_revoked');
+    openPreparation();
+    unsubscribeBackend ??= storage.subscribe(key => { if (key === BACKEND_CONFIG_KEY) remember(new FundingRefusal('browser_funding_backend_changed')); });
+    const backend = await readBackendConfig(storage);
+    openPreparation();
+    need(backend?.url === BASE && backend.apiStyle === 'namespaced', 'browser_funding_saved_backend_required');
+    api.setBaseUrl(backend.url); api.setWalletApiStyle(backend.apiStyle); backendEpoch = api.getBackendGeneration();
     need(passwordPolicy.requirePasswordForSends || passwordPolicy.requirePasswordForSigning, 'browser_funding_operation_password_required');
     need(!closing, 'browser_funding_revoked');
     const owned = walletKeystore.getUnlocked(); walletKeystore.assertUnlockedWallet(owned); need(owned, 'browser_funding_wallet_missing');
@@ -152,7 +187,7 @@ export function closeControlledStockFunding(): Promise<void> {
     // Mark closure before invoking callbacks or waiting on an owned operation.
     let finish: () => void, refuse: (error: unknown) => void;
     closing = new Promise<void>((resolve, reject) => { finish = resolve; refuse = reject; });
-    controller?.abort(); transport?.close(); clearTimeout(expiry); panel?.remove();
+    controller?.abort(); transport?.close(); clearTimeout(expiry); unsubscribeBackend?.(); panel?.remove();
     void (async () => {
         if (pending) await Promise.allSettled([pending]);
         api.setAccessToken(null); await walletKeystore.lock(); wallet = undefined;

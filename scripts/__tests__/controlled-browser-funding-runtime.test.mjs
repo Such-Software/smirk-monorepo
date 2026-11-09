@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp,mkdir,writeFile,rm,symlink,link,realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fundingInstalledDependencySnapshot } from '../../packages/e2e/scripts/controlled-browser-funding-runtime.mjs';
+async function fixture(t){const root=await realpath(await mkdtemp(join(tmpdir(),'funding-runtime-')));t.after(()=>rm(root,{recursive:true,force:true}));const modules=join(root,'node_modules');await mkdir(modules,{mode:0o700});await mkdir(join(modules,'example'),{mode:0o700});await writeFile(join(modules,'example/index.js'),'export const publicValue=1;',{mode:0o600});return{root,modules};}
+test('installed dependency bytes and internal executable links are bound by the snapshot',async t=>{
+ const f=await fixture(t);await mkdir(join(f.modules,'.bin'),{mode:0o700});await symlink('../example/index.js',join(f.modules,'.bin/example'));
+ const before=await fundingInstalledDependencySnapshot(f.root);await writeFile(join(f.modules,'example/index.js'),'export const publicValue=2;');const after=await fundingInstalledDependencySnapshot(f.root);assert.notEqual(before.sha256,after.sha256);assert.equal(before.files,after.files);
+});
+test('an external dependency link is refused instead of being silently omitted',async t=>{
+ const f=await fixture(t);await writeFile(join(f.root,'outside.js'),'public inert file',{mode:0o600});await symlink('../outside.js',join(f.modules,'escape'));await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_unhashed_link/);
+});
+test('hardlinks are admitted only when every physical alias is inside the measured tree',async t=>{
+ const f=await fixture(t);await link(join(f.modules,'example/index.js'),join(f.modules,'example/alias.js'));await fundingInstalledDependencySnapshot(f.root);
+ await link(join(f.modules,'example/index.js'),join(f.root,'outside.js'));await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_external_hardlink/);
+});
+test('nested shadow modules are refused before installing a runtime identity',async t=>{
+ const f=await fixture(t);await mkdir(join(f.root,'packages/e2e/scripts/node_modules'),{recursive:true,mode:0o700});await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_shadow_modules/);
+});

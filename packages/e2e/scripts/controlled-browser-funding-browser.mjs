@@ -1,0 +1,108 @@
+/** Retained-profile browser lifetime. No profile creation, password, keys or budget. */
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createOwnedGroupObserver, ownedChromiumEndpoint, sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
+const need = (value, cause) => { if (!value) throw Error(cause); };
+const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+const bound = async (work,ms,cause) => { let timer; try { return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(cause)),ms);})]); } finally { clearTimeout(timer); } };
+export async function retainedFundingProfileIdentity(path) {
+ need(typeof path === 'string' && isAbsolute(path) && resolve(path) === path && !/[\x00-\x1f\x7f]/.test(path),'funding_profile_path');
+ for(let parent=path;;parent=dirname(parent)){const row=await lstat(parent);need(row.isDirectory()&&!row.isSymbolicLink()&&[0,process.getuid()].includes(row.uid)&&(!(row.mode&0o022)||['/tmp','/private/tmp'].includes(parent)&&row.uid===0&&(row.mode&0o1000)),'funding_profile_ancestor_custody');if(dirname(parent)===parent)break;}
+ const info = await lstat(path,{bigint:true});
+ need(info.isDirectory() && !info.isSymbolicLink() && info.uid === BigInt(process.getuid()) && (info.mode & 0o7777n) === 0o700n
+  && await realpath(path) === path,'funding_profile_custody');
+ return Object.freeze({directory:true,symbolicLink:false,device:String(info.dev),inode:String(info.ino),birthNs:String(info.birthtimeNs)});
+}
+async function endpoint(profile) {
+ const path = join(profile,'DevToolsActivePort'); let info;
+ try { info = await lstat(path,{bigint:true}); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+ need(info.isFile() && !info.isSymbolicLink() && info.uid === BigInt(process.getuid()) && info.nlink === 1n && !(info.mode & 0o077n) && info.size > 0n && info.size <= 256n,'funding_browser_endpoint_custody');
+ const file = await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try {
+  const bytes = Buffer.alloc(257); let count=0;
+  while(count<bytes.length) { const row=await file.read(bytes,count,bytes.length-count,null);if(!row.bytesRead)break;count+=row.bytesRead; }
+  const after=await file.stat({bigint:true});
+  need(count===Number(info.size) && ['dev','ino','uid','mode','nlink','size','mtimeNs','ctimeNs'].every(key=>info[key]===after[key]),'funding_browser_endpoint_changed');
+  return {url:ownedChromiumEndpoint(bytes.subarray(0,count).toString('utf8')),stamp:String(info.mtimeNs)+':'+String(info.ctimeNs)};
+ } finally { await file.close(); }
+}
+async function executableDigest(path) {
+ const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ try {
+  const before=await file.stat({bigint:true});need(before.isFile() && before.size>0n && before.size<=512n*1024n*1024n && [0n,BigInt(process.getuid())].includes(before.uid) && !(before.mode&0o022n),'funding_browser_executable_custody');
+  const hash=createHash('sha256'),bytes=Buffer.alloc(1024*1024);let remaining=Number(before.size);
+  while(remaining){const row=await file.read(bytes,0,Math.min(bytes.length,remaining),null);need(row.bytesRead>0,'funding_browser_executable_short_read');hash.update(bytes.subarray(0,row.bytesRead));remaining-=row.bytesRead;}
+  const extra=await file.read(bytes,0,1,null),after=await file.stat({bigint:true});need(extra.bytesRead===0 && ['dev','ino','uid','mode','nlink','size','mtimeNs','ctimeNs'].every(key=>before[key]===after[key]),'funding_browser_executable_changed');
+  return hash.digest('hex');
+ } finally {await file.close();}
+}
+/** Public local image observation for a separately reviewed locked-preflight plan. */
+export async function observedFundingBrowserExecutable(chromium) {
+ const path=await realpath(chromium.executablePath());return Object.freeze({path,sha256:await executableDigest(path)});
+}
+export async function withRetainedFundingBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,signal,workTimeoutMs=30000},work,observeRetirement) {
+ need(['linux','darwin'].includes(process.platform),'funding_browser_platform');
+ need(typeof expectedExtensionId==='string'&&/^[a-p]{32}$/.test(expectedExtensionId),'funding_original_extension_id_required');
+ need(typeof observeRetirement==='function','funding_browser_retirement_observer_required');
+ need(typeof expectedExecutableSha256==='string'&&/^[0-9a-f]{64}$/.test(expectedExecutableSha256)&&/[1-9a-f]/.test(expectedExecutableSha256),'funding_browser_reviewed_executable_required');
+ need(Number.isSafeInteger(workTimeoutMs)&&workTimeoutMs>=1000&&workTimeoutMs<=300000,'funding_browser_work_bound');
+ for(const [key,value]of Object.entries(process.env))if(value && (key.startsWith('VITE_')||['NODE_OPTIONS','DEBUG','PWDEBUG','PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT'].includes(key)))throw Error('funding_browser_environment_override');
+ const original=await retainedFundingProfileIdentity(profile);need(sameOwnedChromiumProfile(original,expectedProfile),'funding_original_profile_required');
+ const extensionInfo=await lstat(extension);need(await realpath(extension)===extension&&extensionInfo.isDirectory()&&!extensionInfo.isSymbolicLink()&&[0,process.getuid()].includes(extensionInfo.uid)&&!(extensionInfo.mode&0o022),'funding_original_extension_required');
+ try{await lstat(join(profile,'SingletonLock'));throw Error('funding_original_profile_busy');}catch(error){if(error.code!=='ENOENT')throw error;}
+ const executable=await realpath(chromium.executablePath()),sha256=await executableDigest(executable);
+ need(sha256===expectedExecutableSha256,'funding_browser_executable_changed');
+ const previous=await endpoint(profile);let child,browser,group,directTerminal=false,exitCode,exitSignal,closed,connect,workTask,workTerminal=false;
+ let interrupted=false,primary,caught=false,value,retiring=false,stopReject;const signals=[];
+ const stopped=new Promise((_,reject)=>{stopReject=reject;});void stopped.catch(()=>{});
+ const cancel=(cause='funding_browser_owner_revoked')=>{interrupted=true;stopReject(Error(cause));};const onInt=()=>cancel(),onTerm=()=>cancel(),onAbort=()=>cancel();
+ const assertCurrent=()=>need(!interrupted&&!signal?.aborted&&!directTerminal,'funding_browser_owner_revoked');
+ signal?.addEventListener('abort',onAbort,{once:true});process.on('SIGINT',onInt);process.on('SIGTERM',onTerm);
+ const env={PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C',LC_ALL:'C',...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})};
+ try {
+  assertCurrent();
+  const mask=process.umask(0o077);
+  try {child=spawn(executable,['--headless=new','--disable-breakpad','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-extensions-with-background-pages','--disable-component-update','--disable-sync','--password-store=basic','--use-mock-keychain',
+   '--disable-extensions-except='+extension,'--load-extension='+extension,'--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--no-startup-window'],{detached:true,stdio:['ignore','ignore','ignore'],env});}finally{process.umask(mask);}
+  closed=new Promise(resolve=>{child.once('close',(code,signal)=>{directTerminal=true;exitCode=code;exitSignal=signal;if(!retiring)cancel('funding_browser_child_lost');resolve();});child.once('error',()=>cancel('funding_browser_child_error')); });
+  group=createOwnedGroupObserver(()=>{try{process.kill(-child.pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+  let found;const end=performance.now()+20000;
+  while(!found){assertCurrent();need(performance.now()<end,'funding_browser_start_timeout');const next=await endpoint(profile);if(next&&next.stamp!==previous?.stamp)found=next;else await delay(25);}
+  connect=chromium.connectOverCDP(found.url,{timeout:10000,isLocal:true});browser=await connect;assertCurrent();
+  const contexts=browser.contexts();need(contexts.length===1&&contexts[0].pages().length===0,'funding_browser_unexpected_pages');const context=contexts[0];
+  let worker=context.serviceWorkers()[0];if(!worker)worker=await context.waitForEvent('serviceworker',{timeout:10000});assertCurrent();
+  const id=await worker.evaluate(()=>chrome.runtime.id);
+  need(/^[a-p]{32}$/.test(id)&&id===expectedExtensionId&&context.serviceWorkers().length===1&&worker.url()==='chrome-extension://'+id+'/background.js','funding_original_extension_identity');
+  // Work is published before its callback, and retirement keeps its terminal promise.
+  workTask=Promise.resolve().then(()=>work({context,browser,origin:'chrome-extension://'+id,extensionId:id,assertCurrent}));
+  void workTask.then(()=>{workTerminal=true;},()=>{workTerminal=true;});
+  const workTimer=setTimeout(()=>cancel('funding_browser_work_deadline'),workTimeoutMs);
+  try{value=await Promise.race([workTask,stopped]);assertCurrent();}finally{clearTimeout(workTimer);}
+ }catch(error){caught=true;primary=error;}
+ retiring=true;
+ const failures=[];const attempt=async task=>{try{return await task();}catch{failures.push('funding_browser_retirement_step_unknown');return undefined;}};
+ if(browser?.isConnected())await attempt(()=>bound((async()=>{const session=await browser.newBrowserCDPSession();try{await session.send('Browser.close');}catch{/* Browser close may retire the CDP session before acknowledgement. */}finally{try{await session.detach();}catch{}}})(),3000,'funding_browser_close_timeout'));
+ if(child&&!directTerminal)await attempt(()=>bound(closed,3000,'funding_browser_child_close_timeout'));
+ if(child&&group)for(const name of ['SIGTERM','SIGKILL']){
+  const observed=await attempt(()=>group.observe());if(observed?.known&&!observed.present&&directTerminal)break;
+  if(observed?.maySignal){signals.push(name);await attempt(async()=>{process.kill(-child.pid,name);});}
+  if(!directTerminal)await attempt(()=>bound(closed,2000,'funding_browser_child_close_timeout'));
+ }
+ if(connect&&!browser)await attempt(()=>bound(connect.then(value=>value.close()),3000,'funding_browser_connect_retirement_unknown'));
+ if(workTask&&!workTerminal)await attempt(()=>bound(workTask.then(()=>{},()=>{}),5000,'funding_browser_callback_retirement_unknown'));
+ const observed=group?await attempt(()=>group.observe()):{known:true,present:false};
+ const after=await attempt(()=>retainedFundingProfileIdentity(profile));
+ const receipt=Object.freeze({schema:1,kind:'retained-funding-browser-retirement',directChildTerminal:!child||directTerminal,
+  groupAbsent:!!observed?.known&&!observed.present,cdpDisconnected:!browser||!browser.isConnected(),callbackTerminal:!workTask||workTerminal,
+  originalProfileRetained:sameOwnedChromiumProfile(original,after),normalExit:!child||directTerminal&&exitCode===0&&exitSignal===null&&!signals.length,
+  signals:Object.freeze([...signals]),executableSha256:sha256,retirementErrors:failures.length,
+  terminal:(!child||directTerminal)&&!!observed?.known&&!observed.present&&(!browser||!browser.isConnected())&&(!workTask||workTerminal)&&sameOwnedChromiumProfile(original,after)});
+ signal?.removeEventListener('abort',onAbort);process.off('SIGINT',onInt);process.off('SIGTERM',onTerm);
+ if(observeRetirement)await attempt(()=>observeRetirement(receipt));
+ if(caught)throw primary;
+ need(receipt.terminal&&receipt.normalExit&&!failures.length,'funding_browser_retirement_unqualified');
+ return {value,retirement:receipt};
+}
