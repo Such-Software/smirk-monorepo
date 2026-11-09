@@ -327,6 +327,11 @@ def source_preflight(reader, choice):
     return row, record, assessment
 
 
+def phase_a_command(reader):
+    return ['/bin/bash', '-c', PHASE_A, 'smirk-custody-phase-a',
+            str(reader.FLEET), reader.FLEET_COMMIT]
+
+
 def preflight_child(argv, env, seconds):
     child, caught = Child(argv, env), None
     try: need(child.wait(seconds) == 0, 'preflight_exit')
@@ -481,7 +486,12 @@ def execute(reader, choice):
     preflight_child([str(reader.FLEET / 'scripts/verify-protected-green-ssh.sh'), '--target',
         'such-gitea/smirk-monorepo', '--commit', record['sourceCommit40'], '--source-repo', str(ROOT)], gate_env, 120)
     gate_env['APP_TENANT_BW'] = record['cli']['selection']
-    preflight_child(['/bin/bash', '-c', PHASE_A, 'smirk-custody-phase-a', str(reader.FLEET), str(PYTHON)], gate_env, 600)
+    preflight_child(phase_a_command(reader), gate_env, 600)
+    need(reader.git(reader.FLEET, 'rev-parse', 'HEAD').decode().strip() == reader.FLEET_COMMIT
+         and not reader.git(reader.FLEET, 'status', '--porcelain', '--untracked-files=all'), 'fleet_changed_after_phase_a')
+    for relative, digest in reader.FLEET_FILES.items():
+        need(hashlib.sha256(reader.read_owned(reader.FLEET / relative, 256 * 1024)).hexdigest()
+             == digest, 'fleet_changed_after_phase_a')
     run = Path(row['runDirectory'])
     os.mkdir(run, 0o700)  # Create-only. Never reuse an interrupted custody run implicitly.
     consumer, terminal, frame, result = None, None, bytearray(), None

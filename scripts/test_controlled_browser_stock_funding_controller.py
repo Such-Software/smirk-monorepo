@@ -73,6 +73,18 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNotNone(children[0].poll())
         with self.assertRaises(ProcessLookupError): os.killpg(children[0].pid, 0)
 
+    def test_actual_named_gate_receives_fixed_commit_not_an_interpreter_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fleet = Path(directory)
+            (fleet/'scripts/lib').mkdir(parents=True)
+            script = fleet/'scripts/lib/reviewed-production-preflight.sh'
+            script.write_text('such_fleet_run_reviewed_smirk_test_wallet_custody_phase_a() { printf \'%s\\n\' \"$@\"; }\n')
+            reader = types.SimpleNamespace(FLEET=fleet, FLEET_COMMIT='8f7e42b1ab411548635a3b3c2fb35235a828f40a')
+            observed = m.subprocess.check_output(m.phase_a_command(reader), env=m.clean_environment(), text=True).splitlines()
+            self.assertEqual(observed[-1], reader.FLEET_COMMIT)
+            self.assertNotIn(str(m.PYTHON), observed)
+            self.assertIn(str(fleet/'scripts/enroll-smirk-test-wallet-custody.py'), observed)
+
     def test_clean_environment_discards_session_preloads_and_ssh_by_default(self):
         with patch.dict(os.environ, {'BW_SESSION': 'public-synthetic-session', 'NODE_OPTIONS': '--import bogus',
                 'PYTHONPATH': '/tmp/bogus', 'SSH_AUTH_SOCK': '/tmp/public-synthetic-agent'}, clear=True):
