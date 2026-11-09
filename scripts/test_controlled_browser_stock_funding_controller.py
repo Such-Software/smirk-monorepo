@@ -91,6 +91,7 @@ class ControllerTests(unittest.TestCase):
             env = m.clean_environment()
             self.assertFalse(any(key in env for key in ('BW_SESSION','NODE_OPTIONS','PYTHONPATH','SSH_AUTH_SOCK')))
             self.assertEqual(env['PATH'].split(':')[:2], [str(m.NODE.parent), str(m.PYTHON.parent)])
+            self.assertEqual(m.clean_environment(include_go=True)['PATH'].split(':')[0], str(m.GO.parent))
             self.assertEqual(m.clean_environment(include_ssh=True)['SSH_AUTH_SOCK'], '/tmp/public-synthetic-agent')
 
     def test_ready_binds_exact_purpose_source_review_mode_and_no_extra_fields(self):

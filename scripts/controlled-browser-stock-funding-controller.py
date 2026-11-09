@@ -22,6 +22,7 @@ READER = ROOT / 'scripts/mac-alice-outbox-custody.py'
 CONSUMER = ROOT / 'scripts/controlled-browser-stock-funding-owner.mjs'
 NODE = Path('/Users/jw/.local/node-v24.19.0-darwin-arm64/bin/node')
 PYTHON = Path('/Users/jw/src/such-fleet/.venv/bin/python')
+GO = Path('/Users/jw/.local/sdk/go/bin/go')
 PURPOSE = 'mac-alice-funding-readonly-assessment'
 ASSESSMENT_REVIEW = Path('/Users/jw/Build/smirk-mac-alice-outbox-custody-20261109/assessment-review.json')
 # Source selection, never argv or environment activation.
@@ -74,12 +75,14 @@ def cancellation():
             signal.signal(number, handler)
 
 
-def clean_environment(*, include_ssh=False):
+def clean_environment(*, include_ssh=False, include_go=False):
     keep = ('HOME', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SSL_CERT_FILE')
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(PATH=str(NODE.parent) + ':' + str(PYTHON.parent)
                + ':/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin',
                PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+    if include_go:
+        env['PATH'] = str(GO.parent) + ':' + env['PATH']
     if include_ssh and 'SSH_AUTH_SOCK' in os.environ:
         env['SSH_AUTH_SOCK'] = os.environ['SSH_AUTH_SOCK']
     return env
@@ -482,7 +485,7 @@ def execute(reader, choice):
     env['APP_TENANT_BW'] = record['cli']['selection']
     preflight_child([str(reader.FLEET / 'scripts/vaultwarden-ops-session.sh'),
         '--check-available', '--existing-account-only'], env, 30)
-    gate_env = clean_environment(include_ssh=True)
+    gate_env = clean_environment(include_ssh=True, include_go=True)
     preflight_child([str(reader.FLEET / 'scripts/verify-protected-green-ssh.sh'), '--target',
         'such-gitea/smirk-monorepo', '--commit', record['sourceCommit40'], '--source-repo', str(ROOT)], gate_env, 120)
     gate_env['APP_TENANT_BW'] = record['cli']['selection']
