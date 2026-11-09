@@ -6,14 +6,14 @@ import { assessExistingFundingInputs,assessmentCanonical,boundedFundingAssessmen
 import { createInputAssessmentGuard } from '../lib/controlled-funding-network';
 import { readFundingMnemonicFrame,readonlyFundingAssessmentAdmission,validateAssessmentReview } from '../controlled-browser-stock-funding-owner.mjs';
 const hash=(value: unknown)=>createHash('sha256').update(assessmentCanonical(value)).digest('hex');
-function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
+function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean;invalidKeys?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
  const fingerprint='1'.repeat(64),privateView=randomBytes(32).toString('hex'),privateSpend=randomBytes(32).toString('hex'),publicKeys=[{asset:'btc',public_key:'2'.repeat(66)}];let erased=false,heights=0;
  const material={fingerprint,publicKeys,ltcAddress:'PublicLtcSource',wowAddress:'PublicWowSource',publicNostr:'3'.repeat(64),viewKey:privateView,spendKey:privateSpend,loginHeader:()=> 'Nostr synthetic-private-header',erase(){erased=true;}};
  const output={tx_hash:'4'.repeat(64),index:0,global_index:17,amount:'1000000',height:1,tx_pub_key:'5'.repeat(64),subaddr_index:{major:0,minor:1},spend_key_images:[]};
  const ltcRows=[{txid:'6'.repeat(64),vout:0,value:1000000,height:options.immature?199:1}];
  const calls:string[]=[];
  const request=async(route:string,body?:any,authorization?:string)=>{calls.push(route);switch(route){
-  case '/auth/check-restore':return {exists:!options.failAuth,keys_valid:true,wow_start_height:1};
+  case '/auth/check-restore':return {exists:!options.failAuth,keys_valid:!options.invalidKeys,wow_start_height:1};
   case '/auth/nostr':return {is_new:false,user:{id:'public-user',nostr_pubkey:material.publicNostr},access_token:'synthetic-private-session'};
   case '/wallet/heights':assert.equal(authorization,'Bearer synthetic-private-session');return {ltc:200,wow:options.tipChanged&&heights++?201:200};
   case '/wallet/utxo/balance':return {asset:'ltc',address:material.ltcAddress,confirmed:1000000};
@@ -36,8 +36,13 @@ test('readonly effects produce a public assessment consumed by the existing exac
  assert.ok(f.calls.every(path=>!/(register|restore-scan|random_outs|submit|broadcast)/.test(path)));assert.ok(f.calls.includes('/auth/nostr'));
 });
 test('unknown wallet auth, maturity, unlock metadata, duplicate inputs or changing tips refuse and drop material',async()=>{
- for(const options of[{failAuth:true},{immature:true},{unlockedUnknown:true},{duplicate:true},{tipChanged:true}]){const f=model(options);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
+ for(const options of[{failAuth:true},{invalidKeys:true},{immature:true},{unlockedUnknown:true},{duplicate:true},{tipChanged:true}]){const f=model(options);await assert.rejects(assessExistingFundingInputs('inert fictional input',f.scope,f.effects));assert.equal(f.erased(),true);assert.equal(f.material.viewKey,'');assert.equal(f.material.spendKey,'');}
  const f=model();await assert.rejects(assessExistingFundingInputs('inert fictional input',{...f.scope,walletFingerprint:'b'.repeat(64)},f.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_original_wallet_binding');assert.equal(f.calls.length,0);assert.equal(f.erased(),true);
+});
+test('unknown public-key digest is explicit and only authenticated keys become later review facts',async()=>{
+ const f=model(),result=await assessExistingFundingInputs('inert fictional input',{...f.scope,publicKeysSha256:null},f.effects);assert.equal(result.authenticatedPublicKeysSha256,hash(f.material.publicKeys));assert.equal(result.derivationVersion,3);assert.equal(result.financialAuthority,false);
+ const wrong=model();await assert.rejects(assessExistingFundingInputs('inert fictional input',{...wrong.scope,publicKeysSha256:'b'.repeat(64)},wrong.effects),error=>error instanceof AssessmentRefusal&&error.code==='assessment_original_wallet_binding');assert.equal(wrong.calls.length,0);assert.equal(wrong.erased(),true);
+ const invalid=model({invalidKeys:true});await assert.rejects(assessExistingFundingInputs('inert fictional input',{...invalid.scope,publicKeysSha256:null},invalid.effects));assert.ok(!invalid.calls.includes('/auth/nostr'));assert.equal(invalid.erased(),true);
 });
 test('the real bounded request wrapper refuses economic and registration paths before fetch',async()=>{
  let calls=0;const transport=boundedFundingAssessmentRequest(async()=>{calls++;throw Error('must remain uncalled');},performance.now()+10000,new AbortController().signal);

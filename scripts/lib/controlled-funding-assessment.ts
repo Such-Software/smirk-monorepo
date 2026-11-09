@@ -42,7 +42,7 @@ export function boundedFundingAssessmentRequest(fetcher: typeof fetch,deadline: 
  };
 }
 export interface ReadonlyAssessmentScope {
- walletFingerprint: string; publicKeysSha256: string; reviewSha256: string; sourceSha256: string; backendReceiptSha256: string;
+ walletFingerprint: string; publicKeysSha256: string|null; reviewSha256: string; sourceSha256: string; backendReceiptSha256: string;
  targets: {ltc: string;wow: string};
 }
 /** Values in the returned projection are public. Private view/spend material never leaves effects. */
@@ -51,10 +51,11 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
  const current=()=>{need(performance.now()<deadline,'assessment_deadline');effects.assertCurrent();};
  try{
   current();material=(effects.derive??deriveMaterial)(mnemonic);mnemonic='';
-  need(material.fingerprint===scope.walletFingerprint&&hash(material.publicKeys)===scope.publicKeysSha256,'assessment_original_wallet_binding');
+  need((scope.publicKeysSha256===null||hex.test(scope.publicKeysSha256))&&material.fingerprint===scope.walletFingerprint&&(scope.publicKeysSha256===null||hash(material.publicKeys)===scope.publicKeysSha256),'assessment_original_wallet_binding');
   for(const value of[scope.reviewSha256,scope.sourceSha256,scope.backendReceiptSha256])need(hex.test(value),'assessment_provenance');atoms(scope.targets.ltc);atoms(scope.targets.wow);
   const request: ReadonlyAssessmentRequest=async(...args)=>{current();const result=await effects.request(...args);current();return result;};
   const authenticated=await existingWalletSession(material,request),bearer='Bearer '+authenticated.accessToken;current();
+  const authenticatedPublicKeysSha256=hash(material.publicKeys);
   const before=record(await request('/wallet/heights',undefined,bearer)),ltcTip=integer(before.ltc,1),wowTip=integer(before.wow,1);
   const ltcBody={asset:'ltc',address:material.ltcAddress},wowBody={asset:'wow',address:material.wowAddress,view_key:material.viewKey};
   const ltcBalance=record(await request('/wallet/utxo/balance',ltcBody,bearer)),ltcListing=record(await request('/wallet/utxo/utxos',ltcBody,bearer));
@@ -82,7 +83,7 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   }
   need(wowCandidates.length>0&&wowTotal<=BigInt(reconciled.available.atoms),'assessment_wow_inventory_unknown');
   const after=record(await request('/wallet/heights',undefined,bearer));need(after.ltc===ltcTip&&after.wow===wowTip,'assessment_chain_tip_changed');current();
-  const report={schema:1,kind:'smirk-existing-account-funding-assessment',wallet:'alice',checkedAt:Date.now(),reviewSha256:scope.reviewSha256,sourceSha256:scope.sourceSha256,backendReceiptSha256:scope.backendReceiptSha256,walletFingerprint:material.fingerprint,network:'mainnet',fundingAuthority:false,
+  const report={schema:1,kind:'smirk-existing-account-funding-assessment',wallet:'alice',checkedAt:Date.now(),reviewSha256:scope.reviewSha256,sourceSha256:scope.sourceSha256,backendReceiptSha256:scope.backendReceiptSha256,walletFingerprint:material.fingerprint,network:'mainnet',fundingAuthority:false,financialAuthority:false,derivationVersion:3,authenticatedPublicKeysSha256,
    ltc:{asset:'LTC',sourceAddress:material.ltcAddress,planning:{targetAtomic:scope.targets.ltc,feeEstimateOnly:true},fundingAuthority:false,tipHeight:ltcTip,candidateInputs:ltcCandidates},
    wow:{asset:'WOW',sourceAddress:material.wowAddress,planning:{targetAtomic:scope.targets.wow,feeEstimateOnly:true},fundingAuthority:false,blockchainHeight:wowTip,candidateInputs:wowCandidates,observedInventory:inventory,
     feeParameters:{perByteAtomic:String(integer(wowListing.per_byte_fee,1)),maskAtomic:String(integer(wowListing.fee_mask,1)),forkVersion:integer(wowListing.fork_version,0,255)}}};
